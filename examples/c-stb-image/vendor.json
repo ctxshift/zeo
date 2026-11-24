@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "sources": [
+    {
+      "url": "https://github.com/nothings/stb/archive/6b5799bae8a1fe3792691ef4b72ae26434c3e799.tar.gz",
+      "archive_type": "tar.gz",
+      "dest": "src/vendor/stb",
+      "content_sha256": "9296358529c564f6f000ab4020211f2d4257cf91d3487fb9dd4c6d265cc9c235",
+      "files": [
+        {
+          "from": "stb-6b5799bae8a1fe3792691ef4b72ae26434c3e799/LICENSE",
+          "to": "LICENSE"
+        },
+        {
+          "from": "stb-6b5799bae8a1fe3792691ef4b72ae26434c3e799/stb_image.h",
+          "to": "stb_image.h"
+        },
+        {
+          "from": "stb-6b5799bae8a1fe3792691ef4b72ae26434c3e799/stb_image_write.h",
+          "to": "stb_image_write.h"
+        }
+      ]
+    }
+  ]
+}

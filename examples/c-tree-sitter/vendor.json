@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "sources": [
+    {
+      "url": "https://github.com/tree-sitter/tree-sitter/archive/3fb7be49145acfb07e33b61ed5689e2b6771b2e9.tar.gz",
+      "archive_type": "tar.gz",
+      "dest": "src/vendor/tree-sitter",
+      "content_sha256": "7ab2684cc679eaf6e10f0130af21a6109e195d0208ed25dc68f68046ae308963",
+      "files": [
+        {
+          "from": "tree-sitter-3fb7be49145acfb07e33b61ed5689e2b6771b2e9/LICENSE",
+          "to": "LICENSE"
+        },
+        {
+          "from": "tree-sitter-3fb7be49145acfb07e33b61ed5689e2b6771b2e9/lib/include/tree_sitter/api.h",
+          "to": "tree_sitter/api.h"
+        }
+      ],
+      "dir_copies": [
+        {
+          "from": "tree-sitter-3fb7be49145acfb07e33b61ed5689e2b6771b2e9/lib/src",
+          "to": ".",
+          "exclude": [
+            "tree_sitter.def",
+            "tree_sitter_wasm.def",
+            "unicode/ICU_SHA",
+            "unicode/README.md",
+            "wasm-stdlib"
+          ]
+        }
+      ],
+      "replacements": [
+        {
+          "file": "unicode/umachine.h",
+          "old": "#include \"unicode/ptypes.h\"",
+          "new": "#include \"ptypes.h\"",
+          "count": 1
+        },
+        {
+          "file": "unicode/umachine.h",
+          "old": "#include \"unicode/urename.h\"",
+          "new": "#include \"urename.h\"",
+          "count": 1
+        },
+        {
+          "file": "unicode/utf16.h",
+          "old": "#include \"unicode/umachine.h\"",
+          "new": "#include \"umachine.h\"",
+          "count": 1
+        },
+        {
+          "file": "unicode/utf16.h",
+          "old": "#   include \"unicode/utf.h\"",
+          "new": "#   include \"utf.h\"",
+          "count": 1
+        },
+        {
+          "file": "unicode/utf8.h",
+          "old": "#include \"unicode/umachine.h\"",
+          "new": "#include \"umachine.h\"",
+          "count": 1
+        },
+        {
+          "file": "unicode/utf8.h",
+          "old": "#   include \"unicode/utf.h\"",
+          "new": "#   include \"utf.h\"",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "url": "https://github.com/tree-sitter/tree-sitter-json/archive/254c42a6476413b776221e03982ac8ae159eeb72.tar.gz",
+      "archive_type": "tar.gz",
+      "dest": "src/vendor/tree-sitter-json",
+      "content_sha256": "d60791a306bd1e700b7e26bda6604b924e5461eeb697f6aa458ec78543b846a3",
+      "files": [
+        {
+          "from": "tree-sitter-json-254c42a6476413b776221e03982ac8ae159eeb72/LICENSE",
+          "to": "LICENSE"
+        },
+        {
+          "from": "tree-sitter-json-254c42a6476413b776221e03982ac8ae159eeb72/src/parser.c",
+          "to": "src/parser.c"
+        },
+        {
+          "from": "tree-sitter-json-254c42a6476413b776221e03982ac8ae159eeb72/src/tree_sitter/alloc.h",
+          "to": "src/tree_sitter/alloc.h"
+        },
+        {
+          "from": "tree-sitter-json-254c42a6476413b776221e03982ac8ae159eeb72/src/tree_sitter/array.h",
+          "to": "src/tree_sitter/array.h"
+        },
+        {
+          "from": "tree-sitter-json-254c42a6476413b776221e03982ac8ae159eeb72/src/tree_sitter/parser.h",
+          "to": "src/tree_sitter/parser.h"
+        }
+      ]
+    }
+  ]
+}

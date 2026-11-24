@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "sources": [
+    {
+      "url": "https://www.lua.org/ftp/lua-5.4.9.tar.gz",
+      "archive_type": "tar.gz",
+      "archive_sha256": "2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6",
+      "dest": "src/vendor/lua",
+      "content_sha256": "ad439013f3b8b658cfe7b3c9c8d83853ffcbe321b1299226a3a1e74f89d52d7d",
+      "dir_copies": [
+        {
+          "from": "lua-5.4.9/src",
+          "to": ".",
+          "include_ext": [
+            ".c",
+            ".h",
+            ".hpp"
+          ],
+          "exclude": [
+            "lua.c",
+            "luac.c",
+            "onelua.c"
+          ]
+        }
+      ],
+      "extract_license_html": {
+        "from": "lua-5.4.9/doc/readme.html",
+        "to": "LICENSE",
+        "start": "<BLOCKQUOTE STYLE=\"padding-bottom: 0em\">",
+        "end": "</BLOCKQUOTE>"
+      }
+    }
+  ]
+}

@@ -24,11 +24,28 @@ Self-contained Zeo package binding the unmodified SQLite 3.54.1 amalgamation
 
 ## Upstream provenance
 
-See [PROVENANCE.md](src/vendor/sqlite/PROVENANCE.md) for the exact SQLite
-`3.54.1` archive checksums, public-domain dedication, and unmodified source
-details.
+The [vendor manifest](vendor.json) pins the SQLite 3.54.1 amalgamation and
+verifies the archive and installed files. The public domain dedication is
+included in the fetched SQLite headers.
 
 ## Build, test, and run
+
+From the repository root with mise and Python 3.11 or newer:
+
+```sh
+mise run //examples/c-sqlite:fetch
+mise run //examples/c-sqlite:test
+mise run //examples/c-sqlite:run
+```
+
+The build, check, test, and run tasks fetch missing sources automatically.
+From this example directory, use `mise run fetch`, `mise run test`, or
+`mise run run`. If you invoke Zeo directly, run the fetch task first.
+
+### Manual commands
+
+Run these commands from this example directory with Zeo on your PATH. On
+Windows, use an x64 Developer PowerShell for Visual Studio.
 
 `c import` requires LLVM `libclang`. Set `LIBCLANG_PATH` if automatic discovery
 does not find it:
@@ -36,9 +53,9 @@ does not find it:
 - **Windows PowerShell (x64 MSVC):**
   ```powershell
   $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
-  mise run toolchain -- zeo check package.toml --target app
-  mise run toolchain -- zeo test package.toml --target app
-  mise run toolchain -- zeo run package.toml --target app
+  zeo check package.toml --target app
+  zeo test package.toml --target app
+  zeo run package.toml --target app
   ```
 - **Linux / WSL Ubuntu (x64):**
   ```sh

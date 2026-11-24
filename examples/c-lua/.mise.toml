@@ -1,0 +1,31 @@
+[tasks.fetch]
+description = "Fetch and verify pinned native sources"
+run = "python ../../scripts/fetch_vendor.py"
+
+[tasks.check]
+description = "Check the example"
+depends = ["fetch"]
+run = "python ../../scripts/zeo_example.py check"
+
+[tasks.test]
+description = "Test the example"
+depends = ["fetch"]
+run = "python ../../scripts/zeo_example.py test"
+
+[tasks.run]
+description = "Run the example"
+depends = ["fetch"]
+run = "python ../../scripts/zeo_example.py run"
+
+[tasks.build]
+description = "Build the example"
+depends = ["fetch"]
+run = "python ../../scripts/zeo_example.py build"
+
+[tasks.fmt]
+description = "Format the Zeo sources"
+run = "python ../../scripts/zeo_example.py fmt"
+
+[tasks.clean]
+description = "Remove generated example files"
+run = "python ../../scripts/fetch_vendor.py --clean"

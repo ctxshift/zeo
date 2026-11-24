@@ -29,18 +29,34 @@ Dear ImGui alongside a thin `extern "C"` C++ wrapper via `[cpp].sources` gives:
 
 ## Upstream provenance
 
-See [PROVENANCE.md](src/vendor/imgui/PROVENANCE.md) and
-[LICENSE.txt](src/vendor/imgui/LICENSE.txt) for upstream commit details and the
-MIT license.
+The [vendor manifest](vendor.json) pins Dear ImGui v1.93.0 and lists the files
+fetched from upstream, including the null backend and MIT license.
 
 ## Build, test, and run
 
+From the repository root with mise and Python 3.11 or newer:
+
+```sh
+mise run //examples/cpp-imgui:fetch
+mise run //examples/cpp-imgui:test
+mise run //examples/cpp-imgui:run
+```
+
+The build, check, test, and run tasks fetch missing sources automatically.
+From this example directory, use `mise run fetch`, `mise run test`, or
+`mise run run`. If you invoke Zeo directly, run the fetch task first.
+
+### Manual commands
+
+Run these commands from this example directory with Zeo on your PATH. On
+Windows, use an x64 Developer PowerShell for Visual Studio.
+
 - **Windows PowerShell (x64 MSVC):**
   ```powershell
-  mise run toolchain -- zeo check package.toml --target app
-  mise run toolchain -- zeo test package.toml --target app
-  mise run toolchain -- zeo run package.toml --target app
-  mise run toolchain -- zeo build package.toml --target app --explain
+  zeo check package.toml --target app
+  zeo test package.toml --target app
+  zeo run package.toml --target app
+  zeo build package.toml --target app --explain
   ```
 - **Linux / WSL Ubuntu (x64):**
   ```sh

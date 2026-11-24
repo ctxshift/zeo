@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "sources": [
+    {
+      "url": "https://github.com/lz4/lz4/archive/aa4647fad575d01a874aaaadcdbe8e6a40e072f5.tar.gz",
+      "archive_type": "tar.gz",
+      "dest": "src/vendor/lz4",
+      "content_sha256": "14ae9728d96b22c1208923a66134424a814d4d309bb11502368e6490eae989f9",
+      "files": [
+        {
+          "from": "lz4-aa4647fad575d01a874aaaadcdbe8e6a40e072f5/lib/LICENSE",
+          "to": "LICENSE"
+        },
+        {
+          "from": "lz4-aa4647fad575d01a874aaaadcdbe8e6a40e072f5/lib/lz4.c",
+          "to": "lz4.c"
+        },
+        {
+          "from": "lz4-aa4647fad575d01a874aaaadcdbe8e6a40e072f5/lib/lz4.h",
+          "to": "lz4.h"
+        }
+      ]
+    }
+  ]
+}

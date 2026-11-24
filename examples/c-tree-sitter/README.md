@@ -1,6 +1,6 @@
 # Tree-sitter C Binding Example
 
-Self-contained Zeo package binding vendored `tree-sitter` `v0.27.2` and
+Self-contained Zeo package binding `tree-sitter` `v0.27.2` and
 `tree-sitter-json` (`MIT`) without custom C wrapper functions.
 
 ## What this example demonstrates
@@ -19,19 +19,35 @@ Self-contained Zeo package binding vendored `tree-sitter` `v0.27.2` and
 
 ## Upstream provenance
 
-See [PROVENANCE.md](src/vendor/PROVENANCE.md),
-[tree-sitter LICENSE](src/vendor/tree-sitter/LICENSE), and
-[tree-sitter-json LICENSE](src/vendor/tree-sitter-json/LICENSE) for pinned
-commits, licenses, and minimal relative-include layout adaptations.
+The [vendor manifest](vendor.json) pins Tree-sitter v0.27.2 and its JSON grammar,
+records the six Unicode include adjustments, and fetches both MIT licenses
+and the Unicode license.
 
 ## Build, test, and run
+
+From the repository root with mise and Python 3.11 or newer:
+
+```sh
+mise run //examples/c-tree-sitter:fetch
+mise run //examples/c-tree-sitter:test
+mise run //examples/c-tree-sitter:run
+```
+
+The build, check, test, and run tasks fetch missing sources automatically.
+From this example directory, use `mise run fetch`, `mise run test`, or
+`mise run run`. If you invoke Zeo directly, run the fetch task first.
+
+### Manual commands
+
+Run these commands from this example directory with Zeo on your PATH. On
+Windows, use an x64 Developer PowerShell for Visual Studio.
 
 - **Windows PowerShell (x64 MSVC + LLVM libclang):**
   ```powershell
   $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
-  mise run toolchain -- zeo check package.toml --target app
-  mise run toolchain -- zeo test package.toml --target app
-  mise run toolchain -- zeo run package.toml --target app
+  zeo check package.toml --target app
+  zeo test package.toml --target app
+  zeo run package.toml --target app
   ```
 - **Linux / WSL Ubuntu (x64):**
   ```sh

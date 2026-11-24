@@ -21,11 +21,27 @@ Self-contained Zeo package binding the unmodified Lua `5.4.9` C library.
 
 ## Upstream provenance
 
-See [PROVENANCE.md](src/vendor/lua/PROVENANCE.md) and
-[LICENSE](src/vendor/lua/LICENSE) for upstream version, checksum, and MIT
-license details.
+The [vendor manifest](vendor.json) pins Lua 5.4.9 and verifies its archive and
+installed files. Fetching extracts the MIT license from Lua's documentation.
 
 ## Build, test, and run
+
+From the repository root with mise and Python 3.11 or newer:
+
+```sh
+mise run //examples/c-lua:fetch
+mise run //examples/c-lua:test
+mise run //examples/c-lua:run
+```
+
+The build, check, test, and run tasks fetch missing sources automatically.
+From this example directory, use `mise run fetch`, `mise run test`, or
+`mise run run`. If you invoke Zeo directly, run the fetch task first.
+
+### Manual commands
+
+Run these commands from this example directory with Zeo on your PATH. On
+Windows, use an x64 Developer PowerShell for Visual Studio.
 
 `c import` requires LLVM `libclang`. Set `LIBCLANG_PATH` if automatic discovery
 does not find it:
@@ -33,9 +49,9 @@ does not find it:
 - **Windows PowerShell (x64 MSVC):**
   ```powershell
   $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
-  mise run toolchain -- zeo check package.toml --target app
-  mise run toolchain -- zeo test package.toml --target app
-  mise run toolchain -- zeo run package.toml --target app
+  zeo check package.toml --target app
+  zeo test package.toml --target app
+  zeo run package.toml --target app
   ```
 - **Linux / WSL Ubuntu (x64):**
   ```sh

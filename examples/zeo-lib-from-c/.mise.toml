@@ -1,0 +1,23 @@
+[tasks.check]
+description = "Check the example"
+run = "python ../../scripts/zeo_example.py host-test check"
+
+[tasks.test]
+description = "Test the example"
+run = "python ../../scripts/zeo_example.py host-test"
+
+[tasks.run]
+description = "Run the example"
+run = "python ../../scripts/zeo_example.py host-test run"
+
+[tasks.build]
+description = "Build the example"
+run = "python ../../scripts/zeo_example.py host-test build"
+
+[tasks.fmt]
+description = "Format the Zeo sources"
+run = "python ../../scripts/zeo_example.py fmt"
+
+[tasks.clean]
+description = "Remove generated example files"
+run = "python ../../scripts/zeo_example.py clean"

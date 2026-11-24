@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "sources": [
+    {
+      "url": "https://github.com/nlohmann/json/archive/55f93686c01528224f448c19128836e7df245f72.tar.gz",
+      "archive_type": "tar.gz",
+      "dest": "src/vendor/nlohmann",
+      "content_sha256": "711f9ea9435130a41a28314cb497eb357ea0bac6177d9da2d3d6566b088339ef",
+      "files": [
+        {
+          "from": "json-55f93686c01528224f448c19128836e7df245f72/LICENSE.MIT",
+          "to": "LICENSE.MIT"
+        },
+        {
+          "from": "json-55f93686c01528224f448c19128836e7df245f72/single_include/nlohmann/json.hpp",
+          "to": "json.hpp"
+        }
+      ]
+    }
+  ]
+}

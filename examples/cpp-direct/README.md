@@ -1,8 +1,8 @@
 # Direct C++ Import Example (`pcg-cpp`)
 
 Self-contained Zeo package demonstrating direct `cpp import` without any
-handwritten `extern "C"` shim or `[cpp].sources`, wrapping vendored
-[`imneme/pcg-cpp`](src/vendor/pcg-cpp/PROVENANCE.md) (`MIT` / `Apache-2.0`).
+handwritten `extern "C"` shim or `[cpp].sources`, wrapping
+[`imneme/pcg-cpp` pinned in the vendor manifest](vendor.json) (`MIT` / `Apache-2.0`).
 
 ## What this example demonstrates
 
@@ -37,15 +37,32 @@ handwritten `extern "C"` shim or `[cpp].sources`, wrapping vendored
 
 ## Build, test, and run
 
+From the repository root with mise and Python 3.11 or newer:
+
+```sh
+mise run //examples/cpp-direct:fetch
+mise run //examples/cpp-direct:test
+mise run //examples/cpp-direct:run
+```
+
+The build, check, test, and run tasks fetch missing sources automatically.
+From this example directory, use `mise run fetch`, `mise run test`, or
+`mise run run`. If you invoke Zeo directly, run the fetch task first.
+
+### Manual commands
+
+Run these commands from this example directory with Zeo on your PATH. On
+Windows, use an x64 Developer PowerShell for Visual Studio.
+
 `cpp import` requires `libclang` (`LIBCLANG_PATH`) and a host C++17 compiler:
 
 - **Windows PowerShell (x64 MSVC + LLVM libclang):**
   ```powershell
   $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
-  mise run toolchain -- zeo check package.toml --target app
-  mise run toolchain -- zeo test package.toml --target app
-  mise run toolchain -- zeo run package.toml --target app
-  mise run toolchain -- zeo build package.toml --target app --timings
+  zeo check package.toml --target app
+  zeo test package.toml --target app
+  zeo run package.toml --target app
+  zeo build package.toml --target app --timings
   ```
 - **Linux / WSL Ubuntu (x64):**
   ```sh

@@ -24,18 +24,34 @@ through a reviewed `extern "C"` C++ wrapper compiled via `[cpp].sources`.
 
 ## Upstream provenance
 
-See [PROVENANCE.md](src/vendor/nlohmann/PROVENANCE.md) and
-[LICENSE.MIT](src/vendor/nlohmann/LICENSE.MIT) for upstream commit details and
-the MIT license.
+The [vendor manifest](vendor.json) pins nlohmann/json v3.12.0 and lists the
+single header and the upstream MIT license.
 
 ## Build, test, and run
+
+From the repository root with mise and Python 3.11 or newer:
+
+```sh
+mise run //examples/cpp-nlohmann-json:fetch
+mise run //examples/cpp-nlohmann-json:test
+mise run //examples/cpp-nlohmann-json:run
+```
+
+The build, check, test, and run tasks fetch missing sources automatically.
+From this example directory, use `mise run fetch`, `mise run test`, or
+`mise run run`. If you invoke Zeo directly, run the fetch task first.
+
+### Manual commands
+
+Run these commands from this example directory with Zeo on your PATH. On
+Windows, use an x64 Developer PowerShell for Visual Studio.
 
 - **Windows PowerShell (x64 MSVC + LLVM libclang):**
   ```powershell
   $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
-  mise run toolchain -- zeo check package.toml --target app
-  mise run toolchain -- zeo test package.toml --target app
-  mise run toolchain -- zeo run package.toml --target app
+  zeo check package.toml --target app
+  zeo test package.toml --target app
+  zeo run package.toml --target app
   ```
 - **Linux / WSL Ubuntu (x64):**
   ```sh

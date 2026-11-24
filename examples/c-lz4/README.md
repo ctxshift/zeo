@@ -20,11 +20,27 @@ Self-contained Zeo package binding the unmodified LZ4 `v1.11.1` library
 
 ## Upstream provenance
 
-See [PROVENANCE.md](src/vendor/lz4/PROVENANCE.md) and
-[LICENSE](src/vendor/lz4/LICENSE) for upstream commit details and the
-BSD-2-Clause license.
+The [vendor manifest](vendor.json) pins LZ4 v1.11.1 and lists the files fetched
+from upstream, including the BSD-2-Clause license.
 
 ## Build, test, and run
+
+From the repository root with mise and Python 3.11 or newer:
+
+```sh
+mise run //examples/c-lz4:fetch
+mise run //examples/c-lz4:test
+mise run //examples/c-lz4:run
+```
+
+The build, check, test, and run tasks fetch missing sources automatically.
+From this example directory, use `mise run fetch`, `mise run test`, or
+`mise run run`. If you invoke Zeo directly, run the fetch task first.
+
+### Manual commands
+
+Run these commands from this example directory with Zeo on your PATH. On
+Windows, use an x64 Developer PowerShell for Visual Studio.
 
 `c import` requires LLVM `libclang`. Set `LIBCLANG_PATH` if automatic discovery
 does not find it:
@@ -32,9 +48,9 @@ does not find it:
 - **Windows PowerShell (x64 MSVC):**
   ```powershell
   $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
-  mise run toolchain -- zeo check package.toml --target app
-  mise run toolchain -- zeo test package.toml --target app
-  mise run toolchain -- zeo run package.toml --target app
+  zeo check package.toml --target app
+  zeo test package.toml --target app
+  zeo run package.toml --target app
   ```
 - **Linux / WSL Ubuntu (x64):**
   ```sh

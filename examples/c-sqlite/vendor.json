@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "sources": [
+    {
+      "url": "https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip",
+      "archive_type": "zip",
+      "archive_sha256": "0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9",
+      "dest": "src/vendor/sqlite",
+      "content_sha256": "122d87d4dc238aba8faa2771d0b3a37bcb5426b8fcd643f1b027c69afbf0d57d",
+      "files": [
+        {
+          "from": "sqlite-amalgamation-3540100/sqlite3.c",
+          "to": "sqlite3.c"
+        },
+        {
+          "from": "sqlite-amalgamation-3540100/sqlite3.h",
+          "to": "sqlite3.h"
+        }
+      ]
+    }
+  ]
+}

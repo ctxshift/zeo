@@ -20,7 +20,23 @@ host executables against it.
 
 ## Build, test, and run
 
-### Windows x64 MSVC
+From the repository root with mise and Python 3.11 or newer:
+
+```sh
+mise run //examples/zeo-lib-from-c:test
+mise run //examples/zeo-lib-from-c:run
+```
+
+From this example directory, use `mise run test` or `mise run run`.
+The test task verifies and tests the Zeo library, then builds and runs all
+three hosts. The run task builds and runs the hosts.
+
+### Manual commands
+
+Run these commands from this example directory with Zeo on your PATH. On
+Windows, use an x64 Developer PowerShell for Visual Studio.
+
+#### Windows x64 MSVC
 
 ```powershell
 # 1. Verify and test the Zeo library package
@@ -31,21 +47,21 @@ zeo check package.toml --target packetlib_shared
 zeo test
 
 # 2. Build static and shared library outputs
-mise run toolchain -- zeo build package.toml --target packetlib -o build/packetlib.lib
-mise run toolchain -- zeo build package.toml --target packetlib_shared -o build/packetlib_shared.dll
+zeo build package.toml --target packetlib -o build/packetlib.lib
+zeo build package.toml --target packetlib_shared -o build/packetlib_shared.dll
 
 # 3. Compile, link, and run C and C++ hosts against the static library
-mise run toolchain -- cl /nologo /std:c11 /W4 /Iinclude /Fo:build/host_c.obj host/host_main.c build/packetlib.lib /Fe:build/host_c.exe
+cl /nologo /std:c11 /W4 /Iinclude /Fo:build/host_c.obj host/host_main.c build/packetlib.lib /Fe:build/host_c.exe
 .\build\host_c.exe
-mise run toolchain -- cl /nologo /std:c++17 /EHsc /W4 /Iinclude /Fo:build/host_cpp.obj host/host_main.cpp build/packetlib.lib /Fe:build/host_cpp.exe
+cl /nologo /std:c++17 /EHsc /W4 /Iinclude /Fo:build/host_cpp.obj host/host_main.cpp build/packetlib.lib /Fe:build/host_cpp.exe
 .\build\host_cpp.exe
 
 # 4. Link a C host against the DLL import library (keep packetlib_shared.dll beside host_c_shared.exe)
-mise run toolchain -- cl /nologo /std:c11 /W4 /Iinclude /Fo:build/host_c_shared.obj host/host_main.c build/packetlib_shared.lib /Fe:build/host_c_shared.exe
+cl /nologo /std:c11 /W4 /Iinclude /Fo:build/host_c_shared.obj host/host_main.c build/packetlib_shared.lib /Fe:build/host_c_shared.exe
 .\build\host_c_shared.exe
 ```
 
-### Linux / WSL Ubuntu x64
+#### Linux / WSL Ubuntu x64
 
 ```sh
 # 1. Verify and test the Zeo library package
