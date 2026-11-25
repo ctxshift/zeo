@@ -46,7 +46,8 @@ cpp_import_item = cpp_selection | "catch" cpp_name "as" name ";"
 cpp_selection   = ("macro" | "value") cpp_name ("as" name)? ";"
                   | cpp_name cpp_signature? ("as" name)? ";"
                   | cpp_name ("as" name)? "{" cpp_member+ "}" ;
-cpp_member      = cpp_member_name cpp_signature? ("as" name)? ";" ;
+cpp_member      = cpp_member_name cpp_signature? ("as" name)? ";"
+                  | cpp_member_template cpp_signature "as" name ";" ;
 cpp_signature   = "(" cpp_type_list? ")" "const"? ;
 cpp_type_list   = cpp_type ("," cpp_type)* ;
 cpp_member_name = name | "operator" cpp_operator ;
@@ -130,6 +131,9 @@ parameter type has a supported ABI. A sole `void` is equivalent to an empty
 list. A trailing `const` is valid only on instance methods. The parentheses in
 the operator name `operator()` come before any signature, as in
 `operator()() const as invoke;`.
+A `cpp_member_template` is an unqualified member name followed by explicit C++
+template arguments in angle brackets, as in `get<std::int64_t>() const as get_i64;`.
+The argument spelling follows the same rules as for templates in `cpp_name`.
 
 ## Type grammar
 

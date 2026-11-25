@@ -1,0 +1,53 @@
+use testing;
+
+test "reads signed and unsigned root integers" {
+    match read_integer("-42") {
+        Result.Ok(value) => { try testing.expect(value == -42); }
+        Result.Err(_) => { return Result.Err(1); }
+    }
+    match read_integer("9223372036854775807") {
+        Result.Ok(value) => { try testing.expect(value == 9_223_372_036_854_775_807); }
+        Result.Err(_) => { return Result.Err(1); }
+    }
+    return Result.Ok;
+}
+
+test "reports the C++ exception for malformed JSON" {
+    match read_integer("[") {
+        Result.Err(error) => {
+            match error {
+                ReadError.ParseError => { return Result.Ok; }
+                _ => {
+                }
+            }
+        }
+        Result.Ok(_) => {
+        }
+    }
+    return Result.Err(1);
+}
+
+test "rejects fractional and out-of-range numbers" {
+    match read_integer("1.5") {
+        Result.Err(error) => {
+            match error {
+                ReadError.ExpectedInteger => {
+                }
+                _ => { return Result.Err(1); }
+            }
+        }
+        _ => { return Result.Err(1); }
+    }
+    match read_integer("9223372036854775808") {
+        Result.Err(error) => {
+            match error {
+                ReadError.OutOfRange => { return Result.Ok; }
+                _ => {
+                }
+            }
+        }
+        Result.Ok(_) => {
+        }
+    }
+    return Result.Err(1);
+}

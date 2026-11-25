@@ -22,7 +22,7 @@ pub(super) fn select<'tu>(
         let (base, arguments) = template_id(segment)?;
         let matches = parents
             .into_iter()
-            .flat_map(|parent| parent.get_children())
+            .flat_map(lookup_children)
             .filter(|child| child.get_name().as_deref() == Some(base))
             .flat_map(|child| {
                 if let Some(arguments) = &arguments {
@@ -60,6 +60,19 @@ pub(super) fn select<'tu>(
             .collect();
     }
     Err("C++ selection must not be empty".into())
+}
+
+pub(super) fn lookup_children(parent: Entity<'_>) -> Vec<Entity<'_>> {
+    let mut children = parent.get_children();
+    let mut index = 0;
+    while index < children.len() {
+        let child = children[index];
+        if child.get_kind() == EntityKind::Namespace && child.is_inline_namespace() {
+            children.extend(child.get_children());
+        }
+        index += 1;
+    }
+    children
 }
 
 pub(super) fn split_top_level<'a>(text: &'a str, separator: &str) -> Result<Vec<&'a str>, String> {
@@ -737,6 +750,28 @@ fn select_member(
 ) -> Result<(), String> {
     let name = request.name.as_str();
     let qualified = format!("{}::{name}", class.name);
+    if let Some((base, _)) = name.split_once('<')
+        && base != "operator"
+        && let Some(signature) = &request.signature
+    {
+        let candidates = children
+            .iter()
+            .copied()
+            .filter(|child| {
+                child.get_kind() == EntityKind::FunctionTemplate
+                    && child.get_name().as_deref() == Some(base)
+            })
+            .collect::<Vec<_>>();
+        let mut function = probe.callable_template_overload(
+            &qualified,
+            Some(&class.name),
+            signature,
+            &candidates,
+        )?;
+        function.zeo_alias.clone_from(&request.alias);
+        class.methods.push(function);
+        return Ok(());
+    }
     if name == "new" && construction == Construction::Abstract {
         return Err(format!(
             "C++ class member '{qualified}' cannot construct an abstract class"
@@ -929,11 +964,19 @@ pub(super) fn function_prefix(
     name: &str,
     prefix: Option<&[Type<'_>]>,
 ) -> Result<Function, String> {
-    if entity.is_variadic() {
-        return Err(format!("C++ variadic function '{name}' is unsupported"));
-    }
     if unavailable(entity) {
         return Err(format!("C++ function '{name}' is deleted or unavailable"));
+    }
+    function_signature(entity, name, prefix)
+}
+
+pub(super) fn function_signature(
+    entity: Entity<'_>,
+    name: &str,
+    prefix: Option<&[Type<'_>]>,
+) -> Result<Function, String> {
+    if entity.is_variadic() {
+        return Err(format!("C++ variadic function '{name}' is unsupported"));
     }
     if entity.get_type().and_then(|ty| ty.get_ref_qualifier()) == Some(RefQualifier::RValue) {
         return Err(format!(

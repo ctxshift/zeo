@@ -160,7 +160,6 @@ pub(super) fn overload_call(
         return format!("new {}({arguments})", class.expect("constructor class"));
     }
     let instance = class.filter(|_| !function.static_method);
-    let member = name.rsplit("::").next().unwrap_or(name);
     let target = if class.is_none() && !name.starts_with("::") {
         format!("::{name}")
     } else {
@@ -184,7 +183,13 @@ pub(super) fn overload_call(
         return format!("static_cast<{result} (*)({params})>(&{target})({arguments})");
     }
     match instance {
-        Some(_) => format!("zcpp_self->{member}({arguments})"),
+        Some(class) => {
+            let member = name
+                .strip_prefix(class)
+                .and_then(|name| name.strip_prefix("::"))
+                .expect("qualified member name");
+            format!("zcpp_self->{member}({arguments})")
+        }
         None => format!("{target}({arguments})"),
     }
 }

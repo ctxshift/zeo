@@ -290,6 +290,29 @@ Zeo uses only the supplied parameter types for the binding ABI. Defaulted
 calls must resolve unambiguously in C++ and return a `Result` because evaluating
 a default argument can throw.
 
+To bind a concrete static or instance member template, give its explicit
+template arguments, parameter signature, and Zeo alias in a class block:
+
+```zeo
+cpp import native from "record.hpp" {
+    demo::Record as Record {
+        new;
+        make<int>(int) as from_int;
+        read<std::int64_t>() const as read_i64;
+    }
+}
+```
+
+Clang resolves a full parameter list through a typed function or member
+pointer. For an overloaded member template with arguments left to deduce,
+Zeo can use a concrete return type from the declaration to form the pointer
+type. When a selection omits trailing defaults, Clang checks the call
+with the supplied arguments. The generated adapter applies the existing ABI
+rules to the instantiated types and translates exceptions. Inline namespace
+members can be selected through their enclosing namespace.
+See the [direct JSON example](../examples/cpp-nlohmann-json/README.md#direct-root-integer-example)
+for a static template returning an owner and const templates reading scalars.
+
 Possible C++ exceptions become `Result<_, CppError>` with allocation failure,
 standard exception, and unknown exception cases. A verified `noexcept` call
 returns its value directly when the adapter itself cannot fail. If the adapter

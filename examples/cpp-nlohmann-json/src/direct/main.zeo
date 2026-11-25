@@ -1,0 +1,69 @@
+use intrinsic;
+
+cpp import json from "json.hpp" {
+    catch nlohmann::json::parse_error as ParseError;
+    nlohmann::json as Json {
+        new;
+        parse<const char*>(const char*, const char*) as parse_range;
+        is_number_integer;
+        is_number_unsigned;
+        get<std::int64_t>() const as get_signed;
+        get<std::uint64_t>() const as get_unsigned;
+    }
+}
+
+enum ReadError {
+    EmptyInput,
+    ParseError,
+    ExpectedInteger,
+    OutOfRange,
+    Cpp(json.CppError),
+}
+
+fn cpp_error(error: json.CppError) -> ReadError {
+    return match error {
+        json.CppError.ParseError => ReadError.ParseError,
+        _ => ReadError.Cpp(error),
+    };
+}
+
+fn read_integer(input: Text) -> Result<i64, ReadError> {
+    const bytes = intrinsic.text.bytes(input);
+    const length = intrinsic.mem.len(bytes);
+    if length == 0 {
+        return Result.Err(ReadError.EmptyInput);
+    }
+    const end = intrinsic.mem.subslice(bytes, length, 0);
+    // The iterator pair borrows the input only during parse. The returned JSON owns its data.
+    unsafe {
+        const document = try json.Json_parse_range(
+            intrinsic.mem.raw_slice(bytes),
+            intrinsic.mem.raw_slice(end),
+        ).map_err(cpp_error);
+        defer json.destroy(move document);
+        if !json.Json_is_number_integer(&document) {
+            return Result.Err(ReadError.ExpectedInteger);
+        }
+        if json.Json_is_number_unsigned(&document) {
+            const value = try json.Json_get_unsigned(&document).map_err(cpp_error);
+            return match intrinsic.num.exact(i64, value) {
+                Option.Some(integer) => Result.Ok(integer),
+                Option.None => Result.Err(ReadError.OutOfRange),
+            };
+        }
+        return json.Json_get_signed(&document).map_err(cpp_error);
+    }
+}
+
+fn main() -> i32 {
+    match read_integer("42") {
+        Result.Ok(value) => {
+            if value == 42 {
+                return 0;
+            }
+        }
+        Result.Err(_) => {
+        }
+    }
+    return 1;
+}

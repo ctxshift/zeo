@@ -725,12 +725,12 @@ fn cached_import_tracks_transitive_headers_and_corruption() {
         .path();
     let mut saved: CachedInspection =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved.schema, 10);
-    saved.schema = 9;
+    assert_eq!(saved.schema, super::inspect::INSPECTION_SCHEMA);
+    saved.schema -= 1;
     std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
     inspect_cached(&header, &names, &[], &cache).unwrap();
     let rebuilt: CachedInspection = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(rebuilt.schema, 10);
+    assert_eq!(rebuilt.schema, super::inspect::INSPECTION_SCHEMA);
     let payload: InspectionPayload = serde_json::from_str(&saved.payload).unwrap();
     assert!(payload.dependencies.contains_key(&included));
     std::fs::write(

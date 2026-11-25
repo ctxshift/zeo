@@ -1,11 +1,34 @@
 # `nlohmann/json` C++ Binding Example
 
-This Zeo package uses direct `cpp import` to bind the unmodified
-`nlohmann/json` v3.12.0 (MIT) through the header-only C++17 facade
-`src/native/json_bridge.hpp`. Zeo generates the native adapters. The package
-needs only C++ include directories and a language standard in `[cpp]`.
+This Zeo package uses `cpp import` with the unmodified `nlohmann/json` v3.12.0
+(MIT). The `direct` target selects declarations from `json.hpp`. The `app`
+target imports the header-only C++17 facade `src/native/json_bridge.hpp` for
+JSON Pointer queries, string extraction, and serialization.
 
-## What this example demonstrates
+## Direct root integer example
+
+From this example directory, fetch the pinned header with `mise run fetch`,
+then run these commands using Zeo on your PATH:
+
+```sh
+zeo check package.toml --target direct
+zeo run package.toml --target direct
+```
+
+The program selects `nlohmann::json::parse<const char*>` with the iterator-pair
+signature. The pointers bracket the input bytes for the duration of the call.
+Parsing returns an owned `Json` on success. The example defers
+`destroy(move document)` immediately, so every subsequent return releases it.
+The class block's `new` selection enables this owner and its destructor.
+The generated adapter maps the C++ parse exception to `CppError.ParseError`.
+
+The example checks the JSON number kind before reading a scalar with
+`get<std::int64_t>()` or `get<std::uint64_t>()`. Positive integers can be stored
+as unsigned, so it checks that the value fits in `i64` before converting. The
+tests cover signed and unsigned integers, a fractional number, unsigned
+overflow into `i64`, and malformed input.
+
+## Facade example
 
 - Structured `catch` entries map C++ exceptions to typed `JsonError` variants.
   With `capture what;`, `Document.parse_detailed` exposes the exception

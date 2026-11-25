@@ -104,6 +104,133 @@ fn runs_cpp_overloads_and_default_arity_bindings() {
 }
 
 #[test]
+fn binds_cpp_class_alias_and_concrete_member_templates() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("api.hpp"),
+        r"
+        namespace types { using Int = int; }
+        namespace demo { inline namespace version {
+            template<class T> struct Owner;
+            using IntOwner = Owner<int>;
+            inline int live_count = 0;
+            inline int live() noexcept { return live_count; }
+        } }
+        namespace demo { inline namespace version {
+            template<class T> struct Empty { Empty() = delete; };
+            template<> struct Empty<int> {};
+            using EmptyInt = Empty<int>;
+            template<class T> struct Owner {
+                T value;
+                explicit Owner(T n = 0) noexcept : value(n) { ++live_count; }
+                Owner(const Owner&) = delete;
+                ~Owner() noexcept { --live_count; }
+                template<class U> static Owner make(U n, int offset = 2) {
+                    if (n < 0) throw n;
+                    return Owner(n + offset);
+                }
+                bool ready() const noexcept { return value != 0; }
+                template<class U> static int pick(int) noexcept { return 42; }
+                template<class U> static int pick(const int&) noexcept { return 7; }
+                template<class Tag, class U> static int select(U) noexcept { return 42; }
+                template<class Tag, class U> static int select(const U&) noexcept { return 7; }
+                template<class Tag> static int zeo_cpp_exact(int) noexcept { return 42; }
+                template<class U> int exact(int) const & noexcept { return 42; }
+                template<class U> int exact(int, int = 0) const & noexcept { return 7; }
+                template<class R> R operator_value(int offset = 1) const & noexcept {
+                    return static_cast<R>(value + offset);
+                }
+            };
+        } }
+        ",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &source,
+        r#"
+        cpp import api from "api.hpp" {
+            demo::live;
+            demo::EmptyInt as Empty { new; }
+            demo::IntOwner as Owner {
+                new;
+                make<int>(int) as create;
+                ready;
+                pick<types::Int>(int) as pick;
+                select<int>(int) as select_value;
+                zeo_cpp_exact<int>(int) as exact_name;
+                exact<int>(int) const as exact;
+                operator_value<types::Int>() const as read_default;
+                operator_value<types::Int>(int) const as read_explicit;
+            }
+        }
+        fn read() -> Result<bool, api.CppError> {
+            unsafe {
+                const owner = try api.Owner_create(37);
+                defer api.destroy(move owner);
+                const empty = try api.Empty_new();
+                defer api.destroy(move empty);
+                const default = try api.Owner_read_default(&owner);
+                return Result.Ok(
+                    api.live() == 1 &&
+                    api.Owner_ready(&owner) &&
+                    default == 40 &&
+                    api.Owner_pick(0) == 42 &&
+                    api.Owner_select_value(0) == 42 &&
+                    api.Owner_exact_name(0) == 42 &&
+                    api.Owner_exact(&owner, 0) == 42 &&
+                    api.Owner_read_explicit(&owner, 3) == 42
+                );
+            }
+        }
+        fn main() -> i32 {
+            match read() {
+                Result.Ok(ok) => { if !ok { return 1; } }
+                _ => { return 1; }
+            }
+            unsafe {
+                if api.live() != 0 { return 2; }
+                match api.Owner_create(-1) {
+                    Result.Ok(owner) => { api.destroy(move owner); return 3; }
+                    Result.Err(error) => {
+                        match error {
+                            api.CppError.UnknownException => {}
+                            _ => { return 4; }
+                        }
+                    }
+                }
+                if api.live() != 0 { return 5; }
+            }
+            return 0;
+        }
+        "#,
+    )
+    .unwrap();
+    let output = work
+        .0
+        .join(format!("member-templates{}", std::env::consts::EXE_SUFFIX));
+    for command in ["check", "emit-c", "build"] {
+        let mut invocation = common::zeo_bin();
+        invocation.arg(command).arg(&source);
+        match command {
+            "emit-c" => {
+                invocation.arg("-o").arg(work.0.join("out.c"));
+            }
+            "build" => {
+                invocation.arg("-o").arg(&output);
+            }
+            _ => {}
+        }
+        let result = invocation.output().unwrap();
+        if String::from_utf8_lossy(&result.stderr).contains("requires libclang") {
+            return;
+        }
+        success(&result);
+    }
+    assert_eq!(Command::new(output).status().unwrap().code(), Some(0));
+}
+
+#[test]
 fn reports_cpp_overload_errors_before_codegen() {
     let work = Workspace::new("zeo-interop");
     common::write_source(

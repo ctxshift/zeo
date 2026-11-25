@@ -241,7 +241,16 @@ impl Parser {
         let open = self.expect("{")?;
         let mut members = Vec::new();
         while !self.at("}") && !self.at("") {
-            let mut name = self.name()?;
+            let template = self.tokens[self.index].text != "operator"
+                && self
+                    .tokens
+                    .get(self.index + 1)
+                    .is_some_and(|token| token.text == "<");
+            let mut name = if template {
+                self.cpp_template_name(true)?
+            } else {
+                self.name()?
+            };
             let operator = name.text == "operator";
             if operator {
                 let symbol = self.take();
@@ -312,6 +321,13 @@ impl Parser {
                 }
             }
             let signature = self.cpp_signature()?;
+            if template && (name.text.starts_with("new<") || signature.is_none()) {
+                return Err(Diagnostic::new(
+                    name.offset,
+                    "C++ member template selection requires a method name and a signature",
+                )
+                .end(name.end));
+            }
             if name.text == "new" && signature.as_ref().is_some_and(|sig| sig.const_method) {
                 return Err(
                     Diagnostic::new(name.offset, "C++ constructors cannot specify const")
@@ -321,10 +337,14 @@ impl Parser {
             let alias = if self.at("as") {
                 self.take();
                 Some(self.name()?)
-            } else if operator {
+            } else if operator || template {
                 return Err(Diagnostic::new(
                     name.offset,
-                    "C++ operator selection requires an alias",
+                    if operator {
+                        "C++ operator selection requires an alias"
+                    } else {
+                        "C++ member template selection requires an alias"
+                    },
                 )
                 .end(name.end));
             } else {
@@ -441,6 +461,10 @@ impl Parser {
     }
 
     fn cpp_name(&mut self) -> Result<Token> {
+        self.cpp_template_name(false)
+    }
+
+    fn cpp_template_name(&mut self, member: bool) -> Result<Token> {
         let mut name = self.tokens[self.index].clone();
         if !name
             .text
@@ -492,6 +516,9 @@ impl Parser {
             }
             name.text.push_str(&token.text);
             name.end = token.end;
+            if member && depth == 0 && matches!(token.text.as_str(), ">" | ">>") {
+                break;
+            }
         }
         if depth != 0 {
             return Err(Diagnostic::new(name.offset, "unclosed '<' in C++ name").end(name.end));

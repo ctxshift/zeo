@@ -12,3 +12,7 @@ language-standard = "c++17"
 [targets.app]
 kind = "executable"
 root-module = "app"
+
+[targets.direct]
+kind = "executable"
+root-module = "direct"
