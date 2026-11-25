@@ -1,6 +1,33 @@
 use super::{Workspace, instantiate};
 
 #[test]
+fn direct_wasm_reads_a_matched_optional_reference_parameter() {
+    let source = r"
+struct Record { value: i32 }
+fn read(opt: Option<&Record>) -> i32 {
+    return match opt {
+        Option.Some(item) => item.value,
+        Option.None => -1,
+    };
+}
+export C fn observed(value: i32) -> i32 {
+    const record = Record { value: value };
+    if value == 0 { return read(Option.None); }
+    return read(Option.Some(&record));
+}
+";
+    for checks in [true, false] {
+        let workspace = Workspace::new("direct-wasm-optional-reference");
+        let (mut store, _, instance) = instantiate(&workspace, source, "direct-wasm", checks);
+        let observed = instance
+            .get_typed_func::<i32, i32>(&store, "observed")
+            .unwrap();
+        assert_eq!(observed.call(&mut store, 0).unwrap(), -1);
+        assert_eq!(observed.call(&mut store, 42).unwrap(), 42);
+    }
+}
+
+#[test]
 fn direct_wasm_returns_and_matches_aligned_enum_payloads() {
     let source = r"
 enum Event { Idle, Data { seq: u8, ticks: i64 } }

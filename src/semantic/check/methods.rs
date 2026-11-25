@@ -2,7 +2,6 @@ use super::{
     Arm, Checker, Diagnostic, DispatchBinding, E, Expression, ExpressionKind, Integer, Result,
     Statement, Token, Type, declarations::Signature, syntax,
 };
-use std::collections::BTreeSet;
 
 impl Checker<'_> {
     pub(super) fn map_err_receiver(
@@ -169,33 +168,50 @@ impl Checker<'_> {
             });
         }
         let loan = if self.types.carries_borrow(ty) {
-            let retain_success_origin = self.types.carries_borrow(success);
-            let retain_error_origin =
-                self.types.carries_borrow(mapped_error) && mapped_error_borrows_input;
-            let retained = if retain_success_origin || retain_error_origin {
-                let source = self
-                    .reference_origin(&receiver)
-                    .expect("mapped Result input origin");
-                let origins = source
-                    .origins
-                    .into_iter()
-                    .map(|mut origin| {
-                        origin.opaque |= retain_error_origin;
-                        origin
-                    })
-                    .collect();
-                let mut ancestors = source.ancestors;
-                ancestors.insert(source.id);
-                let preserve_exclusive = (retain_success_origin
-                    && (self.types.exclusive_reference(success)
-                        || self.types.owns_borrowed_resource(success)))
-                    || (retain_error_origin
-                        && (self.types.exclusive_reference(mapped_error)
-                            || self.types.owns_borrowed_resource(mapped_error)));
-                self.loan_for_returned_origins(origins, preserve_exclusive, ancestors)
+            let source = if self.types.carries_borrow(receiver.ty) {
+                Some(self.reference_origin(&receiver).ok_or_else(|| {
+                    Diagnostic::new(
+                        value.token.offset,
+                        "mapped Result input has no borrow origin",
+                    )
+                })?)
             } else {
-                self.new_loan(Vec::new(), false, BTreeSet::new())
+                None
             };
+            let ok = self
+                .types
+                .carries_borrow(success)
+                .then(|| self.variant_field_loan(&receiver, 0, 0, success))
+                .flatten();
+            let err = if self.types.carries_borrow(mapped_error)
+                && mapped_error_borrows_input
+                && let Some(mut err) = self.variant_field_loan(&receiver, 1, 0, error)
+            {
+                err.ancestors.insert(err.id);
+                let origins = err.origins.iter().cloned().map(|mut origin| {
+                    origin.opaque = true;
+                    origin
+                });
+                let exclusive = self.types.exclusive_reference(mapped_error)
+                    || self.types.owns_borrowed_resource(mapped_error);
+                let mapped = self.loan_for_returned_origins(
+                    origins.collect(),
+                    exclusive,
+                    err.ancestors.clone(),
+                );
+                self.record_derived_loans(mapped.id, vec![err]);
+                Some(mapped)
+            } else {
+                None
+            };
+            let loans = ok.iter().chain(err.iter()).cloned().collect();
+            let mut retained = self.combine_loans(loans, false);
+            if let Some(source) = source {
+                retained.ancestors.insert(source.id);
+            }
+            self.variant_loans
+                .insert(retained.id, vec![vec![ok], vec![err]]);
+            self.derived_loans.remove(&retained.id);
             Some(retained)
         } else {
             None

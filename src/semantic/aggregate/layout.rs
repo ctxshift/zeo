@@ -211,7 +211,7 @@ impl Types {
                                     .iter()
                                     .map(|e| self.resolve(project, *record_file, e))
                                     .collect::<Result<_>>()?;
-                                Some(self.tuple(elements, name)?)
+                                Some(self.variant_tuple(elements, name)?)
                             }
                             crate::syntax::Payload::Record(fields) => {
                                 let shape = self.record_shape(project, *record_file, fields)?;

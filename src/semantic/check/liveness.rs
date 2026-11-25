@@ -39,7 +39,7 @@ pub(super) fn loop_header(
     outer: &[LoopNames],
 ) -> Names {
     let mut header = after.clone();
-    expression(ctx, condition, &mut header);
+    expression_with_loops(ctx, condition, &mut header, outer);
     let mut loops = outer.to_vec();
     loops.push(LoopNames {
         label: label.map(str::to_owned),

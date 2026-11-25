@@ -276,8 +276,12 @@ impl Types {
         for &ty in &elements {
             self.value_type(ty, token)?;
         }
+        Ok(self.tuple_shape(elements))
+    }
+
+    fn tuple_shape(&mut self, elements: Vec<Type>) -> Type {
         let shape = Shape::Tuple(elements);
-        Ok(self.insert(&serde_json::to_vec(&shape).unwrap(), shape))
+        self.insert(&serde_json::to_vec(&shape).unwrap(), shape)
     }
 
     pub fn array(&mut self, element: Type, length: usize, token: &Token) -> Result<Type> {
@@ -459,13 +463,17 @@ impl Types {
         self.insert(&serde_json::to_vec(&shape).unwrap(), shape)
     }
 
+    pub(super) fn variant_tuple(&mut self, elements: Vec<Type>, token: &Token) -> Result<Type> {
+        for &ty in &elements {
+            if !self.is_reference(ty) {
+                self.value_type(ty, token)?;
+            }
+        }
+        Ok(self.tuple_shape(elements))
+    }
+
     pub fn optional(&mut self, element: Type, token: &Token) -> Result<Type> {
-        let payload = if self.is_reference(element) {
-            let shape = Shape::Tuple(vec![element]);
-            self.insert(&serde_json::to_vec(&shape).unwrap(), shape)
-        } else {
-            self.tuple(vec![element], token)?
-        };
+        let payload = self.variant_tuple(vec![element], token)?;
         let shape = Shape::Enumeration {
             kind: EnumerationKind::Option,
             variants: vec![
@@ -535,7 +543,7 @@ impl Types {
             let payload = if ty == Type::Void {
                 None
             } else {
-                Some(self.tuple(vec![ty], token)?)
+                Some(self.variant_tuple(vec![ty], token)?)
             };
             variants.push(Variant {
                 name: name.into(),

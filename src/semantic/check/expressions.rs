@@ -240,7 +240,7 @@ impl Checker<'_> {
                         "deferred code must handle errors locally; try cannot propagate",
                     ));
                 }
-                let (inner, ty) =
+                let (inner, ty, error_loan) =
                     if let Some((_, expected_error)) = self.types.result_parts(self.result) {
                         let inner_expected = expected
                             .map(|ty| self.types.result(ty, expected_error, &value.token))
@@ -250,7 +250,15 @@ impl Checker<'_> {
                             Diagnostic::new(offset, "try requires a Result value")
                         })?;
                         self.require(error, expected_error, value.span())?;
-                        (inner, ty)
+                        let error_loan = if self.types.carries_borrow(error) {
+                            self.variant_field_loan(&inner, 1, 0, error)
+                        } else {
+                            None
+                        };
+                        if let Some(loan) = &error_loan {
+                            self.check_return_loan(loan, offset)?;
+                        }
+                        (inner, ty, error_loan)
                     } else if self.types.option_parts(self.result).is_some() {
                         let inner_expected = expected
                             .map(|ty| self.types.optional(ty, &value.token))
@@ -259,7 +267,7 @@ impl Checker<'_> {
                         let ty = self.types.option_parts(inner.ty).ok_or_else(|| {
                             Diagnostic::new(offset, "try requires an Option value")
                         })?;
-                        (inner, ty)
+                        (inner, ty, None)
                     } else {
                         return Err(Diagnostic::new(
                             offset,
@@ -288,10 +296,13 @@ impl Checker<'_> {
                 // expression; the successful payload does not exist on Err/None.
                 let temporary_loans = std::mem::take(&mut self.temporary_loans);
                 let protected_loans = std::mem::take(&mut self.protected_loans);
-                let cleanup = self.exit_cleanup(0, true)?;
+                self.protected_loans.extend(error_loan);
+                let cleanup = self.exit_cleanup(0, true).and_then(|body| {
+                    self.check_exit_obligations(0)?;
+                    Ok(body)
+                });
                 self.temporary_loans = temporary_loans;
                 self.protected_loans = protected_loans;
-                self.check_exit_obligations(0)?;
                 self.flow = state;
                 self.borrowed = borrowed;
                 (
@@ -299,7 +310,7 @@ impl Checker<'_> {
                     ExpressionKind::Try(
                         Box::new(inner),
                         self.result,
-                        cleanup,
+                        cleanup?,
                         self.test_entry.then(|| {
                             let label =
                                 self.project.sources[self.file].label(offset, "test failure");
@@ -821,16 +832,8 @@ impl Checker<'_> {
                     {
                         self.check_local_lifetime(&declared, &checked)?;
                     }
-                    let combined = if path.is_empty() {
-                        loan
-                    } else if let Some(existing) = self.borrowed.get(&binding.id).cloned() {
-                        self.combine_loans(
-                            vec![existing, loan],
-                            self.types.exclusive_reference(binding.ty),
-                        )
-                    } else {
-                        loan
-                    };
+                    let existing = self.borrowed.get(&binding.id).cloned();
+                    let combined = self.update_field_loan(binding.ty, existing, &path, loan);
                     self.borrowed.insert(binding.id, combined);
                     self.active_bindings.insert(binding.id);
                 }

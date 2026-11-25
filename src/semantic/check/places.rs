@@ -171,24 +171,29 @@ impl Checker<'_> {
             .ok_or_else(|| Diagnostic::new(offset, "dereference requires a checked reference"))?;
         let mut loan = self
             .reference_origin(&inner)
-            .expect("checked dereference origin");
+            .ok_or_else(|| Diagnostic::new(offset, "reference has no valid origin"))?;
         if !mutable {
-            loan.mutable = false;
-            for origin in &mut loan.origins {
-                origin.shared = true;
-            }
+            loan.make_shared();
         }
-        let (binding, path, dynamic) = if let Some(first) = loan.origins.first() {
-            let (id, parameter) = match first.root {
+        let storage = loan.origins.iter().find_map(|origin| {
+            let (id, parameter) = match origin.root {
                 borrow::Root::Local(id) => (id, false),
                 borrow::Root::Parameter(id) => (id, true),
                 borrow::Root::Static(id) => (statics::binding_id(id), false),
+                borrow::Root::LoopPayload { .. } => return None,
             };
+            Some((id, parameter, origin))
+        });
+        let (binding, path, dynamic) = if let Some((id, parameter, first)) = storage {
             let mut binding = self
                 .binding_by_id(id)
                 .ok_or_else(|| Diagnostic::new(offset, "borrow outlives its local storage"))?;
             if parameter {
-                binding.ty = self.types.reference_parts(binding.ty).unwrap().0;
+                // A parameter origin can also represent a borrow stored in a payload.
+                binding.ty = self
+                    .types
+                    .reference_parts(binding.ty)
+                    .map_or(ty, |(inner, _)| inner);
             }
             (
                 binding,
@@ -354,10 +359,7 @@ impl Checker<'_> {
             let inner = self.reference_value(place.expression)?;
             place = self.deref_checked_expr(inner, offset)?;
             if !prior_mutable && let Some(loan) = &mut place.borrowed {
-                loan.mutable = false;
-                for origin in &mut loan.origins {
-                    origin.shared = true;
-                }
+                loan.make_shared();
             }
         }
         Ok(place)

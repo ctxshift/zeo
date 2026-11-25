@@ -437,7 +437,7 @@ are rejected. Static fields and array indices can be borrowed independently;
 dynamic indices conservatively overlap the entire indexed storage. A parent
 exclusive reference remains unavailable while a conflicting child is live.
 
-Zeo supports references in parameters, returns, and `const` or `var` locals (including rebinding `var` references and `Slice`/`SliceMut`/`Text` views across branches and loops with escape and conflict checks). `Option`, `struct`, `enum`, and tuples can store `Slice`, `SliceMut`, and `Text` borrows; storing raw `&T`/`&mut T` references inside aggregates and nested reference types remain unsupported. Assignment through a reference currently accepts plain values; replacing resource owners or pending Results requires a future explicit replacement operation.
+Zeo supports references in parameters, returns, and `const` or `var` locals (including rebinding `var` references and `Slice`/`SliceMut`/`Text` views across branches and loops with escape and conflict checks). `Option`, `struct`, `enum`, and tuples can store `Slice`, `SliceMut`, and `Text` borrows. `Option`, `Result`, and tuple enum variants also accept `&T` and `&mut T` payloads. Direct storage of references in other aggregates and nested reference types remain unsupported. Assignment through a reference currently accepts plain values; replacing resource owners or pending Results requires a future explicit replacement operation.
 
 ## Memory and typed regions
 

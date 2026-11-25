@@ -184,6 +184,7 @@ pub struct State {
     pending_results: BTreeMap<usize, FieldMask>,
     owners: BTreeMap<usize, FieldMask>,
     moved: BTreeMap<usize, FieldMask>,
+    wholly_moved: BTreeSet<usize>,
 }
 
 impl State {
@@ -199,6 +200,7 @@ impl State {
     }
     pub fn initialize(&mut self, root: usize, path: &[usize], ty: Type, types: &Types) {
         self.store_result(root, path, ty, types);
+        self.wholly_moved.remove(&root);
         if let Some(moved) = self.moved.get_mut(&root) {
             moved.set(path, false);
         }
@@ -254,6 +256,11 @@ impl State {
             possible: combine(&self.possible, &other.possible, true),
             owners: merge_pending(&self.owners, &other.owners),
             moved: merge_pending(&self.moved, &other.moved),
+            wholly_moved: self
+                .wholly_moved
+                .intersection(&other.wholly_moved)
+                .copied()
+                .collect(),
             pending_results: merge_pending(&self.pending_results, &other.pending_results),
         }
     }
@@ -306,11 +313,18 @@ impl State {
     }
 
     pub fn move_out(&mut self, root: usize, path: &[usize]) {
+        if path.is_empty() {
+            self.wholly_moved.insert(root);
+        }
         self.moved.entry(root).or_default().set(path, true);
         if let Some(owner) = self.owners.get_mut(&root) {
             owner.set(path, false);
         }
         self.handle_result(root, path);
+    }
+
+    pub fn is_wholly_moved(&self, root: usize) -> bool {
+        self.wholly_moved.contains(&root)
     }
 
     pub fn has_new_owner(&self, before: &Self, root: usize, ty: Type, types: &Types) -> bool {

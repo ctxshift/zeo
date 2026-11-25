@@ -142,7 +142,10 @@ impl Lowerer<'_> {
             }
             return self.frame_address(slot);
         }
-        if let Some(payload) = payload {
+        if let Some(mut payload) = payload {
+            while let E::Reference(value, _) = &payload.kind {
+                payload = value;
+            }
             let E::Aggregate(fields) = &payload.kind else {
                 return Err("unsupported direct-wasm variant payload".into());
             };

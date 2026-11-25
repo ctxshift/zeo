@@ -2,7 +2,7 @@ use crate::arithmetic::convert::{Mode, Number, Rounding};
 use crate::arithmetic::integer::Integer;
 use crate::project::{Project, symbol};
 use crate::syntax::Visibility;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod borrow;
 mod borrow_scopes;
@@ -25,6 +25,7 @@ mod interop;
 mod ir;
 mod lifetimes;
 mod liveness;
+mod loop_payloads;
 mod map;
 mod memory;
 mod methods;
@@ -74,6 +75,7 @@ struct Loop {
     id: usize,
     label: Option<String>,
     targeted: bool,
+    accepts_control: bool,
     live: liveness::LoopNames,
     locals: usize,
     cleanup_depth: usize,
@@ -84,6 +86,8 @@ struct Loop {
     break_borrowed: Vec<HashMap<usize, borrow::Loan>>,
     continue_borrowed: Vec<HashMap<usize, borrow::Loan>>,
     accesses: Vec<borrow::LoopAccess>,
+    returned_loans: Vec<(borrow::Loan, usize)>,
+    payload_sources: BTreeMap<usize, Vec<loop_payloads::PayloadSource>>,
 }
 
 struct Checker<'a> {
@@ -110,6 +114,10 @@ struct Checker<'a> {
     flow: flow::State,
     borrowed: HashMap<usize, borrow::Loan>,
     loans: HashMap<usize, borrow::Loan>,
+    variant_loans: HashMap<usize, Vec<Vec<Option<borrow::Loan>>>>,
+    field_loans: HashMap<usize, Vec<Option<borrow::Loan>>>,
+    joined_loans: HashMap<usize, Vec<borrow::Loan>>,
+    derived_loans: HashMap<usize, Vec<borrow::Loan>>,
     next_loan: usize,
     active_bindings: std::collections::BTreeSet<usize>,
     live_names: liveness::Names,
@@ -126,7 +134,6 @@ struct Checker<'a> {
     deferred_moves: Vec<ownership::Move>,
     lifetimes: lifetimes::Contract,
     binding_lifetimes: HashMap<usize, syntax::TypeExpr>,
-    pending_loop_accesses: Vec<Vec<borrow::LoopAccess>>,
 }
 
 pub fn check(project: &Project) -> std::result::Result<Program, crate::diagnostics::Failure> {

@@ -153,7 +153,12 @@ impl Checker<'_> {
         let mut returns = false;
         let mut exit_state = None;
         let continuation = self.live_names.clone();
-        let loop_frames: Vec<_> = self.loops.iter().map(|frame| frame.live.clone()).collect();
+        let loop_frames: Vec<_> = self
+            .loops
+            .iter()
+            .filter(|frame| frame.accepts_control)
+            .map(|frame| frame.live.clone())
+            .collect();
         let liveness = self.liveness_ctx();
         let mut after_statements = continuation.clone();
         if let Some(tail) = tail {
@@ -360,7 +365,7 @@ impl Checker<'_> {
                     let after_loop = self.live_names.clone();
                     let label_text = label.as_ref().map(|token| token.text.clone());
                     let outer_frames: Vec<_> =
-                        self.loops.iter().map(|frame| frame.live.clone()).collect();
+                        self.loops.iter().filter(|frame| frame.accepts_control).map(|frame| frame.live.clone()).collect();
                     let header = liveness::loop_header(
                         self.liveness_ctx(),
                         label_text.as_deref(),
@@ -370,71 +375,71 @@ impl Checker<'_> {
                         &outer_frames,
                     );
                     let before_condition = self.flow.clone();
-                    self.pending_loop_accesses.push(Vec::new());
-                    let condition_result = self.condition(condition);
-                    let condition_accesses = self.pending_loop_accesses.pop().unwrap();
-                    let condition = condition_result?;
-                    if let Some(binding) = self
-                        .scopes
-                        .iter()
-                        .flat_map(|scope| scope.values())
-                        .filter(|binding| {
-                            self.flow.has_new_move(
-                                &before_condition,
-                                binding.id,
-                                binding.ty,
-                                self.types,
-                            )
-                        })
-                        .min_by_key(|binding| binding.offset)
-                    {
-                        return Err(Diagnostic::new(binding.offset, "loop condition cannot consume an outer resource; use a loop body with explicit break"));
-                    }
-                    let before = self.flow.clone();
                     let before_borrowed = self.borrowed.clone();
                     let loop_id = self.next_loop_id;
                     self.next_loop_id += 1;
+                    let entry_borrowed = self.loop_entry_loans();
                     self.loops.push(Loop {
                         id: loop_id,
                         label: label_text.clone(),
                         targeted: false,
+                        accepts_control: false,
                         live: liveness::LoopNames { label: label_text, on_break: after_loop.clone(), on_continue: header.clone() },
                         locals: self.next_local,
                         cleanup_depth: self.cleanups.len(),
                         scope_depth: self.scopes.len(),
-                        entry: before.clone(),
+                        entry: before_condition.clone(),
                         breaks: Vec::new(),
-                        before_borrowed: before_borrowed.clone(),
+                        before_borrowed: entry_borrowed,
                         break_borrowed: Vec::new(),
                         continue_borrowed: Vec::new(),
-                        accesses: condition_accesses,
+                        accesses: Vec::new(),
+                        returned_loans: Vec::new(),
+                        payload_sources: std::collections::BTreeMap::new(),
                     });
                     self.live_names = header;
-                    let (body, exits) = self.block(body)?;
+                    let checked = (|| {
+                        let condition = self.condition(condition)?;
+                        if let Some(binding) = self
+                            .scopes
+                            .iter()
+                            .flat_map(|scope| scope.values())
+                            .filter(|binding| {
+                                self.flow.has_new_move(
+                                    &before_condition,
+                                    binding.id,
+                                    binding.ty,
+                                    self.types,
+                                )
+                            })
+                            .min_by_key(|binding| binding.offset)
+                        {
+                            return Err(Diagnostic::new(binding.offset, "loop condition cannot consume an outer resource; use a loop body with explicit break"));
+                        }
+                        let before = self.flow.clone();
+                        let frame = self.loops.last_mut().expect("checked while condition");
+                        frame.break_borrowed.push(self.borrowed.clone());
+                        frame.entry = before.clone();
+                        frame.accepts_control = true;
+                        let (body, exits) = self.block(body)?;
+                        if !exits {
+                            self.check_loop_obligations(self.loops.len() - 1)?;
+                        }
+                        self.finish_loop_borrows(!exits, condition_offset)?;
+                        Ok((condition, before, body, exits))
+                    })();
                     self.live_names = after_loop;
-                    if !exits {
-                        self.check_loop_obligations(self.loops.len() - 1)?;
-                        self.check_loop_borrows(condition_offset)?;
-                    }
-                    let continue_count = self.loops.last().unwrap().continue_borrowed.len();
-                    for index in 0..continue_count {
-                        let snapshot = self.loops.last().unwrap().continue_borrowed[index].clone();
-                        self.check_loop_borrows_for(condition_offset, &snapshot)?;
-                    }
-                    let frame = self.loops.pop().unwrap();
+                    let frame = self.loops.pop().expect("checked while loop");
+                    let (condition, before, body, exits) = match checked {
+                        Ok(checked) => checked,
+                        Err(err) => {
+                            self.borrowed = before_borrowed;
+                            return Err(err);
+                        }
+                    };
                     self.flow = if exits { before } else { before.merge(&self.flow) };
                     for exit in frame.breaks { self.flow = self.flow.merge(&exit); }
-                    let mut borrowed_branches = frame.break_borrowed;
-                    borrowed_branches.extend(frame.continue_borrowed);
-                    if !exits {
-                        borrowed_branches.push(self.borrowed.clone());
-                    }
-                    if borrowed_branches.is_empty() {
-                        self.borrowed = before_borrowed;
-                    } else {
-                        borrowed_branches.push(before_borrowed);
-                        self.merge_borrowed(&borrowed_branches);
-                    }
+                    self.merge_borrowed(&frame.break_borrowed);
                     Statement::While { id: frame.id, targeted: frame.targeted, condition, body }
                 }
                 S::For {
@@ -449,7 +454,7 @@ impl Checker<'_> {
                     let after_loop = self.live_names.clone();
                     let label_text = label.as_ref().map(|token| token.text.clone());
                     let outer_frames: Vec<_> =
-                        self.loops.iter().map(|frame| frame.live.clone()).collect();
+                        self.loops.iter().filter(|frame| frame.accepts_control).map(|frame| frame.live.clone()).collect();
                     let header = liveness::for_header(
                         self.liveness_ctx(),
                         label_text.as_deref(),
@@ -492,10 +497,12 @@ impl Checker<'_> {
                         .initialize(var_id, &[], start_expr.ty, self.types);
                     let loop_id = self.next_loop_id;
                     self.next_loop_id += 1;
+                    let entry_borrowed = self.loop_entry_loans();
                     self.loops.push(Loop {
                         id: loop_id,
                         label: label_text.clone(),
                         targeted: false,
+                        accepts_control: true,
                         live: liveness::LoopNames {
                             label: label_text,
                             on_break: after_loop.clone(),
@@ -506,10 +513,12 @@ impl Checker<'_> {
                         scope_depth: self.scopes.len(),
                         entry: before.clone(),
                         breaks: Vec::new(),
-                        before_borrowed: before_borrowed.clone(),
+                        before_borrowed: entry_borrowed,
                         break_borrowed: Vec::new(),
                         continue_borrowed: Vec::new(),
                         accesses: Vec::new(),
+                        returned_loans: Vec::new(),
+                        payload_sources: std::collections::BTreeMap::new(),
                     });
                     self.live_names = header;
                     let body_result = self.block(body);
@@ -525,14 +534,8 @@ impl Checker<'_> {
                     };
                     if !exits {
                         self.check_loop_obligations(self.loops.len() - 1)?;
-                        self.check_loop_borrows(loop_offset)?;
                     }
-                    let continue_count = self.loops.last().unwrap().continue_borrowed.len();
-                    for index in 0..continue_count {
-                        let snapshot =
-                            self.loops.last().unwrap().continue_borrowed[index].clone();
-                        self.check_loop_borrows_for(loop_offset, &snapshot)?;
-                    }
+                    self.finish_loop_borrows(!exits, loop_offset)?;
                     let frame = self.loops.pop().unwrap();
                     self.scopes.pop();
                     self.borrowed.remove(&var_id);
@@ -572,17 +575,18 @@ impl Checker<'_> {
                     let target_idx = if let Some(lbl) = label {
                         let pos = self.loops[self.loop_boundary..]
                             .iter()
-                            .rposition(|frame| frame.label.as_deref() == Some(lbl.text.as_str()))
+                            .rposition(|frame| frame.accepts_control && frame.label.as_deref() == Some(lbl.text.as_str()))
                             .ok_or_else(|| {
                                 Diagnostic::new(lbl.offset, format!("undeclared loop label '{}'", lbl.text))
                                     .end(lbl.end)
                             })?;
                         self.loop_boundary + pos
                     } else {
-                        if self.loops.len() == self.loop_boundary {
-                            return Err(Diagnostic::new(token.offset, "loop control outside a loop"));
-                        }
-                        self.loops.len() - 1
+                        self.loops[self.loop_boundary..]
+                            .iter()
+                            .rposition(|frame| frame.accepts_control)
+                            .map(|pos| self.loop_boundary + pos)
+                            .ok_or_else(|| Diagnostic::new(token.offset, "loop control outside a loop"))?
                     };
                     exits = true;
                     let depth = self.loops[target_idx].cleanup_depth;
@@ -602,7 +606,7 @@ impl Checker<'_> {
                         let borrowed = self.borrowed.clone();
                         self.loops[target_idx].continue_borrowed.push(borrowed);
                     }
-                    let needs_label = label.is_some() || (is_break && self.dispatch_depth > 0);
+                    let needs_label = label.is_some() || target_idx + 1 != self.loops.len() || (is_break && self.dispatch_depth > 0);
                     let jump_id = if needs_label {
                         self.loops[target_idx].targeted = true;
                         Some(self.loops[target_idx].id)
@@ -717,7 +721,12 @@ impl Checker<'_> {
         let mut after_borrowed: Vec<HashMap<usize, borrow::Loan>> = Vec::new();
         let mut result_ty: Option<Type> = None;
         let mut result = Vec::new();
-        let loop_frames: Vec<_> = self.loops.iter().map(|frame| frame.live.clone()).collect();
+        let loop_frames: Vec<_> = self
+            .loops
+            .iter()
+            .filter(|frame| frame.accepts_control)
+            .map(|frame| frame.live.clone())
+            .collect();
 
         if let Type::Integer(int) = checked.ty {
             if dispatch && int.bits > 64 {
@@ -960,10 +969,13 @@ impl Checker<'_> {
                     return Err(Diagnostic::new(arm.name.offset, "unreachable match arm"));
                 }
                 let bindings = self.pattern_bindings(arm, payload)?;
-                if let Some(loan) = self.reference_origin(&checked) {
-                    for (id, _, ty) in &bindings {
+                if let Some(tag) = tag {
+                    for (id, field, ty) in &bindings {
                         if self.types.carries_borrow(*ty) {
-                            self.borrowed.insert(*id, loan.clone());
+                            let payload_loan = self
+                                .variant_field_loan(&checked, tag, *field, *ty)
+                                .unwrap_or_else(|| self.empty_payload_loan(*ty));
+                            self.borrowed.insert(*id, payload_loan);
                         }
                     }
                 }

@@ -824,11 +824,12 @@ impl Checker<'_> {
                 origin.shared = true;
             }
         }
-        let binding = if let Some(origin) = loan.origins.first() {
-            let id = match origin.root {
-                borrow::Root::Local(id) | borrow::Root::Parameter(id) => id,
-                borrow::Root::Static(id) => statics::binding_id(id),
-            };
+        let storage = loan.origins.iter().find_map(|origin| match origin.root {
+            borrow::Root::Local(id) | borrow::Root::Parameter(id) => Some(id),
+            borrow::Root::Static(id) => Some(statics::binding_id(id)),
+            borrow::Root::LoopPayload { .. } => None,
+        });
+        let binding = if let Some(id) = storage {
             self.binding_by_id(id)
                 .ok_or_else(|| Diagnostic::new(token.offset, "slice outlives its storage"))?
         } else {

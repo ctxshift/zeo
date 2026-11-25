@@ -2,6 +2,1848 @@ use crate::common::{self, Workspace};
 use std::process::Command;
 
 #[test]
+fn reads_and_mutates_references_matched_from_parameters() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        r"
+struct Inner { value: i32 }
+struct Record { value: i32, inner: Inner, arr: [i32; 2] }
+impl Record {
+    pub fn read(self: &Self) -> i32 { return self.value; }
+}
+
+fn read(opt: Option<&Record>) -> i32 {
+    match opt {
+        Option.Some(item) => { return item.value; }
+        Option.None => { return -1; }
+    }
+}
+fn project(opt: Option<&Record>) -> i32 {
+    return match opt {
+        Option.Some(item) => (*item).value + item.read() + item.inner.value + item.arr[0],
+        Option.None => -2,
+    };
+}
+fn field<'a>(opt: Option<&'a Record>) -> Option<&'a i32> {
+    return match opt {
+        Option.Some(item) => Option.Some(&item.value),
+        Option.None => Option.None,
+    };
+}
+fn read_field(opt: Option<&i32>) -> i32 {
+    return match opt { Option.Some(p) => *p, Option.None => -3 };
+}
+fn write(opt: Option<&mut Record>) -> void {
+    match move opt {
+        Option.Some(item) => { item.value += 1; }
+        Option.None => {}
+    }
+}
+fn read_result(res: Result<&Record, i32>) -> i32 {
+    return match res { Result.Ok(item) => item.value, Result.Err(code) => code };
+}
+fn read_try(res: Result<&Record, i32>) -> Result<i32, i32> {
+    const item = try res;
+    return Result.Ok(item.value);
+}
+fn propagate_borrow<'a>(item: &'a Record) -> Result<i32, &'a Record> {
+    const res: Result<i32, &Record> = Result.Err(item);
+    return Result.Ok(try res);
+}
+
+struct Holder<'a> { item: Option<&'a Record> }
+enum Choice<'a> {
+    Tuple(Option<&'a Record>),
+    Named { item: Option<&'a mut Record> },
+}
+fn read_choice(choice: Choice) -> i32 {
+    return match move choice {
+        Choice.Tuple(opt) => read(opt),
+        Choice.Named { item: opt } => match move opt {
+            Option.Some(item) => {
+                item.value += 1;
+                item.value
+            }
+            Option.None => -4,
+        },
+    };
+}
+fn read_aggregates(holder: Holder, pair: (Option<&Record>, i32), items: [Option<&Record>; 2]) -> i32 {
+    const a = match holder.item { Option.Some(item) => item.value, Option.None => 0 };
+    const b = match pair.0 { Option.Some(item) => item.value, Option.None => 0 };
+    const c = match items[1] { Option.Some(item) => item.value, Option.None => 0 };
+    return a + b + c + pair.1;
+}
+fn read_indirect(opt: &Option<&Record>) -> i32 {
+    return match *opt { Option.Some(item) => item.value, Option.None => -5 };
+}
+
+fn main() -> i32 {
+    var record = Record { value: 10, inner: Inner { value: 3 }, arr: [4, 0] };
+    if read(Option.Some(&record)) != 10 || read(Option.None) != -1 { return 1; }
+    if project(Option.Some(&record)) != 27 || project(Option.None) != -2 { return 2; }
+    if read_field(field(Option.Some(&record))) != 10 || read_field(field(Option.None)) != -3 { return 3; }
+    if read_result(Result.Ok(&record)) != 10 || read_result(Result.Err(-6)) != -6 { return 4; }
+    match read_try(Result.Ok(&record)) {
+        Result.Ok(value) => { if value != 10 { return 5; } }
+        Result.Err(_) => return 6,
+    }
+    match read_try(Result.Err(-7)) {
+        Result.Ok(_) => return 7,
+        Result.Err(code) => { if code != -7 { return 8; } }
+    }
+    if read_choice(Choice.Tuple(Option.Some(&record))) != 10 { return 9; }
+    const opt: Option<&Record> = Option.Some(&record);
+    if read_aggregates(Holder { item: opt }, (opt, 5), [Option.None, opt]) != 35 { return 10; }
+    if read_indirect(&opt) != 10 { return 11; }
+    if read_choice(Choice.Named { item: Option.Some(&mut record) }) != 11 { return 12; }
+    write(Option.Some(&mut record));
+    write(Option.None);
+    match propagate_borrow(&record) {
+        Result.Ok(_) => return 13,
+        Result.Err(item) => { if item.value != 12 { return 14; } }
+    }
+    return record.value + 30;
+}
+",
+    );
+    for checks in ["on", "off"] {
+        let build = common::zeo_bin()
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(workspace.executable())
+            .arg("--no-cache")
+            .args(["--runtime-checks", checks])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "runtime checks {checks}: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(
+            workspace.run_exe().code(),
+            Some(42),
+            "runtime checks {checks}"
+        );
+    }
+}
+
+const MIXED_BORROW_RESULT: &str = "
+struct Record { value: i32 }
+fn choose<'a>(item: &'a mut Record, shared: bool) -> Result<&'a Record, &'a mut Record> {
+    if shared { return Result.Ok(&*item); }
+    return Result.Err(move item);
+}
+";
+
+#[test]
+fn permits_shared_reads_in_the_shared_arm_of_a_mixed_borrow() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(&format!(
+        "{MIXED_BORROW_RESULT}{}",
+        r"
+fn main() -> i32 {
+    var record = Record { value: 21 };
+    const result = choose(&mut record, true);
+    const shared = match move result {
+        Result.Ok(item) => record.value + item.value,
+        Result.Err(item) => item.value,
+    };
+    const exclusive = choose(&mut record, false);
+    match move exclusive {
+        Result.Ok(_) => return 1,
+        Result.Err(item) => { item.value += 1; }
+    }
+    if record.value != 22 { return 2; }
+    return shared;
+}
+"
+    ));
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+}
+
+#[test]
+fn rejects_unsound_access_through_matched_references() {
+    let cases = [
+        (
+            "fn bad(opt: Option<&Record>) -> void {
+                match opt { Option.Some(item) => { item.value = 2; } Option.None => {} }
+            }",
+            "cannot mutate through a shared reference",
+        ),
+        (
+            "fn bad(opt: Option<&mut Record>) -> i32 {
+                return match move opt {
+                    Option.Some(item) => {
+                        const first = &mut item.value;
+                        const second = &mut item.value;
+                        *first + *second
+                    }
+                    Option.None => 0,
+                };
+            }",
+            "live borrow",
+        ),
+        (
+            "fn bad<'a>(input: &'a Record) -> Option<&'a i32> {
+                const local = Record { value: 1 };
+                const opt: Option<&Record> = Option.Some(&local);
+                match opt {
+                    Option.Some(item) => return Option.Some(&item.value),
+                    Option.None => return Option.Some(&input.value),
+                }
+            }",
+            "input lifetime relationships",
+        ),
+        (
+            "fn bad<'a>(input: &'a Record) -> Result<i32, &'a Record> {
+                const local = Record { value: 1 };
+                const res: Result<i32, &Record> = Result.Err(&local);
+                const value = try res;
+                return Result.Ok(value + input.value);
+            }",
+            "input lifetime relationships",
+        ),
+        (
+            "fn bad(item: & &Record) -> i32 { return item.value; }",
+            "aggregate elements require sized values",
+        ),
+        (
+            "resource struct Owner { value: i32 }
+            fn bad(opt: Option<&Owner>) -> Owner {
+                match opt {
+                    Option.Some(item) => return move *item,
+                    Option.None => return Owner { value: 0 },
+                }
+            }",
+            "cannot move a non-copy value out of borrowed storage",
+        ),
+        (
+            "fn bad(shared: bool) -> i32 {
+                var record = Record { value: 10 };
+                const result = choose(&mut record, shared);
+                return match move result {
+                    Result.Ok(item) => item.value,
+                    Result.Err(item) => record.value + item.value,
+                };
+            }",
+            "live borrow",
+        ),
+    ];
+    for (body, expected) in cases {
+        let workspace = Workspace::new("zeo-programs");
+        let source = workspace.source(&format!(
+            "{MIXED_BORROW_RESULT}{body} fn main() -> i32 {{ return 0; }}"
+        ));
+        let check = common::zeo_bin().arg("check").arg(source).output().unwrap();
+        let diagnostic = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            !check.status.success() && diagnostic.contains(expected),
+            "{body}\nExpected {expected}: {diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn try_borrows_only_the_selected_payload_and_permits_shared_cleanup_reads() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        r"
+struct Record { value: i32 }
+fn known_ok<'a>(input: &'a Record, fail: bool) -> Result<i32, &'a Record> {
+    if fail { return Result.Err(input); }
+    const local = Record { value: 42 };
+    const item: &Record = try Result.Ok(&local);
+    return Result.Ok(item.value);
+}
+fn conditional<'a>(input: &'a Record, fail: bool) -> Result<i32, &'a Record> {
+    const local = Record { value: 42 };
+    const item: &Record = try (if fail { Result.Err(input) } else { Result.Ok(&local) });
+    return Result.Ok(item.value);
+}
+fn matched<'a>(input: &'a Record, tag: i32) -> Result<i32, &'a Record> {
+    const local = Record { value: 42 };
+    const item: &Record = try (match tag {
+        0 => Result.Ok(&local),
+        _ => Result.Err(input),
+    });
+    return Result.Ok(item.value);
+}
+fn shared_cleanup<'a>(input: &'a mut Record) -> Result<i32, &'a Record> {
+    errdefer { const _value = input.value; }
+    const failure: Result<i32, &Record> = Result.Err(&*input);
+    return Result.Ok(try failure);
+}
+fn observe(result: Result<i32, &Record>) -> i32 {
+    return match result { Result.Ok(value) => value, Result.Err(item) => item.value };
+}
+fn main() -> i32 {
+    var input = Record { value: 7 };
+    if observe(known_ok(&input, false)) != 42 { return 1; }
+    if observe(conditional(&input, false)) != 42 { return 2; }
+    if observe(conditional(&input, true)) != 7 { return 3; }
+    if observe(matched(&input, 0)) != 42 || observe(matched(&input, 1)) != 7 { return 4; }
+    if observe(shared_cleanup(&mut input)) != 7 { return 5; }
+    return 42;
+}
+",
+    );
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+}
+
+#[test]
+fn rejects_conflicts_and_escapes_through_try_borrows() {
+    let cases = [
+        (
+            "fn bad<'a>(input: &'a mut Record) -> Result<i32, &'a Record> {
+                errdefer { input.value = 3; }
+                const failure: Result<i32, &Record> = Result.Err(&*input);
+                return Result.Ok(try failure);
+            }",
+            "live borrow",
+        ),
+        (
+            "fn bad<'a>(input: &'a mut Record) -> Result<i32, &'a Record> {
+                defer { input.value = 3; }
+                const failure: Result<i32, &Record> = Result.Err(&*input);
+                return Result.Ok(try failure);
+            }",
+            "live borrow",
+        ),
+        (
+            "fn bad<'a>(input: &'a mut Record) -> Result<i32, &'a mut Record> {
+                errdefer { const _value = input.value; }
+                const failure: Result<i32, &mut Record> = Result.Err(&mut *input);
+                return Result.Ok(try move failure);
+            }",
+            "live borrow",
+        ),
+        (
+            "fn bad<'a>(input: &'a Record) -> Result<i32, &'a Record> {
+                const local = Record { value: 1 };
+                return Result.Ok(try Result.Err(&local));
+            }",
+            "input lifetime relationships",
+        ),
+        (
+            "fn bad<'a>(input: &'a Record, fail: bool) -> Result<i32, &'a Record> {
+                const local = Record { value: 1 };
+                return Result.Ok(try (if fail { Result.Err(&local) } else { Result.Ok(42) }));
+            }",
+            "input lifetime relationships",
+        ),
+        (
+            "fn bad<'a>(input: &'a Record) -> Result<&'a Record, i32> {
+                const local = Record { value: 1 };
+                return Result.Ok(try Result.Ok(&local));
+            }",
+            "input lifetime relationships",
+        ),
+        (
+            "fn bad() -> Result<i32, i32> {
+                var local = Record { value: 1 };
+                const item: &Record = try Result.Ok(&local);
+                local.value = 2;
+                return Result.Ok(item.value);
+            }",
+            "live borrow",
+        ),
+        (
+            "fn bad() -> Option<i32> {
+                var local = Record { value: 1 };
+                const item: &Record = try Option.Some(&local);
+                local.value = 2;
+                return Option.Some(item.value);
+            }",
+            "live borrow",
+        ),
+    ];
+    for (body, expected) in cases {
+        let workspace = Workspace::new("zeo-programs");
+        let source = workspace.source(&format!(
+            "struct Record {{ value: i32 }}\n{body}\nfn main() -> i32 {{ return 0; }}"
+        ));
+        let check = common::zeo_bin().arg("check").arg(source).output().unwrap();
+        let diagnostic = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            !check.status.success() && diagnostic.contains(expected),
+            "{body}\nExpected {expected}: {diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn tracks_result_variant_borrows_through_bindings_and_map_err() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        r"
+struct Record { value: i32 }
+fn identity(item: &Record) -> &Record { return item; }
+fn named<'a>(input: &'a Record) -> Result<i32, &'a Record> {
+    const local = Record { value: 42 };
+    const success: Result<&Record, &Record> = Result.Ok(&local);
+    const item = try success;
+    return Result.Ok(item.value);
+}
+fn mapped<'a>(input: &'a Record) -> Result<i32, &'a Record> {
+    const local = Record { value: 42 };
+    const success: Result<&Record, &Record> = Result.Ok(&local);
+    const item = try success.map_err(identity);
+    return Result.Ok(item.value);
+}
+fn rebound<'a>(input: &'a Record, fail: bool) -> Result<i32, &'a Record> {
+    const local = Record { value: 42 };
+    var result: Result<&Record, &Record> = Result.Ok(&local);
+    if fail {
+        _ = result;
+        result = Result.Err(input);
+    }
+    const item = try result;
+    return Result.Ok(item.value);
+}
+fn nested<'a>(input: &'a Record) -> Result<i32, &'a Record> {
+    const local = Record { value: 42 };
+    const outer: Result<Result<&Record, &Record>, &Record> = Result.Ok(Result.Ok(&local));
+    const inner = try outer;
+    const item = try inner;
+    return Result.Ok(item.value);
+}
+fn observe(result: Result<i32, &Record>) -> i32 {
+    return match result { Result.Ok(value) => value, Result.Err(item) => item.value };
+}
+fn main() -> i32 {
+    const input = Record { value: 7 };
+    if observe(named(&input)) != 42 { return 4; }
+    if observe(mapped(&input)) != 42 { return 1; }
+    if observe(rebound(&input, false)) != 42 { return 2; }
+    if observe(rebound(&input, true)) != 7 { return 3; }
+    return observe(nested(&input));
+}
+",
+    );
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+}
+
+#[test]
+fn preserves_option_success_borrows_across_conditional_errdefer() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        r"
+struct Record { value: i32 }
+fn read(item: &mut Record, fail: bool) -> Option<i32> {
+    errdefer { item.value = 3; }
+    const shared: &Record = try (if fail { Option.None } else { Option.Some(&*item) });
+    return Option.Some(shared.value);
+}
+fn main() -> i32 {
+    var item = Record { value: 42 };
+    match read(&mut item, false) {
+        Option.Some(value) => { if value != 42 { return 1; } }
+        Option.None => return 2,
+    }
+    if item.value != 42 { return 3; }
+    match read(&mut item, true) {
+        Option.Some(_) => return 4,
+        Option.None => { if item.value != 3 { return 5; } }
+    }
+    return 42;
+}
+",
+    );
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+}
+
+#[test]
+fn rejects_borrow_conflicts_after_mapping_or_branching_a_try_operand() {
+    let cases = [
+        (
+            "fn bad<'a>(input: &'a Record) -> Result<i32, &'a Record> {
+                const local = Record { value: 42 };
+                const item = try make(&local, false).map_err(identity);
+                return Result.Ok(item.value);
+            }",
+            "input lifetime relationships",
+        ),
+        (
+            "fn bad<'a>(input: &'a Record) -> Result<&'a Record, &'a Record> {
+                const local = Record { value: 42 };
+                const item = try make(&local, true).map_err(identity);
+                return Result.Ok(item);
+            }",
+            "input lifetime relationships",
+        ),
+        (
+            "fn bad<'a>(input: &'a Record) -> Result<&'a Record, i32> {
+                const local = Record { value: 42 };
+                const item = try make(&local, true).map_err(read);
+                return Result.Ok(item);
+            }",
+            "input lifetime relationships",
+        ),
+        (
+            "fn bad<'a>(item: &'a mut Record, ok: bool) -> Result<i32, &'a mut Record> {
+                errdefer { item.value = 3; }
+                const shared = try choose(&mut *item, ok).map_err(passthrough);
+                return Result.Ok(shared.value);
+            }",
+            "live borrow",
+        ),
+        (
+            "fn bad(item: &mut Record, fail: bool) -> Option<i32> {
+                errdefer { item.value = 3; }
+                const shared: &Record = try (if fail { Option.None } else { Option.Some(&*item) });
+                item.value = 9;
+                return Option.Some(shared.value);
+            }",
+            "live borrow",
+        ),
+        (
+            "fn bad<'a>(item: &'a mut Record, fail: bool) -> Option<&'a Record> {
+                defer { item.value = 3; }
+                const shared: &Record = try (if fail { Option.None } else { Option.Some(&*item) });
+                return Option.Some(shared);
+            }",
+            "live borrow",
+        ),
+    ];
+    for (body, expected) in cases {
+        let workspace = Workspace::new("zeo-programs");
+        let source = workspace.source(&format!(
+            "{MIXED_BORROW_RESULT}
+fn identity(item: &Record) -> &Record {{ return item; }}
+fn read(item: &Record) -> i32 {{ return item.value; }}
+fn make(item: &Record, ok: bool) -> Result<&Record, &Record> {{
+    if ok {{ return Result.Ok(item); }}
+    return Result.Err(item);
+}}
+fn passthrough(item: &mut Record) -> &mut Record {{ return move item; }}
+{body}
+fn main() -> i32 {{ return 0; }}"
+        ));
+        let check = common::zeo_bin().arg("check").arg(source).output().unwrap();
+        let diagnostic = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            !check.status.success() && diagnostic.contains(expected),
+            "{body}\nExpected {expected}: {diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn mutates_exclusive_enum_payloads_after_loop_reassignment() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        r"
+struct Record { value: i32 }
+fn matched(p: &mut Record) -> i32 {
+    var res: Result<&mut Record, i32> = Result.Err(0);
+    var i: i32 = 0;
+    while i < 2 {
+        match move res {
+            Result.Ok(item) => { item.value = 42; }
+            Result.Err(_) => {}
+        }
+        res = Result.Ok(&mut *p);
+        i += 1;
+    }
+    return match move res { Result.Ok(item) => item.value, Result.Err(_) => 0 };
+}
+fn tried(p: &mut Record) -> Result<i32, i32> {
+    var res: Result<&mut Record, i32> = Result.Err(0);
+    var i: i32 = 0;
+    while i < 2 {
+        if i == 0 { _ = move res; }
+        else {
+            const item = try move res;
+            item.value = 42;
+        }
+        res = Result.Ok(&mut *p);
+        i += 1;
+    }
+    const item = try move res;
+    return Result.Ok(item.value);
+}
+fn optional(p: &mut Record) -> i32 {
+    var opt: Option<&mut Record> = Option.None;
+    for i in 0..2 {
+        match move opt {
+            Option.Some(item) => { item.value = 42; }
+            Option.None => {}
+        }
+        opt = Option.Some(&mut *p);
+    }
+    return match move opt { Option.Some(item) => item.value, Option.None => 0 };
+}
+fn main() -> i32 {
+    var p = Record { value: 0 };
+    if matched(&mut p) != 42 { return 1; }
+    p.value = 0;
+    match tried(&mut p) {
+        Result.Ok(value) => { if value != 42 { return 2; } }
+        Result.Err(_) => return 3,
+    }
+    p.value = 0;
+    return optional(&mut p);
+}
+",
+    );
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+}
+
+#[test]
+fn preserves_nested_result_borrows_in_enum_and_record_fields() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        r"
+struct Record { value: i32 }
+struct Holder<'a> { res: Result<&'a Record, &'a Record> }
+enum Mixed<'a> { Pair(&'a Record, &'a mut Record), Empty }
+fn wrapped<'a>(input: &'a Record, yes: bool) -> Result<i32, &'a Record> {
+    const local = Record { value: 42 };
+    const outer: Option<Result<&Record, &Record>> =
+        if yes { Option.Some(Result.Ok(&local)) } else { Option.None };
+    match outer {
+        Option.Some(result) => {
+            const item = try result;
+            return Result.Ok(item.value);
+        }
+        Option.None => return Result.Ok(0),
+    }
+}
+fn directly_wrapped<'a>(input: &'a Record) -> Result<i32, &'a Record> {
+    const local = Record { value: 42 };
+    const outer: Option<Result<&Record, &Record>> = Option.Some(Result.Ok(&local));
+    match outer {
+        Option.Some(result) => { const item = try result; return Result.Ok(item.value); }
+        Option.None => return Result.Ok(0),
+    }
+}
+fn held<'a>(input: &'a Record) -> Result<i32, &'a Record> {
+    const local = Record { value: 42 };
+    const holder = Holder { res: Result.Ok(&local) };
+    const item = try holder.res;
+    return Result.Ok(item.value);
+}
+fn mixed(p: &mut Record) -> i32 {
+    const local = Record { value: 21 };
+    const pair: Mixed = Mixed.Pair(&local, &mut *p);
+    return match move pair {
+        Mixed.Pair(shared, exclusive) => {
+            exclusive.value = shared.value + local.value;
+            exclusive.value
+        }
+        Mixed.Empty => 0,
+    };
+}
+fn observe(result: Result<i32, &Record>) -> i32 {
+    return match result { Result.Ok(value) => value, Result.Err(_) => -1 };
+}
+fn main() -> i32 {
+    var p = Record { value: 0 };
+    if observe(wrapped(&p, true)) != 42 || observe(wrapped(&p, false)) != 0 { return 1; }
+    if observe(held(&p)) != 42 { return 2; }
+    if observe(directly_wrapped(&p)) != 42 { return 3; }
+    return mixed(&mut p);
+}
+",
+    );
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+}
+
+#[test]
+fn rejects_escaping_nested_payloads_and_concurrent_loop_access() {
+    let cases = [
+        (
+            "fn bad<'a>(input: &'a Record, repeat: bool) -> &'a Record {
+                const local = Record { value: 42 };
+                var saved = input;
+                var res: Result<&Record, i32> = Result.Err(0);
+                while repeat {
+                    match res {
+                        Result.Ok(item) => { saved = item; break; }
+                        Result.Err(_) => {}
+                    }
+                    res = Result.Ok(&local);
+                }
+                _ = res;
+                return saved;
+            }",
+            "input lifetime relationships",
+        ),
+        (
+            "fn bad(p: &mut Record, repeat: bool) -> i32 {
+                var opt: Option<&mut Record> = Option.None;
+                while repeat {
+                    match move opt {
+                        Option.Some(item) => {
+                            const first = &mut item.value;
+                            const second = &mut item.value;
+                            return *first + *second;
+                        }
+                        Option.None => {}
+                    }
+                    opt = Option.Some(&mut *p);
+                }
+                return match move opt { Option.Some(item) => item.value, Option.None => 0 };
+            }",
+            "live borrow",
+        ),
+        (
+            "fn bad<'a>(input: &'a Record, repeat: bool) -> &'a Record {
+                const local = Record { value: 42 };
+                var res: Result<&Record, i32> = Result.Err(0);
+                while repeat {
+                    match res {
+                        Result.Ok(item) => return item,
+                        Result.Err(_) => {}
+                    }
+                    res = Result.Ok(&local);
+                }
+                _ = res;
+                return input;
+            }",
+            "input lifetime relationships",
+        ),
+        (
+            "fn bad(p: &mut Record) -> i32 {
+                var res: Result<&mut Record, i32> = Result.Err(0);
+                var i: i32 = 0;
+                while i < 2 {
+                    p.value = 5;
+                    match move res {
+                        Result.Ok(item) => { item.value = 42; }
+                        Result.Err(_) => {}
+                    }
+                    res = Result.Ok(&mut *p);
+                    i += 1;
+                }
+                return match move res { Result.Ok(item) => item.value, Result.Err(_) => 0 };
+            }",
+            "live borrow",
+        ),
+        (
+            "fn bad<'a>(input: &'a Record) -> Result<i32, &'a Record> {
+                const local = Record { value: 42 };
+                const outer: Option<Result<&Record, &Record>> = Option.Some(Result.Err(&local));
+                match outer {
+                    Option.Some(result) => { const item = try result; return Result.Ok(item.value); }
+                    Option.None => return Result.Ok(0),
+                }
+            }",
+            "input lifetime relationships",
+        ),
+        (
+            "fn bad<'a>(input: &'a Record, yes: bool) -> Result<i32, &'a Record> {
+                const local = Record { value: 42 };
+                const outer: Option<Result<&Record, &Record>> =
+                    if yes { Option.Some(Result.Err(&local)) } else { Option.None };
+                match outer {
+                    Option.Some(result) => { const item = try result; return Result.Ok(item.value); }
+                    Option.None => return Result.Ok(0),
+                }
+            }",
+            "input lifetime relationships",
+        ),
+        (
+            "fn bad<'a>(input: &'a Record) -> Result<i32, &'a Record> {
+                const local = Record { value: 42 };
+                const holder = Holder { res: Result.Err(&local) };
+                const item = try holder.res;
+                return Result.Ok(item.value);
+            }",
+            "input lifetime relationships",
+        ),
+        (
+            "fn bad<'a>(input: &'a Record) -> Result<i32, &'a Record> {
+                const local = Record { value: 42 };
+                var holder = Holder { res: Result.Ok(input) };
+                _ = holder.res;
+                holder.res = Result.Err(&local);
+                const item = try holder.res;
+                return Result.Ok(item.value);
+            }",
+            "input lifetime relationships",
+        ),
+    ];
+    for (body, expected) in cases {
+        let workspace = Workspace::new("zeo-programs");
+        let source = workspace.source(&format!(
+            "struct Record {{ value: i32 }}
+struct Holder<'a> {{ res: Result<&'a Record, &'a Record> }}
+{body}
+fn main() -> i32 {{ return 0; }}"
+        ));
+        let check = common::zeo_bin().arg("check").arg(source).output().unwrap();
+        let diagnostic = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            !check.status.success()
+                && diagnostic.contains(expected)
+                && diagnostic.contains("E0302"),
+            "{body}\nExpected {expected}: {diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn preserves_result_field_loans_after_reassignment() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        r"
+struct Record { value: i32 }
+struct Holder<'a> { res: Result<&'a Record, &'a Record> }
+struct Pair<'a> { a: Holder<'a>, b: Result<&'a Record, &'a Record> }
+fn held<'a>(input: &'a Record) -> Result<i32, &'a Record> {
+    var local = Record { value: 40 };
+    var holder = Holder { res: Result.Err(input) };
+    _ = holder.res;
+    holder.res = Result.Ok(&local);
+    const item = try holder.res;
+    return Result.Ok(item.value + 2);
+}
+fn nested<'a>(input: &'a Record) -> Result<i32, &'a Record> {
+    var old = Record { value: 1 };
+    const local = Record { value: 42 };
+    var pair = Pair { a: Holder { res: Result.Err(&old) }, b: Result.Ok(&local) };
+    _ = pair.a.res;
+    pair.a.res = Result.Ok(input);
+    old.value = 2;
+    const other = match pair.a.res { Result.Ok(value) => value, Result.Err(value) => value };
+    const item = try pair.b;
+    return Result.Ok(item.value + other.value + old.value);
+}
+fn main() -> i32 {
+    const input = Record { value: 1 };
+    match nested(&input) {
+        Result.Ok(value) => { if value != 45 { return 1; } }
+        Result.Err(_) => return 2,
+    }
+    return match held(&input) { Result.Ok(value) => value, Result.Err(_) => 3 };
+}
+",
+    );
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+
+    let source = workspace.source(
+        r"
+struct Record { value: i32 }
+struct Pair<'a> { a: Result<&'a Record, &'a Record>, b: Result<&'a Record, &'a Record> }
+fn bad<'a>(input: &'a Record) -> Result<i32, &'a Record> {
+    const local = Record { value: 1 };
+    var pair = Pair { a: Result.Err(input), b: Result.Err(&local) };
+    _ = pair.a;
+    pair.a = Result.Ok(input);
+    _ = pair.a;
+    const item = try pair.b;
+    return Result.Ok(item.value);
+}
+fn main() -> i32 { return 0; }
+",
+    );
+    let check = common::zeo_bin().arg("check").arg(source).output().unwrap();
+    let diagnostic = String::from_utf8_lossy(&check.stderr);
+    assert!(
+        !check.status.success()
+            && diagnostic.contains("input lifetime relationships")
+            && diagnostic.contains("E0302"),
+        "{diagnostic}"
+    );
+}
+
+const LOOP_PAYLOAD_TRANSFER: &str = "
+struct Record { value: i32 }
+fn pick<'a>(input: &'a Record) -> &'a Record {
+    LOCAL
+    var saved = input;
+    var res: Result<&Record, i32> = Result.Err(0);
+    var i: i32 = 0;
+    while i < 2 {
+        i += 1;
+        match res {
+            Result.Ok(item) => { saved = item; JUMP }
+            Result.Err(_) => {}
+        }
+        res = Result.Ok(REFERENT);
+    }
+    _ = res;
+    return saved;
+}
+fn main() -> i32 { const item = Record { value: 42 }; return pick(&item).value; }
+";
+
+#[test]
+fn resolves_loop_payload_transfers_before_break_continue_and_fallthrough() {
+    for jump in ["break;", "continue;", ""] {
+        let workspace = Workspace::new("zeo-programs");
+        let program = LOOP_PAYLOAD_TRANSFER.replace("JUMP", jump);
+        let source = workspace.source(&program.replace("LOCAL", "").replace("REFERENT", "input"));
+        let build = workspace.build_program(&source);
+        assert!(
+            build.status.success(),
+            "{jump}: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(workspace.run_exe().code(), Some(42));
+
+        let source = workspace.source(
+            &program
+                .replace("LOCAL", "var outer_local = Record { value: 1 };")
+                .replace("REFERENT", "&outer_local"),
+        );
+        let check = common::zeo_bin().arg("check").arg(source).output().unwrap();
+        let diagnostic = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            !check.status.success()
+                && diagnostic.contains("input lifetime relationships")
+                && diagnostic.contains("E0302"),
+            "{jump}: {diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn resolves_multihop_and_labeled_loop_payload_transfers() {
+    let workspace = Workspace::new("zeo-programs");
+    let program = r"
+struct Record { value: i32 }
+fn chained<'a>(input: &'a Record) -> &'a Record {
+    var saved = input;
+    var first: Result<&Record, i32> = Result.Err(0);
+    var second: Result<&Record, i32> = Result.Err(0);
+    for i in 0..3 {
+        match second {
+            Result.Ok(item) => { saved = item; break; }
+            Result.Err(_) => {}
+        }
+        match first {
+            Result.Ok(item) => { second = Result.Ok(item); }
+            Result.Err(_) => { second = Result.Err(0); }
+        }
+        first = Result.Ok(input);
+    }
+    _ = first;
+    _ = second;
+    return saved;
+}
+fn labeled<'a>(input: &'a Record) -> &'a Record {
+    var saved = input;
+    'outer: for i in 0..2 {
+        var res: Result<&Record, i32> = Result.Err(0);
+        for j in 0..2 {
+            match res {
+                Result.Ok(item) => { saved = item; break 'outer; }
+                Result.Err(_) => {}
+            }
+            res = Result.Ok(input);
+        }
+        _ = res;
+    }
+    return saved;
+}
+fn main() -> i32 {
+    const item = Record { value: 42 };
+    if chained(&item).value != 42 { return 1; }
+    return labeled(&item).value;
+}
+";
+    let source = workspace.source(program);
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+    for (function, assignment) in [
+        ("chained", "first = Result.Ok(input);"),
+        ("labeled", "res = Result.Ok(input);"),
+    ] {
+        let declaration = format!("fn {function}<'a>(input: &'a Record) -> &'a Record {{");
+        let source = workspace.source(
+            &program
+                .replace(
+                    &declaration,
+                    &format!("{declaration}\n    const local = Record {{ value: 7 }};"),
+                )
+                .replace(assignment, &assignment.replace("(input)", "(&local)")),
+        );
+        let check = common::zeo_bin().arg("check").arg(source).output().unwrap();
+        let diagnostic = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            !check.status.success()
+                && diagnostic.contains("input lifetime relationships")
+                && diagnostic.contains("E0302"),
+            "{function}: {diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn rejects_loop_local_escape_and_post_loop_mutation_through_payloads() {
+    let cases = [
+        (
+            "fn bad<'a>(input: &'a Record) -> &'a Record {
+                const local = Record { value: 7 };
+                var saved = input;
+                var res: Result<&Record, i32> = Result.Ok(input);
+                for i in 0..2 {
+                    if i == 1 {
+                        match res {
+                            Result.Ok(item) => { saved = item; break; }
+                            Result.Err(_) => {}
+                        }
+                    } else {
+                        _ = res;
+                    }
+                    res = Result.Ok(&local);
+                }
+                _ = res;
+                return saved;
+            }",
+            "input lifetime relationships",
+        ),
+        (
+            "fn bad() -> i32 {
+                var res: Result<&Record, i32> = Result.Err(0);
+                for i in 0..2 {
+                    _ = res;
+                    var inner = Record { value: 1 };
+                    res = Result.Ok(&inner);
+                }
+                return match res { Result.Ok(item) => item.value, Result.Err(_) => 0 };
+            }",
+            "cannot outlive its referent scope",
+        ),
+        (
+            "fn bad() -> i32 {
+                var x = Record { value: 1 };
+                const initial = Record { value: 0 };
+                var saved = &initial;
+                var res: Result<&Record, i32> = Result.Err(0);
+                for i in 0..2 {
+                    match res {
+                        Result.Ok(item) => { saved = item; break; }
+                        Result.Err(_) => {}
+                    }
+                    res = Result.Ok(&x);
+                }
+                _ = res;
+                x.value = 2;
+                return saved.value;
+            }",
+            "access conflicts with a live borrow",
+        ),
+    ];
+    for (body, expected) in cases {
+        let workspace = Workspace::new("zeo-programs");
+        let source = workspace.source(&format!(
+            "struct Record {{ value: i32 }}\n{body}\nfn main() -> i32 {{ return 0; }}"
+        ));
+        let check = common::zeo_bin().arg("check").arg(source).output().unwrap();
+        let diagnostic = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            !check.status.success()
+                && diagnostic.contains(expected)
+                && diagnostic.contains("E0302"),
+            "{body}\nExpected {expected}: {diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn tracks_whole_holder_copies_across_loop_edges() {
+    let cases = [
+        (
+            "var second: Option<&Record> = Option.None;",
+            "match second { Option.Some(item) => { saved = item; break; } Option.None => {} }",
+            "second = first;",
+            "",
+        ),
+        (
+            "var second: Option<&Record> = Option.None;",
+            "",
+            "second = first;",
+            "match second { Option.Some(item) => { saved = item; } Option.None => {} }",
+        ),
+        (
+            "var second: Option<&Record> = Option.None; var third: Option<&Record> = Option.None;",
+            "match third { Option.Some(item) => { saved = item; break; } Option.None => {} }",
+            "third = second; second = first;",
+            "",
+        ),
+        (
+            "var second: Option<&Record> = Option.None; const flag = true;",
+            "match second { Option.Some(item) => { saved = item; break; } Option.None => {} }",
+            "second = if flag { first } else { Option.None };",
+            "",
+        ),
+        (
+            "var second: Option<Option<&Record>> = Option.None;",
+            "match second {
+                Option.Some(inner) => {
+                    match inner { Option.Some(item) => { saved = item; break; } Option.None => {} }
+                }
+                Option.None => {}
+            }",
+            "second = Option.Some(first);",
+            "",
+        ),
+        (
+            "var holder = Holder { field: Option.None };",
+            "",
+            "holder.field = first;",
+            "match holder.field { Option.Some(item) => { saved = item; } Option.None => {} }",
+        ),
+    ];
+    for (declarations, body, transfer, after) in cases {
+        let workspace = Workspace::new("zeo-programs");
+        let program = format!(
+            "
+struct Record {{ value: i32 }}
+struct Holder<'a> {{ field: Option<&'a Record> }}
+fn main() -> i32 {{
+    var x = Record {{ value: 1 }};
+    const initial = Record {{ value: 0 }};
+    var saved = &initial;
+    var first: Option<&Record> = Option.None;
+    {declarations}
+    for i in 0..4 {{
+        {body}
+        {transfer}
+        first = Option.Some(&x);
+    }}
+    {after}
+    MUTATION
+    return saved.value + 41;
+}}"
+        );
+        let source = workspace.source(&program.replace("MUTATION", "x.value = 2;"));
+        let check = common::zeo_bin().arg("check").arg(source).output().unwrap();
+        let diagnostic = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            !check.status.success()
+                && diagnostic.contains("access conflicts with a live borrow")
+                && diagnostic.contains("E0302"),
+            "{transfer}: {diagnostic}"
+        );
+        let source = workspace.source(&program.replace("MUTATION", ""));
+        let build = workspace.build_program(&source);
+        assert!(
+            build.status.success(),
+            "{transfer}: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(workspace.run_exe().code(), Some(42), "{transfer}");
+    }
+}
+
+#[test]
+fn tracks_nested_loop_payloads_separately_for_try() {
+    let cases = [
+        (
+            "Option.Some(Result.Ok(&local))",
+            "w = Option.Some(Result.Ok(input));",
+            "",
+        ),
+        (
+            "Option.Some(Result.Ok(&local))",
+            "w = Option.Some(Result.Ok(input));",
+            "defer { const _read = local.value; } errdefer { const _read = input.value; }",
+        ),
+        ("Option.None", "w = Option.Some(Result.Ok(&local));", ""),
+    ];
+    for (initial, next, cleanup) in cases {
+        let workspace = Workspace::new("zeo-programs");
+        let program = format!(
+            "
+struct Record {{ value: i32 }}
+fn read<'a>(input: &'a Record) -> Result<OUTPUT, &'a Record> {{
+    const local = Record {{ value: 42 }};
+    {cleanup}
+    var w: Option<Result<&Record, &Record>> = {initial};
+    for i in 0..2 {{
+        match w {{
+            Option.Some(r) => {{ const p = try r; return Result.Ok(PAYLOAD); }}
+            Option.None => {{}}
+        }}
+        {next}
+    }}
+    _ = w;
+    return Result.Ok(FALLBACK);
+}}
+fn main() -> i32 {{
+    const input = Record {{ value: 1 }};
+    return match read(&input) {{ Result.Ok(value) => OBSERVED, Result.Err(_) => 0 }};
+}}"
+        );
+        for (ty, payload, fallback, observed, escape) in [
+            ("i32", "p.value", "0", "value", false),
+            ("&'a Record", "p", "input", "value.value", true),
+        ] {
+            let source = workspace.source(
+                &program
+                    .replace("OUTPUT", ty)
+                    .replace("PAYLOAD", payload)
+                    .replace("FALLBACK", fallback)
+                    .replace("OBSERVED", observed),
+            );
+            if escape {
+                let check = common::zeo_bin().arg("check").arg(source).output().unwrap();
+                let diagnostic = String::from_utf8_lossy(&check.stderr);
+                assert!(
+                    !check.status.success()
+                        && diagnostic.contains("input lifetime relationships")
+                        && diagnostic.contains("E0302"),
+                    "{initial}, {next}: {diagnostic}"
+                );
+            } else {
+                let build = workspace.build_program(&source);
+                assert!(
+                    build.status.success(),
+                    "{initial}, {next}: {}",
+                    String::from_utf8_lossy(&build.stderr)
+                );
+                assert_eq!(workspace.run_exe().code(), Some(42));
+            }
+        }
+    }
+}
+
+#[test]
+fn rejects_nested_loop_error_borrows_after_direct_and_copied_updates() {
+    for transfer in [
+        "w = Option.Some(Result.Err(&local));",
+        "w = first; first = Option.Some(Result.Err(&local));",
+    ] {
+        let workspace = Workspace::new("zeo-programs");
+        let source = workspace.source(&format!(
+            "
+struct Record {{ value: i32 }}
+fn read<'a>(input: &'a Record) -> Result<i32, &'a Record> {{
+    const local = Record {{ value: 42 }};
+    var first: Option<Result<&Record, &Record>> = Option.None;
+    var w: Option<Result<&Record, &Record>> = Option.None;
+    for i in 0..3 {{
+        _ = first;
+        match w {{
+            Option.Some(r) => {{ const p = try r; return Result.Ok(p.value); }}
+            Option.None => {{}}
+        }}
+        {transfer}
+    }}
+    _ = first;
+    _ = w;
+    return Result.Ok(0);
+}}
+fn main() -> i32 {{ return 0; }}"
+        ));
+        let check = common::zeo_bin().arg("check").arg(source).output().unwrap();
+        let diagnostic = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            !check.status.success()
+                && diagnostic.contains("input lifetime relationships")
+                && diagnostic.contains("const p = try r")
+                && diagnostic.contains("E0302"),
+            "{transfer}: {diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn tracks_field_copies_and_swaps_across_loop_edges() {
+    let cases = [
+        (
+            "const initial = R { value: 0 }; var h = empty(&initial);",
+            "second = h.f; h.f = Option.Some(&x);",
+            "second",
+        ),
+        (
+            "var h = H { f: Option.None };",
+            "second = h.f; h.f = Option.Some(&x);",
+            "second",
+        ),
+        (
+            "var h = Outer { inner: H { f: Option.None } };",
+            "second = h.inner.f; h.inner.f = Option.Some(&x);",
+            "second",
+        ),
+        (
+            "var pair: (Option<&R>, i32) = (Option.None, 0);",
+            "second = pair.0; pair.0 = Option.Some(&x);",
+            "second",
+        ),
+        (
+            "var h = H { f: Option.None };",
+            "second = h.f; h = H { f: Option.Some(&x) };",
+            "second",
+        ),
+        (
+            "var h1 = H { f: Option.None }; var h2 = H { f: Option.None };",
+            "h2.f = h1.f; h1.f = Option.Some(&x);",
+            "h2.f",
+        ),
+        (
+            "var h = H { f: Option.None }; var wrapped: Option<Option<&R>> = Option.None;",
+            "wrapped = Option.Some(h.f); h.f = Option.Some(&x);",
+            "inner",
+        ),
+        (
+            "var h1 = H { f: Option.Some(&x) }; var h2 = H { f: Option.None };",
+            "const tmp = h1.f; h1.f = h2.f; h2.f = tmp;",
+            "h2.f",
+        ),
+        (
+            "var w: Option<H> = Option.Some(H { f: Option.None });",
+            "match w { Option.Some(h2) => { second = h2.f; } Option.None => {} }
+             w = Option.Some(H { f: Option.Some(&x) });",
+            "second",
+        ),
+    ];
+    for (declarations, body, observed) in cases {
+        let workspace = Workspace::new("zeo-programs");
+        let unwrap = if observed == "inner" {
+            "const inner = match wrapped { Option.Some(value) => value, Option.None => Option.None };"
+        } else {
+            ""
+        };
+        let program = format!(
+            "
+struct R {{ value: i32 }}
+struct H<'a> {{ f: Option<&'a R> }}
+struct Outer<'a> {{ inner: H<'a> }}
+fn empty<'a>(input: &'a R) -> H<'a> {{ return H {{ f: Option.None }}; }}
+fn main() -> i32 {{
+    var x = R {{ value: 42 }};
+    var second: Option<&R> = Option.None;
+    {declarations}
+    for i in 0..3 {{ {body} }}
+    {unwrap}
+    match {observed} {{
+        Option.Some(saved) => {{ WRITE return saved.value; }}
+        Option.None => return 9,
+    }}
+}}"
+        );
+        let source = workspace.source(&program.replace("WRITE", "x.value = 2;"));
+        let check = common::zeo_bin().arg("check").arg(source).output().unwrap();
+        let diagnostic = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            !check.status.success()
+                && diagnostic.contains("access conflicts with a live borrow")
+                && diagnostic.contains("x.value = 2")
+                && diagnostic.contains("E0302"),
+            "{body}: {diagnostic}"
+        );
+        let source = workspace.source(&program.replace("WRITE", ""));
+        let build = workspace.build_program(&source);
+        assert!(
+            build.status.success(),
+            "{body}: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(workspace.run_exe().code(), Some(42), "{body}");
+    }
+}
+
+#[test]
+fn tracks_field_copies_matched_inside_the_loop() {
+    let workspace = Workspace::new("zeo-programs");
+    let program = r"
+struct R { value: i32 }
+struct H<'a> { f: Option<&'a R> }
+fn main() -> i32 {
+    var x = R { value: 42 };
+    const initial = R { value: 0 };
+    var out = &initial;
+    var h = H { f: Option.None };
+    var second: Option<&R> = Option.None;
+    for i in 0..3 {
+        match second {
+            Option.Some(saved) => { out = saved; break; }
+            Option.None => {}
+        }
+        second = h.f;
+        h.f = Option.Some(&x);
+    }
+    WRITE
+    return out.value;
+}";
+    let source = workspace.source(&program.replace("WRITE", "x.value = 2;"));
+    let check = common::zeo_bin().arg("check").arg(source).output().unwrap();
+    let diagnostic = String::from_utf8_lossy(&check.stderr);
+    assert!(
+        !check.status.success()
+            && diagnostic.contains("access conflicts with a live borrow")
+            && diagnostic.contains("x.value = 2")
+            && diagnostic.contains("E0302"),
+        "{diagnostic}"
+    );
+    let source = workspace.source(&program.replace("WRITE", ""));
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+}
+
+#[test]
+fn loop_field_copies_keep_sibling_borrows_separate() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        r"
+struct R { value: i32 }
+struct H<'a> { f: Option<&'a R>, g: Option<&'a R> }
+fn read<'a>(input: &'a R) -> Option<&'a R> {
+    const local = R { value: 1 };
+    var h = H { f: Option.Some(input), g: Option.None };
+    var second: Option<&R> = Option.None;
+    for i in 0..2 {
+        second = h.f;
+        h.g = Option.Some(&local);
+    }
+    return second;
+}
+fn main() -> i32 {
+    const input = R { value: 42 };
+    return match read(&input) { Option.Some(saved) => saved.value, Option.None => 9 };
+}
+",
+    );
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+}
+
+#[test]
+fn loop_carried_calls_keep_the_borrowed_field_prefix() {
+    let program = r"
+struct R { value: i32 }
+struct Pair { a: R, b: R }
+fn keep<'a>(p: Option<&'a R>) -> Option<&'a R> { return p; }
+fn keep_ref<'a>(p: &'a R) -> &'a R { return p; }
+fn main() -> i32 {
+    var x = Pair { a: R { value: 1 }, b: R { value: 0 } };
+    const initial = R { value: 0 };
+    var out = &initial;
+    var first: Option<&R> = Option.None;
+    var second: Option<&R> = Option.None;
+    for i in 0..ITERATIONS {
+        EARLY_MATCH
+        second = keep(first);
+        first = Option.Some(&x.a);
+    }
+    match OBSERVED {
+        Option.Some(saved) => { WRITE return saved.value; }
+        Option.None => return 9,
+    }
+}";
+    for (iterations, early_match, observed) in [
+        ("2", "", "second"),
+        (
+            "3",
+            "match second {
+                Option.Some(item) => { out = keep_ref(item); break; }
+                Option.None => {}
+            }",
+            "Option.Some(out)",
+        ),
+    ] {
+        let workspace = Workspace::new("zeo-programs");
+        let program = program
+            .replace("ITERATIONS", iterations)
+            .replace("EARLY_MATCH", early_match)
+            .replace("OBSERVED", observed);
+        let source = workspace.source(&program.replace("WRITE", "x.b.value = 2;"));
+        let build = workspace.build_program(&source);
+        assert!(
+            build.status.success(),
+            "{observed}: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(workspace.run_exe().code(), Some(1), "{observed}");
+
+        for write in [
+            "x.a.value = 2;",
+            "x = Pair { a: R { value: 2 }, b: R { value: 0 } };",
+        ] {
+            let source = workspace.source(&program.replace("WRITE", write));
+            let check = common::zeo_bin().arg("check").arg(source).output().unwrap();
+            let diagnostic = String::from_utf8_lossy(&check.stderr);
+            assert!(
+                !check.status.success()
+                    && diagnostic.contains("access conflicts with a live borrow")
+                    && diagnostic.contains("E0302")
+                    && diagnostic.contains(write),
+                "{observed}, {write}: {diagnostic}"
+            );
+        }
+    }
+}
+
+#[test]
+fn tracks_loop_borrows_through_calls_and_arrays() {
+    let cases = [
+        ("second = keep(h.f);", "", "second"),
+        (
+            "second = Option.Some(extract(h.f, &initial));",
+            "",
+            "second",
+        ),
+        ("second = keep(first); first = keep(h.f);", "", "second"),
+        ("second = [h.f][0];", "", "second"),
+        (
+            "second = keep(h.f);",
+            "match second { Option.Some(value) => { out = value; break; } Option.None => {} }",
+            "Option.Some(out)",
+        ),
+    ];
+    for (transfer, before, result) in cases {
+        let workspace = Workspace::new("zeo-programs");
+        let program = format!(
+            "
+struct R {{ value: i32 }}
+struct H<'a> {{ f: Option<&'a R> }}
+fn keep<'a>(p: Option<&'a R>) -> Option<&'a R> {{ return p; }}
+fn extract<'a>(p: Option<&'a R>, fb: &'a R) -> &'a R {{
+    return match p {{ Option.Some(value) => value, Option.None => fb }};
+}}
+fn main() -> i32 {{
+    var x = R {{ value: 1 }};
+    const initial = R {{ value: 0 }};
+    var h = H {{ f: Option.None }};
+    var first: Option<&R> = Option.None;
+    var second: Option<&R> = Option.None;
+    var out = &initial;
+    for i in 0..3 {{
+        {before}
+        {transfer}
+        h.f = Option.Some(&x);
+    }}
+    const observed: Option<&R> = {result};
+    match observed {{
+        Option.Some(saved) => {{ WRITE return saved.value; }}
+        Option.None => return 9,
+    }}
+}}"
+        );
+        let source = workspace.source(&program.replace("WRITE", "x.value = 2;"));
+        let check = common::zeo_bin().arg("check").arg(source).output().unwrap();
+        let diagnostic = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            !check.status.success()
+                && diagnostic.contains("access conflicts with a live borrow")
+                && diagnostic.contains("x.value = 2")
+                && diagnostic.contains("E0302"),
+            "{transfer}: {diagnostic}"
+        );
+        let source = workspace.source(&program.replace("WRITE", ""));
+        let build = workspace.build_program(&source);
+        assert!(
+            build.status.success(),
+            "{transfer}: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(workspace.run_exe().code(), Some(1), "{transfer}");
+    }
+}
+
+#[test]
+fn loop_call_borrows_preserve_lifetimes_and_sibling_precision() {
+    let workspace = Workspace::new("zeo-programs");
+    let program = r"
+struct R { value: i32 }
+struct H<'a> { f: Option<&'a R>, g: Option<&'a R> }
+fn keep<'a>(p: Option<&'a R>) -> Option<&'a R> { return p; }
+fn pick<'a>(input: &'a R) -> Option<&'a R> {
+    const local = R { value: 7 };
+    var h = H { f: Option.Some(input), g: Option.None };
+    var second: Option<&R> = Option.None;
+    for i in 0..2 {
+        TRANSFER
+    }
+    return second;
+}
+fn main() -> i32 {
+    const input = R { value: 42 };
+    return match pick(&input) { Option.Some(value) => value.value, Option.None => 9 };
+}";
+    let source = workspace
+        .source(&program.replace("TRANSFER", "second = keep(h.f); h.g = Option.Some(&local);"));
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+
+    let source = workspace.source(&program.replace(
+        "TRANSFER",
+        "if i == 1 { return keep(h.f); } h.f = Option.Some(&local);",
+    ));
+    let check = common::zeo_bin().arg("check").arg(source).output().unwrap();
+    let diagnostic = String::from_utf8_lossy(&check.stderr);
+    assert!(
+        !check.status.success()
+            && diagnostic.contains("input lifetime relationships")
+            && diagnostic.contains("return keep(h.f)")
+            && diagnostic.contains("E0302"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn tracks_loop_map_err_borrows_without_widening_success() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        r"
+struct R { value: i32 }
+fn id_ref<'a>(p: &'a R) -> &'a R { return p; }
+fn read<'a>(input: &'a R) -> Result<i32, &'a R> {
+    const local = R { value: 42 };
+    var first: Result<&R, &R> = Result.Ok(input);
+    var second: Result<&R, &R> = Result.Ok(input);
+    for i in 0..2 {
+        _ = second;
+        second = first.map_err(id_ref);
+        first = Result.Ok(&local);
+    }
+    _ = first;
+    const value = try second;
+    return Result.Ok(value.value);
+}
+fn main() -> i32 {
+    const input = R { value: 9 };
+    return match read(&input) { Result.Ok(value) => value, Result.Err(_) => 0 };
+}",
+    );
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+
+    let source = workspace.source(
+        r"
+struct R { value: i32 }
+fn id_ref<'a>(p: &'a R) -> &'a R { return p; }
+fn main() -> i32 {
+    var x = R { value: 1 };
+    const initial = R { value: 9 };
+    var first: Result<&R, &R> = Result.Ok(&initial);
+    var second: Result<&R, &R> = Result.Ok(&initial);
+    for i in 0..2 {
+        _ = second;
+        second = first.map_err(id_ref);
+        first = Result.Err(&x);
+    }
+    _ = first;
+    match second {
+        Result.Ok(value) => return value.value,
+        Result.Err(saved) => { x.value = 2; return saved.value; }
+    }
+}",
+    );
+    let check = common::zeo_bin().arg("check").arg(source).output().unwrap();
+    let diagnostic = String::from_utf8_lossy(&check.stderr);
+    assert!(
+        !check.status.success()
+            && diagnostic.contains("access conflicts with a live borrow")
+            && diagnostic.contains("x.value = 2")
+            && diagnostic.contains("E0302"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn while_condition_borrows_check_back_edge_lifetimes() {
+    for condition in [
+        "try gate(next)",
+        "match next {
+            Option.Some(r) => return Result.Err(r),
+            Option.None => true,
+        }",
+    ] {
+        let workspace = Workspace::new("zeo-programs");
+        let program = format!(
+            "
+struct R {{ value: i32 }}
+fn gate<'a>(p: Option<&'a R>) -> Result<bool, &'a R> {{
+    match p {{
+        Option.Some(r) => return Result.Err(r),
+        Option.None => return Result.Ok(true),
+    }}
+}}
+fn read<'a>(input: &'a R) -> Result<i32, &'a R> {{
+    const local = R {{ value: 1 }};
+    var next: Option<&R> = Option.None;
+    while {condition} {{
+        next = Option.Some(REFERENT);
+    }}
+    return Result.Ok(input.value);
+}}
+fn main() -> i32 {{
+    const input = R {{ value: 42 }};
+    return match read(&input) {{ Result.Ok(_) => 9, Result.Err(value) => value.value }};
+}}"
+        );
+        let source = workspace.source(&program.replace("REFERENT", "&local"));
+        let check = common::zeo_bin().arg("check").arg(source).output().unwrap();
+        let diagnostic = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            !check.status.success()
+                && diagnostic.contains("input lifetime relationships")
+                && diagnostic.contains("E0302"),
+            "{condition}: {diagnostic}"
+        );
+        let source = workspace.source(&program.replace("REFERENT", "input"));
+        let build = workspace.build_program(&source);
+        assert!(
+            build.status.success(),
+            "{condition}: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(workspace.run_exe().code(), Some(42), "{condition}");
+    }
+}
+
+#[test]
+fn while_condition_assignments_keep_borrows_live_after_exit() {
+    let workspace = Workspace::new("zeo-programs");
+    let program = r"
+struct R { value: i32 }
+fn keep<'a>(p: Option<&'a R>) -> Option<&'a R> { return p; }
+fn main() -> i32 {
+    var x = R { value: 42 };
+    var first: Option<&R> = Option.None;
+    var second: Option<&R> = Option.None;
+    var again = true;
+    while if again { second = keep(first); true }
+          else { second = keep(first); false } {
+        first = Option.Some(&x);
+        again = false;
+    }
+    match second {
+        Option.Some(saved) => { WRITE return saved.value; }
+        Option.None => return 9,
+    }
+}";
+    let source = workspace.source(&program.replace("WRITE", "x.value = 2;"));
+    let check = common::zeo_bin().arg("check").arg(source).output().unwrap();
+    let diagnostic = String::from_utf8_lossy(&check.stderr);
+    assert!(
+        !check.status.success()
+            && diagnostic.contains("access conflicts with a live borrow")
+            && diagnostic.contains("x.value = 2")
+            && diagnostic.contains("E0302"),
+        "{diagnostic}"
+    );
+    let source = workspace.source(&program.replace("WRITE", ""));
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+}
+
+#[test]
+fn while_condition_control_targets_the_enclosing_loop() {
+    let workspace = Workspace::new("zeo-programs");
+    for jump in ["break", "continue"] {
+        let source = workspace.source(&format!(
+            "fn main() -> i32 {{ while if true {{ {jump}; }} else {{ false }} {{}} return 0; }}"
+        ));
+        let check = common::zeo_bin().arg("check").arg(source).output().unwrap();
+        let diagnostic = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            !check.status.success() && diagnostic.contains("loop control outside a loop"),
+            "{jump}: {diagnostic}"
+        );
+    }
+    let source = workspace.source(
+        r"
+fn break_outer() -> i32 {
+    for i in 0..1 {
+        while if i == 0 { break; } else { false } {}
+        return 9;
+    }
+    return 42;
+}
+fn continue_outer() -> i32 {
+    for i in 0..2 {
+        while if i == 0 { continue; } else { false } {}
+        return 42;
+    }
+    return 9;
+}
+fn main() -> i32 {
+    if break_outer() != 42 { return 1; }
+    return continue_outer();
+}",
+    );
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+}
+
+#[test]
 fn shortens_exclusive_borrows_across_fields_loops_and_cleanup() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(

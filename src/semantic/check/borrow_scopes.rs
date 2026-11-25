@@ -1,5 +1,6 @@
 //! Target-place read protection and loop/scope borrow escape checks.
 use super::borrow::{Access, Loan, LoopAccess, Origin, Root, TargetRead};
+use super::loop_payloads::PayloadResolution;
 use super::{
     Binding, Checker, Diagnostic, Expression, ExpressionKind, HashMap, Place, Result, Statement,
 };
@@ -389,22 +390,43 @@ impl Checker<'_> {
         through_binding: Option<usize>,
         offset: usize,
     ) {
-        if self.validating_deferred
-            || (self.loops.is_empty() && self.pending_loop_accesses.is_empty())
-        {
+        if self.validating_deferred || self.loops.is_empty() {
             return;
         }
+        // A back-edge loan stops blocking access after its holder is moved
+        // and no live binding or temporary still holds a derived loan.
+        let consumed_holders = self
+            .borrowed
+            .iter()
+            .filter_map(|(&id, loan)| {
+                if !self.flow.is_wholly_moved(id) {
+                    return None;
+                }
+                let live_child = self.borrowed.iter().any(|(&child, active)| {
+                    child != id
+                        && active.descends_from(loan.id)
+                        && self.binding_by_id(child).is_some_and(|binding| {
+                            self.flow.has_owner(child, &[], binding.ty, self.types)
+                                || (self.active_bindings.contains(&child)
+                                    && !self.flow.is_wholly_moved(child))
+                        })
+                }) || self
+                    .temporary_loans
+                    .iter()
+                    .chain(&self.protected_loans)
+                    .any(|active| active.descends_from(loan.id));
+                (!live_child).then_some(id)
+            })
+            .collect();
         let entry = LoopAccess {
             origins: origins.to_vec(),
             access,
             through_binding,
+            consumed_holders,
             offset,
         };
         for frame in &mut self.loops {
             frame.accesses.push(entry.clone());
-        }
-        if let Some(pending) = self.pending_loop_accesses.last_mut() {
-            pending.push(entry);
         }
     }
 
@@ -415,20 +437,15 @@ impl Checker<'_> {
         }
         let mut merged = HashMap::new();
         for id in ids {
-            if self.binding_by_id(id).is_none() {
+            let Some(binding) = self.binding_by_id(id) else {
                 continue;
-            }
+            };
             let loans: Vec<_> = branches
                 .iter()
                 .filter_map(|branch| branch.get(&id).cloned())
                 .collect();
-            if loans.len() == 1 {
-                merged.insert(id, loans.into_iter().next().unwrap());
-            } else if !loans.is_empty() {
-                let exclusive = self
-                    .binding_by_id(id)
-                    .is_some_and(|binding| self.types.exclusive_reference(binding.ty));
-                merged.insert(id, self.combine_loans(loans, exclusive));
+            if !loans.is_empty() {
+                merged.insert(id, self.combine_value_loans(binding.ty, loans));
             }
         }
         self.borrowed = merged;
@@ -464,44 +481,57 @@ impl Checker<'_> {
         let Some(frame) = self.loops.get(index) else {
             return Ok(());
         };
-        for (holder_id, loan) in &self.borrowed {
-            if *holder_id < frame.locals
-                && loan
-                    .origins
-                    .iter()
-                    .any(|origin| matches!(origin.root, Root::Local(id) if id >= frame.locals))
-            {
-                return Err(Diagnostic::new(
-                    offset,
-                    "reassigned borrow cannot outlive its referent scope",
-                ));
-            }
+        check_loop_exit_origins(frame, &self.borrowed, offset)
+    }
+
+    pub(super) fn finish_loop_borrows(&mut self, falls_through: bool, offset: usize) -> Result<()> {
+        let resolution = self.resolve_loop_payloads(falls_through);
+        let frame = self.loops.last().expect("checked loop");
+        for snapshot in &frame.break_borrowed {
+            check_loop_exit_origins(frame, snapshot, offset)?;
+        }
+        for snapshot in frame
+            .continue_borrowed
+            .iter()
+            .chain(falls_through.then_some(&self.borrowed))
+        {
+            self.check_loop_borrows_for(offset, snapshot, &resolution)?;
+        }
+        for (loan, offset) in &frame.returned_loans {
+            self.check_return_origins(&loan.origins, *offset)?;
         }
         Ok(())
     }
 
-    pub(super) fn check_loop_borrows(&self, offset: usize) -> Result<()> {
-        self.check_loop_borrows_for(offset, &self.borrowed)
-    }
-
-    pub(super) fn check_loop_borrows_for(
+    fn check_loop_borrows_for(
         &self,
         offset: usize,
         borrowed: &HashMap<usize, Loan>,
+        resolution: &PayloadResolution,
     ) -> Result<()> {
-        self.check_loop_break_borrows_for(offset, borrowed)?;
         let Some(frame) = self.loops.last() else {
             return Ok(());
         };
+        check_loop_exit_origins(frame, borrowed, offset)?;
         let live = self.bindings_for_names(&frame.live.on_continue);
         for (holder_id, after_loan) in borrowed {
             if *holder_id >= frame.locals || !live.contains(holder_id) {
                 continue;
             }
-            let before_origins = frame
-                .before_borrowed
-                .get(holder_id)
-                .map_or(&[][..], |loan| loan.origins.as_slice());
+            let before = frame.before_borrowed.get(holder_id);
+            if let Some(before) = before {
+                for (returned, offset) in &frame.returned_loans {
+                    if returned.descends_from(before.id)
+                        && !frame
+                            .payload_sources
+                            .keys()
+                            .any(|id| returned.descends_from(*id))
+                    {
+                        self.check_return_origins(&after_loan.origins, *offset)?;
+                    }
+                }
+            }
+            let before_origins = before.map_or(&[][..], |loan| loan.origins.as_slice());
             for origin in &after_loan.origins {
                 let covered = before_origins.iter().any(|old| {
                     old.root == origin.root
@@ -513,13 +543,29 @@ impl Checker<'_> {
                     continue;
                 }
                 for entry in &frame.accesses {
-                    if entry.through_binding == Some(*holder_id) {
+                    if entry.through_binding == Some(*holder_id)
+                        || entry.consumed_holders.contains(holder_id)
+                    {
                         continue;
                     }
-                    if entry.origins.iter().any(|req| {
-                        (matches!(entry.access, Access::Write) || !origin.shared)
-                            && access_conflicts_with_origin(req, origin, entry.access)
-                    }) {
+                    let conflict = (matches!(entry.access, Access::Write) || !origin.shared)
+                        && entry.origins.iter().any(|requested| {
+                            if let Root::LoopPayload { loan, scope } = requested.root
+                                && scope == frame.id
+                                && let Some([source]) =
+                                    frame.payload_sources.get(&loan).map(Vec::as_slice)
+                                && source.holder == *holder_id
+                            {
+                                return false;
+                            }
+                            resolution
+                                .resolve_origin(requested)
+                                .iter()
+                                .any(|requested| {
+                                    access_conflicts_with_origin(requested, origin, entry.access)
+                                })
+                        });
+                    if conflict {
                         return Err(Diagnostic::new(
                             entry.offset,
                             "access conflicts with a live borrow",
@@ -530,30 +576,27 @@ impl Checker<'_> {
         }
         Ok(())
     }
+}
 
-    fn check_loop_break_borrows_for(
-        &self,
-        offset: usize,
-        borrowed: &HashMap<usize, Loan>,
-    ) -> Result<()> {
-        let Some(frame) = self.loops.last() else {
-            return Ok(());
-        };
-        for (holder_id, loan) in borrowed {
-            if *holder_id < frame.locals
-                && loan
-                    .origins
-                    .iter()
-                    .any(|origin| matches!(origin.root, Root::Local(id) if id >= frame.locals))
-            {
-                return Err(Diagnostic::new(
-                    offset,
-                    "reassigned borrow cannot outlive its referent scope",
-                ));
-            }
+fn check_loop_exit_origins(
+    frame: &super::Loop,
+    borrowed: &HashMap<usize, Loan>,
+    offset: usize,
+) -> Result<()> {
+    for (holder_id, loan) in borrowed {
+        if *holder_id < frame.locals
+            && loan
+                .origins
+                .iter()
+                .any(|origin| matches!(origin.root, Root::Local(id) if id >= frame.locals))
+        {
+            return Err(Diagnostic::new(
+                offset,
+                "reassigned borrow cannot outlive its referent scope",
+            ));
         }
-        Ok(())
     }
+    Ok(())
 }
 
 pub(super) fn access_conflicts_with_origin(
