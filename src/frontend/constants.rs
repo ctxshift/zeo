@@ -4,6 +4,9 @@ use crate::project::Project;
 use crate::syntax::{self, Diagnostic, ExpressionKind as E, Token, TypeKind, Visibility};
 use num_bigint::BigInt;
 
+// A binding can be absent, present with an unknown value, or known.
+pub(crate) type ScalarBinding = Option<Option<Data>>;
+
 #[derive(Clone)]
 pub enum Data {
     Integer(BigInt),
@@ -337,6 +340,7 @@ fn eval_ast_scalar(
     file: usize,
     value: &syntax::Expression,
     stack: &mut Vec<(usize, usize)>,
+    local: &impl Fn(&str) -> ScalarBinding,
 ) -> syntax::Result<Option<Data>> {
     let data = match &value.kind {
         E::Call(callee, args) => {
@@ -353,16 +357,23 @@ fn eval_ast_scalar(
                 None => return Ok(None),
             },
         },
-        E::Name => match resolve(project, file, &value.token, stack)? {
-            Some(other) if matches!(other.data, Data::Bool(_) | Data::Integer(_)) => other.data,
-            _ => return Ok(None),
-        },
-        E::Not(inner) => match eval_ast_scalar(project, file, inner, stack)? {
+        E::Name => {
+            let found = if let Some(data) = local(&value.token.text) {
+                data
+            } else {
+                resolve(project, file, &value.token, stack)?.map(|value| value.data)
+            };
+            match found {
+                Some(data @ (Data::Bool(_) | Data::Integer(_))) => data,
+                _ => return Ok(None),
+            }
+        }
+        E::Not(inner) => match eval_ast_scalar(project, file, inner, stack, local)? {
             Some(Data::Bool(b)) => Data::Bool(!b),
             _ => return Ok(None),
         },
         E::Unary(inner) if value.token.text == "-" => {
-            match eval_ast_scalar(project, file, inner, stack)? {
+            match eval_ast_scalar(project, file, inner, stack, local)? {
                 Some(Data::Integer(n)) => Data::Integer(-n),
                 _ => return Ok(None),
             }
@@ -373,7 +384,8 @@ fn eval_ast_scalar(
             yes,
             no,
         } => {
-            let Some(Data::Bool(taken)) = eval_ast_scalar(project, file, condition, stack)? else {
+            let Some(Data::Bool(taken)) = eval_ast_scalar(project, file, condition, stack, local)?
+            else {
                 return Ok(None);
             };
             let branch = if taken { yes } else { no };
@@ -383,12 +395,13 @@ fn eval_ast_scalar(
             let Some(tail) = &branch.tail else {
                 return Ok(None);
             };
-            return eval_ast_scalar(project, file, tail, stack);
+            return eval_ast_scalar(project, file, tail, stack, local);
         }
         E::Binary(left, right) => {
             let op = value.token.text.as_str();
             if op == "&&" || op == "||" {
-                let Some(Data::Bool(lb)) = eval_ast_scalar(project, file, left, stack)? else {
+                let Some(Data::Bool(lb)) = eval_ast_scalar(project, file, left, stack, local)?
+                else {
                     return Ok(None);
                 };
                 if op == "&&" && !lb {
@@ -397,15 +410,15 @@ fn eval_ast_scalar(
                 if op == "||" && lb {
                     return Ok(Some(Data::Bool(true)));
                 }
-                return Ok(match eval_ast_scalar(project, file, right, stack)? {
+                return Ok(match eval_ast_scalar(project, file, right, stack, local)? {
                     Some(Data::Bool(rb)) => Some(Data::Bool(rb)),
                     _ => None,
                 });
             }
-            let Some(lv) = eval_ast_scalar(project, file, left, stack)? else {
+            let Some(lv) = eval_ast_scalar(project, file, left, stack, local)? else {
                 return Ok(None);
             };
-            let Some(rv) = eval_ast_scalar(project, file, right, stack)? else {
+            let Some(rv) = eval_ast_scalar(project, file, right, stack, local)? else {
                 return Ok(None);
             };
             let Some(res) = compare_or_arith_ast(op, lv, rv) else {
@@ -418,13 +431,22 @@ fn eval_ast_scalar(
     Ok(Some(data))
 }
 
-pub fn try_eval_comptime_bool(
+pub fn try_eval_comptime_scalar_with(
     project: &Project,
     file: usize,
     expr: &syntax::Expression,
+    local: &impl Fn(&str) -> ScalarBinding,
+) -> syntax::Result<Option<Data>> {
+    eval_ast_scalar(project, file, expr, &mut Vec::new(), local)
+}
+
+pub fn try_eval_comptime_bool_with(
+    project: &Project,
+    file: usize,
+    expr: &syntax::Expression,
+    local: &impl Fn(&str) -> ScalarBinding,
 ) -> syntax::Result<Option<bool>> {
-    let mut stack = Vec::new();
-    match eval_ast_scalar(project, file, expr, &mut stack)? {
+    match try_eval_comptime_scalar_with(project, file, expr, local)? {
         Some(Data::Bool(b)) => Ok(Some(b)),
         _ => Ok(None),
     }
@@ -584,8 +606,10 @@ fn expression(
                     expression(project, file, Type::Bool, right, stack)?
                 }
             } else if ty == Type::Bool && matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=") {
-                let lv = eval_ast_scalar(project, file, left, stack)?.ok_or_else(invalid)?;
-                let rv = eval_ast_scalar(project, file, right, stack)?.ok_or_else(invalid)?;
+                let lv =
+                    eval_ast_scalar(project, file, left, stack, &|_| None)?.ok_or_else(invalid)?;
+                let rv =
+                    eval_ast_scalar(project, file, right, stack, &|_| None)?.ok_or_else(invalid)?;
                 compare_or_arith_ast(op, lv, rv).ok_or_else(invalid)?
             } else {
                 let left = expression(project, file, ty, left, stack)?;

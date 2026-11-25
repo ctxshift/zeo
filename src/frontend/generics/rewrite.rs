@@ -2,6 +2,8 @@ use super::{
     A, Diagnostic, E, Environment, Expansion, Expression, Function, Project, Result, S, TypeExpr,
     TypeKind, renamed, syntax, visible,
 };
+use crate::check::Type;
+use std::collections::HashMap;
 
 pub(super) fn ty(
     value: &mut TypeExpr,
@@ -177,61 +179,54 @@ pub(super) fn signature(
     ty(&mut function.result, env, project, file)
 }
 
-fn substitute_env_values(expr: &mut Expression, env: &Environment) {
-    match &mut expr.kind {
-        E::Name => {
-            if let Some(val) = env.values.get(&expr.token.text) {
-                *expr = val.clone();
-            }
-        }
-        E::Not(inner)
-        | E::Unary(inner)
-        | E::Deref(inner)
-        | E::Try(inner)
-        | E::Await(inner)
-        | E::Move(inner)
-        | E::Borrow { inner, .. }
-        | E::Repeat(inner, _)
-        | E::Field(inner, _) => substitute_env_values(inner, env),
-        E::Binary(left, right)
-        | E::BoundCompare { left, right, .. }
-        | E::Assign(left, right)
-        | E::CompoundAssign(left, right)
-        | E::Index(left, right) => {
-            substitute_env_values(left, env);
-            substitute_env_values(right, env);
-        }
-        E::Call(callee, arguments) => {
-            substitute_env_values(callee, env);
-            for arg in arguments {
-                substitute_env_values(arg, env);
-            }
-        }
-        E::Tuple(values) | E::Array(values) | E::TupleRecord(_, values) => {
-            for val in values {
-                substitute_env_values(val, env);
-            }
-        }
-        E::Record(_, fields) => {
-            for (_, val) in fields {
-                substitute_env_values(val, env);
-            }
-        }
-        E::If {
-            condition, yes, no, ..
-        } => {
-            substitute_env_values(condition, env);
-            if let Some(t) = &mut yes.tail {
-                substitute_env_values(t, env);
-            }
-            if let Some(t) = &mut no.tail {
-                substitute_env_values(t, env);
-            }
-        }
-        E::Match { value, .. } => substitute_env_values(value, env),
-        E::Specialize(callee, _) => substitute_env_values(callee, env),
-        E::Literal | E::Void | E::Type(_) => {}
+struct Locals {
+    scopes: Vec<HashMap<String, Option<crate::constants::Data>>>,
+    defer_unknown_calls: bool,
+}
+
+impl Locals {
+    fn with_deferred_calls<T>(
+        &mut self,
+        defer: bool,
+        action: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let previous = self.defer_unknown_calls;
+        self.defer_unknown_calls |= defer;
+        let result = action(self);
+        self.defer_unknown_calls = previous;
+        result
     }
+}
+
+fn local_scalar(
+    project: &Project,
+    file: usize,
+    env: &Environment,
+    locals: &Locals,
+    name: &str,
+) -> crate::constants::ScalarBinding {
+    if let Some(entry) = locals.scopes.iter().rev().find_map(|scope| scope.get(name)) {
+        return Some(entry.clone());
+    }
+    let literal = if let Some(value) = env.values.get(name) {
+        Some(value)
+    } else if env.value_types.contains_key(name) {
+        None
+    } else {
+        env.constants.get(name)?.value.as_ref()
+    };
+    Some(literal.and_then(|value| {
+        crate::constants::try_eval_comptime_scalar_with(project, file, value, &|_| None)
+            .ok()
+            .flatten()
+    }))
+}
+
+fn with_scope<T>(locals: &mut Locals, action: impl FnOnce(&mut Locals) -> Result<T>) -> Result<T> {
+    locals.scopes.push(HashMap::new());
+    let result = action(locals);
+    locals.scopes.pop();
+    result
 }
 
 impl Expansion {
@@ -240,14 +235,43 @@ impl Expansion {
         file: usize,
         condition: &Expression,
         env: &Environment,
+        locals: &Locals,
     ) -> Result<Option<bool>> {
-        if env.values.is_empty() {
-            return crate::constants::try_eval_comptime_bool(&self.project, file, condition);
-        }
-        let mut substituted = condition.clone();
-        substitute_env_values(&mut substituted, env);
-        crate::constants::try_eval_comptime_bool(&self.project, file, &substituted)
+        crate::constants::try_eval_comptime_bool_with(&self.project, file, condition, &|name| {
+            local_scalar(&self.project, file, env, locals, name)
+        })
     }
+
+    fn try_eval_rewrite_comptime_scalar(
+        &self,
+        file: usize,
+        expression: &Expression,
+        annotation: Option<&TypeExpr>,
+        env: &Environment,
+        locals: &Locals,
+    ) -> Option<crate::constants::Data> {
+        use crate::constants::Data;
+        let data = crate::constants::try_eval_comptime_scalar_with(
+            &self.project,
+            file,
+            expression,
+            &|name| local_scalar(&self.project, file, env, locals, name),
+        )
+        .ok()
+        .flatten()?;
+        if let Some(annotation) = annotation {
+            let ty = Type::parse(&annotation.token, self.project.settings.pointer_bits).ok()?;
+            match (&data, ty) {
+                (Data::Bool(_), Type::Bool) => {}
+                (Data::Integer(value), Type::Integer(ty)) => {
+                    crate::check::integer(&value.to_string(), annotation.token.offset, ty).ok()?;
+                }
+                _ => return None,
+            }
+        }
+        Some(data)
+    }
+
     pub(super) fn rewrite_ty(
         &mut self,
         file: usize,
@@ -287,17 +311,33 @@ impl Expansion {
             Vec::new()
         };
         self.rewrite_signature(file, function, env)?;
-        self.statements(file, &mut function.body, env)
+        let mut locals = Locals {
+            scopes: vec![
+                function
+                    .parameters
+                    .iter()
+                    .map(|(name, _)| (name.text.clone(), None))
+                    .collect(),
+            ],
+            defer_unknown_calls: false,
+        };
+        self.statements(file, &mut function.body, env, &mut locals)
     }
 
-    fn statements(&mut self, file: usize, statements: &mut [S], env: &Environment) -> Result<()> {
+    fn statements(
+        &mut self,
+        file: usize,
+        statements: &mut [S],
+        env: &Environment,
+        locals: &mut Locals,
+    ) -> Result<()> {
         for statement in statements {
             match statement {
                 S::Local {
                     name,
                     ty: annotation,
                     value,
-                    ..
+                    mutable,
                 } => {
                     if env.types.contains_key(&name.text)
                         || env.value_types.contains_key(&name.text)
@@ -307,20 +347,38 @@ impl Expansion {
                             "local binding cannot shadow a generic parameter",
                         ));
                     }
+                    let entry = if *mutable {
+                        None
+                    } else {
+                        value.as_ref().and_then(|expression| {
+                            self.try_eval_rewrite_comptime_scalar(
+                                file,
+                                expression,
+                                annotation.as_ref(),
+                                env,
+                                locals,
+                            )
+                        })
+                    };
                     if let Some(annotation) = annotation {
                         self.rewrite_ty(file, annotation, env)?;
                     }
                     if let Some(value) = value {
-                        self.expression(file, value, env)?;
+                        self.expression(file, value, env, locals)?;
                     }
+                    locals
+                        .scopes
+                        .last_mut()
+                        .expect("active rewrite scope")
+                        .insert(name.text.clone(), entry);
                 }
                 S::Return(_, value) => {
                     if let Some(value) = value {
-                        self.expression(file, value, env)?;
+                        self.expression(file, value, env, locals)?;
                     }
                 }
                 S::TailReturn(_, value) => {
-                    self.expression(file, value, env)?;
+                    self.expression(file, value, env, locals)?;
                 }
                 S::If {
                     comptime,
@@ -328,65 +386,59 @@ impl Expansion {
                     yes,
                     no,
                 } => {
-                    self.expression(file, condition, env)?;
-                    if *comptime
-                        && let Some(taken) =
-                            self.try_eval_rewrite_comptime_bool(file, condition, env)?
-                    {
+                    let taken = if *comptime {
+                        self.try_eval_rewrite_comptime_bool(file, condition, env, locals)?
+                    } else {
+                        None
+                    };
+                    if let Some(taken) = taken {
                         let mut chosen = if taken {
                             std::mem::take(yes)
                         } else {
                             std::mem::take(no)
                         };
-                        self.statements(file, &mut chosen, env)?;
+                        with_scope(locals, |locals| {
+                            self.statements(file, &mut chosen, env, locals)
+                        })?;
                         *statement = S::Block(chosen);
                         continue;
                     }
-                    self.statements(file, yes, env)?;
-                    self.statements(file, no, env)?;
+                    self.expression(file, condition, env, locals)?;
+                    locals.with_deferred_calls(self.abstract_mode && *comptime, |locals| {
+                        with_scope(locals, |locals| self.statements(file, yes, env, locals))?;
+                        with_scope(locals, |locals| self.statements(file, no, env, locals))
+                    })?;
                 }
                 S::While(_, condition, body) => {
-                    self.expression(file, condition, env)?;
-                    self.statements(file, body, env)?;
+                    self.expression(file, condition, env, locals)?;
+                    with_scope(locals, |locals| self.statements(file, body, env, locals))?;
                 }
                 S::For {
-                    start, end, body, ..
+                    var,
+                    start,
+                    end,
+                    body,
+                    ..
                 } => {
-                    self.expression(file, start, env)?;
-                    self.expression(file, end, env)?;
-                    self.statements(file, body, env)?;
+                    self.expression(file, start, env, locals)?;
+                    self.expression(file, end, env, locals)?;
+                    with_scope(locals, |locals| {
+                        locals
+                            .scopes
+                            .last_mut()
+                            .expect("active loop scope")
+                            .insert(var.text.clone(), None);
+                        self.statements(file, body, env, locals)
+                    })?;
                 }
                 S::Block(body) | S::Unsafe(body) | S::Defer { body, .. } => {
-                    self.statements(file, body, env)?;
+                    with_scope(locals, |locals| self.statements(file, body, env, locals))?;
                 }
-                S::Expression(value) => self.expression(file, value, env)?,
+                S::Expression(value) => self.expression(file, value, env, locals)?,
                 S::Match { value, arms, .. } => {
-                    self.expression(file, value, env)?;
+                    self.expression(file, value, env, locals)?;
                     for arm in arms {
-                        let bindings: Vec<_> = match &arm.bindings {
-                            syntax::PatternBindings::Unit => Vec::new(),
-                            syntax::PatternBindings::Tuple(names) => names.iter().collect(),
-                            syntax::PatternBindings::Record(fields) => {
-                                fields.iter().map(|(_, name)| name).collect()
-                            }
-                        };
-                        for name in bindings {
-                            if env.types.contains_key(&name.text)
-                                || env.value_types.contains_key(&name.text)
-                            {
-                                return Err(Diagnostic::new(
-                                    name.offset,
-                                    "pattern binding cannot shadow a generic parameter",
-                                ));
-                            }
-                        }
-                        if let Some(guard) = &mut arm.guard {
-                            self.expression(file, guard, env)?;
-                        }
-                        self.statements(file, &mut arm.body, env)?;
-                        if let Some(tail) = &mut arm.tail {
-                            self.expression(file, tail, env)?;
-                        }
+                        self.match_arm(file, arm, env, locals)?;
                     }
                 }
                 S::Break(_, _) | S::Continue(_, _) => {}
@@ -395,7 +447,68 @@ impl Expansion {
         Ok(())
     }
 
-    fn expression(&mut self, file: usize, value: &mut Expression, env: &Environment) -> Result<()> {
+    fn match_arm(
+        &mut self,
+        file: usize,
+        arm: &mut syntax::Arm,
+        env: &Environment,
+        locals: &mut Locals,
+    ) -> Result<()> {
+        with_scope(locals, |locals| {
+            let bindings: Vec<_> = match &arm.bindings {
+                syntax::PatternBindings::Unit => Vec::new(),
+                syntax::PatternBindings::Tuple(names) => names.iter().collect(),
+                syntax::PatternBindings::Record(fields) => {
+                    fields.iter().map(|(_, name)| name).collect()
+                }
+            };
+            for name in bindings {
+                if env.types.contains_key(&name.text) || env.value_types.contains_key(&name.text) {
+                    return Err(Diagnostic::new(
+                        name.offset,
+                        "pattern binding cannot shadow a generic parameter",
+                    ));
+                }
+                locals
+                    .scopes
+                    .last_mut()
+                    .expect("active pattern scope")
+                    .insert(name.text.clone(), None);
+            }
+            if let Some(guard) = &mut arm.guard {
+                self.expression(file, guard, env, locals)?;
+            }
+            self.statements(file, &mut arm.body, env, locals)?;
+            if let Some(tail) = &mut arm.tail {
+                self.expression(file, tail, env, locals)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn expression_block(
+        &mut self,
+        file: usize,
+        block: &mut syntax::Block,
+        env: &Environment,
+        locals: &mut Locals,
+    ) -> Result<()> {
+        with_scope(locals, |locals| {
+            self.statements(file, &mut block.statements, env, locals)?;
+            if let Some(tail) = &mut block.tail {
+                self.expression(file, tail, env, locals)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn expression(
+        &mut self,
+        file: usize,
+        value: &mut Expression,
+        env: &Environment,
+        locals: &mut Locals,
+    ) -> Result<()> {
         if !self.abstract_mode
             && matches!(value.kind, E::Call(..) | E::Binary(..))
             && let Some(binding) = self.bindings.get(&(file, value.token.offset)).cloned()
@@ -412,8 +525,8 @@ impl Expansion {
                 };
                 let mut left = left.as_ref().clone();
                 let mut right = right.as_ref().clone();
-                self.expression(file, &mut left, env)?;
-                self.expression(file, &mut right, env)?;
+                self.expression(file, &mut left, env, locals)?;
+                self.expression(file, &mut right, env, locals)?;
                 let target = self.qualify(file, *owner, target, &value.token);
                 value.kind = E::BoundCompare {
                     op,
@@ -479,25 +592,32 @@ impl Expansion {
                             "generic call requires a function name",
                         ));
                     }
-                    let name = if let Some(name) =
-                        self.qualified_method(file, &target.token, parameters, env)?
-                    {
-                        name
-                    } else if !self.templates.iter().any(|(owner, f)| {
+                    let has_template = self.templates.iter().any(|(owner, function)| {
                         visible(
                             &self.project,
                             file,
                             *owner,
-                            &f.name,
-                            f.visibility,
+                            &function.name,
+                            function.visibility,
                             &target.token.text,
                         )
-                    }) && matches!(
-                        crate::aggregate::lookup_declaration(&self.project, file, &target.token)
+                    });
+                    let name = if let Some(name) =
+                        self.qualified_method(file, &target.token, parameters, env)?
+                    {
+                        name
+                    } else if !has_template
+                        && matches!(
+                            crate::aggregate::lookup_declaration(
+                                &self.project,
+                                file,
+                                &target.token
+                            )
                             .0
                             .as_slice(),
-                        [(_, crate::aggregate::Declaration::Record(_))]
-                    ) {
+                            [(_, crate::aggregate::Declaration::Record(_))]
+                        )
+                    {
                         let mut type_args = Vec::with_capacity(parameters.len());
                         for param in parameters {
                             match param {
@@ -523,10 +643,13 @@ impl Expansion {
                         self.rewrite_ty(file, &mut ty_expr, env)?;
                         let mut args = std::mem::take(arguments);
                         for arg in &mut args {
-                            self.expression(file, arg, env)?;
+                            self.expression(file, arg, env, locals)?;
                         }
                         value.token.offset = target.token.offset;
                         value.kind = E::TupleRecord(ty_expr, args);
+                        return Ok(());
+                    } else if locals.defer_unknown_calls && !has_template {
+                        // Only a concrete specialization can select this branch.
                         return Ok(());
                     } else {
                         self.specialize(file, &target.token, parameters, env)?
@@ -593,7 +716,7 @@ impl Expansion {
                         "operation is not declared by the generic parameter's interface constraints",
                     ));
                 }
-                self.expression(file, callee, env)?;
+                self.expression(file, callee, env, locals)?;
                 let intrinsic = matches!(callee.kind, E::Name).then(|| {
                     crate::intrinsics::qualified(
                         &callee.token.text,
@@ -653,13 +776,13 @@ impl Expansion {
                                     self.rewrite_ty(file, &mut ty_expr, env)?;
                                     argument.kind = E::Type(ty_expr);
                                 } else {
-                                    self.expression(file, argument, env)?;
+                                    self.expression(file, argument, env, locals)?;
                                 }
                             }
-                            _ => self.expression(file, argument, env)?,
+                            _ => self.expression(file, argument, env, locals)?,
                         }
                     } else {
-                        self.expression(file, argument, env)?;
+                        self.expression(file, argument, env, locals)?;
                     }
                 }
             }
@@ -678,7 +801,7 @@ impl Expansion {
                 }
                 self.rewrite_ty(file, name, env)?;
                 for (_, field) in fields {
-                    self.expression(file, field, env)?;
+                    self.expression(file, field, env, locals)?;
                 }
             }
             E::TupleRecord(name, args) => {
@@ -690,7 +813,7 @@ impl Expansion {
                 }
                 self.rewrite_ty(file, name, env)?;
                 for arg in args {
-                    self.expression(file, arg, env)?;
+                    self.expression(file, arg, env, locals)?;
                 }
             }
             E::Not(inner)
@@ -701,18 +824,18 @@ impl Expansion {
             | E::Move(inner)
             | E::Borrow { inner, .. }
             | E::Repeat(inner, _)
-            | E::Field(inner, _) => self.expression(file, inner, env)?,
+            | E::Field(inner, _) => self.expression(file, inner, env, locals)?,
             E::Binary(left, right)
             | E::BoundCompare { left, right, .. }
             | E::Assign(left, right)
             | E::CompoundAssign(left, right)
             | E::Index(left, right) => {
-                self.expression(file, left, env)?;
-                self.expression(file, right, env)?;
+                self.expression(file, left, env, locals)?;
+                self.expression(file, right, env, locals)?;
             }
             E::Tuple(values) | E::Array(values) => {
                 for value in values {
-                    self.expression(file, value, env)?;
+                    self.expression(file, value, env, locals)?;
                 }
             }
             E::Name => {
@@ -734,84 +857,38 @@ impl Expansion {
                 yes,
                 no,
             } => {
-                self.expression(file, condition, env)?;
-                if *comptime
-                    && let Some(taken) =
-                        self.try_eval_rewrite_comptime_bool(file, condition, env)?
-                {
-                    if taken {
-                        self.statements(file, &mut yes.statements, env)?;
-                        if let Some(tail) = &mut yes.tail {
-                            self.expression(file, tail, env)?;
-                        }
-                        if yes.statements.is_empty()
-                            && let Some(tail) = yes.tail.take()
-                        {
-                            *value = *tail;
-                            return Ok(());
-                        }
-                        *condition = Box::new(Expression {
-                            token: renamed(&condition.token, "true".into()),
-                            kind: E::Literal,
-                        });
-                        no.statements.clear();
-                        no.tail = None;
-                    } else {
-                        self.statements(file, &mut no.statements, env)?;
-                        if let Some(tail) = &mut no.tail {
-                            self.expression(file, tail, env)?;
-                        }
-                        if no.statements.is_empty()
-                            && let Some(tail) = no.tail.take()
-                        {
-                            *value = *tail;
-                            return Ok(());
-                        }
-                        *condition = Box::new(Expression {
-                            token: renamed(&condition.token, "false".into()),
-                            kind: E::Literal,
-                        });
-                        yes.statements.clear();
-                        yes.tail = None;
+                let taken = if *comptime {
+                    self.try_eval_rewrite_comptime_bool(file, condition, env, locals)?
+                } else {
+                    None
+                };
+                if let Some(taken) = taken {
+                    let (chosen, skipped) = if taken { (yes, no) } else { (no, yes) };
+                    self.expression_block(file, chosen, env, locals)?;
+                    if chosen.statements.is_empty()
+                        && let Some(tail) = chosen.tail.take()
+                    {
+                        *value = *tail;
+                        return Ok(());
                     }
-                    return Ok(());
-                }
-                self.statements(file, &mut yes.statements, env)?;
-                if let Some(tail) = &mut yes.tail {
-                    self.expression(file, tail, env)?;
-                }
-                self.statements(file, &mut no.statements, env)?;
-                if let Some(tail) = &mut no.tail {
-                    self.expression(file, tail, env)?;
+                    *condition = Box::new(Expression {
+                        token: renamed(&condition.token, taken.to_string()),
+                        kind: E::Literal,
+                    });
+                    skipped.statements.clear();
+                    skipped.tail = None;
+                } else {
+                    self.expression(file, condition, env, locals)?;
+                    locals.with_deferred_calls(self.abstract_mode && *comptime, |locals| {
+                        self.expression_block(file, yes, env, locals)?;
+                        self.expression_block(file, no, env, locals)
+                    })?;
                 }
             }
             E::Match { value, arms } => {
-                self.expression(file, value, env)?;
+                self.expression(file, value, env, locals)?;
                 for arm in arms {
-                    let bindings: Vec<_> = match &arm.bindings {
-                        syntax::PatternBindings::Unit => Vec::new(),
-                        syntax::PatternBindings::Tuple(names) => names.iter().collect(),
-                        syntax::PatternBindings::Record(fields) => {
-                            fields.iter().map(|(_, name)| name).collect()
-                        }
-                    };
-                    for name in bindings {
-                        if env.types.contains_key(&name.text)
-                            || env.value_types.contains_key(&name.text)
-                        {
-                            return Err(Diagnostic::new(
-                                name.offset,
-                                "pattern binding cannot shadow a generic parameter",
-                            ));
-                        }
-                    }
-                    if let Some(guard) = &mut arm.guard {
-                        self.expression(file, guard, env)?;
-                    }
-                    self.statements(file, &mut arm.body, env)?;
-                    if let Some(tail) = &mut arm.tail {
-                        self.expression(file, tail, env)?;
-                    }
+                    self.match_arm(file, arm, env, locals)?;
                 }
             }
             E::Type(ty) => self.rewrite_ty(file, ty, env)?,

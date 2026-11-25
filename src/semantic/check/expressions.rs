@@ -755,6 +755,18 @@ impl Checker<'_> {
                 )
             }
             E::Call(callee, arguments) => {
+                if self.abstract_validation
+                    && matches!(callee.kind, E::Specialize(..))
+                    && let Some(ty @ (Type::Bool | Type::Integer(_) | Type::Float(_) | Type::Void)) =
+                        expected
+                {
+                    // A branch awaiting specialization can contain a call whose
+                    // result is usable only through its scalar context here.
+                    return Ok(Expression {
+                        ty,
+                        kind: ExpressionKind::Void,
+                    });
+                }
                 return self.function_call(callee, arguments, offset, expected);
             }
             E::Assign(target, value) => {

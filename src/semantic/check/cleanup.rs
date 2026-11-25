@@ -124,10 +124,7 @@ impl Checker<'_> {
             moves: Vec::new(),
             live_bindings: self.bindings_for_names(
                 &liveness::boundaries(
-                    liveness::Context {
-                        project: self.project,
-                        file: self.file,
-                    },
+                    self.liveness_ctx(),
                     body,
                     &std::collections::BTreeSet::default(),
                     &[],

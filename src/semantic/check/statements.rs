@@ -12,20 +12,24 @@ pub(super) enum ComptimeCondition {
 }
 
 impl Checker<'_> {
-    fn liveness_ctx(&self) -> liveness::Context<'_> {
-        liveness::Context {
-            project: self.project,
-            file: self.file,
-        }
+    pub(super) fn liveness_ctx(&self) -> liveness::Context<'_> {
+        liveness::Context::new(self.project, self.file, &self.scopes, &self.constant_values)
+    }
+
+    pub(super) fn try_eval_comptime_bool(
+        &self,
+        condition: &syntax::Expression,
+    ) -> Result<Option<bool>> {
+        crate::constants::try_eval_comptime_bool_with(self.project, self.file, condition, &|name| {
+            liveness::local_constant(&self.scopes, &self.constant_values, name)
+        })
     }
 
     pub(super) fn eval_comptime_condition(
         &mut self,
         condition: &syntax::Expression,
     ) -> Result<ComptimeCondition> {
-        if let Some(taken) =
-            crate::constants::try_eval_comptime_bool(self.project, self.file, condition)?
-        {
+        if let Some(taken) = self.try_eval_comptime_bool(condition)? {
             return Ok(ComptimeCondition::Known(taken));
         }
         let checked = self.condition(condition)?;

@@ -1518,3 +1518,130 @@ impl<const N: usize> Convert for Capacity<N> {{
         }
     }
 }
+
+#[test]
+fn small_c_string_comptime_conditions_resolve_lexical_constants() {
+    let ws = Workspace::new("zeo-small-c-string-comptime-shadow");
+    ws.run(
+        r#"
+const CAP: usize = 0;
+const N: usize = 0;
+
+fn expression<const N: usize>() -> i32 {
+    const CAP: usize = N - 1;
+    return comptime if CAP > 2 { 42 } else { 1 };
+}
+
+fn statement<const N: usize>() -> i32 {
+    const CAP: usize = N - 1;
+    comptime if CAP > 2 { return 42; } else { return 1; }
+}
+
+fn parameter<const N: usize>() -> i32 {
+    return comptime if N > 2 { 42 } else { 1 };
+}
+
+fn plain() -> i32 {
+    const CAP: usize = 5;
+    { var CAP: usize = 1; _ = CAP; }
+    comptime if CAP > 2 { return 42; } else { return 1; }
+}
+
+fn plain_expression() -> i32 {
+    return comptime if true {
+        const CAP: usize = 5;
+        comptime if CAP > 2 { 42 } else { 1 }
+    } else { 1 };
+}
+
+fn convert<const N: usize>(heap: &HeapAllocator) -> Result<bool, TextError> {
+    const CAP: usize = N - 1;
+    const owner = try intrinsic.text.c_string_small(comptime if CAP > 2 { CAP - 2 } else { 1 }, heap, "ab");
+    defer intrinsic.text.release(move owner);
+    return Result.Ok(intrinsic.mem.slices_equal(intrinsic.text.c_bytes(&owner), b"ab\0"));
+}
+
+fn exercise() -> Result<i32, TextError> {
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    if expression::<comptime 6>() != 42 { return Result.Ok(1); }
+    if statement::<comptime 6>() != 42 { return Result.Ok(2); }
+    if parameter::<comptime 6>() != 42 { return Result.Ok(3); }
+    if plain() != 42 || plain_expression() != 42 { return Result.Ok(4); }
+    if !(try convert::<comptime 6>(&heap)) { return Result.Ok(5); }
+    return Result.Ok(42);
+}
+
+fn main() -> i32 {
+    match exercise() { Result.Ok(code) => return code, Result.Err(_) => return 6, }
+}
+"#,
+        true,
+    );
+}
+
+#[test]
+fn comptime_conditions_reject_mutable_locals_shadowing_module_constants() {
+    let ws = Workspace::new("zeo-text-comptime-mutable-shadow");
+    for source in [
+        "fn choose<const N: usize>() -> i32 { var cap: usize = N - 1; return comptime if cap > 2 { 42 } else { 1 }; }",
+        "fn choose() -> i32 { var cap: usize = 5; comptime if cap > 2 { return 42; } else { return 1; } }",
+        "fn choose(cap: usize) -> i32 { return comptime if cap > 2 { 42 } else { 1 }; }",
+    ] {
+        let output = ws.compile(
+            &format!("const cap: usize = 0; {source} fn main() -> i32 {{ return 0; }}"),
+            false,
+            true,
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success()
+                && stderr.contains("comptime if requires a compile-time boolean condition"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn comptime_local_aliases_only_specialize_the_selected_branch() {
+    let ws = Workspace::new("zeo-text-comptime-local-branch");
+    let source = r"
+interface Capacity { const N: usize; }
+impl Capacity for i32 { const N: usize = 6; }
+
+fn literal_expression<const N: usize>() -> i32 {
+    const FLAG: bool = true;
+    return comptime if FLAG { 42 } else { missing::<i32>() };
+}
+
+fn literal_statement<const N: usize>() -> i32 {
+    const FLAG: bool = true;
+    comptime if FLAG { return 42; } else { return missing::<i32>(); }
+}
+
+fn parameter_alias<const N: usize>() -> i32 {
+    const CAP: usize = N - 1;
+    return comptime if CAP > 2 { 42 } else { missing::<i32>() };
+}
+
+fn associated_alias<T: Capacity>() -> i32 {
+    const CAP: usize = T.N - 1;
+    comptime if CAP > 2 { return 42; } else { return missing::<i32>(); }
+}
+
+fn main() -> i32 {
+    if literal_expression::<comptime 6>() != 42 { return 1; }
+    if literal_statement::<comptime 6>() != 42 { return 2; }
+    if parameter_alias::<comptime @N@>() != 42 { return 3; }
+    return associated_alias::<i32>();
+}
+";
+    ws.run(&source.replace("@N@", "6"), true);
+    let output = ws.compile(&source.replace("@N@", "2"), false, true);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success()
+            && stderr.contains("generic call requires one visible generic function"),
+        "{stderr}"
+    );
+}

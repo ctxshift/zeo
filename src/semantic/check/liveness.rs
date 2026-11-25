@@ -1,6 +1,7 @@
 //! Backward local-name liveness across structured control flow.
+use crate::constants::{Data, ScalarBinding};
 use crate::syntax::{Expression, ExpressionKind as E, PatternBindings, Statement as S};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 pub(super) type Names = BTreeSet<String>;
 
@@ -13,8 +14,76 @@ pub(super) struct LoopNames {
 
 #[derive(Clone, Copy)]
 pub(super) struct Context<'a> {
-    pub project: &'a crate::project::Project,
-    pub file: usize,
+    project: &'a crate::project::Project,
+    file: usize,
+    scopes: &'a [HashMap<String, super::Binding>],
+    constants: &'a HashMap<usize, Data>,
+    shadowed: Option<&'a dyn Fn(&str) -> bool>,
+}
+
+pub(super) fn local_constant(
+    scopes: &[HashMap<String, super::Binding>],
+    constants: &HashMap<usize, Data>,
+    name: &str,
+) -> ScalarBinding {
+    let binding = scopes.iter().rev().find_map(|scope| scope.get(name))?;
+    Some(constants.get(&binding.id).cloned())
+}
+
+impl<'a> Context<'a> {
+    pub(super) fn new(
+        project: &'a crate::project::Project,
+        file: usize,
+        scopes: &'a [HashMap<String, super::Binding>],
+        constants: &'a HashMap<usize, Data>,
+    ) -> Self {
+        Self {
+            project,
+            file,
+            scopes,
+            constants,
+            shadowed: None,
+        }
+    }
+
+    fn comptime_bool(self, condition: &Expression) -> crate::syntax::Result<Option<bool>> {
+        crate::constants::try_eval_comptime_bool_with(self.project, self.file, condition, &|name| {
+            if self.shadowed.is_some_and(|shadowed| shadowed(name)) {
+                Some(None)
+            } else {
+                local_constant(self.scopes, self.constants, name)
+            }
+        })
+    }
+
+    fn with_shadowed<T>(
+        self,
+        shadowed: impl Fn(&str) -> bool,
+        action: impl FnOnce(Context<'_>) -> T,
+    ) -> T {
+        let combined =
+            |name: &str| shadowed(name) || self.shadowed.is_some_and(|parent| parent(name));
+        action(Context {
+            shadowed: Some(&combined),
+            ..self
+        })
+    }
+}
+
+fn declares(statements: &[S], name: &str) -> bool {
+    statements.iter().any(
+        |statement| matches!(statement, S::Local { name: binding, .. } if binding.text == name),
+    )
+}
+
+fn binds(pattern: &PatternBindings, name: &str) -> bool {
+    match pattern {
+        PatternBindings::Unit => false,
+        PatternBindings::Tuple(bindings) => bindings.iter().any(|binding| binding.text == name),
+        PatternBindings::Record(bindings) => {
+            bindings.iter().any(|(_, binding)| binding.text == name)
+        }
+    }
 }
 
 pub(super) fn boundaries(
@@ -25,7 +94,10 @@ pub(super) fn boundaries(
 ) -> Vec<Names> {
     let mut result = vec![after.clone(); body.len() + 1];
     for (index, statement) in body.iter().enumerate().rev() {
-        result[index] = before(ctx, statement, result[index + 1].clone(), loops);
+        result[index] = ctx.with_shadowed(
+            |name| declares(&body[..index], name),
+            |ctx| before(ctx, statement, result[index + 1].clone(), loops),
+        );
     }
     result
 }
@@ -82,7 +154,10 @@ pub(super) fn for_header(
             .expect("loop frame pushed above")
             .on_continue
             .clone_from(&header);
-        let mut entry = boundaries(ctx, body, &header, &loops).remove(0);
+        let mut entry = ctx.with_shadowed(
+            |name| name == var,
+            |ctx| boundaries(ctx, body, &header, &loops).remove(0),
+        );
         entry.remove(var);
         let old = header.len();
         header.extend(entry);
@@ -111,7 +186,12 @@ pub(super) fn block_entry(
 ) -> Names {
     let mut names = after.clone();
     if let Some(tail) = tail {
-        expression_with_loops(ctx, tail, &mut names, loops);
+        ctx.with_shadowed(
+            |name| declares(statements, name),
+            |ctx| {
+                expression_with_loops(ctx, tail, &mut names, loops);
+            },
+        );
     }
     boundaries(ctx, statements, &names, loops).remove(0)
 }
@@ -158,12 +238,10 @@ fn before(ctx: Context<'_>, statement: &S, mut live: Names, loops: &[LoopNames])
             yes,
             no,
         } => {
-            if *comptime
-                && let Ok(Some(taken)) =
-                    crate::constants::try_eval_comptime_bool(ctx.project, ctx.file, condition)
-            {
+            if *comptime && let Ok(Some(taken)) = ctx.comptime_bool(condition) {
                 let branch = if taken { yes } else { no };
                 live = boundaries(ctx, branch, &live, loops).remove(0);
+                expression_with_loops(ctx, condition, &mut live, loops);
             } else {
                 let mut entry = boundaries(ctx, yes, &live, loops).remove(0);
                 entry.extend(boundaries(ctx, no, &live, loops).remove(0));
@@ -214,10 +292,17 @@ fn before(ctx: Context<'_>, statement: &S, mut live: Names, loops: &[LoopNames])
         S::Match { value, arms, .. } => {
             let mut entry = live.clone();
             for arm in arms {
-                let mut names = block_entry(ctx, &arm.body, arm.tail.as_deref(), &live, loops);
-                if let Some(guard) = &arm.guard {
-                    expression_with_loops(ctx, guard, &mut names, loops);
-                }
+                let mut names = ctx.with_shadowed(
+                    |name| binds(&arm.bindings, name),
+                    |ctx| {
+                        let mut entry =
+                            block_entry(ctx, &arm.body, arm.tail.as_deref(), &live, loops);
+                        if let Some(guard) = &arm.guard {
+                            expression_with_loops(ctx, guard, &mut entry, loops);
+                        }
+                        entry
+                    },
+                );
                 match &arm.bindings {
                     PatternBindings::Unit => {}
                     PatternBindings::Tuple(bindings) => {
@@ -296,10 +381,7 @@ pub(super) fn expression_with_loops(
             no,
         } => {
             let after = names.clone();
-            if *comptime
-                && let Ok(Some(taken)) =
-                    crate::constants::try_eval_comptime_bool(ctx.project, ctx.file, condition)
-            {
+            if *comptime && let Ok(Some(taken)) = ctx.comptime_bool(condition) {
                 let branch = if taken { yes } else { no };
                 names.extend(block_entry(
                     ctx,
@@ -308,6 +390,7 @@ pub(super) fn expression_with_loops(
                     &after,
                     loops,
                 ));
+                expression_with_loops(ctx, condition, names, loops);
             } else {
                 names.extend(block_entry(
                     ctx,
@@ -329,10 +412,17 @@ pub(super) fn expression_with_loops(
         E::Match { value, arms } => {
             let after = names.clone();
             for arm in arms {
-                let mut arm_names = block_entry(ctx, &arm.body, arm.tail.as_deref(), &after, loops);
-                if let Some(guard) = &arm.guard {
-                    expression_with_loops(ctx, guard, &mut arm_names, loops);
-                }
+                let mut arm_names = ctx.with_shadowed(
+                    |name| binds(&arm.bindings, name),
+                    |ctx| {
+                        let mut entry =
+                            block_entry(ctx, &arm.body, arm.tail.as_deref(), &after, loops);
+                        if let Some(guard) = &arm.guard {
+                            expression_with_loops(ctx, guard, &mut entry, loops);
+                        }
+                        entry
+                    },
+                );
                 match &arm.bindings {
                     PatternBindings::Unit => {}
                     PatternBindings::Tuple(bindings) => {

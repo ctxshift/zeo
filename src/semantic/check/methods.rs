@@ -515,10 +515,7 @@ impl Checker<'_> {
                 yes,
                 no,
             } => {
-                if *comptime
-                    && let Ok(Some(taken)) =
-                        crate::constants::try_eval_comptime_bool(self.project, self.file, condition)
-                {
+                if *comptime && let Ok(Some(taken)) = self.try_eval_comptime_bool(condition) {
                     let branch = if taken { yes } else { no };
                     return branch
                         .tail
