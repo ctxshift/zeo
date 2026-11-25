@@ -201,131 +201,31 @@ private fn map_host_error(err: host.CppError) -> ImGuiError {
     }
 }
 
-private fn map_raw_void(result: Result<void, raw.CppError>) -> Result<void, ImGuiError> {
-    match result {
-        Result.Ok => { return Result.Ok; }
-        Result.Err(err) => { return Result.Err(map_raw_error(err)); }
+private fn map_text_error(err: TextError) -> ImGuiError {
+    match err {
+        TextError.InvalidUtf8 => { return ImGuiError.InvalidArgument; }
+        TextError.EmbeddedZero => { return ImGuiError.InvalidArgument; }
+        TextError.OutOfMemory => { return ImGuiError.AllocationFailure; }
     }
 }
 
-private fn map_null_void(result: Result<void, null_backend.CppError>) -> Result<void, ImGuiError> {
-    match result {
-        Result.Ok => { return Result.Ok; }
-        Result.Err(err) => { return Result.Err(map_null_error(err)); }
-    }
-}
-
-private fn map_raw_bool(result: Result<bool, raw.CppError>) -> Result<bool, ImGuiError> {
-    match result {
-        Result.Ok(v) => { return Result.Ok(v); }
-        Result.Err(err) => { return Result.Err(map_raw_error(err)); }
-    }
-}
-
-private fn map_raw_ptr(result: Result<RawPointer, raw.CppError>) -> Result<RawPointer, ImGuiError> {
-    match result {
-        Result.Ok(v) => { return Result.Ok(v); }
-        Result.Err(err) => { return Result.Err(map_raw_error(err)); }
-    }
-}
-
-private fn map_raw_vec2(result: Result<raw.RawVec2, raw.CppError>) -> Result<raw.RawVec2, ImGuiError> {
-    match result {
-        Result.Ok(v) => { return Result.Ok(v); }
-        Result.Err(err) => { return Result.Err(map_raw_error(err)); }
-    }
-}
-
-private fn map_raw_io(result: Result<raw.RawIo, raw.CppError>) -> Result<raw.RawIo, ImGuiError> {
-    match result {
-        Result.Ok(v) => { return Result.Ok(v); }
-        Result.Err(err) => { return Result.Err(map_raw_error(err)); }
-    }
-}
-
-private fn map_null_bool(result: Result<bool, null_backend.CppError>) -> Result<bool, ImGuiError> {
-    match result {
-        Result.Ok(v) => { return Result.Ok(v); }
-        Result.Err(err) => { return Result.Err(map_null_error(err)); }
-    }
-}
-
-private fn alloc_slot<'a>(heap: &'a HeapAllocator, size: usize) -> Result<Buffer<'a>, ImGuiError> {
-    match intrinsic.mem.allocate_heap(heap, size, 0) {
-        Result.Ok(b) => { return Result.Ok(move b); }
-        Result.Err(_) => { return Result.Err(ImGuiError.AllocationFailure); }
-    }
-}
-
-private fn alloc_c_string<'a>(
+private fn make_c_string<'a>(
     heap: &'a HeapAllocator,
     text: Text,
-) -> Result<Buffer<'a>, ImGuiError> {
-    const bytes = intrinsic.text.bytes(text);
-    const len = intrinsic.mem.len(bytes);
-    if len == 0 {
+) -> Result<CString<'a>, ImGuiError> {
+    if intrinsic.text.len(text) == 0 {
         return Result.Err(ImGuiError.InvalidArgument);
     }
-    match intrinsic.mem.find_byte(bytes, 0) {
-        Option.Some(_) => { return Result.Err(ImGuiError.InvalidArgument); }
-        Option.None => {
-        }
-    }
-    const size = match intrinsic.num.checked_add(len, 1) {
-        Option.Some(s) => s,
-        Option.None => { return Result.Err(ImGuiError.AllocationFailure); }
-    };
-    var buf = try alloc_slot(heap, size);
-    {
-        var dst = intrinsic.mem.slice_mut(&mut buf);
-        dst[len] = 0;
-        const text_dst = intrinsic.mem.subslice_mut(move dst, 0, len);
-        intrinsic.mem.copy(move text_dst, bytes);
-    }
-    return Result.Ok(move buf);
-}
-
-private fn read_bool_slot(buf: &mut Buffer) -> bool {
-    // SAFETY: `buf` is a heap-allocated `sizeof(bool)` buffer initialized for FFI calls.
-    unsafe {
-        const ptr = intrinsic.mem.raw_ptr_from_raw(bool, intrinsic.mem.raw(&mut *buf));
-        return intrinsic.mem.raw_ptr_read(ptr);
-    }
-}
-
-private fn write_bool_slot(buf: &mut Buffer, value: bool) -> void {
-    // SAFETY: `buf` is a heap-allocated `sizeof(bool)` buffer owned by this call.
-    unsafe {
-        const ptr = intrinsic.mem.raw_ptr_from_raw(bool, intrinsic.mem.raw(&mut *buf));
-        intrinsic.mem.raw_ptr_write(ptr, value);
-    }
-}
-
-private fn read_f32_at(buf: &mut Buffer, index: isize) -> f32 {
-    // SAFETY: `buf` holds at least `index + 1` `f32` elements aligned for native reads.
-    unsafe {
-        const base = intrinsic.mem.raw_ptr_from_raw(f32, intrinsic.mem.raw(&mut *buf));
-        const ptr = intrinsic.mem.raw_ptr_offset(base, index);
-        return intrinsic.mem.raw_ptr_read(ptr);
-    }
-}
-
-private fn write_f32_at(buf: &mut Buffer, index: isize, value: f32) -> void {
-    // SAFETY: `buf` holds at least `index + 1` `f32` elements aligned for native writes.
-    unsafe {
-        const base = intrinsic.mem.raw_ptr_from_raw(f32, intrinsic.mem.raw(&mut *buf));
-        const ptr = intrinsic.mem.raw_ptr_offset(base, index);
-        intrinsic.mem.raw_ptr_write(ptr, value);
-    }
+    return intrinsic.text.c_string_heap(heap, text).map_err(map_text_error);
 }
 
 private fn set_theme_for_context(ctx: RawPointer, theme: Theme) -> Result<void, ImGuiError> {
     // SAFETY: `ctx` is a valid `ImGuiContext *` owned on this thread.
     unsafe {
-        try map_raw_void(raw.set_current_context(ctx));
+        try raw.set_current_context(ctx).map_err(map_raw_error);
         match theme {
-            Theme.Dark => { return map_raw_void(raw.style_colors_dark()); }
-            Theme.Light => { return map_raw_void(raw.style_colors_light()); }
+            Theme.Dark => { return raw.style_colors_dark().map_err(map_raw_error); }
+            Theme.Light => { return raw.style_colors_light().map_err(map_raw_error); }
         }
     }
 }
@@ -345,10 +245,12 @@ private fn set_next_window_for_context(
     };
     // SAFETY: `ctx` is inside an active frame and `RawVec2` matches `ImVec2`.
     unsafe {
-        try map_raw_void(raw.set_current_context(ctx));
-        try map_raw_void(raw.set_next_window_pos(raw.RawVec2 { x: pos.x, y: pos.y }, cond_code));
-        return map_raw_void(
-            raw.set_next_window_size(raw.RawVec2 { x: size.x, y: size.y }, cond_code),
+        try raw.set_current_context(ctx).map_err(map_raw_error);
+        try raw.set_next_window_pos(raw.RawVec2 { x: pos.x, y: pos.y }, cond_code).map_err(
+            map_raw_error,
+        );
+        return raw.set_next_window_size(raw.RawVec2 { x: size.x, y: size.y }, cond_code).map_err(
+            map_raw_error,
         );
     }
 }
@@ -360,13 +262,13 @@ private fn begin_window_for_context<'a>(
 ) -> Result<Window<'a>, ImGuiError> {
     var heap = intrinsic.mem.heap();
     defer intrinsic.mem.end(move heap);
-    var title_buf = try alloc_c_string(&heap, title);
-    defer intrinsic.mem.release(move title_buf);
+    var title_cstr = try make_c_string(&heap, title);
+    defer intrinsic.text.release(move title_cstr);
 
-    // SAFETY: `ctx` is inside an active frame and `title_buf` is NUL-terminated UTF-8.
+    // SAFETY: `ctx` is inside an active frame and `title_cstr` is NUL-terminated UTF-8.
     unsafe {
-        try map_raw_void(raw.set_current_context(ctx));
-        const visible = try map_raw_bool(raw.begin(intrinsic.mem.raw(&mut title_buf)));
+        try raw.set_current_context(ctx).map_err(map_raw_error);
+        const visible = try raw.begin(intrinsic.text.c_ptr(&title_cstr)).map_err(map_raw_error);
         return Result.Ok(Window::<'a> {
             lease,
             handle: ctx,
@@ -379,19 +281,11 @@ private fn show_demo_for_context(ctx: RawPointer, open: &mut bool) -> Result<voi
     if !*open {
         return Result.Ok;
     }
-    var heap = intrinsic.mem.heap();
-    defer intrinsic.mem.end(move heap);
-    var open_buf = try alloc_slot(&heap, intrinsic.mem.size_of(bool));
-    defer intrinsic.mem.release(move open_buf);
-    write_bool_slot(&mut open_buf, *open);
-
-    // SAFETY: `ctx` is inside an active frame and `open_buf` holds an aligned C++ `bool`.
+    // SAFETY: `ctx` is inside an active frame and `*open` is a live `bool` out-parameter.
     unsafe {
-        try map_raw_void(raw.set_current_context(ctx));
-        try map_raw_void(raw.show_demo_window(intrinsic.mem.raw(&mut open_buf)));
+        try raw.set_current_context(ctx).map_err(map_raw_error);
+        return raw.show_demo_window(intrinsic.mem.raw_ref_mut(&mut *open)).map_err(map_raw_error);
     }
-    *open = read_bool_slot(&mut open_buf);
-    return Result.Ok;
 }
 
 impl Context {
@@ -403,43 +297,19 @@ impl Context {
     ImGuiError> {
         // SAFETY: Direct Dear ImGui initialization sets `IniFilename = nullptr` and starts `imgui_impl_null`.
         unsafe {
-            const handle = try map_raw_ptr(raw.create_context());
+            const handle = try raw.create_context().map_err(map_raw_error);
             if intrinsic.mem.raw_addr(handle) == 0 {
                 return Result.Err(ImGuiError.ContextCreationFailed);
             }
-            match map_raw_void(raw.set_current_context(handle)) {
-                Result.Ok => {
-                }
-                Result.Err(err) => {
-                    _ = raw.destroy_context(handle);
-                    return Result.Err(err);
-                }
-            }
-            var io = match map_raw_io(raw.get_io()) {
-                Result.Ok(v) => v,
-                Result.Err(err) => {
-                    _ = raw.destroy_context(handle);
-                    return Result.Err(err);
-                }
-            };
-            raw.RawIo_set_IniFilename(&mut io, intrinsic.mem.raw_from_addr(0));
-            match map_raw_void(raw.style_colors_dark()) {
-                Result.Ok => {
-                }
-                Result.Err(err) => {
-                    _ = raw.destroy_context(handle);
-                    return Result.Err(err);
-                }
-            }
-            const ok = match map_null_bool(null_backend.init()) {
-                Result.Ok(v) => v,
-                Result.Err(err) => {
-                    _ = raw.destroy_context(handle);
-                    return Result.Err(err);
-                }
-            };
-            if !ok {
+            errdefer {
                 _ = raw.destroy_context(handle);
+            }
+            try raw.set_current_context(handle).map_err(map_raw_error);
+            var io = try raw.get_io().map_err(map_raw_error);
+            raw.RawIo_set_IniFilename(&mut io, intrinsic.mem.raw_from_addr(0));
+            try raw.style_colors_dark().map_err(map_raw_error);
+            const ok = try null_backend.init().map_err(map_null_error);
+            if !ok {
                 return Result.Err(ImGuiError.AllocationFailure);
             }
             return Result.Ok(Context { handle, lock: [b'C'] });
@@ -465,9 +335,9 @@ impl Context {
     ImGuiError> {
         // SAFETY: `(*ctx).handle` is a live `ImGuiContext *` owned on this thread.
         unsafe {
-            try map_raw_void(raw.set_current_context((*ctx).handle));
-            var io = try map_raw_io(raw.get_io());
-            return map_raw_void(raw.RawIo_AddMousePosEvent(&mut io, pos.x, pos.y));
+            try raw.set_current_context((*ctx).handle).map_err(map_raw_error);
+            var io = try raw.get_io().map_err(map_raw_error);
+            return raw.RawIo_AddMousePosEvent(&mut io, pos.x, pos.y).map_err(map_raw_error);
         }
     }
 
@@ -488,9 +358,9 @@ impl Context {
         };
         // SAFETY: `(*ctx).handle` is a live `ImGuiContext *` owned on this thread.
         unsafe {
-            try map_raw_void(raw.set_current_context((*ctx).handle));
-            var io = try map_raw_io(raw.get_io());
-            return map_raw_void(raw.RawIo_AddMouseButtonEvent(&mut io, btn, down));
+            try raw.set_current_context((*ctx).handle).map_err(map_raw_error);
+            var io = try raw.get_io().map_err(map_raw_error);
+            return raw.RawIo_AddMouseButtonEvent(&mut io, btn, down).map_err(map_raw_error);
         }
     }
 
@@ -512,12 +382,12 @@ impl Context {
         const handle = (*ctx).handle;
         // SAFETY: `handle` is live and `Frame<'ctx>` keeps `&'ctx mut Context` borrowed until `render` or `discard`.
         unsafe {
-            try map_raw_void(raw.set_current_context(handle));
-            try map_null_void(null_backend.new_frame());
-            var io = try map_raw_io(raw.get_io());
+            try raw.set_current_context(handle).map_err(map_raw_error);
+            try null_backend.new_frame().map_err(map_null_error);
+            var io = try raw.get_io().map_err(map_raw_error);
             raw.RawIo_set_DisplaySize(&mut io, raw.RawVec2 { x: width, y: height });
             raw.RawIo_set_DeltaTime(&mut io, dt);
-            try map_raw_void(raw.new_frame());
+            try raw.new_frame().map_err(map_raw_error);
         }
         return Result.Ok(Frame::<'ctx> {
             lease,
@@ -532,29 +402,24 @@ impl Context {
         vertex_index: i32,
     ) -> Result<DrawVertex,
     ImGuiError> {
-        var heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move heap);
-        var vert_buf = try alloc_slot(&heap, intrinsic.mem.size_of(raw.RawDrawVertex));
-        defer intrinsic.mem.release(move vert_buf);
-
-        // SAFETY: `(*ctx).handle` is live and `host.draw_vertex_at` bounds-checks draw list indices before writing `vert_buf`.
+        var raw_v = raw.RawDrawVertex {
+            pos: raw.RawVec2 { x: 0.0, y: 0.0 },
+            uv: raw.RawVec2 { x: 0.0, y: 0.0 },
+            col: 0,
+        };
+        // SAFETY: `(*ctx).handle` is live and `host.draw_vertex_at` bounds-checks draw list indices before writing `raw_v`.
         unsafe {
-            try map_raw_void(raw.set_current_context((*ctx).handle));
-            const dd_ptr = try map_raw_ptr(raw.get_draw_data());
+            try raw.set_current_context((*ctx).handle).map_err(map_raw_error);
+            const dd_ptr = try raw.get_draw_data().map_err(map_raw_error);
             const found = host.draw_vertex_at(
                 dd_ptr,
                 list_index,
                 vertex_index,
-                intrinsic.mem.raw(&mut vert_buf),
+                intrinsic.mem.raw_ref_mut(&mut raw_v),
             );
             if !found {
                 return Result.Err(ImGuiError.OutOfRange);
             }
-            const ptr = intrinsic.mem.raw_ptr_from_raw(
-                raw.RawDrawVertex,
-                intrinsic.mem.raw(&mut vert_buf),
-            );
-            const raw_v = intrinsic.mem.raw_ptr_read(ptr);
             return Result.Ok(DrawVertex {
                 pos: Vec2 { x: raw_v.pos.x, y: raw_v.pos.y },
                 uv: Vec2 { x: raw_v.uv.x, y: raw_v.uv.y },
@@ -577,9 +442,9 @@ impl<'frame> Window<'frame> {
             const empty = b" ";
             // SAFETY: `[p, p)` is a valid empty non-null pointer range for `TextUnformatted`.
             unsafe {
-                try map_raw_void(raw.set_current_context((*win).handle));
+                try raw.set_current_context((*win).handle).map_err(map_raw_error);
                 const p = intrinsic.mem.raw_slice(empty);
-                return map_raw_void(raw.text_unformatted(p, p));
+                return raw.text_unformatted(p, p).map_err(map_raw_error);
             }
         }
         const signed_len = match intrinsic.num.exact(isize, len) {
@@ -588,13 +453,13 @@ impl<'frame> Window<'frame> {
         };
         // SAFETY: `bytes` stays live synchronously during `ImGui::TextUnformatted(begin, begin + len)`.
         unsafe {
-            try map_raw_void(raw.set_current_context((*win).handle));
+            try raw.set_current_context((*win).handle).map_err(map_raw_error);
             const begin_ptr = intrinsic.mem.slice_as_raw_ptr(u8, bytes);
             const end_ptr = intrinsic.mem.raw_ptr_offset(begin_ptr, signed_len);
-            return map_raw_void(raw.text_unformatted(
+            return raw.text_unformatted(
                 intrinsic.mem.raw_ptr_to_raw(begin_ptr),
                 intrinsic.mem.raw_ptr_to_raw(end_ptr),
-            ));
+            ).map_err(map_raw_error);
         }
     }
 
@@ -602,8 +467,8 @@ impl<'frame> Window<'frame> {
     ImGuiError> {
         // SAFETY: `(*win).handle` is inside an active `Begin`/`End` window scope.
         unsafe {
-            try map_raw_void(raw.set_current_context((*win).handle));
-            return map_raw_void(raw.separator());
+            try raw.set_current_context((*win).handle).map_err(map_raw_error);
+            return raw.separator().map_err(map_raw_error);
         }
     }
 
@@ -611,8 +476,8 @@ impl<'frame> Window<'frame> {
     ImGuiError> {
         // SAFETY: `(*win).handle` is inside an active `Begin`/`End` window scope.
         unsafe {
-            try map_raw_void(raw.set_current_context((*win).handle));
-            return map_raw_void(raw.same_line());
+            try raw.set_current_context((*win).handle).map_err(map_raw_error);
+            return raw.same_line().map_err(map_raw_error);
         }
     }
 
@@ -624,8 +489,10 @@ impl<'frame> Window<'frame> {
     ImGuiError> {
         // SAFETY: `(*win).handle` is inside an active `Begin`/`End` window scope.
         unsafe {
-            try map_raw_void(raw.set_current_context((*win).handle));
-            return map_raw_void(raw.progress_bar(fraction, raw.RawVec2 { x: size.x, y: size.y }));
+            try raw.set_current_context((*win).handle).map_err(map_raw_error);
+            return raw.progress_bar(fraction, raw.RawVec2 { x: size.x, y: size.y }).map_err(
+                map_raw_error,
+            );
         }
     }
 
@@ -637,15 +504,15 @@ impl<'frame> Window<'frame> {
     ImGuiError> {
         var heap = intrinsic.mem.heap();
         defer intrinsic.mem.end(move heap);
-        var label_buf = try alloc_c_string(&heap, label);
-        defer intrinsic.mem.release(move label_buf);
-        // SAFETY: `label_buf` holds a NUL-terminated label inside an active window scope.
+        var label_cstr = try make_c_string(&heap, label);
+        defer intrinsic.text.release(move label_cstr);
+        // SAFETY: `label_cstr` holds a NUL-terminated label inside an active window scope.
         unsafe {
-            try map_raw_void(raw.set_current_context((*win).handle));
-            return map_raw_bool(raw.button(
-                intrinsic.mem.raw(&mut label_buf),
+            try raw.set_current_context((*win).handle).map_err(map_raw_error);
+            return raw.button(
+                intrinsic.text.c_ptr(&label_cstr),
                 raw.RawVec2 { x: size.x, y: size.y },
-            ));
+            ).map_err(map_raw_error);
         }
     }
 
@@ -655,24 +522,17 @@ impl<'frame> Window<'frame> {
         checked: &mut bool,
     ) -> Result<bool,
     ImGuiError> {
-        var label_heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move label_heap);
-        var label_buf = try alloc_c_string(&label_heap, label);
-        defer intrinsic.mem.release(move label_buf);
-        var val_heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move val_heap);
-        var val_buf = try alloc_slot(&val_heap, intrinsic.mem.size_of(bool));
-        defer intrinsic.mem.release(move val_buf);
-        write_bool_slot(&mut val_buf, *checked);
-        // SAFETY: `label_buf` is NUL-terminated and `val_buf` holds an aligned C++ `bool` for `Checkbox`.
+        var heap = intrinsic.mem.heap();
+        defer intrinsic.mem.end(move heap);
+        var label_cstr = try make_c_string(&heap, label);
+        defer intrinsic.text.release(move label_cstr);
+        // SAFETY: `label_cstr` is NUL-terminated and `*checked` is a live `bool` out-parameter.
         unsafe {
-            try map_raw_void(raw.set_current_context((*win).handle));
-            const changed = try map_raw_bool(raw.checkbox(
-                intrinsic.mem.raw(&mut label_buf),
-                intrinsic.mem.raw(&mut val_buf),
-            ));
-            *checked = read_bool_slot(&mut val_buf);
-            return Result.Ok(changed);
+            try raw.set_current_context((*win).handle).map_err(map_raw_error);
+            return raw.checkbox(
+                intrinsic.text.c_ptr(&label_cstr),
+                intrinsic.mem.raw_ref_mut(&mut *checked),
+            ).map_err(map_raw_error);
         }
     }
 
@@ -687,26 +547,19 @@ impl<'frame> Window<'frame> {
         if min >= max {
             return Result.Err(ImGuiError.InvalidArgument);
         }
-        var label_heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move label_heap);
-        var label_buf = try alloc_c_string(&label_heap, label);
-        defer intrinsic.mem.release(move label_buf);
-        var val_heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move val_heap);
-        var val_buf = try alloc_slot(&val_heap, intrinsic.mem.size_of(f32));
-        defer intrinsic.mem.release(move val_buf);
-        write_f32_at(&mut val_buf, 0, *value);
-        // SAFETY: `label_buf` is NUL-terminated and `val_buf` holds an aligned `float` for `SliderFloat`.
+        var heap = intrinsic.mem.heap();
+        defer intrinsic.mem.end(move heap);
+        var label_cstr = try make_c_string(&heap, label);
+        defer intrinsic.text.release(move label_cstr);
+        // SAFETY: `label_cstr` is NUL-terminated and `*value` is a live `float` out-parameter.
         unsafe {
-            try map_raw_void(raw.set_current_context((*win).handle));
-            const changed = try map_raw_bool(raw.slider_float(
-                intrinsic.mem.raw(&mut label_buf),
-                intrinsic.mem.raw(&mut val_buf),
+            try raw.set_current_context((*win).handle).map_err(map_raw_error);
+            return raw.slider_float(
+                intrinsic.text.c_ptr(&label_cstr),
+                intrinsic.mem.raw_ref_mut(&mut *value),
                 min,
                 max,
-            ));
-            *value = read_f32_at(&mut val_buf, 0);
-            return Result.Ok(changed);
+            ).map_err(map_raw_error);
         }
     }
 
@@ -716,31 +569,21 @@ impl<'frame> Window<'frame> {
         color: &mut Color4,
     ) -> Result<bool,
     ImGuiError> {
-        var label_heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move label_heap);
-        var label_buf = try alloc_c_string(&label_heap, label);
-        defer intrinsic.mem.release(move label_buf);
-        const slot_bytes = match intrinsic.num.checked_mul(intrinsic.mem.size_of(f32), 3) {
-            Option.Some(s) => s,
-            Option.None => { return Result.Err(ImGuiError.AllocationFailure); }
-        };
-        var rgb_heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move rgb_heap);
-        var rgb_buf = try alloc_slot(&rgb_heap, slot_bytes);
-        defer intrinsic.mem.release(move rgb_buf);
-        write_f32_at(&mut rgb_buf, 0, (*color).r);
-        write_f32_at(&mut rgb_buf, 1, (*color).g);
-        write_f32_at(&mut rgb_buf, 2, (*color).b);
-        // SAFETY: `label_buf` is NUL-terminated and `rgb_buf` holds three contiguous `float`s for `ColorEdit3`.
+        var heap = intrinsic.mem.heap();
+        defer intrinsic.mem.end(move heap);
+        var label_cstr = try make_c_string(&heap, label);
+        defer intrinsic.text.release(move label_cstr);
+        var rgb: [f32; 3] = [(*color).r, (*color).g, (*color).b];
+        // SAFETY: `label_cstr` is NUL-terminated and `rgb` holds three contiguous `float`s for `ColorEdit3`.
         unsafe {
-            try map_raw_void(raw.set_current_context((*win).handle));
-            const changed = try map_raw_bool(raw.color_edit3(
-                intrinsic.mem.raw(&mut label_buf),
-                intrinsic.mem.raw(&mut rgb_buf),
-            ));
-            (*color).r = read_f32_at(&mut rgb_buf, 0);
-            (*color).g = read_f32_at(&mut rgb_buf, 1);
-            (*color).b = read_f32_at(&mut rgb_buf, 2);
+            try raw.set_current_context((*win).handle).map_err(map_raw_error);
+            const changed = try raw.color_edit3(
+                intrinsic.text.c_ptr(&label_cstr),
+                intrinsic.mem.raw_ref_mut(&mut rgb[0]),
+            ).map_err(map_raw_error);
+            (*color).r = rgb[0];
+            (*color).g = rgb[1];
+            (*color).b = rgb[2];
             return Result.Ok(changed);
         }
     }
@@ -749,9 +592,9 @@ impl<'frame> Window<'frame> {
     ImGuiError> {
         // SAFETY: `(*win).handle` is inside an active window with a previous widget item.
         unsafe {
-            try map_raw_void(raw.set_current_context((*win).handle));
-            const mn = try map_raw_vec2(raw.get_item_rect_min());
-            const mx = try map_raw_vec2(raw.get_item_rect_max());
+            try raw.set_current_context((*win).handle).map_err(map_raw_error);
+            const mn = try raw.get_item_rect_min().map_err(map_raw_error);
+            const mx = try raw.get_item_rect_max().map_err(map_raw_error);
             return Result.Ok(Rect {
                 min: Vec2 { x: mn.x, y: mn.y },
                 max: Vec2 { x: mx.x, y: mx.y },
@@ -765,8 +608,8 @@ impl<'frame> Window<'frame> {
         unsafe {
             const handle = win.handle;
             intrinsic.ownership.assume_released(move win);
-            try map_raw_void(raw.set_current_context(handle));
-            return map_raw_void(raw.end());
+            try raw.set_current_context(handle).map_err(map_raw_error);
+            return raw.end().map_err(map_raw_error);
         }
     }
 }
@@ -815,9 +658,9 @@ impl<'ctx> Frame<'ctx> {
         // SAFETY: `frame` is consumed once, finalizing the active Dear ImGui frame with `ImGui::Render()`.
         unsafe {
             intrinsic.ownership.assume_released(move frame);
-            try map_raw_void(raw.set_current_context(handle));
-            try map_raw_void(raw.render());
-            const dd_ptr = try map_raw_ptr(raw.get_draw_data());
+            try raw.set_current_context(handle).map_err(map_raw_error);
+            try raw.render().map_err(map_raw_error);
+            const dd_ptr = try raw.get_draw_data().map_err(map_raw_error);
             if intrinsic.mem.raw_addr(dd_ptr) == 0 {
                 return Result.Ok(DrawStats {
                     valid: 0,
@@ -827,7 +670,7 @@ impl<'ctx> Frame<'ctx> {
                     display_size: Vec2 { x: 0.0, y: 0.0 },
                 });
             }
-            try map_null_void(null_backend.render_draw_data(dd_ptr));
+            try null_backend.render_draw_data(dd_ptr).map_err(map_null_error);
             const dd = raw.RawDrawData { raw: dd_ptr };
             const valid: i32 = if raw.RawDrawData_Valid(&dd) {
                 1
@@ -861,12 +704,8 @@ impl GuiApp {
     ImGuiError> {
         // SAFETY: `RawGuiHost` owns the Win32 window, D3D11 device/swapchain, and Dear ImGui context.
         unsafe {
-            match host.RawGuiHost(title, width, height) {
-                Result.Ok(raw_host) => {
-                    return Result.Ok(GuiApp { raw: move raw_host, lock: [b'G'] });
-                }
-                Result.Err(err) => { return Result.Err(map_host_error(err)); }
-            }
+            const raw_host = try host.RawGuiHost(title, width, height).map_err(map_host_error);
+            return Result.Ok(GuiApp { raw: move raw_host, lock: [b'G'] });
         }
     }
 
@@ -893,8 +732,8 @@ impl GuiApp {
         // SAFETY: Reading `io.Framerate` requires a live context held by `app`.
         unsafe {
             const ctx = host.RawGuiHost_context(&(*app).raw);
-            try map_raw_void(raw.set_current_context(ctx));
-            const io = try map_raw_io(raw.get_io());
+            try raw.set_current_context(ctx).map_err(map_raw_error);
+            const io = try raw.get_io().map_err(map_raw_error);
             return Result.Ok(raw.RawIo_Framerate(&io));
         }
     }
@@ -959,8 +798,8 @@ impl<'app> GuiFrame<'app> {
     ImGuiError> {
         // SAFETY: `(*frame).handle` is live for the duration of the active frame.
         unsafe {
-            try map_raw_void(raw.set_current_context((*frame).handle));
-            const io = try map_raw_io(raw.get_io());
+            try raw.set_current_context((*frame).handle).map_err(map_raw_error);
+            const io = try raw.get_io().map_err(map_raw_error);
             return Result.Ok(raw.RawIo_Framerate(&io));
         }
     }
