@@ -1,6 +1,6 @@
 # Zeo documentation
 
-Start with the [language tour](language-tour.md) to read and write Zeo. To work on the compiler or editor, follow the [contributor guide](contributing.md).
+Start with the [language tour](language-tour.md) to read and write Zeo, or read the [core values](core-values.md) that guide language and compiler decisions. To work on the compiler or editor, follow the [contributor guide](contributing.md).
 
 ## Language and semantics
 
@@ -41,6 +41,7 @@ For current behavior, use the guides above. The records here explain design choi
 
 - [Documentation Alignment Plan](documentation-alignment-plan.md) — completed documentation alignment checklist
 
+- [Core Values](core-values.md): ordered design principles that guide Zeo and inform ADRs
 - [Architecture Decision Records (`docs/adr/`)](adr/) — numbered ADRs (`0001`–`0040`) documenting core design choices
 - [Research Notes (`docs/research/`)](research/) — interoperability, backend, WASI 0.3, and Windows build studies
 - [Design Archive (`docs/archive/`)](archive/) — frozen v0.1 Q1–Q80 design package, v0.1 grammar draft, and completed `cpp-interop` / `wasi-components` implementation plans

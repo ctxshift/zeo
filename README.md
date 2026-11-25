@@ -62,4 +62,4 @@ The [language tour](docs/language-tour.md#implemented-source-subset) describes t
 
 ## Contribute
 
-Follow the [contributor guide](docs/contributing.md) to build the editor, run a focused compiler test, or find the source for a feature. The [documentation index](docs/README.md) collects language references, compiler internals, and design decisions.
+Follow the [contributor guide](docs/contributing.md) to build the editor, run a focused compiler test, or find the source for a feature. Read the [core values](docs/core-values.md) for the principles that guide design decisions, and browse the [documentation index](docs/README.md) for language references, compiler internals, and ADRs.
