@@ -1,33 +1,32 @@
 use intrinsic;
 use testing;
 
-private fn new_json_parser() -> Result<Parser, i32> {
-    match Parser.create_json() {
-        Result.Ok(p) => { return Result.Ok(move p); }
-        Result.Err(_) => { return Result.Err(1); }
-    }
+private fn parser_creation_error(_err: TsError) -> i32 {
+    return 1;
 }
 
-private fn parse_tree(parser: &mut Parser, source: Text) -> Result<Tree, i32> {
-    match Parser.parse(parser, source) {
-        Result.Ok(t) => { return Result.Ok(move t); }
-        Result.Err(_) => { return Result.Err(2); }
-    }
+private fn parse_error(_err: TsError) -> i32 {
+    return 2;
+}
+
+private fn root_error(_err: TsError) -> i32 {
+    return 3;
+}
+
+private fn second_root_error(_err: TsError) -> i32 {
+    return 4;
 }
 
 test "parses multi-line JSON and inspects TSNode types byte ranges and TSPoint" {
-    var parser = try new_json_parser();
+    var parser = try Parser.create_json().map_err(parser_creation_error);
     defer Parser.destroy(move parser);
 
     const json_text = "{\n  \"name\": \"zeo\",\n  \"items\": [1, true]\n}";
     const src_bytes = intrinsic.text.bytes(json_text);
-    var tree = try parse_tree(&mut parser, json_text);
+    var tree = try Parser.parse(&mut parser, json_text).map_err(parse_error);
     defer Tree.destroy(move tree);
 
-    const root = match Tree.root_node(&tree) {
-        Result.Ok(n) => n,
-        Result.Err(_) => { return Result.Err(3); }
-    };
+    const root = try Tree.root_node(&tree).map_err(root_error);
     try testing.expect(Node.kind_equals(&root, "document"));
     try testing.expect(Node.is_named(&root));
     try testing.expect(!Node.has_error(&root));
@@ -89,31 +88,25 @@ test "parses multi-line JSON and inspects TSNode types byte ranges and TSPoint" 
 }
 
 test "detects syntax errors in malformed JSON" {
-    var parser = try new_json_parser();
+    var parser = try Parser.create_json().map_err(parser_creation_error);
     defer Parser.destroy(move parser);
 
-    var tree = try parse_tree(&mut parser, "{\"broken\": [1, 2, }");
+    var tree = try Parser.parse(&mut parser, "{\"broken\": [1, 2, }").map_err(parse_error);
     defer Tree.destroy(move tree);
 
-    const root = match Tree.root_node(&tree) {
-        Result.Ok(n) => n,
-        Result.Err(_) => { return Result.Err(3); }
-    };
+    const root = try Tree.root_node(&tree).map_err(root_error);
     try testing.expect(Node.has_error(&root));
     return Result.Ok;
 }
 
 test "returns None for out-of-range child or missing field name" {
-    var parser = try new_json_parser();
+    var parser = try Parser.create_json().map_err(parser_creation_error);
     defer Parser.destroy(move parser);
 
-    var tree = try parse_tree(&mut parser, "[42]");
+    var tree = try Parser.parse(&mut parser, "[42]").map_err(parse_error);
     defer Tree.destroy(move tree);
 
-    const root = match Tree.root_node(&tree) {
-        Result.Ok(n) => n,
-        Result.Err(_) => { return Result.Err(3); }
-    };
+    const root = try Tree.root_node(&tree).map_err(root_error);
     match Node.named_child(root, 99) {
         Option.Some(_) => { return Result.Err(4); }
         Option.None => {
@@ -133,27 +126,21 @@ test "returns None for out-of-range child or missing field name" {
 }
 
 test "reuses one Parser across consecutive JSON trees cleanly" {
-    var parser = try new_json_parser();
+    var parser = try Parser.create_json().map_err(parser_creation_error);
     defer Parser.destroy(move parser);
 
     {
-        var t1 = try parse_tree(&mut parser, "{\"a\": 1}");
+        var t1 = try Parser.parse(&mut parser, "{\"a\": 1}").map_err(parse_error);
         defer Tree.destroy(move t1);
-        const r1 = match Tree.root_node(&t1) {
-            Result.Ok(n) => n,
-            Result.Err(_) => { return Result.Err(3); }
-        };
+        const r1 = try Tree.root_node(&t1).map_err(root_error);
         try testing.expect(!Node.has_error(&r1));
         try testing.expect(Node.end_byte(&r1) == 8);
     }
 
     {
-        var t2 = try parse_tree(&mut parser, "{\"long_key\": false}");
+        var t2 = try Parser.parse(&mut parser, "{\"long_key\": false}").map_err(parse_error);
         defer Tree.destroy(move t2);
-        const r2 = match Tree.root_node(&t2) {
-            Result.Ok(n) => n,
-            Result.Err(_) => { return Result.Err(4); }
-        };
+        const r2 = try Tree.root_node(&t2).map_err(second_root_error);
         try testing.expect(!Node.has_error(&r2));
         try testing.expect(Node.end_byte(&r2) == 19);
     }

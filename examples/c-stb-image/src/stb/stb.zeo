@@ -5,7 +5,6 @@ c import raw from "stb_image.h" {
     stbi_load_from_memory;
     stbi_info_from_memory;
     stbi_image_free;
-    stbi_failure_reason;
     STBI_rgb;
     STBI_rgb_alpha;
 }
@@ -33,36 +32,36 @@ repr(C) struct PngWriteState {
 }
 
 export C fn stb_png_write_cb(context: RawPointer, data: RawPointer, size: i32) -> void {
-    // SAFETY: `context` points to a live caller-owned `PngWriteState` and
-    // `data` points to `size` initialized bytes during `stbi_write_png_to_func`.
+    if is_null(context) || size <= 0 || is_null(data) {
+        return;
+    }
+    const state_ptr: RawPtr<PngWriteState>;
+    var state: PngWriteState;
+    // SAFETY: stb supplies the live, aligned stack state passed to encode_png.
     unsafe {
-        if intrinsic.mem.raw_addr(context) == 0 || size <= 0 {
-            return;
-        }
-        if intrinsic.mem.raw_addr(data) == 0 {
-            return;
-        }
-        const state_ptr = intrinsic.mem.raw_ptr_from_raw(PngWriteState, context);
-        var state = intrinsic.mem.raw_ptr_read(state_ptr);
-        if state.overflow != 0 {
-            return;
-        }
-        const count = intrinsic.num.assert_exact(usize, size);
-        if count > state.cap || state.len > state.cap - count {
-            state.overflow = 1;
-            intrinsic.mem.raw_ptr_write(state_ptr, state);
-            return;
-        }
-        var i: usize = 0;
-        while i < count {
-            const b = intrinsic.mem.raw_read(data, i);
-            intrinsic.mem.raw_write(state.dst, state.len + i, b);
-            i = i + 1;
+        state_ptr = intrinsic.mem.raw_ptr_from_raw(PngWriteState, context);
+        state = intrinsic.mem.raw_ptr_read(state_ptr);
+    }
+    if state.overflow != 0 {
+        return;
+    }
+    const count = intrinsic.num.assert_exact(usize, size);
+    if count > state.cap || state.len > state.cap - count {
+        state.overflow = 1;
+    } else {
+        for i in 0..count {
+            const index = state.len + i;
+            // SAFETY: stb supplies count readable bytes, and index is within state.cap.
+            unsafe {
+                intrinsic.mem.raw_write(state.dst, index, intrinsic.mem.raw_read(data, i));
+            }
         }
         state.len = state.len + count;
+    }
+    // SAFETY: The synchronous callback still holds the writable state slot.
+    unsafe {
         intrinsic.mem.raw_ptr_write(state_ptr, state);
     }
-    return;
 }
 
 pub enum Channels {
@@ -110,26 +109,13 @@ pub local resource struct Image {
     lock: [u8; 1],
 }
 
-private fn alloc_i32_slot<'a>(heap: &'a HeapAllocator) -> Result<Buffer<'a>, StbError> {
-    match intrinsic.mem.allocate_heap(heap, intrinsic.mem.size_of(i32), 0) {
-        Result.Ok(b) => { return Result.Ok(move b); }
-        Result.Err(_) => { return Result.Err(StbError.AllocationFailure); }
-    }
-}
-
-private fn read_i32_slot(buf: &mut Buffer) -> i32 {
-    // SAFETY: `buf` is a live `sizeof(i32)` heap slot initialized by C.
+private fn is_null(ptr: RawPointer) -> bool {
+    const addr: usize;
+    // SAFETY: Inspecting the address does not dereference ptr.
     unsafe {
-        const ptr = intrinsic.mem.raw_ptr_from_raw(i32, intrinsic.mem.raw(&mut *buf));
-        return intrinsic.mem.raw_ptr_read(ptr);
+        addr = intrinsic.mem.raw_addr(ptr);
     }
-}
-
-private fn alloc_write_state<'a>(heap: &'a HeapAllocator) -> Result<Buffer<'a>, StbError> {
-    match intrinsic.mem.allocate_heap(heap, intrinsic.mem.size_of(PngWriteState), 0) {
-        Result.Ok(b) => { return Result.Ok(move b); }
-        Result.Err(_) => { return Result.Err(StbError.AllocationFailure); }
-    }
+    return addr == 0;
 }
 
 private fn channel_count(channels: Channels) -> i32 {
@@ -148,12 +134,13 @@ private fn read_raw_byte(
     if index >= byte_len {
         return Result.Err(StbError.OutOfBounds);
     }
-    // SAFETY: `index < byte_len`, `lease` keeps the parent `Image` live and unfreed,
-    // and `pixels` owns `byte_len` readable bytes from `stbi_load_from_memory`.
+    _ = intrinsic.mem.len(lease);
+    const byte: u8;
+    // SAFETY: index is within the readable allocation kept live by lease.
     unsafe {
-        _ = intrinsic.mem.len(lease);
-        return Result.Ok(intrinsic.mem.raw_read(pixels, index));
+        byte = intrinsic.mem.raw_read(pixels, index);
     }
+    return Result.Ok(byte);
 }
 
 private fn copy_raw_bytes(
@@ -165,19 +152,22 @@ private fn copy_raw_bytes(
     if intrinsic.mem.len(dst) < needed {
         return Result.Err(StbError.BufferTooSmall);
     }
-    // SAFETY: `dst` has at least `needed` writable bytes and `pixels` has `needed`
-    // readable bytes kept live by `lease`.
-    unsafe {
-        _ = intrinsic.mem.len(lease);
-        const dst_ptr = intrinsic.mem.raw_slice_mut(&dst);
-        var i: usize = 0;
-        while i < needed {
-            intrinsic.mem.raw_write(dst_ptr, i, intrinsic.mem.raw_read(pixels, i));
-            i = i + 1;
+    _ = intrinsic.mem.len(lease);
+    for i in 0..needed {
+        const byte: u8;
+        // SAFETY: pixels has needed readable bytes kept live by lease.
+        unsafe {
+            byte = intrinsic.mem.raw_read(pixels, i);
         }
+        dst[i] = byte;
     }
     return Result.Ok(needed);
 }
+
+// Bound dimensions and decoded byte counts before exposing them to callers.
+const MAX_DIMENSION: i32 = 16_384;
+// stbi_load_from_memory is requested to return four channels per pixel.
+const RGBA_CHANNELS: u32 = 4;
 
 impl Image {
     pub fn probe_info(encoded: Slice) -> Result<ImageInfo,
@@ -194,39 +184,16 @@ impl Image {
         var x: i32 = 0;
         var y: i32 = 0;
         var comp: i32 = 0;
-        var ok: i32 = 0;
-        {
-            var heap_x = intrinsic.mem.heap();
-            defer intrinsic.mem.end(move heap_x);
-            var x_buf = try alloc_i32_slot(&heap_x);
-            defer intrinsic.mem.release(move x_buf);
-
-            var heap_y = intrinsic.mem.heap();
-            defer intrinsic.mem.end(move heap_y);
-            var y_buf = try alloc_i32_slot(&heap_y);
-            defer intrinsic.mem.release(move y_buf);
-
-            var heap_c = intrinsic.mem.heap();
-            defer intrinsic.mem.end(move heap_c);
-            var c_buf = try alloc_i32_slot(&heap_c);
-            defer intrinsic.mem.release(move c_buf);
-
-            // SAFETY: `encoded` stays valid across `stbi_info_from_memory` and each
-            // output pointer points to an initialized `i32` slot for this call.
-            unsafe {
-                ok = raw.stbi_info_from_memory(
-                    intrinsic.mem.raw_slice(encoded),
-                    c_len,
-                    intrinsic.mem.raw(&mut x_buf),
-                    intrinsic.mem.raw(&mut y_buf),
-                    intrinsic.mem.raw(&mut c_buf),
-                );
-            }
-            if ok != 0 {
-                x = read_i32_slot(&mut x_buf);
-                y = read_i32_slot(&mut y_buf);
-                comp = read_i32_slot(&mut c_buf);
-            }
+        const ok: i32;
+        // SAFETY: encoded holds c_len readable bytes, and stb writes to three live i32 slots.
+        unsafe {
+            ok = raw.stbi_info_from_memory(
+                intrinsic.mem.raw_slice(encoded),
+                c_len,
+                intrinsic.mem.raw_ref_mut(&mut x),
+                intrinsic.mem.raw_ref_mut(&mut y),
+                intrinsic.mem.raw_ref_mut(&mut comp),
+            );
         }
 
         if ok == 0 || x <= 0 || y <= 0 || comp <= 0 {
@@ -250,70 +217,43 @@ impl Image {
             Option.None => { return Result.Err(StbError.DecodeFailed); }
         };
 
-        var w: i32 = 0;
-        var h: i32 = 0;
-        var src_comp: i32 = 0;
-        var pixels_addr: usize = 0;
-        {
-            var heap_x = intrinsic.mem.heap();
-            defer intrinsic.mem.end(move heap_x);
-            var x_buf = try alloc_i32_slot(&heap_x);
-            defer intrinsic.mem.release(move x_buf);
-
-            var heap_y = intrinsic.mem.heap();
-            defer intrinsic.mem.end(move heap_y);
-            var y_buf = try alloc_i32_slot(&heap_y);
-            defer intrinsic.mem.release(move y_buf);
-
-            var heap_c = intrinsic.mem.heap();
-            defer intrinsic.mem.end(move heap_c);
-            var c_buf = try alloc_i32_slot(&heap_c);
-            defer intrinsic.mem.release(move c_buf);
-
-            // SAFETY: `encoded` stays valid across `stbi_load_from_memory`, which either
-            // returns null or a C-allocated RGBA buffer freed later via `stbi_image_free`.
-            unsafe {
-                const pixels = raw.stbi_load_from_memory(
-                    intrinsic.mem.raw_slice(encoded),
-                    c_len,
-                    intrinsic.mem.raw(&mut x_buf),
-                    intrinsic.mem.raw(&mut y_buf),
-                    intrinsic.mem.raw(&mut c_buf),
-                    raw.STBI_rgb_alpha,
-                );
-                pixels_addr = intrinsic.mem.raw_addr(pixels);
-                if pixels_addr == 0 {
-                    _ = raw.stbi_failure_reason();
-                }
-            }
-            if pixels_addr == 0 {
-                return Result.Err(StbError.DecodeFailed);
-            }
-            w = read_i32_slot(&mut x_buf);
-            h = read_i32_slot(&mut y_buf);
-            src_comp = read_i32_slot(&mut c_buf);
+        var x: i32 = 0;
+        var y: i32 = 0;
+        var comp: i32 = 0;
+        const pixels: RawPointer;
+        // SAFETY: encoded holds c_len readable bytes, and stb writes to three live i32 slots.
+        unsafe {
+            pixels = raw.stbi_load_from_memory(
+                intrinsic.mem.raw_slice(encoded),
+                c_len,
+                intrinsic.mem.raw_ref_mut(&mut x),
+                intrinsic.mem.raw_ref_mut(&mut y),
+                intrinsic.mem.raw_ref_mut(&mut comp),
+                raw.STBI_rgb_alpha,
+            );
         }
-
-        if w <= 0 || h <= 0 || src_comp <= 0 || w > 16384 || h > 16384 {
-            // SAFETY: `pixels_addr` is non-null from `stbi_load_from_memory`; release before failing.
+        if is_null(pixels) {
+            return Result.Err(StbError.DecodeFailed);
+        }
+        errdefer {
+            // SAFETY: stb returned a non-null allocation whose ownership stays here on error.
             unsafe {
-                raw.stbi_image_free(intrinsic.mem.raw_from_addr(pixels_addr));
+                raw.stbi_image_free(pixels);
             }
+        }
+        if x <= 0 || y <= 0 || comp <= 0 || x > MAX_DIMENSION || y > MAX_DIMENSION {
             return Result.Err(StbError.InvalidDimensions);
         }
 
-        const byte_len = intrinsic.num.assert_exact(usize, w) * intrinsic.num.assert_exact(usize, h) * 4;
-        // SAFETY: `pixels_addr` is a non-null C heap allocation owned by `Image`.
-        unsafe {
-            return Result.Ok(Image {
-                pixels: intrinsic.mem.raw_from_addr(pixels_addr),
-                width: intrinsic.num.assert_exact(u32, w),
-                height: intrinsic.num.assert_exact(u32, h),
-                channels: 4,
-                byte_len,
-                lock: [b'I'],
-            });
-        }
+        const byte_len = intrinsic.num.assert_exact(usize, x) * intrinsic.num.assert_exact(usize, y) * intrinsic.num.assert_exact(usize, RGBA_CHANNELS);
+        return Result.Ok(Image {
+            pixels,
+            width: intrinsic.num.assert_exact(u32, x),
+            height: intrinsic.num.assert_exact(u32, y),
+            channels: RGBA_CHANNELS,
+            byte_len,
+            lock: [b'I'],
+        });
     }
 
     pub fn encode_png(
@@ -325,7 +265,7 @@ impl Image {
     ) -> Result<usize,
     StbError> {
         const comp = channel_count(channels);
-        if width == 0 || height == 0 || width > 16384 || height > 16384 {
+        if width == 0 || height == 0 || width > intrinsic.num.assert_exact(u32, MAX_DIMENSION) || height > intrinsic.num.assert_exact(u32, MAX_DIMENSION) {
             return Result.Err(StbError.InvalidDimensions);
         }
         const w_usize = intrinsic.num.assert_exact(usize, width);
@@ -340,48 +280,36 @@ impl Image {
             return Result.Err(StbError.BufferTooSmall);
         }
 
-        var heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move heap);
-        var state_buf = try alloc_write_state(&heap);
-        defer intrinsic.mem.release(move state_buf);
-
-        // SAFETY: `state_buf` owns an aligned `PngWriteState`, `pixels` holds `needed`
-        // bytes, `out` stays valid across synchronous `stbi_write_png_to_func` callbacks,
-        // and `stb_png_write_cb` retains no pointers after return.
+        const dst_ptr: RawPointer;
+        // SAFETY: out stays exclusively borrowed through the synchronous write callback.
         unsafe {
-            const state_ptr = intrinsic.mem.raw_ptr_from_raw(
-                PngWriteState,
-                intrinsic.mem.raw(&mut state_buf),
-            );
-            const dst_ptr = intrinsic.mem.raw_slice_mut(&out);
-            intrinsic.mem.raw_ptr_write(
-                state_ptr,
-                PngWriteState {
-                    dst: dst_ptr,
-                    cap: out_cap,
-                    len: 0,
-                    overflow: 0,
-                },
-            );
-            const stride = intrinsic.num.assert_exact(isize, w_usize * comp_usize);
-            const ok = stbi_write_png_to_func(
+            dst_ptr = intrinsic.mem.raw_slice_mut(&out);
+        }
+        var state = PngWriteState { dst: dst_ptr, cap: out_cap, len: 0, overflow: 0 };
+        const stride = intrinsic.num.assert_exact(isize, w_usize * comp_usize);
+        const c_width = intrinsic.num.assert_exact(i32, width);
+        const c_height = intrinsic.num.assert_exact(i32, height);
+        const ok: i32;
+        // SAFETY: pixels contains needed readable bytes, and stb invokes the matching
+        // callback synchronously with the live stack state without retaining pointers.
+        unsafe {
+            ok = stbi_write_png_to_func(
                 intrinsic.ffi.callback(stb_png_write_cb),
-                intrinsic.mem.raw(&mut state_buf),
-                intrinsic.num.assert_exact(i32, width),
-                intrinsic.num.assert_exact(i32, height),
+                intrinsic.mem.raw_ref_mut(&mut state),
+                c_width,
+                c_height,
                 comp,
                 intrinsic.mem.raw_slice(pixels),
                 stride,
             );
-            const final_state = intrinsic.mem.raw_ptr_read(state_ptr);
-            if final_state.overflow != 0 {
-                return Result.Err(StbError.BufferTooSmall);
-            }
-            if ok == 0 || final_state.len == 0 {
-                return Result.Err(StbError.EncodeFailed);
-            }
-            return Result.Ok(final_state.len);
         }
+        if state.overflow != 0 {
+            return Result.Err(StbError.BufferTooSmall);
+        }
+        if ok == 0 || state.len == 0 {
+            return Result.Err(StbError.EncodeFailed);
+        }
+        return Result.Ok(state.len);
     }
 
     pub fn width(img: &Image) -> u32 {
@@ -431,6 +359,9 @@ impl Image {
         // SAFETY: `img.pixels` came from `stbi_load_from_memory` and is freed once.
         unsafe {
             raw.stbi_image_free(img.pixels);
+        }
+        // SAFETY: stbi_image_free released the allocation owned by img.
+        unsafe {
             intrinsic.ownership.assume_released(move img);
         }
         return;
@@ -461,13 +392,13 @@ impl<'img> PixelView<'img> {
 
     pub fn rgba_at(self: &Self, x: u32, y: u32) -> Result<Rgba,
     StbError> {
-        if (*self).channels != 4 || x >= (*self).width || y >= (*self).height {
+        if (*self).channels != RGBA_CHANNELS || x >= (*self).width || y >= (*self).height {
             return Result.Err(StbError.OutOfBounds);
         }
         const row = intrinsic.num.assert_exact(usize, y);
         const col = intrinsic.num.assert_exact(usize, x);
         const w_usize = intrinsic.num.assert_exact(usize, (*self).width);
-        const offset = ((row * w_usize) + col) * 4;
+        const offset = ((row * w_usize) + col) * intrinsic.num.assert_exact(usize, RGBA_CHANNELS);
         const r = try read_raw_byte((*self).lease, (*self).pixels, (*self).byte_len, offset);
         const g = try read_raw_byte((*self).lease, (*self).pixels, (*self).byte_len, offset + 1);
         const b = try read_raw_byte((*self).lease, (*self).pixels, (*self).byte_len, offset + 2);

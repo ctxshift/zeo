@@ -40,10 +40,12 @@ impl Acceleration {
 }
 
 pub fn version_number() -> i32 {
+    const version: i32;
     // SAFETY: `LZ4_versionNumber` returns a compile-time constant with no state preconditions.
     unsafe {
-        return raw.LZ4_versionNumber();
+        version = raw.LZ4_versionNumber();
     }
+    return version;
 }
 
 pub fn header_version_number() -> i32 {
@@ -67,7 +69,7 @@ private fn checked_input_len(len: usize) -> Result<i32, Lz4Error> {
 
 pub fn compress_bound(input_len: usize) -> Result<usize, Lz4Error> {
     const c_len = try checked_input_len(input_len);
-    var bound: i32 = 0;
+    const bound: i32;
     // SAFETY: `LZ4_compressBound` is a pure arithmetic bound calculation over a validated `c_len`.
     unsafe {
         bound = raw.LZ4_compressBound(c_len);
@@ -96,7 +98,7 @@ pub fn compress(src: Slice, dst: SliceMut) -> Result<usize, Lz4Error> {
     } else {
         src
     };
-    var written: i32 = 0;
+    const written: i32;
     // SAFETY: `src_view` and `dst` are live borrowed buffers for the duration of `LZ4_compress_default`.
     unsafe {
         written = raw.LZ4_compress_default(
@@ -133,7 +135,7 @@ pub fn compress_fast(
     } else {
         src
     };
-    var written: i32 = 0;
+    const written: i32;
     // SAFETY: `src_view` and `dst` stay live across `LZ4_compress_fast`, and `acceleration.0` is validated `> 0`.
     unsafe {
         written = raw.LZ4_compress_fast(
@@ -165,19 +167,23 @@ pub fn decompress(src: Slice, dst: SliceMut) -> Result<usize, Lz4Error> {
         Option.None => { return Result.Err(Lz4Error.DestinationTooSmall); }
     };
 
-    var dummy_buf: [u8; 1] = [0];
-    var dummy_alloc = intrinsic.mem.fixed(&mut dummy_buf);
-    defer intrinsic.mem.end(move dummy_alloc);
-    var dummy_mem = intrinsic.mem.allocate_or_panic(&mut dummy_alloc, 1, 0);
-    defer intrinsic.mem.release(move dummy_mem);
-
-    var written: i32 = -1;
-    // SAFETY: `src` is non-empty and live; `dst_ptr` is non-null (`dummy_mem` when `dst_len == 0`) with capacity `c_dst_len`.
-    unsafe {
-        var dst_ptr = intrinsic.mem.raw(&mut dummy_mem);
-        if dst_len > 0 {
+    var empty_byte: u8 = 0;
+    const dst_ptr: RawPointer;
+    if dst_len == 0 {
+        // SAFETY: The stack byte stays live through decompression with zero destination capacity.
+        unsafe {
+            dst_ptr = intrinsic.mem.raw_ref_mut(&mut empty_byte);
+        }
+    } else {
+        // SAFETY: dst remains live and writable through decompression.
+        unsafe {
             dst_ptr = intrinsic.mem.raw_slice_mut(&dst);
         }
+    }
+
+    const written: i32;
+    // SAFETY: src is live and nonempty, and dst_ptr is non-null with c_dst_len writable bytes.
+    unsafe {
         written = raw.LZ4_decompress_safe(
             intrinsic.mem.raw_slice(src),
             dst_ptr,
@@ -217,19 +223,23 @@ pub fn decompress_partial(
         Option.None => { return Result.Err(Lz4Error.DestinationTooSmall); }
     };
 
-    var dummy_buf: [u8; 1] = [0];
-    var dummy_alloc = intrinsic.mem.fixed(&mut dummy_buf);
-    defer intrinsic.mem.end(move dummy_alloc);
-    var dummy_mem = intrinsic.mem.allocate_or_panic(&mut dummy_alloc, 1, 0);
-    defer intrinsic.mem.release(move dummy_mem);
-
-    var written: i32 = -1;
-    // SAFETY: `target_len <= dst_len` guarantees `dst` holds at least `c_target_len` bytes, and `dst_ptr` is non-null.
-    unsafe {
-        var dst_ptr = intrinsic.mem.raw(&mut dummy_mem);
-        if dst_len > 0 {
+    var empty_byte: u8 = 0;
+    const dst_ptr: RawPointer;
+    if dst_len == 0 {
+        // SAFETY: The stack byte stays live through decompression with zero destination capacity.
+        unsafe {
+            dst_ptr = intrinsic.mem.raw_ref_mut(&mut empty_byte);
+        }
+    } else {
+        // SAFETY: dst remains live and writable through decompression.
+        unsafe {
             dst_ptr = intrinsic.mem.raw_slice_mut(&dst);
         }
+    }
+
+    const written: i32;
+    // SAFETY: src stays live and c_target_len fits the c_dst_len bytes at dst_ptr.
+    unsafe {
         written = raw.LZ4_decompress_safe_partial(
             intrinsic.mem.raw_slice(src),
             dst_ptr,

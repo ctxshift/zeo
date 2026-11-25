@@ -51,6 +51,9 @@ extern C fn lua_pushcclosure(
     n_upvalues: i32,
 ) -> void;
 
+// Lua C API relative index for the top stack slot.
+const LUA_STACK_TOP: i32 = -1;
+
 pub enum LuaError {
     OutOfMemory,
     InvalidArgument,
@@ -78,10 +81,21 @@ pub local resource struct LuaState {
 }
 
 private fn null_raw() -> RawPointer {
+    const ptr: RawPointer;
     // SAFETY: Creating a null `RawPointer` performs no dereference.
     unsafe {
-        return intrinsic.mem.raw_from_addr(0);
+        ptr = intrinsic.mem.raw_from_addr(0);
     }
+    return ptr;
+}
+
+private fn is_null(ptr: RawPointer) -> bool {
+    const addr: usize;
+    // SAFETY: Inspecting the address does not dereference ptr.
+    unsafe {
+        addr = intrinsic.mem.raw_addr(ptr);
+    }
+    return addr == 0;
 }
 
 private fn map_status(rc: i32) -> LuaError {
@@ -124,35 +138,32 @@ private fn map_type(kind: i32) -> LuaType {
     return LuaType.Other(kind);
 }
 
-private fn alloc_c_name<'a>(
-    heap: &'a HeapAllocator,
-    name: Text,
-) -> Result<Buffer<'a>, LuaError> {
-    const bytes = intrinsic.text.bytes(name);
-    const len = intrinsic.mem.len(bytes);
-    if len == 0 {
+private fn map_c_name_error(err: TextError) -> LuaError {
+    match err {
+        TextError.InvalidUtf8 => { return LuaError.InvalidArgument; }
+        TextError.EmbeddedZero => { return LuaError.InvalidArgument; }
+        TextError.OutOfMemory => { return LuaError.OutOfMemory; }
+    }
+}
+
+private fn make_c_name<'a>(heap: &'a HeapAllocator, name: Text) -> Result<CString<'a>, LuaError> {
+    if intrinsic.text.len(name) == 0 {
         return Result.Err(LuaError.InvalidArgument);
     }
-    match intrinsic.mem.find_byte(bytes, 0) {
-        Option.Some(_) => { return Result.Err(LuaError.InvalidArgument); }
-        Option.None => {
-        }
-    }
-    var buf = match intrinsic.mem.allocate_heap(heap, len + 1, 0) {
-        Result.Ok(b) => move b,
-        Result.Err(_) => { return Result.Err(LuaError.OutOfMemory); }
-    };
-    const dst = intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut buf), 0, len);
-    intrinsic.mem.copy(move dst, bytes);
-    return Result.Ok(move buf);
+    return intrinsic.text.c_string_heap(heap, name).map_err(map_c_name_error);
 }
 
 private fn pop_one(handle: RawPointer) -> void {
+    const top: i32;
     // SAFETY: Caller only invokes `pop_one` after pushing/returning one stack slot on `handle`.
     unsafe {
-        const top = raw.lua_gettop(handle);
-        if top > 0 {
-            raw.lua_settop(handle, top - 1);
+        top = raw.lua_gettop(handle);
+    }
+    if top > 0 {
+        const new_top = top - 1;
+        // SAFETY: Removing one existing slot keeps the stack index valid.
+        unsafe {
+            raw.lua_settop(handle, new_top);
         }
     }
 }
@@ -165,8 +176,8 @@ private fn load_and_call(
 ) -> Result<void, LuaError> {
     var heap = intrinsic.mem.heap();
     defer intrinsic.mem.end(move heap);
-    var c_name = try alloc_c_name(&heap, chunk_name);
-    defer intrinsic.mem.release(move c_name);
+    const c_name = try make_c_name(&heap, chunk_name);
+    defer intrinsic.text.release(move c_name);
 
     const script_bytes = intrinsic.text.bytes(script);
     const script_len = intrinsic.mem.len(script_bytes);
@@ -178,15 +189,15 @@ private fn load_and_call(
     };
     const zero_ctx: i64 = 0;
 
-    var load_rc: i32 = 0;
+    const load_rc: i32;
     // SAFETY: `handle` is an open `lua_State *`; `c_name` is NUL-terminated; `script_view` lives across `luaL_loadbufferx`.
     unsafe {
         load_rc = aux.luaL_loadbufferx(
             handle,
             intrinsic.mem.raw_slice(script_view),
             script_len,
-            intrinsic.mem.raw(&mut c_name),
-            intrinsic.mem.raw_from_addr(0),
+            intrinsic.text.c_ptr(&c_name),
+            null_raw(),
         );
     }
     if intrinsic.num.assert_exact(i64, load_rc) != raw.LUA_OK {
@@ -194,16 +205,30 @@ private fn load_and_call(
         return Result.Err(map_status(load_rc));
     }
 
-    var call_rc: i32 = 0;
+    const call_rc: i32;
     // SAFETY: `luaL_loadbufferx` left the compiled chunk on top of `handle`'s stack.
     unsafe {
-        call_rc = raw.lua_pcallk(handle, 0, nresults, 0, zero_ctx, intrinsic.mem.raw_from_addr(0));
+        call_rc = raw.lua_pcallk(handle, 0, nresults, 0, zero_ctx, null_raw());
     }
     if intrinsic.num.assert_exact(i64, call_rc) != raw.LUA_OK {
         pop_one(handle);
         return Result.Err(map_status(call_rc));
     }
     return Result.Ok;
+}
+
+private fn take_i64(handle: RawPointer) -> Result<i64, LuaError> {
+    const out: i64;
+    var ok: i32 = 0;
+    // SAFETY: The open VM has a value at the top of its stack; `ok` is a writable stack `int`.
+    unsafe {
+        out = raw.lua_tointegerx(handle, LUA_STACK_TOP, intrinsic.mem.raw_ref_mut(&mut ok));
+    }
+    pop_one(handle);
+    if ok == 0 {
+        return Result.Err(LuaError.TypeMismatch);
+    }
+    return Result.Ok(out);
 }
 
 impl LuaState {
@@ -213,13 +238,16 @@ impl LuaState {
 
     pub fn new() -> Result<LuaState,
     LuaError> {
-        var handle = null_raw();
-        // SAFETY: `luaL_newstate` allocates a fresh Lua VM on this thread; `luaL_openlibs` requires a non-null state.
+        const handle: RawPointer;
+        // SAFETY: luaL_newstate has no state preconditions.
         unsafe {
             handle = aux.luaL_newstate();
-            if intrinsic.mem.raw_addr(handle) == 0 {
-                return Result.Err(LuaError.OutOfMemory);
-            }
+        }
+        if is_null(handle) {
+            return Result.Err(LuaError.OutOfMemory);
+        }
+        // SAFETY: handle is a fresh Lua VM owned on this thread.
+        unsafe {
             libs.luaL_openlibs(handle);
         }
         return Result.Ok(LuaState { handle });
@@ -229,22 +257,29 @@ impl LuaState {
         // SAFETY: `vm.handle` is owned exclusively by this `LuaState` and closed once.
         unsafe {
             raw.lua_close(vm.handle);
+        }
+        // SAFETY: lua_close released the VM owned by vm.
+        unsafe {
             intrinsic.ownership.assume_released(move vm);
         }
     }
 
     pub fn version(vm: &LuaState) -> f64 {
+        const version: f64;
         // SAFETY: `(*vm).handle` is an open `lua_State *` on this thread.
         unsafe {
-            return raw.lua_version((*vm).handle);
+            version = raw.lua_version((*vm).handle);
         }
+        return version;
     }
 
     pub fn top(vm: &LuaState) -> i32 {
+        const top: i32;
         // SAFETY: `(*vm).handle` is an open `lua_State *` on this thread.
         unsafe {
-            return raw.lua_gettop((*vm).handle);
+            top = raw.lua_gettop((*vm).handle);
         }
+        return top;
     }
 
     pub fn register_function(
@@ -256,12 +291,12 @@ impl LuaState {
     LuaError> {
         var heap = intrinsic.mem.heap();
         defer intrinsic.mem.end(move heap);
-        var c_name = try alloc_c_name(&heap, name);
-        defer intrinsic.mem.release(move c_name);
+        const c_name = try make_c_name(&heap, name);
+        defer intrinsic.text.release(move c_name);
         // SAFETY: `(*vm).handle` is open, `func` is a valid C function pointer, and `c_name` is NUL-terminated.
         unsafe {
             lua_pushcclosure((*vm).handle, func, 0);
-            raw.lua_setglobal((*vm).handle, intrinsic.mem.raw(&mut c_name));
+            raw.lua_setglobal((*vm).handle, intrinsic.text.c_ptr(&c_name));
         }
         return Result.Ok;
     }
@@ -274,53 +309,17 @@ impl LuaState {
     pub fn eval_i64(vm: &mut LuaState, chunk_name: Text, script: Text) -> Result<i64,
     LuaError> {
         try load_and_call((*vm).handle, chunk_name, script, 1);
-        var heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move heap);
-        var isnum_buf = match intrinsic.mem.allocate_heap(&heap, intrinsic.mem.size_of(i32), 0) {
-            Result.Ok(b) => move b,
-            Result.Err(_) => {
-                pop_one((*vm).handle);
-                return Result.Err(LuaError.OutOfMemory);
-            }
-        };
-        defer intrinsic.mem.release(move isnum_buf);
-
-        var out: i64 = 0;
-        var ok: i32 = 0;
-        // SAFETY: Top of stack holds the 1 result pushed by `load_and_call`; `isnum_buf` is aligned for `int`.
-        unsafe {
-            const slot_raw = intrinsic.mem.raw(&mut isnum_buf);
-            out = raw.lua_tointegerx((*vm).handle, -1, slot_raw);
-            ok = intrinsic.mem.raw_ptr_read(intrinsic.mem.raw_ptr_from_raw(i32, slot_raw));
-        }
-        pop_one((*vm).handle);
-        if ok == 0 {
-            return Result.Err(LuaError.TypeMismatch);
-        }
-        return Result.Ok(out);
+        return take_i64((*vm).handle);
     }
 
     pub fn eval_f64(vm: &mut LuaState, chunk_name: Text, script: Text) -> Result<f64,
     LuaError> {
         try load_and_call((*vm).handle, chunk_name, script, 1);
-        var heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move heap);
-        var isnum_buf = match intrinsic.mem.allocate_heap(&heap, intrinsic.mem.size_of(i32), 0) {
-            Result.Ok(b) => move b,
-            Result.Err(_) => {
-                pop_one((*vm).handle);
-                return Result.Err(LuaError.OutOfMemory);
-            }
-        };
-        defer intrinsic.mem.release(move isnum_buf);
-
-        var out: f64 = 0.0;
+        const out: f64;
         var ok: i32 = 0;
-        // SAFETY: Top of stack holds the 1 result pushed by `load_and_call`; `isnum_buf` is aligned for `int`.
+        // SAFETY: Top of stack holds the 1 result pushed by `load_and_call`; `ok` is a writable stack `int`.
         unsafe {
-            const slot_raw = intrinsic.mem.raw(&mut isnum_buf);
-            out = raw.lua_tonumberx((*vm).handle, -1, slot_raw);
-            ok = intrinsic.mem.raw_ptr_read(intrinsic.mem.raw_ptr_from_raw(i32, slot_raw));
+            out = raw.lua_tonumberx((*vm).handle, LUA_STACK_TOP, intrinsic.mem.raw_ref_mut(&mut ok));
         }
         pop_one((*vm).handle);
         if ok == 0 {
@@ -337,48 +336,37 @@ impl LuaState {
     ) -> Result<usize,
     LuaError> {
         try load_and_call((*vm).handle, chunk_name, script, 1);
-        var kind: i32 = 0;
+        const kind: i32;
         // SAFETY: Top of stack holds the 1 result pushed by `load_and_call`.
         unsafe {
-            kind = raw.lua_type((*vm).handle, -1);
+            kind = raw.lua_type((*vm).handle, LUA_STACK_TOP);
         }
         if intrinsic.num.assert_exact(i64, kind) != raw.LUA_TSTRING {
             pop_one((*vm).handle);
             return Result.Err(LuaError.TypeMismatch);
         }
 
-        var heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move heap);
-        var len_buf = match intrinsic.mem.allocate_heap(&heap, intrinsic.mem.size_of(usize), 0) {
-            Result.Ok(b) => move b,
-            Result.Err(_) => {
-                pop_one((*vm).handle);
-                return Result.Err(LuaError.OutOfMemory);
-            }
-        };
-        defer intrinsic.mem.release(move len_buf);
-
-        var str_ptr = null_raw();
+        const str_ptr: RawPointer;
         var len: usize = 0;
-        // SAFETY: The value at stack index `-1` is `LUA_TSTRING`; `len_buf` is aligned for `size_t`.
+        // SAFETY: The value at stack index `LUA_STACK_TOP` is `LUA_TSTRING`; `len` is a writable stack `size_t`.
         unsafe {
-            const len_raw = intrinsic.mem.raw(&mut len_buf);
-            str_ptr = raw.lua_tolstring((*vm).handle, -1, len_raw);
-            len = intrinsic.mem.raw_ptr_read(intrinsic.mem.raw_ptr_from_raw(usize, len_raw));
-            if intrinsic.mem.raw_addr(str_ptr) == 0 {
-                pop_one((*vm).handle);
-                return Result.Err(LuaError.TypeMismatch);
-            }
+            str_ptr = raw.lua_tolstring((*vm).handle, LUA_STACK_TOP, intrinsic.mem.raw_ref_mut(&mut len));
+        }
+        if is_null(str_ptr) {
+            pop_one((*vm).handle);
+            return Result.Err(LuaError.TypeMismatch);
         }
         if len > intrinsic.mem.len(dst) {
             pop_one((*vm).handle);
             return Result.Err(LuaError.BufferTooSmall);
         }
-        // SAFETY: `str_ptr` remains valid while the string sits on the Lua stack before `pop_one`.
-        unsafe {
-            for i in 0..len {
-                dst[i] = intrinsic.mem.raw_read(str_ptr, i);
+        for i in 0..len {
+            const byte: u8;
+            // SAFETY: `str_ptr` remains valid while the string sits on the Lua stack before `pop_one`.
+            unsafe {
+                byte = intrinsic.mem.raw_read(str_ptr, i);
             }
+            dst[i] = byte;
         }
         pop_one((*vm).handle);
         return Result.Ok(len);
@@ -388,12 +376,12 @@ impl LuaState {
     LuaError> {
         var heap = intrinsic.mem.heap();
         defer intrinsic.mem.end(move heap);
-        var c_name = try alloc_c_name(&heap, name);
-        defer intrinsic.mem.release(move c_name);
+        const c_name = try make_c_name(&heap, name);
+        defer intrinsic.text.release(move c_name);
         // SAFETY: `(*vm).handle` is open and `c_name` is NUL-terminated.
         unsafe {
             raw.lua_pushinteger((*vm).handle, value);
-            raw.lua_setglobal((*vm).handle, intrinsic.mem.raw(&mut c_name));
+            raw.lua_setglobal((*vm).handle, intrinsic.text.c_ptr(&c_name));
         }
         return Result.Ok;
     }
@@ -403,85 +391,54 @@ impl LuaState {
         var heap = intrinsic.mem.heap();
         defer intrinsic.mem.end(move heap);
         {
-            var c_name = try alloc_c_name(&heap, name);
-            defer intrinsic.mem.release(move c_name);
+            const c_name = try make_c_name(&heap, name);
+            defer intrinsic.text.release(move c_name);
             // SAFETY: `lua_getglobal` reads `c_name` synchronously and pushes the global onto `(*vm).handle`'s stack.
             unsafe {
-                _ = raw.lua_getglobal((*vm).handle, intrinsic.mem.raw(&mut c_name));
+                _ = raw.lua_getglobal((*vm).handle, intrinsic.text.c_ptr(&c_name));
             }
         }
-        var isnum_buf = match intrinsic.mem.allocate_heap(&heap, intrinsic.mem.size_of(i32), 0) {
-            Result.Ok(b) => move b,
-            Result.Err(_) => {
-                pop_one((*vm).handle);
-                return Result.Err(LuaError.OutOfMemory);
-            }
-        };
-        defer intrinsic.mem.release(move isnum_buf);
-
-        var out: i64 = 0;
-        var ok: i32 = 0;
-        // SAFETY: Top of stack holds the global pushed above; `isnum_buf` is aligned for `int`.
-        unsafe {
-            const slot_raw = intrinsic.mem.raw(&mut isnum_buf);
-            out = raw.lua_tointegerx((*vm).handle, -1, slot_raw);
-            ok = intrinsic.mem.raw_ptr_read(intrinsic.mem.raw_ptr_from_raw(i32, slot_raw));
-        }
-        pop_one((*vm).handle);
-        if ok == 0 {
-            return Result.Err(LuaError.TypeMismatch);
-        }
-        return Result.Ok(out);
+        return take_i64((*vm).handle);
     }
 
     pub fn get_global_type(vm: &mut LuaState, name: Text) -> Result<LuaType,
     LuaError> {
         var heap = intrinsic.mem.heap();
         defer intrinsic.mem.end(move heap);
-        var c_name = try alloc_c_name(&heap, name);
-        defer intrinsic.mem.release(move c_name);
+        const c_name = try make_c_name(&heap, name);
+        defer intrinsic.text.release(move c_name);
 
-        var kind: i32 = 0;
-        // SAFETY: `lua_getglobal` pushes one value whose type tag is inspected before popping.
+        const kind: i32;
+        // SAFETY: lua_getglobal reads the NUL-terminated name and pushes one value on the open VM.
         unsafe {
-            kind = raw.lua_getglobal((*vm).handle, intrinsic.mem.raw(&mut c_name));
+            kind = raw.lua_getglobal((*vm).handle, intrinsic.text.c_ptr(&c_name));
         }
         pop_one((*vm).handle);
         return Result.Ok(map_type(kind));
     }
 }
 
-// Non-throwing callback helpers for `export C fn` functions invoked by Lua.
-// Zeo callbacks must NOT call `longjmp`-raising Lua APIs (`lua_error`, `luaL_check*`)
-// because skipping stack frames bypasses Zeo cleanup contracts; instead return
-// `(nil, "error message")` as 2 Lua results or inspect values with `lua_to*x`.
+// Callback helpers for export C functions invoked by Lua. For a boundary
+// that cannot longjmp, report errors as nil and an integer code.
 
 pub fn cb_arg_count(raw_state: RawPointer) -> i32 {
-    // SAFETY: Lua passes a valid open `lua_State *` into registered C callbacks.
+    const top: i32;
+    // SAFETY: Lua passes a valid open lua_State pointer into registered C callbacks.
     unsafe {
-        return raw.lua_gettop(raw_state);
+        top = raw.lua_gettop(raw_state);
     }
+    return top;
 }
 
 pub fn cb_arg_i64(raw_state: RawPointer, index: i32) -> Option<i64> {
     if index <= 0 || index > cb_arg_count(raw_state) {
         return Option.None;
     }
-    var heap = intrinsic.mem.heap();
-    defer intrinsic.mem.end(move heap);
-    var isnum_buf = match intrinsic.mem.allocate_heap(&heap, intrinsic.mem.size_of(i32), 0) {
-        Result.Ok(b) => move b,
-        Result.Err(_) => { return Option.None; }
-    };
-    defer intrinsic.mem.release(move isnum_buf);
-
-    var value: i64 = 0;
+    const value: i64;
     var ok: i32 = 0;
-    // SAFETY: `raw_state` is valid during the callback and `isnum_buf` is aligned for `int`.
+    // SAFETY: `raw_state` is valid during the callback and `ok` is a writable stack `int`.
     unsafe {
-        const slot_raw = intrinsic.mem.raw(&mut isnum_buf);
-        value = raw.lua_tointegerx(raw_state, index, slot_raw);
-        ok = intrinsic.mem.raw_ptr_read(intrinsic.mem.raw_ptr_from_raw(i32, slot_raw));
+        value = raw.lua_tointegerx(raw_state, index, intrinsic.mem.raw_ref_mut(&mut ok));
     }
     if ok == 0 {
         return Option.None;
@@ -493,21 +450,11 @@ pub fn cb_arg_f64(raw_state: RawPointer, index: i32) -> Option<f64> {
     if index <= 0 || index > cb_arg_count(raw_state) {
         return Option.None;
     }
-    var heap = intrinsic.mem.heap();
-    defer intrinsic.mem.end(move heap);
-    var isnum_buf = match intrinsic.mem.allocate_heap(&heap, intrinsic.mem.size_of(i32), 0) {
-        Result.Ok(b) => move b,
-        Result.Err(_) => { return Option.None; }
-    };
-    defer intrinsic.mem.release(move isnum_buf);
-
-    var value: f64 = 0.0;
+    const value: f64;
     var ok: i32 = 0;
-    // SAFETY: `raw_state` is valid during the callback and `isnum_buf` is aligned for `int`.
+    // SAFETY: `raw_state` is valid during the callback and `ok` is a writable stack `int`.
     unsafe {
-        const slot_raw = intrinsic.mem.raw(&mut isnum_buf);
-        value = raw.lua_tonumberx(raw_state, index, slot_raw);
-        ok = intrinsic.mem.raw_ptr_read(intrinsic.mem.raw_ptr_from_raw(i32, slot_raw));
+        value = raw.lua_tonumberx(raw_state, index, intrinsic.mem.raw_ref_mut(&mut ok));
     }
     if ok == 0 {
         return Option.None;
@@ -523,7 +470,7 @@ pub fn cb_arg_bytes_into(
     if index <= 0 || index > cb_arg_count(raw_state) {
         return Result.Err(LuaError.InvalidArgument);
     }
-    var kind: i32 = 0;
+    const kind: i32;
     // SAFETY: `raw_state` is valid and `index` is within `[1, lua_gettop]`.
     unsafe {
         kind = raw.lua_type(raw_state, index);
@@ -531,33 +478,25 @@ pub fn cb_arg_bytes_into(
     if intrinsic.num.assert_exact(i64, kind) != raw.LUA_TSTRING {
         return Result.Err(LuaError.TypeMismatch);
     }
-    var heap = intrinsic.mem.heap();
-    defer intrinsic.mem.end(move heap);
-    var len_buf = match intrinsic.mem.allocate_heap(&heap, intrinsic.mem.size_of(usize), 0) {
-        Result.Ok(b) => move b,
-        Result.Err(_) => { return Result.Err(LuaError.OutOfMemory); }
-    };
-    defer intrinsic.mem.release(move len_buf);
-
-    var str_ptr = null_raw();
+    const str_ptr: RawPointer;
     var len: usize = 0;
-    // SAFETY: `index` holds a `LUA_TSTRING`; `str_ptr` remains valid while the argument stays on the stack.
+    // SAFETY: index holds a Lua string and len is a writable stack size_t.
     unsafe {
-        const len_raw = intrinsic.mem.raw(&mut len_buf);
-        str_ptr = raw.lua_tolstring(raw_state, index, len_raw);
-        len = intrinsic.mem.raw_ptr_read(intrinsic.mem.raw_ptr_from_raw(usize, len_raw));
-        if intrinsic.mem.raw_addr(str_ptr) == 0 {
-            return Result.Err(LuaError.TypeMismatch);
-        }
+        str_ptr = raw.lua_tolstring(raw_state, index, intrinsic.mem.raw_ref_mut(&mut len));
+    }
+    if is_null(str_ptr) {
+        return Result.Err(LuaError.TypeMismatch);
     }
     if len > intrinsic.mem.len(dst) {
         return Result.Err(LuaError.BufferTooSmall);
     }
-    // SAFETY: `str_ptr` has `len` readable bytes and `dst` has at least `len` writable bytes.
-    unsafe {
-        for i in 0..len {
-            dst[i] = intrinsic.mem.raw_read(str_ptr, i);
+    for i in 0..len {
+        const byte: u8;
+        // SAFETY: `str_ptr` has `len` readable bytes and `dst` has at least `len` writable bytes.
+        unsafe {
+            byte = intrinsic.mem.raw_read(str_ptr, i);
         }
+        dst[i] = byte;
     }
     return Result.Ok(len);
 }
@@ -585,7 +524,11 @@ pub fn cb_push_text(raw_state: RawPointer, value: Text) -> void {
     } else {
         bytes
     };
-    // SAFETY: `lua_pushlstring` copies `len` bytes immediately into a Lua-managed string.
+    // SAFETY: raw_state needs a live Lua state with stack headroom, and view
+    // stays live for the synchronous copy. lua_pushlstring may allocate a Lua
+    // string and longjmp on allocation failure, bypassing Zeo cleanup. Callers
+    // must keep live linear resources and defer cleanups out of this path.
+    // Callbacks that cannot longjmp should push nil and integer error codes.
     unsafe {
         _ = raw.lua_pushlstring(raw_state, intrinsic.mem.raw_slice(view), len);
     }

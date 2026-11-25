@@ -13,8 +13,9 @@ Self-contained Zeo package binding the unmodified Lua `5.4.9` C library.
   call back into Zeo.
 - **Non-`longjmp` callback boundary:** Zeo callbacks use safe non-throwing
   argument readers (`cb_arg_i64`, `cb_arg_f64`, `cb_arg_bytes_into`) and return
-  `(nil, "error")` instead of invoking Lua's `longjmp`-based `lua_error`,
-  preserving Zeo resource cleanup invariants.
+  `(nil, error_code)` using non-allocating stack pushes. `lua_error` and
+  `lua_pushlstring` can both jump past Zeo cleanup. The Lua test script
+  translates integer codes to diagnostic text after the callbacks return.
 - **Error translation & stack hygiene:** Maps Lua status codes to
   `Result<T, LuaError>` and pops error/result slots so the Lua stack stays
   balanced.

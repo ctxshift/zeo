@@ -58,20 +58,25 @@ repr(C) struct ProgressBudget {
 }
 
 export C fn sqlite_progress_callback(ctx: RawPointer) -> i32 {
-    // SAFETY: When registered, SQLite supplies the `ProgressBudget` pointer owned by `Database`.
-    unsafe {
-        if intrinsic.mem.raw_addr(ctx) == 0 {
-            return 0;
-        }
-        const ptr = intrinsic.mem.raw_ptr_from_raw(ProgressBudget, ctx);
-        var state = intrinsic.mem.raw_ptr_read(ptr);
-        state.ticks = state.ticks + 1;
-        intrinsic.mem.raw_ptr_write(ptr, state);
-        if state.limit > 0 && state.ticks >= state.limit {
-            return 1;
-        }
+    if is_null(ctx) {
         return 0;
     }
+    const ptr: RawPtr<ProgressBudget>;
+    var state: ProgressBudget;
+    // SAFETY: When registered, SQLite supplies the live, aligned ProgressBudget owned by Database.
+    unsafe {
+        ptr = intrinsic.mem.raw_ptr_from_raw(ProgressBudget, ctx);
+        state = intrinsic.mem.raw_ptr_read(ptr);
+    }
+    state.ticks = intrinsic.num.saturating_add(state.ticks, 1);
+    // SAFETY: This callback runs on the database thread and exclusively updates its budget.
+    unsafe {
+        intrinsic.mem.raw_ptr_write(ptr, state);
+    }
+    if state.limit > 0 && state.ticks >= state.limit {
+        return 1;
+    }
+    return 0;
 }
 
 pub enum SqliteError {
@@ -110,10 +115,12 @@ pub local resource struct Statement<'db> {
 }
 
 pub fn version_number() -> i32 {
+    const version: i32;
     // SAFETY: `sqlite3_libversion_number` reads static library metadata with no state preconditions.
     unsafe {
-        return raw.sqlite3_libversion_number();
+        version = raw.sqlite3_libversion_number();
     }
+    return version;
 }
 
 private fn map_error(rc: i32) -> SqliteError {
@@ -143,17 +150,22 @@ private fn check_ok(rc: i32) -> Result<void, SqliteError> {
 private fn transient_destructor() -> RawPointer {
     const zero: usize = 0;
     const one: usize = 1;
+    const addr = intrinsic.num.wrapping_sub(zero, one);
+    const ptr: RawPointer;
     // SAFETY: `((void(*)(void*))-1)` is SQLite's `SQLITE_TRANSIENT` sentinel, never dereferenced.
     unsafe {
-        return intrinsic.mem.raw_from_addr(intrinsic.num.wrapping_sub(zero, one));
+        ptr = intrinsic.mem.raw_from_addr(addr);
     }
+    return ptr;
 }
 
 private fn null_raw() -> RawPointer {
+    const ptr: RawPointer;
     // SAFETY: Constructing a null `RawPointer` does not dereference memory.
     unsafe {
-        return intrinsic.mem.raw_from_addr(0);
+        ptr = intrinsic.mem.raw_from_addr(0);
     }
+    return ptr;
 }
 
 private fn clear_progress_handler_on(db_handle: RawPointer) -> void {
@@ -165,11 +177,29 @@ private fn clear_progress_handler_on(db_handle: RawPointer) -> void {
     }
 }
 
-private fn allocate_out_slot<'a>(heap: &'a HeapAllocator) -> Result<Buffer<'a>, SqliteError> {
-    match intrinsic.mem.allocate_heap(heap, intrinsic.mem.size_of(usize), 0) {
-        Result.Ok(buf) => { return Result.Ok(move buf); }
-        Result.Err(_) => { return Result.Err(SqliteError.OutOfMemory); }
+private fn map_c_string_error(err: TextError) -> SqliteError {
+    match err {
+        TextError.InvalidUtf8 => { return SqliteError.InvalidArgument; }
+        TextError.EmbeddedZero => { return SqliteError.InvalidArgument; }
+        TextError.OutOfMemory => { return SqliteError.OutOfMemory; }
     }
+}
+
+private fn map_name_error(_err: TextError) -> SqliteError {
+    return SqliteError.InvalidArgument;
+}
+
+private fn is_null(ptr: RawPointer) -> bool {
+    const addr: usize;
+    // SAFETY: Inspecting the address does not dereference ptr.
+    unsafe {
+        addr = intrinsic.mem.raw_addr(ptr);
+    }
+    return addr == 0;
+}
+
+private fn map_lock_error(_err: TextError) -> SqliteError {
+    return SqliteError.Misuse;
 }
 
 private fn validate_param_index(index: i32) -> Result<void, SqliteError> {
@@ -186,111 +216,91 @@ private fn validate_column_index(stmt: &Statement, col: i32) -> Result<void, Sql
     return Result.Ok;
 }
 
+// Enough storage for the ":memory:" filename and its NUL terminator.
+const MEMORY_NAME_CAPACITY: usize = 16;
+
 impl Database {
     pub fn open_in_memory() -> Result<Database,
     SqliteError> {
-        var heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move heap);
-        var out_slot = try allocate_out_slot(&heap);
-        defer intrinsic.mem.release(move out_slot);
-
-        var name_storage: [u8; 16] = [0; 16];
+        var name_storage: [u8; MEMORY_NAME_CAPACITY] = [0; MEMORY_NAME_CAPACITY];
         var name_alloc = intrinsic.mem.fixed(&mut name_storage);
         defer intrinsic.mem.end(move name_alloc);
-        const c_name = match intrinsic.text.c_string(&mut name_alloc, ":memory:") {
-            Result.Ok(name) => move name,
-            Result.Err(_) => { return Result.Err(SqliteError.InvalidArgument); }
-        };
+        const c_name = try intrinsic.text.c_string(&mut name_alloc, ":memory:").map_err(map_name_error);
         defer intrinsic.text.release(move c_name);
 
         const flags = intrinsic.num.assert_exact(
             i32,
             raw.SQLITE_OPEN_READWRITE | raw.SQLITE_OPEN_CREATE | raw.SQLITE_OPEN_MEMORY,
         );
-        var rc: i32 = 0;
-        var db_addr: usize = 0;
-        // SAFETY: `c_name` is a live NUL-terminated string and `out_slot` is a writable `sizeof(usize)` heap buffer.
+        const rc: i32;
+        var db_handle = null_raw();
+        // SAFETY: `c_name` is a live NUL-terminated string and `db_handle` is a writable stack sqlite3 pointer.
         unsafe {
-            const slot_raw = intrinsic.mem.raw(&mut out_slot);
             rc = raw.sqlite3_open_v2(
                 intrinsic.text.c_ptr(&c_name),
-                slot_raw,
+                intrinsic.mem.raw_ref_mut(&mut db_handle),
                 flags,
-                intrinsic.mem.raw_from_addr(0),
+                null_raw(),
             );
-            db_addr = intrinsic.mem.raw_read_usize(slot_raw, 0);
         }
 
         if intrinsic.num.assert_exact(i64, rc) != raw.SQLITE_OK {
-            if db_addr != 0 {
+            if !is_null(db_handle) {
                 // SAFETY: `sqlite3_open_v2` can return an allocated handle even on failure; close it to avoid leaks.
                 unsafe {
-                    _ = raw.sqlite3_close_v2(intrinsic.mem.raw_from_addr(db_addr));
+                    _ = raw.sqlite3_close_v2(db_handle);
                 }
             }
             return Result.Err(map_error(rc));
         }
-        if db_addr == 0 {
+        if is_null(db_handle) {
             return Result.Err(SqliteError.OutOfMemory);
         }
 
-        // SAFETY: `db_addr` is a non-null open `sqlite3 *` owned exclusively by `Database`.
-        unsafe {
-            return Result.Ok(Database {
-                handle: intrinsic.mem.raw_from_addr(db_addr),
-                progress: intrinsic.mem.raw_from_addr(0),
-                lock: [b'D'],
-            });
-        }
+        return Result.Ok(Database { handle: db_handle, progress: null_raw(), lock: [b'D'] });
     }
 
     pub fn close(db: Database) -> Result<void,
     SqliteError> {
         clear_progress_handler_on(db.handle);
-        // SAFETY: `db.progress` is either null or allocated via `sqlite3_malloc`; `db.handle` is closed once.
-        unsafe {
-            if intrinsic.mem.raw_addr(db.progress) != 0 {
+        if !is_null(db.progress) {
+            // SAFETY: The handler is detached and db.progress owns an allocation from sqlite3_malloc.
+            unsafe {
                 raw.sqlite3_free(db.progress);
             }
-            const rc = raw.sqlite3_close_v2(db.handle);
-            intrinsic.ownership.assume_released(move db);
-            return check_ok(rc);
         }
+        const rc: i32;
+        // SAFETY: db owns this sqlite3 handle and closes it once.
+        unsafe {
+            rc = raw.sqlite3_close_v2(db.handle);
+        }
+        // SAFETY: sqlite3_close_v2 accepted the owned handle for disposal.
+        unsafe {
+            intrinsic.ownership.assume_released(move db);
+        }
+        return check_ok(rc);
     }
 
     pub fn exec(db: &mut Database, sql: Text) -> Result<void,
     SqliteError> {
-        const bytes = intrinsic.text.bytes(sql);
-        match intrinsic.mem.find_byte(bytes, 0) {
-            Option.Some(_) => { return Result.Err(SqliteError.InvalidArgument); }
-            Option.None => {
-            }
-        }
-        const len = intrinsic.mem.len(bytes);
         var heap = intrinsic.mem.heap();
         defer intrinsic.mem.end(move heap);
-        // Zero-filled `len + 1` bytes supplies the NUL terminator without a separate write.
-        var c_buf = match intrinsic.mem.allocate_heap(&heap, len + 1, 0) {
-            Result.Ok(buf) => move buf,
-            Result.Err(_) => { return Result.Err(SqliteError.OutOfMemory); }
-        };
-        defer intrinsic.mem.release(move c_buf);
-        if len > 0 {
-            const dst = intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut c_buf), 0, len);
-            intrinsic.mem.copy(move dst, bytes);
-        }
-        // SAFETY: `db.handle` is open and `c_buf` is a live NUL-terminated UTF-8 string for the duration of `sqlite3_exec`.
+        const c_sql = try intrinsic.text.c_string_heap(&heap, sql).map_err(map_c_string_error);
+        defer intrinsic.text.release(move c_sql);
+
+        const null_ptr = null_raw();
+        const rc: i32;
+        // SAFETY: `db.handle` is open and `c_sql` is a live NUL-terminated UTF-8 string for the duration of `sqlite3_exec`.
         unsafe {
-            const null_ptr = intrinsic.mem.raw_from_addr(0);
-            const rc = raw.sqlite3_exec(
+            rc = raw.sqlite3_exec(
                 (*db).handle,
-                intrinsic.mem.raw(&mut c_buf),
+                intrinsic.text.c_ptr(&c_sql),
                 null_ptr,
                 null_ptr,
                 null_ptr,
             );
-            return check_ok(rc);
         }
+        return check_ok(rc);
     }
 
     pub fn prepare<'db>(db: &'db mut Database, sql: Text) -> Result<Statement<'db>,
@@ -305,65 +315,53 @@ impl Database {
             Option.None => { return Result.Err(SqliteError.InvalidArgument); }
         };
         // Tie `Statement<'db>` to `db` via a borrowed slice from `db.lock` before allocating native resources.
-        const lock_text = match intrinsic.text.validate(&(*db).lock) {
-            Result.Ok(t) => t,
-            Result.Err(_) => { return Result.Err(SqliteError.Misuse); }
-        };
+        const lock_text = try intrinsic.text.validate(&(*db).lock).map_err(map_lock_error);
         const lease = intrinsic.text.bytes(lock_text);
         const db_handle = (*db).handle;
 
-        var heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move heap);
-        var out_slot = try allocate_out_slot(&heap);
-        defer intrinsic.mem.release(move out_slot);
-
-        var rc: i32 = 0;
-        var stmt_addr: usize = 0;
-        // SAFETY: `db_handle` is open, `bytes` stays live during `sqlite3_prepare_v2`, and `out_slot` is aligned for `sqlite3_stmt *`.
+        const rc: i32;
+        var stmt_handle = null_raw();
+        // SAFETY: `db_handle` is open, `bytes` stays live during `sqlite3_prepare_v2`, and `stmt_handle` is a writable stack sqlite3_stmt pointer.
         unsafe {
-            const slot_raw = intrinsic.mem.raw(&mut out_slot);
             rc = raw.sqlite3_prepare_v2(
                 db_handle,
                 intrinsic.mem.raw_slice(bytes),
                 c_len,
-                slot_raw,
-                intrinsic.mem.raw_from_addr(0),
+                intrinsic.mem.raw_ref_mut(&mut stmt_handle),
+                null_raw(),
             );
-            stmt_addr = intrinsic.mem.raw_read_usize(slot_raw, 0);
         }
         if intrinsic.num.assert_exact(i64, rc) != raw.SQLITE_OK {
-            if stmt_addr != 0 {
+            if !is_null(stmt_handle) {
                 // SAFETY: Finalize any partial handle if `sqlite3_prepare_v2` returned one before failing.
                 unsafe {
-                    _ = raw.sqlite3_finalize(intrinsic.mem.raw_from_addr(stmt_addr));
+                    _ = raw.sqlite3_finalize(stmt_handle);
                 }
             }
             return Result.Err(map_error(rc));
         }
-        if stmt_addr == 0 {
+        if is_null(stmt_handle) {
             return Result.Err(SqliteError.InvalidArgument);
         }
-        // SAFETY: `stmt_addr` is a valid prepared `sqlite3_stmt *` returned by `sqlite3_prepare_v2`.
-        unsafe {
-            return Result.Ok(Statement::<'db> {
-                lease,
-                handle: intrinsic.mem.raw_from_addr(stmt_addr),
-            });
-        }
+        return Result.Ok(Statement::<'db> { lease, handle: stmt_handle });
     }
 
     pub fn changes(db: &Database) -> i32 {
+        const changes: i32;
         // SAFETY: `(*db).handle` is a live `sqlite3 *` handle on this thread.
         unsafe {
-            return raw.sqlite3_changes((*db).handle);
+            changes = raw.sqlite3_changes((*db).handle);
         }
+        return changes;
     }
 
     pub fn last_insert_rowid(db: &Database) -> i64 {
+        const rowid: i64;
         // SAFETY: `(*db).handle` is a live `sqlite3 *` handle on this thread.
         unsafe {
-            return raw.sqlite3_last_insert_rowid((*db).handle);
+            rowid = raw.sqlite3_last_insert_rowid((*db).handle);
         }
+        return rowid;
     }
 
     pub fn set_progress_budget(
@@ -375,89 +373,105 @@ impl Database {
         if n_ops <= 0 || max_ticks < 0 {
             return Result.Err(SqliteError.InvalidArgument);
         }
-        // SAFETY: `progress` is allocated with `sqlite3_malloc`, stays valid while registered, and runs only on this thread.
-        unsafe {
-            var ptr = (*db).progress;
-            if intrinsic.mem.raw_addr(ptr) == 0 {
-                const size = intrinsic.num.assert_exact(i32, intrinsic.mem.size_of(ProgressBudget));
+        var ptr = (*db).progress;
+        if is_null(ptr) {
+            const size = intrinsic.num.assert_exact(i32, intrinsic.mem.size_of(ProgressBudget));
+            // SAFETY: size is the size of one ProgressBudget.
+            unsafe {
                 ptr = raw.sqlite3_malloc(size);
-                if intrinsic.mem.raw_addr(ptr) == 0 {
-                    return Result.Err(SqliteError.OutOfMemory);
-                }
-                (*db).progress = ptr;
             }
+            if is_null(ptr) {
+                return Result.Err(SqliteError.OutOfMemory);
+            }
+            (*db).progress = ptr;
+        }
+        const state = ProgressBudget { ticks: 0, limit: max_ticks };
+        // SAFETY: ptr is aligned storage owned by this live database. SQLite runs
+        // the matching callback on the database thread while the storage is registered.
+        unsafe {
             const typed = intrinsic.mem.raw_ptr_from_raw(ProgressBudget, ptr);
-            intrinsic.mem.raw_ptr_write(typed, ProgressBudget { ticks: 0, limit: max_ticks });
+            intrinsic.mem.raw_ptr_write(typed, state);
             sqlite3_progress_handler(
                 (*db).handle,
                 n_ops,
                 intrinsic.ffi.callback(sqlite_progress_callback),
                 ptr,
             );
-            return Result.Ok;
         }
+        return Result.Ok;
     }
 
     pub fn clear_progress_budget(db: &mut Database) -> void {
         clear_progress_handler_on((*db).handle);
-        // SAFETY: Detaching the progress handler guarantees SQLite will not access `progress` before freeing it.
-        unsafe {
-            if intrinsic.mem.raw_addr((*db).progress) != 0 {
+        if !is_null((*db).progress) {
+            // SAFETY: The handler is detached and progress was allocated by sqlite3_malloc.
+            unsafe {
                 raw.sqlite3_free((*db).progress);
-                (*db).progress = intrinsic.mem.raw_from_addr(0);
             }
+            (*db).progress = null_raw();
         }
     }
 
     pub fn progress_ticks(db: &Database) -> i32 {
-        // SAFETY: `(*db).progress` is either null or a live `ProgressBudget` allocated by `set_progress_budget`.
-        unsafe {
-            if intrinsic.mem.raw_addr((*db).progress) == 0 {
-                return 0;
-            }
-            const typed = intrinsic.mem.raw_ptr_from_raw(ProgressBudget, (*db).progress);
-            const state = intrinsic.mem.raw_ptr_read(typed);
-            return state.ticks;
+        if is_null((*db).progress) {
+            return 0;
         }
+        const state: ProgressBudget;
+        // SAFETY: Non-null progress points to an initialized ProgressBudget owned by db.
+        unsafe {
+            const typed = intrinsic.mem.raw_ptr_from_raw(ProgressBudget, (*db).progress);
+            state = intrinsic.mem.raw_ptr_read(typed);
+        }
+        return state.ticks;
     }
 }
 
 impl<'db> Statement<'db> {
     pub fn finalize(stmt: Statement<'db>) -> Result<void,
     SqliteError> {
-        // SAFETY: `stmt.handle` is finalized once and `stmt` is released via `assume_released`.
+        const rc: i32;
+        // SAFETY: stmt owns this prepared statement and finalizes it once.
         unsafe {
-            const rc = raw.sqlite3_finalize(stmt.handle);
-            intrinsic.ownership.assume_released(move stmt);
-            return check_ok(rc);
+            rc = raw.sqlite3_finalize(stmt.handle);
         }
+        // SAFETY: sqlite3_finalize destroys the statement even if it reports a prior execution error.
+        unsafe {
+            intrinsic.ownership.assume_released(move stmt);
+        }
+        return check_ok(rc);
     }
 
     pub fn bind_i64(stmt: &mut Statement<'db>, index: i32, value: i64) -> Result<void,
     SqliteError> {
         try validate_param_index(index);
+        const rc: i32;
         // SAFETY: `(*stmt).handle` is an open, unfinalized prepared statement.
         unsafe {
-            return check_ok(raw.sqlite3_bind_int64((*stmt).handle, index, value));
+            rc = raw.sqlite3_bind_int64((*stmt).handle, index, value);
         }
+        return check_ok(rc);
     }
 
     pub fn bind_f64(stmt: &mut Statement<'db>, index: i32, value: f64) -> Result<void,
     SqliteError> {
         try validate_param_index(index);
+        const rc: i32;
         // SAFETY: `(*stmt).handle` is an open, unfinalized prepared statement.
         unsafe {
-            return check_ok(raw.sqlite3_bind_double((*stmt).handle, index, value));
+            rc = raw.sqlite3_bind_double((*stmt).handle, index, value);
         }
+        return check_ok(rc);
     }
 
     pub fn bind_null(stmt: &mut Statement<'db>, index: i32) -> Result<void,
     SqliteError> {
         try validate_param_index(index);
+        const rc: i32;
         // SAFETY: `(*stmt).handle` is an open, unfinalized prepared statement.
         unsafe {
-            return check_ok(raw.sqlite3_bind_null((*stmt).handle, index));
+            rc = raw.sqlite3_bind_null((*stmt).handle, index);
         }
+        return check_ok(rc);
     }
 
     pub fn bind_text(
@@ -480,17 +494,18 @@ impl<'db> Statement<'db> {
         } else {
             bytes
         };
+        const rc: i32;
         // SAFETY: `SQLITE_TRANSIENT` copies `c_len` bytes synchronously during `sqlite3_bind_text`, retaining no Zeo pointer.
         unsafe {
-            const rc = raw.sqlite3_bind_text(
+            rc = raw.sqlite3_bind_text(
                 (*stmt).handle,
                 index,
                 intrinsic.mem.raw_slice(ptr_source),
                 c_len,
                 transient_destructor(),
             );
-            return check_ok(rc);
         }
+        return check_ok(rc);
     }
 
     pub fn bind_blob(
@@ -512,22 +527,23 @@ impl<'db> Statement<'db> {
         } else {
             data
         };
+        const rc: i32;
         // SAFETY: `SQLITE_TRANSIENT` copies `c_len` bytes synchronously during `sqlite3_bind_blob`, retaining no Zeo pointer.
         unsafe {
-            const rc = raw.sqlite3_bind_blob(
+            rc = raw.sqlite3_bind_blob(
                 (*stmt).handle,
                 index,
                 intrinsic.mem.raw_slice(ptr_source),
                 c_len,
                 transient_destructor(),
             );
-            return check_ok(rc);
         }
+        return check_ok(rc);
     }
 
     pub fn step(stmt: &mut Statement<'db>) -> Result<StepStatus,
     SqliteError> {
-        var rc: i32 = 0;
+        const rc: i32;
         // SAFETY: `(*stmt).handle` is an open prepared statement whose `&'db` lease keeps `Database` live.
         unsafe {
             rc = raw.sqlite3_step((*stmt).handle);
@@ -544,31 +560,37 @@ impl<'db> Statement<'db> {
 
     pub fn reset(stmt: &mut Statement<'db>) -> Result<void,
     SqliteError> {
+        const rc: i32;
         // SAFETY: `(*stmt).handle` is an open prepared statement.
         unsafe {
-            return check_ok(raw.sqlite3_reset((*stmt).handle));
+            rc = raw.sqlite3_reset((*stmt).handle);
         }
+        return check_ok(rc);
     }
 
     pub fn clear_bindings(stmt: &mut Statement<'db>) -> Result<void,
     SqliteError> {
+        const rc: i32;
         // SAFETY: `(*stmt).handle` is an open prepared statement.
         unsafe {
-            return check_ok(raw.sqlite3_clear_bindings((*stmt).handle));
+            rc = raw.sqlite3_clear_bindings((*stmt).handle);
         }
+        return check_ok(rc);
     }
 
     pub fn column_count(stmt: &Statement<'db>) -> i32 {
+        const count: i32;
         // SAFETY: `(*stmt).handle` is a valid prepared statement.
         unsafe {
-            return raw.sqlite3_column_count((*stmt).handle);
+            count = raw.sqlite3_column_count((*stmt).handle);
         }
+        return count;
     }
 
     pub fn column_type(stmt: &Statement<'db>, col: i32) -> Result<ColumnType,
     SqliteError> {
         try validate_column_index(stmt, col);
-        var kind: i32 = 0;
+        const kind: i32;
         // SAFETY: `col` is within `0..column_count` on an active `sqlite3_stmt *`.
         unsafe {
             kind = raw.sqlite3_column_type((*stmt).handle, col);
@@ -595,19 +617,23 @@ impl<'db> Statement<'db> {
     pub fn column_i64(stmt: &Statement<'db>, col: i32) -> Result<i64,
     SqliteError> {
         try validate_column_index(stmt, col);
+        const value: i64;
         // SAFETY: `col` is within `0..column_count` on an active `sqlite3_stmt *`.
         unsafe {
-            return Result.Ok(raw.sqlite3_column_int64((*stmt).handle, col));
+            value = raw.sqlite3_column_int64((*stmt).handle, col);
         }
+        return Result.Ok(value);
     }
 
     pub fn column_f64(stmt: &Statement<'db>, col: i32) -> Result<f64,
     SqliteError> {
         try validate_column_index(stmt, col);
+        const value: f64;
         // SAFETY: `col` is within `0..column_count` on an active `sqlite3_stmt *`.
         unsafe {
-            return Result.Ok(raw.sqlite3_column_double((*stmt).handle, col));
+            value = raw.sqlite3_column_double((*stmt).handle, col);
         }
+        return Result.Ok(value);
     }
 
     pub fn column_bytes_into(
@@ -617,8 +643,8 @@ impl<'db> Statement<'db> {
     ) -> Result<usize,
     SqliteError> {
         try validate_column_index(stmt, col);
-        var data_ptr = null_raw();
-        var raw_len: i32 = 0;
+        const data_ptr: RawPointer;
+        const raw_len: i32;
         // SAFETY: `col` is bounds-checked; `sqlite3_column_blob` triggers type conversion before `sqlite3_column_bytes` reads length.
         unsafe {
             data_ptr = raw.sqlite3_column_blob((*stmt).handle, col);
@@ -634,14 +660,16 @@ impl<'db> Statement<'db> {
         if len > intrinsic.mem.len(dst) {
             return Result.Err(SqliteError.BufferTooSmall);
         }
-        // SAFETY: `data_ptr` is non-null with `len` valid bytes while `stmt` sits on this row, and `dst` has at least `len` writable bytes.
-        unsafe {
-            if intrinsic.mem.raw_addr(data_ptr) == 0 {
-                return Result.Err(SqliteError.OutOfMemory);
+        if is_null(data_ptr) {
+            return Result.Err(SqliteError.OutOfMemory);
+        }
+        for i in 0..len {
+            const byte: u8;
+            // SAFETY: data_ptr points to len readable bytes for the active row.
+            unsafe {
+                byte = intrinsic.mem.raw_read(data_ptr, i);
             }
-            for i in 0..len {
-                dst[i] = intrinsic.mem.raw_read(data_ptr, i);
-            }
+            dst[i] = byte;
         }
         return Result.Ok(len);
     }
@@ -655,8 +683,8 @@ impl<'db> Statement<'db> {
         try validate_column_index(stmt, col);
         const expected_bytes = intrinsic.text.bytes(expected);
         const expected_len = intrinsic.mem.len(expected_bytes);
-        var data_ptr = null_raw();
-        var raw_len: i32 = 0;
+        const data_ptr: RawPointer;
+        const raw_len: i32;
         // SAFETY: `col` is bounds-checked; `sqlite3_column_text` returns UTF-8 bytes valid until the next `step`/`reset`/`finalize`.
         unsafe {
             data_ptr = raw.sqlite3_column_text((*stmt).handle, col);
@@ -672,15 +700,17 @@ impl<'db> Statement<'db> {
         if len == 0 {
             return Result.Ok(true);
         }
-        // SAFETY: `data_ptr` points to `len` readable UTF-8 bytes for the active row.
-        unsafe {
-            if intrinsic.mem.raw_addr(data_ptr) == 0 {
-                return Result.Err(SqliteError.OutOfMemory);
+        if is_null(data_ptr) {
+            return Result.Err(SqliteError.OutOfMemory);
+        }
+        for i in 0..len {
+            const byte: u8;
+            // SAFETY: data_ptr points to len readable bytes for the active row.
+            unsafe {
+                byte = intrinsic.mem.raw_read(data_ptr, i);
             }
-            for i in 0..len {
-                if intrinsic.mem.raw_read(data_ptr, i) != expected_bytes[i] {
-                    return Result.Ok(false);
-                }
+            if byte != expected_bytes[i] {
+                return Result.Ok(false);
             }
         }
         return Result.Ok(true);

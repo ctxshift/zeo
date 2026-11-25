@@ -1,8 +1,39 @@
 use intrinsic;
 use testing;
 
+// Scratch capacity for compressing or restoring the repetitive payload.
+const PAYLOAD_BUFFER_CAPACITY: usize = 128;
+// Scratch used to compress the empty fixture and decompress a partial prefix.
+const EMPTY_BLOCK_BUFFER_CAPACITY: usize = 16;
+
+const PARTIAL_OUTPUT_CAPACITY: usize = 16;
+// Backing storage and the smaller destination for the empty round trip.
+const EMPTY_OUTPUT_BACKING_CAPACITY: usize = 8;
+
+const EMPTY_OUTPUT_CAPACITY: usize = 4;
+// Destination deliberately too small to compress the repetitive payload.
+const TINY_COMPRESSED_CAPACITY: usize = 4;
+
+private fn error_variant(err: Lz4Error) -> Slice<'static> {
+    return match err {
+        Lz4Error.InputTooLarge => b"InputTooLarge",
+        Lz4Error.InvalidAcceleration => b"InvalidAcceleration",
+        Lz4Error.DestinationTooSmall => b"DestinationTooSmall",
+        Lz4Error.CorruptInput => b"CorruptInput",
+        Lz4Error.InvalidTargetSize => b"InvalidTargetSize",
+    };
+}
+
 private fn payload() -> Slice<'static> {
     return b"ZEO-LZ4-ROUNDTRIP-ZEO-LZ4-ROUNDTRIP-ZEO-LZ4-ROUNDTRIP-ZEO-LZ4-ROUNDTRIP-";
+}
+
+private fn lz4_test_error(_err: Lz4Error) -> i32 {
+    return 1;
+}
+
+private fn alloc_test_error(_err: AllocError) -> i32 {
+    return 2;
 }
 
 test "reports matching LZ4 header and runtime version" {
@@ -13,36 +44,21 @@ test "reports matching LZ4 header and runtime version" {
 test "compresses and decompresses repetitive input without staging copies" {
     const src = payload();
     const src_len = intrinsic.mem.len(src);
-    const bound = match compress_bound(src_len) {
-        Result.Ok(b) => b,
-        Result.Err(_) => { return Result.Err(1); }
-    };
+    const bound = try compress_bound(src_len).map_err(lz4_test_error);
 
     var heap = intrinsic.mem.heap();
     defer intrinsic.mem.end(move heap);
-    var comp_buf = match intrinsic.mem.allocate_heap(&heap, bound, 0) {
-        Result.Ok(b) => move b,
-        Result.Err(_) => { return Result.Err(2); }
-    };
+    var comp_buf = try intrinsic.mem.allocate_heap(&heap, bound, 0).map_err(alloc_test_error);
     defer intrinsic.mem.release(move comp_buf);
 
-    const comp_len = match compress(src, intrinsic.mem.slice_mut(&mut comp_buf)) {
-        Result.Ok(n) => n,
-        Result.Err(_) => { return Result.Err(3); }
-    };
+    const comp_len = try compress(src, intrinsic.mem.slice_mut(&mut comp_buf)).map_err(lz4_test_error);
     try testing.expect(comp_len > 0 && comp_len < src_len);
 
-    var out_buf = match intrinsic.mem.allocate_heap(&heap, src_len, 0) {
-        Result.Ok(b) => move b,
-        Result.Err(_) => { return Result.Err(4); }
-    };
+    var out_buf = try intrinsic.mem.allocate_heap(&heap, src_len, 0).map_err(alloc_test_error);
     defer intrinsic.mem.release(move out_buf);
 
     const comp_view = intrinsic.mem.subslice(intrinsic.mem.slice(&comp_buf), 0, comp_len);
-    const out_len = match decompress(comp_view, intrinsic.mem.slice_mut(&mut out_buf)) {
-        Result.Ok(n) => n,
-        Result.Err(_) => { return Result.Err(5); }
-    };
+    const out_len = try decompress(comp_view, intrinsic.mem.slice_mut(&mut out_buf)).map_err(lz4_test_error);
     try testing.expect(out_len == src_len);
     try testing.expect(intrinsic.mem.slices_equal(intrinsic.mem.slice(&out_buf), src));
     return Result.Ok;
@@ -52,117 +68,93 @@ test "supports fast acceleration newtype and rejects invalid levels" {
     match Acceleration.new(0) {
         Result.Ok(_) => { return Result.Err(1); }
         Result.Err(err) => {
-            match err {
-                Lz4Error.InvalidAcceleration => {
-                }
-                _ => { return Result.Err(2); }
+            if !intrinsic.mem.slices_equal(error_variant(err), b"InvalidAcceleration") {
+                return Result.Err(2);
             }
         }
     }
     match Acceleration.new(-5) {
         Result.Ok(_) => { return Result.Err(3); }
         Result.Err(err) => {
-            match err {
-                Lz4Error.InvalidAcceleration => {
-                }
-                _ => { return Result.Err(4); }
+            if !intrinsic.mem.slices_equal(error_variant(err), b"InvalidAcceleration") {
+                return Result.Err(4);
             }
         }
     }
 
-    const accel = match Acceleration.new(4) {
-        Result.Ok(a) => a,
-        Result.Err(_) => { return Result.Err(5); }
-    };
+    const accel = try Acceleration.new(4).map_err(lz4_test_error);
     try testing.expect(accel.level() == 4);
 
-    var comp_storage: [u8; 128] = [0; 128];
+    var comp_storage: [u8; PAYLOAD_BUFFER_CAPACITY] = [0; PAYLOAD_BUFFER_CAPACITY];
     var comp_alloc = intrinsic.mem.fixed(&mut comp_storage);
     defer intrinsic.mem.end(move comp_alloc);
-    var comp_buf = intrinsic.mem.allocate_or_panic(&mut comp_alloc, 128, 0);
+    var comp_buf = intrinsic.mem.allocate_or_panic(&mut comp_alloc, PAYLOAD_BUFFER_CAPACITY, 0);
     defer intrinsic.mem.release(move comp_buf);
 
     const src = payload();
-    const comp_len = match compress_fast(src, intrinsic.mem.slice_mut(&mut comp_buf), accel) {
-        Result.Ok(n) => n,
-        Result.Err(_) => { return Result.Err(6); }
-    };
+    const comp_len = try compress_fast(src, intrinsic.mem.slice_mut(&mut comp_buf), accel).map_err(lz4_test_error);
 
-    var out_storage: [u8; 128] = [0; 128];
+    var out_storage: [u8; PAYLOAD_BUFFER_CAPACITY] = [0; PAYLOAD_BUFFER_CAPACITY];
     var out_alloc = intrinsic.mem.fixed(&mut out_storage);
     defer intrinsic.mem.end(move out_alloc);
-    var out_buf = intrinsic.mem.allocate_or_panic(&mut out_alloc, 128, 0);
+    var out_buf = intrinsic.mem.allocate_or_panic(&mut out_alloc, PAYLOAD_BUFFER_CAPACITY, 0);
     defer intrinsic.mem.release(move out_buf);
 
     const comp_view = intrinsic.mem.subslice(intrinsic.mem.slice(&comp_buf), 0, comp_len);
-    const out_len = match decompress(comp_view, intrinsic.mem.slice_mut(&mut out_buf)) {
-        Result.Ok(n) => n,
-        Result.Err(_) => { return Result.Err(7); }
-    };
+    const out_len = try decompress(comp_view, intrinsic.mem.slice_mut(&mut out_buf)).map_err(lz4_test_error);
     const out_view = intrinsic.mem.subslice(intrinsic.mem.slice(&out_buf), 0, out_len);
     try testing.expect(intrinsic.mem.slices_equal(out_view, src));
     return Result.Ok;
 }
 
 test "round-trips empty input and handles zero-capacity decompression" {
-    var comp_storage: [u8; 16] = [0; 16];
+    var comp_storage: [u8; EMPTY_BLOCK_BUFFER_CAPACITY] = [0; EMPTY_BLOCK_BUFFER_CAPACITY];
     var comp_alloc = intrinsic.mem.fixed(&mut comp_storage);
     defer intrinsic.mem.end(move comp_alloc);
-    var comp_buf = intrinsic.mem.allocate_or_panic(&mut comp_alloc, 16, 0);
+    var comp_buf = intrinsic.mem.allocate_or_panic(&mut comp_alloc, EMPTY_BLOCK_BUFFER_CAPACITY, 0);
     defer intrinsic.mem.release(move comp_buf);
 
-    const comp_len = match compress(b"", intrinsic.mem.slice_mut(&mut comp_buf)) {
-        Result.Ok(n) => n,
-        Result.Err(_) => { return Result.Err(1); }
-    };
+    const comp_len = try compress(b"", intrinsic.mem.slice_mut(&mut comp_buf)).map_err(lz4_test_error);
     try testing.expect(comp_len == 1);
 
-    var out_storage: [u8; 8] = [0; 8];
+    var out_storage: [u8; EMPTY_OUTPUT_BACKING_CAPACITY] = [0; EMPTY_OUTPUT_BACKING_CAPACITY];
     var out_alloc = intrinsic.mem.fixed(&mut out_storage);
     defer intrinsic.mem.end(move out_alloc);
-    var out_buf = intrinsic.mem.allocate_or_panic(&mut out_alloc, 4, 0);
+    var out_buf = intrinsic.mem.allocate_or_panic(&mut out_alloc, EMPTY_OUTPUT_CAPACITY, 0);
     defer intrinsic.mem.release(move out_buf);
 
     const comp_view = intrinsic.mem.subslice(intrinsic.mem.slice(&comp_buf), 0, comp_len);
-    const out_len = match decompress(comp_view, intrinsic.mem.slice_mut(&mut out_buf)) {
-        Result.Ok(n) => n,
-        Result.Err(_) => { return Result.Err(2); }
-    };
+    const out_len = try decompress(comp_view, intrinsic.mem.slice_mut(&mut out_buf)).map_err(lz4_test_error);
     try testing.expect(out_len == 0);
 
     const zero_dst = intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut out_buf), 0, 0);
-    const zero_len = match decompress(comp_view, move zero_dst) {
-        Result.Ok(n) => n,
-        Result.Err(_) => { return Result.Err(3); }
-    };
+    const zero_len = try decompress(comp_view, move zero_dst).map_err(lz4_test_error);
     try testing.expect(zero_len == 0);
+
+    const zero_partial_dst = intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut out_buf), 0, 0);
+    const zero_partial_len = try decompress_partial(comp_view, 0, move zero_partial_dst).map_err(lz4_test_error);
+    try testing.expect(zero_partial_len == 0);
     return Result.Ok;
 }
 
 test "supports partial decompression and translates error paths" {
-    var comp_storage: [u8; 128] = [0; 128];
+    var comp_storage: [u8; PAYLOAD_BUFFER_CAPACITY] = [0; PAYLOAD_BUFFER_CAPACITY];
     var comp_alloc = intrinsic.mem.fixed(&mut comp_storage);
     defer intrinsic.mem.end(move comp_alloc);
-    var comp_buf = intrinsic.mem.allocate_or_panic(&mut comp_alloc, 128, 0);
+    var comp_buf = intrinsic.mem.allocate_or_panic(&mut comp_alloc, PAYLOAD_BUFFER_CAPACITY, 0);
     defer intrinsic.mem.release(move comp_buf);
 
     const src = payload();
-    const comp_len = match compress(src, intrinsic.mem.slice_mut(&mut comp_buf)) {
-        Result.Ok(n) => n,
-        Result.Err(_) => { return Result.Err(1); }
-    };
+    const comp_len = try compress(src, intrinsic.mem.slice_mut(&mut comp_buf)).map_err(lz4_test_error);
     const comp_view = intrinsic.mem.subslice(intrinsic.mem.slice(&comp_buf), 0, comp_len);
 
-    var partial_storage: [u8; 16] = [0; 16];
+    var partial_storage: [u8; PARTIAL_OUTPUT_CAPACITY] = [0; PARTIAL_OUTPUT_CAPACITY];
     var partial_alloc = intrinsic.mem.fixed(&mut partial_storage);
     defer intrinsic.mem.end(move partial_alloc);
-    var partial_buf = intrinsic.mem.allocate_or_panic(&mut partial_alloc, 16, 0);
+    var partial_buf = intrinsic.mem.allocate_or_panic(&mut partial_alloc, PARTIAL_OUTPUT_CAPACITY, 0);
     defer intrinsic.mem.release(move partial_buf);
 
-    const partial_len = match decompress_partial(comp_view, 12, intrinsic.mem.slice_mut(&mut partial_buf)) {
-        Result.Ok(n) => n,
-        Result.Err(_) => { return Result.Err(2); }
-    };
+    const partial_len = try decompress_partial(comp_view, 12, intrinsic.mem.slice_mut(&mut partial_buf)).map_err(lz4_test_error);
     try testing.expect(partial_len >= 12);
     const prefix = intrinsic.mem.subslice(intrinsic.mem.slice(&partial_buf), 0, 12);
     try testing.expect(intrinsic.mem.slices_equal(prefix, b"ZEO-LZ4-ROUN"));
@@ -170,28 +162,24 @@ test "supports partial decompression and translates error paths" {
     match decompress_partial(comp_view, 17, intrinsic.mem.slice_mut(&mut partial_buf)) {
         Result.Ok(_) => { return Result.Err(3); }
         Result.Err(err) => {
-            match err {
-                Lz4Error.InvalidTargetSize => {
-                }
-                _ => { return Result.Err(4); }
+            if !intrinsic.mem.slices_equal(error_variant(err), b"InvalidTargetSize") {
+                return Result.Err(4);
             }
         }
     }
 
     // Destination too small fails safely.
-    var tiny_storage: [u8; 4] = [0; 4];
+    var tiny_storage: [u8; TINY_COMPRESSED_CAPACITY] = [0; TINY_COMPRESSED_CAPACITY];
     var tiny_alloc = intrinsic.mem.fixed(&mut tiny_storage);
     defer intrinsic.mem.end(move tiny_alloc);
-    var tiny_buf = intrinsic.mem.allocate_or_panic(&mut tiny_alloc, 4, 0);
+    var tiny_buf = intrinsic.mem.allocate_or_panic(&mut tiny_alloc, TINY_COMPRESSED_CAPACITY, 0);
     defer intrinsic.mem.release(move tiny_buf);
 
     match compress(src, intrinsic.mem.slice_mut(&mut tiny_buf)) {
         Result.Ok(_) => { return Result.Err(5); }
         Result.Err(err) => {
-            match err {
-                Lz4Error.DestinationTooSmall => {
-                }
-                _ => { return Result.Err(6); }
+            if !intrinsic.mem.slices_equal(error_variant(err), b"DestinationTooSmall") {
+                return Result.Err(6);
             }
         }
     }
@@ -200,20 +188,16 @@ test "supports partial decompression and translates error paths" {
     match decompress(b"", intrinsic.mem.slice_mut(&mut partial_buf)) {
         Result.Ok(_) => { return Result.Err(7); }
         Result.Err(err) => {
-            match err {
-                Lz4Error.CorruptInput => {
-                }
-                _ => { return Result.Err(8); }
+            if !intrinsic.mem.slices_equal(error_variant(err), b"CorruptInput") {
+                return Result.Err(8);
             }
         }
     }
     match decompress(b"\xf0\x01\x02", intrinsic.mem.slice_mut(&mut partial_buf)) {
         Result.Ok(_) => { return Result.Err(9); }
         Result.Err(err) => {
-            match err {
-                Lz4Error.CorruptInput => {
-                }
-                _ => { return Result.Err(10); }
+            if !intrinsic.mem.slices_equal(error_variant(err), b"CorruptInput") {
+                return Result.Err(10);
             }
         }
     }
@@ -221,10 +205,8 @@ test "supports partial decompression and translates error paths" {
     match compress_bound(max_input_size() + 1) {
         Result.Ok(_) => { return Result.Err(11); }
         Result.Err(err) => {
-            match err {
-                Lz4Error.InputTooLarge => {
-                }
-                _ => { return Result.Err(12); }
+            if !intrinsic.mem.slices_equal(error_variant(err), b"InputTooLarge") {
+                return Result.Err(12);
             }
         }
     }

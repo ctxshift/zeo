@@ -1,6 +1,15 @@
 use intrinsic;
 use lz4;
 
+// Stack buffer limits for compressing and restoring the demo payload.
+const COMPRESS_BUFFER_CAPACITY: usize = 256;
+
+const DECOMPRESS_BUFFER_CAPACITY: usize = 256;
+
+fn map_alloc_error(_err: AllocError) -> lz4.Lz4Error {
+    return lz4.Lz4Error.DestinationTooSmall;
+}
+
 fn run() -> Result<void, lz4.Lz4Error> {
     const sample = b"zeo-lz4-zero-copy-demo:zeo-lz4-zero-copy-demo:zeo-lz4-zero-copy-demo:";
     const src_len = intrinsic.mem.len(sample);
@@ -9,13 +18,10 @@ fn run() -> Result<void, lz4.Lz4Error> {
         return Result.Err(lz4.Lz4Error.DestinationTooSmall);
     }
 
-    var comp_backing: [u8; 256] = [0; 256];
+    var comp_backing: [u8; COMPRESS_BUFFER_CAPACITY] = [0; COMPRESS_BUFFER_CAPACITY];
     var comp_alloc = intrinsic.mem.fixed(&mut comp_backing);
     defer intrinsic.mem.end(move comp_alloc);
-    var comp_buf = match intrinsic.mem.allocate(&mut comp_alloc, bound, 0) {
-        Result.Ok(b) => move b,
-        Result.Err(_) => { return Result.Err(lz4.Lz4Error.DestinationTooSmall); }
-    };
+    var comp_buf = try intrinsic.mem.allocate(&mut comp_alloc, bound, 0).map_err(map_alloc_error);
     defer intrinsic.mem.release(move comp_buf);
 
     const comp_len = try lz4.compress(sample, intrinsic.mem.slice_mut(&mut comp_buf));
@@ -23,13 +29,10 @@ fn run() -> Result<void, lz4.Lz4Error> {
         return Result.Err(lz4.Lz4Error.CorruptInput);
     }
 
-    var out_backing: [u8; 256] = [0; 256];
+    var out_backing: [u8; DECOMPRESS_BUFFER_CAPACITY] = [0; DECOMPRESS_BUFFER_CAPACITY];
     var out_alloc = intrinsic.mem.fixed(&mut out_backing);
     defer intrinsic.mem.end(move out_alloc);
-    var out_buf = match intrinsic.mem.allocate(&mut out_alloc, src_len, 0) {
-        Result.Ok(b) => move b,
-        Result.Err(_) => { return Result.Err(lz4.Lz4Error.DestinationTooSmall); }
-    };
+    var out_buf = try intrinsic.mem.allocate(&mut out_alloc, src_len, 0).map_err(map_alloc_error);
     defer intrinsic.mem.release(move out_buf);
 
     const comp_view = intrinsic.mem.subslice(intrinsic.mem.slice(&comp_buf), 0, comp_len);

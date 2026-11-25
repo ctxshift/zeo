@@ -1,13 +1,24 @@
 use intrinsic;
 use stb;
 
+// A 2x2 RGBA fixture and space for its encoded PNG.
+const DEMO_WIDTH: u32 = 2;
+
+const DEMO_HEIGHT: u32 = 2;
+
+const DEMO_RGBA_CHANNELS: u32 = 4;
+
+const PNG_OUTPUT_CAPACITY: usize = 2_048;
+
+fn map_alloc_error(_err: AllocError) -> stb.StbError {
+    return stb.StbError.AllocationFailure;
+}
+
 fn run_roundtrip() -> Result<void, stb.StbError> {
-    var heap_px = intrinsic.mem.heap();
-    defer intrinsic.mem.end(move heap_px);
-    var px = match intrinsic.mem.allocate_heap(&heap_px, 16, 0) {
-        Result.Ok(b) => move b,
-        Result.Err(_) => { return Result.Err(stb.StbError.AllocationFailure); }
-    };
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    const raw_len = intrinsic.num.assert_exact(usize, DEMO_WIDTH) * intrinsic.num.assert_exact(usize, DEMO_HEIGHT) * intrinsic.num.assert_exact(usize, DEMO_RGBA_CHANNELS);
+    var px = try intrinsic.mem.allocate_heap(&heap, raw_len, 0).map_err(map_alloc_error);
     defer intrinsic.mem.release(move px);
 
     {
@@ -31,17 +42,12 @@ fn run_roundtrip() -> Result<void, stb.StbError> {
         s[15] = 200;
     }
 
-    var heap_png = intrinsic.mem.heap();
-    defer intrinsic.mem.end(move heap_png);
-    var png = match intrinsic.mem.allocate_heap(&heap_png, 2048, 0) {
-        Result.Ok(b) => move b,
-        Result.Err(_) => { return Result.Err(stb.StbError.AllocationFailure); }
-    };
+    var png = try intrinsic.mem.allocate_heap(&heap, PNG_OUTPUT_CAPACITY, 0).map_err(map_alloc_error);
     defer intrinsic.mem.release(move png);
 
     const encoded_len = try stb.Image.encode_png(
-        2,
-        2,
+        DEMO_WIDTH,
+        DEMO_HEIGHT,
         stb.Channels.Rgba,
         intrinsic.mem.slice(&px),
         intrinsic.mem.slice_mut(&mut png),
@@ -49,7 +55,7 @@ fn run_roundtrip() -> Result<void, stb.StbError> {
     const png_slice = intrinsic.mem.subslice(intrinsic.mem.slice(&png), 0, encoded_len);
 
     const info = try stb.Image.probe_info(png_slice);
-    if info.width != 2 || info.height != 2 || info.channels != 4 {
+    if info.width != DEMO_WIDTH || info.height != DEMO_HEIGHT || info.channels != DEMO_RGBA_CHANNELS {
         return Result.Err(stb.StbError.DecodeFailed);
     }
 

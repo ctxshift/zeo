@@ -1,17 +1,39 @@
 use intrinsic;
 use testing;
 
+// Error results from the test Lua callbacks.
+const ERR_ARGUMENT_COUNT: i64 = 1;
+
+const ERR_FIRST_ARGUMENT_TYPE: i64 = 2;
+
+const ERR_SECOND_ARGUMENT_TYPE: i64 = 3;
+
+const ERR_THIRD_ARGUMENT_TYPE: i64 = 4;
+
+const ERR_BYTE_SUM_INPUT: i64 = 5;
+
+const ERR_ARITHMETIC_OVERFLOW: i64 = 6;
+
+// Maximum input size of the byte-sum callback's stack buffer.
+const BYTE_SUM_CAPACITY: usize = 64;
+// Space for both translated callback diagnostics.
+const DIAGNOSTIC_CAPACITY: usize = 64;
+// Backing storage and the smaller slice used to exercise BufferTooSmall.
+const UNDERSIZED_BACKING_CAPACITY: usize = 8;
+
+const UNDERSIZED_RESULT_CAPACITY: usize = 3;
+
 export C fn test_lua_mul_add(state: RawPointer) -> i32 {
     if cb_arg_count(state) != 3 {
         cb_push_nil(state);
-        cb_push_text(state, "expected 3 integer arguments");
+        cb_push_i64(state, ERR_ARGUMENT_COUNT);
         return 2;
     }
     const a = match cb_arg_i64(state, 1) {
         Option.Some(v) => v,
         Option.None => {
             cb_push_nil(state);
-            cb_push_text(state, "argument 1 must be an integer");
+            cb_push_i64(state, ERR_FIRST_ARGUMENT_TYPE);
             return 2;
         }
     };
@@ -19,7 +41,7 @@ export C fn test_lua_mul_add(state: RawPointer) -> i32 {
         Option.Some(v) => v,
         Option.None => {
             cb_push_nil(state);
-            cb_push_text(state, "argument 2 must be an integer");
+            cb_push_i64(state, ERR_SECOND_ARGUMENT_TYPE);
             return 2;
         }
     };
@@ -27,51 +49,82 @@ export C fn test_lua_mul_add(state: RawPointer) -> i32 {
         Option.Some(v) => v,
         Option.None => {
             cb_push_nil(state);
-            cb_push_text(state, "argument 3 must be an integer");
+            cb_push_i64(state, ERR_THIRD_ARGUMENT_TYPE);
             return 2;
         }
     };
-    cb_push_i64(state, a * b + c);
+    const product = match intrinsic.num.checked_mul(a, b) {
+        Option.Some(value) => value,
+        Option.None => {
+            cb_push_nil(state);
+            cb_push_i64(state, ERR_ARITHMETIC_OVERFLOW);
+            return 2;
+        }
+    };
+    const sum = match intrinsic.num.checked_add(product, c) {
+        Option.Some(value) => value,
+        Option.None => {
+            cb_push_nil(state);
+            cb_push_i64(state, ERR_ARITHMETIC_OVERFLOW);
+            return 2;
+        }
+    };
+    cb_push_i64(state, sum);
     return 1;
+}
+
+private fn sum_callback_bytes(state: RawPointer) -> Result<i64, LuaError> {
+    var storage: [u8; BYTE_SUM_CAPACITY] = [0; BYTE_SUM_CAPACITY];
+    var alloc = intrinsic.mem.fixed(&mut storage);
+    defer intrinsic.mem.end(move alloc);
+    var buf = intrinsic.mem.allocate_or_panic(&mut alloc, BYTE_SUM_CAPACITY, 0);
+    defer intrinsic.mem.release(move buf);
+
+    const len = try cb_arg_bytes_into(state, 1, intrinsic.mem.slice_mut(&mut buf));
+    const view = intrinsic.mem.slice(&buf);
+    var total: i64 = 0;
+    for i in 0..len {
+        total = total + intrinsic.num.assert_exact(i64, view[i]);
+    }
+    return Result.Ok(total);
 }
 
 export C fn test_lua_byte_sum(state: RawPointer) -> i32 {
-    var storage: [u8; 64] = [0; 64];
-    var alloc = intrinsic.mem.fixed(&mut storage);
-    defer intrinsic.mem.end(move alloc);
-    var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 64, 0);
-    defer intrinsic.mem.release(move buf);
-
-    const n = match cb_arg_bytes_into(state, 1, intrinsic.mem.slice_mut(&mut buf)) {
-        Result.Ok(len) => len,
+    // sum_callback_bytes releases its buffer before the first result push.
+    match sum_callback_bytes(state) {
+        Result.Ok(sum) => {
+            cb_push_i64(state, sum);
+            return 1;
+        }
         Result.Err(_) => {
             cb_push_nil(state);
-            cb_push_text(state, "expected string up to 64 bytes");
+            cb_push_i64(state, ERR_BYTE_SUM_INPUT);
             return 2;
         }
-    };
-    const view = intrinsic.mem.slice(&buf);
-    var total: i64 = 0;
-    for i in 0..n {
-        total = total + intrinsic.num.assert_exact(i64, view[i]);
     }
-    cb_push_i64(state, total);
-    return 1;
 }
 
-private fn expect_ok(result: Result<void, LuaError>, code: i32) -> Result<void, i32> {
-    match result {
-        Result.Ok => { return Result.Ok; }
-        Result.Err(_) => { return Result.Err(code); }
-    }
+private fn error_variant(err: LuaError) -> Slice<'static> {
+    return match err {
+        LuaError.OutOfMemory => b"OutOfMemory",
+        LuaError.InvalidArgument => b"InvalidArgument",
+        LuaError.SyntaxError => b"SyntaxError",
+        LuaError.RuntimeError => b"RuntimeError",
+        LuaError.MemoryError => b"MemoryError",
+        LuaError.MessageHandlerError => b"MessageHandlerError",
+        LuaError.TypeMismatch => b"TypeMismatch",
+        LuaError.BufferTooSmall => b"BufferTooSmall",
+        LuaError.Other(_) => b"Other",
+    };
+}
+
+private fn lua_test_error(_err: LuaError) -> i32 {
+    return 1;
 }
 
 test "reports Lua 5.4 version and balanced empty stack" {
     try testing.expect(LuaState.header_version_num() == 504);
-    var vm = match LuaState.new() {
-        Result.Ok(v) => move v,
-        Result.Err(_) => { return Result.Err(1); }
-    };
+    var vm = try LuaState.new().map_err(lua_test_error);
     defer LuaState.close(move vm);
 
     try testing.expect(LuaState.version(&vm) == 504.0);
@@ -80,89 +133,90 @@ test "reports Lua 5.4 version and balanced empty stack" {
 }
 
 test "calls Zeo callbacks from Lua scripts and handles graceful callback errors" {
-    var vm = match LuaState.new() {
-        Result.Ok(v) => move v,
-        Result.Err(_) => { return Result.Err(1); }
-    };
+    var vm = try LuaState.new().map_err(lua_test_error);
     defer LuaState.close(move vm);
 
-    // SAFETY: `test_lua_mul_add` and `test_lua_byte_sum` match `lua_CFunction` and do not longjmp.
+    const mul_add: Callback<RawPointer,
+    i32>;
+    const byte_sum: Callback<RawPointer,
+    i32>;
+    // SAFETY: Both callbacks match lua_CFunction and avoid Lua APIs that can longjmp.
     unsafe {
-        try expect_ok(
-            LuaState.register_function(&mut vm, "zeo_mul_add", intrinsic.ffi.callback(test_lua_mul_add)),
-            2,
-        );
-        try expect_ok(
-            LuaState.register_function(&mut vm, "zeo_byte_sum", intrinsic.ffi.callback(test_lua_byte_sum)),
-            3,
-        );
+        mul_add = intrinsic.ffi.callback(test_lua_mul_add);
+        byte_sum = intrinsic.ffi.callback(test_lua_byte_sum);
     }
+    try LuaState.register_function(&mut vm, "zeo_mul_add", mul_add).map_err(lua_test_error);
+    try LuaState.register_function(&mut vm, "zeo_byte_sum", byte_sum).map_err(lua_test_error);
 
-    const answer = match LuaState.eval_i64(
+    const answer = try LuaState.eval_i64(
         &mut vm,
         "cb_test",
         "return zeo_mul_add(6, 7, 0) + zeo_byte_sum('ABC')",
-    ) {
-        Result.Ok(v) => v,
-        Result.Err(_) => { return Result.Err(4); }
-    };
+    ).map_err(lua_test_error);
     try testing.expect(answer == 42 + 198);
 
-    // Non-throwing error convention returns `(nil, err)` safely back to Lua.
-    var msg_buf: [u8; 64] = [0; 64];
+    const multiplication_error = try LuaState.eval_i64(
+        &mut vm,
+        "cb_multiplication_overflow",
+        "local value, err = zeo_mul_add(math.maxinteger, 2, 0); assert(value == nil); return err",
+    ).map_err(lua_test_error);
+    try testing.expect(multiplication_error == ERR_ARITHMETIC_OVERFLOW);
+
+    const addition_error = try LuaState.eval_i64(
+        &mut vm,
+        "cb_addition_overflow",
+        "local value, err = zeo_mul_add(math.maxinteger, 1, 1); assert(value == nil); return err",
+    ).map_err(lua_test_error);
+    try testing.expect(addition_error == ERR_ARITHMETIC_OVERFLOW);
+
+    // Translate the integer results in Lua after both Zeo callbacks have returned.
+    try LuaState.set_global_i64(&mut vm, "mul_add_error", ERR_SECOND_ARGUMENT_TYPE).map_err(lua_test_error);
+    try LuaState.set_global_i64(&mut vm, "byte_sum_error", ERR_BYTE_SUM_INPUT).map_err(lua_test_error);
+    var msg_buf: [u8; DIAGNOSTIC_CAPACITY] = [0; DIAGNOSTIC_CAPACITY];
     var msg_alloc = intrinsic.mem.fixed(&mut msg_buf);
     defer intrinsic.mem.end(move msg_alloc);
-    var msg = intrinsic.mem.allocate_or_panic(&mut msg_alloc, 64, 0);
+    var msg = intrinsic.mem.allocate_or_panic(&mut msg_alloc, DIAGNOSTIC_CAPACITY, 0);
     defer intrinsic.mem.release(move msg);
 
-    const msg_len = match LuaState.eval_string_into(
+    const msg_len = try LuaState.eval_string_into(
         &mut vm,
         "cb_err_test",
-        "local ok, err = zeo_mul_add(1, 'nope', 3); assert(ok == nil); return err",
+        "local mul, mul_err = zeo_mul_add(1, 'nope', 3); local sum, sum_err = zeo_byte_sum(42); assert(mul == nil and mul_err == mul_add_error); assert(sum == nil and sum_err == byte_sum_error); local messages = {[mul_add_error] = 'argument 2 must be an integer', [byte_sum_error] = 'expected string up to 64 bytes'}; return messages[mul_err] .. '\\n' .. messages[sum_err]",
         intrinsic.mem.slice_mut(&mut msg),
-    ) {
-        Result.Ok(n) => n,
-        Result.Err(_) => { return Result.Err(5); }
-    };
+    ).map_err(lua_test_error);
     const msg_view = intrinsic.mem.subslice(intrinsic.mem.slice(&msg), 0, msg_len);
-    try testing.expect(intrinsic.mem.slices_equal(msg_view, b"argument 2 must be an integer"));
+    try testing.expect(intrinsic.mem.slices_equal(msg_view, b"argument 2 must be an integer\nexpected string up to 64 bytes"));
     try testing.expect(LuaState.top(&vm) == 0);
     return Result.Ok;
 }
 
 test "reads and writes globals and runs Lua standard math and string libraries" {
-    var vm = match LuaState.new() {
-        Result.Ok(v) => move v,
-        Result.Err(_) => { return Result.Err(1); }
-    };
+    var vm = try LuaState.new().map_err(lua_test_error);
     defer LuaState.close(move vm);
 
-    try expect_ok(LuaState.set_global_i64(&mut vm, "seed", 19), 2);
-    try expect_ok(LuaState.exec(&mut vm, "globals", "scaled = seed * 2 + 4"), 3);
+    try LuaState.set_global_i64(&mut vm, "seed", 19).map_err(lua_test_error);
+    try LuaState.exec(&mut vm, "globals", "scaled = seed * 2 + 4").map_err(lua_test_error);
 
-    match LuaState.get_global_type(&mut vm, "scaled") {
-        Result.Ok(t) => {
-            match t {
-                LuaType.Number => {
-                }
-                _ => { return Result.Err(4); }
-            }
+    const kind = try LuaState.get_global_type(&mut vm, "scaled").map_err(lua_test_error);
+    match kind {
+        LuaType.Number => {
         }
-        Result.Err(_) => { return Result.Err(5); }
+        LuaType.Nil => { return Result.Err(4); }
+        LuaType.Boolean => { return Result.Err(4); }
+        LuaType.String => { return Result.Err(4); }
+        LuaType.Table => { return Result.Err(4); }
+        LuaType.Function => { return Result.Err(4); }
+        LuaType.Other(_) => { return Result.Err(4); }
     }
-    match LuaState.get_global_i64(&mut vm, "scaled") {
-        Result.Ok(v) => { try testing.expect(v == 42); }
-        Result.Err(_) => { return Result.Err(6); }
-    }
-    match LuaState.eval_f64(&mut vm, "math", "return math.sqrt(9.0) + 0.5") {
-        Result.Ok(v) => { try testing.expect(v == 3.5); }
-        Result.Err(_) => { return Result.Err(7); }
-    }
+    const scaled = try LuaState.get_global_i64(&mut vm, "scaled").map_err(lua_test_error);
+    try testing.expect(scaled == 42);
+    const math_result = try LuaState.eval_f64(&mut vm, "math", "return math.sqrt(9.0) + 0.5").map_err(lua_test_error);
+    try testing.expect(math_result == 3.5);
 
-    var out_buf_backing: [u8; 8] = [0; 8];
+    var out_buf_backing: [u8; UNDERSIZED_BACKING_CAPACITY] = [0; UNDERSIZED_BACKING_CAPACITY];
     var out_alloc = intrinsic.mem.fixed(&mut out_buf_backing);
     defer intrinsic.mem.end(move out_alloc);
-    var tiny = intrinsic.mem.allocate_or_panic(&mut out_alloc, 3, 0);
+    var tiny = intrinsic.mem.allocate_or_panic(&mut out_alloc, UNDERSIZED_RESULT_CAPACITY, 0);
     defer intrinsic.mem.release(move tiny);
 
     match LuaState.eval_string_into(
@@ -173,10 +227,8 @@ test "reads and writes globals and runs Lua standard math and string libraries" 
     ) {
         Result.Ok(_) => { return Result.Err(8); }
         Result.Err(err) => {
-            match err {
-                LuaError.BufferTooSmall => {
-                }
-                _ => { return Result.Err(9); }
+            if !intrinsic.mem.slices_equal(error_variant(err), b"BufferTooSmall") {
+                return Result.Err(9);
             }
         }
     }
@@ -185,59 +237,46 @@ test "reads and writes globals and runs Lua standard math and string libraries" 
 }
 
 test "translates syntax, runtime, type, and argument errors cleanly" {
-    var vm = match LuaState.new() {
-        Result.Ok(v) => move v,
-        Result.Err(_) => { return Result.Err(1); }
-    };
+    var vm = try LuaState.new().map_err(lua_test_error);
     defer LuaState.close(move vm);
 
     match LuaState.exec(&mut vm, "bad_syntax", "local x = ") {
         Result.Ok => { return Result.Err(2); }
         Result.Err(err) => {
-            match err {
-                LuaError.SyntaxError => {
-                }
-                _ => { return Result.Err(3); }
+            if !intrinsic.mem.slices_equal(error_variant(err), b"SyntaxError") {
+                return Result.Err(3);
             }
         }
     }
     match LuaState.exec(&mut vm, "bad_runtime", "error('boom')") {
         Result.Ok => { return Result.Err(4); }
         Result.Err(err) => {
-            match err {
-                LuaError.RuntimeError => {
-                }
-                _ => { return Result.Err(5); }
+            if !intrinsic.mem.slices_equal(error_variant(err), b"RuntimeError") {
+                return Result.Err(5);
             }
         }
     }
     match LuaState.eval_i64(&mut vm, "bad_type", "return 'not-an-int'") {
         Result.Ok(_) => { return Result.Err(6); }
         Result.Err(err) => {
-            match err {
-                LuaError.TypeMismatch => {
-                }
-                _ => { return Result.Err(7); }
+            if !intrinsic.mem.slices_equal(error_variant(err), b"TypeMismatch") {
+                return Result.Err(7);
             }
         }
     }
     match LuaState.set_global_i64(&mut vm, "", 1) {
         Result.Ok => { return Result.Err(8); }
         Result.Err(err) => {
-            match err {
-                LuaError.InvalidArgument => {
-                }
-                _ => { return Result.Err(9); }
+            if !intrinsic.mem.slices_equal(error_variant(err), b"InvalidArgument") {
+                return Result.Err(9);
             }
         }
     }
     match LuaState.set_global_i64(&mut vm, "bad\x00name", 1) {
         Result.Ok => { return Result.Err(10); }
         Result.Err(err) => {
-            match err {
-                LuaError.InvalidArgument => {
-                }
-                _ => { return Result.Err(11); }
+            if !intrinsic.mem.slices_equal(error_variant(err), b"InvalidArgument") {
+                return Result.Err(11);
             }
         }
     }

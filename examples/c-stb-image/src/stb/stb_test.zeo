@@ -1,63 +1,55 @@
 use intrinsic;
 use testing;
 
+// Encoded output capacity for the 4x4 and 2x2 PNG fixtures.
+const LARGE_PNG_OUTPUT_CAPACITY: usize = 4_096;
+
+const SMALL_PNG_OUTPUT_CAPACITY: usize = 2_048;
+// Dimensions shared by the small RGB and RGBA fixtures.
+const SMALL_FIXTURE_WIDTH: u32 = 2;
+
+const SMALL_FIXTURE_HEIGHT: u32 = 2;
+
+const RGB_CHANNELS: u32 = 3;
+// An output capacity too small to hold the encoded PNG.
+const UNDERSIZED_PNG_CAPACITY: usize = 8;
+
+private fn error_variant(err: StbError) -> Slice<'static> {
+    return match err {
+        StbError.InvalidDimensions => b"InvalidDimensions",
+        StbError.DecodeFailed => b"DecodeFailed",
+        StbError.EncodeFailed => b"EncodeFailed",
+        StbError.BufferTooSmall => b"BufferTooSmall",
+        StbError.OutOfBounds => b"OutOfBounds",
+        StbError.AllocationFailure => b"AllocationFailure",
+    };
+}
+
 private fn fill_rgba_checkerboard(dst: SliceMut, width: u32, height: u32) -> void {
-    // SAFETY: Caller passes an `out` slice of length `width * height * 4`.
-    unsafe {
-        const ptr = intrinsic.mem.raw_slice_mut(&dst);
-        var y: u32 = 0;
-        while y < height {
-            var x: u32 = 0;
-            while x < width {
-                const row = intrinsic.num.assert_exact(usize, y);
-                const col = intrinsic.num.assert_exact(usize, x);
-                const w_usize = intrinsic.num.assert_exact(usize, width);
-                const idx = ((row * w_usize) + col) * 4;
-                intrinsic.mem.raw_write(ptr, idx, intrinsic.num.truncate(u8, x * 40 + 15));
-                intrinsic.mem.raw_write(ptr, idx + 1, intrinsic.num.truncate(u8, y * 50 + 20));
-                intrinsic.mem.raw_write(
-                    ptr,
-                    idx + 2,
-                    intrinsic.num.truncate(u8, (x + y) * 30 + 10),
-                );
-                if ((x + y) % 2) == 0 {
-                    intrinsic.mem.raw_write(ptr, idx + 3, 255);
-                } else {
-                    intrinsic.mem.raw_write(ptr, idx + 3, 180);
-                }
-                x = x + 1;
-            }
-            y = y + 1;
+    const cols = intrinsic.num.assert_exact(usize, width);
+    const rows = intrinsic.num.assert_exact(usize, height);
+    const channels = intrinsic.num.assert_exact(usize, RGBA_CHANNELS);
+    for y in 0..rows {
+        for x in 0..cols {
+            const idx = (y * cols + x) * channels;
+            dst[idx] = intrinsic.num.assert_exact(u8, x * 40 + 15);
+            dst[idx + 1] = intrinsic.num.assert_exact(u8, y * 50 + 20);
+            dst[idx + 2] = intrinsic.num.assert_exact(u8, (x + y) * 30 + 10);
+            dst[idx + 3] = if (x + y) % 2 == 0 {
+                255
+            } else {
+                180
+            };
         }
     }
-    return;
 }
 
-private fn encode_test_png(
-    width: u32,
-    height: u32,
-    channels: Channels,
-    pixels: Slice,
-    out: SliceMut,
-) -> Result<usize, i32> {
-    match Image.encode_png(width, height, channels, pixels, move out) {
-        Result.Ok(n) => { return Result.Ok(n); }
-        Result.Err(_) => { return Result.Err(2); }
-    }
+private fn stb_test_error(_err: StbError) -> i32 {
+    return 1;
 }
 
-private fn probe_test_png(png: Slice) -> Result<ImageInfo, i32> {
-    match Image.probe_info(png) {
-        Result.Ok(info) => { return Result.Ok(info); }
-        Result.Err(_) => { return Result.Err(3); }
-    }
-}
-
-private fn decode_test_png(png: Slice) -> Result<Image, i32> {
-    match Image.decode_rgba(png) {
-        Result.Ok(img) => { return Result.Ok(move img); }
-        Result.Err(_) => { return Result.Err(4); }
-    }
+private fn alloc_test_error(_err: AllocError) -> i32 {
+    return 1;
 }
 
 test "round-trips synthetic RGBA PNG through memory and borrowed PixelView" {
@@ -66,104 +58,74 @@ test "round-trips synthetic RGBA PNG through memory and borrowed PixelView" {
 
     const width: u32 = 4;
     const height: u32 = 4;
-    const raw_len: usize = 64;
+    const raw_len = intrinsic.num.assert_exact(usize, width) * intrinsic.num.assert_exact(usize, height) * intrinsic.num.assert_exact(usize, RGBA_CHANNELS);
 
-    var pixels_buf = match intrinsic.mem.allocate_heap(&heap, raw_len, 0) {
-        Result.Ok(b) => move b,
-        Result.Err(_) => { return Result.Err(1); }
-    };
+    var pixels_buf = try intrinsic.mem.allocate_heap(&heap, raw_len, 0).map_err(alloc_test_error);
     defer intrinsic.mem.release(move pixels_buf);
 
     fill_rgba_checkerboard(intrinsic.mem.slice_mut(&mut pixels_buf), width, height);
 
-    var png_heap = intrinsic.mem.heap();
-    defer intrinsic.mem.end(move png_heap);
-    var png_buf = match intrinsic.mem.allocate_heap(&png_heap, 4096, 0) {
-        Result.Ok(b) => move b,
-        Result.Err(_) => { return Result.Err(1); }
-    };
+    var png_buf = try intrinsic.mem.allocate_heap(&heap, LARGE_PNG_OUTPUT_CAPACITY, 0).map_err(alloc_test_error);
     defer intrinsic.mem.release(move png_buf);
 
-    const png_len = try encode_test_png(
+    const png_len = try Image.encode_png(
         width,
         height,
         Channels.Rgba,
         intrinsic.mem.slice(&pixels_buf),
         intrinsic.mem.slice_mut(&mut png_buf),
-    );
-    try testing.expect(png_len > 8);
+    ).map_err(stb_test_error);
+    // The PNG file signature precedes the first chunk.
+    const PNG_SIGNATURE: Slice<'static> = b"\x89PNG\r\n\x1a\n";
+    const signature_len = intrinsic.mem.len(PNG_SIGNATURE);
+    try testing.expect(png_len > signature_len);
 
     const png_slice = intrinsic.mem.subslice(intrinsic.mem.slice(&png_buf), 0, png_len);
-    // Standard 8-byte PNG signature begins with 0x89 'P' 'N' 'G'.
-    try testing.expect(png_slice[0] == 137);
-    try testing.expect(png_slice[1] == b'P');
-    try testing.expect(png_slice[2] == b'N');
-    try testing.expect(png_slice[3] == b'G');
+    const signature = intrinsic.mem.subslice(png_slice, 0, signature_len);
+    try testing.expect(intrinsic.mem.slices_equal(signature, PNG_SIGNATURE));
 
-    const info = try probe_test_png(png_slice);
-    try testing.expect(info.width == 4);
-    try testing.expect(info.height == 4);
-    try testing.expect(info.channels == 4);
+    const info = try Image.probe_info(png_slice).map_err(stb_test_error);
+    try testing.expect(info.width == width);
+    try testing.expect(info.height == height);
+    try testing.expect(info.channels == RGBA_CHANNELS);
 
-    var img = try decode_test_png(png_slice);
+    var img = try Image.decode_rgba(png_slice).map_err(stb_test_error);
     defer Image.free(move img);
 
-    try testing.expect(Image.width(&img) == 4);
-    try testing.expect(Image.height(&img) == 4);
-    try testing.expect(Image.channels(&img) == 4);
-    try testing.expect(Image.byte_len(&img) == 64);
+    try testing.expect(Image.width(&img) == width);
+    try testing.expect(Image.height(&img) == height);
+    try testing.expect(Image.channels(&img) == RGBA_CHANNELS);
+    try testing.expect(Image.byte_len(&img) == raw_len);
 
     {
-        const view = match Image.pixels(&img) {
-            Result.Ok(v) => v,
-            Result.Err(_) => { return Result.Err(5); }
-        };
-        try testing.expect(PixelView.width(&view) == 4);
-        try testing.expect(PixelView.height(&view) == 4);
-        try testing.expect(PixelView.byte_len(&view) == 64);
+        const view = try Image.pixels(&img).map_err(stb_test_error);
+        try testing.expect(PixelView.width(&view) == width);
+        try testing.expect(PixelView.height(&view) == height);
+        try testing.expect(PixelView.byte_len(&view) == raw_len);
 
-        const p00 = match PixelView.rgba_at(&view, 0, 0) {
-            Result.Ok(p) => p,
-            Result.Err(_) => { return Result.Err(6); }
-        };
+        const p00 = try PixelView.rgba_at(&view, 0, 0).map_err(stb_test_error);
         try testing.expect(p00.r == 15 && p00.g == 20 && p00.b == 10 && p00.a == 255);
 
-        const p31 = match PixelView.rgba_at(&view, 3, 1) {
-            Result.Ok(p) => p,
-            Result.Err(_) => { return Result.Err(7); }
-        };
+        const p31 = try PixelView.rgba_at(&view, 3, 1).map_err(stb_test_error);
         try testing.expect(p31.r == 135 && p31.g == 70 && p31.b == 130 && p31.a == 255);
 
-        const p21 = match PixelView.rgba_at(&view, 2, 1) {
-            Result.Ok(p) => p,
-            Result.Err(_) => { return Result.Err(8); }
-        };
+        const p21 = try PixelView.rgba_at(&view, 2, 1).map_err(stb_test_error);
         try testing.expect(p21.r == 95 && p21.g == 70 && p21.b == 100 && p21.a == 180);
 
-        match PixelView.rgba_at(&view, 4, 0) {
+        match PixelView.rgba_at(&view, width, 0) {
             Result.Ok(_) => { return Result.Err(9); }
             Result.Err(err) => {
-                match err {
-                    StbError.OutOfBounds => {
-                    }
-                    _ => { return Result.Err(10); }
+                if !intrinsic.mem.slices_equal(error_variant(err), b"OutOfBounds") {
+                    return Result.Err(10);
                 }
             }
         }
     }
 
-    var copy_heap = intrinsic.mem.heap();
-    defer intrinsic.mem.end(move copy_heap);
-    var decoded_copy = match intrinsic.mem.allocate_heap(&copy_heap, raw_len, 0) {
-        Result.Ok(b) => move b,
-        Result.Err(_) => { return Result.Err(11); }
-    };
+    var decoded_copy = try intrinsic.mem.allocate_heap(&heap, raw_len, 0).map_err(alloc_test_error);
     defer intrinsic.mem.release(move decoded_copy);
 
-    const copied = match Image.copy_pixels_to(&img, intrinsic.mem.slice_mut(&mut decoded_copy)) {
-        Result.Ok(n) => n,
-        Result.Err(_) => { return Result.Err(12); }
-    };
+    const copied = try Image.copy_pixels_to(&img, intrinsic.mem.slice_mut(&mut decoded_copy)).map_err(stb_test_error);
     try testing.expect(copied == raw_len);
     try testing.expect(
         intrinsic.mem.slices_equal(
@@ -177,10 +139,8 @@ test "round-trips synthetic RGBA PNG through memory and borrowed PixelView" {
 test "decodes 3-channel RGB PNG into RGBA with opaque alpha" {
     var heap = intrinsic.mem.heap();
     defer intrinsic.mem.end(move heap);
-    var rgb_buf = match intrinsic.mem.allocate_heap(&heap, 12, 0) {
-        Result.Ok(b) => move b,
-        Result.Err(_) => { return Result.Err(1); }
-    };
+    const raw_len = intrinsic.num.assert_exact(usize, SMALL_FIXTURE_WIDTH) * intrinsic.num.assert_exact(usize, SMALL_FIXTURE_HEIGHT) * intrinsic.num.assert_exact(usize, RGB_CHANNELS);
+    var rgb_buf = try intrinsic.mem.allocate_heap(&heap, raw_len, 0).map_err(alloc_test_error);
     defer intrinsic.mem.release(move rgb_buf);
 
     {
@@ -199,36 +159,27 @@ test "decodes 3-channel RGB PNG into RGBA with opaque alpha" {
         s[11] = 120;
     }
 
-    var png_heap = intrinsic.mem.heap();
-    defer intrinsic.mem.end(move png_heap);
-    var png_buf = match intrinsic.mem.allocate_heap(&png_heap, 2048, 0) {
-        Result.Ok(b) => move b,
-        Result.Err(_) => { return Result.Err(2); }
-    };
+    var png_buf = try intrinsic.mem.allocate_heap(&heap, SMALL_PNG_OUTPUT_CAPACITY, 0).map_err(alloc_test_error);
     defer intrinsic.mem.release(move png_buf);
 
-    const png_len = try encode_test_png(
-        2,
-        2,
+    const png_len = try Image.encode_png(
+        SMALL_FIXTURE_WIDTH,
+        SMALL_FIXTURE_HEIGHT,
         Channels.Rgb,
         intrinsic.mem.slice(&rgb_buf),
         intrinsic.mem.slice_mut(&mut png_buf),
-    );
+    ).map_err(stb_test_error);
     const png_slice = intrinsic.mem.subslice(intrinsic.mem.slice(&png_buf), 0, png_len);
 
-    const info = try probe_test_png(png_slice);
-    try testing.expect(info.channels == 3);
+    const info = try Image.probe_info(png_slice).map_err(stb_test_error);
+    try testing.expect(info.width == SMALL_FIXTURE_WIDTH);
+    try testing.expect(info.height == SMALL_FIXTURE_HEIGHT);
+    try testing.expect(info.channels == RGB_CHANNELS);
 
-    var img = try decode_test_png(png_slice);
+    var img = try Image.decode_rgba(png_slice).map_err(stb_test_error);
     defer Image.free(move img);
-    const view = match Image.pixels(&img) {
-        Result.Ok(v) => v,
-        Result.Err(_) => { return Result.Err(5); }
-    };
-    const px = match PixelView.rgba_at(&view, 1, 1) {
-        Result.Ok(p) => p,
-        Result.Err(_) => { return Result.Err(6); }
-    };
+    const view = try Image.pixels(&img).map_err(stb_test_error);
+    const px = try PixelView.rgba_at(&view, 1, 1).map_err(stb_test_error);
     try testing.expect(px.r == 100 && px.g == 110 && px.b == 120 && px.a == 255);
     return Result.Ok;
 }
@@ -238,10 +189,8 @@ test "rejects corrupt encoded bytes cleanly" {
     match Image.probe_info(corrupt) {
         Result.Ok(_) => { return Result.Err(1); }
         Result.Err(err) => {
-            match err {
-                StbError.DecodeFailed => {
-                }
-                _ => { return Result.Err(2); }
+            if !intrinsic.mem.slices_equal(error_variant(err), b"DecodeFailed") {
+                return Result.Err(2);
             }
         }
     }
@@ -251,10 +200,8 @@ test "rejects corrupt encoded bytes cleanly" {
             return Result.Err(3);
         }
         Result.Err(err) => {
-            match err {
-                StbError.DecodeFailed => {
-                }
-                _ => { return Result.Err(4); }
+            if !intrinsic.mem.slices_equal(error_variant(err), b"DecodeFailed") {
+                return Result.Err(4);
             }
         }
     }
@@ -264,50 +211,39 @@ test "rejects corrupt encoded bytes cleanly" {
 test "validates invalid encode dimensions and undersized output buffers" {
     var heap = intrinsic.mem.heap();
     defer intrinsic.mem.end(move heap);
-    var px = match intrinsic.mem.allocate_heap(&heap, 16, 0) {
-        Result.Ok(b) => move b,
-        Result.Err(_) => { return Result.Err(1); }
-    };
+    const raw_len = intrinsic.num.assert_exact(usize, SMALL_FIXTURE_WIDTH) * intrinsic.num.assert_exact(usize, SMALL_FIXTURE_HEIGHT) * intrinsic.num.assert_exact(usize, RGBA_CHANNELS);
+    var px = try intrinsic.mem.allocate_heap(&heap, raw_len, 0).map_err(alloc_test_error);
     defer intrinsic.mem.release(move px);
 
-    var tiny_heap = intrinsic.mem.heap();
-    defer intrinsic.mem.end(move tiny_heap);
-    var tiny = match intrinsic.mem.allocate_heap(&tiny_heap, 8, 0) {
-        Result.Ok(b) => move b,
-        Result.Err(_) => { return Result.Err(2); }
-    };
+    var tiny = try intrinsic.mem.allocate_heap(&heap, UNDERSIZED_PNG_CAPACITY, 0).map_err(alloc_test_error);
     defer intrinsic.mem.release(move tiny);
 
     match Image.encode_png(
         0,
-        2,
+        SMALL_FIXTURE_HEIGHT,
         Channels.Rgba,
         intrinsic.mem.slice(&px),
         intrinsic.mem.slice_mut(&mut tiny),
     ) {
         Result.Ok(_) => { return Result.Err(3); }
         Result.Err(err) => {
-            match err {
-                StbError.InvalidDimensions => {
-                }
-                _ => { return Result.Err(4); }
+            if !intrinsic.mem.slices_equal(error_variant(err), b"InvalidDimensions") {
+                return Result.Err(4);
             }
         }
     }
 
     match Image.encode_png(
-        2,
-        2,
+        SMALL_FIXTURE_WIDTH,
+        SMALL_FIXTURE_HEIGHT,
         Channels.Rgba,
         intrinsic.mem.slice(&px),
         intrinsic.mem.slice_mut(&mut tiny),
     ) {
         Result.Ok(_) => { return Result.Err(5); }
         Result.Err(err) => {
-            match err {
-                StbError.BufferTooSmall => {
-                }
-                _ => { return Result.Err(6); }
+            if !intrinsic.mem.slices_equal(error_variant(err), b"BufferTooSmall") {
+                return Result.Err(6);
             }
         }
     }
