@@ -1,9 +1,220 @@
 use super::{
-    Checker, Diagnostic, DispatchBinding, E, Expression, ExpressionKind, Integer, Result, Token,
-    Type, syntax,
+    Arm, Checker, Diagnostic, DispatchBinding, E, Expression, ExpressionKind, Integer, Result,
+    Statement, Token, Type, declarations::Signature, syntax,
 };
+use std::collections::BTreeSet;
 
 impl Checker<'_> {
+    pub(super) fn map_err_receiver(
+        &self,
+        callee: &syntax::Expression,
+    ) -> Option<syntax::Expression> {
+        let is_map_err = match &callee.kind {
+            E::Name => callee.token.text.ends_with(".map_err"),
+            E::Field(_, name) => name.text == "map_err",
+            _ => false,
+        };
+        if is_map_err {
+            self.member(callee).map(|(receiver, _)| receiver)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn map_err_mapper(&self, mapper: &syntax::Expression) -> Option<&Signature> {
+        if !matches!(mapper.kind, E::Name)
+            || self
+                .lookup(&Token {
+                    text: mapper.token.text.split('.').next()?.into(),
+                    ..mapper.token.clone()
+                })
+                .is_some()
+        {
+            return None;
+        }
+        self.signatures.get(&mapper.token.text)
+    }
+
+    pub(super) fn map_err_call(
+        &mut self,
+        value: &syntax::Expression,
+    ) -> Result<Option<Expression>> {
+        let E::Call(callee, arguments) = &value.kind else {
+            return Ok(None);
+        };
+        let Some(receiver) = self.map_err_receiver(callee) else {
+            return Ok(None);
+        };
+        if self
+            .receiver_type(&receiver)
+            .is_some_and(|ty| self.types.result_parts(ty).is_none())
+        {
+            return Ok(None);
+        }
+        let receiver = self.expression(&receiver)?;
+        let Some((success, error)) = self.types.result_parts(receiver.ty) else {
+            return Err(Diagnostic::new(
+                callee.token.offset,
+                "no visible method 'map_err' for this receiver",
+            ));
+        };
+        self.pending_values.pop();
+        let [mapper] = arguments.as_slice() else {
+            return Err(Diagnostic::new(
+                callee.token.offset,
+                "Result.map_err expects one mapper",
+            ));
+        };
+        let signature = self.map_err_mapper(mapper).ok_or_else(|| {
+            Diagnostic::new(
+                mapper.token.offset,
+                "Result.map_err requires a visible function name",
+            )
+        })?;
+        if signature.task.is_some() {
+            return Err(Diagnostic::new(
+                mapper.token.offset,
+                "Result.map_err requires a synchronous mapper",
+            ));
+        }
+        if (signature.unsafe_call || signature.boundary == Some(syntax::Boundary::Import))
+            && self.unsafe_depth == 0
+        {
+            return Err(Diagnostic::new(
+                mapper.token.offset,
+                "unsafe Result.map_err mapper requires an unsafe block",
+            ));
+        }
+        let parameters = if error == Type::Void {
+            &[][..]
+        } else {
+            std::slice::from_ref(&error)
+        };
+        if signature.parameters != parameters {
+            return Err(Diagnostic::new(
+                mapper.token.offset,
+                format!(
+                    "Result.map_err mapper must take {}",
+                    if error == Type::Void {
+                        "no arguments".into()
+                    } else {
+                        format!("one argument of type {}", self.types.name(error))
+                    }
+                ),
+            ));
+        }
+        if signature
+            .lifetimes
+            .return_sources
+            .iter()
+            .any(|&source| source != 0 || !self.types.carries_borrow(error))
+        {
+            return Err(Diagnostic::new(
+                mapper.token.offset,
+                "Result.map_err mapper return borrow must come from the error payload",
+            ));
+        }
+        self.record_function_reference(&mapper.token, signature);
+        let (id, mapped_error) = (signature.id, signature.result);
+        let mapped_error_borrows_input = !signature.lifetimes.return_sources.is_empty();
+        let ty = self.types.result(success, mapped_error, &value.token)?;
+        let variants = self.types.variants(ty, &value.token)?;
+        let payload_types = [variants[0].payload, variants[1].payload];
+        let mut arms = Vec::new();
+        for (tag, payload) in [(0, success), (1, error)] {
+            let mut bindings = Vec::new();
+            let mut payload = (payload != Type::Void).then(|| {
+                let id = self.next_local;
+                self.next_local += 1;
+                bindings.push((id, 0, payload));
+                Expression {
+                    ty: payload,
+                    kind: ExpressionKind::Local(id),
+                }
+            });
+            let mut body = Vec::new();
+            if tag == 1 {
+                let mapped = Expression {
+                    ty: mapped_error,
+                    kind: ExpressionKind::Call(id, payload.take().into_iter().collect()),
+                };
+                if mapped_error == Type::Void {
+                    body.push(Statement::Expression(mapped));
+                } else {
+                    payload = Some(mapped);
+                }
+            }
+            arms.push(Arm {
+                tag: Some(tag),
+                literal: None,
+                bindings,
+                guard: None,
+                body,
+                tail: Some(Box::new(Expression {
+                    ty,
+                    kind: ExpressionKind::Variant(
+                        tag,
+                        payload_types[tag].map(|ty| {
+                            Box::new(Expression {
+                                ty,
+                                kind: ExpressionKind::Aggregate(vec![(
+                                    0,
+                                    payload.expect("variant payload"),
+                                )]),
+                            })
+                        }),
+                    ),
+                })),
+                cleanup: Vec::new(),
+            });
+        }
+        let loan = if self.types.carries_borrow(ty) {
+            let retain_success_origin = self.types.carries_borrow(success);
+            let retain_error_origin =
+                self.types.carries_borrow(mapped_error) && mapped_error_borrows_input;
+            let retained = if retain_success_origin || retain_error_origin {
+                let source = self
+                    .reference_origin(&receiver)
+                    .expect("mapped Result input origin");
+                let origins = source
+                    .origins
+                    .into_iter()
+                    .map(|mut origin| {
+                        origin.opaque |= retain_error_origin;
+                        origin
+                    })
+                    .collect();
+                let mut ancestors = source.ancestors;
+                ancestors.insert(source.id);
+                let preserve_exclusive = (retain_success_origin
+                    && (self.types.exclusive_reference(success)
+                        || self.types.owns_borrowed_resource(success)))
+                    || (retain_error_origin
+                        && (self.types.exclusive_reference(mapped_error)
+                            || self.types.owns_borrowed_resource(mapped_error)));
+                self.loan_for_returned_origins(origins, preserve_exclusive, ancestors)
+            } else {
+                self.new_loan(Vec::new(), false, BTreeSet::new())
+            };
+            Some(retained)
+        } else {
+            None
+        };
+        let mapped = Expression {
+            ty,
+            kind: ExpressionKind::Match {
+                value: Box::new(receiver),
+                arms,
+                diverges: false,
+            },
+        };
+        Ok(Some(if let Some(loan) = loan {
+            self.attach_loan(mapped, loan)
+        } else {
+            mapped
+        }))
+    }
+
     fn associated_method(&mut self, callee: &syntax::Expression) -> Option<syntax::Method> {
         if !matches!(callee.kind, E::Name)
             || self.member(callee).is_some()

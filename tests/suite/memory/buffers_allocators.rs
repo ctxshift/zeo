@@ -3,6 +3,59 @@ use crate::common::{self, Workspace};
 use std::process::Command;
 
 #[test]
+fn mixed_owner_retains_shared_heap_and_exclusive_context() {
+    let ws = Workspace::new("zeo-mixed-owner");
+    let source = r"
+struct Ctx<'a> { storage: Buffer<'a> }
+struct Handle<'a> { buf: Buffer<'a>, view: SliceMut<'a> }
+fn acquire<'a>(heap: &'a HeapAllocator, ctx: &'a mut Ctx) -> Handle<'a> {
+    return Handle {
+        buf: intrinsic.mem.allocate_heap_or_panic(heap, 1, 40),
+        view: intrinsic.mem.slice_mut(&mut ctx.storage),
+    };
+}
+fn main() -> i32 {
+    var bytes: [u8; 8] = [0; 8];
+    var fixed = intrinsic.mem.fixed(&mut bytes);
+    var ctx = Ctx { storage: intrinsic.mem.allocate_or_panic(&mut fixed, 1, 2) };
+    var heap = intrinsic.mem.heap();
+    var handle = acquire(&heap, &mut ctx);
+    const extra = intrinsic.mem.allocate_heap_or_panic(&heap, 1, 0);
+    intrinsic.mem.release(move extra);
+    CHECK
+    const count = intrinsic.num.assert_exact(i32, handle.view[0]);
+    const payload = intrinsic.mem.slice(&handle.buf);
+    const value = intrinsic.num.assert_exact(i32, payload[0]);
+    intrinsic.mem.release(move handle.buf);
+    intrinsic.mem.release(move ctx.storage);
+    intrinsic.mem.end(move fixed);
+    intrinsic.mem.end(move heap);
+    return value + count;
+}
+";
+    let path = ws.source(&source.replace("CHECK", ""));
+    let output = ws.build_program(&path);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(ws.run_exe().code(), Some(42));
+    for invalid in [
+        "const view = intrinsic.mem.slice(&ctx.storage);",
+        "intrinsic.mem.end(move heap);",
+    ] {
+        let output = ws.emit(&source.replace("CHECK", invalid));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{invalid}");
+        assert!(
+            stderr.contains("access conflicts with a live borrow"),
+            "{invalid}: {stderr}"
+        );
+    }
+}
+
+#[test]
 fn hosted_heap_supports_multiple_owned_buffers_and_resize() {
     let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(
@@ -559,6 +612,93 @@ fn main() -> i32 {
         assert!(
             !bad.status.success() && stderr.contains(expected),
             "expected '{expected}' for:\n{src}\ngot:\n{stderr}"
+        );
+    }
+}
+#[test]
+fn helper_returned_buffers_preserve_the_allocator_borrow() {
+    let ws = Workspace::new("zeo-returned-buffer");
+    let helpers = r"
+fn alloc_heap<'a>(heap: &'a HeapAllocator, size: usize) -> Result<Buffer<'a>, AllocError> {
+    return intrinsic.mem.allocate_heap(heap, size, 42);
+}
+fn alloc_fixed<'a>(fixed: &'a mut FixedAllocator, size: usize) -> Result<Buffer<'a>, AllocError> {
+    return intrinsic.mem.allocate(move fixed, size, 42);
+}
+fn map(error: AllocError) -> i32 { return 1; }
+fn main() -> i32 {
+    match exercise() { Result.Ok(value) => return value, Result.Err(error) => return error, }
+}
+";
+    let shared = r"
+fn exercise() -> Result<i32, i32> {
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    const left = try alloc_heap(&heap, 1).map_err(map);
+    defer intrinsic.mem.release(move left);
+    const right = try alloc_heap(&heap, 1).map_err(map);
+    defer intrinsic.mem.release(move right);
+    const a = intrinsic.mem.slice(&left);
+    const b = intrinsic.mem.slice(&right);
+    return Result.Ok(intrinsic.num.assert_exact(i32, a[0])
+        + intrinsic.num.assert_exact(i32, b[0]) - 42);
+}
+";
+    let source = ws.source(&format!("{helpers}{shared}"));
+    let output = ws.build_program(&source);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(ws.run_exe().code(), Some(42));
+
+    for body in [
+        r"
+fn exercise() -> Result<i32, AllocError> {
+    var heap = intrinsic.mem.heap();
+    errdefer intrinsic.mem.end(move heap);
+    const buffer = try alloc_heap(&heap, 1);
+    intrinsic.mem.end(move heap);
+    intrinsic.mem.release(move buffer);
+    return Result.Ok(42);
+}
+",
+        r"
+fn exercise() -> Result<i32, i32> {
+    var storage: [u8; 8] = [0; 8];
+    var fixed = intrinsic.mem.fixed(&mut storage);
+    defer intrinsic.mem.end(move fixed);
+    const left = try alloc_fixed(&mut fixed, 1).map_err(map);
+    defer intrinsic.mem.release(move left);
+    const right = try alloc_fixed(&mut fixed, 1).map_err(map);
+    defer intrinsic.mem.release(move right);
+    return Result.Ok(42);
+}
+",
+        r"
+resource struct Owner<'a> { storage: FixedAllocator<'a> }
+fn make<'a>(input: &'a mut [u8; 8]) -> Owner<'a> {
+    return Owner { storage: intrinsic.mem.fixed(move input) };
+}
+fn release(owner: Owner) -> void {
+    unsafe { intrinsic.ownership.assume_released(move owner); }
+}
+fn exercise() -> Result<i32, i32> {
+    var input: [u8; 8] = [0; 8];
+    const owner = make(&mut input);
+    const read = input[0];
+    release(move owner);
+    return Result.Ok(intrinsic.num.assert_exact(i32, read));
+}
+",
+    ] {
+        let output = ws.emit(&format!("{helpers}{body}"));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{body}");
+        assert!(
+            stderr.contains("access conflicts with a live borrow"),
+            "{stderr}"
         );
     }
 }

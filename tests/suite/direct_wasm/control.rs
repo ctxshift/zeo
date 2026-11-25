@@ -263,3 +263,49 @@ export C fn wide(code: u64) -> i32 {
         assert_eq!(wide.call(&mut store, 1).unwrap(), -6);
     }
 }
+#[test]
+fn map_err_runs_only_for_the_error_arm_and_supports_void() {
+    let source = r"
+fn first(ok: bool) -> Result<void, void> {
+    if ok { return Result.Ok(); }
+    return Result.Err();
+}
+fn second(ok: bool) -> Result<i32, i32> {
+    if ok { return Result.Ok(42); }
+    return Result.Err(40);
+}
+fn from_void() -> i32 { return 42; }
+fn to_void(code: i32) -> void {
+    if code != 42 { intrinsic.num.assert_exact(u8, code + 256); }
+}
+fn add_two(code: i32) -> i32 { return code + 2; }
+fn work(ok: bool) -> Result<i32, void> {
+    try first(ok).map_err(from_void).map_err(to_void);
+    return Result.Ok(try second(true).map_err(to_void));
+}
+export C fn exercise(choice: i32) -> i32 {
+    const ok = choice != 0;
+    match second(ok).map_err(add_two) {
+        Result.Ok(value) => { if value != 42 || !ok { return 1; } }
+        Result.Err(code) => { if code != 42 || ok { return 2; } }
+    }
+    match work(ok) {
+        Result.Ok(value) => { if ok { return value; } }
+        Result.Err => { if !ok { return 42; } }
+    }
+    return 3;
+}
+";
+    for backend in ["direct-wasm", "c"] {
+        if backend == "c" && crate::common::wasi::installed_tools().is_none() {
+            continue;
+        }
+        let ws = Workspace::new("wasm-map-err");
+        let (mut store, _, instance) = instantiate(&ws, source, backend, true);
+        let exercise = instance
+            .get_typed_func::<i32, i32>(&store, "exercise")
+            .unwrap();
+        assert_eq!(exercise.call(&mut store, 1).unwrap(), 42);
+        assert_eq!(exercise.call(&mut store, 0).unwrap(), 42);
+    }
+}

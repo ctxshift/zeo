@@ -574,7 +574,9 @@ impl Lowerer<'_> {
             | Mem::RawPtrFromRaw
             | Mem::RawPtrToRaw
             | Mem::RawFromAddr
-            | Mem::RawAddr => self.expr(&args[0])?,
+            | Mem::RawAddr
+            | Mem::RawRef
+            | Mem::RawRefMut => self.expr(&args[0])?,
             _ => return Err("unsupported direct-wasm memory operation".into()),
         }
         Ok(())

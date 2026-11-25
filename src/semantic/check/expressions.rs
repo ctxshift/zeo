@@ -153,6 +153,9 @@ impl Checker<'_> {
         if let Some(call) = self.dynamic_call(value)? {
             return Ok(call);
         }
+        if let Some(mapped) = self.map_err_call(value)? {
+            return Ok(mapped);
+        }
         if let Some(call) = self.method_call(value)? {
             return self.expression_inner(&call, expected);
         }

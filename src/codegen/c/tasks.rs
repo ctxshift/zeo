@@ -31,6 +31,7 @@ pub(super) fn frames(
     runtime_checks: bool,
     float_mode: crate::config::FloatMode,
     strict_float_boundaries: bool,
+    program_uses_heap_text: bool,
 ) -> BTreeMap<usize, Frame> {
     program
         .functions
@@ -51,6 +52,7 @@ pub(super) fn frames(
                 runtime_checks,
                 float_mode,
                 strict_float_boundaries,
+                program_uses_heap_text,
                 inlined_callees: BTreeSet::new(),
                 task_state: Some(State {
                     fields,

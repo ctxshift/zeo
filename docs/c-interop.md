@@ -81,6 +81,14 @@ test "sums borrowed bytes" {
 borrow live through the synchronous C call. For a C function that writes bytes,
 use `SliceMut` and `intrinsic.mem.raw_slice_mut(&input)` under a reviewed write contract.
 
+Inside an `unsafe` block, `intrinsic.mem.raw_ref(&value)` exposes the address of
+an initialized, plain copyable value as a `RawPointer` for reads.
+`intrinsic.mem.raw_ref_mut(&mut value)` permits reads and writes through that
+address, including a synchronous C call with a `repr(C)` out-parameter. The
+caller keeps the value alive and in place throughout foreign use, respects the
+reference's mutability and aliasing rules, and ensures C writes valid values of
+the Zeo type. The pointer carries no checked lifetime.
+
 From the package directory, run `zeo fetch`, `zeo check --target app`,
 `zeo test --target app`, and `zeo run --target app`. `zeo build --target app`
 writes the executable under `build/`; `zeo test` writes test artifacts under

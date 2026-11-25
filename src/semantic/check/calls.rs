@@ -445,25 +445,7 @@ impl Checker<'_> {
                 )
             }
         })?;
-        if self.project.symbols.is_some() {
-            let target = self.project.source_token(signature.file, signature.offset);
-            self.project.record_symbol(
-                self.file,
-                &callee.token,
-                (signature.file, &target),
-                crate::symbols::SymbolKind::Function,
-                self.project.function_detail(
-                    signature.file,
-                    signature.offset,
-                    &signature
-                        .parameters
-                        .iter()
-                        .map(|ty| self.types.name(*ty))
-                        .collect::<Vec<_>>(),
-                    &self.types.name(signature.result),
-                ),
-            );
-        }
+        self.record_function_reference(&callee.token, signature);
         if (signature.boundary == Some(syntax::Boundary::Import) || signature.unsafe_call)
             && self.unsafe_depth == 0
         {
@@ -505,6 +487,32 @@ impl Checker<'_> {
             ty: signature.result,
             kind: ExpressionKind::Call(signature.id, checked),
         })
+    }
+
+    pub(super) fn record_function_reference(
+        &self,
+        token: &Token,
+        signature: &super::declarations::Signature,
+    ) {
+        if self.project.symbols.is_some() {
+            let target = self.project.source_token(signature.file, signature.offset);
+            self.project.record_symbol(
+                self.file,
+                token,
+                (signature.file, &target),
+                crate::symbols::SymbolKind::Function,
+                self.project.function_detail(
+                    signature.file,
+                    signature.offset,
+                    &signature
+                        .parameters
+                        .iter()
+                        .map(|ty| self.types.name(*ty))
+                        .collect::<Vec<_>>(),
+                    &self.types.name(signature.result),
+                ),
+            );
+        }
     }
 
     pub(super) fn variant_call(

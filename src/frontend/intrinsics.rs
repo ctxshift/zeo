@@ -49,6 +49,8 @@ pub(crate) fn is_builtin_path(path: &str) -> bool {
                 | "len"
                 | "copy"
                 | "c_string"
+                | "copy_heap"
+                | "c_string_heap"
                 | "view"
                 | "c_bytes"
                 | "c_ptr"

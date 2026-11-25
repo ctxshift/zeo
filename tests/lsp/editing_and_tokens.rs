@@ -3,6 +3,31 @@ use crate::{Client, LspWorkspaceExt};
 use serde_json::json;
 
 #[test]
+fn map_err_mapper_resolves_to_its_function_definition() {
+    let mut client = Client::new();
+    let uri = "untitled:map-err.zeo";
+    let call = "fn main() -> i32 { _ = read().map_err(convert); return 0; }";
+    let source = format!(
+        "fn convert(error: i32) -> u32 {{ return 2; }}\nfn read() -> Result<i32, i32> {{ return Result.Err(1); }}\n{call}\n"
+    );
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    assert_eq!(client.diagnostics(uri, 1), json!([]));
+    let definition = client.request(
+        "textDocument/definition",
+        json!({"textDocument":{"uri":uri},"position":{"line":2,"character":call.find("convert").unwrap() + 1}}),
+    );
+    assert_eq!(
+        definition["result"]["range"]["start"],
+        json!({"line":0,"character":3}),
+        "{definition}"
+    );
+    client.shutdown();
+}
+
+#[test]
 fn code_actions_preserve_compiler_applicability_and_snapshot_versions() {
     let mut client = Client::new();
     let uri = "untitled:fixes.zeo";

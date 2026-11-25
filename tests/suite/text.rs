@@ -8,6 +8,278 @@ trait TextExt {
     fn run(&self, source: &str, checks: bool);
 }
 
+#[test]
+fn text_release_follows_heap_text_across_cached_c_units() {
+    let ws = Workspace::new("zeo-text-release-cache");
+    ws.write_file("app/main.zeo", "fn main() -> i32 { return run(); }");
+    ws.write_file(
+        "app/dispose.zeo",
+        "fn dispose(owner: CString) -> void { intrinsic.text.release(move owner); }",
+    );
+    for (step, heap) in [false, true, false].into_iter().enumerate() {
+        let (setup, allocate) = if heap {
+            (
+                "var allocator = intrinsic.mem.heap();",
+                "intrinsic.text.c_string_heap(&allocator, \"x\")",
+            )
+        } else {
+            (
+                "var storage: [u8; 8] = [0; 8]; var allocator = intrinsic.mem.fixed(&mut storage);",
+                "intrinsic.text.c_string(&mut allocator, \"x\")",
+            )
+        };
+        ws.write_file("app/run.zeo", &format!("fn run() -> i32 {{ {setup} defer intrinsic.mem.end(move allocator); match {allocate} {{ Result.Ok(owner) => {{ dispose(move owner); return 42; }} Result.Err(error) => {{ return 1; }} }} }}"));
+        let out = ws.join(format!("generated-{step}"));
+        let emitted = common::zeo_bin()
+            .arg("emit-c")
+            .arg(ws.join("app"))
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            emitted.status.success(),
+            "{}",
+            String::from_utf8_lossy(&emitted.stderr)
+        );
+        let (unit, code) = std::fs::read_dir(&out)
+            .unwrap()
+            .map(|file| {
+                let path = file.unwrap().path();
+                let code = std::fs::read_to_string(&path).unwrap();
+                (path, code)
+            })
+            .find(|(_, code)| code.contains("dispose.zeo"))
+            .expect("release-only C unit");
+        if !heap {
+            let cc = common::c_compiler();
+            let compiler = std::path::Path::new(&cc)
+                .file_stem()
+                .unwrap()
+                .to_string_lossy();
+            let msvc =
+                compiler.eq_ignore_ascii_case("cl") || compiler.eq_ignore_ascii_case("clang-cl");
+            let object = ws.join(format!("dispose-{step}.obj"));
+            let mut compile = Command::new(cc);
+            compile.current_dir(&ws.0);
+            if msvc {
+                compile
+                    .args(["/nologo", "/std:c11", "/c", "/Od"])
+                    .arg(format!("/Fo{}", object.display()));
+            } else {
+                compile.args(["-std=c11", "-c", "-O0", "-o"]).arg(&object);
+            }
+            let compiled = compile.arg(unit).output().unwrap();
+            assert!(compiled.status.success(), "{compiled:?}");
+            let symbols = if msvc {
+                Command::new("dumpbin")
+                    .args(["/nologo", "/symbols"])
+                    .arg(object)
+                    .output()
+                    .unwrap()
+            } else {
+                Command::new("nm").arg(object).output().unwrap()
+            };
+            assert!(symbols.status.success(), "{symbols:?}");
+            let symbols = String::from_utf8_lossy(&symbols.stdout);
+            assert!(
+                !symbols.lines().any(|line| matches!(
+                    line.split_whitespace().last(),
+                    Some(
+                        "free"
+                            | "_free"
+                            | "__imp_free"
+                            | "__imp__free"
+                            | "zeo_release"
+                            | "_zeo_release"
+                    )
+                )),
+                "{symbols}"
+            );
+        }
+        assert_eq!(
+            code.contains("zeo_release("),
+            heap,
+            "heap text at step {step}"
+        );
+        if !heap {
+            assert!(!code.contains("free("), "fixed-only text release");
+        }
+        let output = common::zeo_bin()
+            .arg("build")
+            .arg(ws.join("app"))
+            .arg("-o")
+            .arg(ws.executable())
+            .arg("--cache-dir")
+            .arg(ws.join("build-cache"))
+            .arg("--explain")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        if step > 0 {
+            assert!(stderr.contains("C 1 reused, 2 generated"), "{stderr}");
+        }
+        assert_eq!(ws.run_exe().code(), Some(42));
+    }
+}
+
+#[test]
+fn heap_text_shares_allocator_and_releases_across_units() {
+    let ws = Workspace::new("zeo-heap-text");
+    ws.write_file(
+        "app/factory/factory.zeo",
+        r#"
+pub fn make<'a>(heap: &'a HeapAllocator) -> Result<CString<'a>, TextError> {
+    return intrinsic.text.c_string_heap(heap, "");
+}
+"#,
+    );
+    ws.write_file(
+        "app/strings/strings.zeo",
+        "pub fn release(owner: CString) -> void { intrinsic.text.release(move owner); }",
+    );
+    ws.write_file(
+        "app/main.zeo",
+        r#"
+use factory;
+use strings;
+fn exercise() -> Result<i32, TextError> {
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    const empty = try factory.make(&heap);
+    defer strings.release(move empty);
+    const greeting = try intrinsic.text.c_string_heap(&heap, "abc");
+    defer strings.release(move greeting);
+    const copy = try intrinsic.text.copy_heap(&heap, "a\0b");
+    defer intrinsic.text.release(move copy);
+    const bytes = intrinsic.text.c_bytes(&greeting);
+    if intrinsic.mem.len(bytes) != 4 || bytes[0] != b'a' || bytes[3] != 0 { return Result.Ok(1); }
+    const text = intrinsic.text.view(&copy);
+    if !intrinsic.text.equals(text, "a\0b") { return Result.Ok(2); }
+    unsafe {
+        if intrinsic.mem.raw_read(intrinsic.text.c_ptr(&empty), 0) != 0 { return Result.Ok(3); }
+    }
+    match intrinsic.text.c_string_heap(&heap, "\0") {
+        Result.Ok(unexpected) => { intrinsic.text.release(move unexpected); return Result.Ok(4); }
+        Result.Err(error) => {
+            match error {
+                TextError.EmbeddedZero => {}
+                _ => { return Result.Ok(5); }
+            }
+        }
+    }
+    return Result.Ok(42);
+}
+fn main() -> i32 {
+    match exercise() { Result.Ok(code) => return code, Result.Err(error) => return 6, }
+}
+"#,
+    );
+    let output = ws.build_program(&ws.join("app"));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(ws.run_exe().code(), Some(42));
+}
+
+#[test]
+fn freestanding_text_release_links_fixed_and_heap_owners_across_units() {
+    if common::wasi::installed_tools().is_none() {
+        return;
+    }
+    let ws = Workspace::new("zeo-freestanding-text");
+    ws.write_file(
+        "app/dispose.zeo",
+        "fn dispose(owner: CString) -> void { intrinsic.text.release(move owner); }",
+    );
+    for (setup, allocate) in [
+        (
+            "var bytes: [u8; 8] = [0; 8]; var allocator = intrinsic.mem.fixed(&mut bytes);",
+            r#"intrinsic.text.c_string(&mut allocator, "x")"#,
+        ),
+        (
+            "var allocator = intrinsic.mem.heap();",
+            r#"intrinsic.text.c_string_heap(&allocator, "x")"#,
+        ),
+    ] {
+        ws.write_file(
+            "app/main.zeo",
+            &format!(
+                r"
+export C fn exercise() -> i32 {{
+    {setup}
+    defer intrinsic.mem.end(move allocator);
+    match {allocate} {{
+        Result.Ok(owner) => {{ dispose(move owner); return 42; }}
+        Result.Err(error) => {{ return 1; }}
+    }}
+}}
+"
+            ),
+        );
+        let artifact = ws.join("app.wasm");
+        let output = common::zeo_bin()
+            .arg("build")
+            .arg(ws.join("app"))
+            .arg("-o")
+            .arg(&artifact)
+            .args([
+                "--platform",
+                "wasm32-freestanding",
+                "--kind",
+                "shared-library",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let engine = wasmi::Engine::default();
+        let module = wasmi::Module::new(&engine, &std::fs::read(artifact).unwrap()[..]).unwrap();
+        assert_eq!(module.imports().count(), 0);
+        let mut store = wasmi::Store::new(&engine, ());
+        let instance = wasmi::Linker::new(&engine)
+            .instantiate_and_start(&mut store, &module)
+            .unwrap();
+        let exercise = instance
+            .get_typed_func::<(), i32>(&store, "exercise")
+            .unwrap();
+        assert_eq!(exercise.call(&mut store, ()).unwrap(), 42);
+    }
+}
+
+#[test]
+fn heap_text_requires_shared_heap_and_explicit_release() {
+    let ws = Workspace::new("zeo-heap-text-invalid");
+    for (setup, body, message) in [
+        (
+            "var heap = intrinsic.mem.heap(); errdefer intrinsic.mem.end(move heap);",
+            "const owner = try intrinsic.text.c_string_heap(&heap, \"\"); intrinsic.mem.end(move heap); intrinsic.text.release(move owner);",
+            "live borrow",
+        ),
+        (
+            "var heap = intrinsic.mem.heap(); defer intrinsic.mem.end(move heap);",
+            "const owner = try intrinsic.text.c_string_heap(&heap, \"\");",
+            "unreleased resource owner 'owner'",
+        ),
+        (
+            "var bytes: [u8; 4] = [0; 4]; var fixed = intrinsic.mem.fixed(&mut bytes); defer intrinsic.mem.end(move fixed);",
+            "const owner = try intrinsic.text.c_string_heap(&mut fixed, \"\"); intrinsic.text.release(move owner);",
+            "expected &HeapAllocator",
+        ),
+    ] {
+        let output = ws.compile(&format!("fn exercise() -> Result<void, TextError> {{ {setup} {body} return Result.Ok(); }} fn main() -> i32 {{ return 0; }}"), false, true);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{body}");
+        assert!(stderr.contains(message), "{stderr}");
+    }
+}
+
 impl TextExt for Workspace {
     fn compile(&self, source: &str, build: bool, checks: bool) -> Output {
         self.write_file("input.zeo", source);

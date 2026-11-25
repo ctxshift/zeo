@@ -26,20 +26,26 @@ impl Emitter<'_> {
                 self.temporary(ty, &format!("{{{first}->data, {first}->length}}"))
             }
             Op::CPointer => self.temporary(ty, &format!("{first}->data")),
-            Op::Copy { terminated } => {
+            Op::Copy { terminated } | Op::CopyHeap { terminated } => {
                 let result = self.temporary(ty, "{0}");
-                let status = self.temporary_c(
-                    "uint32_t",
-                    &format!(
-                        "zeo_text_copy({first}, {}, {terminated}, &{result}.payload.v0.f0)",
-                        values[1]
-                    ),
-                );
+                let source = &values[1];
+                let call = if matches!(op, Op::CopyHeap { .. }) {
+                    format!("zeo_text_copy_heap({source}, {terminated}, &{result}.payload.v0.f0)")
+                } else {
+                    format!(
+                        "zeo_text_copy({first}, {source}, {terminated}, &{result}.payload.v0.f0)"
+                    )
+                };
+                let status = self.temporary_c("uint32_t", &call);
                 self.line(&format!("if ({status} != 0) {{ {result}.tag = 1; {result}.payload.v1.f0.tag = {status}; }}"));
                 result
             }
             Op::Release => {
-                self.line(&format!("{first}.allocator->used = false;"));
+                if self.program_uses_heap_text {
+                    self.line(&format!("zeo_release({first});"));
+                } else {
+                    self.line(&format!("{first}.allocator->used = false;"));
+                }
                 String::new()
             }
             Op::IsAscii => self.temporary(

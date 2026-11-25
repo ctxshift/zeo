@@ -154,6 +154,7 @@ static inline void *zeo_heap_realloc(void *ptr, size_t size) {
 #define calloc zeo_heap_calloc
 #define realloc zeo_heap_realloc
 #define free zeo_heap_free
+#define ZEO_HAS_HEAP_RUNTIME 1
 #endif
 
 static inline bool zeo_heap_allocate(uintptr_t length, uint8_t fill, zeo_buffer *output) {

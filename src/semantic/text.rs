@@ -18,4 +18,5 @@ pub enum Operation {
     EndsWith,
     Find,
     FindByte,
+    CopyHeap { terminated: bool },
 }

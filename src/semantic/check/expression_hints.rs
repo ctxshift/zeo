@@ -208,12 +208,17 @@ impl Checker<'_> {
                     .raw_ptr_element(inner_ty)
                     .or_else(|| self.types.reference_parts(inner_ty).map(|(ty, _)| ty))
             }
-            E::Try(inner) => self.hint(inner).and_then(|ty| {
-                self.types
-                    .result_parts(ty)
-                    .map(|(ty, _)| ty)
-                    .or_else(|| self.types.option_parts(ty))
-            }),
+            E::Try(inner) => self
+                .map_err_hint(inner)
+                .map(|(success, _)| success)
+                .or_else(|| {
+                    self.hint(inner).and_then(|ty| {
+                        self.types
+                            .result_parts(ty)
+                            .map(|(ty, _)| ty)
+                            .or_else(|| self.types.option_parts(ty))
+                    })
+                }),
             E::If {
                 comptime,
                 condition,
@@ -239,6 +244,10 @@ impl Checker<'_> {
                 .signatures
                 .get(&callee.token.text)
                 .map(|signature| signature.task.unwrap_or(signature.result))
+                .or_else(|| {
+                    let (success, error) = self.map_err_hint(value)?;
+                    self.types.find_result(success, error)
+                })
                 .or_else(|| {
                     let intrinsic = self.intrinsic_name(&callee.token.text);
                     if self.numeric_builtins && intrinsic.starts_with("num.") {
@@ -344,9 +353,23 @@ impl Checker<'_> {
                     self.hint(right)
                 }
             }),
-            E::Unary(inner) => self.hint(inner),
+            E::Move(inner) | E::Unary(inner) => self.hint(inner),
             _ => None,
         }
+    }
+
+    fn map_err_hint(&self, value: &syntax::Expression) -> Option<(Type, Type)> {
+        let E::Call(callee, arguments) = &value.kind else {
+            return None;
+        };
+        let receiver = self.map_err_receiver(callee)?;
+        let [mapper] = arguments.as_slice() else {
+            return None;
+        };
+        let (success, _) = self
+            .map_err_hint(&receiver)
+            .or_else(|| self.types.result_parts(self.hint(&receiver)?))?;
+        Some((success, self.map_err_mapper(mapper)?.result))
     }
 
     fn checked_numeric_hint(&self, value: &syntax::Expression) -> Option<Type> {

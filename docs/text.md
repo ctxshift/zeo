@@ -20,6 +20,8 @@ are rejected. Empty input and embedded zero bytes are valid text.
 | `std.text.copy(&mut allocator, value)` | `Result<OwnedString, TextError>`; copies into explicitly supplied `FixedAllocator` storage |
 | `std.text.view(&owner)` | Borrows an `OwnedString` as `Text` |
 | `std.text.c_string(&mut allocator, value)` | `Result<CString, TextError>`; copies text and appends one zero byte |
+| `intrinsic.text.copy_heap(&heap, value)` | `Result<OwnedString, TextError>`; copies text using a shared `HeapAllocator` |
+| `intrinsic.text.c_string_heap(&heap, value)` | `Result<CString, TextError>`; copies text using a shared `HeapAllocator` and appends one zero byte |
 | `std.text.c_bytes(&owner)` | Borrows a `CString` as an immutable `Slice`, including its terminator |
 | `std.text.c_ptr(&owner)` | Exposes a `CString`'s data as `RawPointer` |
 | `std.text.release(move owner)` | Consumes an `OwnedString` or `CString`, releasing its allocator reservation |
@@ -74,6 +76,9 @@ leaked according to the ordinary resource rules. `OwnedString<'a>` and
 `CString<'a>` describe that allocator dependency at function boundaries. A copy
 does not retain a dependency on its source text. The fixed allocator supports
 one outstanding allocation and never falls back to a heap.
+A heap allocator can have multiple live string owners at once. Use
+`intrinsic.text.release(move owner)` to free each allocation before ending the
+allocator.
 
 An empty owned string reserves zero bytes and still requires release. An empty
 C string needs one byte for its terminator. Releasing the owner permits allocator

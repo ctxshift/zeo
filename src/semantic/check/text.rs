@@ -11,7 +11,15 @@ impl Checker<'_> {
     ) -> Result<Expression> {
         let arity = if matches!(
             name,
-            "copy" | "c_string" | "equals" | "starts_with" | "ends_with" | "find" | "find_byte"
+            "copy"
+                | "c_string"
+                | "copy_heap"
+                | "c_string_heap"
+                | "equals"
+                | "starts_with"
+                | "ends_with"
+                | "find"
+                | "find_byte"
         ) {
             2
         } else {
@@ -71,12 +79,18 @@ impl Checker<'_> {
                     ),
                 }
             }
-            "copy" | "c_string" => {
-                values.push(self.memory_reference(&args[0], Kind::FixedAllocator, true)?);
+            "copy" | "c_string" | "copy_heap" | "c_string_heap" => {
+                let heap = matches!(name, "copy_heap" | "c_string_heap");
+                let allocator = if heap {
+                    Kind::HeapAllocator
+                } else {
+                    Kind::FixedAllocator
+                };
+                values.push(self.memory_reference(&args[0], allocator, !heap)?);
                 let input = self.expression(&args[1])?;
                 self.require(input.ty, text, args[1].span())?;
                 values.push(input);
-                let terminated = name == "c_string";
+                let terminated = matches!(name, "c_string" | "c_string_heap");
                 let owner = self.types.memory(if terminated {
                     Kind::CString
                 } else {
@@ -84,7 +98,11 @@ impl Checker<'_> {
                 });
                 let error = self.types.text_error();
                 (
-                    Op::Copy { terminated },
+                    if heap {
+                        Op::CopyHeap { terminated }
+                    } else {
+                        Op::Copy { terminated }
+                    },
                     self.types.result(owner, error, token)?,
                 )
             }
@@ -178,7 +196,8 @@ impl Checker<'_> {
             let source = self
                 .reference_origin(&values[0])
                 .expect("text storage origin");
-            Some(self.combine_loans(vec![source], self.types.owns_resources(ty)))
+            let mutable = !matches!(op, Op::CopyHeap { .. }) && self.types.owns_resources(ty);
+            Some(self.combine_loans(vec![source], mutable))
         } else {
             None
         };

@@ -222,10 +222,10 @@ impl Checker<'_> {
             | "fill"
             | "find_byte" => 2,
             "fixed" | "end" | "release" | "slice" | "slice_mut" | "len" | "raw" | "raw_slice"
-            | "raw_slice_mut" | "raw_from_addr" | "raw_addr" | "raw_ptr_addr" | "raw_ptr_null"
-            | "raw_ptr_is_null" | "raw_ptr_read" | "raw_ptr_to_raw" | "assume_init"
-            | "alloc_exec" | "exec_ptr" | "exec_slice_mut" | "protect_exec" | "free_exec"
-            | "size_of" | "align_of" | "ascii_prefix_len" => 1,
+            | "raw_slice_mut" | "raw_ref" | "raw_ref_mut" | "raw_from_addr" | "raw_addr"
+            | "raw_ptr_addr" | "raw_ptr_null" | "raw_ptr_is_null" | "raw_ptr_read"
+            | "raw_ptr_to_raw" | "assume_init" | "alloc_exec" | "exec_ptr" | "exec_slice_mut"
+            | "protect_exec" | "free_exec" | "size_of" | "align_of" | "ascii_prefix_len" => 1,
             "heap" => 0,
             _ => return Err(Diagnostic::new(token.offset, "unknown memory operation")),
         };
@@ -260,6 +260,8 @@ impl Checker<'_> {
                 | "raw_to_callback"
                 | "raw_slice"
                 | "raw_slice_mut"
+                | "raw_ref"
+                | "raw_ref_mut"
                 | "slice_as_raw_ptr"
                 | "slice_mut_as_raw_ptr"
                 | "assume_init"
@@ -495,6 +497,38 @@ impl Checker<'_> {
             "raw_slice_mut" => {
                 values.push(self.memory_reference(&arguments[0], Kind::SliceMut, false)?);
                 (Op::RawSliceMut, self.types.memory(Kind::RawPointer))
+            }
+            "raw_ref" | "raw_ref_mut" => {
+                let value = self.expression(&arguments[0])?;
+                let mutable = name == "raw_ref_mut";
+                let Some((inner, _)) = self
+                    .types
+                    .reference_parts(value.ty)
+                    .filter(|(_, actual)| *actual == mutable)
+                else {
+                    let required = if mutable { "&mut T" } else { "&T" };
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        format!("mem.{name} requires {required}"),
+                    ));
+                };
+                if self.types.noncopy(inner)
+                    || self.types.owns_resources(inner)
+                    || self.types.carries_borrow(inner)
+                    || self.types.contains_result(inner)
+                {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        format!(
+                            "mem.{name} requires a plain copyable pointee without resources, borrows, or Result values"
+                        ),
+                    ));
+                }
+                values.push(value);
+                (
+                    if mutable { Op::RawRefMut } else { Op::RawRef },
+                    self.types.memory(Kind::RawPointer),
+                )
             }
             "slice_as_raw_ptr" => {
                 let element = self.memory_type_arg(

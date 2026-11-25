@@ -1,6 +1,41 @@
 use super::{Workspace, instantiate};
 
 #[test]
+fn raw_ref_round_trips_scalars_and_stack_array_elements() {
+    let source = r"
+export C fn exercise() -> i32 {
+    var flag = false;
+    var number: f32 = 0.0;
+    var values: [i32; 2] = [1, 2];
+    unsafe {
+        const flag_out = intrinsic.mem.raw_ptr_from_raw(bool, intrinsic.mem.raw_ref_mut(&mut flag));
+        intrinsic.mem.raw_ptr_write(flag_out, true);
+        const number_out = intrinsic.mem.raw_ptr_from_raw(f32, intrinsic.mem.raw_ref_mut(&mut number));
+        intrinsic.mem.raw_ptr_write(number_out, 40.0);
+        const first = intrinsic.mem.raw_ptr_from_raw(i32, intrinsic.mem.raw_ref_mut(&mut values[0]));
+        intrinsic.mem.raw_ptr_write(first, 2);
+        const flag_in = intrinsic.mem.raw_ptr_from_raw(bool, intrinsic.mem.raw_ref(&flag));
+        const number_in = intrinsic.mem.raw_ptr_from_raw(f32, intrinsic.mem.raw_ref(&number));
+        if intrinsic.mem.raw_ptr_read(flag_in) && intrinsic.mem.raw_ptr_read(number_in) == 40.0
+            && values[1] == 2 && values[0] == 2 { return 42; }
+    }
+    return 1;
+}
+";
+    for backend in ["direct-wasm", "c"] {
+        if backend == "c" && crate::common::wasi::installed_tools().is_none() {
+            continue;
+        }
+        let ws = Workspace::new("wasm-raw-ref");
+        let (mut store, _, instance) = instantiate(&ws, source, backend, true);
+        let exercise = instance
+            .get_typed_func::<(), i32>(&store, "exercise")
+            .unwrap();
+        assert_eq!(exercise.call(&mut store, ()).unwrap(), 42);
+    }
+}
+
+#[test]
 fn direct_wasm_fixed_buffer_lifetime_and_capacity() {
     let source = r"
 use intrinsic;

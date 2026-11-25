@@ -35,6 +35,7 @@ struct Emitter<'a> {
     runtime_checks: bool,
     float_mode: crate::config::FloatMode,
     strict_float_boundaries: bool,
+    program_uses_heap_text: bool,
     inlined_callees: std::collections::BTreeSet<usize>,
     task_state: Option<tasks::State>,
     threaded_dispatch: Vec<stmt::ThreadedDispatch>,

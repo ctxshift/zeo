@@ -38,6 +38,8 @@ pub(super) struct Features {
     pub(super) buffer_ops: bool,
     pub(super) map: bool,
     pub(super) text: bool,
+    pub(super) text_heap: bool,
+    pub(super) text_release: bool,
     pub(super) utf8: bool,
     pub(super) ascii: bool,
     pub(super) search: bool,
@@ -205,10 +207,17 @@ pub fn emit(
         program_features.observe(value.ty);
     }
     program_features.expand(&program.types);
+    let program_uses_heap_text = program_features.text_heap;
     let strict_float_boundaries = program_features.floating && !float_mode.is_fast();
     let callback_targets = program_features.callback_targets;
     let frame_phase = crate::metrics::phase("emit_frames");
-    let frames = tasks::frames(program, runtime_checks, float_mode, strict_float_boundaries);
+    let frames = tasks::frames(
+        program,
+        runtime_checks,
+        float_mode,
+        strict_float_boundaries,
+        program_uses_heap_text,
+    );
     drop(frame_phase);
     let separate = artifacts
         && program
@@ -302,9 +311,12 @@ pub fn emit(
     // Private closure bodies can escape as concrete callable values. Their C
     // symbols need cross-unit linkage while Zeo visibility stays private.
     let mut cross_unit = std::collections::BTreeSet::new();
+    let mut text_release_functions = Vec::with_capacity(program.functions.len());
     for function in &program.functions {
         let mut calls = std::collections::BTreeSet::new();
-        collect_statements(&function.body, &mut calls, &mut Features::default());
+        let mut features = Features::default();
+        collect_statements(&function.body, &mut calls, &mut features);
+        text_release_functions.push(features.text_release);
         cross_unit.extend(
             calls
                 .into_iter()
@@ -447,9 +459,14 @@ pub fn emit(
             .filter(|(_, value)| members.contains(&value.initializer))
             .map(|(id, _)| id)
             .collect();
+        let emits_text_release = members.iter().chain(&unit_inlined)
+            .any(|&id| text_release_functions[id]);
         let unit_input = |frame_syms: &[String], inlined_syms: &[String], ref_fn_syms: &[String], ref_static_syms: &[String]| {
             let mut hasher = crate::codec::Hasher::new();
             let _ = hasher.feed(&(&base_input, &source_inputs[file]));
+            if emits_text_release {
+                let _ = hasher.feed(&program_uses_heap_text);
+            }
             let _ = hasher.feed(&members.len());
             for &id in &members {
                 let _ = hasher.feed(&(
@@ -563,7 +580,7 @@ pub fn emit(
         )
         .expect("checked frame, inlined, and referenced symbols");
         crate::metrics::count("c_units_emitted", 1);
-        let mut emitter = Emitter { output: String::from("#if !defined(_WIN32) && !defined(__wasm__)\n#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n#ifndef _DEFAULT_SOURCE\n#define _DEFAULT_SOURCE\n#endif\n#endif\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n#if defined(__wasm__) && !defined(__wasi__)\n#define memmove __builtin_memmove\n#define memcpy __builtin_memcpy\n#define memset __builtin_memset\n#define memcmp __builtin_memcmp\n#define strlen __builtin_strlen\n#else\n#include <string.h>\n#endif\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks, float_mode, strict_float_boundaries, inlined_callees: std::collections::BTreeSet::new(), task_state: None, threaded_dispatch: Vec::new(), inner_loop_depth: 0 };
+        let mut emitter = Emitter { output: String::from("#if !defined(_WIN32) && !defined(__wasm__)\n#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n#ifndef _DEFAULT_SOURCE\n#define _DEFAULT_SOURCE\n#endif\n#endif\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n#if defined(__wasm__) && !defined(__wasi__)\n#define memmove __builtin_memmove\n#define memcpy __builtin_memcpy\n#define memset __builtin_memset\n#define memcmp __builtin_memcmp\n#define strlen __builtin_strlen\n#else\n#include <string.h>\n#endif\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks, float_mode, strict_float_boundaries, program_uses_heap_text, inlined_callees: std::collections::BTreeSet::new(), task_state: None, threaded_dispatch: Vec::new(), inner_loop_depth: 0 };
         emitter.output.push_str(&crate::arithmetic::integer::helpers(runtime_checks));
         if features.bitops { emitter.output.push_str(include_str!("../runtime/bitops.c")); }
         if features.indices {
@@ -605,7 +622,8 @@ pub fn emit(
         if features.dl { emitter.output.push_str(include_str!("../runtime/dl.c")); }
         if features.heap { emitter.output.push_str(include_str!("../runtime/heap.c")); }
         if features.map { emitter.output.push_str(include_str!("../runtime/map.c")); }
-        if features.buffer_ops { emitter.output.push_str(include_str!("../runtime/buffer.c")); emitter.output.push_str(include_str!("../runtime/release.c")); }
+        if features.buffer_ops { emitter.output.push_str(include_str!("../runtime/buffer.c")); }
+        if features.buffer_ops || (features.text_release && program_uses_heap_text) { emitter.output.push_str(include_str!("../runtime/release.c")); }
         if features.decimal {
             let helper = match &decimal {
                 Some(code) => code,
@@ -622,6 +640,7 @@ pub fn emit(
             emitter.output.push_str(validator);
         }
         if features.text { emitter.output.push_str(include_str!("../runtime/text.c")); }
+        if features.text_heap { emitter.output.push_str(include_str!("../runtime/text_heap.c")); }
         if features.fmt { emitter.output.push_str(include_str!("../runtime/fmt.c")); }
         if features.musttail {
             emitter.line("#if defined(__has_attribute)\n#if __has_attribute(musttail)\n#define ZEO_MUSTTAIL __attribute__((musttail))\n#else\n#define ZEO_MUSTTAIL\n#endif\n#else\n#define ZEO_MUSTTAIL\n#endif");
@@ -869,7 +888,13 @@ pub(crate) fn emit_type_definitions(
     }
     features.expand(&program.types);
     features.frames.extend(frames.iter().copied());
-    let task_frames = tasks::frames(program, true, crate::config::FloatMode::Strict, false);
+    let task_frames = tasks::frames(
+        program,
+        true,
+        crate::config::FloatMode::Strict,
+        false,
+        false,
+    );
     tasks::expand_frames(&mut features, program, &task_frames);
     let mut emitter = Emitter {
         program,
@@ -879,6 +904,7 @@ pub(crate) fn emit_type_definitions(
         runtime_checks: true,
         float_mode: crate::config::FloatMode::Strict,
         strict_float_boundaries: false,
+        program_uses_heap_text: false,
         inlined_callees: std::collections::BTreeSet::new(),
         task_state: None,
         threaded_dispatch: Vec::new(),
@@ -1053,7 +1079,11 @@ fn collect_expression(
                 op,
                 crate::memory::Operation::Text(crate::text::Operation::Validate(_))
             );
-            features.text |= matches!(op, crate::memory::Operation::Text(_));
+            if let crate::memory::Operation::Text(op) = op {
+                features.text |= matches!(op, crate::text::Operation::Copy { .. });
+                features.text_heap |= matches!(op, crate::text::Operation::CopyHeap { .. });
+                features.text_release |= matches!(op, crate::text::Operation::Release);
+            }
             features.map |= matches!(op, crate::memory::Operation::Map(_));
             features.heap |= matches!(
                 op,
@@ -1066,7 +1096,7 @@ fn collect_expression(
                             | crate::memory::objects::VectorOperation::End
                     )
                     | crate::memory::Operation::Map(_)
-            );
+            ) || features.text_heap;
             features.buffer_ops |= matches!(
                 op,
                 crate::memory::Operation::Resize | crate::memory::Operation::Release

@@ -317,6 +317,17 @@ fn process() -> Result<i32, i32> {
 `Result`-returning function (whose error type must match exactly), and also
 unwraps `Option<T>` inside an `Option<U>`-returning function (yielding the
 `Option.Some` payload or returning `Option.None` after running cleanup).
+
+`result.map_err(mapper)` preserves the success value and calls `mapper` on
+the error branch. The mapper is a visible synchronous function taking the old
+error and returning the new one. A `void` error calls a mapper with no
+arguments. A borrowed return follows the mapper's lifetime contract with the
+error payload. The mapped value is still a `Result` and keeps the success
+payload's ownership and lifetime obligations. For a bound non-copy result, use
+`(move result).map_err(mapper)`. Use
+`try read().map_err(convert_error)` to propagate an error in the enclosing
+function's declared error type.
+
 `defer { ... }` runs on ordinary scope exits;
 `errdefer { ... }` runs when an error leaves a Result-returning function. Both
 run synchronously in reverse registration order across the scopes being left.

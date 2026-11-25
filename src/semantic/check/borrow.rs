@@ -18,11 +18,11 @@ pub(super) struct Origin {
     pub root: Root,
     pub path: Option<Vec<usize>>,
     pub opaque: bool,
-    /// Preserve shared captures when a compound value also owns an exclusive loan.
-    pub shared: bool,
     /// A trusted disjoint allocation within a region session. Ordinary
     /// session borrows refer to its metadata; writes invalidate every slot.
     pub region_slot: Option<usize>,
+    /// Preserve shared captures when a compound value also owns an exclusive loan.
+    pub shared: bool,
 }
 
 #[derive(Clone)]
@@ -114,6 +114,15 @@ impl Checker<'_> {
         for origin in &mut origins {
             origin.shared = !mutable;
         }
+        self.loan_with_origins(origins, mutable, ancestors)
+    }
+
+    fn loan_with_origins(
+        &mut self,
+        origins: Vec<Origin>,
+        mutable: bool,
+        ancestors: BTreeSet<usize>,
+    ) -> Loan {
         let id = self.next_loan;
         self.next_loan += 1;
         Loan {
@@ -121,6 +130,47 @@ impl Checker<'_> {
             origins,
             mutable,
             ancestors,
+        }
+    }
+
+    fn returned_loan(
+        &mut self,
+        ty: Type,
+        origins: BTreeSet<Origin>,
+        ancestors: BTreeSet<usize>,
+    ) -> Loan {
+        let preserve_exclusive =
+            self.types.exclusive_reference(ty) || self.types.owns_borrowed_resource(ty);
+        self.loan_for_returned_origins(origins, preserve_exclusive, ancestors)
+    }
+
+    pub(super) fn loan_for_returned_origins(
+        &mut self,
+        origins: BTreeSet<Origin>,
+        preserve_exclusive: bool,
+        ancestors: BTreeSet<usize>,
+    ) -> Loan {
+        let mut origins: Vec<_> = origins.into_iter().collect();
+        if preserve_exclusive {
+            origins.sort_unstable_by(|a, b| {
+                (&a.root, &a.path, a.opaque, a.region_slot, a.shared).cmp(&(
+                    &b.root,
+                    &b.path,
+                    b.opaque,
+                    b.region_slot,
+                    b.shared,
+                ))
+            });
+            origins.dedup_by(|right, left| {
+                left.root == right.root
+                    && left.path == right.path
+                    && left.opaque == right.opaque
+                    && left.region_slot == right.region_slot
+            });
+            let mutable = origins.iter().any(|origin| !origin.shared);
+            self.loan_with_origins(origins, mutable, ancestors)
+        } else {
+            self.new_loan(origins, false, ancestors)
         }
     }
 
@@ -179,9 +229,7 @@ impl Checker<'_> {
                     ancestors.insert(loan.id);
                     ancestors.extend(loan.ancestors);
                 }
-                let mutable = self.types.exclusive_reference(expression.ty)
-                    || self.types.owns_resources(expression.ty);
-                self.new_loan(origins.into_iter().collect(), mutable, ancestors)
+                self.returned_loan(expression.ty, origins, ancestors)
             }
             ExpressionKind::DynamicCall { view, .. } => {
                 let mut origins = BTreeSet::new();
@@ -194,9 +242,7 @@ impl Checker<'_> {
                     ancestors.insert(loan.id);
                     ancestors.extend(loan.ancestors);
                 }
-                let mutable = self.types.exclusive_reference(expression.ty)
-                    || self.types.owns_resources(expression.ty);
-                self.new_loan(origins.into_iter().collect(), mutable, ancestors)
+                self.returned_loan(expression.ty, origins, ancestors)
             }
             ExpressionKind::Aggregate(values) => {
                 let loans = values
@@ -260,10 +306,7 @@ impl Checker<'_> {
             ancestors.insert(loan.id);
             ancestors.extend(loan.ancestors);
         }
-        let origins: Vec<_> = origins.into_iter().collect();
-        let mut combined = self.new_loan(Vec::new(), mutable, ancestors);
-        combined.origins = origins;
-        combined
+        self.loan_with_origins(origins.into_iter().collect(), mutable, ancestors)
     }
 
     pub(super) fn place_origins(&self, place: &Place) -> Vec<Origin> {

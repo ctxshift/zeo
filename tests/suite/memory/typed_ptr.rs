@@ -1,6 +1,130 @@
 use super::{MemoryExt, Workspace};
 
 #[test]
+fn raw_ref_rejects_interior_mutable_pointees() {
+    let ws = Workspace::new("zeo-raw-ref-interior");
+    let mut accepted = Vec::new();
+    for value in [
+        "intrinsic.cell.i32(1)",
+        "intrinsic.atomic.i32(1)",
+        "Wrapped { cell: intrinsic.cell.i32(1) }",
+    ] {
+        for (op, reference) in [("raw_ref", "&value"), ("raw_ref_mut", "&mut value")] {
+            let output = ws.emit(&format!("struct Wrapped {{ cell: CellI32 }} fn main() -> i32 {{ var value = {value}; unsafe {{ const ptr = intrinsic.mem.{op}({reference}); }} return 0; }}"));
+            if output.status.success() {
+                accepted.push((op, value));
+            } else {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert!(
+                    stderr.contains("plain copyable pointee"),
+                    "{op}({value}): {stderr}"
+                );
+            }
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "accepted interior-mutable pointees: {accepted:?}"
+    );
+}
+
+#[test]
+fn raw_ref_passes_native_stack_storage_to_a_c_out_parameter() {
+    let ws = Workspace::new("zeo-raw-ref");
+    let source = r"
+repr(C) struct Answer { value: i32, }
+extern C fn write_answer(output: RawPointer) -> void;
+fn main() -> i32 {
+    var output = Answer { value: 0 };
+    unsafe { write_answer(intrinsic.mem.raw_ref_mut(&mut output)); }
+    unsafe {
+        const ptr = intrinsic.mem.raw_ptr_from_raw(Answer, intrinsic.mem.raw_ref(&output));
+        return intrinsic.mem.raw_ptr_read(ptr).value;
+    }
+}
+";
+    let output = ws.emit(source);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    ws.write_file(
+        "driver.c",
+        r#"
+#include "output.c"
+void write_answer(uint8_t *output) {
+    struct { int32_t value; } answer = {42};
+    memcpy(output, &answer, sizeof(answer));
+}
+"#,
+    );
+    let executable = ws.join("driver.exe");
+    ws.compile_driver(&ws.join("driver.c"), &executable, true);
+    assert_eq!(
+        std::process::Command::new(executable)
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+}
+
+#[test]
+fn raw_ref_rejects_unchecked_or_non_plain_sources() {
+    let ws = Workspace::new("zeo-raw-ref-invalid");
+    for (body, diagnostic) in [
+        (
+            "var x = 1; const ptr = intrinsic.mem.raw_ref(&x);",
+            "require an unsafe block",
+        ),
+        (
+            "var x = 1; unsafe { const ptr = intrinsic.mem.raw_ref(&mut x); }",
+            "raw_ref requires &T",
+        ),
+        (
+            "var x = 1; unsafe { const ptr = intrinsic.mem.raw_ref_mut(&x); }",
+            "raw_ref_mut requires &mut T",
+        ),
+        (
+            "var x = Packed { value: 1 }; unsafe { const ptr = intrinsic.mem.raw_ref_mut(&mut x.value); }",
+            "packed",
+        ),
+        (
+            "var x = intrinsic.mem.heap(); unsafe { const ptr = intrinsic.mem.raw_ref(&x); } intrinsic.mem.end(move x);",
+            "plain copyable pointee",
+        ),
+        (
+            "const x = \"text\"; unsafe { const ptr = intrinsic.mem.raw_ref(&x); }",
+            "plain copyable pointee",
+        ),
+        (
+            "const x: Result<i32, i32> = Result.Ok(1); unsafe { const ptr = intrinsic.mem.raw_ref(&x); } _ = x;",
+            "plain copyable pointee",
+        ),
+        (
+            "var x: i32; unsafe { const ptr = intrinsic.mem.raw_ref_mut(&mut x); }",
+            "uninitialized",
+        ),
+        ("const value = intrinsic.comptime.eval(read());", "comptime"),
+    ] {
+        let output = ws.emit(&format!(
+            r"
+repr(C, packed) struct Packed {{ value: i32, }}
+fn read() -> u8 {{
+    const byte: u8 = 1;
+    unsafe {{ return intrinsic.mem.raw_read(intrinsic.mem.raw_ref(&byte), 0); }}
+}}
+fn main() -> i32 {{ {body} return 0; }}
+"
+        ));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{body}");
+        assert!(stderr.contains(diagnostic), "{body}: {stderr}");
+    }
+}
+
+#[test]
 fn typed_ptr_repr_c_read_write_offset_cast_and_raw_roundtrip() {
     let source = r"
     repr(C) struct Pair {

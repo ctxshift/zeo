@@ -549,6 +549,13 @@ impl Types {
         Ok(self.insert(&serde_json::to_vec(&shape).unwrap(), shape))
     }
 
+    pub fn find_result(&self, success: Type, error: Type) -> Option<Type> {
+        self.definitions.iter().find_map(|definition| {
+            let ty = Type::Aggregate(definition.key);
+            (self.result_parts(ty) == Some((success, error))).then_some(ty)
+        })
+    }
+
     pub fn result_parts(&self, ty: Type) -> Option<(Type, Type)> {
         if let Type::Aggregate(key) = ty
             && let Shape::Enumeration {
@@ -635,7 +642,7 @@ impl Types {
                 .iter()
                 .any(|field| self.exclusive_reference(field.ty)),
             Shape::Tuple(fields) => fields.iter().any(|ty| self.exclusive_reference(*ty)),
-            Shape::Array { element, .. } => self.exclusive_reference(*element),
+            Shape::Array { element, length } => *length > 0 && self.exclusive_reference(*element),
             Shape::Enumeration { variants, .. } => variants.iter().any(|variant| {
                 variant
                     .payload
@@ -810,6 +817,55 @@ impl Types {
             Shape::Closure(c) => c.captures.iter().any(|ty| self.owns_resources(*ty)),
             Shape::Memory(kind) => kind.owns(),
             Shape::Object { kind, .. } => kind.owns(),
+        }
+    }
+
+    pub fn owns_borrowed_resource(&self, ty: Type) -> bool {
+        let Type::Aggregate(key) = ty else {
+            return false;
+        };
+        match self.get(key) {
+            Shape::Record {
+                resource, fields, ..
+            } => {
+                (*resource && self.carries_borrow(ty))
+                    || fields
+                        .iter()
+                        .any(|field| self.owns_borrowed_resource(field.ty))
+            }
+            Shape::Tuple(fields) => fields.iter().any(|ty| self.owns_borrowed_resource(*ty)),
+            Shape::Array { element, length } => {
+                *length > 0 && self.owns_borrowed_resource(*element)
+            }
+            Shape::Enumeration { variants, .. } => variants.iter().any(|variant| {
+                variant
+                    .payload
+                    .is_some_and(|ty| self.owns_borrowed_resource(ty))
+            }),
+            Shape::Closure(closure) => closure
+                .captures
+                .iter()
+                .any(|ty| self.owns_borrowed_resource(*ty)),
+            Shape::Memory(kind) => kind.owns() && kind.borrows(),
+            Shape::Object { kind, .. } => kind.owns(),
+            Shape::Sync(kind) => matches!(
+                kind,
+                crate::sync::Kind::MutexGuard(_)
+                    | crate::sync::Kind::RwReadGuard(_)
+                    | crate::sync::Kind::RwWriteGuard(_)
+                    | crate::sync::Kind::ScopedThread(_)
+            ),
+            Shape::OwnedView(_) => true,
+            Shape::Task { .. } => self.owns_resources(ty) && self.carries_borrow(ty),
+            Shape::Reference { .. }
+            | Shape::Interior(_)
+            | Shape::HostOs(_)
+            | Shape::Net(_)
+            | Shape::Map { .. }
+            | Shape::Cancellation(_)
+            | Shape::Callback { .. }
+            | Shape::View(_)
+            | Shape::RawPtr(_) => false,
         }
     }
 

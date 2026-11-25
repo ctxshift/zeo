@@ -2,6 +2,433 @@ use crate::common::{self, Workspace};
 use std::process::Command;
 
 #[test]
+fn map_err_ignores_empty_exclusive_arrays_on_native_and_direct_wasm() {
+    let ws = Workspace::new("zeo-map-err-empty-exclusive-array");
+    let source = r"
+struct View<'a> {
+    shared: Slice<'a>,
+    exclusive: [SliceMut<'a>; LENGTH],
+}
+fn mixed<'a>(buffer: &'a mut Buffer, ok: bool) -> Result<View<'a>, SliceMut<'a>> {
+    if ok { return Result.Ok(View { SUCCESS }); }
+    return Result.Err(intrinsic.mem.slice_mut(move buffer));
+}
+fn consume_mut(error: SliceMut) -> i32 {
+    return intrinsic.num.assert_exact(i32, error[0]);
+}
+export C fn exercise() -> i32 {
+    var bytes: [u8; 8] = [0; 8];
+    var allocator = intrinsic.mem.fixed(&mut bytes);
+    defer intrinsic.mem.end(move allocator);
+    var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 1, 42);
+    defer intrinsic.mem.release(move buffer);
+    const mapped = mixed(&mut buffer, true).map_err(consume_mut);
+    const other = intrinsic.mem.slice(&buffer);
+    const observed = intrinsic.num.assert_exact(i32, other[0]);
+    match move mapped {
+        Result.Ok(view) => { if view.shared[0] == 42 { return observed; } }
+        Result.Err(error) => {}
+    }
+    return 1;
+}
+";
+    let nonempty = source.replace("LENGTH", "1").replace(
+        "SUCCESS",
+        r#"shared: b"*", exclusive: [intrinsic.mem.slice_mut(move buffer)]"#,
+    );
+    let native_source = |program| format!("{program}\nfn main() -> i32 {{ return exercise(); }}");
+    let output = common::zeo_bin()
+        .arg("check")
+        .arg(ws.source(&native_source(&nonempty)))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("access conflicts with a live borrow"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("const other = intrinsic.mem.slice(&buffer);"),
+        "{stderr}"
+    );
+
+    let empty = source.replace("LENGTH", "0").replace(
+        "SUCCESS",
+        "shared: intrinsic.mem.slice(&*buffer), exclusive: []",
+    );
+    let native = ws.source(&native_source(&empty));
+    let output = ws.build_program(&native);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(ws.run_exe().code(), Some(42));
+
+    let wasm = ws.join("program.wasm");
+    let output = common::zeo_bin()
+        .arg("build")
+        .arg(ws.source(&empty))
+        .arg("-o")
+        .arg(&wasm)
+        .args([
+            "--platform",
+            "wasm32-freestanding",
+            "--kind",
+            "shared-library",
+            "--backend",
+            "direct-wasm",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let engine = wasmi::Engine::default();
+    let module = wasmi::Module::new(&engine, &std::fs::read(wasm).unwrap()[..]).unwrap();
+    let mut store = wasmi::Store::new(&engine, ());
+    let instance = wasmi::Linker::new(&engine)
+        .instantiate_and_start(&mut store, &module)
+        .unwrap();
+    let exercise = instance
+        .get_typed_func::<(), i32>(&store, "exercise")
+        .unwrap();
+    assert_eq!(exercise.call(&mut store, ()).unwrap(), 42);
+}
+
+#[test]
+fn map_err_releases_consumed_exclusivity_when_the_error_owner_has_no_borrow() {
+    let ws = Workspace::new("zeo-map-err-ticket");
+    let source = r"
+resource struct Ticket { value: i32 }
+fn release(ticket: Ticket) -> void {
+    unsafe { intrinsic.ownership.assume_released(move ticket); }
+}
+fn mixed<'a>(buffer: &'a mut Buffer, ok: bool) -> Result<Slice<'a>, SliceMut<'a>> {
+    if ok { return Result.Ok(intrinsic.mem.slice(&*buffer)); }
+    return Result.Err(intrinsic.mem.slice_mut(move buffer));
+}
+fn make_ticket(error: SliceMut) -> Ticket {
+    return Ticket { value: intrinsic.num.assert_exact(i32, error[0]) };
+}
+fn exercise(ok: bool) -> i32 {
+    var bytes: [u8; 8] = [0; 8];
+    var allocator = intrinsic.mem.fixed(&mut bytes);
+    defer intrinsic.mem.end(move allocator);
+    var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 1, 42);
+    defer intrinsic.mem.release(move buffer);
+    const mapped = mixed(&mut buffer, ok).map_err(make_ticket);
+    const other = ACCESS;
+    const observed = intrinsic.num.assert_exact(i32, other[0]);
+    match move mapped {
+        Result.Ok(view) => { if view[0] == 42 { return observed; } }
+        Result.Err(ticket) => {
+            defer release(move ticket);
+            if ticket.value == 42 { return observed; }
+        }
+    }
+    return 1;
+}
+fn main() -> i32 {
+    if exercise(true) != 42 { return 1; }
+    return exercise(false);
+}
+";
+    let mutable_access = "intrinsic.mem.slice_mut(&mut buffer)";
+    let path = ws.source(&source.replace("ACCESS", mutable_access));
+    let output = common::zeo_bin().arg("check").arg(path).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("access conflicts with a live borrow"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!("const other = {mutable_access};")),
+        "{stderr}"
+    );
+
+    let path = ws.source(&source.replace("ACCESS", "intrinsic.mem.slice(&buffer)"));
+    let output = ws.build_program(&path);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(ws.run_exe().code(), Some(42));
+}
+
+#[test]
+fn borrowed_resource_owners_retain_exclusivity_through_calls_and_map_err() {
+    let ws = Workspace::new("zeo-map-err-borrowed-owner");
+    let source = r"
+resource struct Frame<'a> { lease: Slice<'a> }
+fn frame<'a>(buffer: &'a mut Buffer) -> Frame<'a> {
+    return Frame { lease: intrinsic.mem.slice(&*buffer) };
+}
+fn fallible<'a>(buffer: &'a mut Buffer) -> Result<Frame<'a>, i32> {
+    return Result.Ok(frame(move buffer));
+}
+fn pass(error: i32) -> i32 { return error; }
+fn release(value: Frame) -> void {
+    unsafe { intrinsic.ownership.assume_released(move value); }
+}
+fn main() -> i32 {
+    var bytes: [u8; 8] = [0; 8];
+    var allocator = intrinsic.mem.fixed(&mut bytes);
+    defer intrinsic.mem.end(move allocator);
+    var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 1, 42);
+    defer intrinsic.mem.release(move buffer);
+    const owner = CREATE;
+    const other = intrinsic.mem.slice(&buffer);
+    FINISH
+    return intrinsic.num.assert_exact(i32, other[0]);
+}
+";
+    for (create, finish) in [
+        ("frame(&mut buffer)", "release(move owner);"),
+        (
+            "fallible(&mut buffer).map_err(pass)",
+            "match move owner { Result.Ok(value) => { release(move value); } Result.Err(error) => {} }",
+        ),
+    ] {
+        let path = ws.source(&source.replace("CREATE", create).replace("FINISH", finish));
+        let output = common::zeo_bin().arg("check").arg(path).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{create}");
+        assert!(
+            stderr.contains("access conflicts with a live borrow"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("const other = intrinsic.mem.slice(&buffer);"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn map_err_keeps_only_the_borrow_permissions_of_the_mapped_result() {
+    let ws = Workspace::new("zeo-map-err-slice-loans");
+    let source = r"
+fn mixed<'a>(buffer: &'a mut Buffer, ok: bool) -> Result<Slice<'a>, SliceMut<'a>> {
+    if ok { return Result.Ok(intrinsic.mem.slice(&*buffer)); }
+    return Result.Err(intrinsic.mem.slice_mut(move buffer));
+}
+fn exclusive<'a>(buffer: &'a mut Buffer) -> Result<SliceMut<'a>, i32> {
+    return Result.Ok(intrinsic.mem.slice_mut(move buffer));
+}
+fn consume_mut(error: SliceMut) -> i32 { return intrinsic.num.assert_exact(i32, error[0]); }
+fn map_i32(error: i32) -> i32 { return error; }
+fn main() -> i32 {
+    var bytes: [u8; 8] = [0; 8];
+    var allocator = intrinsic.mem.fixed(&mut bytes);
+    defer intrinsic.mem.end(move allocator);
+    var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 1, 42);
+    defer intrinsic.mem.release(move buffer);
+    const mapped = MAPPED;
+    const other = OTHER;
+    const observed = intrinsic.num.assert_exact(i32, other[0]);
+    match move mapped {
+        Result.Ok(view) => {
+            if view[0] == 42 { return observed; }
+        }
+        Result.Err(error) => {}
+    }
+    return 1;
+}
+";
+    let shared = "mixed(&mut buffer, true).map_err(consume_mut)";
+    let read = "intrinsic.mem.slice(&buffer)";
+    for (mapped, other) in [
+        (shared, "intrinsic.mem.slice_mut(&mut buffer)"),
+        ("exclusive(&mut buffer).map_err(map_i32)", read),
+    ] {
+        let path = ws.source(&source.replace("MAPPED", mapped).replace("OTHER", other));
+        let output = common::zeo_bin().arg("check").arg(path).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{mapped}; {other}");
+        assert!(
+            stderr.contains("access conflicts with a live borrow"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("const other = {other};")),
+            "{stderr}"
+        );
+    }
+    let path = ws.source(&source.replace("MAPPED", shared).replace("OTHER", read));
+    let output = ws.build_program(&path);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(ws.run_exe().code(), Some(42));
+}
+
+#[test]
+fn map_err_uses_the_replacement_error_lifetime() {
+    let ws = Workspace::new("zeo-map-err-lifetime");
+    let source = r#"
+fn wrapped<'a>(view: Text<'a>) -> Result<i32, Text<'a>> { return Result.Err(view); }
+fn to_static<'a>(error: Text<'a>) -> Text<'static> { return "replacement"; }
+fn pass_through<'a>(error: Text<'a>) -> Text<'a> { return error; }
+fn mapped() -> Result<i32, Text<'static>> {
+    const bytes: [u8; 1] = [65];
+    match intrinsic.text.validate(&bytes) {
+        Result.Ok(view) => { return wrapped(view).map_err(MAPPER); }
+        Result.Err(error) => { return Result.Err("invalid"); }
+    }
+}
+fn main() -> i32 {
+    match mapped() {
+        Result.Err(text) => { if intrinsic.text.equals(text, "replacement") { return 42; } }
+        Result.Ok(value) => {}
+    }
+    return 1;
+}
+"#;
+    let path = ws.source(&source.replace("MAPPER", "pass_through"));
+    let output = common::zeo_bin().arg("check").arg(path).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("returned borrow is not justified"),
+        "{stderr}"
+    );
+    let path = ws.source(&source.replace("MAPPER", "to_static"));
+    let output = ws.build_program(&path);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(ws.run_exe().code(), Some(42));
+}
+
+#[test]
+fn map_err_resolves_imported_mapper_and_transfers_owners() {
+    let ws = Workspace::new("zeo-map-err");
+    ws.write_file(
+        "app/helper/helper.zeo",
+        "pub fn map_err(code: i32) -> u8 { return intrinsic.num.assert_exact(u8, code + 2); }",
+    );
+    ws.write_file(
+        "app/main.zeo",
+        r#"
+use helper;
+resource struct Ticket { number: i32 }
+fn release(ticket: Ticket) -> void {
+    unsafe { intrinsic.ownership.assume_released(move ticket); }
+}
+fn ticket(ok: bool) -> Result<Ticket, i32> {
+    if ok { return Result.Ok(Ticket { number: 42 }); }
+    return Result.Err(40);
+}
+fn work(ok: bool) -> Result<i32, u8> {
+    const pending = ticket(ok);
+    const owner = try (move pending).map_err(helper.map_err);
+    defer release(move owner);
+    return Result.Ok(owner.number);
+}
+fn borrow_error<'a>(input: Text<'a>) -> Result<i32, Text<'a>> {
+    return Result.Err(input);
+}
+fn keep_error<'a>(error: Text<'a>) -> Slice<'a> { return intrinsic.text.bytes(error); }
+struct Custom { zero: i32 }
+impl Custom {
+    fn map_err(self: &Self, x: i32) -> i32 { return self.zero + x; }
+}
+fn main() -> i32 {
+    match borrow_error("error").map_err(keep_error) {
+        Result.Err(error) => { if error[0] != b'e' { return 4; } }
+        _ => { return 5; }
+    }
+    match work(false) {
+        Result.Err(code) => { if code != 42 { return 1; } }
+        _ => { return 2; }
+    }
+    match work(true) {
+        Result.Ok(code) => {
+            const custom = Custom { zero: 0 };
+            return custom.map_err(code);
+        }
+        _ => { return 3; }
+    }
+}
+"#,
+    );
+    let output = ws.build_program(&ws.join("app"));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(ws.run_exe().code(), Some(42));
+}
+
+#[test]
+fn map_err_rejects_invalid_mappers_and_unhandled_results() {
+    let ws = Workspace::new("zeo-map-err-invalid");
+    for (body, message) in [
+        ("operation().map_err(convert);", "Result must be handled"),
+        ("_ = operation().map_err();", "expects one mapper"),
+        (
+            "_ = operation().map_err(no_args);",
+            "one argument of type i32",
+        ),
+        (
+            "_ = operation().map_err(wrong_type);",
+            "one argument of type i32",
+        ),
+        (
+            "const result: Result<i32, u32> = operation().map_err(wrong_return); _ = result;",
+            "expected Result",
+        ),
+        ("_ = operation().map_err(background);", "synchronous mapper"),
+        (
+            "_ = operation().map_err(foreign);",
+            "requires an unsafe block",
+        ),
+        (
+            "const convert = 1; _ = operation().map_err(convert);",
+            "visible function name",
+        ),
+        (
+            "const number = 0; _ = number.map_err(convert);",
+            "no visible method 'map_err'",
+        ),
+        (
+            "_ = intrinsic.comptime.eval(at_compile_time());",
+            "comptime",
+        ),
+    ] {
+        let path = ws.source(&format!(r"
+fn operation() -> Result<i32, i32> {{ return Result.Err(1); }}
+fn convert(error: i32) -> u32 {{ return 1; }}
+fn no_args() -> u32 {{ return 1; }}
+fn wrong_type(error: u32) -> u32 {{ return 1; }}
+fn wrong_return(error: i32) -> i32 {{ return 1; }}
+async fn background(error: i32) -> u32 {{ return 1; }}
+extern C fn foreign(error: i32) -> u32;
+fn at_compile_time() -> i32 {{
+    match operation().map_err(convert) {{ Result.Ok(value) => return value, Result.Err(code) => return 0, }}
+}}
+fn check_test() -> Result<i32, u32> {{ {body} return Result.Ok(0); }}
+fn main() -> i32 {{ return 0; }}
+"));
+        let output = common::zeo_bin().arg("check").arg(path).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{body}");
+        assert!(stderr.contains(message), "{body}: {stderr}");
+    }
+}
+
+#[test]
 fn runs_result_cleanup_on_every_structured_exit() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(r"

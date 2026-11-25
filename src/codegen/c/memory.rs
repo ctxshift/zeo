@@ -195,7 +195,9 @@ impl Emitter<'_> {
                 self.line(&format!("{first}[{}] = {};", values[1], values[2]));
                 String::new()
             }
-            Op::RawFromAddr => self.temporary(ty, &format!("(uint8_t *){first}")),
+            Op::RawFromAddr | Op::RawRef | Op::RawRefMut => {
+                self.temporary(ty, &format!("(uint8_t *){first}"))
+            }
             Op::RawAddr | Op::RawPtrAddr => self.temporary(ty, &format!("(uintptr_t){first}")),
             Op::RawReadUsize => {
                 self.temporary(ty, &format!("zeo_raw_read_usize({first}, {})", values[1]))

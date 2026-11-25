@@ -144,4 +144,6 @@ pub enum Operation {
     IndexOf,
     Compare,
     Fill,
+    RawRef,
+    RawRefMut,
 }
