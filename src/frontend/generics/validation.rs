@@ -213,7 +213,7 @@ impl Expansion {
                     &env,
                     &abstracted.project,
                     *file,
-                );
+                )?;
                 abstracted.check_type_bounds_only(*file, &target_ty_expr, &env)?;
                 rewrite::substitute_abstract_values_in(&mut target_ty_expr, &env);
                 let target_ty =

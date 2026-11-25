@@ -873,7 +873,7 @@ fn small_c_string_moves_inline_bytes_and_releases_spills_across_units() {
     let ws = Workspace::new("zeo-small-c-string");
     ws.write_file(
         "app/factory/factory.zeo",
-        r"
+        r#"
 const INLINE_CAPACITY: usize = 4;
 
 pub fn exact<'a>(heap: &'a HeapAllocator, value: Text) -> Result<SmallCString<'a, INLINE_CAPACITY>, TextError> {
@@ -881,9 +881,15 @@ pub fn exact<'a>(heap: &'a HeapAllocator, value: Text) -> Result<SmallCString<'a
 }
 
 pub fn generic<'a, const N: usize>(heap: &'a HeapAllocator, value: Text) -> Result<SmallCString<'a, N>, TextError> {
-    return intrinsic.text.c_string_small(N, heap, value);
+    return intrinsic.text.c_string_small((N + 0), heap, value);
 }
-",
+
+pub fn doubled<const N: usize>(heap: &HeapAllocator, value: Text) -> Result<bool, TextError> {
+    const owner = try intrinsic.text.c_string_small(comptime if N > 0 { N * 2 } else { 1 }, heap, value);
+    defer intrinsic.text.release(move owner);
+    return Result.Ok(intrinsic.mem.slices_equal(intrinsic.text.c_bytes(&owner), b"abcdefg\0"));
+}
+"#,
     );
     ws.write_file(
         "app/dispose/dispose.zeo",
@@ -951,6 +957,7 @@ fn exercise() -> Result<i32, TextError> {
             }
         }
     }
+    if !(try factory.doubled::<comptime 4>(&heap, "abcdefg")) { return Result.Ok(11); }
     @LEGACY@
     return Result.Ok(42);
 }
@@ -1067,5 +1074,76 @@ fn small_c_string_requires_valid_capacity_and_linear_ownership() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(!output.status.success(), "{declaration} {body}");
         assert!(stderr.contains(message), "{declaration} {body}: {stderr}");
+    }
+}
+
+#[test]
+fn small_c_string_rejects_non_usize_capacity_types_and_runtime_expressions() {
+    let ws = Workspace::new("zeo-small-c-string-capacity-types");
+    for (source, message) in [
+        (
+            r#"const N: i32 = 4;
+fn make<'a>(heap: &'a HeapAllocator) -> Result<SmallCString<'a, N>, TextError> {
+    return intrinsic.text.c_string_small(heap, "a");
+}"#,
+            "SmallCString capacity must have type usize",
+        ),
+        (
+            r#"fn check(heap: &HeapAllocator) -> Result<void, TextError> {
+    const N: i32 = 4;
+    const result: Result<SmallCString<N>, TextError> = intrinsic.text.c_string_small(heap, "a");
+    const owner = try move result;
+    intrinsic.text.release(move owner);
+    return Result.Ok();
+}"#,
+            "SmallCString capacity must have type usize",
+        ),
+        (
+            r#"fn make<'a, const N: u8>(heap: &'a HeapAllocator) -> Result<SmallCString<'a, N>, TextError> {
+    return intrinsic.text.c_string_small(heap, "a");
+}"#,
+            "SmallCString capacity must have type usize",
+        ),
+        (
+            r#"const N: i32 = 4;
+fn make<'a>(heap: &'a HeapAllocator) -> Result<SmallCString<'a, 4>, TextError> {
+    return intrinsic.text.c_string_small(N, heap, "a");
+}"#,
+            "expected usize, found i32",
+        ),
+        (
+            r#"fn make<'a>(heap: &'a HeapAllocator) -> Result<SmallCString<'a, 4>, TextError> {
+    const N: i32 = 4;
+    return intrinsic.text.c_string_small(N, heap, "a");
+}"#,
+            "expected usize, found i32",
+        ),
+        (
+            r#"fn make<'a, const N: u8>(heap: &'a HeapAllocator) -> Result<SmallCString<'a, 4>, TextError> {
+    return intrinsic.text.c_string_small(N, heap, "a");
+}"#,
+            "expected usize, found u8",
+        ),
+        (
+            r#"fn make<'a, const M: i32>(heap: &'a HeapAllocator) -> Result<SmallCString<'a, 4>, TextError> {
+    return intrinsic.text.c_string_small(M + 0, heap, "a");
+}"#,
+            "expected usize, found i32",
+        ),
+        (
+            r#"fn make<'a>(heap: &'a HeapAllocator, runtime_n: usize) -> Result<SmallCString<'a, 4>, TextError> {
+    return intrinsic.text.c_string_small(runtime_n + 0, heap, "a");
+}"#,
+            "text.c_string_small capacity must be a compile-time usize",
+        ),
+    ] {
+        let output = ws.compile(
+            &format!("{source}\nfn main() -> i32 {{ return 0; }}"),
+            false,
+            true,
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{source}");
+        assert!(stderr.contains(message), "{source}\n{stderr}");
     }
 }

@@ -318,11 +318,11 @@ impl Expansion {
                 ));
             }
             let mut required = method.clone();
-            rewrite::signature(&mut required, &env, &self.project, contract.file);
+            rewrite::signature(&mut required, &env, &self.project, contract.file)?;
             if from_impl {
                 self.rewrite_signature(owner, &mut actual, &sig_env)?;
             } else {
-                rewrite::signature(&mut actual, &env, &self.project, owner);
+                rewrite::signature(&mut actual, &env, &self.project, owner)?;
             }
             let signature = |types: &mut Types, owner, function: &Function| -> Result<Vec<Type>> {
                 function

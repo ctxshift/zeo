@@ -262,18 +262,27 @@ impl Types {
                         }
                     };
                     let pointer_bits = project.settings.pointer_bits;
-                    let value = Self::resolve_comptime_type_arg(
-                        project,
-                        file,
-                        capacity,
-                        Type::parse(
-                            &Token {
-                                text: "usize".into(),
-                                ..capacity.token.clone()
-                            },
-                            pointer_bits,
-                        )?,
+                    let usize_ty = Type::parse(
+                        &Token {
+                            text: "usize".into(),
+                            ..capacity.token.clone()
+                        },
+                        pointer_bits,
                     )?;
+                    let value = if matches!(capacity.kind, TypeKind::Name)
+                        && let Some(constant) =
+                            crate::constants::lookup(project, file, &capacity.token)?
+                    {
+                        if constant.ty != crate::constants::Kind::Scalar(usize_ty) {
+                            return Err(Diagnostic::new(
+                                capacity.token.offset,
+                                "SmallCString capacity must have type usize",
+                            ));
+                        }
+                        constant.integer(capacity.token.offset)?
+                    } else {
+                        Self::resolve_comptime_type_arg(project, file, capacity, usize_ty)?
+                    };
                     let size =
                         crate::constants::integer_length(&value, &capacity.token, pointer_bits)?;
                     return self.small_c_string(size, &capacity.token);

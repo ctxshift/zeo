@@ -280,7 +280,7 @@ impl Expansion {
                         }
                         P::Value(param_name, param_ty_expr) => {
                             let mut param_ty = param_ty_expr.clone();
-                            rewrite::ty(&mut param_ty, &child_env, &self.project, decl_file);
+                            rewrite::ty(&mut param_ty, &child_env, &self.project, decl_file)?;
                             let expected_ty =
                                 self.types.resolve(&self.project, decl_file, &param_ty)?;
                             if !matches!(expected_ty, Type::Bool | Type::Integer(_)) {
@@ -341,7 +341,7 @@ impl Expansion {
                             &child_env,
                             &self.project,
                             decl_file,
-                        );
+                        )?;
                         self.check_type_bounds_with_impls(
                             decl_file,
                             &body_ty,

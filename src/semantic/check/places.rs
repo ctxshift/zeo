@@ -447,8 +447,14 @@ impl Checker<'_> {
             {
                 if let Some(capacity) = arguments.last_mut()
                     && matches!(capacity.kind, syntax::TypeKind::Name)
-                    && self.lookup(&capacity.token).is_some()
+                    && let Some(binding) = self.lookup(&capacity.token)
                 {
+                    if binding.ty != super::memory::index_type(self.project.settings.pointer_bits) {
+                        return Err(Diagnostic::new(
+                            capacity.token.offset,
+                            "SmallCString capacity must have type usize",
+                        ));
+                    }
                     capacity.token.text = self.constant_length(&capacity.token)?.to_string();
                 }
             }

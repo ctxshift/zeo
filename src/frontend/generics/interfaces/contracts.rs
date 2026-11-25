@@ -90,7 +90,7 @@ impl Expansion {
         }
         for method in &contract.declaration.methods {
             let mut required = method.clone();
-            rewrite::signature(&mut required, &env, &self.project, file);
+            rewrite::signature(&mut required, &env, &self.project, file)?;
             required.name.text = format!("$require_{identity}_{}", method.name.text);
             required.signature_only = true;
             required.visibility = Visibility::Public;
