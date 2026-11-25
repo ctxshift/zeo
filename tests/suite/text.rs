@@ -1887,3 +1887,35 @@ fn main() -> i32 { return 42; }
         "{stderr}"
     );
 }
+
+#[test]
+fn small_c_string_retains_borrow_from_one_sided_deferred_branch() {
+    let ws = Workspace::new("zeo-small-c-string-deferred-owner");
+    ws.run(
+        r#"
+fn verify<const N: usize>(heap: &HeapAllocator) -> Result<bool, TextError> {
+    const CAP: usize = N - 1;
+    const owner_res = comptime if CAP <= 2 {
+        const t = missing::<i32>();
+        t
+    } else {
+        intrinsic.text.c_string_small(N, heap, "a")
+    };
+    const owner = try move owner_res;
+    const equal = intrinsic.mem.slices_equal(intrinsic.text.c_bytes(&owner), b"a\0");
+    intrinsic.text.release(move owner);
+    return Result.Ok(equal);
+}
+
+fn main() -> i32 {
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    match verify::<comptime 6>(&heap) {
+        Result.Ok(equal) => { if equal { return 42; } return 1; }
+        Result.Err(_) => return 2,
+    }
+}
+"#,
+        true,
+    );
+}

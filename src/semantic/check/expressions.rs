@@ -564,14 +564,7 @@ impl Checker<'_> {
                                 diverges,
                             },
                         };
-                        return Ok(if diverges && self.types.carries_borrow(ty) {
-                            let mutable =
-                                self.types.exclusive_reference(ty) || self.types.owns_resources(ty);
-                            let loan = self.new_loan(Vec::new(), mutable, BTreeSet::new());
-                            self.attach_loan(result, loan)
-                        } else {
-                            result
-                        });
+                        return self.reference_value(result);
                     }
                 }
                 let before = self.flow.clone();
