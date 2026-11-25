@@ -8,22 +8,13 @@ impl Checker<'_> {
         name: &str,
         args: &[syntax::Expression],
         token: &Token,
+        expected: Option<Type>,
     ) -> Result<Expression> {
-        let arity = if matches!(
-            name,
-            "copy"
-                | "c_string"
-                | "copy_heap"
-                | "c_string_heap"
-                | "equals"
-                | "starts_with"
-                | "ends_with"
-                | "find"
-                | "find_byte"
-        ) {
-            2
-        } else {
-            1
+        let arity = match name {
+            "c_string_small" if args.len() == 3 => 3,
+            "copy" | "c_string" | "copy_heap" | "c_string_heap" | "c_string_into" | "equals"
+            | "starts_with" | "ends_with" | "find" | "find_byte" | "c_string_small" => 2,
+            _ => 1,
         };
         if args.len() != arity {
             return Err(Diagnostic::new(
@@ -106,35 +97,132 @@ impl Checker<'_> {
                     self.types.result(owner, error, token)?,
                 )
             }
-            "view" | "c_bytes" | "c_ptr" => {
-                values.push(self.memory_reference(
-                    &args[0],
-                    if name == "view" {
-                        Kind::String
-                    } else {
-                        Kind::CString
-                    },
-                    false,
-                )?);
-                match name {
-                    "view" => (Op::View, text),
-                    "c_bytes" => (Op::CBytes, self.types.memory(Kind::Slice)),
-                    _ => (Op::CPointer, self.types.memory(Kind::RawPointer)),
+            "c_string_into" => {
+                let destination = self.expression(&args[0])?;
+                let invalid_destination = || {
+                    Diagnostic::new(
+                        args[0].token.offset,
+                        "text.c_string_into requires &mut [u8; N] or &mut SliceMut",
+                    )
+                };
+                let Some((inner, true)) = self.types.reference_parts(destination.ty) else {
+                    return Err(invalid_destination());
+                };
+                let length = if self.types.memory_kind(inner) == Some(Kind::SliceMut) {
+                    None
+                } else {
+                    let (element, length) = self
+                        .array_element(inner, token)
+                        .map_err(|_| invalid_destination())?;
+                    if element
+                        != Type::parse(
+                            &Token {
+                                text: "u8".into(),
+                                ..token.clone()
+                            },
+                            self.project.settings.pointer_bits,
+                        )?
+                    {
+                        return Err(invalid_destination());
+                    }
+                    Some(length)
+                };
+                values.push(destination);
+                let input = self.expression(&args[1])?;
+                self.require(input.ty, text, args[1].span())?;
+                values.push(input);
+                let output = self.types.memory(Kind::Slice);
+                let error = self.types.text_error();
+                (
+                    Op::CStringInto(length),
+                    self.types.result(output, error, token)?,
+                )
+            }
+            "c_string_small" => {
+                let error = self.types.text_error();
+                let offset = args.len() - 2;
+                let capacity = if offset == 1 {
+                    let checked = self.memory_number(&args[0], "usize")?;
+                    let Some(crate::constants::Data::Integer(capacity)) =
+                        crate::constants::checked(&checked, &self.constant_values)
+                    else {
+                        return Err(Diagnostic::new(
+                            args[0].token.offset,
+                            "text.c_string_small capacity must be a compile-time usize",
+                        ));
+                    };
+                    crate::constants::integer_length(
+                        &capacity.to_string(),
+                        &args[0].token,
+                        self.project.settings.pointer_bits,
+                    )?
+                } else {
+                    expected
+                        .and_then(|ty| self.types.result_parts(ty))
+                        .filter(|(_, err)| *err == error)
+                        .and_then(|(value, _)| self.types.small_c_string_capacity(value))
+                        .ok_or_else(|| Diagnostic::new(
+                            token.offset,
+                            "text.c_string_small requires a capacity argument or an expected Result<SmallCString<N>, TextError>",
+                        ))?
+                };
+                let owner = self.types.small_c_string(capacity, &args[0].token)?;
+                values.push(self.memory_reference(&args[offset], Kind::HeapAllocator, false)?);
+                let input = self.expression(&args[offset + 1])?;
+                self.require(input.ty, text, args[offset + 1].span())?;
+                values.push(input);
+                (
+                    Op::SmallCopy(capacity),
+                    self.types.result(owner, error, token)?,
+                )
+            }
+            "view" => {
+                values.push(self.memory_reference(&args[0], Kind::String, false)?);
+                (Op::View, text)
+            }
+            "c_bytes" | "c_ptr" => {
+                let input = self.expression(&args[0])?;
+                let small = match self.types.reference_parts(input.ty) {
+                    Some((inner, false)) if self.types.small_c_string_capacity(inner).is_some() => {
+                        true
+                    }
+                    Some((inner, false))
+                        if self.types.memory_kind(inner) == Some(Kind::CString) =>
+                    {
+                        false
+                    }
+                    _ => {
+                        return Err(Diagnostic::new(
+                            args[0].token.offset,
+                            "expected &CString or &SmallCString<N>",
+                        ));
+                    }
+                };
+                values.push(input);
+                match (name, small) {
+                    ("c_bytes", false) => (Op::CBytes, self.types.memory(Kind::Slice)),
+                    ("c_bytes", true) => (Op::SmallCBytes, self.types.memory(Kind::Slice)),
+                    (_, false) => (Op::CPointer, self.types.memory(Kind::RawPointer)),
+                    (_, true) => (Op::SmallCPointer, self.types.memory(Kind::RawPointer)),
                 }
             }
             "release" => {
                 let input = self.expression(&args[0])?;
-                if !matches!(
+                let op = if self.types.small_c_string_capacity(input.ty).is_some() {
+                    Op::SmallRelease
+                } else if matches!(
                     self.types.memory_kind(input.ty),
                     Some(Kind::String | Kind::CString)
                 ) {
+                    Op::Release
+                } else {
                     return Err(Diagnostic::new(
                         token.offset,
                         "text.release requires an owned string",
                     ));
-                }
+                };
                 values.push(input);
-                (Op::Release, Type::Void)
+                (op, Type::Void)
             }
             "equals" | "starts_with" | "ends_with" | "find" | "find_byte" => {
                 let a = self.expression(&args[0])?;
@@ -196,8 +284,14 @@ impl Checker<'_> {
             let source = self
                 .reference_origin(&values[0])
                 .expect("text storage origin");
-            let mutable = !matches!(op, Op::CopyHeap { .. }) && self.types.owns_resources(ty);
-            Some(self.combine_loans(vec![source], mutable))
+            let mutable = !matches!(op, Op::CopyHeap { .. } | Op::SmallCopy(_))
+                && self.types.owns_resources(ty);
+            let loan = self.combine_loans(vec![source], mutable);
+            Some(if matches!(op, Op::CStringInto(_)) {
+                self.payload_loan(loan, ty)
+            } else {
+                loan
+            })
         } else {
             None
         };

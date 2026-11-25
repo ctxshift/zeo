@@ -64,6 +64,7 @@ impl Checker<'_> {
                 operation,
                 arguments,
                 &callee.token,
+                expected,
             )?));
         }
         if let Some((namespace, operation)) = intrinsic.split_once('.')

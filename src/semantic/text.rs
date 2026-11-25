@@ -19,4 +19,9 @@ pub enum Operation {
     Find,
     FindByte,
     CopyHeap { terminated: bool },
+    CStringInto(Option<usize>),
+    SmallCopy(usize),
+    SmallCPointer,
+    SmallCBytes,
+    SmallRelease,
 }

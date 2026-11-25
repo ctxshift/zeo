@@ -40,6 +40,7 @@ pub(super) struct Features {
     pub(super) text: bool,
     pub(super) text_heap: bool,
     pub(super) text_release: bool,
+    pub(super) small_text_release: bool,
     pub(super) utf8: bool,
     pub(super) ascii: bool,
     pub(super) search: bool,
@@ -135,6 +136,11 @@ impl Features {
                     .collect(),
                 crate::aggregate::Shape::Callback { parameters, result } => {
                     parameters.iter().copied().chain([*result]).collect()
+                }
+                crate::aggregate::Shape::SmallCString(_) => {
+                    self.memory = true;
+                    self.indices = true;
+                    vec![]
                 }
                 crate::aggregate::Shape::Object { kind, element } => {
                     self.memory = true;
@@ -623,7 +629,7 @@ pub fn emit(
         if features.heap { emitter.output.push_str(include_str!("../runtime/heap.c")); }
         if features.map { emitter.output.push_str(include_str!("../runtime/map.c")); }
         if features.buffer_ops { emitter.output.push_str(include_str!("../runtime/buffer.c")); }
-        if features.buffer_ops || (features.text_release && program_uses_heap_text) { emitter.output.push_str(include_str!("../runtime/release.c")); }
+        if features.buffer_ops || features.small_text_release || (features.text_release && program_uses_heap_text) { emitter.output.push_str(include_str!("../runtime/release.c")); }
         if features.decimal {
             let helper = match &decimal {
                 Some(code) => code,
@@ -1080,9 +1086,12 @@ fn collect_expression(
                 crate::memory::Operation::Text(crate::text::Operation::Validate(_))
             );
             if let crate::memory::Operation::Text(op) = op {
-                features.text |= matches!(op, crate::text::Operation::Copy { .. });
-                features.text_heap |= matches!(op, crate::text::Operation::CopyHeap { .. });
-                features.text_release |= matches!(op, crate::text::Operation::Release);
+                use crate::text::Operation as Text;
+                features.search |= matches!(op, Text::CStringInto(_) | Text::SmallCopy(_));
+                features.text |= matches!(op, Text::Copy { .. } | Text::CStringInto(_));
+                features.text_heap |= matches!(op, Text::CopyHeap { .. } | Text::SmallCopy(_));
+                features.text_release |= matches!(op, Text::Release);
+                features.small_text_release |= matches!(op, Text::SmallRelease);
             }
             features.map |= matches!(op, crate::memory::Operation::Map(_));
             features.heap |= matches!(

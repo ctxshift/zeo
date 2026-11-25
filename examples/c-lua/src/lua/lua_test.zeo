@@ -283,3 +283,14 @@ test "translates syntax, runtime, type, and argument errors cleanly" {
     try testing.expect(LuaState.top(&vm) == 0);
     return Result.Ok;
 }
+
+test "reads and writes a Lua global beyond the inline name capacity" {
+    var vm = try LuaState.new().map_err(lua_test_error);
+    defer LuaState.close(move vm);
+
+    const name = "test_global_with_a_long_name_that_exceeds_the_inline_capacity_and_must_survive_the_heap_spill_when_the_wrapper_passes_it_to_lua_for_both_writing_and_reading";
+    try testing.expect(intrinsic.text.len(name) > LUA_NAME_STACK_CAPACITY);
+    try LuaState.set_global_i64(&mut vm, name, 42).map_err(lua_test_error);
+    const value = try LuaState.get_global_i64(&mut vm, name).map_err(lua_test_error);
+    try testing.expect(value == 42);
+}

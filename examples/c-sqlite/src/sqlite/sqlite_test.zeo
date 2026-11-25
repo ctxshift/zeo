@@ -336,3 +336,27 @@ test "invokes Zeo progress callback and interrupts over-budget queries" {
     try testing.expect(Database.progress_ticks(&db) == 0);
     return Result.Ok;
 }
+
+test "executes SQL beyond the inline C string capacity" {
+    var db = try Database.open_in_memory().map_err(sqlite_test_error);
+    defer {
+        _ = Database.close(move db);
+    }
+    try Database.exec(&mut db, "CREATE TABLE samples (value INTEGER);").map_err(sqlite_test_error);
+
+    const sql = "/* This comment makes the statement exceed the inline SQL capacity. SQLite must still execute the INSERT and the subsequent SELECT must observe the inserted row. The long comment goes before the INSERT so truncation cannot accidentally execute the statement before returning control to the caller. */ INSERT INTO samples VALUES (42);";
+    try testing.expect(intrinsic.text.len(sql) > SQL_STACK_CAPACITY);
+    try Database.exec(&mut db, sql).map_err(sqlite_test_error);
+
+    var query = try Database.prepare(&mut db, "SELECT value FROM samples;").map_err(sqlite_test_error);
+    defer {
+        _ = Statement.finalize(move query);
+    }
+    match try Statement.step(&mut query).map_err(sqlite_test_error) {
+        StepStatus.Row => {
+        }
+        StepStatus.Done => { return Result.Err(1); }
+    }
+    const value = try Statement.column_i64(&query, 0).map_err(sqlite_test_error);
+    try testing.expect(value == 42);
+}

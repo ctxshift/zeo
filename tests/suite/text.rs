@@ -220,37 +220,39 @@ export C fn exercise() -> i32 {{
 "
             ),
         );
-        let artifact = ws.join("app.wasm");
-        let output = common::zeo_bin()
-            .arg("build")
-            .arg(ws.join("app"))
-            .arg("-o")
-            .arg(&artifact)
-            .args([
-                "--platform",
-                "wasm32-freestanding",
-                "--kind",
-                "shared-library",
-            ])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let engine = wasmi::Engine::default();
-        let module = wasmi::Module::new(&engine, &std::fs::read(artifact).unwrap()[..]).unwrap();
-        assert_eq!(module.imports().count(), 0);
-        let mut store = wasmi::Store::new(&engine, ());
-        let instance = wasmi::Linker::new(&engine)
-            .instantiate_and_start(&mut store, &module)
-            .unwrap();
-        let exercise = instance
-            .get_typed_func::<(), i32>(&store, "exercise")
-            .unwrap();
-        assert_eq!(exercise.call(&mut store, ()).unwrap(), 42);
+        assert_freestanding_text_result(&ws, "exercise");
     }
+}
+
+fn assert_freestanding_text_result(ws: &Workspace, export: &str) {
+    let artifact = ws.join("app.wasm");
+    let output = common::zeo_bin()
+        .arg("build")
+        .arg(ws.join("app"))
+        .arg("-o")
+        .arg(&artifact)
+        .args([
+            "--platform",
+            "wasm32-freestanding",
+            "--kind",
+            "shared-library",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let engine = wasmi::Engine::default();
+    let module = wasmi::Module::new(&engine, &std::fs::read(artifact).unwrap()[..]).unwrap();
+    assert_eq!(module.imports().count(), 0);
+    let mut store = wasmi::Store::new(&engine, ());
+    let instance = wasmi::Linker::new(&engine)
+        .instantiate_and_start(&mut store, &module)
+        .unwrap();
+    let exercise = instance.get_typed_func::<(), i32>(&store, export).unwrap();
+    assert_eq!(exercise.call(&mut store, ()).unwrap(), 42);
 }
 
 #[test]
@@ -715,4 +717,355 @@ fn text_search_returns_utf8_byte_offsets() {
     let workspace = Workspace::new("zeo-text-search");
     workspace.run(source, true);
     workspace.run(source, false);
+}
+
+#[test]
+fn c_string_into_writes_only_the_terminated_prefix() {
+    let ws = Workspace::new("zeo-c-string-into");
+    ws.run(
+        r#"
+const CAPACITY: usize = 4;
+
+fn error_code(error: TextError) -> i32 {
+    match error {
+        TextError.InvalidUtf8 => return 1,
+        TextError.EmbeddedZero => return 2,
+        TextError.OutOfMemory => return 3,
+    }
+}
+
+fn expect_error(result: Result<Slice, TextError>, expected: TextError) -> bool {
+    match result {
+        Result.Ok(_) => return false,
+        Result.Err(error) => return error_code(error) == error_code(expected),
+    }
+}
+
+fn exercise() -> Result<i32, TextError> {
+    var storage: [u8; CAPACITY] = [b'x'; CAPACITY];
+    {
+        const bytes = try intrinsic.text.c_string_into(&mut storage, "");
+        if intrinsic.mem.len(bytes) != 1 || bytes[0] != 0 { return Result.Ok(1); }
+    }
+    if storage[1] != b'x' { return Result.Ok(2); }
+    {
+        const bytes = try intrinsic.text.c_string_into(&mut storage, "abc");
+        if intrinsic.mem.len(bytes) != CAPACITY || bytes[0] != b'a' || bytes[3] != 0 {
+            return Result.Ok(3);
+        }
+        if storage[2] != b'c' { return Result.Ok(4); }
+    }
+    if !expect_error(intrinsic.text.c_string_into(&mut storage, "abcd"), TextError.OutOfMemory) {
+        return Result.Ok(5);
+    }
+    if !expect_error(intrinsic.text.c_string_into(&mut storage, "z\0"), TextError.EmbeddedZero) {
+        return Result.Ok(6);
+    }
+    if storage[0] != b'a' || storage[1] != b'b' || storage[2] != b'c' || storage[3] != 0 {
+        return Result.Ok(7);
+    }
+    {
+        var allocator = intrinsic.mem.fixed(&mut storage);
+        defer intrinsic.mem.end(move allocator);
+        var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, CAPACITY, 0);
+        defer intrinsic.mem.release(move buffer);
+        var view = intrinsic.mem.slice_mut(&mut buffer);
+        const bytes = try intrinsic.text.c_string_into(&mut view, "\u{E9}");
+        if intrinsic.mem.len(bytes) != 3 || bytes[0] != 0xC3 || bytes[1] != 0xA9 || bytes[2] != 0 {
+            return Result.Ok(8);
+        }
+    }
+    var zero: [u8; 0] = [0; 0];
+    if !expect_error(intrinsic.text.c_string_into(&mut zero, ""), TextError.OutOfMemory) {
+        return Result.Ok(9);
+    }
+    if !expect_error(intrinsic.text.c_string_into(&mut zero, "\0"), TextError.EmbeddedZero) {
+        return Result.Ok(10);
+    }
+    return Result.Ok(42);
+}
+
+fn main() -> i32 {
+    match exercise() { Result.Ok(code) => return code, Result.Err(_) => return 11, }
+}
+"#,
+        false,
+    );
+    let stack_only = r#"
+fn call(value: Text) -> i32 {
+    var buffer: [u8; 4] = [0; 4];
+    match intrinsic.text.c_string_into(&mut buffer, value) {
+        Result.Ok(bytes) => {
+            if intrinsic.mem.slices_equal(bytes, b"abc\0") { return 42; }
+            return 1;
+        }
+        Result.Err(_) => return 2,
+    }
+}
+"#;
+    let c = ws.compile(
+        &format!("{stack_only}\nfn main() -> i32 {{ return call(\"abc\"); }}"),
+        false,
+        true,
+    );
+    assert!(c.status.success(), "{}", String::from_utf8_lossy(&c.stderr));
+    let generated = std::fs::read_to_string(ws.join("out.c")).unwrap();
+    assert!(!generated.contains("zeo_text_copy_small("));
+    assert!(!generated.contains("zeo_heap_allocate("));
+    assert!(!generated.contains("zeo_release("));
+    if common::wasi::installed_tools().is_some() {
+        ws.write_file(
+            "app/main.zeo",
+            &format!("{stack_only}\nexport C fn run() -> i32 {{ return call(\"abc\"); }}"),
+        );
+        assert_freestanding_text_result(&ws, "run");
+    }
+}
+
+#[test]
+fn c_string_into_rejects_invalid_destinations_and_aliases() {
+    let ws = Workspace::new("zeo-c-string-into-invalid");
+    for (body, message) in [
+        (
+            "_ = intrinsic.text.c_string_into(&buf, \"\");",
+            "requires &mut [u8; N] or &mut SliceMut",
+        ),
+        (
+            "_ = intrinsic.text.c_string_into(buf, \"\");",
+            "requires &mut [u8; N] or &mut SliceMut",
+        ),
+        (
+            "var words: [u16; 1] = [0; 1]; _ = intrinsic.text.c_string_into(&mut words, \"\");",
+            "requires &mut [u8; N] or &mut SliceMut",
+        ),
+        (
+            "const slice = b\"x\"; _ = intrinsic.text.c_string_into(&slice, \"\");",
+            "requires &mut [u8; N] or &mut SliceMut",
+        ),
+        (
+            "const bytes = try intrinsic.text.c_string_into(&mut buf, \"\"); buf[0] = b'x'; _ = bytes[0];",
+            "live borrow",
+        ),
+        (
+            "const text = try intrinsic.text.validate(&buf); _ = try intrinsic.text.c_string_into(&mut buf, text);",
+            "live borrow",
+        ),
+        (
+            "var allocator = intrinsic.mem.fixed(&mut buf); defer intrinsic.mem.end(move allocator); var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 4, 0); defer intrinsic.mem.release(move buffer); var view = intrinsic.mem.slice_mut(&mut buffer); const bytes = try intrinsic.text.c_string_into(&mut view, \"\"); view[0] = b'x'; _ = bytes[0];",
+            "live borrow",
+        ),
+    ] {
+        let output = ws.compile(
+            &format!(
+                "fn exercise() -> Result<void, TextError> {{ var buf: [u8; 4] = [0; 4]; {body} return Result.Ok(); }} fn main() -> i32 {{ return 0; }}"
+            ),
+            false,
+            true,
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{body}");
+        assert!(stderr.contains(message), "{body}: {stderr}");
+    }
+}
+
+#[test]
+fn small_c_string_moves_inline_bytes_and_releases_spills_across_units() {
+    let ws = Workspace::new("zeo-small-c-string");
+    ws.write_file(
+        "app/factory/factory.zeo",
+        r"
+const INLINE_CAPACITY: usize = 4;
+
+pub fn exact<'a>(heap: &'a HeapAllocator, value: Text) -> Result<SmallCString<'a, INLINE_CAPACITY>, TextError> {
+    return intrinsic.text.c_string_small(heap, value);
+}
+
+pub fn generic<'a, const N: usize>(heap: &'a HeapAllocator, value: Text) -> Result<SmallCString<'a, N>, TextError> {
+    return intrinsic.text.c_string_small(N, heap, value);
+}
+",
+    );
+    ws.write_file(
+        "app/dispose/dispose.zeo",
+        r"
+pub fn release(owner: SmallCString<4>) -> void {
+    intrinsic.text.release(move owner);
+}
+",
+    );
+    let body = r#"
+use factory;
+use dispose;
+const INLINE_CAPACITY: usize = 4;
+const LONG_LENGTH: usize = 4097;
+const LONG_TEXT: Text = "@LONG@";
+
+fn exercise() -> Result<i32, TextError> {
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    const EMPTY_CAPACITY: usize = 1;
+    const empty_result: Result<SmallCString<EMPTY_CAPACITY>, TextError> = intrinsic.text.c_string_small(1, &heap, "");
+    const empty = try move empty_result;
+    defer intrinsic.text.release(move empty);
+    const exact = try factory.exact(&heap, "abc");
+    defer dispose.release(move exact);
+    const spilled = try factory.generic::<comptime 4>(&heap, "abcd");
+    defer dispose.release(move spilled);
+    const long = try intrinsic.text.c_string_small(INLINE_CAPACITY, &heap, LONG_TEXT);
+    defer dispose.release(move long);
+
+    const empty_bytes = intrinsic.text.c_bytes(&empty);
+    if intrinsic.mem.len(empty_bytes) != 1 || empty_bytes[0] != 0 { return Result.Ok(1); }
+    const exact_bytes = intrinsic.text.c_bytes(&exact);
+    if intrinsic.mem.len(exact_bytes) != INLINE_CAPACITY || exact_bytes[0] != b'a' || exact_bytes[2] != b'c' || exact_bytes[3] != 0 {
+        return Result.Ok(2);
+    }
+    // SAFETY: exact owns the terminated bytes and stays in place through these reads.
+    unsafe {
+        const ptr = intrinsic.text.c_ptr(&exact);
+        if intrinsic.mem.raw_read(ptr, 0) != b'a' || intrinsic.mem.raw_read(ptr, 3) != 0 {
+            return Result.Ok(3);
+        }
+    }
+    const spilled_bytes = intrinsic.text.c_bytes(&spilled);
+    if intrinsic.mem.len(spilled_bytes) != INLINE_CAPACITY + 1 || spilled_bytes[3] != b'd' || spilled_bytes[4] != 0 {
+        return Result.Ok(4);
+    }
+    const long_bytes = intrinsic.text.c_bytes(&long);
+    if intrinsic.mem.len(long_bytes) != LONG_LENGTH + 1 || long_bytes[LONG_LENGTH] != 0 {
+        return Result.Ok(5);
+    }
+    for i in 0..LONG_LENGTH {
+        if long_bytes[i] != b'x' { return Result.Ok(6); }
+    }
+    match intrinsic.text.c_string_small(1, &heap, "a\0b") {
+        Result.Ok(unexpected) => {
+            intrinsic.text.release(move unexpected);
+            return Result.Ok(7);
+        }
+        Result.Err(error) => {
+            match error {
+                TextError.EmbeddedZero => {}
+                TextError.InvalidUtf8 => return Result.Ok(8),
+                TextError.OutOfMemory => return Result.Ok(8),
+            }
+        }
+    }
+    @LEGACY@
+    return Result.Ok(42);
+}
+"#.replace("@LONG@", &"x".repeat(4097));
+    let native = body.replace(
+        "@LEGACY@",
+        r#"
+    const legacy = try intrinsic.text.c_string_heap(&heap, "legacy");
+    defer intrinsic.text.release(move legacy);
+    const legacy_bytes = intrinsic.text.c_bytes(&legacy);
+    if legacy_bytes[0] != b'l' { return Result.Ok(9); }
+"#,
+    );
+    let entry = "fn entry() -> i32 { match exercise() { Result.Ok(code) => return code, Result.Err(_) => return 10, } }";
+    ws.write_file(
+        "app/main.zeo",
+        &format!("{native}\n{entry}\nfn main() -> i32 {{ return entry(); }}"),
+    );
+    let result = ws.build_program(&ws.join("app"));
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(ws.run_exe().code(), Some(42));
+
+    if common::wasi::installed_tools().is_some() {
+        let wasm = body.replace("@LEGACY@", "");
+        ws.write_file(
+            "app/main.zeo",
+            &format!("{wasm}\n{entry}\nexport C fn run() -> i32 {{ return entry(); }}"),
+        );
+        assert_freestanding_text_result(&ws, "run");
+    }
+}
+
+#[test]
+fn small_c_string_requires_valid_capacity_and_linear_ownership() {
+    let ws = Workspace::new("zeo-small-c-string-invalid");
+    for (declaration, body, message) in [
+        (
+            "fn dispose(s: SmallCString) -> void {}",
+            "",
+            "requires a usize capacity",
+        ),
+        (
+            "fn dispose<'a>(s: SmallCString<'a>) -> void {}",
+            "",
+            "optional lifetime and one usize capacity",
+        ),
+        (
+            "fn dispose(s: SmallCString<0>) -> void {}",
+            "",
+            "capacity must be at least 1",
+        ),
+        (
+            "fn dispose(s: SmallCString<1, 2>) -> void {}",
+            "",
+            "optional lifetime and one usize capacity",
+        ),
+        (
+            "",
+            "const owner = try intrinsic.text.c_string_small(0, &heap, \"\"); intrinsic.text.release(move owner);",
+            "capacity must be at least 1",
+        ),
+        (
+            "",
+            "const owner = try intrinsic.text.c_string_small(&heap, \"\"); intrinsic.text.release(move owner);",
+            "requires a capacity argument",
+        ),
+        (
+            "",
+            "var cap: usize = 1; const owner = try intrinsic.text.c_string_small(cap, &heap, \"\"); intrinsic.text.release(move owner);",
+            "compile-time usize",
+        ),
+        (
+            "",
+            "const owner = try intrinsic.text.c_string_small(1, &heap, \"\");",
+            "unreleased resource owner 'owner'",
+        ),
+        (
+            "",
+            "const owner = try intrinsic.text.c_string_small(1, &heap, \"\"); const bytes = intrinsic.text.c_bytes(&owner); intrinsic.text.release(move owner); _ = bytes[0];",
+            "live borrow",
+        ),
+        (
+            "",
+            "const owner = try intrinsic.text.c_string_small(1, &heap, \"\"); intrinsic.mem.end(move heap); intrinsic.text.release(move owner);",
+            "live borrow",
+        ),
+        (
+            "",
+            "var owner = try intrinsic.text.c_string_small(1, &heap, \"\"); _ = intrinsic.text.c_ptr(&mut owner); intrinsic.text.release(move owner);",
+            "expected &CString or &SmallCString<N>",
+        ),
+        (
+            "",
+            "var owner = try intrinsic.text.c_string_small(1, &heap, \"\"); _ = intrinsic.text.c_bytes(&mut owner); intrinsic.text.release(move owner);",
+            "expected &CString or &SmallCString<N>",
+        ),
+    ] {
+        let cleanup = if body.contains("intrinsic.mem.end(move heap)") {
+            "errdefer intrinsic.mem.end(move heap);"
+        } else {
+            "defer intrinsic.mem.end(move heap);"
+        };
+        let output = ws.compile(
+            &format!(
+                "{declaration}\nfn exercise() -> Result<void, TextError> {{ var heap = intrinsic.mem.heap(); {cleanup} {body} return Result.Ok(); }} fn main() -> i32 {{ return 0; }}"
+            ),
+            false,
+            true,
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{declaration} {body}");
+        assert!(stderr.contains(message), "{declaration} {body}: {stderr}");
+    }
 }

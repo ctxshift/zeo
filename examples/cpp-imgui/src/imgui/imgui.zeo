@@ -209,14 +209,17 @@ private fn map_text_error(err: TextError) -> ImGuiError {
     }
 }
 
+// Keep short window and widget labels inline, including the NUL terminator.
+const LABEL_STACK_CAPACITY: usize = 128;
+
 private fn make_c_string<'a>(
     heap: &'a HeapAllocator,
     text: Text,
-) -> Result<CString<'a>, ImGuiError> {
+) -> Result<SmallCString<'a, LABEL_STACK_CAPACITY>, ImGuiError> {
     if intrinsic.text.len(text) == 0 {
         return Result.Err(ImGuiError.InvalidArgument);
     }
-    return intrinsic.text.c_string_heap(heap, text).map_err(map_text_error);
+    return intrinsic.text.c_string_small(LABEL_STACK_CAPACITY, heap, text).map_err(map_text_error);
 }
 
 private fn set_theme_for_context(ctx: RawPointer, theme: Theme) -> Result<void, ImGuiError> {

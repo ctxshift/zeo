@@ -244,6 +244,40 @@ impl Types {
             TypeKind::Resolved(ty) => Ok(*ty),
             TypeKind::Name => self.named(project, file, token),
             TypeKind::Applied(arguments) => {
+                if token.text == "SmallCString" && Self::builtin_generic(project, file, &token.text)
+                {
+                    let capacity = match arguments.as_slice() {
+                        [capacity] | [_, capacity]
+                            if !capacity.token.text.starts_with('\'')
+                                && (arguments.len() == 1
+                                    || arguments[0].token.text.starts_with('\'')) =>
+                        {
+                            capacity
+                        }
+                        _ => {
+                            return Err(Diagnostic::new(
+                                token.offset,
+                                "SmallCString expects an optional lifetime and one usize capacity",
+                            ));
+                        }
+                    };
+                    let pointer_bits = project.settings.pointer_bits;
+                    let value = Self::resolve_comptime_type_arg(
+                        project,
+                        file,
+                        capacity,
+                        Type::parse(
+                            &Token {
+                                text: "usize".into(),
+                                ..capacity.token.clone()
+                            },
+                            pointer_bits,
+                        )?,
+                    )?;
+                    let size =
+                        crate::constants::integer_length(&value, &capacity.token, pointer_bits)?;
+                    return self.small_c_string(size, &capacity.token);
+                }
                 if token.text == "CancelToken" && Self::builtin_generic(project, file, &token.text)
                 {
                     if arguments.len() != 1 || !arguments[0].token.text.starts_with('\'') {
@@ -471,6 +505,12 @@ impl Types {
             return Ok(ty);
         }
         if Self::builtin_generic(project, file, &token.text) {
+            if token.text == "SmallCString" {
+                return Err(Diagnostic::new(
+                    token.offset,
+                    "SmallCString requires a usize capacity",
+                ));
+            }
             if let Some(kind) = crate::memory::Kind::parse(&token.text) {
                 if kind == crate::memory::Kind::ExecBuffer && project.settings.platform.is_wasm() {
                     return Err(Diagnostic::new(

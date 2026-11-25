@@ -57,7 +57,7 @@ pub(super) fn lifetime<'a>(
     }
     if matches!(
         ty.token.text.as_str(),
-        "View" | "ViewMut" | "OwnedView" | "CancelToken"
+        "View" | "ViewMut" | "OwnedView" | "CancelToken" | "SmallCString"
     ) && Types::builtin_generic(project, file, &ty.token.text)
     {
         return Ok(Some(if let TypeKind::Applied(arguments) = &ty.kind {

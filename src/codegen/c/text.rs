@@ -36,9 +36,44 @@ impl Emitter<'_> {
                         "zeo_text_copy({first}, {source}, {terminated}, &{result}.payload.v0.f0)"
                     )
                 };
-                let status = self.temporary_c("uint32_t", &call);
-                self.line(&format!("if ({status} != 0) {{ {result}.tag = 1; {result}.payload.v1.f0.tag = {status}; }}"));
+                self.text_result_status(&result, &call);
                 result
+            }
+            Op::CStringInto(length) => {
+                let result = self.storage(ty);
+                let (data, capacity) = match length {
+                    Some(0) => (format!("&{first}->zeo_empty"), "0".into()),
+                    Some(length) => (format!("{first}->items"), length.to_string()),
+                    None => (format!("{first}->data"), format!("{first}->length")),
+                };
+                let source = &values[1];
+                let call = format!(
+                    "zeo_text_c_string_into({data}, {capacity}, {source}, &{result}.payload.v0.f0)"
+                );
+                self.text_result_status(&result, &call);
+                result
+            }
+            Op::SmallCopy(capacity) => {
+                let result = self.storage(ty);
+                let output = format!("{result}.payload.v0.f0");
+                let source = &values[1];
+                let call = format!(
+                    "zeo_text_copy_small({source}, {capacity}, &{output}.heap, &{output}.length, {output}.stack)"
+                );
+                self.text_result_status(&result, &call);
+                result
+            }
+            Op::SmallCPointer | Op::SmallCBytes => {
+                let data = format!("({first}->heap != NULL ? {first}->heap : {first}->stack)");
+                if matches!(op, Op::SmallCBytes) {
+                    self.temporary(ty, &format!("{{{data}, {first}->length}}"))
+                } else {
+                    self.temporary(ty, &data)
+                }
+            }
+            Op::SmallRelease => {
+                self.line(&format!("zeo_release_small({first}.heap);"));
+                String::new()
             }
             Op::Release => {
                 if self.program_uses_heap_text {
@@ -89,5 +124,12 @@ impl Emitter<'_> {
                 result
             }
         }
+    }
+
+    fn text_result_status(&mut self, result: &str, call: &str) {
+        let status = self.temporary_c("uint32_t", call);
+        self.line(&format!(
+            "{result}.tag = ({status} != 0); if ({status} != 0) {{ {result}.payload.v1.f0.tag = {status}; }}"
+        ));
     }
 }

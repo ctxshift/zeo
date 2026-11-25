@@ -1,3 +1,4 @@
+use intrinsic;
 use testing;
 
 private fn expect_ok(result: Result<void, ImGuiError>, code: i32) -> Result<void, i32> {
@@ -354,5 +355,44 @@ test "direct cpp import supports same_line, progress_bar, color_edit3, and demo 
     };
     try testing.expect(stats.valid == 1);
     try testing.expect(stats.total_vtx_count > 100);
+    return Result.Ok;
+}
+
+private fn draw_long_title<'ctx>(frame: &mut Frame<'ctx>) -> Result<void, i32> {
+    const title = "A headless window title that exceeds the inline C string capacity and exercises the heap spill used when Dear ImGui receives a long UTF-8 label";
+    try testing.expect(intrinsic.text.len(title) > LABEL_STACK_CAPACITY);
+    var win = match Frame.begin_window(frame, title) {
+        Result.Ok(window) => move window,
+        Result.Err(_) => { return Result.Err(1); }
+    };
+    defer {
+        _ = Window.end(move win);
+    }
+    return expect_ok(Window.text(&mut win, "Content"), 2);
+}
+
+test "accepts a window title beyond the inline label capacity" {
+    var ctx = match Context.create() {
+        Result.Ok(context) => move context,
+        Result.Err(_) => { return Result.Err(1); }
+    };
+    defer Context.destroy(move ctx);
+
+    var frame = match Context.begin_frame(&mut ctx, 800.0, 600.0, 0.016) {
+        Result.Ok(active) => move active,
+        Result.Err(_) => { return Result.Err(2); }
+    };
+    match draw_long_title(&mut frame) {
+        Result.Ok => {
+        }
+        Result.Err(code) => {
+            Frame.discard(move frame);
+            return Result.Err(code);
+        }
+    }
+    match Frame.render(move frame) {
+        Result.Ok(stats) => { try testing.expect(stats.valid == 1); }
+        Result.Err(_) => { return Result.Err(3); }
+    }
     return Result.Ok;
 }

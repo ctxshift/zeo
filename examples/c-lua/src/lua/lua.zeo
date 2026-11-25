@@ -146,11 +146,17 @@ private fn map_c_name_error(err: TextError) -> LuaError {
     }
 }
 
-private fn make_c_name<'a>(heap: &'a HeapAllocator, name: Text) -> Result<CString<'a>, LuaError> {
+// Keep short Lua global and chunk names inline, including the NUL terminator.
+const LUA_NAME_STACK_CAPACITY: usize = 128;
+
+private fn make_c_name<'a>(
+    heap: &'a HeapAllocator,
+    name: Text,
+) -> Result<SmallCString<'a, LUA_NAME_STACK_CAPACITY>, LuaError> {
     if intrinsic.text.len(name) == 0 {
         return Result.Err(LuaError.InvalidArgument);
     }
-    return intrinsic.text.c_string_heap(heap, name).map_err(map_c_name_error);
+    return intrinsic.text.c_string_small(LUA_NAME_STACK_CAPACITY, heap, name).map_err(map_c_name_error);
 }
 
 private fn pop_one(handle: RawPointer) -> void {

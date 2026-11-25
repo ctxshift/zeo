@@ -80,6 +80,7 @@ pub enum Shape {
         value: Type,
     },
     Memory(crate::memory::Kind),
+    SmallCString(usize),
     RawPtr(Type),
     Record {
         local: bool,
@@ -198,6 +199,7 @@ impl Types {
                     format!("HashMap<{}, {}>", self.name(*key), self.name(*value))
                 }
                 Shape::Memory(kind) => kind.name().into(),
+                Shape::SmallCString(capacity) => format!("SmallCString<{capacity}>"),
                 Shape::RawPtr(element) => format!("RawPtr<{}>", self.name(*element)),
                 Shape::Enumeration {
                     kind: EnumerationKind::Allocation,
@@ -609,7 +611,10 @@ impl Types {
                 ) || (*kind == crate::tasks::Kind::Value
                     && task.parameters.iter().any(|t| self.carries_borrow(*t)))
             }
-            Shape::Reference { .. } | Shape::View(_) | Shape::OwnedView(_) => true,
+            Shape::Reference { .. }
+            | Shape::View(_)
+            | Shape::OwnedView(_)
+            | Shape::SmallCString(_) => true,
             Shape::Sync(kind) => matches!(
                 kind,
                 crate::sync::Kind::MutexGuard(_)
@@ -657,6 +662,29 @@ impl Types {
                     .is_some_and(|ty| self.exclusive_reference(ty))
             }),
             _ => false,
+        }
+    }
+
+    pub(crate) fn small_c_string(&mut self, capacity: usize, token: &Token) -> Result<Type> {
+        if capacity == 0 {
+            return Err(Diagnostic::new(
+                token.offset,
+                "SmallCString capacity must be at least 1",
+            ));
+        }
+        Ok(self.insert(
+            format!("small_c_string:{capacity}").as_bytes(),
+            Shape::SmallCString(capacity),
+        ))
+    }
+
+    pub(crate) fn small_c_string_capacity(&self, ty: Type) -> Option<usize> {
+        if let Type::Aggregate(key) = ty
+            && let Shape::SmallCString(capacity) = self.get(key)
+        {
+            Some(*capacity)
+        } else {
+            None
         }
     }
 
@@ -708,6 +736,7 @@ impl Types {
                 | Shape::Cancellation(_)
                 | Shape::Task { .. }
                 | Shape::Object { .. }
+                | Shape::SmallCString(_)
                 | Shape::Map { .. } => (0, None),
             },
             _ => (0, None),
@@ -732,6 +761,7 @@ impl Types {
             | Shape::Memory(_)
             | Shape::RawPtr(_)
             | Shape::Object { .. }
+            | Shape::SmallCString(_)
             | Shape::Map { .. }
             | Shape::Callback { .. }
             | Shape::View(_)
@@ -789,6 +819,7 @@ impl Types {
             || self
                 .memory_kind(ty)
                 .is_some_and(super::super::memory::Kind::owns)
+            || self.small_c_string_capacity(ty).is_some()
             || self.object_parts(ty).is_some_and(|(kind, _)| kind.owns())
             || self.map_parts(ty).is_some()
             || self.sync_kind(ty).is_some()
@@ -817,7 +848,8 @@ impl Types {
             | Shape::HostOs(_)
             | Shape::Net(_)
             | Shape::OwnedView(_)
-            | Shape::Map { .. } => true,
+            | Shape::Map { .. }
+            | Shape::SmallCString(_) => true,
             Shape::Task { kind, .. } => !matches!(
                 *kind,
                 crate::tasks::Kind::Storage | crate::tasks::Kind::WorkerStorage
@@ -863,7 +895,7 @@ impl Types {
                     | crate::sync::Kind::RwWriteGuard(_)
                     | crate::sync::Kind::ScopedThread(_)
             ),
-            Shape::OwnedView(_) => true,
+            Shape::OwnedView(_) | Shape::SmallCString(_) => true,
             Shape::Task { .. } => self.owns_resources(ty) && self.carries_borrow(ty),
             Shape::Reference { .. }
             | Shape::Interior(_)
@@ -900,6 +932,7 @@ impl Types {
             | Shape::Cancellation(_)
             | Shape::Task { .. }
             | Shape::Object { .. }
+            | Shape::SmallCString(_)
             | Shape::Map { .. } => {
                 unreachable!()
             }

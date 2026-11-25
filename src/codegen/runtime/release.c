@@ -15,4 +15,8 @@ static inline void zeo_release(zeo_buffer buffer) {
     else buffer.allocator->used = false;
 }
 
+static inline void zeo_release_small(uint8_t *heap) {
+    if (heap != NULL) ZEO_RELEASE_HEAP(heap);
+}
+
 #undef ZEO_RELEASE_HEAP

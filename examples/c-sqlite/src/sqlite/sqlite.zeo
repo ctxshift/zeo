@@ -218,15 +218,14 @@ private fn validate_column_index(stmt: &Statement, col: i32) -> Result<void, Sql
 
 // Enough storage for the ":memory:" filename and its NUL terminator.
 const MEMORY_NAME_CAPACITY: usize = 16;
+// Keep short SQL statements inline, including the NUL terminator.
+const SQL_STACK_CAPACITY: usize = 256;
 
 impl Database {
     pub fn open_in_memory() -> Result<Database,
     SqliteError> {
         var name_storage: [u8; MEMORY_NAME_CAPACITY] = [0; MEMORY_NAME_CAPACITY];
-        var name_alloc = intrinsic.mem.fixed(&mut name_storage);
-        defer intrinsic.mem.end(move name_alloc);
-        const c_name = try intrinsic.text.c_string(&mut name_alloc, ":memory:").map_err(map_name_error);
-        defer intrinsic.text.release(move c_name);
+        const c_name = try intrinsic.text.c_string_into(&mut name_storage, ":memory:").map_err(map_name_error);
 
         const flags = intrinsic.num.assert_exact(
             i32,
@@ -237,7 +236,7 @@ impl Database {
         // SAFETY: `c_name` is a live NUL-terminated string and `db_handle` is a writable stack sqlite3 pointer.
         unsafe {
             rc = raw.sqlite3_open_v2(
-                intrinsic.text.c_ptr(&c_name),
+                intrinsic.mem.raw_slice(c_name),
                 intrinsic.mem.raw_ref_mut(&mut db_handle),
                 flags,
                 null_raw(),
@@ -285,7 +284,7 @@ impl Database {
     SqliteError> {
         var heap = intrinsic.mem.heap();
         defer intrinsic.mem.end(move heap);
-        const c_sql = try intrinsic.text.c_string_heap(&heap, sql).map_err(map_c_string_error);
+        const c_sql = try intrinsic.text.c_string_small(SQL_STACK_CAPACITY, &heap, sql).map_err(map_c_string_error);
         defer intrinsic.text.release(move c_sql);
 
         const null_ptr = null_raw();

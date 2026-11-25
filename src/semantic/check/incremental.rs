@@ -1345,7 +1345,8 @@ pub(crate) fn shape_children(shape: &Shape, out: &mut Vec<Type>) {
         | Shape::HostOs(_)
         | Shape::Net(_)
         | Shape::Cancellation(_)
-        | Shape::Memory(_) => {}
+        | Shape::Memory(_)
+        | Shape::SmallCString(_) => {}
         Shape::Sync(kind) => match kind {
             crate::sync::Kind::Mutex
             | crate::sync::Kind::RwLock

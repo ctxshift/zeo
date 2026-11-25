@@ -22,6 +22,8 @@ are rejected. Empty input and embedded zero bytes are valid text.
 | `std.text.c_string(&mut allocator, value)` | `Result<CString, TextError>`; copies text and appends one zero byte |
 | `intrinsic.text.copy_heap(&heap, value)` | `Result<OwnedString, TextError>`; copies text using a shared `HeapAllocator` |
 | `intrinsic.text.c_string_heap(&heap, value)` | `Result<CString, TextError>`; copies text using a shared `HeapAllocator` and appends one zero byte |
+| `intrinsic.text.c_string_into(&mut dst, value)` | `Result<Slice, TextError>` with the terminated bytes in the supplied byte array or `SliceMut` |
+| `intrinsic.text.c_string_small(N, &heap, value)` | `Result<SmallCString<N>, TextError>` with up to `N` bytes inline, including the terminator |
 | `std.text.c_bytes(&owner)` | Borrows a `CString` as an immutable `Slice`, including its terminator |
 | `std.text.c_ptr(&owner)` | Exposes a `CString`'s data as `RawPointer` |
 | `std.text.release(move owner)` | Consumes an `OwnedString` or `CString`, releasing its allocator reservation |
@@ -53,6 +55,12 @@ conversion first rejects embedded zero with `EmbeddedZero`, then checks capacity
 for the bytes plus terminator. Failures leave allocator reservations unchanged.
 Arbitrary binary data stays in byte arrays and slices; it need not be text.
 
+With `c_string_into`, the result borrows the destination as a shared slice.
+Its length includes the terminator, so even empty text needs one byte.
+If the text contains a zero byte or the destination is too small, the entire
+destination stays unchanged. On success, bytes after the terminator stay
+unchanged. No allocator or release is required.
+
 ## Ownership and lifetimes
 
 `Text` copies its view, keeping the backing storage shared and alive until the
@@ -79,6 +87,19 @@ one outstanding allocation and never falls back to a heap.
 A heap allocator can have multiple live string owners at once. Use
 `intrinsic.text.release(move owner)` to free each allocation before ending the
 allocator.
+
+`SmallCString<'a, N>` is a non-copy owner with an explicit byte capacity
+`N >= 1`. Omit the lifetime as `SmallCString<N>` when it can be elided.
+`c_string_small(N, &heap, value)` accepts a compile-time `usize` capacity.
+Use `c_string_small(&heap, value)` when the surrounding expression has the
+expected type `Result<SmallCString<N>, TextError>`. The heap allocator is
+borrowed for the owner's lifetime. The conversion allocates from the heap
+only when the text and its terminator exceed the inline capacity.
+
+Use `intrinsic.text.c_bytes(&owner)` or `intrinsic.text.c_ptr(&owner)` on a
+`SmallCString` and `intrinsic.text.release(move owner)` on both inline and
+heap-backed owners. Request the pointer after moving the owner into its final
+binding and keep that binding in place while foreign code uses the pointer.
 
 An empty owned string reserves zero bytes and still requires release. An empty
 C string needs one byte for its terminator. Releasing the owner permits allocator

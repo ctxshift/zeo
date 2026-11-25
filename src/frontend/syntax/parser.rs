@@ -726,7 +726,7 @@ impl Parser {
                     return Err(Diagnostic::new(name.offset, "duplicate lifetime parameter"));
                 }
                 lifetimes.push(name);
-            } else if self.at("comptime") {
+            } else if self.at("comptime") || self.at("const") {
                 self.take();
                 let name = self.name()?;
                 if generics.iter().any(|old| match old {

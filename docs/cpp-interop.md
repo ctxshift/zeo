@@ -407,10 +407,14 @@ In a safe wrapper, keep raw pointers inside the reviewed foreign call.
 `intrinsic.mem.raw_ref` and `intrinsic.mem.raw_ref_mut` convert a shared or
 mutable reference to a plain copyable value into a `RawPointer`. Use them
 when C++ accepts the corresponding pointer and respects the borrow.
-For a C++ API that expects a NUL-terminated `const char*`, use
-`intrinsic.text.c_string_heap` to create an owned `CString` from `Text`.
-Pass its pointer with `intrinsic.text.c_ptr` and defer releasing the string
-until the API has finished using it. Use `Result.map_err` to translate
+For a C++ API that reads a NUL-terminated `const char*`, use
+`intrinsic.text.c_string_into(&mut buffer, value)` when the UTF-8 bytes and
+terminator fit a caller-owned buffer, then pass the slice's address with
+`intrinsic.mem.raw_slice`. For variable-length input, use
+`intrinsic.text.c_string_small(N, &heap, value)` to keep up to `N` bytes
+inline and spill longer values to the heap. Pass the owner's pointer with
+`intrinsic.text.c_ptr` and defer `intrinsic.text.release` until the API finishes
+using it. Use `Result.map_err` to translate
 foreign or text-conversion errors into the wrapper's public error type.
 
 You can select enum members and `constexpr` values. For example,

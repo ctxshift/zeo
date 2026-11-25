@@ -131,6 +131,16 @@ governs the Zeo side; the compiler cannot inspect arbitrary foreign code.
 `unsafe` does not disable arithmetic or bounds checks. Foreign calls are
 unavailable during compile-time evaluation.
 
+For a C function that reads a NUL-terminated string synchronously, use
+`intrinsic.text.c_string_into(&mut buffer, value)` with a byte array or a
+`SliceMut` and pass `intrinsic.mem.raw_slice(bytes)` inside the unsafe call
+site. Size the buffer for the UTF-8 bytes plus one terminator. When the input
+may exceed a practical stack buffer, use
+`intrinsic.text.c_string_small(N, &heap, value)`. The resulting
+`SmallCString<N>` spills to the heap as needed. Pass its address with
+`intrinsic.text.c_ptr(&owner)` and defer `intrinsic.text.release(move owner)`
+until C has finished reading. See [Text and owned strings](text.md).
+
 ## Declarations and representation
 
 For declarations outside `c import`'s supported subset, write `extern C fn`

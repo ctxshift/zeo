@@ -226,6 +226,12 @@ impl Emitter<'_> {
             ));
             return;
         }
+        if let Shape::SmallCString(capacity) = definition.shape {
+            self.line(&format!(
+                "typedef struct {{ uint8_t *heap; uintptr_t length; uint8_t stack[{capacity}]; }} {name};"
+            ));
+            return;
+        }
         if let Shape::Object { kind, element } = definition.shape {
             self.object_definition(&name, kind, element);
             return;
@@ -320,6 +326,7 @@ impl Emitter<'_> {
             | Shape::Memory(_)
             | Shape::RawPtr(_)
             | Shape::Object { .. }
+            | Shape::SmallCString(_)
             | Shape::Map { .. }
             | Shape::Callback { .. }
             | Shape::View(_)

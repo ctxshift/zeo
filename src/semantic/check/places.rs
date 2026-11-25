@@ -437,6 +437,21 @@ impl Checker<'_> {
                 self.replace_local_lengths(element)?;
                 count.text = self.constant_length(count)?.to_string();
             }
+            syntax::TypeKind::Applied(arguments)
+                if ty.token.text == "SmallCString"
+                    && crate::aggregate::Types::builtin_generic(
+                        self.project,
+                        self.file,
+                        &ty.token.text,
+                    ) =>
+            {
+                if let Some(capacity) = arguments.last_mut()
+                    && matches!(capacity.kind, syntax::TypeKind::Name)
+                    && self.lookup(&capacity.token).is_some()
+                {
+                    capacity.token.text = self.constant_length(&capacity.token)?.to_string();
+                }
+            }
             syntax::TypeKind::Applied(arguments) | syntax::TypeKind::Tuple(arguments) => {
                 for argument in arguments {
                     self.replace_local_lengths(argument)?;

@@ -106,7 +106,7 @@ pub(super) fn slot_payload_offset(types: &Types, element: Type) -> Result<u32, S
 pub(crate) fn by_address(types: &Types, ty: Type) -> bool {
     matches!(ty, Type::Aggregate(k) if matches!(types.get(k),
         Shape::Record { .. } | Shape::Array { .. } | Shape::Tuple(_) | Shape::Enumeration { .. }
-        | Shape::Interior(_)
+        | Shape::Interior(_) | Shape::SmallCString(_)
         | Shape::Object {kind: ObjectKind::Vector | ObjectKind::Storage, ..}
         | Shape::Memory(Kind::FixedAllocator | Kind::HeapAllocator | Kind::Buffer | Kind::UninitBuffer)))
         && !super::super::packed_variant(types, ty)
@@ -160,6 +160,15 @@ pub(crate) fn storage_layout(types: &Types, ty: Type) -> Result<StorageLayout, S
                 kind: ObjectKind::Storage,
                 element,
             } => fields_layout(types, [Type::Bool, *element].into_iter(), None, false, 1)?,
+            Shape::SmallCString(capacity) => {
+                let end = 8u32
+                    .checked_add(index(*capacity)?)
+                    .ok_or("direct-wasm SmallCString size overflow")?;
+                StorageLayout {
+                    size: aligned(end, 4)?,
+                    align: 4,
+                }
+            }
             Shape::Memory(kind) => match kind {
                 Kind::Slice | Kind::SliceMut | Kind::Text => StorageLayout { size: 8, align: 4 },
                 Kind::HeapAllocator => scalar(1),

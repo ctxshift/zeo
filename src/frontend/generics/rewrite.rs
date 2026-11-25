@@ -605,6 +605,18 @@ impl Expansion {
                         &self.project.sources[file].imports,
                     )
                 });
+                if self.abstract_mode
+                    && intrinsic.as_deref() == Some("text.c_string_small")
+                    && crate::aggregate::Types::builtin_generic(&self.project, file, "text")
+                    && let [capacity, _, _] = arguments.as_mut_slice()
+                    && matches!(capacity.kind, E::Name)
+                    && let Some(ty) = env.value_types.get(&capacity.token.text)
+                    && ty.token.text == "usize"
+                {
+                    // Match the placeholder used for the same capacity in the abstract type.
+                    capacity.token.text = dummy_comptime_value(ty);
+                    capacity.kind = E::Literal;
+                }
                 let type_arg_zero = matches!(
                     intrinsic.as_deref(),
                     Some(
