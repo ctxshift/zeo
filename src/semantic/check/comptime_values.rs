@@ -47,7 +47,11 @@ impl Checker<'_> {
             }
             E::Binary(op, left, right) => self.eval_comptime_binary(op, left, right),
             E::If {
-                condition, yes, no, ..
+                comptime: true,
+                condition,
+                yes,
+                no,
+                ..
             } if self.abstract_validation
                 && yes.statements.is_empty()
                 && no.statements.is_empty()

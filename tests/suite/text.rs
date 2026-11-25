@@ -1295,6 +1295,9 @@ fn verify<T: Capacity>(heap: &HeapAllocator) -> Result<bool, TextError> {
     defer intrinsic.text.release(move spilled);
     const conditional = try intrinsic.text.c_string_small(comptime if T.N > 2 { T.N - 2 } else { 1 }, heap, "abc");
     defer intrinsic.text.release(move conditional);
+    const TRIMMED: usize = T.N - 1;
+    const via_alias = try intrinsic.text.c_string_small(comptime if TRIMMED > 2 { TRIMMED - 2 } else { 1 }, heap, "abc");
+    defer intrinsic.text.release(move via_alias);
     const from_method = try T.make(heap);
     defer intrinsic.text.release(move from_method);
     return Result.Ok(
@@ -1410,5 +1413,108 @@ fn convert<T: Capacity>(heap: &HeapAllocator) -> Result<void, TextError> {{
             !result.status.success() && stderr.contains(message),
             "{capacity}{annotation}: {stderr}"
         );
+    }
+}
+
+#[test]
+fn small_c_string_comptime_conditionals_accept_const_generic_aliases() {
+    let ws = Workspace::new("zeo-small-c-string-conditional-aliases");
+    ws.run(
+        r#"
+fn verify<const N: usize>(heap: &HeapAllocator, expected_capacity: usize) -> Result<bool, TextError> {
+    const CAP: usize = N - 1;
+    const FLAG: bool = CAP > 2;
+    const SELECTED: usize = comptime if FLAG { CAP - 2 } else { 1 };
+    const result: Result<SmallCString<SELECTED>, TextError> =
+        intrinsic.text.c_string_small(comptime if CAP > 2 { CAP - 2 } else { 1 }, heap, "a");
+    const direct = try move result;
+    defer intrinsic.text.release(move direct);
+
+    const FROM_IF: usize = comptime if N > 2 { N - 2 } else { 1 };
+    const aliased = try intrinsic.text.c_string_small(FROM_IF, heap, "a");
+    defer intrinsic.text.release(move aliased);
+
+    comptime if FLAG {
+        if SELECTED != expected_capacity { return Result.Ok(false); }
+    } else {
+        if SELECTED != 1 || SELECTED != expected_capacity { return Result.Ok(false); }
+    }
+    return Result.Ok(
+        intrinsic.mem.slices_equal(intrinsic.text.c_bytes(&direct), b"a\0")
+        && intrinsic.mem.slices_equal(intrinsic.text.c_bytes(&aliased), b"a\0")
+    );
+}
+
+fn exercise() -> Result<i32, TextError> {
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    if !(try verify::<comptime 4>(&heap, 1)) { return Result.Ok(1); }
+    if !(try verify::<comptime 6>(&heap, 3)) { return Result.Ok(2); }
+    if !(try verify::<comptime 3>(&heap, 1)) { return Result.Ok(4); }
+    return Result.Ok(42);
+}
+
+fn main() -> i32 {
+    match exercise() { Result.Ok(code) => return code, Result.Err(_) => return 3, }
+}
+"#,
+        true,
+    );
+}
+
+#[test]
+fn small_c_string_rejects_runtime_conditionals_in_uncalled_generics() {
+    let ws = Workspace::new("zeo-small-c-string-runtime-conditionals");
+    for (setup, capacity, message) in [
+        (
+            "",
+            "if N > 2 { N - 2 } else { 1 }",
+            "capacity must be a compile-time usize",
+        ),
+        (
+            "const CAP: usize = if N > 2 { N - 2 } else { 1 };",
+            "CAP",
+            "capacity must be a compile-time usize",
+        ),
+        (
+            "",
+            "comptime if N > 2 { if N > 3 { N - 2 } else { 1 } } else { 1 }",
+            "capacity must be a compile-time usize",
+        ),
+        (
+            "var cap: usize = N - 1;",
+            "comptime if cap > 2 { 2 } else { 1 }",
+            "comptime if requires a compile-time boolean condition",
+        ),
+    ] {
+        let body = format!(
+            r#"{{
+    {setup}
+    const owner = try intrinsic.text.c_string_small({capacity}, heap, "a");
+    intrinsic.text.release(move owner);
+    return Result.Ok();
+}}"#
+        );
+        let function = format!(
+            "fn convert<const N: usize>(heap: &HeapAllocator) -> Result<void, TextError> {body}"
+        );
+        let implementation = format!(
+            r"
+interface Convert {{ fn convert(heap: &HeapAllocator) -> Result<void, TextError>; }}
+struct Capacity<const N: usize> {{ marker: bool }}
+impl<const N: usize> Convert for Capacity<N> {{
+    fn convert(heap: &HeapAllocator) -> Result<void, TextError> {body}
+}}
+"
+        );
+        for definition in [function, implementation] {
+            let source = format!("{definition}\nfn main() -> i32 {{ return 42; }}");
+            let output = ws.compile(&source, false, true);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !output.status.success() && stderr.contains(message),
+                "{source}\n{stderr}"
+            );
+        }
     }
 }

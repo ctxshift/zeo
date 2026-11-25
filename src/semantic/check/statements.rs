@@ -6,6 +6,11 @@ use super::{
 
 use super::comptime_values::ComptimeEval;
 
+pub(super) enum ComptimeCondition {
+    Known(bool),
+    Abstract(Expression),
+}
+
 impl Checker<'_> {
     fn liveness_ctx(&self) -> liveness::Context<'_> {
         liveness::Context {
@@ -17,20 +22,56 @@ impl Checker<'_> {
     pub(super) fn eval_comptime_condition(
         &mut self,
         condition: &syntax::Expression,
-    ) -> Result<bool> {
+    ) -> Result<ComptimeCondition> {
         if let Some(taken) =
             crate::constants::try_eval_comptime_bool(self.project, self.file, condition)?
         {
-            return Ok(taken);
+            return Ok(ComptimeCondition::Known(taken));
         }
         let checked = self.condition(condition)?;
         match self.eval_comptime_expr(&checked) {
-            ComptimeEval::Known(crate::constants::Data::Bool(taken)) => Ok(taken),
+            ComptimeEval::Known(crate::constants::Data::Bool(taken)) => {
+                Ok(ComptimeCondition::Known(taken))
+            }
+            ComptimeEval::Abstract if self.abstract_validation => {
+                Ok(ComptimeCondition::Abstract(checked))
+            }
             _ => Err(Diagnostic::new(
                 condition.token.offset,
                 "comptime if requires a compile-time boolean condition",
             )),
         }
+    }
+
+    fn if_branches(
+        &mut self,
+        condition: Expression,
+        yes: &[syntax::Statement],
+        no: &[syntax::Statement],
+    ) -> Result<(Statement, bool)> {
+        let before = self.flow.clone();
+        let before_borrowed = self.borrowed.clone();
+        let (yes, yes_returns) = self.block(yes)?;
+        let after_yes = self.flow.clone();
+        let after_yes_borrowed = self.borrowed.clone();
+        self.flow = before;
+        self.borrowed = before_borrowed.clone();
+        let (no, no_returns) = self.block(no)?;
+        self.flow = match (yes_returns, no_returns) {
+            (true, false) => self.flow.clone(),
+            (false, true) => after_yes,
+            _ => after_yes.merge(&self.flow),
+        };
+        match (yes_returns, no_returns) {
+            (true, false) => {}
+            (false, true) => self.borrowed = after_yes_borrowed,
+            (false, false) => {
+                let after_no_borrowed = std::mem::take(&mut self.borrowed);
+                self.merge_borrowed(&[after_yes_borrowed, after_no_borrowed]);
+            }
+            (true, true) => self.borrowed = before_borrowed,
+        }
+        Ok((Statement::If(condition, yes, no), yes_returns && no_returns))
     }
 
     pub(super) fn block(
@@ -332,39 +373,20 @@ impl Checker<'_> {
                     yes,
                     no,
                 } => {
-                    if *comptime {
-                        let taken = self.eval_comptime_condition(condition)?;
-                        let (branch, branch_returns) =
-                            if taken { self.block(yes)? } else { self.block(no)? };
-                        exits = branch_returns;
-                        Statement::Block(branch)
+                    let (statement, returns) = if *comptime {
+                        match self.eval_comptime_condition(condition)? {
+                            ComptimeCondition::Known(taken) => {
+                                let (branch, returns) = self.block(if taken { yes } else { no })?;
+                                (Statement::Block(branch), returns)
+                            }
+                            ComptimeCondition::Abstract(condition) => self.if_branches(condition, yes, no)?,
+                        }
                     } else {
                         let condition = self.condition(condition)?;
-                        let before = self.flow.clone();
-                        let before_borrowed = self.borrowed.clone();
-                        let (yes, yes_returns) = self.block(yes)?;
-                        let after_yes = self.flow.clone();
-                        let after_yes_borrowed = self.borrowed.clone();
-                        self.flow = before;
-                        self.borrowed = before_borrowed.clone();
-                        let (no, no_returns) = self.block(no)?;
-                        self.flow = match (yes_returns, no_returns) {
-                            (true, false) => self.flow.clone(),
-                            (false, true) => after_yes,
-                            _ => after_yes.merge(&self.flow),
-                        };
-                        match (yes_returns, no_returns) {
-                            (true, false) => {}
-                            (false, true) => self.borrowed = after_yes_borrowed,
-                            (false, false) => {
-                                let after_no_borrowed = std::mem::take(&mut self.borrowed);
-                                self.merge_borrowed(&[after_yes_borrowed, after_no_borrowed]);
-                            }
-                            (true, true) => self.borrowed = before_borrowed,
-                        }
-                        exits = yes_returns && no_returns;
-                        Statement::If(condition, yes, no)
-                    }
+                        self.if_branches(condition, yes, no)?
+                    };
+                    exits = returns;
+                    statement
                 }
                 S::While(label, condition, body) => {
                     let condition_offset = condition.token.offset;

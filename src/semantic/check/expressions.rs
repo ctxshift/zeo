@@ -490,40 +490,46 @@ impl Checker<'_> {
                 yes,
                 no,
             } => {
-                if *comptime {
-                    let taken = self.eval_comptime_condition(condition)?;
-                    let (chosen_ir, chosen_exits) =
-                        self.block_expr(if taken { yes } else { no }, expected)?;
-                    if !chosen_exits
-                        && chosen_ir.statements.is_empty()
-                        && chosen_ir.cleanup.is_empty()
-                        && let Some(tail) = chosen_ir.tail
-                    {
-                        return Ok(*tail);
+                let condition = if *comptime {
+                    match self.eval_comptime_condition(condition)? {
+                        super::statements::ComptimeCondition::Known(taken) => {
+                            let (chosen_ir, chosen_exits) =
+                                self.block_expr(if taken { yes } else { no }, expected)?;
+                            if !chosen_exits
+                                && chosen_ir.statements.is_empty()
+                                && chosen_ir.cleanup.is_empty()
+                                && let Some(tail) = chosen_ir.tail
+                            {
+                                return Ok(*tail);
+                            }
+                            let ty = if chosen_exits {
+                                expected.unwrap_or(Type::Void)
+                            } else {
+                                chosen_ir.tail.as_ref().map_or(Type::Void, |t| t.ty)
+                            };
+                            return Ok(Expression {
+                                ty,
+                                kind: ExpressionKind::If {
+                                    comptime: false,
+                                    condition: Box::new(Expression {
+                                        ty: Type::Bool,
+                                        kind: ExpressionKind::Bool(true),
+                                    }),
+                                    yes: chosen_ir,
+                                    no: ExprBlock {
+                                        statements: Vec::new(),
+                                        tail: None,
+                                        cleanup: Vec::new(),
+                                    },
+                                    diverges: chosen_exits,
+                                },
+                            });
+                        }
+                        super::statements::ComptimeCondition::Abstract(condition) => condition,
                     }
-                    let ty = if chosen_exits {
-                        expected.unwrap_or(Type::Void)
-                    } else {
-                        chosen_ir.tail.as_ref().map_or(Type::Void, |t| t.ty)
-                    };
-                    return Ok(Expression {
-                        ty,
-                        kind: ExpressionKind::If {
-                            condition: Box::new(Expression {
-                                ty: Type::Bool,
-                                kind: ExpressionKind::Bool(true),
-                            }),
-                            yes: chosen_ir,
-                            no: ExprBlock {
-                                statements: Vec::new(),
-                                tail: None,
-                                cleanup: Vec::new(),
-                            },
-                            diverges: chosen_exits,
-                        },
-                    });
-                }
-                let condition = self.condition(condition)?;
+                } else {
+                    self.condition(condition)?
+                };
                 let before = self.flow.clone();
                 let before_borrowed = self.borrowed.clone();
                 let (yes_ir, yes_exits) = self.block_expr(yes, expected)?;
@@ -566,6 +572,7 @@ impl Checker<'_> {
                 (
                     ty,
                     ExpressionKind::If {
+                        comptime: *comptime,
                         condition: Box::new(condition),
                         yes: yes_ir,
                         no: no_ir,

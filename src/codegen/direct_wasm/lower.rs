@@ -389,6 +389,7 @@ impl Lowerer<'_> {
                 yes,
                 no,
                 diverges,
+                ..
             } => {
                 self.conditional(condition, yes, no, expr.ty, *diverges)?;
             }

@@ -208,6 +208,7 @@ impl Emitter<'_> {
                 yes,
                 no,
                 diverges,
+                ..
             } => {
                 let result = (!*diverges && expression.ty != Type::Void)
                     .then(|| self.storage(expression.ty));

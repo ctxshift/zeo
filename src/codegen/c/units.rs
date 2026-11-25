@@ -2095,6 +2095,7 @@ fn hash_expression(
             yes,
             no,
             diverges,
+            ..
         } => {
             hasher.update(&[55]);
             let _ = hasher.feed(diverges);

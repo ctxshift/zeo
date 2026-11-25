@@ -243,6 +243,8 @@ pub enum ExpressionKind {
     SliceIndex(Box<Expression>, Box<Expression>),
     RawPtrIndex(Box<Expression>, Box<Expression>),
     If {
+        #[serde(default)]
+        comptime: bool,
         condition: Box<Expression>,
         yes: ExprBlock,
         no: ExprBlock,

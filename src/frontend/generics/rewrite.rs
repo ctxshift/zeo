@@ -177,62 +177,6 @@ pub(super) fn signature(
     ty(&mut function.result, env, project, file)
 }
 
-fn expr_mentions_value_param(expr: &Expression, env: &Environment) -> bool {
-    // Associated constant rewrites preserve the original token on the call.
-    if env
-        .constants
-        .get(&expr.token.text)
-        .is_some_and(|constant| constant.value.is_none())
-    {
-        return true;
-    }
-    match &expr.kind {
-        E::Name => env.value_types.contains_key(&expr.token.text),
-        E::Not(inner)
-        | E::Unary(inner)
-        | E::Deref(inner)
-        | E::Try(inner)
-        | E::Await(inner)
-        | E::Move(inner)
-        | E::Borrow { inner, .. }
-        | E::Repeat(inner, _)
-        | E::Field(inner, _) => expr_mentions_value_param(inner, env),
-        E::Binary(left, right)
-        | E::BoundCompare { left, right, .. }
-        | E::Assign(left, right)
-        | E::CompoundAssign(left, right)
-        | E::Index(left, right) => {
-            expr_mentions_value_param(left, env) || expr_mentions_value_param(right, env)
-        }
-        E::Call(callee, arguments) => {
-            expr_mentions_value_param(callee, env)
-                || arguments.iter().any(|a| expr_mentions_value_param(a, env))
-        }
-        E::Tuple(values) | E::Array(values) | E::TupleRecord(_, values) => {
-            values.iter().any(|v| expr_mentions_value_param(v, env))
-        }
-        E::Record(_, fields) => fields
-            .iter()
-            .any(|(_, v)| expr_mentions_value_param(v, env)),
-        E::If {
-            condition, yes, no, ..
-        } => {
-            expr_mentions_value_param(condition, env)
-                || yes
-                    .tail
-                    .as_deref()
-                    .is_some_and(|t| expr_mentions_value_param(t, env))
-                || no
-                    .tail
-                    .as_deref()
-                    .is_some_and(|t| expr_mentions_value_param(t, env))
-        }
-        E::Match { value, .. } => expr_mentions_value_param(value, env),
-        E::Specialize(callee, _) => expr_mentions_value_param(callee, env),
-        E::Literal | E::Void | E::Type(_) => false,
-    }
-}
-
 fn substitute_env_values(expr: &mut Expression, env: &Environment) {
     match &mut expr.kind {
         E::Name => {
@@ -385,22 +329,18 @@ impl Expansion {
                     no,
                 } => {
                     self.expression(file, condition, env)?;
-                    if *comptime {
-                        if let Some(taken) =
+                    if *comptime
+                        && let Some(taken) =
                             self.try_eval_rewrite_comptime_bool(file, condition, env)?
-                        {
-                            let mut chosen = if taken {
-                                std::mem::take(yes)
-                            } else {
-                                std::mem::take(no)
-                            };
-                            self.statements(file, &mut chosen, env)?;
-                            *statement = S::Block(chosen);
-                            continue;
-                        }
-                        if self.abstract_mode && expr_mentions_value_param(condition, env) {
-                            *comptime = false;
-                        }
+                    {
+                        let mut chosen = if taken {
+                            std::mem::take(yes)
+                        } else {
+                            std::mem::take(no)
+                        };
+                        self.statements(file, &mut chosen, env)?;
+                        *statement = S::Block(chosen);
+                        continue;
                     }
                     self.statements(file, yes, env)?;
                     self.statements(file, no, env)?;
@@ -795,50 +735,46 @@ impl Expansion {
                 no,
             } => {
                 self.expression(file, condition, env)?;
-                if *comptime {
-                    if let Some(taken) =
+                if *comptime
+                    && let Some(taken) =
                         self.try_eval_rewrite_comptime_bool(file, condition, env)?
-                    {
-                        if taken {
-                            self.statements(file, &mut yes.statements, env)?;
-                            if let Some(tail) = &mut yes.tail {
-                                self.expression(file, tail, env)?;
-                            }
-                            if yes.statements.is_empty()
-                                && let Some(tail) = yes.tail.take()
-                            {
-                                *value = *tail;
-                                return Ok(());
-                            }
-                            *condition = Box::new(Expression {
-                                token: renamed(&condition.token, "true".into()),
-                                kind: E::Literal,
-                            });
-                            no.statements.clear();
-                            no.tail = None;
-                        } else {
-                            self.statements(file, &mut no.statements, env)?;
-                            if let Some(tail) = &mut no.tail {
-                                self.expression(file, tail, env)?;
-                            }
-                            if no.statements.is_empty()
-                                && let Some(tail) = no.tail.take()
-                            {
-                                *value = *tail;
-                                return Ok(());
-                            }
-                            *condition = Box::new(Expression {
-                                token: renamed(&condition.token, "false".into()),
-                                kind: E::Literal,
-                            });
-                            yes.statements.clear();
-                            yes.tail = None;
+                {
+                    if taken {
+                        self.statements(file, &mut yes.statements, env)?;
+                        if let Some(tail) = &mut yes.tail {
+                            self.expression(file, tail, env)?;
                         }
-                        return Ok(());
+                        if yes.statements.is_empty()
+                            && let Some(tail) = yes.tail.take()
+                        {
+                            *value = *tail;
+                            return Ok(());
+                        }
+                        *condition = Box::new(Expression {
+                            token: renamed(&condition.token, "true".into()),
+                            kind: E::Literal,
+                        });
+                        no.statements.clear();
+                        no.tail = None;
+                    } else {
+                        self.statements(file, &mut no.statements, env)?;
+                        if let Some(tail) = &mut no.tail {
+                            self.expression(file, tail, env)?;
+                        }
+                        if no.statements.is_empty()
+                            && let Some(tail) = no.tail.take()
+                        {
+                            *value = *tail;
+                            return Ok(());
+                        }
+                        *condition = Box::new(Expression {
+                            token: renamed(&condition.token, "false".into()),
+                            kind: E::Literal,
+                        });
+                        yes.statements.clear();
+                        yes.tail = None;
                     }
-                    if self.abstract_mode && expr_mentions_value_param(condition, env) {
-                        *comptime = false;
-                    }
+                    return Ok(());
                 }
                 self.statements(file, &mut yes.statements, env)?;
                 if let Some(tail) = &mut yes.tail {
