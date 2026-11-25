@@ -1645,3 +1645,123 @@ fn main() -> i32 {
         "{stderr}"
     );
 }
+
+#[test]
+fn comptime_conditions_reject_intermediate_integer_overflow_and_underflow() {
+    let ws = Workspace::new("zeo-text-comptime-intermediate-widths");
+    for (locals, condition) in [
+        (
+            "const MAX: u8 = 255; const CAP: u8 = (MAX + 1) / 2;",
+            "CAP == 128",
+        ),
+        (
+            "const ZERO: u8 = 0; const CAP: u8 = (ZERO - 1) + 1;",
+            "CAP == 0",
+        ),
+        ("const CAP: u8 = (255 + 1) / 2;", "CAP == 128"),
+    ] {
+        for (generics, arguments) in [("", ""), ("<const N: usize>", "::<comptime 1>")] {
+            let source = format!(
+                "fn choose{generics}() -> bool {{ {locals} return comptime if {condition} {{ true }} else {{ false }}; }} fn main() -> i32 {{ if choose{arguments}() {{ return 42; }} return 1; }}"
+            );
+            let output = ws.compile(&source, false, true);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !output.status.success()
+                    && stderr.contains("comptime if requires a compile-time boolean condition"),
+                "{source}\n{stderr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn comptime_branches_defer_generic_bound_errors_and_nonscalar_results() {
+    let ws = Workspace::new("zeo-text-comptime-deferred-types");
+    let source = r#"
+interface Limit { fn limit() -> i32; }
+
+fn constrained<T: Limit>() -> i32 {
+    return 0;
+}
+
+fn choose<const N: usize>() -> i32 {
+    const CAP: usize = N - 1;
+    return comptime if CAP > 2 { 42 } else { constrained::<i32>() };
+}
+
+struct Pair { x: i32 }
+
+fn explicit<const N: usize>() -> Pair {
+    const CAP: usize = N - 1;
+    return comptime if CAP > 2 { Pair { x: 42 } } else { missing::<i32>() };
+}
+
+fn inferred<const N: usize>() -> Pair {
+    const CAP: usize = N - 1;
+    const value = comptime if CAP <= 2 { missing::<i32>() } else { Pair { x: 42 } };
+    return value;
+}
+
+fn borrowed<'a, const N: usize>(bytes: Slice<'a>) -> Slice<'a> {
+    const CAP: usize = N - 1;
+    return comptime if CAP > 2 { bytes } else { missing::<i32>() };
+}
+
+fn main() -> i32 {
+    if choose::<comptime @N@>() != 42 { return 1; }
+    const left = explicit::<comptime 6>();
+    const right = inferred::<comptime 6>();
+    if left.x != 42 || right.x != 42 { return 2; }
+    const view = borrowed::<comptime 6>(b"a");
+    if view[0] != b'a' { return 3; }
+    return 42;
+}
+"#;
+    ws.run(&source.replace("@N@", "6"), true);
+    let output = ws.compile(&source.replace("@N@", "2"), false, true);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success()
+            && stderr.contains("type does not implement required interface 'Limit'"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn comptime_liveness_uses_preceding_constant_values() {
+    let ws = Workspace::new("zeo-text-comptime-prefix-liveness");
+    let statement = r"
+const FLAG: bool = @FLAG@;
+fn main() -> i32 {
+    var x: i32 = 0;
+    const r = &x;
+    x = 1;
+    const FLAG: bool = !FLAG;
+    comptime if FLAG { return *r; } else { return 42; }
+}
+";
+    ws.run(&statement.replace("@FLAG@", "true"), true);
+    let output = ws.compile(&statement.replace("@FLAG@", "false"), false, true);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && stderr.contains("access conflicts with a live borrow"),
+        "{stderr}"
+    );
+
+    ws.run(
+        r"
+const FLAG: bool = true;
+fn main() -> i32 {
+    var x: i32 = 0;
+    const r = &x;
+    x = 1;
+    return if x == 1 {
+        const FLAG: bool = false;
+        comptime if FLAG { *r } else { 42 }
+    } else { 1 };
+}
+",
+        true,
+    );
+}

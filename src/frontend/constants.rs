@@ -1,3 +1,4 @@
+use crate::arithmetic::integer::Integer;
 use crate::check::Type;
 use crate::diagnostics::Failure;
 use crate::project::Project;
@@ -5,7 +6,13 @@ use crate::syntax::{self, Diagnostic, ExpressionKind as E, Token, TypeKind, Visi
 use num_bigint::BigInt;
 
 // A binding can be absent, present with an unknown value, or known.
-pub(crate) type ScalarBinding = Option<Option<Data>>;
+pub(crate) type ScalarBinding = Option<Option<ScalarValue>>;
+
+#[derive(Clone)]
+pub(crate) struct ScalarValue {
+    pub ty: Option<Type>,
+    pub data: Data,
+}
 
 #[derive(Clone)]
 pub enum Data {
@@ -335,109 +342,262 @@ fn compare_or_arith_ast(op: &str, left: Data, right: Data) -> Option<Data> {
     }
 }
 
-fn eval_ast_scalar(
-    project: &Project,
+const DEFAULT_INTEGER: Type = Type::Integer(Integer {
+    signed: true,
+    bits: 32,
+    index: false,
+});
+
+impl ScalarValue {
+    fn compatible(&self, expected: Option<Type>) -> bool {
+        let ty = match (self.ty, expected) {
+            (Some(actual), Some(expected)) if actual != expected => return false,
+            (actual, expected) => actual.or(expected),
+        };
+        match (&self.data, ty) {
+            (Data::Bool(_), Some(Type::Bool)) | (Data::Integer(_), None) => true,
+            (Data::Integer(value), Some(Type::Integer(integer))) => {
+                crate::check::integer(&value.to_string(), 0, integer).is_ok()
+            }
+            _ => false,
+        }
+    }
+}
+
+struct ScalarEvaluator<'a, L> {
+    project: &'a Project,
     file: usize,
-    value: &syntax::Expression,
-    stack: &mut Vec<(usize, usize)>,
-    local: &impl Fn(&str) -> ScalarBinding,
-) -> syntax::Result<Option<Data>> {
-    let data = match &value.kind {
-        E::Call(callee, args) => {
-            return eval_comptime_call(project, file, callee, args, value.token.offset);
-        }
-        E::Literal => match value.token.text.as_str() {
-            "true" => Data::Bool(true),
-            "false" => Data::Bool(false),
-            text if text.starts_with("b'") => {
-                Data::Integer(BigInt::from(syntax::decode_byte_character(&value.token)?))
-            }
-            text => match parse_untyped_bigint(text) {
-                Some(n) => Data::Integer(n),
-                None => return Ok(None),
+    local: &'a L,
+    stack: &'a mut Vec<(usize, usize)>,
+}
+
+impl<L: Fn(&str) -> ScalarBinding> ScalarEvaluator<'_, L> {
+    fn eval(
+        &mut self,
+        expression: &syntax::Expression,
+        expected: Option<Type>,
+    ) -> syntax::Result<Option<ScalarValue>> {
+        let evaluated = match &expression.kind {
+            E::Call(callee, args) => eval_comptime_call(
+                self.project,
+                self.file,
+                callee,
+                args,
+                expression.token.offset,
+            )?
+            .map(|data| {
+                let ty = if matches!(data, Data::Bool(_)) {
+                    Type::Bool
+                } else {
+                    DEFAULT_INTEGER
+                };
+                ScalarValue { ty: Some(ty), data }
+            }),
+            E::Literal => match expression.token.text.as_str() {
+                "true" => Some(scalar_bool(true)),
+                "false" => Some(scalar_bool(false)),
+                text if text.starts_with("b'") => Some(ScalarValue {
+                    ty: Some(Type::Integer(Integer {
+                        signed: false,
+                        bits: 8,
+                        index: false,
+                    })),
+                    data: Data::Integer(BigInt::from(syntax::decode_byte_character(
+                        &expression.token,
+                    )?)),
+                }),
+                text => parse_untyped_bigint(text).map(|value| ScalarValue {
+                    ty: None,
+                    data: Data::Integer(value),
+                }),
             },
-        },
-        E::Name => {
-            let found = if let Some(data) = local(&value.token.text) {
-                data
-            } else {
-                resolve(project, file, &value.token, stack)?.map(|value| value.data)
-            };
-            match found {
-                Some(data @ (Data::Bool(_) | Data::Integer(_))) => data,
-                _ => return Ok(None),
+            E::Name => {
+                if let Some(value) = (self.local)(&expression.token.text) {
+                    value
+                } else {
+                    resolve(self.project, self.file, &expression.token, self.stack)?.and_then(
+                        |value| {
+                            let Kind::Scalar(ty) = value.ty else {
+                                return None;
+                            };
+                            Some(ScalarValue {
+                                ty: Some(ty),
+                                data: value.data,
+                            })
+                        },
+                    )
+                }
             }
-        }
-        E::Not(inner) => match eval_ast_scalar(project, file, inner, stack, local)? {
-            Some(Data::Bool(b)) => Data::Bool(!b),
-            _ => return Ok(None),
-        },
-        E::Unary(inner) if value.token.text == "-" => {
-            match eval_ast_scalar(project, file, inner, stack, local)? {
-                Some(Data::Integer(n)) => Data::Integer(-n),
-                _ => return Ok(None),
-            }
-        }
-        E::If {
-            comptime: true,
-            condition,
-            yes,
-            no,
-        } => {
-            let Some(Data::Bool(taken)) = eval_ast_scalar(project, file, condition, stack, local)?
-            else {
-                return Ok(None);
-            };
-            let branch = if taken { yes } else { no };
-            if !branch.statements.is_empty() {
-                return Ok(None);
-            }
-            let Some(tail) = &branch.tail else {
-                return Ok(None);
-            };
-            return eval_ast_scalar(project, file, tail, stack, local);
-        }
-        E::Binary(left, right) => {
-            let op = value.token.text.as_str();
-            if op == "&&" || op == "||" {
-                let Some(Data::Bool(lb)) = eval_ast_scalar(project, file, left, stack, local)?
+            E::Not(inner) => match self.eval(inner, Some(Type::Bool))? {
+                Some(ScalarValue {
+                    data: Data::Bool(value),
+                    ..
+                }) => Some(scalar_bool(!value)),
+                _ => None,
+            },
+            E::Unary(inner) if expression.token.text == "-" => match self.eval(inner, expected)? {
+                Some(ScalarValue {
+                    ty,
+                    data: Data::Integer(value),
+                }) => Some(ScalarValue {
+                    ty: ty.or(expected),
+                    data: Data::Integer(-value),
+                }),
+                _ => None,
+            },
+            E::If {
+                comptime: true,
+                condition,
+                yes,
+                no,
+            } => {
+                let Some(ScalarValue {
+                    data: Data::Bool(taken),
+                    ..
+                }) = self.eval(condition, Some(Type::Bool))?
                 else {
                     return Ok(None);
                 };
-                if op == "&&" && !lb {
-                    return Ok(Some(Data::Bool(false)));
+                let branch = if taken { yes } else { no };
+                if !branch.statements.is_empty() {
+                    return Ok(None);
                 }
-                if op == "||" && lb {
-                    return Ok(Some(Data::Bool(true)));
-                }
-                return Ok(match eval_ast_scalar(project, file, right, stack, local)? {
-                    Some(Data::Bool(rb)) => Some(Data::Bool(rb)),
-                    _ => None,
-                });
+                let Some(tail) = &branch.tail else {
+                    return Ok(None);
+                };
+                return self.eval(tail, expected);
             }
-            let Some(lv) = eval_ast_scalar(project, file, left, stack, local)? else {
+            E::Binary(left, right) => self.binary(&expression.token.text, left, right, expected)?,
+            _ => None,
+        };
+        Ok(evaluated.filter(|value| value.compatible(expected)))
+    }
+
+    fn binary(
+        &mut self,
+        op: &str,
+        left: &syntax::Expression,
+        right: &syntax::Expression,
+        expected: Option<Type>,
+    ) -> syntax::Result<Option<ScalarValue>> {
+        if matches!(op, "&&" | "||") {
+            let Some(ScalarValue {
+                data: Data::Bool(value),
+                ..
+            }) = self.eval(left, Some(Type::Bool))?
+            else {
                 return Ok(None);
             };
-            let Some(rv) = eval_ast_scalar(project, file, right, stack, local)? else {
-                return Ok(None);
-            };
-            let Some(res) = compare_or_arith_ast(op, lv, rv) else {
-                return Ok(None);
-            };
-            res
+            if (op == "&&" && !value) || (op == "||" && value) {
+                return Ok(Some(scalar_bool(value)));
+            }
+            return self.eval(right, Some(Type::Bool));
         }
-        _ => return Ok(None),
-    };
-    Ok(Some(data))
+
+        let comparison = matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=");
+        let shift = matches!(op, "<<" | ">>");
+        let context = if comparison { None } else { expected };
+        let Some(mut lhs) = self.eval(left, context)? else {
+            return Ok(None);
+        };
+        let right_context = if shift { None } else { lhs.ty.or(context) };
+        let Some(mut rhs) = self.eval(right, right_context)? else {
+            return Ok(None);
+        };
+        let operand_type = if shift {
+            lhs.ty.or(context)
+        } else {
+            lhs.ty
+                .or(rhs.ty)
+                .or(context)
+                .or(comparison.then_some(DEFAULT_INTEGER))
+        };
+        // Check untyped subexpressions again when a sibling establishes their width.
+        if lhs.ty.is_none() && context.is_none() && operand_type.is_some() {
+            let Some(checked) = self.eval(left, operand_type)? else {
+                return Ok(None);
+            };
+            lhs = checked;
+        }
+        if !shift && rhs.ty.is_none() && right_context.is_none() && operand_type.is_some() {
+            let Some(checked) = self.eval(right, operand_type)? else {
+                return Ok(None);
+            };
+            rhs = checked;
+        }
+        if !lhs.compatible(operand_type) || (!shift && !rhs.compatible(operand_type)) {
+            return Ok(None);
+        }
+        if shift
+            && let (Some(Type::Integer(integer)), Data::Integer(amount)) = (operand_type, &rhs.data)
+            && (amount < &BigInt::from(0) || amount >= &BigInt::from(integer.bits))
+        {
+            return Ok(None);
+        }
+        Ok(
+            compare_or_arith_ast(op, lhs.data, rhs.data).map(|data| ScalarValue {
+                ty: if comparison {
+                    Some(Type::Bool)
+                } else {
+                    operand_type
+                },
+                data,
+            }),
+        )
+    }
 }
 
-pub fn try_eval_comptime_scalar_with(
+fn scalar_bool(value: bool) -> ScalarValue {
+    ScalarValue {
+        ty: Some(Type::Bool),
+        data: Data::Bool(value),
+    }
+}
+
+fn eval_ast_scalar(
+    project: &Project,
+    file: usize,
+    expression: &syntax::Expression,
+    stack: &mut Vec<(usize, usize)>,
+    local: &impl Fn(&str) -> ScalarBinding,
+    expected: Option<Type>,
+) -> syntax::Result<Option<ScalarValue>> {
+    ScalarEvaluator {
+        project,
+        file,
+        local,
+        stack,
+    }
+    .eval(expression, expected)
+}
+
+pub(crate) fn try_eval_local_scalar(
     project: &Project,
     file: usize,
     expr: &syntax::Expression,
+    annotation: Option<&syntax::TypeExpr>,
     local: &impl Fn(&str) -> ScalarBinding,
-) -> syntax::Result<Option<Data>> {
-    eval_ast_scalar(project, file, expr, &mut Vec::new(), local)
+) -> Option<ScalarValue> {
+    let expected = match annotation {
+        Some(annotation) => {
+            Some(Type::parse(&annotation.token, project.settings.pointer_bits).ok()?)
+        }
+        None => None,
+    };
+    let mut evaluator = ScalarEvaluator {
+        project,
+        file,
+        local,
+        stack: &mut Vec::new(),
+    };
+    let mut value = evaluator.eval(expr, expected).ok()??;
+    if expected.is_none() && value.ty.is_none() {
+        value = evaluator.eval(expr, Some(DEFAULT_INTEGER)).ok()??;
+        value.ty = Some(DEFAULT_INTEGER);
+    } else {
+        value.ty = value.ty.or(expected);
+    }
+    Some(value)
 }
 
 pub fn try_eval_comptime_bool_with(
@@ -446,8 +606,18 @@ pub fn try_eval_comptime_bool_with(
     expr: &syntax::Expression,
     local: &impl Fn(&str) -> ScalarBinding,
 ) -> syntax::Result<Option<bool>> {
-    match try_eval_comptime_scalar_with(project, file, expr, local)? {
-        Some(Data::Bool(b)) => Ok(Some(b)),
+    match eval_ast_scalar(
+        project,
+        file,
+        expr,
+        &mut Vec::new(),
+        local,
+        Some(Type::Bool),
+    )? {
+        Some(ScalarValue {
+            data: Data::Bool(value),
+            ..
+        }) => Ok(Some(value)),
         _ => Ok(None),
     }
 }
@@ -606,11 +776,9 @@ fn expression(
                     expression(project, file, Type::Bool, right, stack)?
                 }
             } else if ty == Type::Bool && matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=") {
-                let lv =
-                    eval_ast_scalar(project, file, left, stack, &|_| None)?.ok_or_else(invalid)?;
-                let rv =
-                    eval_ast_scalar(project, file, right, stack, &|_| None)?.ok_or_else(invalid)?;
-                compare_or_arith_ast(op, lv, rv).ok_or_else(invalid)?
+                eval_ast_scalar(project, file, value, stack, &|_| None, Some(Type::Bool))?
+                    .ok_or_else(invalid)?
+                    .data
             } else {
                 let left = expression(project, file, ty, left, stack)?;
                 let right = expression(project, file, ty, right, stack)?;

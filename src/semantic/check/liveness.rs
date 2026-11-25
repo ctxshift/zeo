@@ -1,5 +1,5 @@
 //! Backward local-name liveness across structured control flow.
-use crate::constants::{Data, ScalarBinding};
+use crate::constants::{Data, ScalarBinding, ScalarValue};
 use crate::syntax::{Expression, ExpressionKind as E, PatternBindings, Statement as S};
 use std::collections::{BTreeSet, HashMap};
 
@@ -18,7 +18,7 @@ pub(super) struct Context<'a> {
     file: usize,
     scopes: &'a [HashMap<String, super::Binding>],
     constants: &'a HashMap<usize, Data>,
-    shadowed: Option<&'a dyn Fn(&str) -> bool>,
+    overlay: Option<&'a dyn Fn(&str) -> ScalarBinding>,
 }
 
 pub(super) fn local_constant(
@@ -27,7 +27,10 @@ pub(super) fn local_constant(
     name: &str,
 ) -> ScalarBinding {
     let binding = scopes.iter().rev().find_map(|scope| scope.get(name))?;
-    Some(constants.get(&binding.id).cloned())
+    Some(constants.get(&binding.id).cloned().map(|data| ScalarValue {
+        ty: Some(binding.ty),
+        data,
+    }))
 }
 
 impl<'a> Context<'a> {
@@ -42,18 +45,36 @@ impl<'a> Context<'a> {
             file,
             scopes,
             constants,
-            shadowed: None,
+            overlay: None,
         }
+    }
+
+    fn scalar(self, name: &str) -> ScalarBinding {
+        self.overlay
+            .and_then(|lookup| lookup(name))
+            .or_else(|| local_constant(self.scopes, self.constants, name))
     }
 
     fn comptime_bool(self, condition: &Expression) -> crate::syntax::Result<Option<bool>> {
         crate::constants::try_eval_comptime_bool_with(self.project, self.file, condition, &|name| {
-            if self.shadowed.is_some_and(|shadowed| shadowed(name)) {
-                Some(None)
-            } else {
-                local_constant(self.scopes, self.constants, name)
-            }
+            self.scalar(name)
         })
+    }
+
+    fn with_overlay<T>(
+        self,
+        lookup: impl Fn(&str) -> ScalarBinding,
+        action: impl FnOnce(Context<'_>) -> T,
+    ) -> T {
+        let combined = |name: &str| lookup(name).or_else(|| self.scalar(name));
+        action(Context {
+            overlay: Some(&combined),
+            ..self
+        })
+    }
+
+    fn with_locals<T>(self, locals: &Locals, action: impl FnOnce(Context<'_>) -> T) -> T {
+        self.with_overlay(|name| locals.get(name).cloned(), action)
     }
 
     fn with_shadowed<T>(
@@ -61,19 +82,64 @@ impl<'a> Context<'a> {
         shadowed: impl Fn(&str) -> bool,
         action: impl FnOnce(Context<'_>) -> T,
     ) -> T {
-        let combined =
-            |name: &str| shadowed(name) || self.shadowed.is_some_and(|parent| parent(name));
-        action(Context {
-            shadowed: Some(&combined),
-            ..self
-        })
+        self.with_overlay(|name| shadowed(name).then_some(None), action)
     }
 }
 
-fn declares(statements: &[S], name: &str) -> bool {
-    statements.iter().any(
-        |statement| matches!(statement, S::Local { name: binding, .. } if binding.text == name),
-    )
+type Locals = HashMap<String, Option<ScalarValue>>;
+
+struct LocalPrefixes<'a> {
+    locals: Locals,
+    undo: Vec<Option<(&'a str, ScalarBinding)>>,
+}
+
+impl<'a> LocalPrefixes<'a> {
+    fn collect(ctx: Context<'_>, body: &'a [S]) -> Self {
+        let mut locals = Locals::new();
+        let mut undo = Vec::with_capacity(body.len());
+        for statement in body {
+            let previous = if let S::Local {
+                name,
+                mutable,
+                ty,
+                value,
+            } = statement
+            {
+                let data = if *mutable {
+                    None
+                } else {
+                    value.as_ref().and_then(|expr| {
+                        crate::constants::try_eval_local_scalar(
+                            ctx.project,
+                            ctx.file,
+                            expr,
+                            ty.as_ref(),
+                            &|name| locals.get(name).cloned().or_else(|| ctx.scalar(name)),
+                        )
+                    })
+                };
+                Some((name.text.as_str(), locals.insert(name.text.clone(), data)))
+            } else {
+                None
+            };
+            undo.push(previous);
+        }
+        Self { locals, undo }
+    }
+
+    fn step_back(&mut self) {
+        // Replay the forward pass in reverse to recover each prefix without
+        // copying the whole scope at every statement.
+        match self.undo.pop().expect("one undo entry per statement") {
+            Some((name, Some(previous))) => {
+                self.locals.insert(name.to_owned(), previous);
+            }
+            Some((name, None)) => {
+                self.locals.remove(name);
+            }
+            None => {}
+        }
+    }
 }
 
 fn binds(pattern: &PatternBindings, name: &str) -> bool {
@@ -92,12 +158,22 @@ pub(super) fn boundaries(
     after: &Names,
     loops: &[LoopNames],
 ) -> Vec<Names> {
+    boundaries_with_prefixes(ctx, body, after, loops, LocalPrefixes::collect(ctx, body))
+}
+
+fn boundaries_with_prefixes(
+    ctx: Context<'_>,
+    body: &[S],
+    after: &Names,
+    loops: &[LoopNames],
+    mut prefixes: LocalPrefixes<'_>,
+) -> Vec<Names> {
     let mut result = vec![after.clone(); body.len() + 1];
     for (index, statement) in body.iter().enumerate().rev() {
-        result[index] = ctx.with_shadowed(
-            |name| declares(&body[..index], name),
-            |ctx| before(ctx, statement, result[index + 1].clone(), loops),
-        );
+        prefixes.step_back();
+        result[index] = ctx.with_locals(&prefixes.locals, |ctx| {
+            before(ctx, statement, result[index + 1].clone(), loops)
+        });
     }
     result
 }
@@ -185,15 +261,13 @@ pub(super) fn block_entry(
     loops: &[LoopNames],
 ) -> Names {
     let mut names = after.clone();
+    let prefixes = LocalPrefixes::collect(ctx, statements);
     if let Some(tail) = tail {
-        ctx.with_shadowed(
-            |name| declares(statements, name),
-            |ctx| {
-                expression_with_loops(ctx, tail, &mut names, loops);
-            },
-        );
+        ctx.with_locals(&prefixes.locals, |ctx| {
+            expression_with_loops(ctx, tail, &mut names, loops);
+        });
     }
-    boundaries(ctx, statements, &names, loops).remove(0)
+    boundaries_with_prefixes(ctx, statements, &names, loops, prefixes).remove(0)
 }
 
 fn before(ctx: Context<'_>, statement: &S, mut live: Names, loops: &[LoopNames]) -> Names {

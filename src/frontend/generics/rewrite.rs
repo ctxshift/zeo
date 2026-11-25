@@ -2,7 +2,7 @@ use super::{
     A, Diagnostic, E, Environment, Expansion, Expression, Function, Project, Result, S, TypeExpr,
     TypeKind, renamed, syntax, visible,
 };
-use crate::check::Type;
+use crate::constants::{ScalarValue, try_eval_local_scalar};
 use std::collections::HashMap;
 
 pub(super) fn ty(
@@ -180,7 +180,7 @@ pub(super) fn signature(
 }
 
 struct Locals {
-    scopes: Vec<HashMap<String, Option<crate::constants::Data>>>,
+    scopes: Vec<HashMap<String, Option<ScalarValue>>>,
     defer_unknown_calls: bool,
 }
 
@@ -209,17 +209,21 @@ fn local_scalar(
         return Some(entry.clone());
     }
     let literal = if let Some(value) = env.values.get(name) {
-        Some(value)
+        env.value_types.get(name).map(|ty| (value, ty))
     } else if env.value_types.contains_key(name) {
         None
     } else {
-        env.constants.get(name)?.value.as_ref()
+        let associated = env.constants.get(name)?;
+        associated
+            .value
+            .as_ref()
+            .map(|value| (value, &associated.ty))
     };
-    Some(literal.and_then(|value| {
-        crate::constants::try_eval_comptime_scalar_with(project, file, value, &|_| None)
-            .ok()
-            .flatten()
-    }))
+    Some(
+        literal.and_then(|(value, ty)| {
+            try_eval_local_scalar(project, file, value, Some(ty), &|_| None)
+        }),
+    )
 }
 
 fn with_scope<T>(locals: &mut Locals, action: impl FnOnce(&mut Locals) -> Result<T>) -> Result<T> {
@@ -249,27 +253,10 @@ impl Expansion {
         annotation: Option<&TypeExpr>,
         env: &Environment,
         locals: &Locals,
-    ) -> Option<crate::constants::Data> {
-        use crate::constants::Data;
-        let data = crate::constants::try_eval_comptime_scalar_with(
-            &self.project,
-            file,
-            expression,
-            &|name| local_scalar(&self.project, file, env, locals, name),
-        )
-        .ok()
-        .flatten()?;
-        if let Some(annotation) = annotation {
-            let ty = Type::parse(&annotation.token, self.project.settings.pointer_bits).ok()?;
-            match (&data, ty) {
-                (Data::Bool(_), Type::Bool) => {}
-                (Data::Integer(value), Type::Integer(ty)) => {
-                    crate::check::integer(&value.to_string(), annotation.token.offset, ty).ok()?;
-                }
-                _ => return None,
-            }
-        }
-        Some(data)
+    ) -> Option<ScalarValue> {
+        try_eval_local_scalar(&self.project, file, expression, annotation, &|name| {
+            local_scalar(&self.project, file, env, locals, name)
+        })
     }
 
     pub(super) fn rewrite_ty(
@@ -602,9 +589,13 @@ impl Expansion {
                             &target.token.text,
                         )
                     });
-                    let name = if let Some(name) =
-                        self.qualified_method(file, &target.token, parameters, env)?
-                    {
+                    let qualified =
+                        match self.qualified_method(file, &target.token, parameters, env) {
+                            Ok(qualified) => qualified,
+                            Err(_) if locals.defer_unknown_calls => return Ok(()),
+                            Err(error) => return Err(error),
+                        };
+                    let name = if let Some(name) = qualified {
                         name
                     } else if !has_template
                         && matches!(
@@ -648,11 +639,12 @@ impl Expansion {
                         value.token.offset = target.token.offset;
                         value.kind = E::TupleRecord(ty_expr, args);
                         return Ok(());
-                    } else if locals.defer_unknown_calls && !has_template {
-                        // Only a concrete specialization can select this branch.
-                        return Ok(());
                     } else {
-                        self.specialize(file, &target.token, parameters, env)?
+                        match self.specialize(file, &target.token, parameters, env) {
+                            Ok(name) => name,
+                            Err(_) if locals.defer_unknown_calls => return Ok(()),
+                            Err(error) => return Err(error),
+                        }
                     };
                     callee.token = renamed(&target.token, name);
                     callee.kind = E::Name;
