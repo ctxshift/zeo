@@ -3,7 +3,7 @@ use json;
 
 fn run_json_demo() -> Result<void, json.JsonError> {
     const sample = "{\"name\":\"zeo\",\"version\":1,\"features\":[\"c\",\"cpp\"]}";
-    var doc = try json.Document.parse(intrinsic.text.bytes(sample));
+    var doc = try json.Document.parse(sample);
     defer json.Document.destroy(move doc);
 
     if try json.Document.get_i64(&doc, "/version") != 1 {
@@ -30,7 +30,7 @@ fn run_json_demo() -> Result<void, json.JsonError> {
     }
 
     // Malformed JSON and type mismatches translate cleanly to `JsonError` without unwinding.
-    match json.Document.parse(intrinsic.text.bytes("{bad")) {
+    match json.Document.parse("{bad") {
         Result.Ok(extra) => {
             json.Document.destroy(move extra);
             return Result.Err(json.JsonError.UnknownError);
@@ -39,7 +39,12 @@ fn run_json_demo() -> Result<void, json.JsonError> {
             match err {
                 json.JsonError.ParseError => {
                 }
-                _ => { return Result.Err(json.JsonError.UnknownError); }
+                json.JsonError.TypeError => { return Result.Err(json.JsonError.UnknownError); }
+                json.JsonError.OutOfRange => { return Result.Err(json.JsonError.UnknownError); }
+                json.JsonError.AllocationFailure => { return Result.Err(json.JsonError.UnknownError); }
+                json.JsonError.InvalidArgument => { return Result.Err(json.JsonError.UnknownError); }
+                json.JsonError.BufferTooSmall => { return Result.Err(json.JsonError.UnknownError); }
+                json.JsonError.UnknownError => { return Result.Err(json.JsonError.UnknownError); }
             }
         }
     }
@@ -49,7 +54,12 @@ fn run_json_demo() -> Result<void, json.JsonError> {
             match err {
                 json.JsonError.TypeError => {
                 }
-                _ => { return Result.Err(json.JsonError.UnknownError); }
+                json.JsonError.ParseError => { return Result.Err(json.JsonError.UnknownError); }
+                json.JsonError.OutOfRange => { return Result.Err(json.JsonError.UnknownError); }
+                json.JsonError.AllocationFailure => { return Result.Err(json.JsonError.UnknownError); }
+                json.JsonError.InvalidArgument => { return Result.Err(json.JsonError.UnknownError); }
+                json.JsonError.BufferTooSmall => { return Result.Err(json.JsonError.UnknownError); }
+                json.JsonError.UnknownError => { return Result.Err(json.JsonError.UnknownError); }
             }
         }
     }

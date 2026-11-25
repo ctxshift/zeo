@@ -5,13 +5,9 @@ name = "cpp-nlohmann-json-example"
 version = "0.1.0"
 source-root = "src"
 
-[c]
-include-dirs = ["src/native"]
-
 [cpp]
 include-dirs = ["src/vendor/nlohmann", "src/native"]
 language-standard = "c++17"
-sources = ["src/native/json_shim.cpp"]
 
 [targets.app]
 kind = "executable"

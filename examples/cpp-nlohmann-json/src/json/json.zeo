@@ -1,85 +1,24 @@
 use intrinsic;
 
-// Safe Zeo bindings over `nlohmann/json` (`v3.12.0`) via a reviewed `extern "C"`
-// C++ shim catching all C++ exceptions (`parse_error`, `type_error`, `out_of_range`,
-// `std::bad_alloc`, `std::exception`, and `...`) before returning across the C ABI.
-c import raw from "json_shim.h" {
-    macro JSON_SHIM_OK;
-    macro JSON_SHIM_PARSE_ERROR;
-    macro JSON_SHIM_TYPE_ERROR;
-    macro JSON_SHIM_OUT_OF_RANGE;
-    macro JSON_SHIM_ALLOC_FAIL;
-    macro JSON_SHIM_INVALID_ARG;
-    macro JSON_SHIM_BUFFER_TOO_SMALL;
-    json_shim_destroy;
-    json_shim_live_documents;
+cpp import raw from "json_bridge.hpp" {
+    catch nlohmann::json::parse_error as ParseError;
+    catch nlohmann::json::type_error as TypeError;
+    catch nlohmann::json::out_of_range as OutOfRange;
+    catch json_bridge::BufferTooSmallError as BufferTooSmall;
+    catch std::invalid_argument as InvalidArgument;
+    capture what;
+    json_bridge::live_documents;
+    json_bridge::JsonDocument as RawDocument {
+        new;
+        get_i64;
+        get_f64;
+        get_bool;
+        array_len;
+        get_string_view;
+        get_string;
+        dump;
+    }
 }
-
-repr(C) struct JsonShimHandleResult {
-    pub status: i32,
-    pub handle: RawPointer,
-}
-
-repr(C) struct JsonShimI64Result {
-    pub status: i32,
-    pub value: i64,
-}
-
-repr(C) struct JsonShimF64Result {
-    pub status: i32,
-    pub value: f64,
-}
-
-repr(C) struct JsonShimBoolResult {
-    pub status: i32,
-    pub value: i32,
-}
-
-repr(C) struct JsonShimSizeResult {
-    pub status: i32,
-    pub length: usize,
-}
-
-extern C fn json_shim_parse(input: RawPointer, input_len: usize) -> JsonShimHandleResult;
-
-extern C fn json_shim_get_i64(
-    handle: RawPointer,
-    pointer: RawPointer,
-    pointer_len: usize,
-) -> JsonShimI64Result;
-
-extern C fn json_shim_get_f64(
-    handle: RawPointer,
-    pointer: RawPointer,
-    pointer_len: usize,
-) -> JsonShimF64Result;
-
-extern C fn json_shim_get_bool(
-    handle: RawPointer,
-    pointer: RawPointer,
-    pointer_len: usize,
-) -> JsonShimBoolResult;
-
-extern C fn json_shim_get_string(
-    handle: RawPointer,
-    pointer: RawPointer,
-    pointer_len: usize,
-    out_buf: RawPointer,
-    out_cap: usize,
-) -> JsonShimSizeResult;
-
-extern C fn json_shim_array_len(
-    handle: RawPointer,
-    pointer: RawPointer,
-    pointer_len: usize,
-) -> JsonShimSizeResult;
-
-extern C fn json_shim_dump(
-    handle: RawPointer,
-    indent: i32,
-    out_buf: RawPointer,
-    out_cap: usize,
-) -> JsonShimSizeResult;
 
 pub enum JsonError {
     ParseError,
@@ -91,225 +30,190 @@ pub enum JsonError {
     UnknownError,
 }
 
+// The generated CppExceptionMessage stores up to this many bytes of what().
+const EXCEPTION_MESSAGE_CAPACITY: usize = 256;
+
+pub struct ExceptionMessage {
+    pub bytes: [u8; EXCEPTION_MESSAGE_CAPACITY],
+    pub len: usize,
+    pub truncated: bool,
+}
+
+pub struct JsonFailure {
+    pub kind: JsonError,
+    pub message: ExceptionMessage,
+}
+
 pub enum DumpFormat {
     Compact,
     Pretty,
 }
 
+// nlohmann/json uses a negative indent for compact output.
+const COMPACT_INDENT: i32 = -1;
+
+const PRETTY_INDENT: i32 = 2;
+
 pub local resource struct Document {
-    handle: RawPointer,
+    raw: raw.RawDocument,
 }
 
-private fn map_status(status: i32) -> JsonError {
-    const wide = intrinsic.num.assert_exact(i64, status);
-    if wide == raw.JSON_SHIM_PARSE_ERROR {
-        return JsonError.ParseError;
-    }
-    if wide == raw.JSON_SHIM_TYPE_ERROR {
-        return JsonError.TypeError;
-    }
-    if wide == raw.JSON_SHIM_OUT_OF_RANGE {
-        return JsonError.OutOfRange;
-    }
-    if wide == raw.JSON_SHIM_ALLOC_FAIL {
-        return JsonError.AllocationFailure;
-    }
-    if wide == raw.JSON_SHIM_INVALID_ARG {
-        return JsonError.InvalidArgument;
-    }
-    if wide == raw.JSON_SHIM_BUFFER_TOO_SMALL {
-        return JsonError.BufferTooSmall;
-    }
-    return JsonError.UnknownError;
+private fn failure(kind: JsonError, message: raw.CppExceptionMessage) -> JsonFailure {
+    return JsonFailure {
+        kind,
+        message: ExceptionMessage {
+            bytes: message.bytes,
+            len: message.len,
+            truncated: message.truncated,
+        },
+    };
+}
+
+private fn map_failure(error: raw.CppError) -> JsonFailure {
+    return match error {
+        raw.CppError.ParseError(message) => failure(JsonError.ParseError, message),
+        raw.CppError.TypeError(message) => failure(JsonError.TypeError, message),
+        raw.CppError.OutOfRange(message) => failure(JsonError.OutOfRange, message),
+        raw.CppError.BufferTooSmall(message) => failure(JsonError.BufferTooSmall, message),
+        raw.CppError.InvalidArgument(message) => failure(JsonError.InvalidArgument, message),
+        raw.CppError.AllocationFailure(message) => failure(JsonError.AllocationFailure, message),
+        raw.CppError.StandardException(message) => failure(JsonError.UnknownError, message),
+        raw.CppError.UnknownException => JsonFailure {
+            kind: JsonError.UnknownError,
+            message: ExceptionMessage { bytes: [0; EXCEPTION_MESSAGE_CAPACITY], len: 0, truncated: false },
+        },
+    };
+}
+
+private fn map_error(error: raw.CppError) -> JsonError {
+    return map_failure(error).kind;
+}
+
+private fn failure_kind(error: JsonFailure) -> JsonError {
+    return error.kind;
+}
+
+private fn parse_text_error(_error: TextError) -> JsonError {
+    return JsonError.ParseError;
 }
 
 impl Document {
-    pub fn parse(input: Slice) -> Result<Document,
-    JsonError> {
-        const len = intrinsic.mem.len(input);
-        const empty_sentinel = b" ";
-        const view = if len == 0 {
-            empty_sentinel
-        } else {
-            input
-        };
-        // SAFETY: `view` remains valid for `len` bytes across synchronous `json_shim_parse`,
-        // which returns an initialized `JsonShimHandleResult` and catches all C++ exceptions.
+    pub fn parse_detailed(input: Text) -> Result<Document,
+    JsonFailure> {
+        // SAFETY: The constructor reads input during the call and owns the parsed JSON.
         unsafe {
-            const res = json_shim_parse(intrinsic.mem.raw_slice(view), len);
-            if intrinsic.num.assert_exact(i64, res.status) != raw.JSON_SHIM_OK {
-                return Result.Err(map_status(res.status));
-            }
-            if intrinsic.mem.raw_addr(res.handle) == 0 {
-                return Result.Err(JsonError.UnknownError);
-            }
-            return Result.Ok(Document { handle: res.handle });
+            const raw_doc = try raw.RawDocument(input).map_err(map_failure);
+            return Result.Ok(Document { raw: move raw_doc });
         }
     }
 
+    pub fn parse(input: Text) -> Result<Document,
+    JsonError> {
+        const raw_doc = try Document.parse_detailed(input).map_err(failure_kind);
+        return Result.Ok(move raw_doc);
+    }
+
+    pub fn parse_bytes(input: Slice) -> Result<Document,
+    JsonError> {
+        return Document.parse(try intrinsic.text.validate(input).map_err(parse_text_error));
+    }
+
     pub fn live_documents() -> i32 {
-        // SAFETY: `json_shim_live_documents` reads a process-wide atomic integer.
+        // SAFETY: The native function reads an atomic counter.
         unsafe {
-            return raw.json_shim_live_documents();
+            return raw.live_documents();
         }
     }
 
     pub fn get_i64(doc: &Document, pointer: Text) -> Result<i64,
     JsonError> {
-        const ptr_bytes = intrinsic.text.bytes(pointer);
-        const ptr_len = intrinsic.mem.len(ptr_bytes);
-        const empty_sentinel = b" ";
-        const view = if ptr_len == 0 {
-            empty_sentinel
-        } else {
-            ptr_bytes
-        };
-        // SAFETY: `(*doc).handle` is live and `view` is readable for `ptr_len` bytes.
+        // SAFETY: The const query borrows the live owner and reads pointer during the call.
         unsafe {
-            const res = json_shim_get_i64((*doc).handle, intrinsic.mem.raw_slice(view), ptr_len);
-            if intrinsic.num.assert_exact(i64, res.status) != raw.JSON_SHIM_OK {
-                return Result.Err(map_status(res.status));
-            }
-            return Result.Ok(res.value);
+            return raw.RawDocument_get_i64(&(*doc).raw, pointer).map_err(map_error);
         }
     }
 
     pub fn get_f64(doc: &Document, pointer: Text) -> Result<f64,
     JsonError> {
-        const ptr_bytes = intrinsic.text.bytes(pointer);
-        const ptr_len = intrinsic.mem.len(ptr_bytes);
-        const empty_sentinel = b" ";
-        const view = if ptr_len == 0 {
-            empty_sentinel
-        } else {
-            ptr_bytes
-        };
-        // SAFETY: `(*doc).handle` is live and `view` is readable for `ptr_len` bytes.
+        // SAFETY: The const query borrows the live owner and reads pointer during the call.
         unsafe {
-            const res = json_shim_get_f64((*doc).handle, intrinsic.mem.raw_slice(view), ptr_len);
-            if intrinsic.num.assert_exact(i64, res.status) != raw.JSON_SHIM_OK {
-                return Result.Err(map_status(res.status));
-            }
-            return Result.Ok(res.value);
+            return raw.RawDocument_get_f64(&(*doc).raw, pointer).map_err(map_error);
         }
     }
 
     pub fn get_bool(doc: &Document, pointer: Text) -> Result<bool,
     JsonError> {
-        const ptr_bytes = intrinsic.text.bytes(pointer);
-        const ptr_len = intrinsic.mem.len(ptr_bytes);
-        const empty_sentinel = b" ";
-        const view = if ptr_len == 0 {
-            empty_sentinel
-        } else {
-            ptr_bytes
-        };
-        // SAFETY: `(*doc).handle` is live and `view` is readable for `ptr_len` bytes.
+        // SAFETY: The const query borrows the live owner and reads pointer during the call.
         unsafe {
-            const res = json_shim_get_bool((*doc).handle, intrinsic.mem.raw_slice(view), ptr_len);
-            if intrinsic.num.assert_exact(i64, res.status) != raw.JSON_SHIM_OK {
-                return Result.Err(map_status(res.status));
-            }
-            return Result.Ok(res.value != 0);
-        }
-    }
-
-    pub fn get_string(doc: &Document, pointer: Text, out: SliceMut) -> Result<usize,
-    JsonError> {
-        const ptr_bytes = intrinsic.text.bytes(pointer);
-        const ptr_len = intrinsic.mem.len(ptr_bytes);
-        const empty_sentinel = b" ";
-        const view = if ptr_len == 0 {
-            empty_sentinel
-        } else {
-            ptr_bytes
-        };
-        const out_cap = intrinsic.mem.len(out);
-        var writable_sentinel: [u8; 1] = [0];
-        var sentinel_alloc = intrinsic.mem.fixed(&mut writable_sentinel);
-        defer intrinsic.mem.end(move sentinel_alloc);
-        var sentinel_buf = match intrinsic.mem.allocate(&mut sentinel_alloc, 1, 0) {
-            Result.Ok(b) => move b,
-            Result.Err(_) => { return Result.Err(JsonError.AllocationFailure); }
-        };
-        defer intrinsic.mem.release(move sentinel_buf);
-        // SAFETY: `out_ptr` is valid for `out_cap` writable bytes across the synchronous call.
-        unsafe {
-            const out_ptr = if out_cap == 0 {
-                intrinsic.mem.raw(&mut sentinel_buf)
-            } else {
-                intrinsic.mem.raw_slice_mut(&out)
-            };
-            const res = json_shim_get_string(
-                (*doc).handle,
-                intrinsic.mem.raw_slice(view),
-                ptr_len,
-                out_ptr,
-                out_cap,
-            );
-            if intrinsic.num.assert_exact(i64, res.status) != raw.JSON_SHIM_OK {
-                return Result.Err(map_status(res.status));
-            }
-            return Result.Ok(res.length);
+            return raw.RawDocument_get_bool(&(*doc).raw, pointer).map_err(map_error);
         }
     }
 
     pub fn array_len(doc: &Document, pointer: Text) -> Result<usize,
     JsonError> {
-        const ptr_bytes = intrinsic.text.bytes(pointer);
-        const ptr_len = intrinsic.mem.len(ptr_bytes);
-        const empty_sentinel = b" ";
-        const view = if ptr_len == 0 {
-            empty_sentinel
-        } else {
-            ptr_bytes
-        };
-        // SAFETY: `(*doc).handle` is live and `view` is readable for `ptr_len` bytes.
+        // SAFETY: The const query borrows the live owner and reads pointer during the call.
         unsafe {
-            const res = json_shim_array_len((*doc).handle, intrinsic.mem.raw_slice(view), ptr_len);
-            if intrinsic.num.assert_exact(i64, res.status) != raw.JSON_SHIM_OK {
-                return Result.Err(map_status(res.status));
+            const len = try raw.RawDocument_array_len(&(*doc).raw, pointer).map_err(map_error);
+            // The imported size_t has the host's pointer width.
+            return Result.Ok(intrinsic.num.assert_exact(usize, len));
+        }
+    }
+
+    pub fn string_len(doc: &Document, pointer: Text) -> Result<usize,
+    JsonError> {
+        // SAFETY: The view borrows the live owner and only the view's metadata is inspected.
+        unsafe {
+            const view = try raw.RawDocument_get_string_view(&(*doc).raw, pointer).map_err(map_error);
+            if view.len == 0 || intrinsic.mem.raw_addr(view.data) != 0 {
+                return Result.Ok(view.len);
             }
-            return Result.Ok(res.length);
+            return Result.Err(JsonError.UnknownError);
+        }
+    }
+
+    pub fn get_string(doc: &Document, pointer: Text, out: SliceMut) -> Result<usize,
+    JsonError> {
+        const out_cap = intrinsic.mem.len(out);
+        var empty_byte: u8 = 0;
+        // SAFETY: The call borrows the live owner and writes at most out_cap bytes to out_ptr.
+        unsafe {
+            const out_ptr = if out_cap == 0 {
+                intrinsic.mem.raw_ref_mut(&mut empty_byte)
+            } else {
+                intrinsic.mem.raw_slice_mut(&out)
+            };
+            const native_cap = intrinsic.num.assert_exact(u64, out_cap);
+            const len = try raw.RawDocument_get_string(&(*doc).raw, pointer, out_ptr, native_cap).map_err(map_error);
+            return Result.Ok(intrinsic.num.assert_exact(usize, len));
         }
     }
 
     pub fn dump(doc: &Document, format: DumpFormat, out: SliceMut) -> Result<usize,
     JsonError> {
-        const indent: i32 = match format {
-            DumpFormat.Compact => -1,
-            DumpFormat.Pretty => 2,
+        const indent = match format {
+            DumpFormat.Compact => COMPACT_INDENT,
+            DumpFormat.Pretty => PRETTY_INDENT,
         };
         const out_cap = intrinsic.mem.len(out);
-        var writable_sentinel: [u8; 1] = [0];
-        var sentinel_alloc = intrinsic.mem.fixed(&mut writable_sentinel);
-        defer intrinsic.mem.end(move sentinel_alloc);
-        var sentinel_buf = match intrinsic.mem.allocate(&mut sentinel_alloc, 1, 0) {
-            Result.Ok(b) => move b,
-            Result.Err(_) => { return Result.Err(JsonError.AllocationFailure); }
-        };
-        defer intrinsic.mem.release(move sentinel_buf);
-        // SAFETY: `(*doc).handle` is live and `out_ptr` is valid for `out_cap` bytes.
+        var empty_byte: u8 = 0;
+        // SAFETY: The call borrows the live owner and writes at most out_cap bytes to out_ptr.
         unsafe {
             const out_ptr = if out_cap == 0 {
-                intrinsic.mem.raw(&mut sentinel_buf)
+                intrinsic.mem.raw_ref_mut(&mut empty_byte)
             } else {
                 intrinsic.mem.raw_slice_mut(&out)
             };
-            const res = json_shim_dump((*doc).handle, indent, out_ptr, out_cap);
-            if intrinsic.num.assert_exact(i64, res.status) != raw.JSON_SHIM_OK {
-                return Result.Err(map_status(res.status));
-            }
-            return Result.Ok(res.length);
+            const native_cap = intrinsic.num.assert_exact(u64, out_cap);
+            const len = try raw.RawDocument_dump(&(*doc).raw, indent, out_ptr, native_cap).map_err(map_error);
+            return Result.Ok(intrinsic.num.assert_exact(usize, len));
         }
     }
 
     pub fn destroy(doc: Document) -> void {
-        // SAFETY: `doc.handle` is freed once via C++ `delete` on `nlohmann::json *`.
+        const raw_doc = move doc.raw;
+        // SAFETY: The move transfers the unique C++ owner to the generated destructor.
         unsafe {
-            raw.json_shim_destroy(doc.handle);
-            intrinsic.ownership.assume_released(move doc);
+            raw.destroy(move raw_doc);
         }
-        return;
     }
 }

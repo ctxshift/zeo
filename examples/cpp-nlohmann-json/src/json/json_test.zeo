@@ -1,7 +1,7 @@
 use intrinsic;
 use testing;
 
-private fn parse_test_doc(source: Slice) -> Result<Document, i32> {
+private fn parse_test_doc(source: Text) -> Result<Document, i32> {
     match Document.parse(source) {
         Result.Ok(d) => { return Result.Ok(move d); }
         Result.Err(_) => { return Result.Err(1); }
@@ -12,7 +12,7 @@ test "parses nested JSON queries typed values and dumps compact or pretty JSON" 
     try testing.expect(Document.live_documents() == 0);
     {
         const payload = "{\"service\":\"zeo\",\"count\":42,\"ratio\":2.5,\"active\":true,\"tags\":[\"c\",\"cpp\",\"zeo\"]}";
-        var doc = try parse_test_doc(intrinsic.text.bytes(payload));
+        var doc = try parse_test_doc(payload);
         defer Document.destroy(move doc);
         try testing.expect(Document.live_documents() == 1);
 
@@ -79,7 +79,10 @@ test "parses nested JSON queries typed values and dumps compact or pretty JSON" 
             Result.Err(_) => { return Result.Err(9); }
         };
         const compact_slice = intrinsic.mem.subslice(intrinsic.mem.slice(&out_buf), 0, compact_len);
-        var roundtrip = try parse_test_doc(compact_slice);
+        var roundtrip = match Document.parse_bytes(compact_slice) {
+            Result.Ok(d) => move d,
+            Result.Err(_) => { return Result.Err(11); }
+        };
         defer Document.destroy(move roundtrip);
         try testing.expect(Document.live_documents() == 2);
 
@@ -95,7 +98,7 @@ test "parses nested JSON queries typed values and dumps compact or pretty JSON" 
 
 test "translates nlohmann parse_error on malformed JSON without unwinding" {
     try testing.expect(Document.live_documents() == 0);
-    match Document.parse(intrinsic.text.bytes("{\"unclosed\": [1, 2")) {
+    match Document.parse("{\"unclosed\": [1, 2") {
         Result.Ok(extra) => {
             Document.destroy(move extra);
             return Result.Err(1);
@@ -104,7 +107,12 @@ test "translates nlohmann parse_error on malformed JSON without unwinding" {
             match err {
                 JsonError.ParseError => {
                 }
-                _ => { return Result.Err(2); }
+                JsonError.TypeError => { return Result.Err(2); }
+                JsonError.OutOfRange => { return Result.Err(2); }
+                JsonError.AllocationFailure => { return Result.Err(2); }
+                JsonError.InvalidArgument => { return Result.Err(2); }
+                JsonError.BufferTooSmall => { return Result.Err(2); }
+                JsonError.UnknownError => { return Result.Err(2); }
             }
         }
     }
@@ -114,7 +122,7 @@ test "translates nlohmann parse_error on malformed JSON without unwinding" {
 
 test "translates nlohmann type_error and out_of_range exceptions into Result errors" {
     var doc = try parse_test_doc(
-        intrinsic.text.bytes("{\"text\":\"abc\",\"num\":7,\"flag\":true,\"obj\":{\"k\":1}}"),
+        "{\"text\":\"abc\",\"num\":7,\"flag\":true,\"obj\":{\"k\":1}}",
     );
     defer Document.destroy(move doc);
 
@@ -124,7 +132,12 @@ test "translates nlohmann type_error and out_of_range exceptions into Result err
             match err {
                 JsonError.TypeError => {
                 }
-                _ => { return Result.Err(2); }
+                JsonError.ParseError => { return Result.Err(2); }
+                JsonError.OutOfRange => { return Result.Err(2); }
+                JsonError.AllocationFailure => { return Result.Err(2); }
+                JsonError.InvalidArgument => { return Result.Err(2); }
+                JsonError.BufferTooSmall => { return Result.Err(2); }
+                JsonError.UnknownError => { return Result.Err(2); }
             }
         }
     }
@@ -135,7 +148,12 @@ test "translates nlohmann type_error and out_of_range exceptions into Result err
             match err {
                 JsonError.TypeError => {
                 }
-                _ => { return Result.Err(4); }
+                JsonError.ParseError => { return Result.Err(4); }
+                JsonError.OutOfRange => { return Result.Err(4); }
+                JsonError.AllocationFailure => { return Result.Err(4); }
+                JsonError.InvalidArgument => { return Result.Err(4); }
+                JsonError.BufferTooSmall => { return Result.Err(4); }
+                JsonError.UnknownError => { return Result.Err(4); }
             }
         }
     }
@@ -146,7 +164,12 @@ test "translates nlohmann type_error and out_of_range exceptions into Result err
             match err {
                 JsonError.TypeError => {
                 }
-                _ => { return Result.Err(6); }
+                JsonError.ParseError => { return Result.Err(6); }
+                JsonError.OutOfRange => { return Result.Err(6); }
+                JsonError.AllocationFailure => { return Result.Err(6); }
+                JsonError.InvalidArgument => { return Result.Err(6); }
+                JsonError.BufferTooSmall => { return Result.Err(6); }
+                JsonError.UnknownError => { return Result.Err(6); }
             }
         }
     }
@@ -157,7 +180,12 @@ test "translates nlohmann type_error and out_of_range exceptions into Result err
             match err {
                 JsonError.TypeError => {
                 }
-                _ => { return Result.Err(8); }
+                JsonError.ParseError => { return Result.Err(8); }
+                JsonError.OutOfRange => { return Result.Err(8); }
+                JsonError.AllocationFailure => { return Result.Err(8); }
+                JsonError.InvalidArgument => { return Result.Err(8); }
+                JsonError.BufferTooSmall => { return Result.Err(8); }
+                JsonError.UnknownError => { return Result.Err(8); }
             }
         }
     }
@@ -176,7 +204,12 @@ test "translates nlohmann type_error and out_of_range exceptions into Result err
             match err {
                 JsonError.TypeError => {
                 }
-                _ => { return Result.Err(11); }
+                JsonError.ParseError => { return Result.Err(11); }
+                JsonError.OutOfRange => { return Result.Err(11); }
+                JsonError.AllocationFailure => { return Result.Err(11); }
+                JsonError.InvalidArgument => { return Result.Err(11); }
+                JsonError.BufferTooSmall => { return Result.Err(11); }
+                JsonError.UnknownError => { return Result.Err(11); }
             }
         }
     }
@@ -187,7 +220,12 @@ test "translates nlohmann type_error and out_of_range exceptions into Result err
             match err {
                 JsonError.OutOfRange => {
                 }
-                _ => { return Result.Err(13); }
+                JsonError.ParseError => { return Result.Err(13); }
+                JsonError.TypeError => { return Result.Err(13); }
+                JsonError.AllocationFailure => { return Result.Err(13); }
+                JsonError.InvalidArgument => { return Result.Err(13); }
+                JsonError.BufferTooSmall => { return Result.Err(13); }
+                JsonError.UnknownError => { return Result.Err(13); }
             }
         }
     }
@@ -198,7 +236,12 @@ test "translates nlohmann type_error and out_of_range exceptions into Result err
             match err {
                 JsonError.ParseError => {
                 }
-                _ => { return Result.Err(15); }
+                JsonError.TypeError => { return Result.Err(15); }
+                JsonError.OutOfRange => { return Result.Err(15); }
+                JsonError.AllocationFailure => { return Result.Err(15); }
+                JsonError.InvalidArgument => { return Result.Err(15); }
+                JsonError.BufferTooSmall => { return Result.Err(15); }
+                JsonError.UnknownError => { return Result.Err(15); }
             }
         }
     }
@@ -206,7 +249,7 @@ test "translates nlohmann type_error and out_of_range exceptions into Result err
 }
 
 test "detects BufferTooSmall without corrupting live Document" {
-    var doc = try parse_test_doc(intrinsic.text.bytes("{\"msg\":\"hello-world\"}"));
+    var doc = try parse_test_doc("{\"msg\":\"hello-world\"}");
     defer Document.destroy(move doc);
 
     var heap = intrinsic.mem.heap();
@@ -223,7 +266,12 @@ test "detects BufferTooSmall without corrupting live Document" {
             match err {
                 JsonError.BufferTooSmall => {
                 }
-                _ => { return Result.Err(3); }
+                JsonError.ParseError => { return Result.Err(3); }
+                JsonError.TypeError => { return Result.Err(3); }
+                JsonError.OutOfRange => { return Result.Err(3); }
+                JsonError.AllocationFailure => { return Result.Err(3); }
+                JsonError.InvalidArgument => { return Result.Err(3); }
+                JsonError.UnknownError => { return Result.Err(3); }
             }
         }
     }
@@ -233,9 +281,190 @@ test "detects BufferTooSmall without corrupting live Document" {
             match err {
                 JsonError.BufferTooSmall => {
                 }
-                _ => { return Result.Err(5); }
+                JsonError.ParseError => { return Result.Err(5); }
+                JsonError.TypeError => { return Result.Err(5); }
+                JsonError.OutOfRange => { return Result.Err(5); }
+                JsonError.AllocationFailure => { return Result.Err(5); }
+                JsonError.InvalidArgument => { return Result.Err(5); }
+                JsonError.UnknownError => { return Result.Err(5); }
             }
         }
     }
+    return Result.Ok;
+}
+
+test "detailed parse errors retain the C++ exception message" {
+    try testing.expect(Document.live_documents() == 0);
+    match Document.parse_detailed("{\"unclosed\": [1, 2") {
+        Result.Ok(doc) => {
+            Document.destroy(move doc);
+            return Result.Err(1);
+        }
+        Result.Err(failure) => {
+            match failure.kind {
+                JsonError.ParseError => {
+                }
+                JsonError.TypeError => { return Result.Err(2); }
+                JsonError.OutOfRange => { return Result.Err(2); }
+                JsonError.AllocationFailure => { return Result.Err(2); }
+                JsonError.InvalidArgument => { return Result.Err(2); }
+                JsonError.BufferTooSmall => { return Result.Err(2); }
+                JsonError.UnknownError => { return Result.Err(2); }
+            }
+            try testing.expect(failure.message.len > 0);
+            try testing.expect(failure.message.bytes[0] != 0);
+        }
+    }
+    try testing.expect(Document.live_documents() == 0);
+    return Result.Ok;
+}
+
+test "string views report byte lengths and preserve JSON query errors" {
+    var doc = try parse_test_doc("{\"text\":\"\u{e9}\",\"empty\":\"\",\"number\":1}");
+    defer Document.destroy(move doc);
+
+    match Document.string_len(&doc, "/text") {
+        Result.Ok(len) => { try testing.expect(len == 2); }
+        Result.Err(_) => { return Result.Err(2); }
+    }
+    match Document.string_len(&doc, "/empty") {
+        Result.Ok(len) => { try testing.expect(len == 0); }
+        Result.Err(_) => { return Result.Err(3); }
+    }
+    match Document.string_len(&doc, "/number") {
+        Result.Ok(_) => { return Result.Err(4); }
+        Result.Err(error) => {
+            match error {
+                JsonError.TypeError => {
+                }
+                JsonError.ParseError => { return Result.Err(4); }
+                JsonError.OutOfRange => { return Result.Err(4); }
+                JsonError.AllocationFailure => { return Result.Err(4); }
+                JsonError.InvalidArgument => { return Result.Err(4); }
+                JsonError.BufferTooSmall => { return Result.Err(4); }
+                JsonError.UnknownError => { return Result.Err(4); }
+            }
+        }
+    }
+    match Document.string_len(&doc, "/missing") {
+        Result.Ok(_) => { return Result.Err(5); }
+        Result.Err(error) => {
+            match error {
+                JsonError.OutOfRange => {
+                }
+                JsonError.ParseError => { return Result.Err(5); }
+                JsonError.TypeError => { return Result.Err(5); }
+                JsonError.AllocationFailure => { return Result.Err(5); }
+                JsonError.InvalidArgument => { return Result.Err(5); }
+                JsonError.BufferTooSmall => { return Result.Err(5); }
+                JsonError.UnknownError => { return Result.Err(5); }
+            }
+        }
+    }
+    return Result.Ok;
+}
+
+test "get_i64 rejects unsigned values outside the signed range" {
+    var doc = try parse_test_doc("18446744073709551615");
+    defer Document.destroy(move doc);
+
+    match Document.get_i64(&doc, "") {
+        Result.Ok(_) => { return Result.Err(2); }
+        Result.Err(error) => {
+            match error {
+                JsonError.OutOfRange => { return Result.Ok; }
+                JsonError.ParseError => { return Result.Err(3); }
+                JsonError.TypeError => { return Result.Err(3); }
+                JsonError.AllocationFailure => { return Result.Err(3); }
+                JsonError.InvalidArgument => { return Result.Err(3); }
+                JsonError.BufferTooSmall => { return Result.Err(3); }
+                JsonError.UnknownError => { return Result.Err(3); }
+            }
+        }
+    }
+}
+
+test "zero-capacity output accepts an empty string and rejects nonempty output" {
+    var doc = try parse_test_doc("{\"text\":\"abc\",\"empty\":\"\"}");
+    defer Document.destroy(move doc);
+
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    var backing = match intrinsic.mem.allocate_heap(&heap, 1, 0) {
+        Result.Ok(buf) => move buf,
+        Result.Err(_) => { return Result.Err(2); }
+    };
+    defer intrinsic.mem.release(move backing);
+
+    match Document.get_string(
+        &doc,
+        "/text",
+        intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut backing), 0, 0),
+    ) {
+        Result.Ok(_) => { return Result.Err(3); }
+        Result.Err(error) => {
+            match error {
+                JsonError.BufferTooSmall => {
+                }
+                JsonError.ParseError => { return Result.Err(3); }
+                JsonError.TypeError => { return Result.Err(3); }
+                JsonError.OutOfRange => { return Result.Err(3); }
+                JsonError.AllocationFailure => { return Result.Err(3); }
+                JsonError.InvalidArgument => { return Result.Err(3); }
+                JsonError.UnknownError => { return Result.Err(3); }
+            }
+        }
+    }
+    match Document.get_string(
+        &doc,
+        "/empty",
+        intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut backing), 0, 0),
+    ) {
+        Result.Ok(len) => { try testing.expect(len == 0); }
+        Result.Err(_) => { return Result.Err(4); }
+    }
+    match Document.dump(
+        &doc,
+        DumpFormat.Compact,
+        intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut backing), 0, 0),
+    ) {
+        Result.Ok(_) => { return Result.Err(5); }
+        Result.Err(error) => {
+            match error {
+                JsonError.BufferTooSmall => {
+                }
+                JsonError.ParseError => { return Result.Err(5); }
+                JsonError.TypeError => { return Result.Err(5); }
+                JsonError.OutOfRange => { return Result.Err(5); }
+                JsonError.AllocationFailure => { return Result.Err(5); }
+                JsonError.InvalidArgument => { return Result.Err(5); }
+                JsonError.UnknownError => { return Result.Err(5); }
+            }
+        }
+    }
+    return Result.Ok;
+}
+
+test "parse_bytes rejects invalid UTF-8 before creating a document" {
+    try testing.expect(Document.live_documents() == 0);
+    match Document.parse_bytes(b"\"\xff\"") {
+        Result.Ok(doc) => {
+            Document.destroy(move doc);
+            return Result.Err(2);
+        }
+        Result.Err(error) => {
+            match error {
+                JsonError.ParseError => {
+                }
+                JsonError.TypeError => { return Result.Err(3); }
+                JsonError.OutOfRange => { return Result.Err(3); }
+                JsonError.AllocationFailure => { return Result.Err(3); }
+                JsonError.InvalidArgument => { return Result.Err(3); }
+                JsonError.BufferTooSmall => { return Result.Err(3); }
+                JsonError.UnknownError => { return Result.Err(3); }
+            }
+        }
+    }
+    try testing.expect(Document.live_documents() == 0);
     return Result.Ok;
 }

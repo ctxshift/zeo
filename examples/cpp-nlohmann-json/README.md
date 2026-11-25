@@ -1,26 +1,24 @@
 # `nlohmann/json` C++ Binding Example
 
-Self-contained Zeo package binding unmodified `nlohmann/json` `v3.12.0` (`MIT`)
-through a reviewed `extern "C"` C++ wrapper compiled via `[cpp].sources`.
+This Zeo package uses direct `cpp import` to bind the unmodified
+`nlohmann/json` v3.12.0 (MIT) through the header-only C++17 facade
+`src/native/json_bridge.hpp`. Zeo generates the native adapters. The package
+needs only C++ include directories and a language standard in `[cpp]`.
 
 ## What this example demonstrates
 
-- **Exception translation at the C++ ABI boundary:** `src/native/json_shim.cpp`
-  catches `nlohmann::json::parse_error`, `type_error`, `out_of_range`,
-  `std::bad_alloc`, `std::exception`, and `...` before returning across `extern "C"`,
-  so malformed JSON, invalid JSON Pointers, and type mismatches translate into
-  typed `JsonError` variants (`ParseError`, `TypeError`, `OutOfRange`,
-  `AllocationFailure`, `BufferTooSmall`, `UnknownError`) without unwinding across
-  C.
-- **Initialized `repr(C)` outcome records:** Every shim query returns a fully
-  initialized `repr(C)` outcome struct (`status` + typed payload or length)
-  checked against C++ `sizeof(...)` assertions.
-- **`std::string_view` to Zeo slice bridging:** Parses directly from borrowed
-  Zeo `Slice` bytes (`json_shim_parse`) and extracts strings/dumps into
-  caller-provided `SliceMut` buffers (`json_shim_get_string`, `json_shim_dump`).
-- **Deterministic owner lifetime:** `Document` is a `local resource struct`
-  owning the heap `nlohmann::json *`, destroyed deterministically via
-  `Document.destroy(move doc)` and checked against atomic live-document counts.
+- Structured `catch` entries map C++ exceptions to typed `JsonError` variants.
+  With `capture what;`, `Document.parse_detailed` exposes the exception
+  message as bytes. Read the first `message.len` bytes and use
+  `message.truncated` to tell whether the message exceeded 256 bytes.
+- `Document.parse` and JSON Pointer queries pass Zeo `Text` directly to
+  `std::string_view` parameters. `Document.parse_bytes` validates UTF-8
+  before parsing a `Slice`. `Document.string_len` reads the byte length from
+  a borrowed `CppStringView` while the document is alive. String extraction
+  and serialization write into caller-provided `SliceMut` buffers.
+- `Document` is a `local resource struct` that owns the imported
+  `RawDocument`. `Document.destroy(move doc)` consumes the owner and runs
+  the C++ destructor. The tests track active owners with an atomic counter.
 
 ## Upstream provenance
 
