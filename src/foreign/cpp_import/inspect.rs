@@ -5,20 +5,189 @@ use super::select::{
     split_top_level, template_id, unavailable, value_type,
 };
 use super::{
-    CachedDeclarations, Class, Constant, Declaration, Field, Function, MemberRequest, Overload,
-    SelectionRequest, ValueType, selection_display,
+    CachedDeclarations, Class, Constant, Declaration, Field, Function, Location, MemberRequest,
+    Overload, SelectionRequest, ValueType, selection_display,
 };
 use clang::{
     Clang, Entity, EntityKind, EvaluationResult, Index, RefQualifier, Type, TypeKind, Unsaved,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 static CLANG_LOCK: Mutex<()> = Mutex::new(());
+const MEMORY_CACHE_CAPACITY: usize = 64;
 static IMPORT_CACHE_LOCK: Mutex<()> = Mutex::new(());
+static MEMORY_CACHE: Mutex<MemoryCache> = Mutex::new(MemoryCache {
+    generation: 0,
+    entries: VecDeque::new(),
+});
+
+struct MemoryCache {
+    generation: u64,
+    entries: VecDeque<(String, MemoryInspection)>,
+}
+
+type SearchDirectories = BTreeMap<PathBuf, Option<DirectoryListing>>;
+
+#[derive(PartialEq, Eq)]
+struct DirectoryListing {
+    resolved: PathBuf,
+    entries: Vec<(OsString, EntryKind)>,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum EntryKind {
+    File,
+    Directory,
+    Link(Option<(PathBuf, bool)>),
+    Other,
+}
+
+struct MemoryInspection {
+    cached: CachedInspection,
+    directories: SearchDirectories,
+}
+
+pub(crate) fn clear_memory_cache() {
+    let mut cache = MEMORY_CACHE.lock().expect("C++ memory cache lock poisoned");
+    cache.generation += 1;
+    cache.entries.clear();
+}
+
+fn search_directories<'a>(
+    header: &'a Path,
+    dependencies: impl Iterator<Item = &'a PathBuf>,
+    arguments: &'a [String],
+) -> std::io::Result<SearchDirectories> {
+    let mut paths: BTreeSet<_> = std::iter::once(header)
+        .chain(dependencies.map(PathBuf::as_path))
+        .filter_map(Path::parent)
+        .collect();
+    let mut args = arguments.iter();
+    while let Some(argument) = args.next() {
+        if let Some(path) = argument.strip_prefix("-I") {
+            let path = if path.is_empty() {
+                args.next().map(String::as_str)
+            } else {
+                Some(path)
+            };
+            if let Some(path) = path {
+                paths.insert(Path::new(path));
+            }
+        }
+    }
+    let mut pending: Vec<_> = paths
+        .into_iter()
+        .map(|path| {
+            if path.as_os_str().is_empty() {
+                PathBuf::from(".")
+            } else {
+                path.to_owned()
+            }
+        })
+        .collect();
+    let mut directories = BTreeMap::new();
+    let mut traversed = BTreeSet::new();
+    let mut entries_seen = 0;
+    while let Some(path) = pending.pop() {
+        if directories.contains_key(&path) {
+            continue;
+        }
+        // An incomplete walk cannot prove that a previously missing include stayed missing.
+        if directories.len() == MAX_SEARCH_DIRECTORIES {
+            return Err(std::io::Error::other(
+                "C++ include directory scan exceeds its limit",
+            ));
+        }
+        let entries = match std::fs::read_dir(&path) {
+            Ok(entries) => entries,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                directories.insert(path, None);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let resolved = path.canonicalize()?;
+        let descend = traversed.insert(resolved.clone());
+        let mut listing = Vec::new();
+        let mut children = Vec::new();
+        for entry in entries {
+            entries_seen += 1;
+            if entries_seen > MAX_SEARCH_ENTRIES {
+                return Err(std::io::Error::other(
+                    "C++ include directory entries exceed the scan limit",
+                ));
+            }
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            let is_link = kind.is_symlink();
+            #[cfg(windows)]
+            let is_link = is_link || {
+                use std::os::windows::fs::MetadataExt as _;
+                const REPARSE_POINT: u32 = 0x0400;
+                entry.metadata()?.file_attributes() & REPARSE_POINT != 0
+            };
+            let kind = if is_link {
+                let target = match entry.path().canonicalize() {
+                    Ok(path) => {
+                        let is_directory = path.metadata()?.is_dir();
+                        Some((path, is_directory))
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                        ) =>
+                    {
+                        None
+                    }
+                    Err(error) => return Err(error),
+                };
+                EntryKind::Link(target)
+            } else if kind.is_dir() {
+                EntryKind::Directory
+            } else if kind.is_file() {
+                EntryKind::File
+            } else {
+                EntryKind::Other
+            };
+            if descend
+                && matches!(
+                    kind,
+                    EntryKind::Directory | EntryKind::Link(Some((_, true)))
+                )
+            {
+                children.push(entry.path());
+            }
+            listing.push((entry.file_name(), kind));
+        }
+        listing.sort_unstable();
+        children.sort_unstable();
+        pending.extend(children);
+        directories.insert(
+            path,
+            Some(DirectoryListing {
+                resolved,
+                entries: listing,
+            }),
+        );
+    }
+    Ok(directories)
+}
+
+const MAX_SEARCH_DIRECTORIES: usize = 4_096;
+const MAX_SEARCH_ENTRIES: usize = 131_072;
+
 static CLANG_LOAD_FAILURE: OnceLock<String> = OnceLock::new();
 pub(super) const INSPECTION_SCHEMA: u32 = 13;
 
@@ -39,9 +208,17 @@ pub(super) struct InspectionPayload {
     pub(super) declarations: Vec<Declaration>,
     #[serde(default)]
     pub(super) names: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) exception_origins: BTreeMap<String, Location>,
 }
 
-type Inspection = (Vec<Declaration>, Vec<String>, BTreeSet<PathBuf>, PathBuf);
+struct Inspection {
+    declarations: Vec<Declaration>,
+    names: Vec<String>,
+    dependencies: BTreeSet<PathBuf>,
+    importer: PathBuf,
+    exception_origins: BTreeMap<String, Location>,
+}
 
 #[derive(Clone, Copy, Serialize)]
 pub(crate) enum Requests<'a> {
@@ -65,7 +242,7 @@ pub fn inspect(
     arguments: &[String],
 ) -> Result<Vec<Declaration>, String> {
     inspect_dependencies(header, Requests::Explicit(selections), &[], arguments)
-        .map(|(declarations, _, _, _)| declarations)
+        .map(|inspection| inspection.declarations)
 }
 
 pub fn inspect_cached(
@@ -113,15 +290,6 @@ pub(crate) fn inspect_import(
     arguments: &[String],
     cache_root: Option<&Path>,
 ) -> Result<CachedDeclarations, String> {
-    let Some(cache_root) = cache_root else {
-        let (declarations, names, _, _) =
-            inspect_dependencies(header, requests, exception_types, arguments)?;
-        return Ok(CachedDeclarations {
-            declarations,
-            names,
-            identity: String::new(),
-        });
-    };
     let _guard = IMPORT_CACHE_LOCK
         .lock()
         .map_err(|error| error.to_string())?;
@@ -138,29 +306,62 @@ pub(crate) fn inspect_import(
     }
     .map_err(|error| error.to_string())?;
     let key = crate::fingerprint::bytes(&key);
-    let path = cache_root.join(format!("{key}.json"));
-    if let Ok(bytes) = std::fs::read(&path)
-        && let Ok(cached) = serde_json::from_slice::<CachedInspection>(&bytes)
-        && cached.schema == INSPECTION_SCHEMA
-        && crate::fingerprint::bytes(cached.payload.as_bytes()) == cached.digest
-        && let Ok(payload) = serde_json::from_str::<InspectionPayload>(&cached.payload)
-        && crate::fingerprint::file(&payload.importer).ok().as_deref()
-            == Some(payload.importer_digest.as_str())
-        && payload
-            .dependencies
-            .iter()
-            .all(|(path, digest)| crate::fingerprint::file(path).ok().as_deref() == Some(digest))
-    {
+    let path = cache_root.map(|root| root.join(format!("{key}.json")));
+    let (generation, memory_entry) = {
+        let mut memory = MEMORY_CACHE.lock().map_err(|error| error.to_string())?;
+        let entry = if path.is_none() {
+            memory
+                .entries
+                .iter()
+                .position(|(cached_key, _)| *cached_key == key)
+                .and_then(|index| memory.entries.remove(index))
+                .map(|(_, entry)| entry)
+        } else {
+            None
+        };
+        (memory.generation, entry)
+    };
+    let disk_entry = path.as_ref().and_then(|path| {
+        let bytes = std::fs::read(path).ok()?;
+        serde_json::from_slice::<CachedInspection>(&bytes).ok()
+    });
+    let validated = disk_entry
+        .as_ref()
+        .or_else(|| memory_entry.as_ref().map(|entry| &entry.cached))
+        .and_then(|cached| {
+            let payload = validated_payload(cached, exception_types)?;
+            if let Some(entry) = &memory_entry
+                && !search_directories(header, payload.dependencies.keys(), arguments)
+                    .is_ok_and(|directories| directories == entry.directories)
+            {
+                return None;
+            }
+            Some((cached.digest.clone(), payload))
+        });
+    if let Some((identity, payload)) = validated {
+        if let Some(entry) = memory_entry {
+            remember_inspection(generation, key, entry)?;
+        }
         crate::metrics::count("cpp_import_cache_hits", 1);
         return Ok(CachedDeclarations {
             declarations: payload.declarations,
             names: payload.names,
-            identity: cached.digest,
+            identity,
+            exception_origins: payload.exception_origins,
         });
     }
     crate::metrics::count("cpp_import_cache_misses", 1);
-    let (declarations, names, dependencies, importer) =
-        inspect_dependencies(header, requests, exception_types, arguments)?;
+    let Inspection {
+        declarations,
+        names,
+        dependencies,
+        importer,
+        exception_origins,
+    } = inspect_dependencies(header, requests, exception_types, arguments)?;
+    let directories = path
+        .is_none()
+        .then(|| search_directories(header, dependencies.iter(), arguments).ok())
+        .flatten();
     let dependencies = dependencies
         .into_iter()
         .map(|path| crate::fingerprint::file(&path).map(|digest| (path, digest)))
@@ -171,6 +372,7 @@ pub(crate) fn inspect_import(
         importer,
         declarations: declarations.clone(),
         names: names.clone(),
+        exception_origins: exception_origins.clone(),
     })
     .map_err(|error| error.to_string())?;
     let saved = CachedInspection {
@@ -178,15 +380,66 @@ pub(crate) fn inspect_import(
         digest: crate::fingerprint::bytes(payload.as_bytes()),
         payload,
     };
-    crate::cache::publish(
-        &path,
-        &serde_json::to_vec(&saved).map_err(|error| error.to_string())?,
-    )?;
+    let identity = saved.digest.clone();
+    if let Some(path) = &path {
+        crate::cache::publish(
+            path,
+            &serde_json::to_vec(&saved).map_err(|error| error.to_string())?,
+        )?;
+    } else if let Some(directories) = directories {
+        remember_inspection(
+            generation,
+            key,
+            MemoryInspection {
+                cached: saved,
+                directories,
+            },
+        )?;
+    }
     Ok(CachedDeclarations {
         declarations,
         names,
-        identity: saved.digest,
+        identity,
+        exception_origins,
     })
+}
+
+fn remember_inspection(
+    generation: u64,
+    key: String,
+    entry: MemoryInspection,
+) -> Result<(), String> {
+    let mut memory = MEMORY_CACHE.lock().map_err(|error| error.to_string())?;
+    // A watched change can clear the cache while Clang is still inspecting.
+    if memory.generation == generation {
+        if memory.entries.len() == MEMORY_CACHE_CAPACITY {
+            memory.entries.pop_back();
+        }
+        memory.entries.push_front((key, entry));
+    }
+    Ok(())
+}
+
+fn validated_payload(
+    cached: &CachedInspection,
+    exception_types: &[&str],
+) -> Option<InspectionPayload> {
+    if cached.schema != INSPECTION_SCHEMA
+        || crate::fingerprint::bytes(cached.payload.as_bytes()) != cached.digest
+    {
+        return None;
+    }
+    let payload = serde_json::from_str::<InspectionPayload>(&cached.payload).ok()?;
+    (exception_types
+        .iter()
+        .all(|ty| payload.exception_origins.contains_key(*ty))
+        && crate::fingerprint::file(&payload.importer).ok().as_deref()
+            == Some(&payload.importer_digest)
+        && payload
+            .dependencies
+            .iter()
+            .all(|(path, digest)| crate::fingerprint::file(path).ok().as_deref() == Some(digest)))
+    .then_some(payload)
 }
 
 fn inspect_dependencies(
@@ -264,8 +517,9 @@ fn inspect_dependencies(
         index: &index,
         args: &args,
         header,
+        signature_types: RefCell::default(),
     };
-    probe.validate_exception_types(exception_types, &mut dependencies)?;
+    let exception_origins = probe.validate_exception_types(exception_types, &mut dependencies)?;
     let inferred = matches!(requests, Requests::Inferred(_));
     let inferred_selections;
     let (selections, short_calls) = match requests {
@@ -353,9 +607,6 @@ fn inspect_dependencies(
                         .callable_template_overload(selection, None, signature, &[])
                         .map(|function| Declaration::Functions(vec![function]));
                 }
-                if matches!(found, Ok(Declaration::Constant(_))) {
-                    validate_constant(&index, &args, header, selection)?;
-                }
                 if matched_class {
                     return found;
                 }
@@ -400,6 +651,16 @@ fn inspect_dependencies(
             resolve().map_err(|error| format!("selection '{display}': {error}"))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let constants = selections
+        .iter()
+        .zip(&declarations)
+        .zip(&names)
+        .filter_map(|((request, declaration), display)| {
+            (matches!(declaration, Declaration::Constant(_)) && !request.macro_constant)
+                .then_some((request.name.as_str(), display.as_str()))
+        })
+        .collect::<Vec<_>>();
+    probe.validate_constants(&constants)?;
     let mut selected = BTreeMap::new();
     for ((request, display), declaration) in selections.iter().zip(&names).zip(&declarations) {
         if let Declaration::Functions(functions) = declaration {
@@ -417,7 +678,13 @@ fn inspect_dependencies(
         }
     }
     super::value_abi::resolve(&probe, selections, &names, &mut declarations)?;
-    Ok((declarations, names, dependencies, importer))
+    Ok(Inspection {
+        declarations,
+        names,
+        dependencies,
+        importer,
+        exception_origins,
+    })
 }
 
 type InferredSelections = (Vec<SelectionRequest>, BTreeMap<String, Vec<MemberRequest>>);
@@ -905,6 +1172,12 @@ fn implicit_class(
     members: ClassSelection<'_>,
 ) -> Result<Class, String> {
     let children = template.get_children();
+    let mut methods = match members {
+        ClassSelection::Explicit(requests) => {
+            probe.unambiguous_methods(selection, &children, requests)
+        }
+        ClassSelection::Bare | ClassSelection::Inferred { .. } => BTreeMap::new(),
+    };
     let arguments = |member: Entity<'_>| {
         let probe_types = specialization_probe_types(selection, concrete, template, &children)?;
         let types = member
@@ -953,6 +1226,9 @@ fn implicit_class(
                     probe.reference(qualified, &body, EntityKind::Constructor)
                 }
                 EntityKind::Method | EntityKind::ConversionFunction => {
+                    if let Some(function) = methods.remove(&name) {
+                        return Ok(ClassMember::Function(function));
+                    }
                     let overloaded = children
                         .iter()
                         .filter(|child| child.get_name().as_deref() == Some(name.as_str()))
@@ -1210,6 +1486,7 @@ pub(super) struct ClassProbe<'a, 'clang> {
     index: &'a Index<'clang>,
     args: &'a [String],
     header: &'a Path,
+    signature_types: RefCell<BTreeMap<Vec<String>, Vec<String>>>,
 }
 
 impl ClassProbe<'_, '_> {
@@ -1217,9 +1494,9 @@ impl ClassProbe<'_, '_> {
         &self,
         types: &[&str],
         dependencies: &mut BTreeSet<PathBuf>,
-    ) -> Result<(), String> {
+    ) -> Result<BTreeMap<String, Location>, String> {
         if types.is_empty() {
-            return Ok(());
+            return Ok(BTreeMap::new());
         }
         let file_name = self
             .header
@@ -1276,29 +1553,95 @@ impl ClassProbe<'_, '_> {
             ));
         }
         collect_inclusions(unit.get_entity(), dependencies);
-        Ok(())
+        let aliases: BTreeMap<_, _> = unit
+            .get_entity()
+            .get_children()
+            .into_iter()
+            .filter_map(|entity| {
+                let index = entity
+                    .get_name()?
+                    .strip_prefix("zeo_cpp_exception_")?
+                    .parse::<usize>()
+                    .ok()?;
+                let declaration = entity
+                    .get_typedef_underlying_type()?
+                    .get_canonical_type()
+                    .get_declaration()?;
+                let origin = declaration.get_definition().unwrap_or(declaration);
+                Some((index, origin))
+            })
+            .collect();
+        types
+            .iter()
+            .enumerate()
+            .map(|(index, ty)| {
+                let origin = aliases.get(&index).ok_or_else(|| {
+                    format!("exception mapping '{ty}': C++ declaration has no type origin")
+                })?;
+                Ok((
+                    (*ty).to_owned(),
+                    location(*origin)
+                        .map_err(|error| format!("exception mapping '{ty}': {error}"))?,
+                ))
+            })
+            .collect()
     }
 }
 
 impl ClassProbe<'_, '_> {
+    fn validate_constants(&self, names: &[(&str, &str)]) -> Result<(), String> {
+        if names.is_empty() {
+            return Ok(());
+        }
+        if names.len() > 1 {
+            let mut body = String::new();
+            for (index, (name, _)) in names.iter().enumerate() {
+                let _ = writeln!(body, "constexpr auto zeo_cpp_constant_{index} = {name};");
+            }
+            body.push_str("constexpr bool zeo_cpp_probe = true;");
+            if self
+                .with_entity("constant selections", &body, |_| Ok(()))
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+        for (name, display) in names {
+            validate_constant(self.index, self.args, self.header, name)
+                .map_err(|error| format!("selection '{display}': {error}"))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn signature_types(
         &self,
         signature: &crate::syntax::CppSignature,
     ) -> Result<Vec<String>, String> {
+        if signature.params.is_empty() {
+            return Ok(Vec::new());
+        }
+        if let Some(types) = self.signature_types.borrow().get(&signature.params) {
+            return Ok(types.clone());
+        }
         let body = format!(
             "using zeo_cpp_probe = void({});",
             signature.params.join(", ")
         );
-        self.with_entity("signature", &body, |entity| {
-            let ty = entity
-                .get_typedef_underlying_type()
-                .ok_or("missing signature type")?;
-            Ok(parameter_types(ty)
-                .iter()
-                .map(clang::Type::get_display_name)
-                .collect())
-        })
-        .map_err(|error| format!("invalid C++ signature '{signature}': {error}"))
+        let types: Vec<_> = self
+            .with_entity("signature", &body, |entity| {
+                let ty = entity
+                    .get_typedef_underlying_type()
+                    .ok_or("missing signature type")?;
+                Ok(parameter_types(ty)
+                    .iter()
+                    .map(clang::Type::get_display_name)
+                    .collect())
+            })
+            .map_err(|error| format!("invalid C++ signature '{signature}': {error}"))?;
+        self.signature_types
+            .borrow_mut()
+            .insert(signature.params.clone(), types.clone());
+        Ok(types)
     }
 
     pub(super) fn overload_call(
@@ -1797,18 +2140,60 @@ impl ClassProbe<'_, '_> {
         self.with_entity(name, &body, |_| Ok(()))
     }
 
+    fn unambiguous_methods(
+        &self,
+        class: &str,
+        children: &[Entity<'_>],
+        requests: &[MemberRequest],
+    ) -> BTreeMap<String, Function> {
+        let methods: Vec<_> = requests
+            .iter()
+            .filter_map(|request| {
+                if request.signature.is_some() || !crate::syntax::is_identifier(&request.name) {
+                    return None;
+                }
+                let mut candidates = children
+                    .iter()
+                    .filter(|child| child.get_name().as_deref() == Some(&request.name));
+                let kind = candidates.next()?.get_kind();
+                (candidates.next().is_none() && kind == EntityKind::Method)
+                    .then_some((request.name.as_str(), kind))
+            })
+            .collect();
+        if methods.len() < 2 {
+            return BTreeMap::new();
+        }
+        let mut body = String::from("namespace zeo_cpp_probe {\n");
+        for (index, (method, _)) in methods.iter().enumerate() {
+            let _ = writeln!(body, "auto member_{index} = &::{class}::{method};");
+        }
+        body.push('}');
+        // Fall back to individual probes if any address is unavailable so that
+        // member selection still reports the precise declaration that failed.
+        self.with_entity(class, &body, |namespace| {
+            Ok(namespace
+                .get_children()
+                .into_iter()
+                .filter_map(|entity| {
+                    let index = entity
+                        .get_name()?
+                        .strip_prefix("member_")?
+                        .parse::<usize>()
+                        .ok()?;
+                    let &(name, kind) = methods.get(index)?;
+                    let qualified = format!("{class}::{name}");
+                    referenced_member(entity, &qualified, kind)
+                        .ok()
+                        .map(|function| (name.to_owned(), function))
+                })
+                .collect())
+        })
+        .unwrap_or_default()
+    }
+
     fn reference(&self, name: &str, body: &str, kind: EntityKind) -> Result<ClassMember, String> {
         self.with_entity(name, body, |entity| {
-            let mut pending = entity.get_children();
-            while let Some(child) = pending.pop() {
-                if let Some(reference) = child.get_reference()
-                    && reference.get_kind() == kind
-                {
-                    return function(reference, name).map(ClassMember::Function);
-                }
-                pending.extend(child.get_children());
-            }
-            Err(format!("C++ class member '{name}' could not be resolved"))
+            referenced_member(entity, name, kind).map(ClassMember::Function)
         })
     }
 
@@ -1854,6 +2239,19 @@ impl ClassProbe<'_, '_> {
     }
 }
 
+fn referenced_member(entity: Entity<'_>, name: &str, kind: EntityKind) -> Result<Function, String> {
+    let mut pending = entity.get_children();
+    while let Some(child) = pending.pop() {
+        if let Some(reference) = child.get_reference()
+            && reference.get_kind() == kind
+        {
+            return function(reference, name);
+        }
+        pending.extend(child.get_children());
+    }
+    Err(format!("C++ class member '{name}' could not be resolved"))
+}
+
 fn find_call_reference<'tu>(root: Entity<'tu>, kinds: &[EntityKind]) -> Option<Entity<'tu>> {
     let probe_path = root.get_location()?.get_file_location().file?.get_path();
     let mut pending = root.get_children();
@@ -1870,4 +2268,112 @@ fn find_call_reference<'tu>(root: Entity<'tu>, kinds: &[EntityKind]) -> Option<E
         pending.extend(child.get_children());
     }
     None
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::{Requests, SelectionRequest, inspect_import};
+
+    #[test]
+    fn editor_inspection_reuses_results_and_revalidates_dependencies() {
+        use crate::metrics::{Outcome, enable, finish, observed_count};
+        let directory =
+            std::env::temp_dir().join(format!("zeo-cpp-memory-cache-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let scratch = crate::Scratch(directory);
+        let header = scratch.0.join("api.hpp");
+        let included = scratch.0.join("detail.hpp");
+        std::fs::write(&header, "#include \"detail.hpp\"\n").unwrap();
+        std::fs::write(&included, "int answer(int value) noexcept;\n").unwrap();
+        let selections = [SelectionRequest {
+            name: "answer".into(),
+            alias: None,
+            macro_constant: false,
+            value_struct: false,
+            signature: None,
+            members: None,
+        }];
+        let inspect = || inspect_import(&header, Requests::Explicit(&selections), &[], &[], None);
+        enable();
+        let first = match inspect() {
+            Ok(first) => first,
+            Err(error) if error.contains("requires libclang") => {
+                finish(Outcome::Failure);
+                return;
+            }
+            Err(error) => panic!("{error}"),
+        };
+        let second = inspect().unwrap();
+        assert_eq!(first.identity, second.identity);
+        assert_eq!(observed_count("cpp_import_cache_hits"), 1);
+        assert_eq!(observed_count("cpp_import_cache_misses"), 1);
+        std::fs::write(&included, "double answer(double value) noexcept;\n").unwrap();
+        let third = inspect().unwrap();
+        assert_ne!(second.identity, third.identity);
+        assert_eq!(observed_count("cpp_import_cache_misses"), 2);
+        assert_eq!(std::fs::read_dir(&scratch.0).unwrap().count(), 2);
+        finish(Outcome::Success);
+    }
+
+    #[test]
+    fn editor_inspection_rebuilds_legacy_cached_exception_origins() {
+        use crate::metrics::{Outcome, enable, finish, observed_count};
+        let directory =
+            std::env::temp_dir().join(format!("zeo-cpp-exception-cache-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let scratch = crate::Scratch(directory);
+        let header = scratch.0.join("api.hpp");
+        let cache = scratch.0.join("cache");
+        std::fs::create_dir(&cache).unwrap();
+        std::fs::write(
+            &header,
+            "#include <stdexcept>\nstruct Error : std::runtime_error {};\nint answer() noexcept;\n",
+        )
+        .unwrap();
+        let selections = [SelectionRequest {
+            name: "answer".into(),
+            alias: None,
+            macro_constant: false,
+            value_struct: false,
+            signature: None,
+            members: None,
+        }];
+        let inspect = || {
+            inspect_import(
+                &header,
+                Requests::Explicit(&selections),
+                &["Error"],
+                &[],
+                Some(&cache),
+            )
+        };
+        let first = match inspect() {
+            Ok(first) => first,
+            Err(error) if error.contains("requires libclang") => return,
+            Err(error) => panic!("{error}"),
+        };
+        assert_eq!(first.exception_origins["Error"].line, 2);
+        let file = std::fs::read_dir(&cache)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut legacy: super::CachedInspection =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let mut payload: super::InspectionPayload = serde_json::from_str(&legacy.payload).unwrap();
+        payload.exception_origins.clear();
+        legacy.payload = serde_json::to_string(&payload).unwrap();
+        legacy.digest = crate::fingerprint::bytes(legacy.payload.as_bytes());
+        std::fs::write(&file, serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+        enable();
+        let rebuilt = inspect().unwrap();
+        assert_eq!(rebuilt.exception_origins["Error"].line, 2);
+        assert_eq!(observed_count("cpp_import_cache_misses"), 1);
+        let reused = inspect().unwrap();
+        assert_eq!(reused.identity, rebuilt.identity);
+        assert_eq!(observed_count("cpp_import_cache_hits"), 1);
+        finish(Outcome::Success);
+    }
 }

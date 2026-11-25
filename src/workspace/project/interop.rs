@@ -378,6 +378,12 @@ impl Project {
         } else {
             import.selections.clone()
         };
+        for mapping in &import.exception_mappings {
+            if let Some(origin) = inspected.exception_origins.get(&mapping.cpp_type.text) {
+                self.cpp_exception_origins
+                    .insert((file, mapping.cpp_type.offset), origin.clone());
+            }
+        }
         let declarations = inspected.declarations;
         let import_digest = inspected.identity;
         let class_name = |selection: &syntax::CppSelection| {
@@ -424,6 +430,7 @@ impl Project {
         let mut has_cpp_error = false;
         let mut bindings = Vec::new();
         let mut origin_names = BTreeMap::new();
+        let mut selections_by_export = BTreeMap::new();
         let mut method_errors = BTreeMap::new();
         for (selection, declaration) in selections.iter().zip(declarations) {
             let token = selection.alias.as_ref().unwrap_or(&selection.name);
@@ -452,6 +459,9 @@ impl Project {
                 crate::cpp_import::render_value_struct(record, &mut generated).map_err(
                     |error| source.diagnostic(Diagnostic::new(token.offset, error).code("E0205")),
                 )?;
+                if explicit {
+                    selections_by_export.insert(record.zeo_name.clone(), token.offset);
+                }
                 origin_names.insert(record.zeo_name.clone(), record.location.clone());
                 records.extend(record.fields.iter().filter_map(|field| match &field.ty {
                     ValueType::ValueStruct { definition, .. } => Some((definition.as_ref(), false)),
@@ -503,6 +513,7 @@ impl Project {
                 unsafe_wrappers.extend(rendered.unsafe_wrappers);
                 for export in rendered.exports {
                     record_cpp_export(source, &mut imported_names, &export.name, token)?;
+                    selections_by_export.insert(export.name.clone(), token.offset);
                     origin_names.insert(export.name, export.location);
                 }
                 bindings.extend(rendered.bindings);
@@ -518,6 +529,7 @@ impl Project {
                     source.diagnostic(Diagnostic::new(selection.name.offset, error).code("E0205"))
                 })?;
                 let _ = writeln!(generated, "pub const {name}: {ty} = {};", constant.value);
+                selections_by_export.insert(name.clone(), token.offset);
                 origin_names.insert(name, constant.location.clone());
                 continue;
             }
@@ -551,30 +563,33 @@ impl Project {
                     .exports
                     .into_iter()
                     .map(|export| {
-                        let origin = export
-                            .member
-                            .as_ref()
-                            .and_then(|(name, alias)| {
-                                selection.members.as_ref()?.iter().find(|member| {
-                                    member.name.text == *name
-                                        && (member.alias.as_ref().map(|token| &token.text)
-                                            == alias.as_ref()
-                                            || alias.is_none()
-                                                && member
-                                                    .alias
-                                                    .as_ref()
-                                                    .is_some_and(|token| token.text == *name))
-                                })
+                        let member = export.member.as_ref().and_then(|(name, alias)| {
+                            selection.members.as_ref()?.iter().find(|member| {
+                                member.name.text == *name
+                                    && (member.alias.as_ref().map(|token| &token.text)
+                                        == alias.as_ref()
+                                        || alias.is_none()
+                                            && member
+                                                .alias
+                                                .as_ref()
+                                                .is_some_and(|token| token.text == *name))
                             })
-                            .map_or(token, |member| {
-                                member.alias.as_ref().unwrap_or(&member.name)
-                            });
-                        (origin, export)
+                        });
+                        (member, export)
                     })
                     .collect::<Vec<_>>();
-                exports.sort_by_key(|(origin, _)| origin.offset);
-                for (origin, export) in exports {
-                    record_cpp_export(source, &mut imported_names, &export.name, origin)?;
+                let member_token = |member: &syntax::CppMemberSelection| {
+                    member.alias.as_ref().unwrap_or(&member.name).clone()
+                };
+                exports.sort_by_key(|(member, _)| {
+                    member.map_or(token.offset, |member| member_token(member).offset)
+                });
+                for (member, export) in exports {
+                    let origin = member.map_or_else(|| token.clone(), member_token);
+                    record_cpp_export(source, &mut imported_names, &export.name, &origin)?;
+                    if member.is_some() || export.name == name {
+                        selections_by_export.insert(export.name.clone(), origin.offset);
+                    }
                     origin_names.insert(export.name, export.location);
                 }
                 if rendered.needs_error && !has_cpp_error {
@@ -624,6 +639,7 @@ impl Project {
                 import_digest: &import_digest,
                 exceptions: &exceptions,
             };
+            selections_by_export.insert(name.clone(), token.offset);
             origin_names.insert(name.clone(), function.location.clone());
             let rendered = crate::cpp_import::render_function(function, &context, &mut emitted_raw)
                 .map_err(|error| {
@@ -671,6 +687,14 @@ impl Project {
         for ((class, method), error) in method_errors {
             self.cpp_method_errors
                 .insert((generated_file, class, method), error);
+        }
+        if !inferred {
+            for (name, offset) in selections_by_export {
+                self.cpp_selections
+                    .entry((file, offset))
+                    .or_default()
+                    .push((generated_file, name));
+            }
         }
         for (name, origin) in origin_names {
             self.cpp_origins.insert((generated_file, name), origin);

@@ -1,8 +1,10 @@
 # Native toolchain and verification
 
 Use `mise run test` for the Rust and end-to-end suite. Append Cargo arguments
-after `--` to select a test. `mise run precommit` checks formatting and Clippy;
-it does not run tests.
+after `--` to select a test. `mise run precommit` checks Rust formatting and
+Clippy and runs the VS Code editor tests. Run `mise run test -- --test lsp`
+for compiler vocabulary parity and the stdio example corpus. Refresh the
+bundled VS Code server with `mise run editor:install`.
 
 Use `mise run bench -- ...` for compilation measurements; read
 [benchmarks/README.md](benchmarks/README.md) for required arguments and methodology.

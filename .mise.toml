@@ -23,13 +23,24 @@ description = "Lint all Rust targets and features, denying warnings"
 run = "cargo clippy --locked --workspace --all-targets --all-features -- -D warnings"
 
 [tasks.precommit]
-description = "Check Rust formatting, Clippy and the TypeScript editor client"
+description = "Check Rust formatting and Clippy, and run VS Code editor tests"
 depends = ["fmt:check", "clippy", "editor:check"]
 
 [tasks."editor:check"]
-description = "Typecheck and bundle the VS Code client (run npm ci in editors/vscode first)"
+description = "Build and test the VS Code client (run npm ci in editors/vscode first)"
 dir = "editors/vscode"
-run = "npm run build"
+run = "npm test"
+
+[tasks."editor:package"]
+description = "Build the VS Code extension VSIX for this host"
+dir = "editors/vscode"
+run = "npm run package"
+
+[tasks."editor:install"]
+description = "Build and install the VS Code extension for this host"
+depends = ["editor:package"]
+dir = "editors/vscode"
+run = "node scripts/install.mjs"
 
 [tasks.test]
 description = "Run Rust and end-to-end tests with the native toolchain configured"

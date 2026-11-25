@@ -169,7 +169,10 @@ impl Workspace {
         Ok(if method == "textDocument/definition" {
             let mut locations: Vec<_> = symbols
                 .iter()
-                .filter_map(|symbol| self.location(analysis, &symbol.location))
+                .map(|symbol| &symbol.location)
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .filter_map(|location| self.location(analysis, location))
                 .collect();
             if locations.len() == 1 {
                 locations.remove(0)

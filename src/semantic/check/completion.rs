@@ -6,9 +6,13 @@ impl Checker<'_> {
         let Some(index) = &self.project.symbols else {
             return;
         };
-        let token = match &value.kind {
-            E::Name => &value.token,
-            E::Call(callee, _) if matches!(callee.kind, E::Name) => &callee.token,
+        let callee = match &value.kind {
+            E::Call(callee, _) => callee,
+            _ => value,
+        };
+        let (token, base) = match &callee.kind {
+            E::Name => (&callee.token, None),
+            E::Field(base, token) => (token, Some(base.as_ref())),
             _ => return,
         };
         let requested = index
@@ -36,6 +40,17 @@ impl Checker<'_> {
                 });
             }
         };
+        if let Some(base) = base {
+            if let Ok(receiver) = self.expression(base) {
+                self.complete_receiver(receiver.ty, token, &mut add);
+                index
+                    .lock()
+                    .expect("symbol index lock poisoned")
+                    .completions
+                    .extend(items);
+            }
+            return;
+        }
         if let Some(prefix) = prefix {
             let enum_name = Token {
                 text: prefix.into(),
@@ -82,36 +97,7 @@ impl Checker<'_> {
                 },
             };
             if let Ok(place) = self.place(&receiver) {
-                let mut ty = place.expression.ty;
-                while let Type::Aggregate(key) = ty
-                    && let crate::aggregate::Shape::Reference { inner, .. } = self.types.get(key)
-                {
-                    ty = *inner;
-                }
-                if let Type::Aggregate(key) = ty
-                    && let crate::aggregate::Shape::Record { fields, .. } = self.types.get(key)
-                {
-                    for field in fields {
-                        let name = Token {
-                            text: field.name.clone(),
-                            ..token.clone()
-                        };
-                        if self.types.field(self.project, self.file, ty, &name).is_ok() {
-                            add(
-                                field.name.clone(),
-                                self.project.display_type(&self.types.name(field.ty)),
-                                SymbolKind::Field,
-                            );
-                        }
-                    }
-                }
-                for method in self
-                    .methods
-                    .iter()
-                    .filter(|method| method.receiver == ty && method.has_receiver)
-                {
-                    add(method.name.clone(), "method".into(), SymbolKind::Function);
-                }
+                self.complete_receiver(place.expression.ty, token, &mut add);
                 index
                     .lock()
                     .expect("symbol index lock poisoned")
@@ -287,5 +273,55 @@ impl Checker<'_> {
             .expect("symbol index lock poisoned")
             .completions
             .extend(items);
+    }
+
+    fn complete_receiver(
+        &self,
+        mut ty: Type,
+        token: &Token,
+        add: &mut impl FnMut(String, String, SymbolKind),
+    ) {
+        while let Type::Aggregate(key) = ty
+            && let crate::aggregate::Shape::Reference { inner, .. } = self.types.get(key)
+        {
+            ty = *inner;
+        }
+        if let Some((ok, err)) = self.types.result_parts(ty) {
+            let ok = self.project.display_type(&self.types.name(ok));
+            let err = if err == Type::Void {
+                String::new()
+            } else {
+                self.project.display_type(&self.types.name(err))
+            };
+            add(
+                "map_err".into(),
+                format!("fn map_err(self, mapper: fn({err}) -> E) -> Result<{ok}, E>"),
+                SymbolKind::Function,
+            );
+        }
+        if let Type::Aggregate(key) = ty
+            && let crate::aggregate::Shape::Record { fields, .. } = self.types.get(key)
+        {
+            for field in fields {
+                let name = Token {
+                    text: field.name.clone(),
+                    ..token.clone()
+                };
+                if self.types.field(self.project, self.file, ty, &name).is_ok() {
+                    add(
+                        field.name.clone(),
+                        self.project.display_type(&self.types.name(field.ty)),
+                        SymbolKind::Field,
+                    );
+                }
+            }
+        }
+        for method in self
+            .methods
+            .iter()
+            .filter(|method| method.receiver == ty && method.has_receiver)
+        {
+            add(method.name.clone(), "method".into(), SymbolKind::Function);
+        }
     }
 }

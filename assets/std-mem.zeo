@@ -4,13 +4,13 @@
 
 fn heap() -> HeapAllocator;
 fn fixed(storage: &mut [u8; N]) -> FixedAllocator;
-fn allocate(allocator: &mut FixedAllocator, length: usize, fill: u8) -> Result<Buffer, AllocationError>;
+fn allocate(allocator: &mut FixedAllocator, length: usize, fill: u8) -> Result<Buffer, AllocError>;
 fn allocate_or_panic(allocator: &mut FixedAllocator, length: usize, fill: u8) -> Buffer;
-fn allocate_uninit(allocator: &mut FixedAllocator, length: usize) -> Result<UninitBuffer, AllocationError>;
+fn allocate_uninit(allocator: &mut FixedAllocator, length: usize) -> Result<UninitBuffer, AllocError>;
 fn allocate_uninit_or_panic(allocator: &mut FixedAllocator, length: usize) -> UninitBuffer;
-fn allocate_heap(allocator: &HeapAllocator, length: usize, fill: u8) -> Result<Buffer, AllocationError>;
+fn allocate_heap(allocator: &HeapAllocator, length: usize, fill: u8) -> Result<Buffer, AllocError>;
 fn allocate_heap_or_panic(allocator: &HeapAllocator, length: usize, fill: u8) -> Buffer;
-fn resize(buffer: &mut Buffer, length: usize, fill: u8) -> Result<void, AllocationError>;
+fn resize(buffer: &mut Buffer, length: usize, fill: u8) -> Result<void, AllocError>;
 fn end(allocator: FixedAllocator | HeapAllocator) -> void;
 fn release(buffer: Buffer | UninitBuffer) -> void;
 unsafe fn assume_init(buffer: UninitBuffer) -> Buffer;
@@ -32,6 +32,8 @@ fn slices_equal(a: Slice, b: Slice) -> bool;
 fn raw(buffer: &mut Buffer | &mut UninitBuffer) -> RawPointer;
 unsafe fn raw_slice(source: Slice) -> RawPointer;
 unsafe fn raw_slice_mut(source: &SliceMut) -> RawPointer;
+unsafe fn raw_ref(value: &T) -> RawPointer;
+unsafe fn raw_ref_mut(value: &mut T) -> RawPointer;
 unsafe fn raw_read(pointer: RawPointer, offset: usize) -> u8;
 unsafe fn raw_write(pointer: RawPointer, offset: usize, value: u8) -> void;
 unsafe fn raw_from_addr(addr: usize) -> RawPointer;
@@ -47,7 +49,8 @@ fn exec_ptr(buffer: &ExecBuffer) -> RawPointer;
 fn exec_slice_mut(buffer: &mut ExecBuffer) -> SliceMut;
 fn protect_exec(buffer: &mut ExecBuffer) -> Result<void, AllocError>;
 fn free_exec(buffer: ExecBuffer) -> void;
-unsafe fn raw_to_callback(ty: Callback<A..., R>, ptr: RawPointer) -> Callback<A..., R>;
+// The Callback arguments can contain any sequence of parameter types followed by the result type.
+unsafe fn raw_to_callback(ty: Callback<A, R>, ptr: RawPointer) -> Callback<A, R>;
 unsafe fn slice_as_raw_ptr(ty: T, source: Slice) -> RawPtr<T>;
 unsafe fn slice_mut_as_raw_ptr(ty: T, source: &mut SliceMut) -> RawPtr<T>;
 unsafe fn raw_ptr_from_addr(ty: T, addr: usize) -> RawPtr<T>;

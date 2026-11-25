@@ -71,6 +71,15 @@ pub fn count(name: &'static str, value: u64) {
 }
 
 #[cfg(test)]
+pub(crate) fn observed_count(name: &str) -> u64 {
+    ACTIVE.with_borrow(|slot| {
+        slot.as_ref()
+            .and_then(|(_, data)| data.counts.get(name).copied())
+            .unwrap_or_default()
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::hint::black_box;

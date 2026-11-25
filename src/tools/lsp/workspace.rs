@@ -120,9 +120,14 @@ impl Workspace {
             "textDocument/didClose" => document["uri"]
                 .as_str()
                 .is_some_and(|uri| self.buffers.remove(uri).is_some()),
-            "textDocument/didSave" | "workspace/didChangeWatchedFiles" => true,
+            "textDocument/didSave" => true,
+            "workspace/didChangeWatchedFiles" => {
+                crate::cpp_import::clear_memory_cache();
+                true
+            }
             "workspace/didChangeConfiguration" => {
                 self.options = params["settings"]["zeo"].clone();
+                crate::cpp_import::clear_memory_cache();
                 true
             }
             "workspace/didChangeWorkspaceFolders" => {
@@ -220,8 +225,7 @@ impl Workspace {
                 package_cache: package_cache.map(Path::to_path_buf),
                 ..Session::default()
             }
-            .capture(manifest_path, overlays)
-            .contains_document(document)
+            .target_contains_document(manifest_path, overlays, document)
         }) {
             return Some(ManifestSelection::Target(name.clone()));
         }

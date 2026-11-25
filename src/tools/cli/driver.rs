@@ -22,6 +22,10 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             println!("zeo {}", env!("CARGO_PKG_VERSION"));
             println!("manifest parser: {}", config::manifest_parser_id());
             println!(
+                "language surface: {}",
+                crate::editor_surface::language_surface_id()
+            );
+            println!(
                 "executable: {}",
                 std::env::current_exe()
                     .map_err(|error| error.to_string())?

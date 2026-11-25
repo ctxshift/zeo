@@ -52,6 +52,7 @@ pub(crate) use incremental::{
     ContractFingerprint, SemanticState, UnitState, edge_list_digest, shape_children,
 };
 pub use ir::*;
+pub(crate) use memory::MEM_OPERATIONS;
 pub(crate) use places::integer;
 
 #[derive(Clone, Copy)]

@@ -504,3 +504,78 @@ fn inherent_methods_consts_and_intrinsic_comptime_features() {
 
     client.shutdown();
 }
+
+#[test]
+fn recent_memory_and_text_operations_have_editor_signatures() {
+    let project = Workspace::new("zeo lsp intrinsic api");
+    let uri = project.uri("main.zeo");
+    let source = concat!(
+        "use intrinsic;\n",
+        "fn main() -> i32 {\n",
+        "    var value: i32 = 0;\n",
+        "    unsafe { const shared = intrinsic.mem.raw_ref(&value);\n",
+        "        const exclusive = intrinsic.mem.raw_ref_mut(&mut value); }\n",
+        "    return value;\n",
+        "}\n",
+        "fn convert<'a>(allocator: &'a HeapAllocator, storage: &mut [u8; 8]) -> Result<SmallCString<'a, 8>, TextError> {\n",
+        "    const text = \"hi\";\n",
+        "    const bytes = try intrinsic.text.c_string_into(&mut *storage, text);\n",
+        "    const heap = try intrinsic.text.c_string_heap(allocator, text);\n",
+        "    intrinsic.text.release(move heap);\n",
+        "    return intrinsic.text.c_string_small(8, allocator, text);\n",
+        "}\n"
+    );
+    let mut client = Client::new();
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    assert_eq!(client.diagnostics(&uri, 1), json!([]));
+    for (name, asset, detail) in [
+        ("raw_ref", "std-mem.zeo", "&T"),
+        ("raw_ref_mut", "std-mem.zeo", "&mut T"),
+        ("c_string_into", "std-text.zeo", "Result<Slice, TextError>"),
+        (
+            "c_string_heap",
+            "std-text.zeo",
+            "Result<CString, TextError>",
+        ),
+        ("c_string_small", "std-text.zeo", "SmallCString<'a, N>"),
+    ] {
+        let (line, found) = source
+            .lines()
+            .enumerate()
+            .find_map(|(line, text)| text.find(&format!("{name}(")).map(|found| (line, found)))
+            .unwrap();
+        let params = json!({"textDocument":{"uri":uri},"position":{"line":line,"character":found + name.len()}});
+        let completion = client.request("textDocument/completion", &params);
+        assert!(
+            completion["result"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["label"] == name
+                    && item["detail"].as_str().unwrap().contains(detail)),
+            "{completion}"
+        );
+        let nav =
+            json!({"textDocument":{"uri":uri},"position":{"line":line,"character":found + 1}});
+        let hover = client.request("textDocument/hover", &nav);
+        assert!(
+            hover["result"]["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .contains(detail),
+            "{hover}"
+        );
+        let definition = client.request("textDocument/definition", &nav);
+        assert!(
+            definition["result"]["uri"]
+                .as_str()
+                .unwrap()
+                .ends_with(asset),
+            "{definition}"
+        );
+    }
+    client.shutdown();
+}

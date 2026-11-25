@@ -12,7 +12,7 @@ use crate::{check, config, diagnostics, fingerprint, packages, project, wit};
 use c_export::export_adapters;
 use model::{Function, Record, Resource, Variant, records, resources, variants};
 use resolve::functions;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use zeo_gen::{generated_source, materialize, write_if_changed};
 
 pub(crate) struct Prepared {
@@ -61,6 +61,15 @@ pub(crate) fn prepare(
     graph: &mut packages::Graph,
     target: &config::Target,
 ) -> Result<Option<Preparation>, String> {
+    let output = graph.packages[&graph.root].directory.join("build/.zeo-wit");
+    prepare_in(graph, target, &output)
+}
+
+pub(crate) fn prepare_in(
+    graph: &mut packages::Graph,
+    target: &config::Target,
+    output: &Path,
+) -> Result<Option<Preparation>, String> {
     let root = graph.packages.get_mut(&graph.root).unwrap();
     if root.wit_generated.take().is_some() {
         root.generated.remove("wit");
@@ -77,17 +86,13 @@ pub(crate) fn prepare(
     }
     let resolved = wit::resolve_full(graph, world)?;
     let identity = resolved.identity.clone();
+    let directory = output.join(format!(
+        "{}-{}",
+        fingerprint::bytes(world.as_bytes()),
+        identity
+    ));
+    let wit_directory = directory.join("wit");
     if target.wit_bindings == config::WitBindings::Native {
-        let root = &graph.packages[&graph.root];
-        let wit_directory = root
-            .directory
-            .join("build/.zeo-wit")
-            .join(format!(
-                "{}-{}",
-                fingerprint::bytes(world.as_bytes()),
-                resolved.identity
-            ))
-            .join("wit");
         materialize(&resolved, &wit_directory)?;
         return Ok(Some(Preparation {
             identity,
@@ -108,13 +113,6 @@ pub(crate) fn prepare(
     let variants = variants(&resolved, &resources)?;
     let imports = functions(&resolved, &records, &variants, &resources, true)?;
     let exports = functions(&resolved, &records, &variants, &resources, false)?;
-    let root = &graph.packages[&graph.root];
-    let directory = root.directory.join("build/.zeo-wit").join(format!(
-        "{}-{}",
-        fingerprint::bytes(world.as_bytes()),
-        resolved.identity
-    ));
-    let wit_directory = directory.join("wit");
     materialize(&resolved, &wit_directory)?;
     let module = directory.join("module");
     std::fs::create_dir_all(&module).map_err(|error| error.to_string())?;

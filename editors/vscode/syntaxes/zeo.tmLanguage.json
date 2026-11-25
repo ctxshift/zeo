@@ -4,10 +4,8 @@
   "scopeName": "source.zeo",
   "patterns": [
     { "include": "#comments" },
-    {
-      "match": "\\b(cpp|c)(\\s+)(import)(\\s+)([A-Za-z_][A-Za-z0-9_]*)(\\s+)(from)\\b",
-      "captures": { "1": { "name": "storage.modifier.zeo" }, "3": { "name": "keyword.control.zeo" }, "5": { "name": "entity.name.namespace.zeo" }, "7": { "name": "keyword.control.zeo" } }
-    },
+    { "include": "#foreignImport" },
+    { "include": "#representation" },
     {
       "match": "\\b(fn)(\\s+)([A-Za-z_][A-Za-z0-9_]*)",
       "captures": { "1": { "name": "storage.type.function.zeo" }, "3": { "name": "entity.name.function.zeo" } }
@@ -16,14 +14,7 @@
       "match": "\\b(test)(\\s+)(\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\")",
       "captures": { "1": { "name": "storage.type.function.zeo" }, "3": { "name": "entity.name.function.zeo" } }
     },
-    {
-      "name": "string.quoted.double.zeo",
-      "begin": "\"",
-      "end": "\"",
-      "patterns": [
-        { "name": "constant.character.escape.zeo", "match": "\\\\." }
-      ]
-    },
+    { "include": "#doubleString" },
     {
       "match": "\\b(struct|enum|interface|type|schema)(\\s+)([A-Za-z_][A-Za-z0-9_]*)",
       "captures": { "1": { "name": "storage.type.zeo" }, "3": { "name": "entity.name.type.zeo" } }
@@ -33,18 +24,61 @@
     { "name": "constant.numeric.zeo", "match": "\\b(?:0x[0-9a-fA-F](?:_?[0-9a-fA-F])*|0b[01](?:_?[01])*|0o[0-7](?:_?[0-7])*|[0-9](?:_?[0-9])*(?:\\.[0-9](?:_?[0-9])*)?(?:[eE][+-]?[0-9](?:_?[0-9])*)?)(?![A-Za-z0-9_])" },
     { "name": "constant.language.zeo", "match": "\\b(?:true|false|None|Some|Ok|Err|OutOfMemory)\\b" },
     { "name": "support.type.primitive.zeo", "match": "\\b(?:[iu](?:[1-9]|[1-9][0-9]|1[01][0-9]|12[0-8])|[iu]size|f32|f64|bool|void)\\b" },
-    { "name": "support.type.zeo", "match": "\\b(?:Option|Result|AllocError|FixedAllocator|HeapAllocator|Buffer|UninitBuffer|Slice|SliceMut|RawPointer|RawPtr|SendRawPtr|ExecBuffer|Text|OwnedString|CString|TextError|Arena|Region|OwnerStorage|OwnerArena|OwnerRegion|VacantSlot|RegionOwner|VectorStorage|HashMap|Callback|View|ViewMut|OwnedView|Closure|Task|TaskStorage|RunningTask|CpuStorage|CpuTask|CancelSource|CancelToken|Cancelled|AtomicI32|AtomicUsize|AtomicI64|AtomicU64|CellI32|Mutex|MutexGuard|RwLock|RwReadGuard|RwWriteGuard|Condvar|Arc|Thread|JoinHandle|ScopedThread|File|MappedFile|DynLib|IoError|TcpListener|TcpStream|UdpSocket|NetError|Order|Ordering|Eq|Ord|Copy)\\b" },
+    { "name": "support.type.zeo", "match": "\\b(?:Option|Result|SmallCString|AllocError|FixedAllocator|HeapAllocator|Buffer|UninitBuffer|Slice|SliceMut|RawPointer|RawPtr|SendRawPtr|ExecBuffer|Text|OwnedString|CString|TextError|Arena|Region|OwnerStorage|OwnerArena|OwnerRegion|VacantSlot|RegionOwner|VectorStorage|HashMap|Callback|View|ViewMut|OwnedView|Closure|AsyncTask|Task|TaskStorage|RunningTask|CpuStorage|CpuTask|CancelSource|CancelToken|Cancelled|AtomicI32|AtomicUsize|AtomicI64|AtomicU64|CellI32|Mutex|MutexGuard|RwLock|RwReadGuard|RwWriteGuard|Condvar|Arc|Thread|JoinHandle|ScopedThread|File|MappedFile|DynLib|IoError|TcpListener|TcpStream|UdpSocket|NetError|Order|Ordering|Eq|Ord|Copy)\\b" },
     { "name": "storage.type.zeo", "match": "\\b(?:fn|struct|enum|interface|type|schema|const|var|static|impl)\\b" },
-    { "name": "support.other.namespace.zeo", "match": "\\b(?:std|num|mem|text|arena|region|storage|map|fmt|os|fs|net|io|env|time|poll|ownership|reflect|ffi|view|task|test|cancel|thread|sync|atomic|cell|cpu|closure|comptime)(?=\\s*\\.)" },
+    { "name": "support.other.namespace.zeo", "match": "\\b(?:intrinsic|std|core|num|mem|text|arena|region|storage|map|fmt|os|fs|net|io|env|time|poll|ownership|reflect|ffi|view|task|test|cancel|thread|sync|atomic|cell|cpu|closure|comptime)(?=\\s*\\.)" },
     { "name": "storage.modifier.zeo", "match": "\\b(?:pub|private|mut|resource|comptime|unsafe|async|portable|inline|local|extern|export|repr|transparent|derive|ref|dyn|own|closure|cpp|c)\\b" },
     { "name": "keyword.control.zeo", "match": "\\b(?:return|if|else|while|break|continue|for|in|match|defer|errdefer|move|try|await|yield|use|as|where|import|from)\\b" },
     { "name": "variable.language.zeo", "match": "\\bSelf\\b" },
     { "name": "entity.name.function.call.zeo", "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*(?:\\(|::\\s*<))" },
-    { "name": "keyword.operator.zeo", "match": "->|=>|==|!=|<=|>=|&&|\\|\\||<<|>>|[=+*/%~&|^!<>-]" },
+    { "name": "keyword.operator.zeo", "match": "\\.\\.=|<<=|>>=|->|=>|==|!=|<=|>=|&&|\\|\\||<<|>>|\\.\\.|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=|[=+*/%~&|^!<>-]" },
     { "name": "punctuation.section.zeo", "match": "[{}()\\[\\]]" },
     { "name": "punctuation.separator.zeo", "match": "[;:,.]" }
   ],
   "repository": {
+    "doubleString": {
+      "name": "string.quoted.double.zeo",
+      "begin": "b?\"",
+      "end": "\"",
+      "patterns": [
+        { "name": "constant.character.escape.zeo", "match": "\\\\." }
+      ]
+    },
+    "foreignImport": {
+      "name": "meta.import.foreign.zeo",
+      "begin": "\\b(cpp|c)(\\s+)(import)\\b",
+      "beginCaptures": { "1": { "name": "storage.modifier.zeo" }, "3": { "name": "keyword.control.zeo" } },
+      "end": ";|(?<=\\})",
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#doubleString" },
+        { "include": "#foreignBlock" },
+        { "name": "keyword.control.zeo", "match": "\\bfrom\\b" },
+        { "name": "entity.name.namespace.zeo", "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b" }
+      ]
+    },
+    "foreignBlock": {
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": { "0": { "name": "punctuation.section.zeo" } },
+      "endCaptures": { "0": { "name": "punctuation.section.zeo" } },
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#foreignBlock" },
+        { "name": "keyword.control.zeo", "match": "\\b(?:macro|value|catch|capture|what|operator|new|const|as)\\b" },
+        { "name": "punctuation.separator.zeo", "match": "::" }
+      ]
+    },
+    "representation": {
+      "begin": "\\b(repr)\\s*(\\()",
+      "end": "\\)",
+      "beginCaptures": { "1": { "name": "storage.modifier.zeo" }, "2": { "name": "punctuation.section.zeo" } },
+      "patterns": [
+        { "include": "#comments" },
+        { "name": "storage.modifier.zeo", "match": "\\b(?:C|transparent|packed|align)\\b" },
+        { "begin": "\\(", "end": "\\)" }
+      ]
+    },
     "comments": {
       "patterns": [
         { "name": "comment.line.double-slash.zeo", "begin": "//", "end": "$" },

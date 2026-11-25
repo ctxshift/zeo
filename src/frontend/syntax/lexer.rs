@@ -1,5 +1,56 @@
 use super::{Diagnostic, Result, Token};
 
+pub(crate) const RESERVED_KEYWORDS: &[&str] = &[
+    "fn",
+    "const",
+    "var",
+    "return",
+    "if",
+    "else",
+    "while",
+    "break",
+    "continue",
+    "true",
+    "false",
+    "pub",
+    "private",
+    "use",
+    "cpp",
+    "import",
+    "from",
+    "as",
+    "type",
+    "static",
+    "mut",
+    "resource",
+    "struct",
+    "enum",
+    "interface",
+    "impl",
+    "for",
+    "in",
+    "comptime",
+    "unsafe",
+    "async",
+    "where",
+    "extern",
+    "yield",
+    "match",
+    "defer",
+    "errdefer",
+    "move",
+    "try",
+    "await",
+    "ref",
+    "dyn",
+    "closure",
+];
+
+pub(crate) const MULTI_CHAR_OPERATORS: &[&str] = &[
+    "..=", "<<=", ">>=", "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "..", "+=",
+    "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+];
+
 pub(crate) fn lex(source: &str) -> Result<Vec<Token>> {
     let mut tokens = Vec::new();
     let mut offset = if source.starts_with('\u{feff}') { 3 } else { 0 };
@@ -113,16 +164,9 @@ pub(crate) fn lex(source: &str) -> Result<Vec<Token>> {
             rest.bytes()
                 .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
                 .count()
-        } else if ["..=", "<<=", ">>="].iter().any(|op| rest.starts_with(op)) {
-            3
-        } else if [
-            "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "..", "+=", "-=", "*=",
-            "/=", "%=", "&=", "|=", "^=",
-        ]
-        .iter()
-        .any(|op| rest.starts_with(op))
+        } else if let Some(operator) = MULTI_CHAR_OPERATORS.iter().find(|op| rest.starts_with(*op))
         {
-            2
+            operator.len()
         } else if "(){}[];:,=!<>-.+*/%~&|^".contains(char::from(byte)) {
             1
         } else {
@@ -293,49 +337,5 @@ pub(crate) fn is_identifier(text: &str) -> bool {
 }
 
 pub(super) fn reserved(text: &str) -> bool {
-    matches!(
-        text,
-        "fn" | "const"
-            | "var"
-            | "return"
-            | "if"
-            | "else"
-            | "while"
-            | "break"
-            | "continue"
-            | "true"
-            | "false"
-            | "pub"
-            | "private"
-            | "use"
-            | "cpp"
-            | "import"
-            | "from"
-            | "as"
-            | "type"
-            | "static"
-            | "mut"
-            | "resource"
-            | "struct"
-            | "enum"
-            | "interface"
-            | "impl"
-            | "for"
-            | "in"
-            | "comptime"
-            | "unsafe"
-            | "async"
-            | "where"
-            | "extern"
-            | "yield"
-            | "match"
-            | "defer"
-            | "errdefer"
-            | "move"
-            | "try"
-            | "await"
-            | "ref"
-            | "dyn"
-            | "closure"
-    )
+    RESERVED_KEYWORDS.contains(&text)
 }

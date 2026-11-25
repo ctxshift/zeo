@@ -5,6 +5,96 @@ use super::{
 };
 use crate::memory::{Kind, Operation as Op};
 
+macro_rules! memory_operations {
+    ($($arity:literal => [$($name:literal),+ $(,)?]),+ $(,)?) => {
+        pub(crate) const MEM_OPERATIONS: &[&str] = &[$($($name,)+)+];
+
+        fn memory_arity(name: &str) -> Option<usize> {
+            match name {
+                $($($name)|+ => Some($arity),)+
+                _ => None,
+            }
+        }
+    };
+}
+
+memory_operations! {
+    5 => [
+        "find_any_byte4",
+    ],
+    4 => [
+        "find_any_byte3",
+    ],
+    3 => [
+        "find_any_byte2",
+        "allocate",
+        "allocate_or_panic",
+        "allocate_heap",
+        "allocate_heap_or_panic",
+        "resize",
+        "raw_write",
+        "raw_write_usize",
+        "raw_write_u64",
+        "raw_write_u32",
+        "subslice",
+        "subslice_mut",
+    ],
+    2 => [
+        "allocate_uninit",
+        "allocate_uninit_or_panic",
+        "raw_read",
+        "raw_read_usize",
+        "raw_read_u64",
+        "raw_read_u32",
+        "raw_ptr_from_addr",
+        "raw_ptr_write",
+        "raw_ptr_offset",
+        "raw_ptr_cast",
+        "raw_ptr_from_raw",
+        "slice_as_raw_ptr",
+        "slice_mut_as_raw_ptr",
+        "raw_to_callback",
+        "copy",
+        "slices_equal",
+        "index_of",
+        "cmp",
+        "fill",
+        "find_byte",
+    ],
+    1 => [
+        "fixed",
+        "end",
+        "release",
+        "slice",
+        "slice_mut",
+        "len",
+        "raw",
+        "raw_slice",
+        "raw_slice_mut",
+        "raw_ref",
+        "raw_ref_mut",
+        "raw_from_addr",
+        "raw_addr",
+        "raw_ptr_addr",
+        "raw_ptr_null",
+        "raw_ptr_is_null",
+        "raw_ptr_read",
+        "raw_ptr_to_raw",
+        "assume_init",
+        "alloc_exec",
+        "exec_ptr",
+        "exec_slice_mut",
+        "protect_exec",
+        "free_exec",
+        "size_of",
+        "align_of",
+        "ascii_prefix_len",
+    ],
+    0 => [
+        "heap",
+    ],
+}
+
 impl Checker<'_> {
     pub(super) fn memory_number(
         &mut self,
@@ -186,49 +276,8 @@ impl Checker<'_> {
                 format!("intrinsic.mem.{name} is not supported on WASM targets"),
             ));
         }
-        let arity = match name {
-            "find_any_byte4" => 5,
-            "find_any_byte3" => 4,
-            "find_any_byte2"
-            | "allocate"
-            | "allocate_or_panic"
-            | "allocate_heap"
-            | "allocate_heap_or_panic"
-            | "resize"
-            | "raw_write"
-            | "raw_write_usize"
-            | "raw_write_u64"
-            | "raw_write_u32"
-            | "subslice"
-            | "subslice_mut" => 3,
-            "allocate_uninit"
-            | "allocate_uninit_or_panic"
-            | "raw_read"
-            | "raw_read_usize"
-            | "raw_read_u64"
-            | "raw_read_u32"
-            | "raw_ptr_from_addr"
-            | "raw_ptr_write"
-            | "raw_ptr_offset"
-            | "raw_ptr_cast"
-            | "raw_ptr_from_raw"
-            | "slice_as_raw_ptr"
-            | "slice_mut_as_raw_ptr"
-            | "raw_to_callback"
-            | "copy"
-            | "slices_equal"
-            | "index_of"
-            | "cmp"
-            | "fill"
-            | "find_byte" => 2,
-            "fixed" | "end" | "release" | "slice" | "slice_mut" | "len" | "raw" | "raw_slice"
-            | "raw_slice_mut" | "raw_ref" | "raw_ref_mut" | "raw_from_addr" | "raw_addr"
-            | "raw_ptr_addr" | "raw_ptr_null" | "raw_ptr_is_null" | "raw_ptr_read"
-            | "raw_ptr_to_raw" | "assume_init" | "alloc_exec" | "exec_ptr" | "exec_slice_mut"
-            | "protect_exec" | "free_exec" | "size_of" | "align_of" | "ascii_prefix_len" => 1,
-            "heap" => 0,
-            _ => return Err(Diagnostic::new(token.offset, "unknown memory operation")),
-        };
+        let arity = memory_arity(name)
+            .ok_or_else(|| Diagnostic::new(token.offset, "unknown memory operation"))?;
         if arguments.len() != arity {
             return Err(Diagnostic::new(
                 token.offset,
@@ -866,4 +915,19 @@ pub(super) fn index_type(pointer_bits: u8) -> Type {
         bits: pointer_bits,
         index: true,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MEM_OPERATIONS, memory_arity};
+
+    #[test]
+    fn memory_catalog_matches_arity_dispatch() {
+        let mut names = std::collections::BTreeSet::new();
+        for name in MEM_OPERATIONS {
+            assert!(names.insert(*name), "duplicate memory operation {name}");
+            assert!(memory_arity(name).is_some(), "missing arity for {name}");
+        }
+        assert_eq!(memory_arity("not_an_operation"), None);
+    }
 }

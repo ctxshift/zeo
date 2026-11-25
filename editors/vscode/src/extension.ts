@@ -20,8 +20,10 @@ async function stop() {
 }
 
 export async function activate(context: vscode.ExtensionContext) {
+  const {newerCompilerInput} = await import('./staleness.mjs');
   const output = vscode.window.createOutputChannel('Zeo Language Server');
   context.subscriptions.push(output);
+  let showedStaleWarning = false;
   const restart = () => {
     queue = queue.then(async () => {
       await stop();
@@ -54,12 +56,30 @@ export async function activate(context: vscode.ExtensionContext) {
           const version = await promisify(execFile)(executable,['--version'],{timeout:3000,windowsHide:true});
           const expected = `zeo-lsp ${context.extension.packageJSON.zeoServerVersion}`;
           if (version.stdout.trim() !== expected) throw new Error(`Expected ${expected}; received ${version.stdout.trim()}`);
+          const info = await promisify(execFile)(executable, ['--build-info'], {
+            timeout: 3000,
+            windowsHide: true,
+          }).catch(() => undefined);
+          if (info?.stdout.trim()) output.appendLine(info.stdout.trim());
+
+          if (!override && folder) {
+            const newer = await newerCompilerInput(folder.uri.fsPath, executable);
+            if (newer) {
+              const warning = 'The bundled Zeo language server may be stale. Run mise run editor:install or set the user-level zeo.server.path, then run Zeo: Restart Language Server.';
+              output.appendLine(folder.name + ': ' + newer + ' is newer than the bundled server. ' + warning);
+              if (!showedStaleWarning) {
+                showedStaleWarning = true;
+                void vscode.window.showWarningMessage(warning);
+              }
+            }
+          }
+
           const options: Record<string,unknown> = {};
           for (const key of ['manifest','target','packageCache','pointerBits','comptimeInputs','comptimeSteps','comptimeMemory','comptimeMilliseconds']) {
             const value = config.get(key);
             if (value !== undefined && value !== '') options[key] = value;
           }
-          const watchers = [vscode.workspace.createFileSystemWatcher(folder ? new vscode.RelativePattern(folder,'**/{*.zeo,package.toml,package.lock}') : '**/{*.zeo,package.toml,package.lock}')];
+          const watchers = [vscode.workspace.createFileSystemWatcher(folder ? new vscode.RelativePattern(folder,'**/{*.zeo,*.h,*.hh,*.hpp,*.hxx,*.inc,package.toml,package.lock}') : '**/{*.zeo,*.h,*.hh,*.hpp,*.hxx,*.inc,package.toml,package.lock}')];
           resources.push(...watchers);
           let crashes = 0;
           const owns = (document:vscode.TextDocument) => {

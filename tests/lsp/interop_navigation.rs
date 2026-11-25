@@ -42,6 +42,53 @@ fn main() -> i32 {
         return;
     }
     assert_eq!(diagnostics, json!([]), "{diagnostics}");
+    let (line, mapping) = source
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("catch demo::"))
+        .unwrap();
+    let header = include_str!("../interop/fixtures/cpp-exceptions/api.hpp");
+    let header_line = header
+        .lines()
+        .position(|line| line.starts_with("struct ParseError"))
+        .unwrap();
+    for character in [
+        mapping.find("ParseError").unwrap(),
+        mapping.rfind("Parse").unwrap(),
+    ] {
+        let params =
+            json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}});
+        let definition = client.request("textDocument/definition", &params);
+        assert_eq!(
+            definition["result"]["uri"],
+            project.uri("api.hpp"),
+            "{definition}"
+        );
+        assert_eq!(
+            definition["result"]["range"]["start"]["line"], header_line,
+            "{definition}"
+        );
+        let hover = client.request("textDocument/hover", &params);
+        assert!(
+            hover["result"]["contents"]["value"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("CppError.Parse")
+                    && detail.contains("demo::ParseError")),
+            "{hover}"
+        );
+        let rename = client.request("textDocument/prepareRename", &params);
+        assert!(rename["error"].is_object(), "{rename}");
+    }
+    let tokens = client.request(
+        "textDocument/semanticTokens/full",
+        json!({"textDocument":{"uri":uri}}),
+    );
+    assert!(
+        tokens["result"]["data"]
+            .as_array()
+            .is_some_and(|tokens| !tokens.is_empty()),
+        "{tokens}"
+    );
     let incomplete = source.replace("Parse(message)", "");
     client.notify(
         "textDocument/didChange",
@@ -877,5 +924,281 @@ fn main() -> i32 {
             assert!(contents.contains(part), "{hover}");
         }
     }
+    client.shutdown();
+}
+
+#[test]
+fn cpp_selection_names_and_aliases_navigate_to_header_declarations() {
+    let project = Workspace::new("zeo lsp cpp selections");
+    let header = concat!(
+        "#pragma once\n",
+        "#define API_VERSION 3\n",
+        "namespace demo {\n",
+        "inline constexpr int limit = 8;\n",
+        "struct Point { int x; int y; };\n",
+        "int choose(double) noexcept;\n",
+        "int choose(int value) noexcept;\n",
+        "template <typename T> T identity(T value) noexcept { return value; }\n",
+        "struct Box {\n",
+        "  Box(int value);\n",
+        "  int operator()() const noexcept;\n",
+        "  int value;\n",
+        "};\n",
+        "}\n"
+    );
+    project.write("api.hpp", header);
+    let source = concat!(
+        "cpp import api from \"api.hpp\" {\n",
+        "  macro API_VERSION as Version;\n",
+        "  demo::limit as Limit;\n",
+        "  value demo::Point as PointValue;\n",
+        "  demo::choose(int) as pick;\n",
+        "  demo::identity<double> as pick_double;\n",
+        "  demo::Box as BoxHandle {\n",
+        "    new(int) as create;\n",
+        "    operator()() const as read;\n",
+        "    value as field;\n",
+        "  }\n",
+        "}\n",
+        "fn main() -> i32 { return 0; }\n",
+    );
+    project.write("main.zeo", source);
+    let uri = project.uri("main.zeo");
+    let mut client = Client::new();
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    let diagnostics = client.diagnostics(&uri, 1);
+    if diagnostics.to_string().contains("requires libclang") {
+        client.shutdown();
+        return;
+    }
+    assert_eq!(diagnostics, json!([]));
+    for (line, name, alias, header_line, detail) in [
+        (1, "API_VERSION", "Version", 1, "const Version"),
+        (2, "demo::limit", "Limit", 3, "const Limit"),
+        (3, "demo::Point", "PointValue", 4, "struct PointValue"),
+        (4, "demo::choose", "pick", 6, "fn pick(value: i32) -> i32"),
+        (
+            5,
+            "demo::identity<double>",
+            "pick_double",
+            7,
+            "fn pick_double(value: f64) -> f64",
+        ),
+        (6, "demo::Box", "BoxHandle", 8, "struct BoxHandle"),
+        (7, "new", "create", 9, "fn create(value: i32)"),
+        (
+            8,
+            "operator()",
+            "read",
+            10,
+            "fn read(self: &BoxHandle) -> i32",
+        ),
+        (9, "value", "field", 11, "fn field(self: &BoxHandle) -> i32"),
+    ] {
+        let text = source.lines().nth(line).unwrap();
+        for token in [name, alias] {
+            let character = text.find(token).unwrap() + token.len() / 2;
+            let params =
+                json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}});
+            let hover = client.request("textDocument/hover", &params);
+            assert!(
+                hover["result"]["contents"]["value"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains(detail),
+                "{token}: {hover}"
+            );
+            let definition = client.request("textDocument/definition", &params);
+            assert_eq!(
+                definition["result"]["uri"],
+                project.uri("api.hpp"),
+                "{token}: {definition}"
+            );
+            assert_eq!(
+                definition["result"]["range"]["start"]["line"], header_line,
+                "{token}: {definition}"
+            );
+            let rename = client.request("textDocument/prepareRename", &params);
+            assert!(rename["error"].is_object(), "{token}: {rename}");
+        }
+    }
+    let tokens = client.request(
+        "textDocument/semanticTokens/full",
+        json!({"textDocument":{"uri":uri}}),
+    );
+    assert!(
+        tokens["result"]["data"]
+            .as_array()
+            .is_some_and(|tokens| !tokens.is_empty()),
+        "{tokens}"
+    );
+    client.shutdown();
+}
+
+#[test]
+fn cpp_header_change_invalidates_editor_inspection_without_disk_cache() {
+    let project = Workspace::new("zeo lsp cpp cache");
+    project.write("api.hpp", "#include \"detail.hpp\"\n");
+    project.write("detail.hpp", "int answer(int value) noexcept;\n");
+    let source = "cpp import api from \"api.hpp\" { answer; }\nfn main() -> i32 { return 0; }\n";
+    project.write("main.zeo", source);
+    let uri = project.uri("main.zeo");
+    let mut client = Client::new();
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    let diagnostics = client.diagnostics(&uri, 1);
+    if diagnostics.to_string().contains("requires libclang") {
+        client.shutdown();
+        return;
+    }
+    assert_eq!(diagnostics, json!([]));
+    for (version, expected) in [(2, "i32"), (3, "f64")] {
+        if version == 3 {
+            project.write("detail.hpp", "\ndouble answer(double value) noexcept;\n");
+        }
+        let version = if version == 3 {
+            client.notify(
+                "workspace/didChangeWatchedFiles",
+                json!({"changes":[
+                    {"uri":project.uri("detail.hpp"),"type":2}
+                ]}),
+            );
+            2
+        } else {
+            client.notify("textDocument/didChange", json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":source}]}));
+            version
+        };
+        assert_eq!(client.diagnostics(&uri, version), json!([]));
+        let params = json!({"textDocument":{"uri":uri},"position":{"line":0,"character":source.find("answer").unwrap()}});
+        let hover = client.request("textDocument/hover", &params);
+        assert_eq!(
+            hover["result"]["contents"]["value"],
+            format!("fn answer(value: {expected}) -> {expected}"),
+            "{hover}"
+        );
+        let definition = client.request("textDocument/definition", &params);
+        assert_eq!(
+            definition["result"]["uri"],
+            project.uri("detail.hpp"),
+            "{definition}"
+        );
+        assert_eq!(
+            definition["result"]["range"]["start"]["line"],
+            u32::from(expected == "f64"),
+            "{definition}"
+        );
+        assert!(!project.join(".zeo-cache").exists());
+    }
+    client.shutdown();
+}
+
+#[test]
+fn newly_available_cpp_header_refreshes_hover_with_or_without_a_watch_event() {
+    for (include, watched) in [
+        ("opt.hpp", false),
+        ("opt.hpp", true),
+        ("existing/opt.hpp", false),
+        ("existing/nested/opt.hpp", false),
+        ("build/opt.hpp", false),
+    ] {
+        check_cpp_optional_header(include, watched, None);
+    }
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn cpp_optional_header_symlink_refreshes_when_its_target_appears() {
+    let external = Workspace::new("zeo lsp external header");
+    check_cpp_optional_header(
+        "existing/opt.hpp",
+        false,
+        Some(&external.join("target.hpp")),
+    );
+}
+
+fn check_cpp_optional_header(include: &str, watched: bool, link_target: Option<&std::path::Path>) {
+    let project = Workspace::new("zeo lsp optional header");
+    let (define, operand) = if include == "existing/nested/opt.hpp" {
+        (
+            format!("#define OPTIONAL_HEADER \"{include}\"\n"),
+            "OPTIONAL_HEADER".to_owned(),
+        )
+    } else {
+        (String::new(), format!("\"{include}\""))
+    };
+    project.write("api.hpp", &format!(
+            "#include \"exceptions.hpp\"\n{define}#if __has_include({operand})\n#include {operand}\n#else\nint answer() noexcept;\n#endif\n"
+        ));
+    std::fs::create_dir_all(project.join(include).parent().unwrap()).unwrap();
+    if let Some(target) = link_target {
+        let link = project.join(include);
+        #[cfg(unix)]
+        let result = std::os::unix::fs::symlink(target, &link);
+        #[cfg(windows)]
+        let result = std::os::windows::fs::symlink_file(target, &link);
+        #[cfg(not(any(unix, windows)))]
+        let result: std::io::Result<()> = Err(std::io::ErrorKind::Unsupported.into());
+        if let Err(error) = result {
+            if error.kind() == std::io::ErrorKind::PermissionDenied
+                || (cfg!(windows) && error.raw_os_error() == Some(1314))
+            {
+                eprintln!("file symlink creation is unavailable: {error}");
+                return;
+            }
+            panic!("cannot create optional header symlink: {error}");
+        }
+    }
+
+    project.write("exceptions.hpp", "#pragma once\n");
+    let source = "cpp import api from \"api.hpp\" { answer; }\nfn main() -> i32 { return 0; }\n";
+    project.write("main.zeo", source);
+    let uri = project.uri("main.zeo");
+    let mut client = Client::new();
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    let diagnostics = client.diagnostics(&uri, 1);
+    if diagnostics.to_string().contains("requires libclang") {
+        client.shutdown();
+        return;
+    }
+    assert_eq!(diagnostics, json!([]));
+    let params = json!({"textDocument":{"uri":uri},"position":{"line":0,"character":source.find("answer").unwrap()}});
+    let hover = client.request("textDocument/hover", &params);
+    assert_eq!(
+        hover["result"]["contents"]["value"], "fn answer() -> i32",
+        "{hover}"
+    );
+
+    let target = link_target.map_or_else(|| project.join(include), std::path::Path::to_owned);
+    std::fs::write(target, "double answer() noexcept;\n").unwrap();
+    let version = if watched {
+        client.notify(
+            "workspace/didChangeWatchedFiles",
+            json!({"changes":[
+                {"uri":project.uri(include),"type":1}
+            ]}),
+        );
+        1
+    } else {
+        client.notify(
+            "textDocument/didChange",
+            json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":source}]}),
+        );
+        2
+    };
+    assert_eq!(client.diagnostics(&uri, version), json!([]));
+    let hover = client.request("textDocument/hover", &params);
+    assert_eq!(
+        hover["result"]["contents"]["value"], "fn answer() -> f64",
+        "{include}, watched={watched}: {hover}"
+    );
+    assert!(!project.join(".zeo-cache").exists());
     client.shutdown();
 }

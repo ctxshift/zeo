@@ -37,6 +37,18 @@ fn lists_current_commands_and_version() {
             .find(|line| line.starts_with("manifest parser: ")),
         Some(parser)
     );
+    let surface = compiler
+        .lines()
+        .find_map(|line| line.strip_prefix("language surface: "))
+        .unwrap();
+    assert_eq!(surface.len(), 12);
+    assert!(surface.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert_eq!(
+        server
+            .lines()
+            .find_map(|line| line.strip_prefix("language surface: ")),
+        Some(surface)
+    );
     assert!(compiler.contains("executable: "));
     assert!(server.contains("executable: "));
 }

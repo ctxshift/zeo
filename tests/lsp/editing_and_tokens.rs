@@ -413,3 +413,46 @@ fn completion_uses_checker_scopes_import_visibility_and_member_types() {
     }
     client.shutdown();
 }
+
+#[test]
+fn result_map_err_completion_formats_error_payload_and_empty_mapper() {
+    let project = Workspace::new("zeo lsp result completion");
+    let uri = project.uri("main.zeo");
+    let mut client = Client::new();
+    for (version, error, receiver, mapper_argument) in [
+        (1, "i32", "value", "i32"),
+        (2, "void", "value", ""),
+        (3, "i32", "probe()", "i32"),
+    ] {
+        let source = format!(
+            "fn probe() -> Result<i32, {error}> {{ return Result.Ok(1); }} \
+             fn main() -> i32 {{ const value = probe(); const next = {receiver}.map_; return 0; }}"
+        );
+        if version == 1 {
+            client.notify(
+                "textDocument/didOpen",
+                json!({"textDocument":{"uri":uri,"version":version,"text":source}}),
+            );
+        } else {
+            client.notify("textDocument/didChange", json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":source}]}));
+        }
+        client.diagnostics(&uri, version);
+        let cursor = source.find("map_;").unwrap() + "map_".len();
+        let response = client.request(
+            "textDocument/completion",
+            json!({"textDocument":{"uri":uri},"position":{"line":0,"character":cursor}}),
+        );
+        let item = response["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["label"] == "map_err")
+            .unwrap_or_else(|| panic!("{response}"));
+        assert_eq!(item["kind"], 3);
+        assert_eq!(
+            item["detail"],
+            format!("fn map_err(self, mapper: fn({mapper_argument}) -> E) -> Result<i32, E>")
+        );
+    }
+    client.shutdown();
+}

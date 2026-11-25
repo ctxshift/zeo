@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 pub(crate) use build::parse_depfile;
 pub use build::{compile_adapter_group, compile_source, compiler_identity, resolve_header};
-pub(crate) use inspect::{Requests, inspect_import};
+pub(crate) use inspect::{Requests, clear_memory_cache, inspect_import};
 pub use inspect::{Usage, inspect, inspect_cached, inspect_inferred, inspect_inferred_cached};
 pub use render_cxx::{adapter, adapter_unit};
 pub(crate) use render_zeo::render_exception_types;
@@ -315,6 +315,7 @@ pub struct CachedDeclarations {
     pub declarations: Vec<Declaration>,
     pub names: Vec<String>,
     pub identity: String,
+    pub(crate) exception_origins: BTreeMap<String, Location>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use zeo::analysis::{Overlays, Session, Settings};
 
 #[test]
-fn generated_wit_import_is_navigable_to_cached_zeo_source() {
+fn generated_wit_import_is_navigable_without_writing_to_the_project() {
     let workspace = Workspace::new("zeo-analysis");
     let manifest = workspace.0.join("package.toml");
     let source_path = workspace.0.join("src/app/main.zeo");
@@ -24,6 +24,19 @@ fn generated_wit_import_is_navigable_to_cached_zeo_source() {
     assert_eq!(symbol.name, "add");
     assert!(symbol.location.path.ends_with("generated.zeo"));
     assert!(result.document(&symbol.location.path).is_some());
+    let generated = symbol.location.path.clone();
+    assert!(generated.is_file());
+    assert!(!generated.starts_with(&workspace.0));
+    assert!(generated.components().any(|component| {
+        component
+            .as_os_str()
+            .to_string_lossy()
+            .starts_with("zeo-analysis-wit-")
+    }));
+    assert!(!workspace.join("build").exists());
+    assert!(!workspace.join(".zeo-cache").exists());
+    drop(result);
+    assert!(!generated.exists());
 }
 
 #[test]
@@ -689,4 +702,37 @@ fn syntax_and_ownership_diagnostics_keep_cli_ranges_and_related_locations() {
         );
         assert!(!result.is_complete());
     }
+}
+
+#[test]
+fn target_membership_follows_overlaid_zeo_imports_without_loading_foreign_headers() {
+    let workspace = Workspace::new("zeo-analysis-membership");
+    let manifest = workspace.join("package.toml");
+    let source = workspace.join("src/app/main.zeo");
+    let nested = workspace.join("src/shared/nested/main.zeo");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+    common::write_source(&manifest, "manifest-version = 1\n[package]\nname = 'source-membership'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n").unwrap();
+    common::write_source(&source, "fn main() -> i32 { return 0; }").unwrap();
+    common::write_source(&nested, "pub fn nested() -> i32 { return 42; }").unwrap();
+    let mut overlays = Overlays::default();
+    overlays
+        .set(
+            &source,
+            1,
+            concat!(
+                "cpp import cpp_api from \"missing.hpp\" { answer; }\n",
+                "c import c_api from \"missing.h\" { answer; }\n",
+                "use shared.nested;\n",
+                "fn main() -> i32 { return nested.nested(); }\n",
+            ),
+        )
+        .unwrap();
+    let session = Session::default();
+    assert!(session.target_contains_document(&manifest, &overlays, &nested));
+    let analysis = session.capture(&manifest, &overlays).analyze();
+    let diagnostics = analysis.diagnostics.render();
+    assert!(diagnostics.contains("missing.hpp"), "{diagnostics}");
+    assert!(diagnostics.contains("missing.h"), "{diagnostics}");
+    assert!(!workspace.join(".zeo-cache").exists());
 }

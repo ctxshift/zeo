@@ -126,12 +126,18 @@ If the editor inherits an unrelated `LIBCLANG_PATH`, set the user-level
 `zeo.libclangPath` to the libclang library or its directory. This overrides the
 path for Zeo's language server only; the CLI and other tools keep their own
 environment. Run **Zeo: Restart Language Server** after changing it.
-The version check does not distinguish two development builds that both report
-`0.2.0`. Compare `zeo-lsp --build-info` with `zeo --build-info`: matching
-manifest parser IDs confirm both binaries understand the same manifest fields.
-After compiler source changes, run `npm run package` here and reinstall the
-generated VSIX to refresh the bundled server. Restart the Zeo language server
-after installation.
+The server logs its `--build-info` in **Zeo: Show Language Server Output**.
+Compare the `manifest parser` and `language surface` fingerprints with the
+output of `zeo --build-info` when diagnosing same-version builds. In a compiler
+checkout, the extension warns when the server entry point, main LSP module,
+workspace or namespace code, shared analysis, frontend lexer, parser,
+expression or intrinsic code, memory or text API assets, or a local debug or
+release server build is newer than the bundle. Run `mise run editor:install`
+from the repository root and use **Zeo: Restart Language Server** to reload it.
+
+`mise run precommit` builds the client and tests the package and TextMate grammar,
+including all repository examples outside vendor and build directories. The Rust
+LSP suite checks compiler vocabulary parity and opens the examples over stdio.
 
 To preview changes without installing, run from the repository root:
 

@@ -1,3 +1,27 @@
+pub(crate) const TEXT_OPERATIONS: &[&str] = &[
+    "validate",
+    "bytes",
+    "len",
+    "copy",
+    "c_string",
+    "copy_heap",
+    "c_string_heap",
+    "c_string_into",
+    "c_string_small",
+    "view",
+    "c_bytes",
+    "c_ptr",
+    "release",
+    "equals",
+    "is_ascii",
+    "starts_with",
+    "ends_with",
+    "find",
+    "find_byte",
+    "parse_i64",
+    "parse_u64",
+];
+
 pub(crate) const NAMESPACES: &[&str] = &[
     "mem",
     "num",
@@ -42,30 +66,7 @@ pub(crate) fn is_builtin_path(path: &str) -> bool {
         return false;
     };
     if namespace == "text" {
-        return matches!(
-            operation,
-            "validate"
-                | "bytes"
-                | "len"
-                | "copy"
-                | "c_string"
-                | "copy_heap"
-                | "c_string_heap"
-                | "c_string_into"
-                | "c_string_small"
-                | "view"
-                | "c_bytes"
-                | "c_ptr"
-                | "release"
-                | "equals"
-                | "is_ascii"
-                | "starts_with"
-                | "ends_with"
-                | "find"
-                | "find_byte"
-                | "parse_i64"
-                | "parse_u64"
-        );
+        return TEXT_OPERATIONS.contains(&operation);
     }
     is_namespace(namespace)
 }

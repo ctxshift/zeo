@@ -203,6 +203,78 @@ pub(super) fn specialize_payload(
     }
 }
 
+pub(crate) const BUILTIN_TYPE_NAMES: &[&str] = &[
+    "Option",
+    "Result",
+    "SmallCString",
+    "AllocError",
+    "TextError",
+    "IoError",
+    "NetError",
+    "Order",
+    "Ordering",
+    "Cancelled",
+    "Callback",
+    "RawPtr",
+    "HashMap",
+    "Closure",
+    "View",
+    "ViewMut",
+    "OwnedView",
+    "Copy",
+    "Eq",
+    "Ord",
+    "AsyncTask",
+    "Text",
+    "OwnedString",
+    "CString",
+    "FixedAllocator",
+    "HeapAllocator",
+    "Buffer",
+    "UninitBuffer",
+    "Slice",
+    "SliceMut",
+    "RawPointer",
+    "SendRawPtr",
+    "Arena",
+    "Region",
+    "ExecBuffer",
+    "OwnerStorage",
+    "OwnerArena",
+    "OwnerRegion",
+    "VacantSlot",
+    "RegionOwner",
+    "VectorStorage",
+    "AtomicI32",
+    "AtomicUsize",
+    "AtomicI64",
+    "AtomicU64",
+    "CellI32",
+    "Mutex",
+    "RwLock",
+    "Condvar",
+    "Thread",
+    "File",
+    "MappedFile",
+    "DynLib",
+    "TcpListener",
+    "TcpStream",
+    "UdpSocket",
+    "Task",
+    "TaskStorage",
+    "RunningTask",
+    "CpuStorage",
+    "CpuTask",
+    "CancelSource",
+    "CancelToken",
+    "MutexGuard",
+    "RwReadGuard",
+    "RwWriteGuard",
+    "Arc",
+    "JoinHandle",
+    "ScopedThread",
+];
+
 impl Types {
     pub fn builtin_generic(project: &Project, file: usize, name: &str) -> bool {
         let source = &project.sources[file];
@@ -670,6 +742,217 @@ impl Types {
                 arg.token.offset,
                 "comptime value parameters currently require bool or integer types",
             )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::{BUILTIN_TYPE_NAMES, Project, Type, Types};
+    use crate::{cancellation, host_os, interior, memory, net, sync, syntax, tasks};
+
+    #[test]
+    fn kind_names_are_highlighted_and_resolve_to_the_declared_types() {
+        let project = Project::load(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/async_frames.zeo"),
+        )
+        .unwrap();
+        let mut types = Types::default();
+        let verify = |source: &str, expected: Type, types: &mut Types| {
+            let (unit, errors) =
+                syntax::parse_recover(&format!("fn probe(value: {source}) -> void {{}}"));
+            assert!(errors.is_empty(), "{source}: {errors:?}");
+            let ty = &unit.functions[0].parameters[0].1;
+            assert!(
+                BUILTIN_TYPE_NAMES.contains(&ty.token.text.as_str()),
+                "{source}"
+            );
+            assert_eq!(
+                types.resolve(&project, 0, ty).unwrap(),
+                expected,
+                "{source}"
+            );
+            if matches!(ty.kind, syntax::TypeKind::Name) {
+                assert_eq!(
+                    types.named(&project, 0, &ty.token).unwrap(),
+                    expected,
+                    "{source}"
+                );
+            }
+        };
+        {
+            use memory::Kind;
+            for kind in [
+                Kind::Text,
+                Kind::String,
+                Kind::CString,
+                Kind::FixedAllocator,
+                Kind::HeapAllocator,
+                Kind::Buffer,
+                Kind::UninitBuffer,
+                Kind::Slice,
+                Kind::SliceMut,
+                Kind::RawPointer,
+                Kind::SendRawPtr,
+                Kind::Arena,
+                Kind::Region,
+                Kind::ExecBuffer,
+            ] {
+                let name = match kind {
+                    Kind::Text => "Text",
+                    Kind::String => "OwnedString",
+                    Kind::CString => "CString",
+                    Kind::FixedAllocator => "FixedAllocator",
+                    Kind::HeapAllocator => "HeapAllocator",
+                    Kind::Buffer => "Buffer",
+                    Kind::UninitBuffer => "UninitBuffer",
+                    Kind::Slice => "Slice",
+                    Kind::SliceMut => "SliceMut",
+                    Kind::RawPointer => "RawPointer",
+                    Kind::SendRawPtr => "SendRawPtr",
+                    Kind::Arena => "Arena",
+                    Kind::Region => "Region",
+                    Kind::ExecBuffer => "ExecBuffer",
+                };
+                let expected = types.memory(kind);
+                verify(name, expected, &mut types);
+            }
+        }
+        {
+            use memory::objects::Kind;
+            for kind in [
+                Kind::Storage,
+                Kind::Arena,
+                Kind::Region,
+                Kind::Vacant,
+                Kind::Owner,
+                Kind::Vector,
+            ] {
+                let name = match kind {
+                    Kind::Storage => "OwnerStorage<bool>",
+                    Kind::Arena => "OwnerArena<bool>",
+                    Kind::Region => "OwnerRegion<bool>",
+                    Kind::Vacant => "VacantSlot<bool>",
+                    Kind::Owner => "RegionOwner<bool>",
+                    Kind::Vector => "VectorStorage<bool>",
+                };
+                let expected = types.object(kind, Type::Bool);
+                verify(name, expected, &mut types);
+            }
+        }
+        {
+            use interior::Kind;
+            for kind in [
+                Kind::Atomic(interior::AtomicKind::I32),
+                Kind::Atomic(interior::AtomicKind::Usize),
+                Kind::Atomic(interior::AtomicKind::I64),
+                Kind::Atomic(interior::AtomicKind::U64),
+                Kind::Cell,
+            ] {
+                let name = match kind {
+                    Kind::Atomic(interior::AtomicKind::I32) => "AtomicI32",
+                    Kind::Atomic(interior::AtomicKind::Usize) => "AtomicUsize",
+                    Kind::Atomic(interior::AtomicKind::I64) => "AtomicI64",
+                    Kind::Atomic(interior::AtomicKind::U64) => "AtomicU64",
+                    Kind::Cell => "CellI32",
+                };
+                let expected = types.interior(kind);
+                verify(name, expected, &mut types);
+            }
+        }
+        {
+            use sync::Kind;
+            for kind in [
+                Kind::Mutex,
+                Kind::RwLock,
+                Kind::Condvar,
+                Kind::Thread,
+                Kind::MutexValue(Type::Bool),
+                Kind::RwLockValue(Type::Bool),
+                Kind::MutexGuard(Type::Bool),
+                Kind::RwReadGuard(Type::Bool),
+                Kind::RwWriteGuard(Type::Bool),
+                Kind::Arc(Type::Bool),
+                Kind::JoinHandle(Type::Bool),
+                Kind::ScopedThread(Type::Bool),
+            ] {
+                let name = match kind {
+                    Kind::Mutex => "Mutex",
+                    Kind::RwLock => "RwLock",
+                    Kind::Condvar => "Condvar",
+                    Kind::Thread => "Thread",
+                    Kind::MutexValue(_) => "Mutex<bool>",
+                    Kind::RwLockValue(_) => "RwLock<bool>",
+                    Kind::MutexGuard(_) => "MutexGuard<bool>",
+                    Kind::RwReadGuard(_) => "RwReadGuard<bool>",
+                    Kind::RwWriteGuard(_) => "RwWriteGuard<bool>",
+                    Kind::Arc(_) => "Arc<bool>",
+                    Kind::JoinHandle(_) => "JoinHandle<bool>",
+                    Kind::ScopedThread(_) => "ScopedThread<bool>",
+                };
+                let expected = types.sync(kind);
+                verify(name, expected, &mut types);
+            }
+        }
+        {
+            use host_os::Kind;
+            for kind in [Kind::File, Kind::MappedFile, Kind::DynLib] {
+                let name = match kind {
+                    Kind::File => "File",
+                    Kind::MappedFile => "MappedFile",
+                    Kind::DynLib => "DynLib",
+                };
+                let expected = types.host_os(kind);
+                verify(name, expected, &mut types);
+            }
+        }
+        {
+            use net::Kind;
+            for kind in [Kind::TcpListener, Kind::TcpStream, Kind::UdpSocket] {
+                let name = match kind {
+                    Kind::TcpListener => "TcpListener",
+                    Kind::TcpStream => "TcpStream",
+                    Kind::UdpSocket => "UdpSocket",
+                };
+                let expected = types.net(kind);
+                verify(name, expected, &mut types);
+            }
+        }
+        {
+            use tasks::Kind;
+            for kind in [
+                Kind::Value,
+                Kind::Storage,
+                Kind::Running,
+                Kind::WorkerStorage,
+                Kind::Worker,
+            ] {
+                let name = match kind {
+                    Kind::Value => "Task<work>",
+                    Kind::Storage => "TaskStorage<work>",
+                    Kind::Running => "RunningTask<work>",
+                    Kind::WorkerStorage => "CpuStorage<work>",
+                    Kind::Worker => "CpuTask<work>",
+                };
+                let task = syntax::Token {
+                    text: "work".into(),
+                    offset: 0,
+                    end: 4,
+                };
+                let expected = types.task_type(&project, 0, &task, kind).unwrap();
+                verify(name, expected, &mut types);
+            }
+        }
+        {
+            use cancellation::Kind;
+            for kind in [Kind::Source, Kind::Token] {
+                let name = match kind {
+                    Kind::Source => "CancelSource",
+                    Kind::Token => "CancelToken",
+                };
+                let expected = types.cancellation(kind);
+                verify(name, expected, &mut types);
+            }
         }
     }
 }

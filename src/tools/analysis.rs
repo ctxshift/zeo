@@ -93,6 +93,7 @@ impl Overlays {
 
 struct Capture<'a> {
     overlays: &'a Overlays,
+    scratch: RefCell<Option<crate::Scratch>>,
     documents: RefCell<BTreeMap<PathBuf, Document>>,
     aliases: RefCell<BTreeMap<PathBuf, PathBuf>>,
 }
@@ -169,6 +170,7 @@ pub struct Snapshot {
     diagnostics: Failure,
     documents: BTreeMap<PathBuf, Document>,
     aliases: BTreeMap<PathBuf, PathBuf>,
+    scratch: Option<crate::Scratch>,
 }
 
 impl std::fmt::Debug for Snapshot {
@@ -217,6 +219,7 @@ pub struct Analysis {
     program: Option<check::Program>,
     documents: BTreeMap<PathBuf, Document>,
     aliases: BTreeMap<PathBuf, PathBuf>,
+    _scratch: Option<crate::Scratch>,
 }
 
 impl std::fmt::Debug for Analysis {
@@ -230,11 +233,27 @@ impl std::fmt::Debug for Analysis {
     }
 }
 
+fn analysis_scratch() -> Result<crate::Scratch, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir();
+    loop {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = root.join(format!("zeo-analysis-wit-{}-{id}", std::process::id()));
+        match std::fs::create_dir(&path) {
+            Ok(()) => return Ok(crate::Scratch(path)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        }
+    }
+}
+
 impl Session {
     fn load(
         &self,
         input: &Path,
-        provider: &dyn SourceProvider,
+        provider: &Capture<'_>,
+        sources_only: bool,
     ) -> Result<(Project, Failure), Failure> {
         self.settings.validate()?;
         if input.extension().is_some_and(|e| e == "toml") {
@@ -246,10 +265,11 @@ impl Session {
             });
             let mut graph = crate::packages::Graph::load(input, &cache, false, false)?;
             let manifest = &graph.packages[&graph.root].manifest;
-            if graph
-                .packages
-                .values()
-                .any(|package| !package.manifest.build_steps.is_empty())
+            if !sources_only
+                && graph
+                    .packages
+                    .values()
+                    .any(|package| !package.manifest.build_steps.is_empty())
             {
                 return Err("background analysis does not execute build steps; generated dependencies are unavailable".into());
             }
@@ -260,7 +280,15 @@ impl Session {
             };
             let preparation = selected
                 .as_ref()
-                .map(|selected| crate::wit_bindings::prepare(&mut graph, selected))
+                .filter(|target| {
+                    !sources_only && target.kind == crate::config::ArtifactKind::Component
+                })
+                .map(|target| {
+                    let scratch = analysis_scratch()?;
+                    let result = crate::wit_bindings::prepare_in(&mut graph, target, &scratch.0);
+                    provider.scratch.replace(Some(scratch));
+                    result
+                })
                 .transpose()?
                 .flatten();
             let module = match (self.module.as_deref(), selected.as_ref()) {
@@ -271,8 +299,11 @@ impl Session {
             let freestanding_wasm = selected
                 .as_ref()
                 .is_some_and(|selected| selected.effective_platform().is_freestanding_wasm());
-            let (mut project, diagnostics) =
-                Project::capture_target_with(&graph, module, provider, !freestanding_wasm);
+            let (mut project, diagnostics) = if sources_only {
+                Project::capture_target_sources_only(&graph, module, provider, !freestanding_wasm)
+            } else {
+                Project::capture_target_with(&graph, module, provider, !freestanding_wasm)
+            };
             project.settings = self.settings.clone();
             if let Some(selected) = selected.as_ref() {
                 project.kind = selected.kind;
@@ -292,14 +323,55 @@ impl Session {
         }
     }
 
+    /// Checks manifest target membership using only Zeo sources and overlays.
+    #[must_use]
+    pub fn target_contains_document(
+        &self,
+        input: &Path,
+        overlays: &Overlays,
+        document: &Path,
+    ) -> bool {
+        if input
+            .extension()
+            .is_none_or(|extension| extension != "toml")
+        {
+            return false;
+        }
+        let provider = Capture {
+            overlays,
+            scratch: RefCell::default(),
+            documents: RefCell::default(),
+            aliases: RefCell::new(overlays.aliases.clone()),
+        };
+        let Ok((project, _)) = self.load(input, &provider, true) else {
+            return false;
+        };
+        let aliases = provider.aliases.into_inner();
+        let Some(key) = lexical_key(document)
+            .ok()
+            .and_then(|path| aliases.get(&path))
+        else {
+            return false;
+        };
+        project.sources.iter().any(|source| {
+            !source.cpp_generated
+                && !source.wit_generated
+                && lexical_key(&source.path)
+                    .ok()
+                    .and_then(|path| aliases.get(&path))
+                    == Some(key)
+        })
+    }
+
     #[must_use]
     pub fn capture(&self, input: &Path, overlays: &Overlays) -> Snapshot {
         let provider = Capture {
             overlays,
+            scratch: RefCell::default(),
             documents: RefCell::default(),
             aliases: RefCell::new(overlays.aliases.clone()),
         };
-        let (project, diagnostics) = match self.load(input, &provider) {
+        let (project, diagnostics) = match self.load(input, &provider, false) {
             Ok((project, diagnostics)) => (Some(project), diagnostics),
             Err(error) => (None, error),
         };
@@ -309,6 +381,7 @@ impl Session {
             diagnostics,
             documents: provider.documents.into_inner(),
             aliases: provider.aliases.into_inner(),
+            scratch: provider.scratch.into_inner(),
         }
     }
 }
@@ -386,6 +459,27 @@ impl Snapshot {
                         SymbolKind::Module,
                         "module".into(),
                     );
+                }
+                for import in &source.unit.cpp_imports {
+                    for mapping in &import.exception_mappings {
+                        index.cpp_exception_mapping(&project, file, mapping);
+                    }
+                    for selection in &import.selections {
+                        index.cpp_import_selection(
+                            &project,
+                            file,
+                            &selection.name,
+                            selection.alias.as_ref(),
+                        );
+                        for member in selection.members.iter().flatten() {
+                            index.cpp_import_selection(
+                                &project,
+                                file,
+                                &member.name,
+                                member.alias.as_ref(),
+                            );
+                        }
+                    }
                 }
                 for import in &source.unit.c_imports {
                     let Some(owner) = source
@@ -690,6 +784,7 @@ impl Snapshot {
             program,
             documents: self.documents,
             aliases: self.aliases,
+            _scratch: self.scratch,
         }
     }
 }
@@ -743,6 +838,13 @@ impl Analysis {
             .iter()
             .filter(|reference| matches(&reference.location))
             .map(|reference| reference.symbol)
+            .chain(
+                self.index
+                    .navigation
+                    .iter()
+                    .filter(|(location, _)| matches(location))
+                    .map(|(_, symbol)| *symbol),
+            )
             .collect();
         if !targets.is_empty() {
             return targets

@@ -39,6 +39,9 @@ the repository's Rust toolchain. Protocol conversion stays outside the compiler.
 Build with `cargo build --locked --bin zeo-lsp`. Run `zeo-lsp` with an LSP client
 over stdin/stdout; only protocol traffic goes to stdout. `zeo-lsp --version`
 prints the matching compiler version without starting a protocol connection.
+The compiler and server both report a `language surface` fingerprint in
+`--build-info`. It identifies the parser and editor-facing intrinsic reference
+and vocabulary shipped with the binary.
 
 The server advertises full document synchronization and UTF-16 positions. It
 debounces edits for 30 ms and runs at most one analysis worker. Edits, watched
@@ -71,6 +74,10 @@ removal clears its diagnostics. Untitled documents have isolated virtual paths
 and receive local analysis without writing temporary source files. Unsupported
 URI schemes are ignored. Run protocol tests with
 `mise run test -- --test lsp` and library tests with `--test analysis`.
+The protocol suite checks compiler vocabulary and intrinsic signature coverage
+against the editor and opens the example corpus over stdio. Fetch optional
+vendor sources with `python ../../scripts/fetch_vendor.py` from each example
+package directory to include its foreign-header analysis.
 
 ## Shared analysis API
 
@@ -127,7 +134,10 @@ must already be available locally. Analysis never fetches packages, updates a
 lockfile, opens a persistent build cache, emits C, invokes native tools or executes
 build steps. Projects declaring build steps currently receive an unavailable
 generated-dependency diagnostic. Manifest/lockfile contents are read from disk;
-editor overlays currently apply to Zeo source files only.
+editor overlays currently apply to Zeo source files only. Target discovery reads
+Zeo sources and follows module imports. C++ header inspections are reused within
+the server process and revalidated against the importer and header contents,
+including transitive headers.
 
 The snapshot is immutable once captured; capture itself is not an atomic
 filesystem transaction. The protocol layer must track input revisions and discard
@@ -223,9 +233,9 @@ Required checks include compiler-library parity, protocol transcript tests,
 multi-file unsaved edits, multi-root isolation, stale-result races, Unicode/CRLF
 ranges, rename collisions, quick-fix version checks, and clean-host VSIX tests.
 Use the repository examples plus intentionally incomplete editing fixtures.
-Record cold-start time, edit-to-diagnostic latency, cancellation latency, and
-memory on a stated corpus before setting performance budgets. Integrate the
-new checks into the development/precommit tasks as each slice lands.
+Run `mise run precommit` to check the editor bundle and tokenize the example
+corpus. From the repository root, `mise run editor:install` builds and installs
+the host VSIX. Use **Zeo: Restart Language Server** to reload it.
 
 A Zeo-written server can replace the Rust implementation after the self-hosting
 compiler library is ready. The editor-facing protocol and source contracts should

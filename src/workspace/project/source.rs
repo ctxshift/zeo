@@ -75,6 +75,8 @@ pub struct Project {
     pub modules: BTreeMap<String, Vec<usize>>,
     pub cpp_bindings: Vec<crate::cpp_import::Binding>,
     pub(crate) cpp_method_errors: BTreeMap<(usize, String, String), String>,
+    pub(crate) cpp_selections: BTreeMap<(usize, usize), Vec<(usize, String)>>,
+    pub(crate) cpp_exception_origins: BTreeMap<(usize, usize), crate::cpp_import::Location>,
     pub(crate) cpp_origins: BTreeMap<(usize, String), crate::cpp_import::Location>,
     pub(super) proofs: Vec<super::snapshot::ModuleProof>,
 }

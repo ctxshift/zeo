@@ -42,6 +42,9 @@ pub fn manifest_parser_id() -> String {
     config::manifest_parser_id()
 }
 
+#[doc(hidden)]
+pub mod editor_surface;
+
 mod process_output;
 
 pub(crate) struct Scratch(pub(crate) PathBuf);

@@ -1,0 +1,24 @@
+// Editor reference for compiler-provided intrinsic.text operations.
+// The capacity of c_string_small may also be inferred from the expected result.
+
+fn validate(source: Slice | &[u8; N]) -> Result<Text, TextError>;
+fn bytes(source: Text) -> Slice;
+fn len(source: Text) -> usize;
+fn copy(allocator: &mut FixedAllocator, source: Text) -> Result<OwnedString, TextError>;
+fn c_string(allocator: &mut FixedAllocator, source: Text) -> Result<CString, TextError>;
+fn copy_heap(allocator: &HeapAllocator, source: Text) -> Result<OwnedString, TextError>;
+fn c_string_heap(allocator: &HeapAllocator, source: Text) -> Result<CString, TextError>;
+fn c_string_into(destination: &mut [u8; N] | &mut SliceMut, source: Text) -> Result<Slice, TextError>;
+fn c_string_small(capacity: usize, allocator: &'a HeapAllocator, source: Text) -> Result<SmallCString<'a, N>, TextError>;
+fn view(source: &OwnedString) -> Text;
+fn c_bytes(source: &CString | &SmallCString<'a, N>) -> Slice;
+fn c_ptr(source: &CString | &SmallCString<'a, N>) -> RawPointer;
+fn release(source: OwnedString | CString | SmallCString<'a, N>) -> void;
+fn equals(a: Text, b: Text) -> bool;
+fn is_ascii(source: Text) -> bool;
+fn starts_with(source: Text, prefix: Text) -> bool;
+fn ends_with(source: Text, suffix: Text) -> bool;
+fn find(source: Text, needle: Text) -> Option<usize>;
+fn find_byte(source: Text, byte: u8) -> Option<usize>;
+fn parse_i64(source: Text) -> Option<i64>;
+fn parse_u64(source: Text) -> Option<u64>;

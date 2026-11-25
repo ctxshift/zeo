@@ -2,10 +2,14 @@ mod common;
 
 #[path = "lsp/editing_and_tokens.rs"]
 mod editing_and_tokens;
+#[path = "lsp/example_corpus.rs"]
+mod example_corpus;
 #[path = "lsp/interop_navigation.rs"]
 mod interop_navigation;
 #[path = "lsp/modules_and_std.rs"]
 mod modules_and_std;
+#[path = "lsp/surface_parity.rs"]
+mod surface_parity;
 #[path = "lsp/workspace_targets.rs"]
 mod workspace_targets;
 

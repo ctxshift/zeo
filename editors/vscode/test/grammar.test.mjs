@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import textmate from 'vscode-textmate';
@@ -119,12 +119,59 @@ test('comments mask syntax and recover across lines without nesting', () => {
   assert.ok(lines[2].some(token => token.text === 'next' && token.scopes.includes('entity.name.function.zeo')));
 });
 
-test('repository examples tokenize completely and leave no open comment', async () => {
-  for (const name of ['region_owners.zeo', 'generics_comptime.zeo', 'owned_interfaces.zeo', 'closures.zeo']) {
-    const source = await readFile(new URL(`../../../examples/${name}`, import.meta.url), 'utf8');
-    const lines = tokenize(`${source}\nfn sentinel() -> i32 { return 0; }`);
-    assert.ok(lines.at(-1).some(token => token.text === 'sentinel' && token.scopes.includes('entity.name.function.zeo')));
-    assert.ok(lines.flat().some(token => token.scopes.includes('constant.numeric.zeo')));
+async function* exampleSources(directory) {
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (entry.isDirectory() && !['vendor', 'build', 'target'].includes(entry.name)) {
+      yield* exampleSources(new URL(entry.name + '/', directory));
+    } else if (entry.isFile() && entry.name.endsWith('.zeo')) {
+      yield new URL(entry.name, directory);
+    }
+  }
+}
+
+test('repository examples tokenize through the EOF sentinel', async () => {
+  let checked = 0;
+  for await (const file of exampleSources(new URL('../../../examples/', import.meta.url))) {
+    const source = await readFile(file, 'utf8');
+    const lines = tokenize(source + '\nfn sentinel() -> i32 { return 0; }');
+    assert.ok(lines.at(-1).some(token => token.text === 'sentinel'
+      && token.scopes.includes('entity.name.function.zeo')), file.pathname);
+    checked++;
+  }
+  assert.ok(checked > 0);
+});
+
+test('recent builtins, byte strings, operators, and representation modifiers', () => {
+  expectScope("SmallCString<'a, 16>", 'SmallCString', 'support.type.zeo');
+  expectScope('AsyncTask', 'AsyncTask', 'support.type.zeo');
+  expectScope('intrinsic.text.c_string_into(&mut buffer, value)', 'intrinsic', 'support.other.namespace.zeo');
+  expectScope('intrinsic.text.c_string_into(&mut buffer, value)', 'c_string_into', 'entity.name.function.call.zeo');
+  expectScope('b"bytes"', 'b"', 'string.quoted.double.zeo');
+  for (const operator of ['..=', '..', '<<=', '>>=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=']) {
+    expectScope('a ' + operator + ' b', operator, 'keyword.operator.zeo');
+  }
+  expectScope('repr(C, packed) struct Packet(u32);', 'packed', 'storage.modifier.zeo');
+  expectScope('repr(C, align(8)) struct Packet(u32);', 'align', 'storage.modifier.zeo');
+});
+
+test('foreign import keywords are contextual and nested blocks close', () => {
+  const foreign = [
+    'cpp import api from "api.hpp" {',
+    '  catch demo::Error as Error;',
+    '  capture what;',
+    '  value demo::Point;',
+    '  demo::Box { new(); operator()() const as read; }',
+    '  macro BUILD;',
+    '}',
+  ].join('\n');
+  for (const keyword of ['catch', 'capture', 'what', 'value', 'new', 'operator', 'const', 'as', 'macro']) {
+    expectScope(foreign, keyword, 'keyword.control.zeo');
+  }
+  expectScope(foreign, '::', 'punctuation.separator.zeo');
+  expectScope('c import api from "api.h" { macro BUILD as Version; }', 'macro', 'keyword.control.zeo');
+  for (const name of ['value', 'catch', 'capture', 'what', 'macro', 'operator', 'new', 'packed', 'align']) {
+    const tokens = tokenize(foreign + '\nvar ' + name + ' = 0;').at(-1);
+    assert.ok(tokens.some(token => token.text.includes(name) && token.scopes.length === 1), name);
   }
 });
 
@@ -163,4 +210,45 @@ test('tuple structs, repr(transparent), Eq/Ord, comptime if, and newer builtins 
   expectScope(source, 'os', 'support.other.namespace.zeo');
   expectScope(source, 'sync', 'support.other.namespace.zeo');
   expectScope(source, 'net', 'support.other.namespace.zeo');
+});
+
+test('all primitive widths and scalar names have primitive scope', () => {
+  const scope = 'support.type.primitive.zeo';
+  for (const name of ['f32', 'f64', 'bool', 'void', 'isize', 'usize']) {
+    expectScope(name, name, scope);
+  }
+  for (const prefix of ['i', 'u']) {
+    for (let width = 0; width <= 256; width++) {
+      const name = prefix + width;
+      assert.equal(tokenize(name).flat().some(token => token.text === name && token.scopes.includes(scope)),
+        width >= 1 && width <= 128, name);
+    }
+  }
+  for (const name of ['i01', 'f128', 'b32', 'usize_suffix']) {
+    assert.ok(tokenize(name).flat().every(token => !token.scopes.includes(scope)), name);
+  }
+});
+
+test('multiline foreign imports retain contextual scopes only through the import', () => {
+  const cpp = [
+    'cpp import api',
+    'from "api.hpp"',
+    '{',
+    '  Widget { operator()() const as read; }',
+    '  macro VERSION;',
+    '}',
+  ].join('\n');
+  const c = 'c import api\nfrom "api.h" {\n  macro VERSION;\n}';
+  for (const source of [cpp, c]) {
+    expectScope(source, 'api', 'entity.name.namespace.zeo');
+    expectScope(source, 'from', 'keyword.control.zeo');
+    expectScope(source, 'macro', 'keyword.control.zeo');
+  }
+  expectScope(cpp, 'operator', 'keyword.control.zeo');
+  for (const source of [cpp, c, 'cpp import api from "api.hpp";']) {
+    for (const name of ['value', 'catch', 'capture', 'what', 'macro', 'operator']) {
+      const tokens = tokenize(source + '\nvar ' + name + ' = 0;').at(-1);
+      assert.ok(tokens.some(token => token.text.includes(name) && token.scopes.length === 1), name);
+    }
+  }
 });

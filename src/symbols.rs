@@ -54,11 +54,111 @@ pub(crate) struct Index {
     pub completions: std::collections::BTreeMap<String, Completion>,
     pub symbols: Vec<Symbol>,
     pub references: Vec<Reference>,
+    pub navigation: Vec<(Location, usize)>,
     locations: std::collections::BTreeMap<(Location, String), usize>,
     seen: std::collections::BTreeSet<Reference>,
 }
 
 impl Index {
+    pub fn cpp_import_selection(
+        &mut self,
+        project: &Project,
+        file: usize,
+        selection: &Token,
+        alias: Option<&Token>,
+    ) {
+        let offset = alias.unwrap_or(selection).offset;
+        let Some(exports) = project.cpp_selections.get(&(file, offset)) else {
+            return;
+        };
+        for (owner, name) in exports {
+            let generated = &project.sources[*owner];
+            let (token, kind, detail) = if let Some(function) = generated
+                .unit
+                .functions
+                .iter()
+                .find(|function| function.name.text == *name)
+            {
+                (&function.name, SymbolKind::Function, String::new())
+            } else if let Some(record) = generated
+                .unit
+                .records
+                .iter()
+                .find(|record| record.name.text == *name)
+            {
+                (&record.name, SymbolKind::Record, format!("struct {name}"))
+            } else if let Some(constant) = generated
+                .unit
+                .constants
+                .iter()
+                .find(|constant| constant.name.text == *name)
+            {
+                let value = generated.text.get(constant.value.span()).unwrap_or("");
+                (
+                    &constant.name,
+                    SymbolKind::Static,
+                    format!("const {name}: {} = {value}", constant.ty.token.text),
+                )
+            } else {
+                continue;
+            };
+            let (_, symbol) = self.define_entry(project, *owner, token, kind, detail);
+            self.navigate_from(
+                &project.sources[file].path,
+                std::iter::once(selection).chain(alias),
+                symbol,
+            );
+        }
+    }
+
+    pub fn cpp_exception_mapping(
+        &mut self,
+        project: &Project,
+        file: usize,
+        mapping: &crate::syntax::CppExceptionMapping,
+    ) {
+        let Some(location) = project
+            .cpp_exception_origins
+            .get(&(file, mapping.cpp_type.offset))
+            .and_then(cpp_location)
+        else {
+            return;
+        };
+        let symbol = self.symbols.len();
+        let name = format!("CppError.{}", mapping.variant.text);
+        self.symbols.push(Symbol {
+            detail: format!("{name} catches C++ exception {}", mapping.cpp_type.text),
+            name,
+            location,
+            kind: SymbolKind::Type,
+            generated: true,
+            editable: false,
+        });
+        self.navigate_from(
+            &project.sources[file].path,
+            [&mapping.cpp_type, &mapping.variant],
+            symbol,
+        );
+    }
+
+    fn navigate_from<'a>(
+        &mut self,
+        path: &std::path::Path,
+        tokens: impl IntoIterator<Item = &'a Token>,
+        symbol: usize,
+    ) {
+        self.navigation.extend(tokens.into_iter().map(|token| {
+            (
+                Location {
+                    path: path.to_owned(),
+                    byte_start: token.offset,
+                    byte_end: token.end,
+                },
+                symbol,
+            )
+        }));
+    }
+
     pub fn import_selection(
         &mut self,
         project: &Project,

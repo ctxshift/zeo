@@ -186,20 +186,24 @@ fn evaluate(
     })
 }
 
+pub(crate) const COMPTIME_PROPERTIES: &[&str] = &[
+    "pointer_bits",
+    "is_host",
+    "is_wasm",
+    "is_wasi",
+    "is_freestanding",
+    "is_windows",
+    "is_unix",
+    "is_linux",
+    "is_macos",
+    "single_threaded",
+    "has_atomics",
+];
+
 pub fn is_comptime_bool_property(intrinsic: &str) -> bool {
-    matches!(
-        intrinsic,
-        "comptime.is_host"
-            | "comptime.is_wasm"
-            | "comptime.is_wasi"
-            | "comptime.is_freestanding"
-            | "comptime.is_windows"
-            | "comptime.is_unix"
-            | "comptime.is_linux"
-            | "comptime.is_macos"
-            | "comptime.single_threaded"
-            | "comptime.has_atomics"
-    )
+    intrinsic
+        .strip_prefix("comptime.")
+        .is_some_and(|name| name != "pointer_bits" && COMPTIME_PROPERTIES.contains(&name))
 }
 
 pub fn comptime_property_literal(

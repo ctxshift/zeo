@@ -90,6 +90,7 @@ struct Loader<'a> {
     graph: Option<&'a crate::packages::Graph>,
     provider: &'a dyn SourceProvider,
     include_sidecars: bool,
+    skip_foreign_imports: bool,
     cpp_cache: Option<&'a Path>,
     parse_cache: Option<&'a ParseCache>,
 }
@@ -116,8 +117,8 @@ impl Project {
                     module,
                     &Disk,
                     matches!(input, Input::TestModule(..)),
-                    cpp_cache,
-                    parse_cache,
+                    (cpp_cache, parse_cache),
+                    false,
                 );
                 if failure.diagnostics.is_empty() {
                     Ok(project)
@@ -186,6 +187,8 @@ impl Project {
             modules: BTreeMap::new(),
             cpp_bindings: Vec::new(),
             cpp_method_errors: BTreeMap::new(),
+            cpp_selections: BTreeMap::new(),
+            cpp_exception_origins: BTreeMap::new(),
             cpp_origins: BTreeMap::new(),
             proofs: Vec::new(),
         };
@@ -195,6 +198,7 @@ impl Project {
                 graph: None,
                 provider,
                 include_sidecars: false,
+                skip_foreign_imports: false,
                 cpp_cache,
                 parse_cache,
             },
@@ -253,7 +257,30 @@ impl Project {
         provider: &dyn SourceProvider,
         include_sidecars: bool,
     ) -> (Self, Failure) {
-        Self::capture_target_with_cache(graph, module, provider, include_sidecars, None, None)
+        Self::capture_target_with_cache(
+            graph,
+            module,
+            provider,
+            include_sidecars,
+            (None, None),
+            false,
+        )
+    }
+
+    pub(crate) fn capture_target_sources_only(
+        graph: &crate::packages::Graph,
+        module: &str,
+        provider: &dyn SourceProvider,
+        include_sidecars: bool,
+    ) -> (Self, Failure) {
+        Self::capture_target_with_cache(
+            graph,
+            module,
+            provider,
+            include_sidecars,
+            (None, None),
+            true,
+        )
     }
 
     fn capture_target_with_cache(
@@ -261,9 +288,10 @@ impl Project {
         module: &str,
         provider: &dyn SourceProvider,
         include_sidecars: bool,
-        cpp_cache: Option<&Path>,
-        parse_cache: Option<&ParseCache>,
+        caches: (Option<&Path>, Option<&ParseCache>),
+        skip_foreign_imports: bool,
     ) -> (Self, Failure) {
+        let (cpp_cache, parse_cache) = caches;
         let mut project = Self {
             symbols: None,
             settings: crate::comptime::config::Settings::default(),
@@ -275,6 +303,8 @@ impl Project {
             modules: BTreeMap::new(),
             cpp_bindings: Vec::new(),
             cpp_method_errors: BTreeMap::new(),
+            cpp_selections: BTreeMap::new(),
+            cpp_exception_origins: BTreeMap::new(),
             cpp_origins: BTreeMap::new(),
             proofs: Vec::new(),
         };
@@ -285,6 +315,7 @@ impl Project {
                 graph: Some(graph),
                 provider,
                 include_sidecars,
+                skip_foreign_imports,
                 cpp_cache,
                 parse_cache,
             },
@@ -295,7 +326,8 @@ impl Project {
             &mut BTreeSet::new(),
         );
         let mut failure = result.err().unwrap_or_default();
-        if failure.diagnostics.is_empty()
+        if !skip_foreign_imports
+            && failure.diagnostics.is_empty()
             && !project.cpp_bindings.is_empty()
             && let Err(error) = crate::cpp_import::group_adapters(&project.cpp_bindings)
         {
@@ -318,6 +350,7 @@ impl Project {
             graph,
             provider,
             include_sidecars,
+            skip_foreign_imports,
             cpp_cache,
             parse_cache: _,
         } = *loader;
@@ -454,6 +487,8 @@ impl Project {
                     .extend(super::source::package_namespace_imports(
                         &unit, &text, graph, package, provider,
                     ));
+            }
+            if !invalid_syntax && !skip_foreign_imports {
                 let package_root =
                     graph.map_or(root, |graph| graph.packages[package].directory.as_path());
                 let include_dirs = graph
@@ -565,11 +600,13 @@ impl Project {
             return Err(failures);
         }
         for &file in &members {
-            for import in self.sources[file].unit.cpp_imports.clone() {
-                self.load_cpp_import(root, graph, package, file, &import, cpp_cache)?;
-            }
-            for import in self.sources[file].unit.c_imports.clone() {
-                self.load_c_import(root, graph, package, file, &import)?;
+            if !skip_foreign_imports {
+                for import in self.sources[file].unit.cpp_imports.clone() {
+                    self.load_cpp_import(root, graph, package, file, &import, cpp_cache)?;
+                }
+                for import in self.sources[file].unit.c_imports.clone() {
+                    self.load_c_import(root, graph, package, file, &import)?;
+                }
             }
             let imports: Vec<_> = self.sources[file]
                 .unit

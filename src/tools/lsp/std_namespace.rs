@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 const MEM_API: &str = include_str!("../../../assets/std-mem.zeo");
-const COMPTIME_ENTRIES: &[(&str, &str)] = &[
+const TEXT_API: &str = include_str!("../../../assets/std-text.zeo");
+pub(crate) const COMPTIME_ENTRIES: &[(&str, &str)] = &[
     ("pointer_bits", "comptime fn pointer_bits() -> usize"),
     ("is_host", "comptime fn is_host() -> bool"),
     ("is_wasm", "comptime fn is_wasm() -> bool"),
@@ -83,26 +84,35 @@ fn at_cursor(text: &str, offset: usize) -> Option<String> {
     )
 }
 
-fn mem_entries() -> impl Iterator<Item = (&'static str, &'static str, usize)> {
-    MEM_API
-        .match_indices('\n')
+pub(crate) fn api_entries(api: &str) -> impl Iterator<Item = (&str, &str, usize)> {
+    api.match_indices('\n')
         .map(|(at, _)| at + 1)
         .chain(std::iter::once(0))
         .filter_map(|offset| {
-            let line = MEM_API.get(offset..)?.lines().next()?.trim_end_matches(';');
+            let line = api.get(offset..)?.lines().next()?.trim_end_matches(';');
             let declaration = line.strip_prefix("unsafe ").unwrap_or(line);
             let name = declaration.strip_prefix("fn ")?.split_once('(')?.0;
-            Some((name, line, offset + line.find(name)?))
+            Some((
+                name,
+                line,
+                offset + line.len() - declaration.len() + "fn ".len(),
+            ))
         })
 }
 
-fn mem_file() -> Option<PathBuf> {
-    static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
-    PATH.get_or_init(|| {
+fn api_file(namespace: &str) -> Option<PathBuf> {
+    static MEM_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+    static TEXT_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let (path, api) = match namespace {
+        "mem" => (&MEM_PATH, MEM_API),
+        "text" => (&TEXT_PATH, TEXT_API),
+        _ => return None,
+    };
+    path.get_or_init(|| {
         let directory = std::env::temp_dir().join(format!("zeo-lsp-api-{}", std::process::id()));
         std::fs::create_dir_all(&directory).ok()?;
-        let path = directory.join("std-mem.zeo");
-        std::fs::write(&path, MEM_API).ok()?;
+        let path = directory.join(format!("std-{namespace}.zeo"));
+        std::fs::write(&path, api).ok()?;
         Some(path)
     })
     .clone()
@@ -127,8 +137,8 @@ fn module_file(root: &Path, name: &str) -> Option<PathBuf> {
         })
 }
 
-fn namespace_description(name: &str) -> &'static str {
-    match name {
+pub(crate) fn namespace_description(name: &str) -> Option<&'static str> {
+    Some(match name {
         "mem" => "memory and storage operations",
         "num" => "numeric operations",
         "arena" => "arena allocation",
@@ -157,8 +167,8 @@ fn namespace_description(name: &str) -> &'static str {
         "closure" => "closure operations",
         "comptime" => "compile-time evaluation",
         "test" => "test assertions",
-        _ => "compiler operations",
-    }
+        _ => return None,
+    })
 }
 
 struct Namespace {
@@ -219,7 +229,10 @@ impl Workspace {
                 .iter()
                 .filter(|name| name.starts_with(prefix))
             {
-                let detail = format!("{alias}.{name}: {}", namespace_description(name));
+                let detail = format!(
+                    "{alias}.{name}: {}",
+                    namespace_description(name).unwrap_or("compiler operations")
+                );
                 items.insert((*name).to_owned(), json!({"label":name,"detail":detail,"kind":9,"textEdit":{"range":range,"newText":name}}));
             }
             if let Some((_, root)) = &package
@@ -245,9 +258,10 @@ impl Workspace {
                 return None;
             }
             match module {
-                "mem" => {
+                "mem" | "text" => {
+                    let api = if module == "mem" { MEM_API } else { TEXT_API };
                     for (name, detail, _) in
-                        mem_entries().filter(|(name, _, _)| name.starts_with(prefix))
+                        api_entries(api).filter(|(name, _, _)| name.starts_with(prefix))
                     {
                         items.insert(name.to_owned(), json!({"label":name,"detail":detail,"kind":3,"textEdit":{"range":range,"newText":name}}));
                     }
@@ -302,20 +316,21 @@ impl Workspace {
                     return None;
                 }
                 (format!("module {alias}.{first}"), path, 0..0)
-            } else if module == "mem" || module.starts_with("mem.") {
-                let operation = module.strip_prefix("mem.");
+            } else if matches!(first, "mem" | "text") {
+                let api = if first == "mem" { MEM_API } else { TEXT_API };
+                let operation = module.split_once('.').map(|(_, operation)| operation);
                 let (detail, start, end) = if let Some(operation) = operation {
                     let (name, detail, start) =
-                        mem_entries().find(|(name, _, _)| *name == operation)?;
+                        api_entries(api).find(|(name, _, _)| *name == operation)?;
                     (detail.to_owned(), start, start + name.len())
                 } else {
                     (
-                        format!("{alias}.mem: memory and storage compiler operations"),
+                        format!("{alias}.{first}: {}", namespace_description(first)?),
                         0,
                         0,
                     )
                 };
-                (detail, mem_file()?, start..end)
+                (detail, api_file(first)?, start..end)
             } else if (module == "comptime" || module.starts_with("comptime."))
                 && method == "textDocument/hover"
             {
