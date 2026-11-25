@@ -9,10 +9,6 @@ enum ValueOrPlace {
     Value(Expression),
 }
 
-fn deferred_specialization(value: &syntax::Expression) -> bool {
-    matches!(&value.kind, E::Call(callee, _) if matches!(callee.kind, E::Specialize(..)))
-}
-
 impl Checker<'_> {
     fn value_or_place(&mut self, value: &syntax::Expression) -> Result<ValueOrPlace> {
         if Self::is_place(value) {
@@ -534,45 +530,75 @@ impl Checker<'_> {
                 } else {
                     self.condition(condition)?
                 };
-                let swap = *comptime
-                    && self.abstract_validation
-                    && expected.is_none()
-                    && yes.tail.as_deref().is_some_and(deferred_specialization)
-                    && no
-                        .tail
-                        .as_deref()
-                        .is_some_and(|tail| !deferred_specialization(tail));
-                let (first, second) = if swap { (no, yes) } else { (yes, no) };
+                if *comptime && self.abstract_validation {
+                    use super::deferred_specializations::block_has_deferred_specialization;
+                    let yes_deferred = block_has_deferred_specialization(yes);
+                    let no_deferred = block_has_deferred_specialization(no);
+                    if yes_deferred || no_deferred {
+                        let (yes, yes_exits) = if yes_deferred {
+                            (ExprBlock::default(), true)
+                        } else {
+                            self.block_expr(yes, expected)?
+                        };
+                        let (no, no_exits) = if no_deferred {
+                            (ExprBlock::default(), true)
+                        } else {
+                            self.block_expr(no, expected)?
+                        };
+                        let diverges = yes_exits && no_exits;
+                        let ty = if diverges {
+                            expected.unwrap_or(Type::Void)
+                        } else {
+                            yes.tail
+                                .as_ref()
+                                .or(no.tail.as_ref())
+                                .map_or(Type::Void, |tail| tail.ty)
+                        };
+                        let result = Expression {
+                            ty,
+                            kind: ExpressionKind::If {
+                                comptime: true,
+                                condition: Box::new(condition),
+                                yes,
+                                no,
+                                diverges,
+                            },
+                        };
+                        return Ok(if diverges && self.types.carries_borrow(ty) {
+                            let mutable =
+                                self.types.exclusive_reference(ty) || self.types.owns_resources(ty);
+                            let loan = self.new_loan(Vec::new(), mutable, BTreeSet::new());
+                            self.attach_loan(result, loan)
+                        } else {
+                            result
+                        });
+                    }
+                }
                 let before = self.flow.clone();
                 let before_borrowed = self.borrowed.clone();
-                let (first_ir, first_exits) = self.block_expr(first, expected)?;
-                let after_first = self.flow.clone();
-                let after_first_borrowed = self.borrowed.clone();
+                let (yes_ir, yes_exits) = self.block_expr(yes, expected)?;
+                let after_yes = self.flow.clone();
+                let after_yes_borrowed = self.borrowed.clone();
                 self.flow = before;
                 self.borrowed = before_borrowed.clone();
-                let second_expected = expected.or_else(|| {
-                    (!first_exits).then(|| first_ir.tail.as_ref().map_or(Type::Void, |t| t.ty))
+                let no_expected = expected.or_else(|| {
+                    (!yes_exits).then(|| yes_ir.tail.as_ref().map_or(Type::Void, |t| t.ty))
                 });
-                let (second_ir, second_exits) = self.block_expr(second, second_expected)?;
-                self.flow = match (first_exits, second_exits) {
+                let (no_ir, no_exits) = self.block_expr(no, no_expected)?;
+                self.flow = match (yes_exits, no_exits) {
                     (true, false) => self.flow.clone(),
-                    (false, true) => after_first,
-                    _ => after_first.merge(&self.flow),
+                    (false, true) => after_yes,
+                    _ => after_yes.merge(&self.flow),
                 };
-                match (first_exits, second_exits) {
+                match (yes_exits, no_exits) {
                     (true, false) => {}
-                    (false, true) => self.borrowed = after_first_borrowed,
+                    (false, true) => self.borrowed = after_yes_borrowed,
                     (false, false) => {
-                        let after_second_borrowed = std::mem::take(&mut self.borrowed);
-                        self.merge_borrowed(&[after_first_borrowed, after_second_borrowed]);
+                        let after_no_borrowed = std::mem::take(&mut self.borrowed);
+                        self.merge_borrowed(&[after_yes_borrowed, after_no_borrowed]);
                     }
                     (true, true) => self.borrowed = before_borrowed,
                 }
-                let (yes_ir, yes_exits, no_ir, no_exits) = if swap {
-                    (second_ir, second_exits, first_ir, first_exits)
-                } else {
-                    (first_ir, first_exits, second_ir, second_exits)
-                };
                 let diverges = yes_exits && no_exits;
                 let ty = if diverges {
                     expected.unwrap_or(Type::Void)
@@ -773,24 +799,6 @@ impl Checker<'_> {
                 )
             }
             E::Call(callee, arguments) => {
-                if self.abstract_validation && matches!(callee.kind, E::Specialize(..)) {
-                    // An undecided branch gets its type from context. A
-                    // concrete specialization must resolve any selected call.
-                    let ty = expected.unwrap_or(Type::Void);
-                    let expression = Expression {
-                        ty,
-                        kind: ExpressionKind::Void,
-                    };
-                    return Ok(if self.types.carries_borrow(ty) {
-                        let mutable =
-                            self.types.exclusive_reference(ty) || self.types.owns_resources(ty);
-                        let loan =
-                            self.new_loan(Vec::new(), mutable, std::collections::BTreeSet::new());
-                        self.attach_loan(expression, loan)
-                    } else {
-                        expression
-                    });
-                }
                 return self.function_call(callee, arguments, offset, expected);
             }
             E::Assign(target, value) => {

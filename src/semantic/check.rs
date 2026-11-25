@@ -14,6 +14,7 @@ mod completion;
 mod comptime_values;
 mod cpu;
 mod declarations;
+mod deferred_specializations;
 mod dynamic;
 mod expression_hints;
 mod expressions;

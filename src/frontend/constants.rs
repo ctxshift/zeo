@@ -439,10 +439,12 @@ impl<L: Fn(&str) -> ScalarBinding> ScalarEvaluator<'_, L> {
                 Some(ScalarValue {
                     ty,
                     data: Data::Integer(value),
-                }) => Some(ScalarValue {
-                    ty: ty.or(expected),
-                    data: Data::Integer(-value),
-                }),
+                }) if !matches!(ty.or(expected), Some(Type::Integer(integer)) if !integer.signed) => {
+                    Some(ScalarValue {
+                        ty: ty.or(expected),
+                        data: Data::Integer(-value),
+                    })
+                }
                 _ => None,
             },
             E::If {
@@ -519,7 +521,15 @@ impl<L: Fn(&str) -> ScalarBinding> ScalarEvaluator<'_, L> {
             };
             lhs = checked;
         }
-        if !shift && rhs.ty.is_none() && right_context.is_none() && operand_type.is_some() {
+        if shift && rhs.ty.is_none() {
+            let Some(checked) = self.eval(right, Some(DEFAULT_INTEGER))? else {
+                return Ok(None);
+            };
+            if !checked.compatible(Some(DEFAULT_INTEGER)) {
+                return Ok(None);
+            }
+            rhs = checked;
+        } else if !shift && rhs.ty.is_none() && right_context.is_none() && operand_type.is_some() {
             let Some(checked) = self.eval(right, operand_type)? else {
                 return Ok(None);
             };

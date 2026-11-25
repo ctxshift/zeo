@@ -39,7 +39,9 @@ impl Checker<'_> {
                 Data::Bool(value) => Some(Data::Bool(!value)),
                 _ => None,
             }),
-            E::Unary(op, inner) if op == "-" => {
+            E::Unary(op, inner)
+                if op == "-" && matches!(inner.ty, Type::Integer(integer) if integer.signed) =>
+            {
                 unary(self.eval_comptime_expr(inner), |data| match data {
                     Data::Integer(value) => Some(Data::Integer(-value)),
                     _ => None,
@@ -89,13 +91,16 @@ impl Checker<'_> {
         let rhs = self.eval_comptime_expr(right);
         match (lhs, rhs) {
             (Invalid, _) | (_, Invalid) => Invalid,
-            (Known(lhs), Known(rhs)) => binary(lhs, rhs, op).map_or(Invalid, Known),
+            (Known(lhs), Known(rhs)) => binary(lhs, rhs, op, left.ty).map_or(Invalid, Known),
             (lhs, rhs) => match op {
                 "/" | "%" if is_zero(&rhs) => Invalid,
+                "<<" | ">>" if matches!(&rhs, Known(Data::Integer(count)) if shift_count(count, left.ty).is_none()) => {
+                    Invalid
+                }
                 "*" if is_zero(&lhs) || is_zero(&rhs) => Known(Data::Integer(0.into())),
                 "-" if same_constant(left, right) => Known(Data::Integer(0.into())),
                 "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&"
-                | "||" => Abstract,
+                | "||" | "&" | "|" | "^" | "<<" | ">>" => Abstract,
                 _ => Invalid,
             },
         }
@@ -165,7 +170,16 @@ pub(super) fn associated_literal(function: &syntax::Function, ty: Type) -> Resul
     ))
 }
 
-fn binary(left: Data, right: Data, op: &str) -> Option<Data> {
+fn shift_count(count: &BigInt, ty: Type) -> Option<usize> {
+    let Type::Integer(integer) = ty else {
+        return None;
+    };
+    usize::try_from(count)
+        .ok()
+        .filter(|count| *count < usize::from(integer.bits))
+}
+
+fn binary(left: Data, right: Data, op: &str, left_type: Type) -> Option<Data> {
     Some(match (left, right, op) {
         (Data::Bool(left), Data::Bool(right), "&&") => Data::Bool(left && right),
         (Data::Bool(left), Data::Bool(right), "||") => Data::Bool(left || right),
@@ -180,6 +194,15 @@ fn binary(left: Data, right: Data, op: &str) -> Option<Data> {
         (Data::Integer(left), Data::Integer(right), "+") => Data::Integer(left + right),
         (Data::Integer(left), Data::Integer(right), "-") => Data::Integer(left - right),
         (Data::Integer(left), Data::Integer(right), "*") => Data::Integer(left * right),
+        (Data::Integer(left), Data::Integer(right), "&") => Data::Integer(left & right),
+        (Data::Integer(left), Data::Integer(right), "|") => Data::Integer(left | right),
+        (Data::Integer(left), Data::Integer(right), "^") => Data::Integer(left ^ right),
+        (Data::Integer(left), Data::Integer(right), "<<") => {
+            Data::Integer(left << shift_count(&right, left_type)?)
+        }
+        (Data::Integer(left), Data::Integer(right), ">>") => {
+            Data::Integer(left >> shift_count(&right, left_type)?)
+        }
         (Data::Integer(left), Data::Integer(right), "/") if right != BigInt::from(0) => {
             Data::Integer(left / right)
         }

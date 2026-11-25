@@ -383,7 +383,18 @@ impl Checker<'_> {
                                 let (branch, returns) = self.block(if taken { yes } else { no })?;
                                 (Statement::Block(branch), returns)
                             }
-                            ComptimeCondition::Abstract(condition) => self.if_branches(condition, yes, no)?,
+                            ComptimeCondition::Abstract(condition) => {
+                                use super::deferred_specializations::statements_have_deferred_specialization;
+                                let yes_deferred = statements_have_deferred_specialization(yes);
+                                let no_deferred = statements_have_deferred_specialization(no);
+                                if yes_deferred || no_deferred {
+                                    let (yes, yes_returns) = if yes_deferred { (Vec::new(), true) } else { self.block(yes)? };
+                                    let (no, no_returns) = if no_deferred { (Vec::new(), true) } else { self.block(no)? };
+                                    (Statement::If(condition, yes, no), yes_returns && no_returns)
+                                } else {
+                                    self.if_branches(condition, yes, no)?
+                                }
+                            }
                         }
                     } else {
                         let condition = self.condition(condition)?;

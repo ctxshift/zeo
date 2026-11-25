@@ -1765,3 +1765,125 @@ fn main() -> i32 {
         true,
     );
 }
+
+#[test]
+fn comptime_integer_shifts_and_bitwise_operations_match_across_specialization() {
+    let ws = Workspace::new("zeo-text-comptime-shift-widths");
+    for (parameters, arguments) in [("", ""), ("<const N: usize>", "::<comptime 6>")] {
+        let run = |body| {
+            format!(
+                "fn pick{parameters}() -> i32 {{ {body} }} fn main() -> i32 {{ return pick{arguments}(); }}"
+            )
+        };
+        ws.run(&run(r"
+            const S: u8 = 2;
+            const CAP: u8 = 1 << 2;
+            const SMALL: u8 = CAP >> 1;
+            const MASKED: u8 = CAP & 6;
+            const JOINED: u8 = MASKED | SMALL;
+            const RESULT: u8 = JOINED ^ 2;
+            return comptime if (1 << S) == 4 && CAP == 4 && SMALL == 2 && RESULT == 4 { 42 } else { 1 };
+        "), true);
+        for (body, message) in [
+            (
+                "return comptime if (1 << ((2147483647 + 1) - 2147483647)) == 2 { 42 } else { 1 };",
+                "comptime if requires a compile-time boolean condition",
+            ),
+            (
+                "const BAD: u8 = 1 << 8; return comptime if BAD == 0 { 42 } else { 1 };",
+                "comptime if requires a compile-time boolean condition",
+            ),
+            (
+                "const BAD: u8 = 2 << 7; return comptime if BAD == 0 { 42 } else { 1 };",
+                "comptime if requires a compile-time boolean condition",
+            ),
+            (
+                "const ZERO: u8 = 0; const BAD: u8 = -ZERO; return comptime if BAD == 0 { 42 } else { 1 };",
+                "comptime if requires a compile-time boolean condition",
+            ),
+        ] {
+            let source = run(body);
+            let result = ws.compile(&source, false, true);
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert!(
+                !result.status.success() && stderr.contains(message),
+                "{source}\n{stderr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn comptime_abstract_validation_skips_whole_deferred_branches() {
+    let ws = Workspace::new("zeo-text-comptime-deferred-blocks");
+    let source = r"
+struct Pair { x: i32 }
+
+fn local<const N: usize>() -> i32 {
+    const CAP: usize = N - 1;
+    const p = comptime if CAP <= 2 {
+        const t = missing::<i32>();
+        t
+    } else { Pair { x: 42 } };
+    return p.x;
+}
+
+fn nested<const N: usize>() -> i32 {
+    const CAP: usize = N - 1;
+    const p = comptime if CAP <= 2 {
+        comptime if CAP <= 1 { missing::<i32>() } else { missing::<i32>() }
+    } else { Pair { x: 42 } };
+    return p.x;
+}
+
+fn statement<const N: usize>() -> i32 {
+    const CAP: usize = N - 1;
+    var out: Pair;
+    comptime if CAP <= 2 {
+        const t = missing::<i32>();
+        out = t;
+    } else { out = Pair { x: 42 }; }
+    return out.x;
+}
+
+fn main() -> i32 {
+    if local::<comptime @LOCAL@>() != 42 { return 1; }
+    if nested::<comptime @NESTED@>() != 42 { return 2; }
+    return statement::<comptime @STATEMENT@>();
+}
+";
+    let specialize = |local, nested, statement| {
+        source
+            .replace("@LOCAL@", local)
+            .replace("@NESTED@", nested)
+            .replace("@STATEMENT@", statement)
+    };
+    ws.run(&specialize("6", "6", "6"), true);
+    for source in [
+        specialize("2", "6", "6"),
+        specialize("6", "2", "6"),
+        specialize("6", "6", "2"),
+    ] {
+        let output = ws.compile(&source, false, true);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success()
+                && stderr.contains("generic call requires one visible generic function"),
+            "{stderr}"
+        );
+    }
+    let result = ws.compile(r#"
+fn choose<const N: usize>(heap: &HeapAllocator) -> Result<void, TextError> {
+    const CAP: usize = N - 1;
+    const owner = try intrinsic.text.c_string_small(comptime if CAP <= 2 { missing::<i32>() } else { CAP - 2 }, heap, "a");
+    intrinsic.text.release(move owner);
+    return Result.Ok();
+}
+fn main() -> i32 { return 42; }
+"#, false, true);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        !result.status.success() && stderr.contains("capacity must be a compile-time usize"),
+        "{stderr}"
+    );
+}
