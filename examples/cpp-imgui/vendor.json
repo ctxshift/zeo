@@ -5,7 +5,7 @@
       "url": "https://github.com/ocornut/imgui/archive/c1aaac65e896a45f81f47a4d68f9959e0f86c859.tar.gz",
       "archive_type": "tar.gz",
       "dest": "src/vendor/imgui",
-      "content_sha256": "706da20ff2f8a8d3259f721216f832990af5221b6c30c61b7e0a6702bb5bdd12",
+      "content_sha256": "d6c83484447a23583a32b8d509bdf2ac2c2b459969e77aab426aa104e753880a",
       "files": [
         {
           "from": "imgui-c1aaac65e896a45f81f47a4d68f9959e0f86c859/LICENSE.txt",
@@ -52,12 +52,32 @@
           "to": "imgui_widgets.cpp"
         },
         {
+          "from": "imgui-c1aaac65e896a45f81f47a4d68f9959e0f86c859/imgui_demo.cpp",
+          "to": "imgui_demo.cpp"
+        },
+        {
           "from": "imgui-c1aaac65e896a45f81f47a4d68f9959e0f86c859/backends/imgui_impl_null.h",
           "to": "imgui_impl_null.h"
         },
         {
           "from": "imgui-c1aaac65e896a45f81f47a4d68f9959e0f86c859/backends/imgui_impl_null.cpp",
           "to": "imgui_impl_null.cpp"
+        },
+        {
+          "from": "imgui-c1aaac65e896a45f81f47a4d68f9959e0f86c859/backends/imgui_impl_win32.h",
+          "to": "imgui_impl_win32.h"
+        },
+        {
+          "from": "imgui-c1aaac65e896a45f81f47a4d68f9959e0f86c859/backends/imgui_impl_win32.cpp",
+          "to": "imgui_impl_win32.cpp"
+        },
+        {
+          "from": "imgui-c1aaac65e896a45f81f47a4d68f9959e0f86c859/backends/imgui_impl_dx11.h",
+          "to": "imgui_impl_dx11.h"
+        },
+        {
+          "from": "imgui-c1aaac65e896a45f81f47a4d68f9959e0f86c859/backends/imgui_impl_dx11.cpp",
+          "to": "imgui_impl_dx11.cpp"
         }
       ]
     }

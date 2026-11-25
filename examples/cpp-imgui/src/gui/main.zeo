@@ -1,0 +1,216 @@
+use imgui;
+use intrinsic;
+
+fn render_i32_line<'frame>(
+    win: &mut imgui.Window<'frame>,
+    prefix: Text,
+    value: i32,
+) -> Result<void, imgui.ImGuiError> {
+    var scratch: [u8; 96] = [0; 96];
+    var alloc = intrinsic.mem.fixed(&mut scratch);
+    defer intrinsic.mem.end(move alloc);
+    var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 96, 0);
+    defer intrinsic.mem.release(move buf);
+
+    const head_end = match intrinsic.fmt.write_text(intrinsic.mem.slice_mut(&mut buf), 0, prefix) {
+        Option.Some(n) => n,
+        Option.None => { return Result.Err(imgui.ImGuiError.InvalidArgument); }
+    };
+    const wide = intrinsic.num.assert_exact(i64, value);
+    const tail = intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut buf), head_end, 96 - head_end);
+    const num_len = match intrinsic.fmt.format_i64(wide, move tail) {
+        Option.Some(n) => n,
+        Option.None => { return Result.Err(imgui.ImGuiError.InvalidArgument); }
+    };
+    const total = head_end + num_len;
+    const view = intrinsic.mem.subslice(intrinsic.mem.slice(&buf), 0, total);
+    const text = match intrinsic.text.validate(view) {
+        Result.Ok(t) => t,
+        Result.Err(_) => { return Result.Err(imgui.ImGuiError.InvalidArgument); }
+    };
+    return imgui.Window.text(win, text);
+}
+
+fn render_f32_line<'frame>(
+    win: &mut imgui.Window<'frame>,
+    prefix: Text,
+    value: f32,
+    suffix: Text,
+) -> Result<void, imgui.ImGuiError> {
+    var scratch: [u8; 96] = [0; 96];
+    var alloc = intrinsic.mem.fixed(&mut scratch);
+    defer intrinsic.mem.end(move alloc);
+    var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 96, 0);
+    defer intrinsic.mem.release(move buf);
+
+    const head_end = match intrinsic.fmt.write_text(intrinsic.mem.slice_mut(&mut buf), 0, prefix) {
+        Option.Some(n) => n,
+        Option.None => { return Result.Err(imgui.ImGuiError.InvalidArgument); }
+    };
+    const wide = intrinsic.num.value_or(intrinsic.num.exact(f64, value), 0.0);
+    const mid = intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut buf), head_end, 96 - head_end);
+    const num_len = match intrinsic.fmt.format_f64(wide, 1, move mid) {
+        Option.Some(n) => n,
+        Option.None => { return Result.Err(imgui.ImGuiError.InvalidArgument); }
+    };
+    const tail_pos = head_end + num_len;
+    const end_pos = match intrinsic.fmt.write_text(
+        intrinsic.mem.slice_mut(&mut buf),
+        tail_pos,
+        suffix,
+    ) {
+        Option.Some(n) => n,
+        Option.None => { return Result.Err(imgui.ImGuiError.InvalidArgument); }
+    };
+    const view = intrinsic.mem.subslice(intrinsic.mem.slice(&buf), 0, end_pos);
+    const text = match intrinsic.text.validate(view) {
+        Result.Ok(t) => t,
+        Result.Err(_) => { return Result.Err(imgui.ImGuiError.InvalidArgument); }
+    };
+    return imgui.Window.text(win, text);
+}
+
+struct PanelState {
+    enabled: bool,
+    show_demo: bool,
+    scale: f32,
+    steps: i32,
+    clear_color: imgui.Color4,
+    requested_theme: Option<imgui.Theme>,
+    quit: bool,
+}
+
+fn draw_panel<'app>(
+    frame: &mut imgui.GuiFrame<'app>,
+    fps: f32,
+    state: &mut PanelState,
+) -> Result<void, imgui.ImGuiError> {
+    try imgui.GuiFrame.set_next_window(
+        &mut *frame,
+        imgui.Vec2 { x: 40.0, y: 40.0 },
+        imgui.Vec2 { x: 420.0, y: 310.0 },
+        imgui.WindowCond.FirstUseEver,
+    );
+    var win = try imgui.GuiFrame.begin_window(&mut *frame, "Zeo Control Panel");
+    defer {
+        _ = imgui.Window.end(move win);
+    }
+
+    if imgui.Window.is_visible(&win) {
+        try imgui.Window.text(&mut win, "Direct C++ Dear ImGui + DX11 from Zeo");
+        try render_f32_line(&mut win, "Frame rate: ", fps, " FPS");
+        try imgui.Window.separator(&mut win);
+
+        const dark_clicked = try imgui.Window.button(
+            &mut win,
+            "Dark Theme",
+            imgui.Vec2 { x: 110.0, y: 0.0 },
+        );
+        if dark_clicked {
+            (*state).requested_theme = Option.Some(imgui.Theme.Dark);
+        }
+        try imgui.Window.same_line(&mut win);
+        const light_clicked = try imgui.Window.button(
+            &mut win,
+            "Light Theme",
+            imgui.Vec2 { x: 110.0, y: 0.0 },
+        );
+        if light_clicked {
+            (*state).requested_theme = Option.Some(imgui.Theme.Light);
+        }
+
+        _ = try imgui.Window.checkbox(&mut win, "Enable Simulation", &mut (*state).enabled);
+        _ = try imgui.Window.slider_f32(&mut win, "Scale", &mut (*state).scale, 0.5, 4.0);
+        try imgui.Window.progress_bar(
+            &mut win,
+            ((*state).scale - 0.5) / 3.5,
+            imgui.Vec2 { x: -1.0, y: 0.0 },
+        );
+
+        const step_clicked = try imgui.Window.button(
+            &mut win,
+            "Run Step",
+            imgui.Vec2 { x: 130.0, y: 32.0 },
+        );
+        if step_clicked {
+            (*state).steps += 1;
+        }
+        try imgui.Window.same_line(&mut win);
+        const quit_clicked = try imgui.Window.button(
+            &mut win,
+            "Quit",
+            imgui.Vec2 { x: 90.0, y: 32.0 },
+        );
+        if quit_clicked {
+            (*state).quit = true;
+        }
+
+        try render_i32_line(&mut win, "Steps run: ", (*state).steps);
+        _ = try imgui.Window.color_edit3(&mut win, "Background", &mut (*state).clear_color);
+        _ = try imgui.Window.checkbox(
+            &mut win,
+            "Show Dear ImGui Demo Window",
+            &mut (*state).show_demo,
+        );
+    }
+    return Result.Ok;
+}
+
+fn draw_frame<'app>(
+    frame: &mut imgui.GuiFrame<'app>,
+    state: &mut PanelState,
+) -> Result<void, imgui.ImGuiError> {
+    const fps = try imgui.GuiFrame.framerate(&*frame);
+    try draw_panel(&mut *frame, fps, &mut *state);
+    if (*state).show_demo {
+        try imgui.GuiFrame.show_demo_window(&mut *frame, &mut (*state).show_demo);
+    }
+    return Result.Ok;
+}
+
+fn run_gui() -> Result<void, imgui.ImGuiError> {
+    var app = try imgui.GuiApp.create("Zeo + Dear ImGui (DirectX 11)", 1080, 720);
+    defer imgui.GuiApp.destroy(move app);
+
+    var state = PanelState {
+        enabled: true,
+        show_demo: true,
+        scale: 1.5,
+        steps: 0,
+        clear_color: imgui.Color4 { r: 0.12, g: 0.14, b: 0.18, a: 1.0 },
+        requested_theme: Option.None,
+        quit: false,
+    };
+
+    while !state.quit {
+        match state.requested_theme {
+            Option.Some(theme) => {
+                try imgui.GuiApp.set_theme(&mut app, theme);
+                state.requested_theme = Option.None;
+            }
+            Option.None => {
+            }
+        }
+
+        var frame = match imgui.GuiApp.begin_frame(&mut app) {
+            Option.Some(f) => move f,
+            Option.None => { break; }
+        };
+
+        match draw_frame(&mut frame, &mut state) {
+            Result.Ok => { imgui.GuiFrame.render_present(move frame, state.clear_color); }
+            Result.Err(err) => {
+                imgui.GuiFrame.discard(move frame);
+                return Result.Err(err);
+            }
+        }
+    }
+    return Result.Ok;
+}
+
+fn main() -> i32 {
+    match run_gui() {
+        Result.Ok => { return 0; }
+        Result.Err(_) => { return 1; }
+    }
+}

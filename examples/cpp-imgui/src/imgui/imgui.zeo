@@ -1,8 +1,93 @@
 use intrinsic;
 
+// Direct `cpp import` bindings over unmodified Dear ImGui (`imgui.h` and
+// `imgui_impl_null.h`) plus the Win32/DirectX 11 host session (`imgui_host.hpp`).
+// No handwritten `extern "C"` C ABI shim is needed.
+cpp import raw from "imgui.h" {
+    macro IMGUI_VERSION_NUM as VERSION_NUM;
+    ImGuiCond_::ImGuiCond_Always as COND_ALWAYS;
+    ImGuiCond_::ImGuiCond_FirstUseEver as COND_FIRST_USE_EVER;
+    value ImVec2 as RawVec2;
+    value ImDrawVert as RawDrawVertex;
+    ImGuiIO as RawIo {
+        IniFilename;
+        DisplaySize;
+        DeltaTime;
+        Framerate;
+        AddMousePosEvent;
+        AddMouseButtonEvent;
+    }
+    ImDrawData as RawDrawData {
+        Valid;
+        CmdListsCount;
+        TotalVtxCount;
+        TotalIdxCount;
+        DisplaySize;
+    }
+    ImGui::CreateContext() as create_context;
+    ImGui::DestroyContext(ImGuiContext*) as destroy_context;
+    ImGui::SetCurrentContext(ImGuiContext*) as set_current_context;
+    ImGui::GetIO() as get_io;
+    ImGui::StyleColorsDark() as style_colors_dark;
+    ImGui::StyleColorsLight() as style_colors_light;
+    ImGui::NewFrame() as new_frame;
+    ImGui::EndFrame() as end_frame;
+    ImGui::Render() as render;
+    ImGui::GetDrawData() as get_draw_data;
+    ImGui::SetNextWindowPos(const ImVec2&, ImGuiCond) as set_next_window_pos;
+    ImGui::SetNextWindowSize(const ImVec2&, ImGuiCond) as set_next_window_size;
+    ImGui::Begin(const char*) as begin;
+    ImGui::End() as end;
+    ImGui::TextUnformatted(const char*, const char*) as text_unformatted;
+    ImGui::Separator() as separator;
+    ImGui::SameLine() as same_line;
+    ImGui::Button(const char*, const ImVec2&) as button;
+    ImGui::Checkbox(const char*, bool*) as checkbox;
+    ImGui::SliderFloat(const char*, float*, float, float) as slider_float;
+    ImGui::ColorEdit3(const char*, float*) as color_edit3;
+    ImGui::ProgressBar(float, const ImVec2&) as progress_bar;
+    ImGui::ShowDemoWindow(bool*) as show_demo_window;
+    ImGui::GetItemRectMin() as get_item_rect_min;
+    ImGui::GetItemRectMax() as get_item_rect_max;
+}
+
+cpp import null_backend from "imgui_impl_null.h" {
+    ImGui_ImplNull_Init as init;
+    ImGui_ImplNull_Shutdown as shutdown;
+    ImGui_ImplNull_NewFrame as new_frame;
+    ImGui_ImplNullRender_RenderDrawData as render_draw_data;
+}
+
+cpp import host from "imgui_host.hpp" {
+    catch imgui_host::UnsupportedPlatformError as UnsupportedPlatform;
+    catch imgui_host::HostError as Host;
+    capture what;
+    imgui_host::draw_vertex_at;
+    imgui_host::HostSession as HostSession {
+        begin_frame;
+        render_present;
+        end_frame_discard;
+        context;
+        width;
+        height;
+    }
+    imgui_host::Win32Dx11Host as RawGuiHost {
+        new;
+        session;
+        context;
+    }
+}
+
 pub repr(C) struct Vec2 {
     pub x: f32,
     pub y: f32,
+}
+
+pub struct Color4 {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
 }
 
 pub repr(C) struct Rect {
@@ -24,97 +109,20 @@ pub repr(C) struct DrawVertex {
     pub col: u32,
 }
 
-const STATUS_OK: i32 = 0;
-
-const STATUS_INVALID_ARG: i32 = 1;
-
-const STATUS_ALLOC_FAIL: i32 = 2;
-
-const STATUS_CPP_EXCEPTION: i32 = 3;
-
-const STATUS_OUT_OF_RANGE: i32 = 4;
-
-const THEME_DARK_CODE: i32 = 0;
-
-const THEME_LIGHT_CODE: i32 = 1;
-
 const MOUSE_LEFT_CODE: i32 = 0;
 
 const MOUSE_RIGHT_CODE: i32 = 1;
 
 const MOUSE_MIDDLE_CODE: i32 = 2;
 
-extern C fn imgui_shim_version_num() -> i32;
-
-extern C fn imgui_shim_create_context(out_status: RawPointer) -> RawPointer;
-
-extern C fn imgui_shim_destroy_context(ctx: RawPointer) -> void;
-
-extern C fn imgui_shim_set_theme(ctx: RawPointer, theme: i32) -> i32;
-
-extern C fn imgui_shim_add_mouse_pos(ctx: RawPointer, x: f32, y: f32) -> i32;
-
-extern C fn imgui_shim_add_mouse_button(ctx: RawPointer, button: i32, down: i32) -> i32;
-
-extern C fn imgui_shim_new_frame(ctx: RawPointer, width: f32, height: f32, dt: f32) -> i32;
-
-extern C fn imgui_shim_end_frame_discard(ctx: RawPointer) -> i32;
-
-extern C fn imgui_shim_render(ctx: RawPointer, out_status: RawPointer) -> DrawStats;
-
-extern C fn imgui_shim_get_draw_vertex(
-    ctx: RawPointer,
-    list_index: i32,
-    vertex_index: i32,
-    out_status: RawPointer,
-) -> DrawVertex;
-
-extern C fn imgui_shim_set_next_window(ctx: RawPointer, pos: Vec2, size: Vec2) -> i32;
-
-extern C fn imgui_shim_begin_window(
-    ctx: RawPointer,
-    title: RawPointer,
-    title_len: usize,
-    out_visible: RawPointer,
-) -> i32;
-
-extern C fn imgui_shim_end_window(ctx: RawPointer) -> i32;
-
-extern C fn imgui_shim_text(ctx: RawPointer, text: RawPointer, text_len: usize) -> i32;
-
-extern C fn imgui_shim_separator(ctx: RawPointer) -> i32;
-
-extern C fn imgui_shim_button(
-    ctx: RawPointer,
-    label: RawPointer,
-    label_len: usize,
-    size: Vec2,
-    out_clicked: RawPointer,
-) -> i32;
-
-extern C fn imgui_shim_checkbox(
-    ctx: RawPointer,
-    label: RawPointer,
-    label_len: usize,
-    inout_checked: RawPointer,
-    out_changed: RawPointer,
-) -> i32;
-
-extern C fn imgui_shim_slider_f32(
-    ctx: RawPointer,
-    label: RawPointer,
-    label_len: usize,
-    inout_value: RawPointer,
-    v_min: f32,
-    v_max: f32,
-    out_changed: RawPointer,
-) -> i32;
-
-extern C fn imgui_shim_last_item_rect(ctx: RawPointer, out_status: RawPointer) -> Rect;
-
 pub enum Theme {
     Dark,
     Light,
+}
+
+pub enum WindowCond {
+    Always,
+    FirstUseEver,
 }
 
 pub enum MouseButton {
@@ -134,6 +142,8 @@ pub enum ImGuiError {
     AllocationFailure,
     CppException,
     OutOfRange,
+    HostCreationFailed,
+    UnsupportedPlatform,
 }
 
 pub local resource struct Context {
@@ -153,92 +163,284 @@ pub local resource struct Window<'frame> {
     visible: bool,
 }
 
-private fn map_status(code: i32) -> Result<void, ImGuiError> {
-    if code == STATUS_OK {
-        return Result.Ok;
+pub local resource struct GuiApp {
+    raw: host.RawGuiHost,
+    lock: [u8; 1],
+}
+
+pub local resource struct GuiFrame<'app> {
+    lease: Slice<'app>,
+    session: host.HostSession,
+    handle: RawPointer,
+    lock: [u8; 1],
+}
+
+private fn map_raw_error(err: raw.CppError) -> ImGuiError {
+    match err {
+        raw.CppError.AllocationFailure => { return ImGuiError.AllocationFailure; }
+        raw.CppError.StandardException => { return ImGuiError.CppException; }
+        raw.CppError.UnknownException => { return ImGuiError.CppException; }
     }
-    if code == STATUS_INVALID_ARG {
+}
+
+private fn map_null_error(err: null_backend.CppError) -> ImGuiError {
+    match err {
+        null_backend.CppError.AllocationFailure => { return ImGuiError.AllocationFailure; }
+        null_backend.CppError.StandardException => { return ImGuiError.CppException; }
+        null_backend.CppError.UnknownException => { return ImGuiError.CppException; }
+    }
+}
+
+private fn map_host_error(err: host.CppError) -> ImGuiError {
+    match err {
+        host.CppError.AllocationFailure(_) => { return ImGuiError.AllocationFailure; }
+        host.CppError.UnsupportedPlatform(_) => { return ImGuiError.UnsupportedPlatform; }
+        host.CppError.Host(_) => { return ImGuiError.HostCreationFailed; }
+        host.CppError.StandardException(_) => { return ImGuiError.CppException; }
+        host.CppError.UnknownException => { return ImGuiError.CppException; }
+    }
+}
+
+private fn map_raw_void(result: Result<void, raw.CppError>) -> Result<void, ImGuiError> {
+    match result {
+        Result.Ok => { return Result.Ok; }
+        Result.Err(err) => { return Result.Err(map_raw_error(err)); }
+    }
+}
+
+private fn map_null_void(result: Result<void, null_backend.CppError>) -> Result<void, ImGuiError> {
+    match result {
+        Result.Ok => { return Result.Ok; }
+        Result.Err(err) => { return Result.Err(map_null_error(err)); }
+    }
+}
+
+private fn map_raw_bool(result: Result<bool, raw.CppError>) -> Result<bool, ImGuiError> {
+    match result {
+        Result.Ok(v) => { return Result.Ok(v); }
+        Result.Err(err) => { return Result.Err(map_raw_error(err)); }
+    }
+}
+
+private fn map_raw_ptr(result: Result<RawPointer, raw.CppError>) -> Result<RawPointer, ImGuiError> {
+    match result {
+        Result.Ok(v) => { return Result.Ok(v); }
+        Result.Err(err) => { return Result.Err(map_raw_error(err)); }
+    }
+}
+
+private fn map_raw_vec2(result: Result<raw.RawVec2, raw.CppError>) -> Result<raw.RawVec2, ImGuiError> {
+    match result {
+        Result.Ok(v) => { return Result.Ok(v); }
+        Result.Err(err) => { return Result.Err(map_raw_error(err)); }
+    }
+}
+
+private fn map_raw_io(result: Result<raw.RawIo, raw.CppError>) -> Result<raw.RawIo, ImGuiError> {
+    match result {
+        Result.Ok(v) => { return Result.Ok(v); }
+        Result.Err(err) => { return Result.Err(map_raw_error(err)); }
+    }
+}
+
+private fn map_null_bool(result: Result<bool, null_backend.CppError>) -> Result<bool, ImGuiError> {
+    match result {
+        Result.Ok(v) => { return Result.Ok(v); }
+        Result.Err(err) => { return Result.Err(map_null_error(err)); }
+    }
+}
+
+private fn alloc_slot<'a>(heap: &'a HeapAllocator, size: usize) -> Result<Buffer<'a>, ImGuiError> {
+    match intrinsic.mem.allocate_heap(heap, size, 0) {
+        Result.Ok(b) => { return Result.Ok(move b); }
+        Result.Err(_) => { return Result.Err(ImGuiError.AllocationFailure); }
+    }
+}
+
+private fn alloc_c_string<'a>(
+    heap: &'a HeapAllocator,
+    text: Text,
+) -> Result<Buffer<'a>, ImGuiError> {
+    const bytes = intrinsic.text.bytes(text);
+    const len = intrinsic.mem.len(bytes);
+    if len == 0 {
         return Result.Err(ImGuiError.InvalidArgument);
     }
-    if code == STATUS_ALLOC_FAIL {
-        return Result.Err(ImGuiError.AllocationFailure);
+    match intrinsic.mem.find_byte(bytes, 0) {
+        Option.Some(_) => { return Result.Err(ImGuiError.InvalidArgument); }
+        Option.None => {
+        }
     }
-    if code == STATUS_OUT_OF_RANGE {
-        return Result.Err(ImGuiError.OutOfRange);
+    const size = match intrinsic.num.checked_add(len, 1) {
+        Option.Some(s) => s,
+        Option.None => { return Result.Err(ImGuiError.AllocationFailure); }
+    };
+    var buf = try alloc_slot(heap, size);
+    {
+        var dst = intrinsic.mem.slice_mut(&mut buf);
+        dst[len] = 0;
+        const text_dst = intrinsic.mem.subslice_mut(move dst, 0, len);
+        intrinsic.mem.copy(move text_dst, bytes);
     }
-    return Result.Err(ImGuiError.CppException);
+    return Result.Ok(move buf);
 }
 
-private fn alloc_i32_slot<'a>(heap: &'a HeapAllocator) -> Result<Buffer<'a>, ImGuiError> {
-    match intrinsic.mem.allocate_heap(heap, intrinsic.mem.size_of(i32), 0) {
-        Result.Ok(b) => { return Result.Ok(move b); }
-        Result.Err(_) => { return Result.Err(ImGuiError.AllocationFailure); }
-    }
-}
-
-private fn alloc_f32_slot<'a>(heap: &'a HeapAllocator) -> Result<Buffer<'a>, ImGuiError> {
-    match intrinsic.mem.allocate_heap(heap, intrinsic.mem.size_of(f32), 0) {
-        Result.Ok(b) => { return Result.Ok(move b); }
-        Result.Err(_) => { return Result.Err(ImGuiError.AllocationFailure); }
-    }
-}
-
-private fn read_i32_slot(buf: &mut Buffer) -> i32 {
-    // SAFETY: `buf` is a heap-allocated `sizeof(i32)` buffer initialized by the shim.
+private fn read_bool_slot(buf: &mut Buffer) -> bool {
+    // SAFETY: `buf` is a heap-allocated `sizeof(bool)` buffer initialized for FFI calls.
     unsafe {
-        const ptr = intrinsic.mem.raw_ptr_from_raw(i32, intrinsic.mem.raw(&mut *buf));
+        const ptr = intrinsic.mem.raw_ptr_from_raw(bool, intrinsic.mem.raw(&mut *buf));
         return intrinsic.mem.raw_ptr_read(ptr);
     }
 }
 
-private fn write_i32_slot(buf: &mut Buffer, value: i32) -> void {
-    // SAFETY: `buf` is a heap-allocated `sizeof(i32)` buffer owned by this call.
+private fn write_bool_slot(buf: &mut Buffer, value: bool) -> void {
+    // SAFETY: `buf` is a heap-allocated `sizeof(bool)` buffer owned by this call.
     unsafe {
-        const ptr = intrinsic.mem.raw_ptr_from_raw(i32, intrinsic.mem.raw(&mut *buf));
+        const ptr = intrinsic.mem.raw_ptr_from_raw(bool, intrinsic.mem.raw(&mut *buf));
         intrinsic.mem.raw_ptr_write(ptr, value);
     }
 }
 
-private fn read_f32_slot(buf: &mut Buffer) -> f32 {
-    // SAFETY: `buf` is a heap-allocated `sizeof(f32)` buffer initialized by the shim.
+private fn read_f32_at(buf: &mut Buffer, index: isize) -> f32 {
+    // SAFETY: `buf` holds at least `index + 1` `f32` elements aligned for native reads.
     unsafe {
-        const ptr = intrinsic.mem.raw_ptr_from_raw(f32, intrinsic.mem.raw(&mut *buf));
+        const base = intrinsic.mem.raw_ptr_from_raw(f32, intrinsic.mem.raw(&mut *buf));
+        const ptr = intrinsic.mem.raw_ptr_offset(base, index);
         return intrinsic.mem.raw_ptr_read(ptr);
     }
 }
 
-private fn write_f32_slot(buf: &mut Buffer, value: f32) -> void {
-    // SAFETY: `buf` is a heap-allocated `sizeof(f32)` buffer owned by this call.
+private fn write_f32_at(buf: &mut Buffer, index: isize, value: f32) -> void {
+    // SAFETY: `buf` holds at least `index + 1` `f32` elements aligned for native writes.
     unsafe {
-        const ptr = intrinsic.mem.raw_ptr_from_raw(f32, intrinsic.mem.raw(&mut *buf));
+        const base = intrinsic.mem.raw_ptr_from_raw(f32, intrinsic.mem.raw(&mut *buf));
+        const ptr = intrinsic.mem.raw_ptr_offset(base, index);
         intrinsic.mem.raw_ptr_write(ptr, value);
     }
+}
+
+private fn set_theme_for_context(ctx: RawPointer, theme: Theme) -> Result<void, ImGuiError> {
+    // SAFETY: `ctx` is a valid `ImGuiContext *` owned on this thread.
+    unsafe {
+        try map_raw_void(raw.set_current_context(ctx));
+        match theme {
+            Theme.Dark => { return map_raw_void(raw.style_colors_dark()); }
+            Theme.Light => { return map_raw_void(raw.style_colors_light()); }
+        }
+    }
+}
+
+private fn set_next_window_for_context(
+    ctx: RawPointer,
+    pos: Vec2,
+    size: Vec2,
+    cond: WindowCond,
+) -> Result<void, ImGuiError> {
+    if size.x <= 0.0 || size.y <= 0.0 {
+        return Result.Err(ImGuiError.InvalidArgument);
+    }
+    const cond_code: i32 = match cond {
+        WindowCond.Always => raw.COND_ALWAYS,
+        WindowCond.FirstUseEver => raw.COND_FIRST_USE_EVER,
+    };
+    // SAFETY: `ctx` is inside an active frame and `RawVec2` matches `ImVec2`.
+    unsafe {
+        try map_raw_void(raw.set_current_context(ctx));
+        try map_raw_void(raw.set_next_window_pos(raw.RawVec2 { x: pos.x, y: pos.y }, cond_code));
+        return map_raw_void(
+            raw.set_next_window_size(raw.RawVec2 { x: size.x, y: size.y }, cond_code),
+        );
+    }
+}
+
+private fn begin_window_for_context<'a>(
+    lease: Slice<'a>,
+    ctx: RawPointer,
+    title: Text,
+) -> Result<Window<'a>, ImGuiError> {
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    var title_buf = try alloc_c_string(&heap, title);
+    defer intrinsic.mem.release(move title_buf);
+
+    // SAFETY: `ctx` is inside an active frame and `title_buf` is NUL-terminated UTF-8.
+    unsafe {
+        try map_raw_void(raw.set_current_context(ctx));
+        const visible = try map_raw_bool(raw.begin(intrinsic.mem.raw(&mut title_buf)));
+        return Result.Ok(Window::<'a> {
+            lease,
+            handle: ctx,
+            visible,
+        });
+    }
+}
+
+private fn show_demo_for_context(ctx: RawPointer, open: &mut bool) -> Result<void, ImGuiError> {
+    if !*open {
+        return Result.Ok;
+    }
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    var open_buf = try alloc_slot(&heap, intrinsic.mem.size_of(bool));
+    defer intrinsic.mem.release(move open_buf);
+    write_bool_slot(&mut open_buf, *open);
+
+    // SAFETY: `ctx` is inside an active frame and `open_buf` holds an aligned C++ `bool`.
+    unsafe {
+        try map_raw_void(raw.set_current_context(ctx));
+        try map_raw_void(raw.show_demo_window(intrinsic.mem.raw(&mut open_buf)));
+    }
+    *open = read_bool_slot(&mut open_buf);
+    return Result.Ok;
 }
 
 impl Context {
     pub fn version_num() -> i32 {
-        // SAFETY: `imgui_shim_version_num` reads `IMGUI_VERSION_NUM` with no context preconditions.
-        unsafe {
-            return imgui_shim_version_num();
-        }
+        return raw.VERSION_NUM;
     }
 
     pub fn create() -> Result<Context,
     ImGuiError> {
-        var heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move heap);
-        var status_buf = try alloc_i32_slot(&heap);
-        defer intrinsic.mem.release(move status_buf);
-
-        // SAFETY: `status_buf` is an aligned `i32` output slot for `imgui_shim_create_context`.
+        // SAFETY: Direct Dear ImGui initialization sets `IniFilename = nullptr` and starts `imgui_impl_null`.
         unsafe {
-            const handle = imgui_shim_create_context(intrinsic.mem.raw(&mut status_buf));
+            const handle = try map_raw_ptr(raw.create_context());
             if intrinsic.mem.raw_addr(handle) == 0 {
-                const status = read_i32_slot(&mut status_buf);
-                match map_status(status) {
-                    Result.Err(err) => { return Result.Err(err); }
-                    Result.Ok => { return Result.Err(ImGuiError.ContextCreationFailed); }
+                return Result.Err(ImGuiError.ContextCreationFailed);
+            }
+            match map_raw_void(raw.set_current_context(handle)) {
+                Result.Ok => {
                 }
+                Result.Err(err) => {
+                    _ = raw.destroy_context(handle);
+                    return Result.Err(err);
+                }
+            }
+            var io = match map_raw_io(raw.get_io()) {
+                Result.Ok(v) => v,
+                Result.Err(err) => {
+                    _ = raw.destroy_context(handle);
+                    return Result.Err(err);
+                }
+            };
+            raw.RawIo_set_IniFilename(&mut io, intrinsic.mem.raw_from_addr(0));
+            match map_raw_void(raw.style_colors_dark()) {
+                Result.Ok => {
+                }
+                Result.Err(err) => {
+                    _ = raw.destroy_context(handle);
+                    return Result.Err(err);
+                }
+            }
+            const ok = match map_null_bool(null_backend.init()) {
+                Result.Ok(v) => v,
+                Result.Err(err) => {
+                    _ = raw.destroy_context(handle);
+                    return Result.Err(err);
+                }
+            };
+            if !ok {
+                _ = raw.destroy_context(handle);
+                return Result.Err(ImGuiError.AllocationFailure);
             }
             return Result.Ok(Context { handle, lock: [b'C'] });
         }
@@ -247,28 +449,25 @@ impl Context {
     pub fn destroy(ctx: Context) -> void {
         // SAFETY: `ctx.handle` is owned exclusively by this `Context` and destroyed once.
         unsafe {
-            imgui_shim_destroy_context(ctx.handle);
+            _ = raw.set_current_context(ctx.handle);
+            _ = null_backend.shutdown();
+            _ = raw.destroy_context(ctx.handle);
             intrinsic.ownership.assume_released(move ctx);
         }
     }
 
     pub fn set_theme(ctx: &mut Context, theme: Theme) -> Result<void,
     ImGuiError> {
-        const code = match theme {
-            Theme.Dark => THEME_DARK_CODE,
-            Theme.Light => THEME_LIGHT_CODE,
-        };
-        // SAFETY: `(*ctx).handle` is a live `ImGuiContext *` owned on this thread.
-        unsafe {
-            return map_status(imgui_shim_set_theme((*ctx).handle, code));
-        }
+        return set_theme_for_context((*ctx).handle, theme);
     }
 
     pub fn add_mouse_pos(ctx: &mut Context, pos: Vec2) -> Result<void,
     ImGuiError> {
         // SAFETY: `(*ctx).handle` is a live `ImGuiContext *` owned on this thread.
         unsafe {
-            return map_status(imgui_shim_add_mouse_pos((*ctx).handle, pos.x, pos.y));
+            try map_raw_void(raw.set_current_context((*ctx).handle));
+            var io = try map_raw_io(raw.get_io());
+            return map_raw_void(raw.RawIo_AddMousePosEvent(&mut io, pos.x, pos.y));
         }
     }
 
@@ -283,13 +482,15 @@ impl Context {
             MouseButton.Right => MOUSE_RIGHT_CODE,
             MouseButton.Middle => MOUSE_MIDDLE_CODE,
         };
-        const down: i32 = match action {
-            ButtonAction.Press => 1,
-            ButtonAction.Release => 0,
+        const down = match action {
+            ButtonAction.Press => true,
+            ButtonAction.Release => false,
         };
         // SAFETY: `(*ctx).handle` is a live `ImGuiContext *` owned on this thread.
         unsafe {
-            return map_status(imgui_shim_add_mouse_button((*ctx).handle, btn, down));
+            try map_raw_void(raw.set_current_context((*ctx).handle));
+            var io = try map_raw_io(raw.get_io());
+            return map_raw_void(raw.RawIo_AddMouseButtonEvent(&mut io, btn, down));
         }
     }
 
@@ -311,7 +512,12 @@ impl Context {
         const handle = (*ctx).handle;
         // SAFETY: `handle` is live and `Frame<'ctx>` keeps `&'ctx mut Context` borrowed until `render` or `discard`.
         unsafe {
-            try map_status(imgui_shim_new_frame(handle, width, height, dt));
+            try map_raw_void(raw.set_current_context(handle));
+            try map_null_void(null_backend.new_frame());
+            var io = try map_raw_io(raw.get_io());
+            raw.RawIo_set_DisplaySize(&mut io, raw.RawVec2 { x: width, y: height });
+            raw.RawIo_set_DeltaTime(&mut io, dt);
+            try map_raw_void(raw.new_frame());
         }
         return Result.Ok(Frame::<'ctx> {
             lease,
@@ -328,18 +534,32 @@ impl Context {
     ImGuiError> {
         var heap = intrinsic.mem.heap();
         defer intrinsic.mem.end(move heap);
-        var status_buf = try alloc_i32_slot(&heap);
-        defer intrinsic.mem.release(move status_buf);
-        // SAFETY: `(*ctx).handle` is live and `imgui_shim_get_draw_vertex` bounds-checks draw list indices.
+        var vert_buf = try alloc_slot(&heap, intrinsic.mem.size_of(raw.RawDrawVertex));
+        defer intrinsic.mem.release(move vert_buf);
+
+        // SAFETY: `(*ctx).handle` is live and `host.draw_vertex_at` bounds-checks draw list indices before writing `vert_buf`.
         unsafe {
-            const v = imgui_shim_get_draw_vertex(
-                (*ctx).handle,
+            try map_raw_void(raw.set_current_context((*ctx).handle));
+            const dd_ptr = try map_raw_ptr(raw.get_draw_data());
+            const found = host.draw_vertex_at(
+                dd_ptr,
                 list_index,
                 vertex_index,
-                intrinsic.mem.raw(&mut status_buf),
+                intrinsic.mem.raw(&mut vert_buf),
             );
-            try map_status(read_i32_slot(&mut status_buf));
-            return Result.Ok(v);
+            if !found {
+                return Result.Err(ImGuiError.OutOfRange);
+            }
+            const ptr = intrinsic.mem.raw_ptr_from_raw(
+                raw.RawDrawVertex,
+                intrinsic.mem.raw(&mut vert_buf),
+            );
+            const raw_v = intrinsic.mem.raw_ptr_read(ptr);
+            return Result.Ok(DrawVertex {
+                pos: Vec2 { x: raw_v.pos.x, y: raw_v.pos.y },
+                uv: Vec2 { x: raw_v.uv.x, y: raw_v.uv.y },
+                col: raw_v.col,
+            });
         }
     }
 }
@@ -353,15 +573,28 @@ impl<'frame> Window<'frame> {
     ImGuiError> {
         const bytes = intrinsic.text.bytes(text);
         const len = intrinsic.mem.len(bytes);
-        const empty_sentinel = b" ";
-        const view = if len == 0 {
-            empty_sentinel
-        } else {
-            bytes
+        if len == 0 {
+            const empty = b" ";
+            // SAFETY: `[p, p)` is a valid empty non-null pointer range for `TextUnformatted`.
+            unsafe {
+                try map_raw_void(raw.set_current_context((*win).handle));
+                const p = intrinsic.mem.raw_slice(empty);
+                return map_raw_void(raw.text_unformatted(p, p));
+            }
+        }
+        const signed_len = match intrinsic.num.exact(isize, len) {
+            Option.Some(v) => v,
+            Option.None => { return Result.Err(ImGuiError.InvalidArgument); }
         };
-        // SAFETY: `view` stays live synchronously during `imgui_shim_text`.
+        // SAFETY: `bytes` stays live synchronously during `ImGui::TextUnformatted(begin, begin + len)`.
         unsafe {
-            return map_status(imgui_shim_text((*win).handle, intrinsic.mem.raw_slice(view), len));
+            try map_raw_void(raw.set_current_context((*win).handle));
+            const begin_ptr = intrinsic.mem.slice_as_raw_ptr(u8, bytes);
+            const end_ptr = intrinsic.mem.raw_ptr_offset(begin_ptr, signed_len);
+            return map_raw_void(raw.text_unformatted(
+                intrinsic.mem.raw_ptr_to_raw(begin_ptr),
+                intrinsic.mem.raw_ptr_to_raw(end_ptr),
+            ));
         }
     }
 
@@ -369,7 +602,30 @@ impl<'frame> Window<'frame> {
     ImGuiError> {
         // SAFETY: `(*win).handle` is inside an active `Begin`/`End` window scope.
         unsafe {
-            return map_status(imgui_shim_separator((*win).handle));
+            try map_raw_void(raw.set_current_context((*win).handle));
+            return map_raw_void(raw.separator());
+        }
+    }
+
+    pub fn same_line(win: &mut Window<'frame>) -> Result<void,
+    ImGuiError> {
+        // SAFETY: `(*win).handle` is inside an active `Begin`/`End` window scope.
+        unsafe {
+            try map_raw_void(raw.set_current_context((*win).handle));
+            return map_raw_void(raw.same_line());
+        }
+    }
+
+    pub fn progress_bar(
+        win: &mut Window<'frame>,
+        fraction: f32,
+        size: Vec2,
+    ) -> Result<void,
+    ImGuiError> {
+        // SAFETY: `(*win).handle` is inside an active `Begin`/`End` window scope.
+        unsafe {
+            try map_raw_void(raw.set_current_context((*win).handle));
+            return map_raw_void(raw.progress_bar(fraction, raw.RawVec2 { x: size.x, y: size.y }));
         }
     }
 
@@ -379,27 +635,18 @@ impl<'frame> Window<'frame> {
         size: Vec2,
     ) -> Result<bool,
     ImGuiError> {
-        const bytes = intrinsic.text.bytes(label);
-        const len = intrinsic.mem.len(bytes);
-        if len == 0 {
-            return Result.Err(ImGuiError.InvalidArgument);
-        }
         var heap = intrinsic.mem.heap();
         defer intrinsic.mem.end(move heap);
-        var clicked_buf = try alloc_i32_slot(&heap);
-        defer intrinsic.mem.release(move clicked_buf);
-        // SAFETY: `bytes` stays live during `imgui_shim_button` and `clicked_buf` holds an aligned `i32`.
+        var label_buf = try alloc_c_string(&heap, label);
+        defer intrinsic.mem.release(move label_buf);
+        // SAFETY: `label_buf` holds a NUL-terminated label inside an active window scope.
         unsafe {
-            const rc = imgui_shim_button(
-                (*win).handle,
-                intrinsic.mem.raw_slice(bytes),
-                len,
-                size,
-                intrinsic.mem.raw(&mut clicked_buf),
-            );
-            try map_status(rc);
+            try map_raw_void(raw.set_current_context((*win).handle));
+            return map_raw_bool(raw.button(
+                intrinsic.mem.raw(&mut label_buf),
+                raw.RawVec2 { x: size.x, y: size.y },
+            ));
         }
-        return Result.Ok(read_i32_slot(&mut clicked_buf) != 0);
     }
 
     pub fn checkbox(
@@ -408,37 +655,25 @@ impl<'frame> Window<'frame> {
         checked: &mut bool,
     ) -> Result<bool,
     ImGuiError> {
-        const bytes = intrinsic.text.bytes(label);
-        const len = intrinsic.mem.len(bytes);
-        if len == 0 {
-            return Result.Err(ImGuiError.InvalidArgument);
-        }
+        var label_heap = intrinsic.mem.heap();
+        defer intrinsic.mem.end(move label_heap);
+        var label_buf = try alloc_c_string(&label_heap, label);
+        defer intrinsic.mem.release(move label_buf);
         var val_heap = intrinsic.mem.heap();
         defer intrinsic.mem.end(move val_heap);
-        var val_buf = try alloc_i32_slot(&val_heap);
+        var val_buf = try alloc_slot(&val_heap, intrinsic.mem.size_of(bool));
         defer intrinsic.mem.release(move val_buf);
-        var changed_heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move changed_heap);
-        var changed_buf = try alloc_i32_slot(&changed_heap);
-        defer intrinsic.mem.release(move changed_buf);
-        write_i32_slot(&mut val_buf, if *checked {
-            1
-        } else {
-            0
-        });
-        // SAFETY: `val_buf` and `changed_buf` are separate aligned `i32` slots valid across `imgui_shim_checkbox`.
+        write_bool_slot(&mut val_buf, *checked);
+        // SAFETY: `label_buf` is NUL-terminated and `val_buf` holds an aligned C++ `bool` for `Checkbox`.
         unsafe {
-            const rc = imgui_shim_checkbox(
-                (*win).handle,
-                intrinsic.mem.raw_slice(bytes),
-                len,
+            try map_raw_void(raw.set_current_context((*win).handle));
+            const changed = try map_raw_bool(raw.checkbox(
+                intrinsic.mem.raw(&mut label_buf),
                 intrinsic.mem.raw(&mut val_buf),
-                intrinsic.mem.raw(&mut changed_buf),
-            );
-            try map_status(rc);
+            ));
+            *checked = read_bool_slot(&mut val_buf);
+            return Result.Ok(changed);
         }
-        *checked = read_i32_slot(&mut val_buf) != 0;
-        return Result.Ok(read_i32_slot(&mut changed_buf) != 0);
     }
 
     pub fn slider_f32(
@@ -449,48 +684,78 @@ impl<'frame> Window<'frame> {
         max: f32,
     ) -> Result<bool,
     ImGuiError> {
-        const bytes = intrinsic.text.bytes(label);
-        const len = intrinsic.mem.len(bytes);
-        if len == 0 || min >= max {
+        if min >= max {
             return Result.Err(ImGuiError.InvalidArgument);
         }
+        var label_heap = intrinsic.mem.heap();
+        defer intrinsic.mem.end(move label_heap);
+        var label_buf = try alloc_c_string(&label_heap, label);
+        defer intrinsic.mem.release(move label_buf);
         var val_heap = intrinsic.mem.heap();
         defer intrinsic.mem.end(move val_heap);
-        var val_buf = try alloc_f32_slot(&val_heap);
+        var val_buf = try alloc_slot(&val_heap, intrinsic.mem.size_of(f32));
         defer intrinsic.mem.release(move val_buf);
-        var changed_heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move changed_heap);
-        var changed_buf = try alloc_i32_slot(&changed_heap);
-        defer intrinsic.mem.release(move changed_buf);
-        write_f32_slot(&mut val_buf, *value);
-        // SAFETY: `val_buf` (`f32`) and `changed_buf` (`i32`) stay valid during `imgui_shim_slider_f32`.
+        write_f32_at(&mut val_buf, 0, *value);
+        // SAFETY: `label_buf` is NUL-terminated and `val_buf` holds an aligned `float` for `SliderFloat`.
         unsafe {
-            const rc = imgui_shim_slider_f32(
-                (*win).handle,
-                intrinsic.mem.raw_slice(bytes),
-                len,
+            try map_raw_void(raw.set_current_context((*win).handle));
+            const changed = try map_raw_bool(raw.slider_float(
+                intrinsic.mem.raw(&mut label_buf),
                 intrinsic.mem.raw(&mut val_buf),
                 min,
                 max,
-                intrinsic.mem.raw(&mut changed_buf),
-            );
-            try map_status(rc);
+            ));
+            *value = read_f32_at(&mut val_buf, 0);
+            return Result.Ok(changed);
         }
-        *value = read_f32_slot(&mut val_buf);
-        return Result.Ok(read_i32_slot(&mut changed_buf) != 0);
+    }
+
+    pub fn color_edit3(
+        win: &mut Window<'frame>,
+        label: Text,
+        color: &mut Color4,
+    ) -> Result<bool,
+    ImGuiError> {
+        var label_heap = intrinsic.mem.heap();
+        defer intrinsic.mem.end(move label_heap);
+        var label_buf = try alloc_c_string(&label_heap, label);
+        defer intrinsic.mem.release(move label_buf);
+        const slot_bytes = match intrinsic.num.checked_mul(intrinsic.mem.size_of(f32), 3) {
+            Option.Some(s) => s,
+            Option.None => { return Result.Err(ImGuiError.AllocationFailure); }
+        };
+        var rgb_heap = intrinsic.mem.heap();
+        defer intrinsic.mem.end(move rgb_heap);
+        var rgb_buf = try alloc_slot(&rgb_heap, slot_bytes);
+        defer intrinsic.mem.release(move rgb_buf);
+        write_f32_at(&mut rgb_buf, 0, (*color).r);
+        write_f32_at(&mut rgb_buf, 1, (*color).g);
+        write_f32_at(&mut rgb_buf, 2, (*color).b);
+        // SAFETY: `label_buf` is NUL-terminated and `rgb_buf` holds three contiguous `float`s for `ColorEdit3`.
+        unsafe {
+            try map_raw_void(raw.set_current_context((*win).handle));
+            const changed = try map_raw_bool(raw.color_edit3(
+                intrinsic.mem.raw(&mut label_buf),
+                intrinsic.mem.raw(&mut rgb_buf),
+            ));
+            (*color).r = read_f32_at(&mut rgb_buf, 0);
+            (*color).g = read_f32_at(&mut rgb_buf, 1);
+            (*color).b = read_f32_at(&mut rgb_buf, 2);
+            return Result.Ok(changed);
+        }
     }
 
     pub fn last_item_rect(win: &Window<'frame>) -> Result<Rect,
     ImGuiError> {
-        var heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move heap);
-        var status_buf = try alloc_i32_slot(&heap);
-        defer intrinsic.mem.release(move status_buf);
         // SAFETY: `(*win).handle` is inside an active window with a previous widget item.
         unsafe {
-            const r = imgui_shim_last_item_rect((*win).handle, intrinsic.mem.raw(&mut status_buf));
-            try map_status(read_i32_slot(&mut status_buf));
-            return Result.Ok(r);
+            try map_raw_void(raw.set_current_context((*win).handle));
+            const mn = try map_raw_vec2(raw.get_item_rect_min());
+            const mx = try map_raw_vec2(raw.get_item_rect_max());
+            return Result.Ok(Rect {
+                min: Vec2 { x: mn.x, y: mn.y },
+                max: Vec2 { x: mx.x, y: mx.y },
+            });
         }
     }
 
@@ -498,9 +763,10 @@ impl<'frame> Window<'frame> {
     ImGuiError> {
         // SAFETY: Dear ImGui requires `ImGui::End()` unconditionally for every `ImGui::Begin()`, even when collapsed.
         unsafe {
-            const rc = imgui_shim_end_window(win.handle);
+            const handle = win.handle;
             intrinsic.ownership.assume_released(move win);
-            return map_status(rc);
+            try map_raw_void(raw.set_current_context(handle));
+            return map_raw_void(raw.end());
         }
     }
 }
@@ -512,10 +778,17 @@ impl<'ctx> Frame<'ctx> {
         size: Vec2,
     ) -> Result<void,
     ImGuiError> {
-        // SAFETY: `(*frame).handle` is inside an active `ImGui::NewFrame` on this thread.
-        unsafe {
-            return map_status(imgui_shim_set_next_window((*frame).handle, pos, size));
-        }
+        return set_next_window_for_context((*frame).handle, pos, size, WindowCond.Always);
+    }
+
+    pub fn set_next_window_cond(
+        frame: &mut Frame<'ctx>,
+        pos: Vec2,
+        size: Vec2,
+        cond: WindowCond,
+    ) -> Result<void,
+    ImGuiError> {
+        return set_next_window_for_context((*frame).handle, pos, size, cond);
     }
 
     pub fn begin_window<'a>(
@@ -523,77 +796,198 @@ impl<'ctx> Frame<'ctx> {
         title: Text,
     ) -> Result<Window<'a>,
     ImGuiError> {
-        const bytes = intrinsic.text.bytes(title);
-        const len = intrinsic.mem.len(bytes);
-        if len == 0 {
-            return Result.Err(ImGuiError.InvalidArgument);
-        }
         const lock_text = match intrinsic.text.validate(&(*frame).lock) {
             Result.Ok(t) => t,
             Result.Err(_) => { return Result.Err(ImGuiError.InvalidArgument); }
         };
         const lease = intrinsic.text.bytes(lock_text);
-        const handle = (*frame).handle;
+        return begin_window_for_context(lease, (*frame).handle, title);
+    }
 
-        var heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move heap);
-        var visible_buf = try alloc_i32_slot(&heap);
-        defer intrinsic.mem.release(move visible_buf);
-
-        // SAFETY: `title` bytes stay valid during `imgui_shim_begin_window` and `visible_buf` holds an aligned `i32`.
-        unsafe {
-            const rc = imgui_shim_begin_window(
-                handle,
-                intrinsic.mem.raw_slice(bytes),
-                len,
-                intrinsic.mem.raw(&mut visible_buf),
-            );
-            try map_status(rc);
-        }
-        const visible = read_i32_slot(&mut visible_buf) != 0;
-        return Result.Ok(Window::<'a> {
-            lease,
-            handle,
-            visible,
-        });
+    pub fn show_demo_window(frame: &mut Frame<'ctx>, open: &mut bool) -> Result<void,
+    ImGuiError> {
+        return show_demo_for_context((*frame).handle, open);
     }
 
     pub fn render(frame: Frame<'ctx>) -> Result<DrawStats,
     ImGuiError> {
-        var heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move heap);
-        var status_buf = match alloc_i32_slot(&heap) {
-            Result.Ok(b) => move b,
-            Result.Err(err) => {
-                Frame.discard(move frame);
-                return Result.Err(err);
-            }
-        };
-        defer intrinsic.mem.release(move status_buf);
-
-        var stats = DrawStats {
-            valid: 0,
-            cmd_list_count: 0,
-            total_vtx_count: 0,
-            total_idx_count: 0,
-            display_size: Vec2 { x: 0.0, y: 0.0 },
-        };
-        var status: i32 = STATUS_OK;
+        const handle = frame.handle;
         // SAFETY: `frame` is consumed once, finalizing the active Dear ImGui frame with `ImGui::Render()`.
         unsafe {
-            stats = imgui_shim_render(frame.handle, intrinsic.mem.raw(&mut status_buf));
-            status = read_i32_slot(&mut status_buf);
             intrinsic.ownership.assume_released(move frame);
+            try map_raw_void(raw.set_current_context(handle));
+            try map_raw_void(raw.render());
+            const dd_ptr = try map_raw_ptr(raw.get_draw_data());
+            if intrinsic.mem.raw_addr(dd_ptr) == 0 {
+                return Result.Ok(DrawStats {
+                    valid: 0,
+                    cmd_list_count: 0,
+                    total_vtx_count: 0,
+                    total_idx_count: 0,
+                    display_size: Vec2 { x: 0.0, y: 0.0 },
+                });
+            }
+            try map_null_void(null_backend.render_draw_data(dd_ptr));
+            const dd = raw.RawDrawData { raw: dd_ptr };
+            const valid: i32 = if raw.RawDrawData_Valid(&dd) {
+                1
+            } else {
+                0
+            };
+            const ds = raw.RawDrawData_DisplaySize(&dd);
+            return Result.Ok(DrawStats {
+                valid,
+                cmd_list_count: raw.RawDrawData_CmdListsCount(&dd),
+                total_vtx_count: raw.RawDrawData_TotalVtxCount(&dd),
+                total_idx_count: raw.RawDrawData_TotalIdxCount(&dd),
+                display_size: Vec2 { x: ds.x, y: ds.y },
+            });
         }
-        try map_status(status);
-        return Result.Ok(stats);
     }
 
     pub fn discard(frame: Frame<'ctx>) -> void {
         // SAFETY: `frame` is consumed once via `ImGui::EndFrame()`.
         unsafe {
-            _ = imgui_shim_end_frame_discard(frame.handle);
+            const handle = frame.handle;
             intrinsic.ownership.assume_released(move frame);
+            _ = raw.set_current_context(handle);
+            _ = raw.end_frame();
         }
+    }
+}
+
+impl GuiApp {
+    pub fn create(title: Text, width: i32, height: i32) -> Result<GuiApp,
+    ImGuiError> {
+        // SAFETY: `RawGuiHost` owns the Win32 window, D3D11 device/swapchain, and Dear ImGui context.
+        unsafe {
+            match host.RawGuiHost(title, width, height) {
+                Result.Ok(raw_host) => {
+                    return Result.Ok(GuiApp { raw: move raw_host, lock: [b'G'] });
+                }
+                Result.Err(err) => { return Result.Err(map_host_error(err)); }
+            }
+        }
+    }
+
+    pub fn destroy(app: GuiApp) -> void {
+        const raw_host = move app.raw;
+        // SAFETY: `raw_host` is moved out linearly and destroyed once via C++ `delete`.
+        unsafe {
+            host.destroy(move raw_host);
+        }
+        return;
+    }
+
+    pub fn set_theme(app: &mut GuiApp, theme: Theme) -> Result<void,
+    ImGuiError> {
+        // SAFETY: `(*app).raw` owns a live `ImGuiContext *` for the window lifetime.
+        unsafe {
+            const ctx = host.RawGuiHost_context(&(*app).raw);
+            return set_theme_for_context(ctx, theme);
+        }
+    }
+
+    pub fn framerate(app: &GuiApp) -> Result<f32,
+    ImGuiError> {
+        // SAFETY: Reading `io.Framerate` requires a live context held by `app`.
+        unsafe {
+            const ctx = host.RawGuiHost_context(&(*app).raw);
+            try map_raw_void(raw.set_current_context(ctx));
+            const io = try map_raw_io(raw.get_io());
+            return Result.Ok(raw.RawIo_Framerate(&io));
+        }
+    }
+
+    pub fn begin_frame<'app>(app: &'app mut GuiApp) -> Option<GuiFrame<'app>> {
+        const lock_text = match intrinsic.text.validate(&(*app).lock) {
+            Result.Ok(t) => t,
+            Result.Err(_) => { return Option.None; }
+        };
+        const lease = intrinsic.text.bytes(lock_text);
+        // SAFETY: `session` belongs to `app.raw` and `GuiFrame<'app>` keeps `&'app mut GuiApp` borrowed until `render_present` or `discard`.
+        unsafe {
+            var session = host.RawGuiHost_session(&mut (*app).raw);
+            if !host.HostSession_begin_frame(&mut session) {
+                return Option.None;
+            }
+            const handle = host.HostSession_context(&session);
+            if intrinsic.mem.raw_addr(handle) == 0 {
+                host.HostSession_end_frame_discard(&mut session);
+                return Option.None;
+            }
+            return Option.Some(GuiFrame::<'app> {
+                lease,
+                session,
+                handle,
+                lock: [b'G'],
+            });
+        }
+    }
+}
+
+impl<'app> GuiFrame<'app> {
+    pub fn set_next_window(
+        frame: &mut GuiFrame<'app>,
+        pos: Vec2,
+        size: Vec2,
+        cond: WindowCond,
+    ) -> Result<void,
+    ImGuiError> {
+        return set_next_window_for_context((*frame).handle, pos, size, cond);
+    }
+
+    pub fn begin_window<'a>(
+        frame: &'a mut GuiFrame<'a>,
+        title: Text,
+    ) -> Result<Window<'a>,
+    ImGuiError> {
+        const lock_text = match intrinsic.text.validate(&(*frame).lock) {
+            Result.Ok(t) => t,
+            Result.Err(_) => { return Result.Err(ImGuiError.InvalidArgument); }
+        };
+        const lease = intrinsic.text.bytes(lock_text);
+        return begin_window_for_context(lease, (*frame).handle, title);
+    }
+
+    pub fn show_demo_window(frame: &mut GuiFrame<'app>, open: &mut bool) -> Result<void,
+    ImGuiError> {
+        return show_demo_for_context((*frame).handle, open);
+    }
+
+    pub fn framerate(frame: &GuiFrame<'app>) -> Result<f32,
+    ImGuiError> {
+        // SAFETY: `(*frame).handle` is live for the duration of the active frame.
+        unsafe {
+            try map_raw_void(raw.set_current_context((*frame).handle));
+            const io = try map_raw_io(raw.get_io());
+            return Result.Ok(raw.RawIo_Framerate(&io));
+        }
+    }
+
+    pub fn render_present(frame: GuiFrame<'app>, clear_color: Color4) -> void {
+        var session = frame.session;
+        // SAFETY: `frame` is consumed once, rendering Dear ImGui draw lists to the DX11 swapchain.
+        unsafe {
+            intrinsic.ownership.assume_released(move frame);
+            host.HostSession_render_present(
+                &mut session,
+                clear_color.r,
+                clear_color.g,
+                clear_color.b,
+                clear_color.a,
+            );
+        }
+        return;
+    }
+
+    pub fn discard(frame: GuiFrame<'app>) -> void {
+        var session = frame.session;
+        // SAFETY: `frame` is consumed once via `ImGui::EndFrame()`.
+        unsafe {
+            intrinsic.ownership.assume_released(move frame);
+            host.HostSession_end_frame_discard(&mut session);
+        }
+        return;
     }
 }

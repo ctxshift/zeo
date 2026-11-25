@@ -3,9 +3,14 @@ description = "Fetch and verify pinned native sources"
 run = "python ../../scripts/fetch_vendor.py"
 
 [tasks.check]
-description = "Check the example"
+description = "Check the headless example"
 depends = ["fetch"]
 run = "python ../../scripts/zeo_example.py check"
+
+[tasks."check:gui"]
+description = "Check the Windows GUI example"
+depends = ["fetch"]
+run = "python ../../scripts/zeo_example.py check --target gui"
 
 [tasks.test]
 description = "Test the example"
@@ -13,14 +18,24 @@ depends = ["fetch"]
 run = "python ../../scripts/zeo_example.py test"
 
 [tasks.run]
-description = "Run the example"
+description = "Run the headless example"
 depends = ["fetch"]
 run = "python ../../scripts/zeo_example.py run"
 
+[tasks."run:gui"]
+description = "Run the Windows GUI example"
+depends = ["fetch"]
+run = "python ../../scripts/zeo_example.py run --target gui"
+
 [tasks.build]
-description = "Build the example"
+description = "Build the headless example"
 depends = ["fetch"]
 run = "python ../../scripts/zeo_example.py build"
+
+[tasks."build:gui"]
+description = "Build the Windows GUI example"
+depends = ["fetch"]
+run = "python ../../scripts/zeo_example.py build --target gui"
 
 [tasks.fmt]
 description = "Format the Zeo sources"

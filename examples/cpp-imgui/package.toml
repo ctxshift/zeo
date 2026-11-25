@@ -13,10 +13,15 @@ sources = [
     "src/vendor/imgui/imgui_draw.cpp",
     "src/vendor/imgui/imgui_tables.cpp",
     "src/vendor/imgui/imgui_widgets.cpp",
+    "src/vendor/imgui/imgui_demo.cpp",
     "src/vendor/imgui/imgui_impl_null.cpp",
-    "src/native/imgui_shim.cpp",
+    "src/native/imgui_host.cpp",
 ]
 
 [targets.app]
 kind = "executable"
 root-module = "app"
+
+[targets.gui]
+kind = "executable"
+root-module = "gui"

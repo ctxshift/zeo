@@ -274,3 +274,85 @@ test "validates invalid arguments and discards aborted frame cleanly" {
     Frame.discard(move frame);
     return Result.Ok;
 }
+
+private fn build_extended_frame<'ctx>(
+    frame: &mut Frame<'ctx>,
+    color: &mut Color4,
+) -> Result<void, i32> {
+    try expect_ok(
+        Frame.set_next_window_cond(
+            frame,
+            Vec2 { x: 16.0, y: 16.0 },
+            Vec2 { x: 320.0, y: 200.0 },
+            WindowCond.FirstUseEver,
+        ),
+        3,
+    );
+    var win = match Frame.begin_window(frame, "Extended Widgets") {
+        Result.Ok(w) => move w,
+        Result.Err(_) => { return Result.Err(4); }
+    };
+    defer {
+        _ = Window.end(move win);
+    }
+    match Window.button(&mut win, "First", Vec2 { x: 80.0, y: 0.0 }) {
+        Result.Ok(_) => {
+        }
+        Result.Err(_) => { return Result.Err(5); }
+    }
+    try expect_ok(Window.same_line(&mut win), 6);
+    match Window.button(&mut win, "Second", Vec2 { x: 80.0, y: 0.0 }) {
+        Result.Ok(_) => {
+        }
+        Result.Err(_) => { return Result.Err(7); }
+    }
+    try expect_ok(Window.progress_bar(&mut win, 0.5, Vec2 { x: -1.0, y: 0.0 }), 8);
+    match Window.color_edit3(&mut win, "Tint", color) {
+        Result.Ok(_) => {
+        }
+        Result.Err(_) => { return Result.Err(9); }
+    }
+    return Result.Ok;
+}
+
+test "direct cpp import supports same_line, progress_bar, color_edit3, and demo window" {
+    var ctx = match Context.create() {
+        Result.Ok(c) => move c,
+        Result.Err(_) => { return Result.Err(1); }
+    };
+    defer Context.destroy(move ctx);
+
+    var frame = match Context.begin_frame(&mut ctx, 1024.0, 768.0, 0.016) {
+        Result.Ok(f) => move f,
+        Result.Err(_) => { return Result.Err(2); }
+    };
+
+    var demo_open = true;
+    var color = Color4 { r: 0.25, g: 0.5, b: 0.75, a: 1.0 };
+
+    match build_extended_frame(&mut frame, &mut color) {
+        Result.Ok => {
+        }
+        Result.Err(code) => {
+            Frame.discard(move frame);
+            return Result.Err(code);
+        }
+    }
+
+    match Frame.show_demo_window(&mut frame, &mut demo_open) {
+        Result.Ok => {
+        }
+        Result.Err(_) => {
+            Frame.discard(move frame);
+            return Result.Err(10);
+        }
+    }
+
+    const stats = match Frame.render(move frame) {
+        Result.Ok(s) => s,
+        Result.Err(_) => { return Result.Err(11); }
+    };
+    try testing.expect(stats.valid == 1);
+    try testing.expect(stats.total_vtx_count > 100);
+    return Result.Ok;
+}
