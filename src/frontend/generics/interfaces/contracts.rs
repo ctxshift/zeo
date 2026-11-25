@@ -1,6 +1,6 @@
 use super::super::{
-    Diagnostic, Environment, Expansion, Implementation, Result, Token, Type, TypeExpr, TypeKind,
-    Visibility, literal, renamed, rewrite, syntax,
+    AssociatedConstant, Diagnostic, Environment, Expansion, Implementation, Result, Token, Type,
+    TypeExpr, TypeKind, Visibility, literal, renamed, rewrite, syntax,
 };
 use super::{constant_function, receiver_method};
 
@@ -85,8 +85,14 @@ impl Expansion {
                 .unit
                 .functions
                 .push(constant_function(&constant.name, &name, &constant.ty, None));
-            env.constants
-                .insert(format!("Self.{}", constant.name.text), (file, name));
+            env.constants.insert(
+                format!("Self.{}", constant.name.text),
+                AssociatedConstant {
+                    target: (file, name),
+                    ty: constant.ty.clone(),
+                    value: None,
+                },
+            );
         }
         for method in &contract.declaration.methods {
             let mut required = method.clone();

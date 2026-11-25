@@ -508,6 +508,7 @@ pub(super) fn contract_fingerprint(
         outlives: &'a [(crate::syntax::Token, crate::syntax::Token)],
         generics: &'a [crate::syntax::GenericParameter],
         signature_only: bool,
+        associated_constant: bool,
     }
     #[derive(Serialize)]
     struct InterfaceContract<'a> {
@@ -566,6 +567,7 @@ pub(super) fn contract_fingerprint(
         parameters: &'a [Type],
         result: Type,
         lifetimes: &'a super::lifetimes::Contract,
+        associated_constant_body: Option<&'a [crate::syntax::Statement]>,
         methods: Vec<MethodContract<'a>>,
     }
     #[derive(Serialize)]
@@ -626,6 +628,7 @@ pub(super) fn contract_fingerprint(
             outlives: &function.outlives,
             generics: &function.generics,
             signature_only: function.signature_only,
+            associated_constant: function.associated_constant,
         }
     }
     fn method_contract<'a>(
@@ -1104,6 +1107,7 @@ pub(super) fn contract_fingerprint(
             parameters: &signature.parameters,
             result: signature.result,
             lifetimes: &signature.lifetimes,
+            associated_constant_body: function.associated_constant.then_some(&function.body),
             methods: function
                 .methods
                 .iter()

@@ -26,6 +26,8 @@ pub struct Function {
     pub outlives: Vec<(Token, Token)>,
     pub generics: Vec<GenericParameter>,
     pub signature_only: bool,
+    #[serde(default)]
+    pub associated_constant: bool,
     pub methods: Vec<Method>,
     pub generator: Option<Expression>,
 }

@@ -4,6 +4,8 @@ use super::{
     Loop, Result, S, Statement, Token, Type, borrow, flow, liveness, places, syntax,
 };
 
+use super::comptime_values::ComptimeEval;
+
 impl Checker<'_> {
     fn liveness_ctx(&self) -> liveness::Context<'_> {
         liveness::Context {
@@ -22,8 +24,8 @@ impl Checker<'_> {
             return Ok(taken);
         }
         let checked = self.condition(condition)?;
-        match crate::constants::checked(&checked, &self.constant_values) {
-            Some(crate::constants::Data::Bool(taken)) => Ok(taken),
+        match self.eval_comptime_expr(&checked) {
+            ComptimeEval::Known(crate::constants::Data::Bool(taken)) => Ok(taken),
             _ => Err(Diagnostic::new(
                 condition.token.offset,
                 "comptime if requires a compile-time boolean condition",
@@ -261,8 +263,12 @@ impl Checker<'_> {
                         self.active_bindings.insert(id);
                     }
                     self.flow.initialize(id, &[], value.ty, self.types);
-                    if !*mutable && let Some(constant) = crate::constants::checked(&value, &self.constant_values) {
-                        self.constant_values.insert(id, constant);
+                    if !*mutable {
+                        match self.eval_comptime_expr(&value) {
+                            ComptimeEval::Known(constant) => { self.constant_values.insert(id, constant); }
+                            ComptimeEval::Abstract => { self.abstract_comptime_locals.insert(id); }
+                            ComptimeEval::Invalid => {}
+                        }
                     }
                     Statement::Local(id, value)
                 }

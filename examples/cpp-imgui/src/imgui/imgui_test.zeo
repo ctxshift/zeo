@@ -1,15 +1,27 @@
 use intrinsic;
 use testing;
 
-private fn error_variant(err: ImGuiError) -> Slice<'static> {
+private fn is_out_of_range(err: ImGuiError) -> bool {
     return match err {
-        ImGuiError.ContextCreationFailed => b"ContextCreationFailed",
-        ImGuiError.InvalidArgument => b"InvalidArgument",
-        ImGuiError.AllocationFailure => b"AllocationFailure",
-        ImGuiError.CppException => b"CppException",
-        ImGuiError.OutOfRange => b"OutOfRange",
-        ImGuiError.HostCreationFailed => b"HostCreationFailed",
-        ImGuiError.UnsupportedPlatform => b"UnsupportedPlatform",
+        ImGuiError.ContextCreationFailed => false,
+        ImGuiError.InvalidArgument => false,
+        ImGuiError.AllocationFailure => false,
+        ImGuiError.CppException => false,
+        ImGuiError.OutOfRange => true,
+        ImGuiError.HostCreationFailed => false,
+        ImGuiError.UnsupportedPlatform => false,
+    };
+}
+
+private fn is_invalid_argument(err: ImGuiError) -> bool {
+    return match err {
+        ImGuiError.ContextCreationFailed => false,
+        ImGuiError.InvalidArgument => true,
+        ImGuiError.AllocationFailure => false,
+        ImGuiError.CppException => false,
+        ImGuiError.OutOfRange => false,
+        ImGuiError.HostCreationFailed => false,
+        ImGuiError.UnsupportedPlatform => false,
     };
 }
 
@@ -156,7 +168,7 @@ test "renders headless frame and populates ImDrawData vertex buffers" {
     match Context.draw_vertex(&ctx, 999, 0) {
         Result.Ok(_) => { return Result.Err(15); }
         Result.Err(err) => {
-            if !intrinsic.mem.slices_equal(error_variant(err), b"OutOfRange") {
+            if !is_out_of_range(err) {
                 return Result.Err(16);
             }
         }
@@ -218,7 +230,7 @@ test "validates invalid arguments and discards aborted frame cleanly" {
             return Result.Err(2);
         }
         Result.Err(err) => {
-            if !intrinsic.mem.slices_equal(error_variant(err), b"InvalidArgument") {
+            if !is_invalid_argument(err) {
                 return Result.Err(3);
             }
         }
@@ -235,7 +247,7 @@ test "validates invalid arguments and discards aborted frame cleanly" {
             return Result.Err(5);
         }
         Result.Err(err) => {
-            if !intrinsic.mem.slices_equal(error_variant(err), b"InvalidArgument") {
+            if !is_invalid_argument(err) {
                 Frame.discard(move frame);
                 return Result.Err(6);
             }
@@ -257,7 +269,7 @@ test "validates invalid arguments and discards aborted frame cleanly" {
             return Result.Err(8);
         }
         Result.Err(err) => {
-            if !intrinsic.mem.slices_equal(error_variant(err), b"InvalidArgument") {
+            if !is_invalid_argument(err) {
                 _ = Window.end(move win);
                 Frame.discard(move frame);
                 return Result.Err(9);

@@ -27,6 +27,13 @@ struct Interface {
 }
 
 #[derive(Clone)]
+struct AssociatedConstant {
+    target: (usize, String),
+    ty: TypeExpr,
+    value: Option<Expression>,
+}
+
+#[derive(Clone)]
 struct Implementation {
     file: usize,
     interface: Option<usize>,
@@ -34,7 +41,7 @@ struct Implementation {
     methods: BTreeMap<String, (usize, String)>,
     types: BTreeMap<String, TypeExpr>,
     type_origins: BTreeMap<String, (usize, Token)>,
-    constants: BTreeMap<String, (usize, String)>,
+    constants: BTreeMap<String, AssociatedConstant>,
     method_visibilities: BTreeMap<String, Visibility>,
     candidates: Vec<syntax::Method>,
 }
@@ -47,7 +54,7 @@ struct Environment {
     value_types: BTreeMap<String, TypeExpr>,
     methods: BTreeMap<String, (usize, String)>,
     bounds: Vec<(Type, usize)>,
-    constants: BTreeMap<String, (usize, String)>,
+    constants: BTreeMap<String, AssociatedConstant>,
     ambiguous: HashSet<String>,
     candidates: Vec<syntax::Method>,
 }
@@ -78,6 +85,7 @@ struct Expansion {
     checking_types: HashSet<String>,
     specializations: HashMap<String, (usize, String)>,
     abstract_mode: bool,
+    abstract_comptime_params: crate::check::AbstractComptimeParams,
     bindings: HashMap<(usize, usize), crate::check::DispatchBinding>,
 }
 
@@ -286,6 +294,7 @@ impl Expansion {
             checking_types: HashSet::new(),
             specializations: HashMap::new(),
             abstract_mode: false,
+            abstract_comptime_params: HashMap::new(),
             bindings: HashMap::new(),
         };
         let builtin_token = |text: &str| Token {
@@ -329,6 +338,7 @@ impl Expansion {
                 outlives: Vec::new(),
                 generics: Vec::new(),
                 signature_only: true,
+                associated_constant: false,
                 methods: Vec::new(),
                 generator: None,
             }],
@@ -360,6 +370,7 @@ impl Expansion {
                 outlives: Vec::new(),
                 generics: Vec::new(),
                 signature_only: true,
+                associated_constant: false,
                 methods: Vec::new(),
                 generator: None,
             }],

@@ -1147,3 +1147,268 @@ fn make<'a>(heap: &'a HeapAllocator) -> Result<SmallCString<'a, 4>, TextError> {
         assert!(stderr.contains(message), "{source}\n{stderr}");
     }
 }
+
+#[test]
+fn small_c_string_evaluates_const_generic_capacities_after_specialization() {
+    let ws = Workspace::new("zeo-small-c-string-generic-expressions");
+    ws.run(
+        r#"
+interface Convert {
+    fn verify(heap: &HeapAllocator) -> Result<bool, TextError>;
+}
+
+struct Capacity<const N: usize> { marker: bool }
+
+impl<const N: usize> Convert for Capacity<N> {
+    fn verify(heap: &HeapAllocator) -> Result<bool, TextError> {
+        const inline_owner = try intrinsic.text.c_string_small(N - 1, heap, "ab");
+        defer intrinsic.text.release(move inline_owner);
+        const spilled = try intrinsic.text.c_string_small(N - 2, heap, "ab");
+        defer intrinsic.text.release(move spilled);
+        const divided = try intrinsic.text.c_string_small(N / 2, heap, "a");
+        defer intrinsic.text.release(move divided);
+        return Result.Ok(
+            intrinsic.mem.slices_equal(intrinsic.text.c_bytes(&inline_owner), b"ab\0")
+            && intrinsic.mem.slices_equal(intrinsic.text.c_bytes(&spilled), b"ab\0")
+            && intrinsic.mem.slices_equal(intrinsic.text.c_bytes(&divided), b"a\0")
+        );
+    }
+}
+
+fn verify_impl<T: Convert>(heap: &HeapAllocator) -> Result<bool, TextError> {
+    return T.verify(heap);
+}
+
+fn verify_function<const N: usize>(heap: &HeapAllocator) -> Result<bool, TextError> {
+    const INLINE: usize = N - 1;
+    const result: Result<SmallCString<INLINE>, TextError> = intrinsic.text.c_string_small(INLINE, heap, "ab");
+    const inline_owner = try move result;
+    defer intrinsic.text.release(move inline_owner);
+    const spilled = try intrinsic.text.c_string_small(comptime if N > 2 { N - 2 } else { 1 }, heap, "ab");
+    defer intrinsic.text.release(move spilled);
+    const divided = try intrinsic.text.c_string_small(N / 2, heap, "a");
+    defer intrinsic.text.release(move divided);
+    return Result.Ok(
+        intrinsic.mem.slices_equal(intrinsic.text.c_bytes(&inline_owner), b"ab\0")
+        && intrinsic.mem.slices_equal(intrinsic.text.c_bytes(&spilled), b"ab\0")
+        && intrinsic.mem.slices_equal(intrinsic.text.c_bytes(&divided), b"a\0")
+    );
+}
+
+fn exercise() -> Result<i32, TextError> {
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    if !(try verify_function::<comptime 4>(&heap)) { return Result.Ok(1); }
+    if !(try verify_impl::<Capacity<4>>(&heap)) { return Result.Ok(2); }
+    return Result.Ok(42);
+}
+
+fn main() -> i32 {
+    match exercise() { Result.Ok(code) => return code, Result.Err(_) => return 3, }
+}
+"#,
+        true,
+    );
+}
+
+#[test]
+fn small_c_string_rejects_invalid_generic_capacities() {
+    let ws = Workspace::new("zeo-small-c-string-invalid-generic-expressions");
+    for (capacity, specialize, message) in [
+        ("N - 1", true, "capacity must be at least 1"),
+        ("N - 2", true, "capacity must be a compile-time usize"),
+        ("N - N", false, "capacity must be at least 1"),
+        ("N * 0", false, "capacity must be at least 1"),
+        ("N / 0", false, "capacity must be a compile-time usize"),
+        (
+            "N + runtime_x",
+            false,
+            "capacity must be a compile-time usize",
+        ),
+    ] {
+        let main = if specialize {
+            r"
+fn main() -> i32 {
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    match convert::<comptime 1>(&heap, 0) {
+        Result.Ok => return 42,
+        Result.Err(_) => return 1,
+    }
+}
+"
+        } else {
+            "fn main() -> i32 { return 42; }"
+        };
+        let source = format!(
+            r#"
+fn convert<const N: usize>(heap: &HeapAllocator, runtime_x: usize) -> Result<void, TextError> {{
+    const owner = try intrinsic.text.c_string_small({capacity}, heap, "a");
+    intrinsic.text.release(move owner);
+    return Result.Ok();
+}}
+{main}
+"#
+        );
+        let result = ws.compile(&source, false, true);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && stderr.contains(message),
+            "{capacity}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn small_c_string_evaluates_associated_constants_in_types_and_calls() {
+    let ws = Workspace::new("zeo-small-c-string-associated-constants");
+    ws.run(
+        r#"
+interface Capacity {
+    const N: usize = 8;
+    fn make<'a>(heap: &'a HeapAllocator) -> Result<SmallCString<'a, Self.N>, TextError> {
+        return intrinsic.text.c_string_small(Self.N, heap, "abc");
+    }
+}
+impl Capacity for i32 { const N: usize = 4; }
+impl Capacity for i64 {
+    const N: usize = 5;
+    fn make<'a>(heap: &'a HeapAllocator) -> Result<SmallCString<'a, Self.N>, TextError> {
+        return intrinsic.text.c_string_small(heap, "abc");
+    }
+}
+
+fn explicit<'a, T: Capacity>(heap: &'a HeapAllocator) -> Result<SmallCString<'a, T.N>, TextError> {
+    return intrinsic.text.c_string_small(T.N, heap, "abc");
+}
+
+fn inferred<'a, T: Capacity>(heap: &'a HeapAllocator) -> Result<SmallCString<'a, T.N>, TextError> {
+    return intrinsic.text.c_string_small(heap, "abc");
+}
+
+fn verify<T: Capacity>(heap: &HeapAllocator) -> Result<bool, TextError> {
+    const CAP: usize = T.N;
+    const result: Result<SmallCString<CAP>, TextError> = intrinsic.text.c_string_small(CAP, heap, "abc");
+    const local = try move result;
+    defer intrinsic.text.release(move local);
+    const spilled = try intrinsic.text.c_string_small(T.N - 1, heap, "abc");
+    defer intrinsic.text.release(move spilled);
+    const conditional = try intrinsic.text.c_string_small(comptime if T.N > 2 { T.N - 2 } else { 1 }, heap, "abc");
+    defer intrinsic.text.release(move conditional);
+    const from_method = try T.make(heap);
+    defer intrinsic.text.release(move from_method);
+    return Result.Ok(
+        intrinsic.mem.slices_equal(intrinsic.text.c_bytes(&local), b"abc\0")
+        && intrinsic.mem.slices_equal(intrinsic.text.c_bytes(&spilled), b"abc\0")
+        && intrinsic.mem.slices_equal(intrinsic.text.c_bytes(&conditional), b"abc\0")
+        && intrinsic.mem.slices_equal(intrinsic.text.c_bytes(&from_method), b"abc\0")
+    );
+}
+
+fn exercise() -> Result<i32, TextError> {
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    const a: SmallCString<4> = try explicit::<i32>(&heap);
+    defer intrinsic.text.release(move a);
+    const b: SmallCString<4> = try inferred::<i32>(&heap);
+    defer intrinsic.text.release(move b);
+    if !intrinsic.mem.slices_equal(intrinsic.text.c_bytes(&a), b"abc\0") { return Result.Ok(1); }
+    if !intrinsic.mem.slices_equal(intrinsic.text.c_bytes(&b), b"abc\0") { return Result.Ok(2); }
+    if !(try verify::<i32>(&heap)) { return Result.Ok(3); }
+    if !(try verify::<i64>(&heap)) { return Result.Ok(5); }
+    return Result.Ok(42);
+}
+
+fn main() -> i32 {
+    match exercise() { Result.Ok(code) => return code, Result.Err(_) => return 4, }
+}
+"#,
+        true,
+    );
+}
+
+#[test]
+fn small_c_string_rejects_invalid_associated_capacities() {
+    let ws = Workspace::new("zeo-small-c-string-invalid-associated-constants");
+    for (interface, implementation, annotation, capacity, specialize, message) in [
+        (
+            "const BAD: i32 = 4;",
+            "",
+            "",
+            "T.BAD",
+            false,
+            "expected usize, found i32",
+        ),
+        (
+            "const BAD: i32 = 4;",
+            "",
+            ": Result<SmallCString<T.BAD>, TextError>",
+            "",
+            false,
+            "SmallCString capacity must have type usize",
+        ),
+        (
+            "const N: usize = 4;",
+            "const N: usize = 0;",
+            "",
+            "T.N",
+            true,
+            "capacity must be at least 1",
+        ),
+        (
+            "const N: usize = 4;",
+            "",
+            "",
+            "T.N - T.N",
+            false,
+            "capacity must be at least 1",
+        ),
+        (
+            "fn size() -> usize { return 4; }",
+            "",
+            "",
+            "T.size()",
+            false,
+            "capacity must be a compile-time usize",
+        ),
+    ] {
+        let argument = if capacity.is_empty() {
+            String::new()
+        } else {
+            format!("{capacity}, ")
+        };
+        let main = if specialize {
+            r"
+fn main() -> i32 {
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    match convert::<i32>(&heap) {
+        Result.Ok => return 42,
+        Result.Err(_) => return 1,
+    }
+}
+"
+        } else {
+            "fn main() -> i32 { return 42; }"
+        };
+        let source = format!(
+            r#"
+interface Capacity {{ {interface} }}
+impl Capacity for i32 {{ {implementation} }}
+fn convert<T: Capacity>(heap: &HeapAllocator) -> Result<void, TextError> {{
+    const result{annotation} = intrinsic.text.c_string_small({argument}heap, "a");
+    const owner = try move result;
+    intrinsic.text.release(move owner);
+    return Result.Ok();
+}}
+{main}
+"#
+        );
+        let result = ws.compile(&source, false, true);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && stderr.contains(message),
+            "{capacity}{annotation}: {stderr}"
+        );
+    }
+}

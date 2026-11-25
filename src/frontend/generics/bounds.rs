@@ -162,6 +162,7 @@ impl Expansion {
                 let is_value_or_lifetime = |item: &TypeExpr| {
                     matches!(item.kind, TypeKind::Name)
                         && (item.token.text.starts_with('\'')
+                            || env.constants.contains_key(&item.token.text)
                             || env.values.contains_key(&item.token.text)
                             || env.value_types.contains_key(&item.token.text)
                             || matches!(item.token.text.as_str(), "true" | "false")
@@ -246,7 +247,12 @@ impl Expansion {
                         P::Type(param_name, bounds) => {
                             let mut arg_copy = argument.clone();
                             if self.abstract_mode {
-                                rewrite::substitute_abstract_values_in(&mut arg_copy, env);
+                                rewrite::substitute_abstract_values_in(
+                                    &mut arg_copy,
+                                    env,
+                                    &self.project,
+                                    file,
+                                );
                             }
                             let arg_ty = self.types.resolve(&self.project, file, &arg_copy)?;
                             if arg_ty == Type::Void || self.types.contains_result(arg_ty) {
@@ -379,7 +385,7 @@ impl Expansion {
         if instantiate_impls {
             let mut expr_copy = expr.clone();
             if self.abstract_mode {
-                rewrite::substitute_abstract_values_in(&mut expr_copy, env);
+                rewrite::substitute_abstract_values_in(&mut expr_copy, env, &self.project, file);
             }
             if let Ok(resolved) = self.types.resolve(&self.project, file, &expr_copy) {
                 self.ensure_all_matching_implementations(resolved, env, Some(&expr_copy))?;

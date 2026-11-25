@@ -29,33 +29,52 @@ fn dummy_comptime_value(ty: &TypeExpr) -> String {
     }
 }
 
-pub(super) fn substitute_abstract_values_in(value: &mut TypeExpr, env: &Environment) {
+pub(super) fn substitute_abstract_values_in(
+    value: &mut TypeExpr,
+    env: &Environment,
+    project: &Project,
+    file: usize,
+) {
     match &mut value.kind {
         TypeKind::Applied(values) => {
+            if is_small_c_string(project, file, &value.token)
+                && let Some(capacity) = values.last_mut()
+                && matches!(capacity.kind, TypeKind::Name)
+                && let Some(constant) = env.constants.get(&capacity.token.text)
+            {
+                capacity.token.text = dummy_comptime_value(&constant.ty);
+            }
             for arg in values {
                 if matches!(arg.kind, TypeKind::Name)
                     && let Some(expected_ty) = env.value_types.get(&arg.token.text)
                 {
                     arg.token.text = dummy_comptime_value(expected_ty);
                 } else {
-                    substitute_abstract_values_in(arg, env);
+                    substitute_abstract_values_in(arg, env, project, file);
                 }
             }
         }
         TypeKind::Tuple(values) => {
             for arg in values {
-                substitute_abstract_values_in(arg, env);
+                substitute_abstract_values_in(arg, env, project, file);
             }
         }
-        TypeKind::Reference { inner, .. } => substitute_abstract_values_in(inner, env),
+        TypeKind::Reference { inner, .. } => {
+            substitute_abstract_values_in(inner, env, project, file);
+        }
         TypeKind::Array(inner, size) => {
-            substitute_abstract_values_in(inner, env);
+            substitute_abstract_values_in(inner, env, project, file);
             if let Some(expected_ty) = env.value_types.get(&size.text) {
                 size.text = dummy_comptime_value(expected_ty);
             }
         }
         TypeKind::Name | TypeKind::Resolved(_) => {}
     }
+}
+
+fn is_small_c_string(project: &Project, file: usize, token: &syntax::Token) -> bool {
+    token.text == "SmallCString"
+        && crate::aggregate::Types::builtin_generic(project, file, &token.text)
 }
 
 fn ty_inner(
@@ -85,17 +104,27 @@ fn ty_inner(
     }
     match &mut value.kind {
         TypeKind::Applied(values) => {
-            if value.token.text == "SmallCString"
-                && crate::aggregate::Types::builtin_generic(project, file, &value.token.text)
-                && let Some(capacity) = values.last()
+            if is_small_c_string(project, file, &value.token)
+                && let Some(capacity) = values.last_mut()
                 && matches!(capacity.kind, TypeKind::Name)
-                && let Some(ty) = env.value_types.get(&capacity.token.text)
-                && ty.token.text != "usize"
             {
-                return Err(Diagnostic::new(
-                    capacity.token.offset,
-                    "SmallCString capacity must have type usize",
-                ));
+                let associated = env.constants.get(&capacity.token.text);
+                let declared = associated
+                    .map(|constant| &constant.ty)
+                    .or_else(|| env.value_types.get(&capacity.token.text));
+                if declared.is_some_and(|ty| ty.token.text != "usize") {
+                    return Err(Diagnostic::new(
+                        capacity.token.offset,
+                        "SmallCString capacity must have type usize",
+                    ));
+                }
+                if let Some(constant) = associated {
+                    if let Some(expression) = &constant.value {
+                        capacity.token.text.clone_from(&expression.token.text);
+                    } else if subst_abstract_values {
+                        capacity.token.text = dummy_comptime_value(&constant.ty);
+                    }
+                }
             }
             for arg in values {
                 if matches!(arg.kind, TypeKind::Name) {
@@ -149,6 +178,14 @@ pub(super) fn signature(
 }
 
 fn expr_mentions_value_param(expr: &Expression, env: &Environment) -> bool {
+    // Associated constant rewrites preserve the original token on the call.
+    if env
+        .constants
+        .get(&expr.token.text)
+        .is_some_and(|constant| constant.value.is_none())
+    {
+        return true;
+    }
     match &expr.kind {
         E::Name => env.value_types.contains_key(&expr.token.text),
         E::Not(inner)
@@ -196,11 +233,11 @@ fn expr_mentions_value_param(expr: &Expression, env: &Environment) -> bool {
     }
 }
 
-fn substitute_values(expr: &mut Expression, resolve: &impl Fn(&Expression) -> Option<Expression>) {
+fn substitute_env_values(expr: &mut Expression, env: &Environment) {
     match &mut expr.kind {
         E::Name => {
-            if let Some(val) = resolve(expr) {
-                *expr = val;
+            if let Some(val) = env.values.get(&expr.token.text) {
+                *expr = val.clone();
             }
         }
         E::Not(inner)
@@ -211,44 +248,44 @@ fn substitute_values(expr: &mut Expression, resolve: &impl Fn(&Expression) -> Op
         | E::Move(inner)
         | E::Borrow { inner, .. }
         | E::Repeat(inner, _)
-        | E::Field(inner, _) => substitute_values(inner, resolve),
+        | E::Field(inner, _) => substitute_env_values(inner, env),
         E::Binary(left, right)
         | E::BoundCompare { left, right, .. }
         | E::Assign(left, right)
         | E::CompoundAssign(left, right)
         | E::Index(left, right) => {
-            substitute_values(left, resolve);
-            substitute_values(right, resolve);
+            substitute_env_values(left, env);
+            substitute_env_values(right, env);
         }
         E::Call(callee, arguments) => {
-            substitute_values(callee, resolve);
+            substitute_env_values(callee, env);
             for arg in arguments {
-                substitute_values(arg, resolve);
+                substitute_env_values(arg, env);
             }
         }
         E::Tuple(values) | E::Array(values) | E::TupleRecord(_, values) => {
             for val in values {
-                substitute_values(val, resolve);
+                substitute_env_values(val, env);
             }
         }
         E::Record(_, fields) => {
             for (_, val) in fields {
-                substitute_values(val, resolve);
+                substitute_env_values(val, env);
             }
         }
         E::If {
             condition, yes, no, ..
         } => {
-            substitute_values(condition, resolve);
+            substitute_env_values(condition, env);
             if let Some(t) = &mut yes.tail {
-                substitute_values(t, resolve);
+                substitute_env_values(t, env);
             }
             if let Some(t) = &mut no.tail {
-                substitute_values(t, resolve);
+                substitute_env_values(t, env);
             }
         }
-        E::Match { value, .. } => substitute_values(value, resolve),
-        E::Specialize(callee, _) => substitute_values(callee, resolve),
+        E::Match { value, .. } => substitute_env_values(value, env),
+        E::Specialize(callee, _) => substitute_env_values(callee, env),
         E::Literal | E::Void | E::Type(_) => {}
     }
 }
@@ -264,9 +301,7 @@ impl Expansion {
             return crate::constants::try_eval_comptime_bool(&self.project, file, condition);
         }
         let mut substituted = condition.clone();
-        substitute_values(&mut substituted, &|expr| {
-            env.values.get(&expr.token.text).cloned()
-        });
+        substitute_env_values(&mut substituted, env);
         crate::constants::try_eval_comptime_bool(&self.project, file, &substituted)
     }
     pub(super) fn rewrite_ty(
@@ -278,7 +313,7 @@ impl Expansion {
         ty_preserving_abstract_values(value, env, &self.project, file)?;
         self.check_type_bounds(file, value, env)?;
         if self.abstract_mode {
-            substitute_abstract_values_in(value, env);
+            substitute_abstract_values_in(value, env, &self.project, file);
         }
         Ok(())
     }
@@ -625,20 +660,6 @@ impl Expansion {
                         &self.project.sources[file].imports,
                     )
                 });
-                if self.abstract_mode
-                    && intrinsic.as_deref() == Some("text.c_string_small")
-                    && crate::aggregate::Types::builtin_generic(&self.project, file, "text")
-                    && let [capacity, _, _] = arguments.as_mut_slice()
-                {
-                    substitute_values(capacity, &|expr| {
-                        let ty = env.value_types.get(&expr.token.text)?;
-                        // Match the placeholder used for this parameter in abstract types.
-                        (ty.token.text == "usize").then(|| Expression {
-                            token: renamed(&expr.token, dummy_comptime_value(ty)),
-                            kind: E::Literal,
-                        })
-                    });
-                }
                 let type_arg_zero = matches!(
                     intrinsic.as_deref(),
                     Some(
@@ -755,7 +776,8 @@ impl Expansion {
                 }
             }
             E::Name => {
-                if let Some((owner, name)) = env.constants.get(&value.token.text) {
+                if let Some(constant) = env.constants.get(&value.token.text) {
+                    let (owner, name) = &constant.target;
                     let name = self.qualify(file, *owner, name, &value.token);
                     value.kind = E::Call(
                         Box::new(Expression {

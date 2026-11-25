@@ -16,6 +16,7 @@ pub(super) struct Signature {
     pub(super) offset: usize,
     pub(super) parameter_offsets: Vec<usize>,
     pub(super) lifetimes: lifetimes::Contract,
+    pub(super) associated_constant: super::comptime_values::AssociatedConstantValue,
 }
 
 pub(crate) struct ResolvedSignature {
@@ -31,6 +32,7 @@ pub(super) fn check_expanded_collect(
     mut resolved: Option<&mut Vec<ResolvedSignature>>,
     previous: Option<SemanticState>,
     validate_artifact: bool,
+    abstract_comptime_params: Option<&super::AbstractComptimeParams>,
 ) -> std::result::Result<(Program, incremental::ContractFingerprint), crate::diagnostics::Failure> {
     let mut nominal_keys = HashMap::new();
     for (file, source) in project.sources.iter().enumerate() {
@@ -107,6 +109,16 @@ pub(super) fn check_expanded_collect(
                 }
                 parameters.push(ty);
             }
+            let result = types.resolve(project, file, &function.result)?;
+            let associated_constant = if function.associated_constant {
+                if function.signature_only {
+                    Some(None)
+                } else {
+                    Some(Some(super::comptime_values::associated_literal(function, result)?))
+                }
+            } else {
+                None
+            };
             Ok(Signature {
                 task: if function.asynchronous {Some(types.task_type(project,file,&function.name,crate::tasks::Kind::Value)?)} else {None},
                 boundary: function.boundary,
@@ -114,7 +126,8 @@ pub(super) fn check_expanded_collect(
                 lifetimes: lifetimes::Contract::check(project, file, &mut types, function)?,
                 id,
                 parameters,
-                result: types.resolve(project, file, &function.result)?,
+                result,
+                associated_constant,
                 file,
                 offset: function.name.offset,
                 parameter_offsets: function.parameters.iter().map(|(_, ty)| ty.token.offset).collect(),
@@ -279,6 +292,10 @@ pub(super) fn check_expanded_collect(
         incremental::Plan::new(previous, project, &contract, &declarations, &statics)
     };
     plan.merge_types(&mut types);
+    let function_constants: Vec<_> = signatures
+        .iter()
+        .map(|signature| signature.associated_constant.clone())
+        .collect();
     let mut checked = Vec::new();
     let mut dispatch_bindings = HashMap::new();
     for (function_id, &(file, function)) in declarations.iter().enumerate() {
@@ -428,6 +445,9 @@ pub(super) fn check_expanded_collect(
                 forbidden: &forbidden,
                 scopes: vec![HashMap::new()],
                 constant_values: HashMap::new(),
+                abstract_validation: abstract_comptime_params.is_some(),
+                abstract_comptime_locals: HashSet::new(),
+                function_constants: &function_constants,
                 next_local: 0,
                 result: signature.result,
                 result_offset: function.result.token.offset,
@@ -445,9 +465,14 @@ pub(super) fn check_expanded_collect(
                     || is_harness_case
                     || function.name.text.starts_with("$test_case_"),
             };
+            let abstract_parameters = abstract_comptime_params
+                .and_then(|params| params.get(&(file, function.name.text.clone())));
             let mut parameters = Vec::new();
             for ((name, token), &ty) in function.parameters.iter().zip(&signature.parameters) {
                 let id = checker.bind(name, ty, false, token.token.offset)?;
+                if abstract_parameters.is_some_and(|names| names.contains(&name.text)) {
+                    checker.abstract_comptime_locals.insert(id);
+                }
                 checker.flow.initialize(id, &[], ty, checker.types);
                 if checker.types.carries_borrow(ty) {
                     let mutable =

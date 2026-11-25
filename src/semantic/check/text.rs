@@ -1,4 +1,6 @@
+use super::comptime_values::ComptimeEval;
 use super::{Checker, Diagnostic, Expression, ExpressionKind, Result, Token, Type, syntax};
+use crate::constants::Data;
 use crate::memory::Kind;
 use crate::text::Operation as Op;
 
@@ -143,19 +145,22 @@ impl Checker<'_> {
                 let offset = args.len() - 2;
                 let capacity = if offset == 1 {
                     let checked = self.memory_number(&args[0], "usize")?;
-                    let Some(crate::constants::Data::Integer(capacity)) =
-                        crate::constants::checked(&checked, &self.constant_values)
-                    else {
-                        return Err(Diagnostic::new(
-                            args[0].token.offset,
-                            "text.c_string_small capacity must be a compile-time usize",
-                        ));
-                    };
-                    crate::constants::integer_length(
-                        &capacity.to_string(),
-                        &args[0].token,
-                        self.project.settings.pointer_bits,
-                    )?
+                    match self.eval_comptime_expr(&checked) {
+                        ComptimeEval::Known(Data::Integer(capacity)) => {
+                            crate::constants::integer_length(
+                                &capacity.to_string(),
+                                &args[0].token,
+                                self.project.settings.pointer_bits,
+                            )?
+                        }
+                        ComptimeEval::Abstract => 1,
+                        _ => {
+                            return Err(Diagnostic::new(
+                                args[0].token.offset,
+                                "text.c_string_small capacity must be a compile-time usize",
+                            ));
+                        }
+                    }
                 } else {
                     expected
                         .and_then(|ty| self.types.result_parts(ty))

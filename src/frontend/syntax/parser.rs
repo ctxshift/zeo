@@ -647,6 +647,7 @@ impl Parser {
             outlives,
             generics,
             signature_only,
+            associated_constant: false,
             methods: Vec::new(),
             generator,
         })

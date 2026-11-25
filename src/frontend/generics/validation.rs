@@ -119,6 +119,7 @@ impl Expansion {
             checking_types: HashSet::new(),
             specializations: HashMap::new(),
             abstract_mode: true,
+            abstract_comptime_params: HashMap::new(),
             bindings: HashMap::new(),
         };
         for source in &mut abstracted.project.sources {
@@ -215,7 +216,12 @@ impl Expansion {
                     *file,
                 )?;
                 abstracted.check_type_bounds_only(*file, &target_ty_expr, &env)?;
-                rewrite::substitute_abstract_values_in(&mut target_ty_expr, &env);
+                rewrite::substitute_abstract_values_in(
+                    &mut target_ty_expr,
+                    &env,
+                    &abstracted.project,
+                    *file,
+                );
                 let target_ty =
                     abstracted
                         .types
@@ -247,6 +253,10 @@ impl Expansion {
                 )?;
                 function.generics.clear();
                 function.name.text = format!("$abstract_{id}");
+                abstracted.abstract_comptime_params.insert(
+                    (*file, function.name.text.clone()),
+                    env.value_types.keys().cloned().collect(),
+                );
                 abstracted.rewrite_function(*file, &mut function, &env)?;
                 abstracted.project.sources[*file]
                     .unit
@@ -257,7 +267,11 @@ impl Expansion {
             result.map_err(|e| self.project.sources[*file].diagnostic(e))?;
         }
         abstracted.install_methods();
-        let program = crate::check::check_expanded(&abstracted.project, abstracted.types)?;
+        let program = crate::check::check_expanded(
+            &abstracted.project,
+            abstracted.types,
+            &abstracted.abstract_comptime_params,
+        )?;
         self.bindings = program.dispatch_bindings;
         Ok(())
     }

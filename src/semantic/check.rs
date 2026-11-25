@@ -11,6 +11,7 @@ mod cancellation;
 mod cleanup;
 mod closures;
 mod completion;
+mod comptime_values;
 mod cpu;
 mod declarations;
 mod dynamic;
@@ -90,6 +91,8 @@ struct Loop {
     payload_sources: BTreeMap<usize, Vec<loop_payloads::PayloadSource>>,
 }
 
+pub(crate) type AbstractComptimeParams = HashMap<(usize, String), HashSet<String>>;
+
 struct Checker<'a> {
     statics: &'a [crate::statics::Static],
     asynchronous: bool,
@@ -100,6 +103,9 @@ struct Checker<'a> {
     forbidden: &'a HashMap<String, (String, usize, usize, String)>,
     scopes: Vec<HashMap<String, Binding>>,
     constant_values: HashMap<usize, crate::constants::Data>,
+    abstract_validation: bool,
+    abstract_comptime_locals: HashSet<usize>,
+    function_constants: &'a [comptime_values::AssociatedConstantValue],
     next_local: usize,
     result: Type,
     result_offset: usize,
@@ -226,6 +232,7 @@ fn analyze_incremental(
             signatures,
             previous,
             validate_artifact,
+            None,
         )?
     };
     // Persist the pre-postpass form. Comptime rewrites expressions in place, so
@@ -258,6 +265,15 @@ fn analyze_incremental(
 pub(crate) fn check_expanded(
     project: &Project,
     types: crate::aggregate::Types,
+    abstract_comptime_params: &AbstractComptimeParams,
 ) -> std::result::Result<Program, crate::diagnostics::Failure> {
-    check_expanded_collect(project, types, None, None, true).map(|(program, _)| program)
+    check_expanded_collect(
+        project,
+        types,
+        None,
+        None,
+        true,
+        Some(abstract_comptime_params),
+    )
+    .map(|(program, _)| program)
 }

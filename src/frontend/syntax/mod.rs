@@ -151,6 +151,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                         outlives: Vec::new(),
                         generics: Vec::new(),
                         signature_only: false,
+                        associated_constant: false,
                         methods: Vec::new(),
                         generator: None,
                     },
@@ -216,6 +217,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                     outlives: Vec::new(),
                     generics: Vec::new(),
                     signature_only: false,
+                    associated_constant: false,
                     methods: Vec::new(),
                     generator: None,
                 });

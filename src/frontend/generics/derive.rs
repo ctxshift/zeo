@@ -764,6 +764,7 @@ impl Expansion {
                         outlives: Vec::new(),
                         generics: Vec::new(),
                         signature_only: false,
+                        associated_constant: false,
                         methods: Vec::new(),
                         generator: None,
                     }],
@@ -851,6 +852,7 @@ impl Expansion {
                         outlives: Vec::new(),
                         generics: Vec::new(),
                         signature_only: false,
+                        associated_constant: false,
                         methods: Vec::new(),
                         generator: None,
                     }],
@@ -1204,6 +1206,7 @@ impl Expansion {
             outlives: Vec::new(),
             generics: Vec::new(),
             signature_only: false,
+            associated_constant: false,
             methods: if self.abstract_mode {
                 parent_env.map_or_else(Vec::new, |e| e.candidates.clone())
             } else {

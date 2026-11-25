@@ -455,7 +455,11 @@ impl Checker<'_> {
                             "SmallCString capacity must have type usize",
                         ));
                     }
-                    capacity.token.text = self.constant_length(&capacity.token)?.to_string();
+                    capacity.token.text = if self.abstract_comptime_locals.contains(&binding.id) {
+                        "1".into()
+                    } else {
+                        self.constant_length(&capacity.token)?.to_string()
+                    };
                 }
             }
             syntax::TypeKind::Applied(arguments) | syntax::TypeKind::Tuple(arguments) => {

@@ -2,8 +2,8 @@ mod contracts;
 mod generic_impls;
 
 use super::{
-    A, BTreeMap, Diagnostic, E, Environment, Expansion, Expression, Function, HashSet,
-    Implementation, P, Result, S, Token, Type, TypeExpr, TypeKind, Types, Visibility,
+    A, AssociatedConstant, BTreeMap, Diagnostic, E, Environment, Expansion, Expression, Function,
+    HashSet, Implementation, P, Result, S, Token, Type, TypeExpr, TypeKind, Types, Visibility,
     lifetime_contract, literal, renamed, rewrite, syntax,
 };
 pub(super) use contracts::merge_contract;
@@ -269,11 +269,18 @@ impl Expansion {
                     actual.map_or(&constant.name, |item| &item.name),
                     &name,
                     &constant.ty,
-                    const_value,
+                    const_value.clone(),
                 ));
+            let associated = AssociatedConstant {
+                target: (owner, name),
+                ty: constant.ty.clone(),
+                value: const_value,
+            };
+            env.constants
+                .insert(format!("Self.{}", constant.name.text), associated.clone());
             implementation
                 .constants
-                .insert(constant.name.text.clone(), (owner, name));
+                .insert(constant.name.text.clone(), associated);
         }
         let mut sig_env = impl_env.cloned().unwrap_or_default();
         for (k, v) in &env.types {
@@ -282,6 +289,7 @@ impl Expansion {
         for (k, v) in &env.type_origins {
             sig_env.type_origins.insert(k.clone(), v.clone());
         }
+        sig_env.constants.extend(env.constants.clone());
         for method in &declaration.methods {
             if !contract
                 .declaration
@@ -545,11 +553,15 @@ impl Expansion {
             if self.abstract_mode {
                 actual.signature_only = false;
                 if from_impl {
+                    let mut names = HashSet::new();
                     for parameter in &declaration.generics {
                         if let P::Value(name, param_ty) = parameter {
                             actual.parameters.push((name.clone(), param_ty.clone()));
+                            names.insert(name.text.clone());
                         }
                     }
+                    self.abstract_comptime_params
+                        .insert((owner, actual.name.text.clone()), names);
                 }
                 self.rewrite_function(owner, &mut actual, body_env)?;
             } else {
@@ -753,7 +765,7 @@ impl Expansion {
         let Some(implementation) = self.implementations.iter().find(|i| {
             i.methods
                 .values()
-                .chain(i.constants.values())
+                .chain(i.constants.values().map(|constant| &constant.target))
                 .any(|(owner, name)| *owner == file && *name == function.name.text)
         }) else {
             return Environment::default();
@@ -833,6 +845,7 @@ fn constant_function(
         parameters: Vec::new(),
         result: ty.clone(),
         signature_only: value.is_none(),
+        associated_constant: true,
         body: value.map_or_else(Vec::new, |value| {
             vec![S::Return(token.clone(), Some(value))]
         }),
