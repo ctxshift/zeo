@@ -1,11 +1,14 @@
-// Safe Zeo bindings over vendored pcg-cpp imported directly through libclang
-// via `cpp import`, without any handwritten `extern "C"` shim.
-
 cpp import native from "pcg_bridge.hpp" {
+    catch std::invalid_argument as InvalidArgument;
+    catch std::out_of_range as OutOfRange;
+    capture what;
     macro PCG_BRIDGE_API_VERSION as api_version;
     macro PCG_BRIDGE_MAX_CAPACITY as max_capacity;
     pcg_bridge::EngineKind::Pcg32 as engine_pcg32;
     pcg_bridge::EngineKind::Pcg64 as engine_pcg64;
+    pcg_bridge::ProtocolCheckMode::Valid as protocol_valid;
+    pcg_bridge::ProtocolCheckMode::InvalidArg as protocol_invalid_arg;
+    pcg_bridge::ProtocolCheckMode::Fault as protocol_fault;
     pcg_bridge::kDefaultSeed as default_seed;
     pcg_bridge::kDefaultStream as default_stream;
     pcg_bridge::kUnitScale as unit_scale;
@@ -13,18 +16,68 @@ cpp import native from "pcg_bridge.hpp" {
     pcg_bridge::active_channels;
     pcg_bridge::clamp_unit<double> as clamp_unit_f64;
     pcg_bridge::clamp_unit<float> as clamp_unit_f32;
-    pcg_bridge::SampleStream<double> as DoubleStream;
-    pcg_bridge::SampleStream<int> as IntStream;
-    pcg_bridge::PcgChannel as PcgChannel;
-    pcg_bridge::PcgChannel::stream_id;
-    pcg_bridge::PcgChannel::initial_seed;
-    pcg_bridge::PcgChannel::draws;
+    value pcg_bridge::SampleStats as RawSampleStats;
+    pcg_bridge::SampleStream<double> as DoubleStream {
+        new(uint32_t) as with_defaults;
+        new(uint64_t, uint64_t, uint32_t) as seeded;
+        new(uint64_t, uint64_t, uint32_t, std::string_view) as labeled;
+        count;
+        total_draws;
+        capacity;
+        last_raw;
+        stats;
+        label;
+        set_label;
+        sample_range;
+        history_at;
+        grow_capacity;
+        check_protocol;
+        reset_history;
+    }
+    pcg_bridge::SampleStream<int> as IntStream {
+        new(uint64_t, uint64_t, uint32_t) as seeded;
+        count;
+        sample_range;
+        history_at;
+    }
+    pcg_bridge::PcgChannel as PcgChannel {
+        new(uint64_t, uint64_t);
+        operator()() as next_u32;
+        operator()(uint32_t) as bounded;
+        advance;
+        stream_id;
+        initial_seed;
+        draws;
+    }
 }
 
-pub enum PcgError {
+pub derive(Eq) enum PcgError {
+    InvalidArgument,
+    OutOfRange,
     AllocationFailure,
     StandardException,
     UnknownException,
+}
+
+pub struct SampleStats {
+    pub count: u32,
+    pub total_draws: u32,
+    pub capacity: u32,
+    pub last_raw: u32,
+}
+
+// The generated CppExceptionMessage stores up to this many bytes of what().
+const EXCEPTION_MESSAGE_CAPACITY: usize = 256;
+
+pub struct ExceptionMessage {
+    pub bytes: [u8; EXCEPTION_MESSAGE_CAPACITY],
+    pub len: usize,
+    pub truncated: bool,
+}
+
+pub struct PcgFailure {
+    pub kind: PcgError,
+    pub message: ExceptionMessage,
 }
 
 pub enum EngineKind {
@@ -51,11 +104,39 @@ pub local resource struct Channel {
 }
 
 private fn map_error(err: native.CppError) -> PcgError {
-    match err {
-        native.CppError.AllocationFailure => { return PcgError.AllocationFailure; }
-        native.CppError.StandardException => { return PcgError.StandardException; }
-        native.CppError.UnknownException => { return PcgError.UnknownException; }
-    }
+    return map_failure(err).kind;
+}
+
+private fn failure(kind: PcgError, message: native.CppExceptionMessage) -> PcgFailure {
+    return PcgFailure {
+        kind,
+        message: ExceptionMessage {
+            bytes: message.bytes,
+            len: message.len,
+            truncated: message.truncated,
+        },
+    };
+}
+
+private fn map_failure(err: native.CppError) -> PcgFailure {
+    return match err {
+        native.CppError.InvalidArgument(message) => failure(PcgError.InvalidArgument, message),
+        native.CppError.OutOfRange(message) => failure(PcgError.OutOfRange, message),
+        native.CppError.AllocationFailure(message) => failure(PcgError.AllocationFailure, message),
+        native.CppError.StandardException(message) => failure(PcgError.StandardException, message),
+        native.CppError.UnknownException => PcgFailure {
+            kind: PcgError.UnknownException,
+            message: ExceptionMessage { bytes: [0; EXCEPTION_MESSAGE_CAPACITY], len: 0, truncated: false },
+        },
+    };
+}
+
+private fn protocol_code(mode: ProtocolCheckMode) -> i32 {
+    return match mode {
+        ProtocolCheckMode.Valid => native.protocol_valid,
+        ProtocolCheckMode.InvalidArg => native.protocol_invalid_arg,
+        ProtocolCheckMode.Fault => native.protocol_fault,
+    };
 }
 
 pub fn api_version() -> i32 {
@@ -114,17 +195,79 @@ pub fn clamp_unit_f32(value: f32) -> f32 {
 }
 
 impl DoubleStream {
+    pub fn create_default(capacity: u32) -> Result<DoubleStream,
+    PcgError> {
+        const result: Result<native.DoubleStream,
+        native.CppError>;
+        // SAFETY: The constructor returns an owned stream or a caught exception.
+        unsafe {
+            result = native.DoubleStream_with_defaults(capacity);
+        }
+        const raw = try (move result).map_err(map_error);
+        return Result.Ok(DoubleStream { raw: move raw });
+    }
+
     pub fn create(seed: u64, stream: u64, capacity: u32) -> Result<DoubleStream,
     PcgError> {
-        // SAFETY: `native.DoubleStream` allocates an owned C++ `SampleStream<double>` or throws a caught exception.
+        const result: Result<native.DoubleStream,
+        native.CppError>;
+        // SAFETY: The seeded constructor allocates an owned C++ `SampleStream<double>` or throws a caught exception.
         unsafe {
-            match native.DoubleStream(seed, stream, capacity) {
-                Result.Ok(raw) => {
-                    return Result.Ok(DoubleStream { raw: move raw });
-                }
-                Result.Err(err) => { return Result.Err(map_error(err)); }
-            }
+            result = native.DoubleStream_seeded(seed, stream, capacity);
         }
+        const raw = try (move result).map_err(map_error);
+        return Result.Ok(DoubleStream { raw: move raw });
+    }
+
+    pub fn create_labeled(
+        seed: u64,
+        stream: u64,
+        capacity: u32,
+        label: Text,
+    ) -> Result<DoubleStream,
+    PcgError> {
+        const result: Result<native.DoubleStream,
+        native.CppError>;
+        // SAFETY: The constructor copies the label and returns an owned stream or a caught exception.
+        unsafe {
+            result = native.DoubleStream_labeled(seed, stream, capacity, label);
+        }
+        const raw = try (move result).map_err(map_error);
+        return Result.Ok(DoubleStream { raw: move raw });
+    }
+
+    pub fn label_len(self: &Self) -> usize {
+        const view: native.CppStringView;
+        // SAFETY: The view borrows the live stream and only its metadata is inspected.
+        unsafe {
+            view = native.DoubleStream_label(&(*self).raw);
+        }
+        return view.len;
+    }
+
+    pub fn set_label(self: &mut Self, label: Text) -> Result<void,
+    PcgError> {
+        const result: Result<void,
+        native.CppError>;
+        // SAFETY: The stream is uniquely borrowed and copies the label during the call.
+        unsafe {
+            result = native.DoubleStream_set_label(&mut (*self).raw, label);
+        }
+        return result.map_err(map_error);
+    }
+
+    pub fn stats(self: &Self) -> SampleStats {
+        const stats: native.RawSampleStats;
+        // SAFETY: The noexcept query copies scalar fields from the live stream.
+        unsafe {
+            stats = native.DoubleStream_stats(&(*self).raw);
+        }
+        return SampleStats {
+            count: stats.count,
+            total_draws: stats.total_draws,
+            capacity: stats.capacity,
+            last_raw: stats.last_raw,
+        };
     }
 
     pub fn count(self: &Self) -> u32 {
@@ -157,51 +300,59 @@ impl DoubleStream {
 
     pub fn sample_range(self: &mut Self, min_val: f64, max_val: f64) -> Result<f64,
     PcgError> {
+        const result: Result<f64,
+        native.CppError>;
         // SAFETY: `(*self).raw` is borrowed mutably and any thrown C++ exception is caught in the adapter.
         unsafe {
-            match native.DoubleStream_sample_range(&mut (*self).raw, min_val, max_val) {
-                Result.Ok(v) => { return Result.Ok(v); }
-                Result.Err(err) => { return Result.Err(map_error(err)); }
-            }
+            result = native.DoubleStream_sample_range(&mut (*self).raw, min_val, max_val);
         }
+        return result.map_err(map_error);
     }
 
     pub fn history_at(self: &Self, index: u32) -> Result<f64,
     PcgError> {
+        const result: Result<f64,
+        native.CppError>;
         // SAFETY: `history_at` validates bounds via `std::vector::at` and catches `std::out_of_range`.
         unsafe {
-            match native.DoubleStream_history_at(&(*self).raw, index) {
-                Result.Ok(v) => { return Result.Ok(v); }
-                Result.Err(err) => { return Result.Err(map_error(err)); }
-            }
+            result = native.DoubleStream_history_at(&(*self).raw, index);
         }
+        return result.map_err(map_error);
     }
 
     pub fn grow_capacity(self: &mut Self, new_capacity: u32) -> Result<u32,
     PcgError> {
+        const result: Result<u32,
+        native.CppError>;
         // SAFETY: `(*self).raw` is borrowed mutably and exceptions map to `PcgError`.
         unsafe {
-            match native.DoubleStream_grow_capacity(&mut (*self).raw, new_capacity) {
-                Result.Ok(v) => { return Result.Ok(v); }
-                Result.Err(err) => { return Result.Err(map_error(err)); }
-            }
+            result = native.DoubleStream_grow_capacity(&mut (*self).raw, new_capacity);
         }
+        return result.map_err(map_error);
     }
 
     pub fn check_protocol(self: &Self, mode: ProtocolCheckMode) -> Result<i32,
     PcgError> {
-        const code: i32 = match mode {
-            ProtocolCheckMode.Valid => 1,
-            ProtocolCheckMode.InvalidArg => 0,
-            ProtocolCheckMode.Fault => 99,
-        };
+        const code = protocol_code(mode);
+        const result: Result<i32,
+        native.CppError>;
         // SAFETY: `check_protocol` throws typed or non-standard exceptions caught in the adapter.
         unsafe {
-            match native.DoubleStream_check_protocol(&(*self).raw, code) {
-                Result.Ok(v) => { return Result.Ok(v); }
-                Result.Err(err) => { return Result.Err(map_error(err)); }
-            }
+            result = native.DoubleStream_check_protocol(&(*self).raw, code);
         }
+        return result.map_err(map_error);
+    }
+
+    pub fn check_protocol_detailed(self: &Self, mode: ProtocolCheckMode) -> Result<i32,
+    PcgFailure> {
+        const code = protocol_code(mode);
+        const result: Result<i32,
+        native.CppError>;
+        // SAFETY: The stream is borrowed for the call and the adapter copies any exception message.
+        unsafe {
+            result = native.DoubleStream_check_protocol(&(*self).raw, code);
+        }
+        return result.map_err(map_failure);
     }
 
     pub fn reset_history(self: &mut Self) -> void {
@@ -225,15 +376,14 @@ impl DoubleStream {
 impl IntStream {
     pub fn create(seed: u64, stream: u64, capacity: u32) -> Result<IntStream,
     PcgError> {
-        // SAFETY: `native.IntStream` allocates an owned C++ `SampleStream<int>` or throws a caught exception.
+        const result: Result<native.IntStream,
+        native.CppError>;
+        // SAFETY: The seeded constructor allocates an owned C++ `SampleStream<int>` or throws a caught exception.
         unsafe {
-            match native.IntStream(seed, stream, capacity) {
-                Result.Ok(raw) => {
-                    return Result.Ok(IntStream { raw: move raw });
-                }
-                Result.Err(err) => { return Result.Err(map_error(err)); }
-            }
+            result = native.IntStream_seeded(seed, stream, capacity);
         }
+        const raw = try (move result).map_err(map_error);
+        return Result.Ok(IntStream { raw: move raw });
     }
 
     pub fn count(self: &Self) -> u32 {
@@ -245,24 +395,24 @@ impl IntStream {
 
     pub fn sample_range(self: &mut Self, min_val: i32, max_val: i32) -> Result<i32,
     PcgError> {
+        const result: Result<i32,
+        native.CppError>;
         // SAFETY: `sample_range` mutates only `(*self).raw` and catches any thrown exception.
         unsafe {
-            match native.IntStream_sample_range(&mut (*self).raw, min_val, max_val) {
-                Result.Ok(v) => { return Result.Ok(v); }
-                Result.Err(err) => { return Result.Err(map_error(err)); }
-            }
+            result = native.IntStream_sample_range(&mut (*self).raw, min_val, max_val);
         }
+        return result.map_err(map_error);
     }
 
     pub fn history_at(self: &Self, index: u32) -> Result<i32,
     PcgError> {
+        const result: Result<i32,
+        native.CppError>;
         // SAFETY: `history_at` bounds-checks via `std::vector::at` and catches `std::out_of_range`.
         unsafe {
-            match native.IntStream_history_at(&(*self).raw, index) {
-                Result.Ok(v) => { return Result.Ok(v); }
-                Result.Err(err) => { return Result.Err(map_error(err)); }
-            }
+            result = native.IntStream_history_at(&(*self).raw, index);
         }
+        return result.map_err(map_error);
     }
 
     pub fn destroy(self: Self) -> void {
@@ -278,15 +428,14 @@ impl IntStream {
 impl Channel {
     pub fn create(seed: u64, stream: u64) -> Result<Channel,
     PcgError> {
+        const result: Result<native.PcgChannel,
+        native.CppError>;
         // SAFETY: `native.PcgChannel` allocates a C++ `PcgChannel` instance.
         unsafe {
-            match native.PcgChannel(seed, stream) {
-                Result.Ok(raw) => {
-                    return Result.Ok(Channel { raw: move raw });
-                }
-                Result.Err(err) => { return Result.Err(map_error(err)); }
-            }
+            result = native.PcgChannel(seed, stream);
         }
+        const raw = try (move result).map_err(map_error);
+        return Result.Ok(Channel { raw: move raw });
     }
 
     pub fn initial_seed(self: &Self) -> u64 {
@@ -343,13 +492,13 @@ impl Channel {
 
     pub fn bounded(self: &mut Self, bound: u32) -> Result<u32,
     PcgError> {
+        const result: Result<u32,
+        native.CppError>;
         // SAFETY: `bounded` throws `std::invalid_argument` when `bound == 0`, caught in the adapter.
         unsafe {
-            match native.PcgChannel_bounded(&mut (*self).raw, bound) {
-                Result.Ok(v) => { return Result.Ok(v); }
-                Result.Err(err) => { return Result.Err(map_error(err)); }
-            }
+            result = native.PcgChannel_bounded(&mut (*self).raw, bound);
         }
+        return result.map_err(map_error);
     }
 
     pub fn destroy(self: Self) -> void {

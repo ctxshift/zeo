@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <new>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -62,10 +64,27 @@ inline T clamp_unit(T value) noexcept {
 
 struct UnknownProtocolFault {};
 
+enum class ProtocolCheckMode : int32_t {
+    Valid,
+    InvalidArg,
+    Fault,
+};
+
+struct SampleStats {
+    uint32_t count;
+    uint32_t total_draws;
+    uint32_t capacity;
+    uint32_t last_raw;
+};
+
 template <class T>
 class SampleStream {
 public:
-    SampleStream(uint64_t seed, uint64_t stream, uint32_t capacity)
+    explicit SampleStream(uint32_t capacity)
+        : SampleStream(kDefaultSeed, kDefaultStream, capacity, "default") {}
+
+    SampleStream(uint64_t seed, uint64_t stream, uint32_t capacity,
+                 std::string_view label = "default")
         : rng_(seed, stream),
           history_(),
           capacity_(capacity),
@@ -78,8 +97,14 @@ public:
             throw std::bad_alloc();
         }
         history_.reserve(static_cast<size_t>(capacity));
+        set_label(label);
         live_stream_counter().fetch_add(1, std::memory_order_relaxed);
     }
+
+    SampleStream(const SampleStream&) = delete;
+    SampleStream(SampleStream&&) = delete;
+    SampleStream& operator=(const SampleStream&) = delete;
+    SampleStream& operator=(SampleStream&&) = delete;
 
     ~SampleStream() noexcept {
         live_stream_counter().fetch_sub(1, std::memory_order_relaxed);
@@ -99,6 +124,22 @@ public:
 
     uint32_t last_raw() const noexcept {
         return last_raw_;
+    }
+
+    SampleStats stats() const noexcept {
+        return {count(), total_draws(), capacity(), last_raw()};
+    }
+
+    std::string_view label() const noexcept {
+        return label_;
+    }
+
+    void set_label(std::string_view label) {
+        if (label.empty()) {
+            label_.clear();
+        } else {
+            label_.assign(label);
+        }
     }
 
     T sample_range(T min_val, T max_val) {
@@ -143,12 +184,12 @@ public:
         return capacity_;
     }
 
-    int32_t check_protocol(int32_t mode) const {
-        if (mode == 1) {
+    int32_t check_protocol(ProtocolCheckMode mode) const {
+        if (mode == ProtocolCheckMode::Valid) {
             return 1;
         }
-        if (mode == 0) {
-            throw std::invalid_argument("check_protocol rejected zero mode");
+        if (mode == ProtocolCheckMode::InvalidArg) {
+            throw std::invalid_argument("check_protocol rejected invalid mode");
         }
         throw UnknownProtocolFault{};
     }
@@ -164,6 +205,7 @@ private:
     uint32_t capacity_;
     uint32_t total_draws_;
     uint32_t last_raw_;
+    std::string label_;
 };
 
 class PcgChannel {
@@ -180,11 +222,16 @@ public:
         live_channel_counter().fetch_add(1, std::memory_order_relaxed);
     }
 
+    PcgChannel(const PcgChannel&) = delete;
+    PcgChannel(PcgChannel&&) = delete;
+    PcgChannel& operator=(const PcgChannel&) = delete;
+    PcgChannel& operator=(PcgChannel&&) = delete;
+
     ~PcgChannel() noexcept {
         live_channel_counter().fetch_sub(1, std::memory_order_relaxed);
     }
 
-    uint32_t next_u32() noexcept {
+    uint32_t operator()() noexcept {
         draws += 1U;
         return rng_();
     }
@@ -193,7 +240,7 @@ public:
         rng_.advance(delta);
     }
 
-    uint32_t bounded(uint32_t bound) {
+    uint32_t operator()(uint32_t bound) {
         if (bound == 0U) {
             throw std::invalid_argument("bounded requires bound > 0");
         }

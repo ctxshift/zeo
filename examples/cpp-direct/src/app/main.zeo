@@ -1,7 +1,10 @@
 use pcg;
 
+// This package supplies the bridge's configured capacity through [cpp].defines.
+const CONFIGURED_CAPACITY: i32 = 1024;
+
 fn exercise_streams() -> Result<void, pcg.PcgError> {
-    if pcg.api_version() != 1 || pcg.max_capacity() != 1024 {
+    if pcg.api_version() != 1 || pcg.max_capacity() != CONFIGURED_CAPACITY {
         return Result.Err(pcg.PcgError.StandardException);
     }
     if pcg.engine_kind_code(pcg.EngineKind.Pcg32) != 1 {
@@ -11,7 +14,7 @@ fn exercise_streams() -> Result<void, pcg.PcgError> {
         return Result.Err(pcg.PcgError.StandardException);
     }
 
-    var dstream = try pcg.DoubleStream.create(pcg.default_seed(), pcg.default_stream(), 4);
+    var dstream = try pcg.DoubleStream.create_default(4);
     defer pcg.DoubleStream.destroy(move dstream);
 
     var istream = try pcg.IntStream.create(pcg.default_seed(), pcg.default_stream(), 4);
@@ -27,7 +30,8 @@ fn exercise_streams() -> Result<void, pcg.PcgError> {
     const fsample = try pcg.DoubleStream.sample_range(&mut dstream, 0.0, 1.0);
     const isample = try pcg.IntStream.sample_range(&mut istream, 1, 100);
     const first_hist = try pcg.DoubleStream.history_at(&dstream, 0);
-    if fsample < 0.0 || fsample > 1.0 || first_hist != fsample || isample < 1 || isample > 100 {
+    const stats = pcg.DoubleStream.stats(&dstream);
+    if stats.count != 1 || fsample < 0.0 || fsample > 1.0 || first_hist != fsample || isample < 1 || isample > 100 {
         return Result.Err(pcg.PcgError.StandardException);
     }
 
@@ -39,38 +43,32 @@ fn exercise_streams() -> Result<void, pcg.PcgError> {
         return Result.Err(pcg.PcgError.StandardException);
     }
     const raw = pcg.Channel.next_u32(&mut channel);
-    if pcg.Channel.draws(&channel) != 1 || raw != pcg.DoubleStream.last_raw(&dstream) {
+    if pcg.Channel.draws(&channel) != 1 || raw != stats.last_raw {
         return Result.Err(pcg.PcgError.StandardException);
     }
 
-    // Verify all three C++ exception classes are caught without unwinding.
-    match pcg.DoubleStream.grow_capacity(&mut dstream, 4096) {
+    const capacity_over_limit: u32 = 1025;
+    match pcg.DoubleStream.grow_capacity(&mut dstream, capacity_over_limit) {
         Result.Ok(_) => { return Result.Err(pcg.PcgError.StandardException); }
         Result.Err(err) => {
-            match err {
-                pcg.PcgError.AllocationFailure => {
-                }
-                _ => { return Result.Err(pcg.PcgError.StandardException); }
+            if err != pcg.PcgError.AllocationFailure {
+                return Result.Err(err);
             }
         }
     }
-    match pcg.DoubleStream.check_protocol(&dstream, pcg.ProtocolCheckMode.InvalidArg) {
+    match pcg.DoubleStream.check_protocol_detailed(&dstream, pcg.ProtocolCheckMode.InvalidArg) {
         Result.Ok(_) => { return Result.Err(pcg.PcgError.StandardException); }
-        Result.Err(err) => {
-            match err {
-                pcg.PcgError.StandardException => {
-                }
-                _ => { return Result.Err(pcg.PcgError.StandardException); }
+        Result.Err(failure) => {
+            if failure.kind != pcg.PcgError.InvalidArgument || failure.message.len == 0 {
+                return Result.Err(pcg.PcgError.StandardException);
             }
         }
     }
     match pcg.DoubleStream.check_protocol(&dstream, pcg.ProtocolCheckMode.Fault) {
         Result.Ok(_) => { return Result.Err(pcg.PcgError.StandardException); }
         Result.Err(err) => {
-            match err {
-                pcg.PcgError.UnknownException => {
-                }
-                _ => { return Result.Err(pcg.PcgError.UnknownException); }
+            if err != pcg.PcgError.UnknownException {
+                return Result.Err(err);
             }
         }
     }

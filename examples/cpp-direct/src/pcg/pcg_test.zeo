@@ -1,28 +1,8 @@
+use intrinsic;
 use testing;
 
-private fn create_double_stream(
-    seed: u64,
-    stream: u64,
-    capacity: u32,
-) -> Result<DoubleStream, i32> {
-    match DoubleStream.create(seed, stream, capacity) {
-        Result.Ok(s) => { return Result.Ok(move s); }
-        Result.Err(_) => { return Result.Err(1); }
-    }
-}
-
-private fn create_int_stream(seed: u64, stream: u64, capacity: u32) -> Result<IntStream, i32> {
-    match IntStream.create(seed, stream, capacity) {
-        Result.Ok(s) => { return Result.Ok(move s); }
-        Result.Err(_) => { return Result.Err(1); }
-    }
-}
-
-private fn create_channel(seed: u64, stream: u64) -> Result<Channel, i32> {
-    match Channel.create(seed, stream) {
-        Result.Ok(c) => { return Result.Ok(move c); }
-        Result.Err(_) => { return Result.Err(1); }
-    }
+private fn test_error(_error: PcgError) -> i32 {
+    return 1;
 }
 
 test "imports constexpr enums macros and template free functions" {
@@ -44,71 +24,77 @@ test "imports constexpr enums macros and template free functions" {
     return Result.Ok;
 }
 
-test "specializes concrete class templates reproducibly" {
+test "constructs specialized streams with overloads and default arguments" {
     try testing.expect(active_streams() == 0);
+    {
+        const capacity: u32 = 8;
+        var defaults = try DoubleStream.create_default(capacity).map_err(test_error);
+        defer DoubleStream.destroy(move defaults);
+        var seeded = try DoubleStream.create(default_seed(), default_stream(), capacity).map_err(test_error);
+        defer DoubleStream.destroy(move seeded);
+        var labeled = try DoubleStream.create_labeled(default_seed(), default_stream(), capacity, "custom").map_err(test_error);
+        defer DoubleStream.destroy(move labeled);
+        var ints = try IntStream.create(default_seed(), default_stream(), capacity).map_err(test_error);
+        defer IntStream.destroy(move ints);
 
-    var d1 = try create_double_stream(default_seed(), default_stream(), 8);
-    defer DoubleStream.destroy(move d1);
-    var d2 = try create_double_stream(default_seed(), default_stream(), 8);
-    defer DoubleStream.destroy(move d2);
-    var ints = try create_int_stream(default_seed(), default_stream(), 8);
-    defer IntStream.destroy(move ints);
+        try testing.expect(active_streams() == 4);
+        try testing.expect(DoubleStream.capacity(&defaults) == capacity);
+        try testing.expect(DoubleStream.label_len(&defaults) == intrinsic.text.len("default"));
+        try testing.expect(DoubleStream.label_len(&seeded) == intrinsic.text.len("default"));
+        try testing.expect(DoubleStream.label_len(&labeled) == intrinsic.text.len("custom"));
 
-    try testing.expect(active_streams() == 3);
-    try testing.expect(DoubleStream.capacity(&d1) == 8);
+        const sample_count: u32 = 4;
+        for i in 0..sample_count {
+            const first = try DoubleStream.sample_range(&mut defaults, -5.0, 5.0).map_err(test_error);
+            const second = try DoubleStream.sample_range(&mut seeded, -5.0, 5.0).map_err(test_error);
+            const third = try DoubleStream.sample_range(&mut labeled, -5.0, 5.0).map_err(test_error);
+            try testing.expect(first == second && first == third);
+            try testing.expect(first >= -5.0 && first <= 5.0);
+            const stored = try DoubleStream.history_at(&defaults, i).map_err(test_error);
+            try testing.expect(first == stored);
 
-    var i: u32 = 0;
-    while i < 4 {
-        const s1 = match DoubleStream.sample_range(&mut d1, -5.0, 5.0) {
-            Result.Ok(v) => v,
-            Result.Err(_) => { return Result.Err(2); }
-        };
-        const s2 = match DoubleStream.sample_range(&mut d2, -5.0, 5.0) {
-            Result.Ok(v) => v,
-            Result.Err(_) => { return Result.Err(3); }
-        };
-        try testing.expect(s1 == s2);
-        try testing.expect(s1 >= -5.0 && s1 <= 5.0);
+            const integer = try IntStream.sample_range(&mut ints, 10, 20).map_err(test_error);
+            const stored_integer = try IntStream.history_at(&ints, i).map_err(test_error);
+            try testing.expect(integer >= 10 && integer <= 20 && integer == stored_integer);
+        }
 
-        const iv = match IntStream.sample_range(&mut ints, 10, 20) {
-            Result.Ok(v) => v,
-            Result.Err(_) => { return Result.Err(4); }
-        };
-        try testing.expect(iv >= 10 && iv <= 20);
-        i = i + 1;
+        const stats = DoubleStream.stats(&defaults);
+        try testing.expect(stats.count == sample_count && stats.count == DoubleStream.count(&defaults));
+        try testing.expect(stats.total_draws == sample_count && stats.total_draws == DoubleStream.total_draws(&defaults));
+        try testing.expect(stats.capacity == DoubleStream.capacity(&defaults));
+        try testing.expect(stats.last_raw == DoubleStream.last_raw(&defaults));
+        try testing.expect(stats.last_raw == DoubleStream.last_raw(&seeded));
+        try testing.expect(IntStream.count(&ints) == sample_count);
+
+        const grown = try DoubleStream.grow_capacity(&mut defaults, 2 * capacity).map_err(test_error);
+        try testing.expect(grown == 2 * capacity);
+        DoubleStream.reset_history(&mut defaults);
+        const reset = DoubleStream.stats(&defaults);
+        try testing.expect(reset.count == 0 && reset.total_draws == 0 && reset.capacity == grown);
+        try testing.expect(stats.count == sample_count && stats.capacity == capacity);
     }
-
-    try testing.expect(DoubleStream.count(&d1) == 4);
-    try testing.expect(DoubleStream.total_draws(&d1) == 4);
-    try testing.expect(DoubleStream.last_raw(&d1) == DoubleStream.last_raw(&d2));
-    try testing.expect(IntStream.count(&ints) == 4);
-
-    const hist0 = match DoubleStream.history_at(&d1, 0) {
-        Result.Ok(v) => v,
-        Result.Err(_) => { return Result.Err(5); }
-    };
-    const hist0_d2 = match DoubleStream.history_at(&d2, 0) {
-        Result.Ok(v) => v,
-        Result.Err(_) => { return Result.Err(6); }
-    };
-    try testing.expect(hist0 == hist0_d2);
-
-    const grown = match DoubleStream.grow_capacity(&mut d1, 16) {
-        Result.Ok(cap) => cap,
-        Result.Err(_) => { return Result.Err(7); }
-    };
-    try testing.expect(grown == 16);
-    DoubleStream.reset_history(&mut d1);
-    try testing.expect(DoubleStream.count(&d1) == 0);
+    try testing.expect(active_streams() == 0);
     return Result.Ok;
 }
 
-test "reads and updates public scalar fields alongside noexcept methods" {
+test "copies string view labels and reports their UTF-8 byte lengths" {
+    var stream = try DoubleStream.create_labeled(default_seed(), default_stream(), 4, "").map_err(test_error);
+    defer DoubleStream.destroy(move stream);
+    try testing.expect(DoubleStream.label_len(&stream) == 0);
+
+    try DoubleStream.set_label(&mut stream, "caf\u{e9}").map_err(test_error);
+    try testing.expect(DoubleStream.label_len(&stream) == 5);
+    try DoubleStream.set_label(&mut stream, "").map_err(test_error);
+    try testing.expect(DoubleStream.label_len(&stream) == 0);
+    return Result.Ok;
+}
+
+test "calls overloaded operators and reads and updates public fields" {
     try testing.expect(active_channels() == 0);
     {
-        var ch1 = try create_channel(default_seed(), default_stream());
+        var ch1 = try Channel.create(default_seed(), default_stream()).map_err(test_error);
         defer Channel.destroy(move ch1);
-        var ch2 = try create_channel(default_seed(), default_stream());
+        var ch2 = try Channel.create(default_seed(), default_stream()).map_err(test_error);
         defer Channel.destroy(move ch2);
 
         try testing.expect(active_channels() == 2);
@@ -130,116 +116,95 @@ test "reads and updates public scalar fields alongside noexcept methods" {
         try testing.expect(Channel.stream_id(&ch1) == 77);
         try testing.expect(Channel.draws(&ch1) == 0);
 
-        const dice = match Channel.bounded(&mut ch1, 6) {
-            Result.Ok(v) => v,
-            Result.Err(_) => { return Result.Err(2); }
-        };
-        try testing.expect(dice < 6);
+        match Channel.bounded(&mut ch1, 0) {
+            Result.Ok(_) => { return Result.Err(1); }
+            Result.Err(error) => { try testing.expect(error == PcgError.InvalidArgument); }
+        }
+        try testing.expect(Channel.draws(&ch1) == 0);
+
+        const sides: u32 = 6;
+        const dice = try Channel.bounded(&mut ch1, sides).map_err(test_error);
+        const same_dice = try Channel.bounded(&mut ch2, sides).map_err(test_error);
+        try testing.expect(dice < sides && dice == same_dice);
         try testing.expect(Channel.draws(&ch1) == 1);
     }
     try testing.expect(active_channels() == 0);
     return Result.Ok;
 }
 
-test "translates constructor and method CppError variants and runs destructors" {
+test "translates constructor and method exceptions and runs destructors" {
     try testing.expect(active_streams() == 0);
-
-    match DoubleStream.create(default_seed(), default_stream(), 0) {
+    match DoubleStream.create_default(0) {
         Result.Ok(extra) => {
             DoubleStream.destroy(move extra);
             return Result.Err(1);
         }
-        Result.Err(err) => {
-            match err {
-                PcgError.StandardException => {
-                }
-                _ => { return Result.Err(2); }
-            }
-        }
+        Result.Err(error) => { try testing.expect(error == PcgError.InvalidArgument); }
     }
 
-    match DoubleStream.create(default_seed(), default_stream(), 2048) {
+    const excess = intrinsic.num.assert_exact(u32, max_capacity()) + 1;
+    match DoubleStream.create(default_seed(), default_stream(), excess) {
         Result.Ok(extra) => {
             DoubleStream.destroy(move extra);
-            return Result.Err(3);
+            return Result.Err(1);
         }
-        Result.Err(err) => {
-            match err {
-                PcgError.AllocationFailure => {
-                }
-                _ => { return Result.Err(4); }
-            }
-        }
+        Result.Err(error) => { try testing.expect(error == PcgError.AllocationFailure); }
     }
     try testing.expect(active_streams() == 0);
 
     {
-        var stream = try create_double_stream(default_seed(), default_stream(), 4);
+        var stream = try DoubleStream.create_default(4).map_err(test_error);
         defer DoubleStream.destroy(move stream);
         try testing.expect(active_streams() == 1);
 
         match DoubleStream.sample_range(&mut stream, 5.0, 1.0) {
-            Result.Ok(_) => { return Result.Err(5); }
-            Result.Err(err) => {
-                match err {
-                    PcgError.StandardException => {
-                    }
-                    _ => { return Result.Err(6); }
-                }
-            }
+            Result.Ok(_) => { return Result.Err(1); }
+            Result.Err(error) => { try testing.expect(error == PcgError.InvalidArgument); }
         }
-
-        match DoubleStream.history_at(&stream, 99) {
-            Result.Ok(_) => { return Result.Err(7); }
-            Result.Err(err) => {
-                match err {
-                    PcgError.StandardException => {
-                    }
-                    _ => { return Result.Err(8); }
-                }
-            }
+        match DoubleStream.history_at(&stream, 0) {
+            Result.Ok(_) => { return Result.Err(1); }
+            Result.Err(error) => { try testing.expect(error == PcgError.OutOfRange); }
         }
-
-        match DoubleStream.grow_capacity(&mut stream, 2048) {
-            Result.Ok(_) => { return Result.Err(9); }
-            Result.Err(err) => {
-                match err {
-                    PcgError.AllocationFailure => {
-                    }
-                    _ => { return Result.Err(10); }
-                }
-            }
+        match DoubleStream.grow_capacity(&mut stream, excess) {
+            Result.Ok(_) => { return Result.Err(1); }
+            Result.Err(error) => { try testing.expect(error == PcgError.AllocationFailure); }
         }
-
-        match DoubleStream.check_protocol(&stream, ProtocolCheckMode.InvalidArg) {
-            Result.Ok(_) => { return Result.Err(11); }
-            Result.Err(err) => {
-                match err {
-                    PcgError.StandardException => {
-                    }
-                    _ => { return Result.Err(12); }
-                }
-            }
-        }
-
         match DoubleStream.check_protocol(&stream, ProtocolCheckMode.Fault) {
-            Result.Ok(_) => { return Result.Err(13); }
-            Result.Err(err) => {
-                match err {
-                    PcgError.UnknownException => {
-                    }
-                    _ => { return Result.Err(14); }
-                }
-            }
+            Result.Ok(_) => { return Result.Err(1); }
+            Result.Err(error) => { try testing.expect(error == PcgError.UnknownException); }
         }
 
-        const ok_proto = match DoubleStream.check_protocol(&stream, ProtocolCheckMode.Valid) {
-            Result.Ok(v) => v,
-            Result.Err(_) => { return Result.Err(15); }
-        };
-        try testing.expect(ok_proto == 1);
+        const accepted = try DoubleStream.check_protocol(&stream, ProtocolCheckMode.Valid).map_err(test_error);
+        try testing.expect(accepted == 1);
     }
-
     try testing.expect(active_streams() == 0);
+    return Result.Ok;
+}
+
+private fn rejected_protocol() -> Result<PcgFailure, i32> {
+    const stream = try DoubleStream.create_default(4).map_err(test_error);
+    defer DoubleStream.destroy(move stream);
+    return match DoubleStream.check_protocol_detailed(&stream, ProtocolCheckMode.InvalidArg) {
+        Result.Ok(_) => Result.Err(1),
+        Result.Err(failure) => Result.Ok(failure),
+    };
+}
+
+test "keeps a captured what message after destroying the native stream" {
+    const failure = try rejected_protocol();
+    try testing.expect(active_streams() == 0);
+    match failure.kind {
+        PcgError.InvalidArgument => {
+        }
+        PcgError.OutOfRange => { return Result.Err(1); }
+        PcgError.AllocationFailure => { return Result.Err(1); }
+        PcgError.StandardException => { return Result.Err(1); }
+        PcgError.UnknownException => { return Result.Err(1); }
+    }
+    const expected = b"check_protocol rejected invalid mode";
+    try testing.expect(!failure.message.truncated && failure.message.len == intrinsic.mem.len(expected));
+    for i in 0..failure.message.len {
+        try testing.expect(failure.message.bytes[i] == expected[i]);
+    }
     return Result.Ok;
 }

@@ -9,31 +9,37 @@ handwritten `extern "C"` shim or `[cpp].sources`, wrapping
 - **No C wrapper or `[cpp].sources`:** Zeo parses `src/native/pcg_bridge.hpp`
   with `libclang` and compiles only small generated C++ adapter translation
   units with the host C++ compiler.
-- **Pure C++17 facade design (`pcg_bridge.hpp`):** Upstream `pcg32` uses
-  multi-overload constructors, template SFINAE, and overloaded `operator()`.
-  `pcg_bridge.hpp` exposes single-constructor, non-overloaded, scalar-ABI C++17
-  templates and classes so `cpp import` can bind them directly while keeping
-  header-only single-instance atomic counters (`inline` function statics) across
-  generated adapter translation units. Contrast this with
-  [the Dear ImGui example](../cpp-imgui/README.md), where a large compiled C++
-  library with heavy overloading and value structs uses a reviewed `extern "C"`
-  shim and `[cpp].sources`.
+- **Selective member blocks:** `DoubleStream.create_default`,
+  `DoubleStream.create`, and `DoubleStream.create_labeled` select the
+  capacity-only, seeded, and fully specified constructor signatures.
+  The seeded signature omits the trailing C++ label argument.
+  `Channel.next_u32` and `Channel.bounded` select the zero- and one-argument
+  overloads of `PcgChannel::operator()`.
 - **Concrete template specializations:** `pcg_bridge::SampleStream<double>`,
   `pcg_bridge::SampleStream<int>`, `pcg_bridge::clamp_unit<double>`, and
   `pcg_bridge::clamp_unit<float>`.
 - **`constexpr`, enum, and macro constants:** `EngineKind::Pcg32`,
-  `EngineKind::Pcg64`, `kDefaultSeed`, `kDefaultStream`, `kUnitScale`, plus
-  `macro PCG_BRIDGE_API_VERSION` and `macro PCG_BRIDGE_MAX_CAPACITY` fed from
-  `[cpp].defines` in `package.toml`.
+  `EngineKind::Pcg64`, `kDefaultSeed`, `kDefaultStream`, `kUnitScale`, and the
+  `PCG_BRIDGE_API_VERSION` and `PCG_BRIDGE_MAX_CAPACITY` macros. The capacity
+  limit comes from `[cpp].defines` in `package.toml`.
 - **Public scalar field accessors:** Read-only `const` field (`initial_seed`)
   alongside mutable fields (`stream_id`, `draws`) via generated getters/setters.
-- **`noexcept` vs `Result<T, CppError>`:** `noexcept` methods return scalar
-  values directly, while throwing constructors/methods catch
-  `std::bad_alloc` (`AllocationFailure`), `std::exception`
-  (`StandardException`), and non-`std::exception` throws (`UnknownException`)
-  without unwinding across the ABI boundary.
+- **Value records and string views:** `DoubleStream.stats` returns a
+  `SampleStats` snapshot by value. Zeo `Text` passes directly to
+  `std::string_view` parameters, and the stream copies the label into its
+  own storage. `DoubleStream.label_len` reads the byte length of the
+  returned view while the stream is borrowed.
+- **Exceptions and captured messages:** `noexcept` methods return values
+  directly. Throwing calls use `Result` and distinguish
+  `std::invalid_argument`, `std::out_of_range`, `std::bad_alloc`, other
+  `std::exception` values, and unknown throws. With `capture what;`,
+  `DoubleStream.check_protocol_detailed` exposes a copy of the exception
+  message. Read the first `message.len` bytes and check `message.truncated`
+  for messages longer than 256 bytes.
 - **Deterministic destructor cleanup:** `native.destroy(move raw)` runs C++
-  `delete` on scope exit (`defer`), verified via live atomic instance counts.
+  `delete` on scope exit (`defer`). The facade shares atomic live-object
+  counters across generated adapter translation units and deletes copy and
+  move operations on both owners to keep the counts accurate.
 
 ## Build, test, and run
 

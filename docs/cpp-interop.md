@@ -6,7 +6,8 @@ libclang to read the header and a compatible C++ compiler to compile generated
 adapters and package-owned C++ sources.
 Zeo compiles generated adapters that share a header and compiler settings into
 one object file.
-Projects without `cpp import` do not load libclang or compile C++ adapters.
+Projects without header imports do not load libclang. Zeo generates C++
+adapters only for `cpp import`.
 
 ## Install the host tools
 
@@ -35,9 +36,9 @@ export LIBCLANG_PATH=/usr/lib/llvm-14/lib  # use the directory found above
 `LIBCLANG_PATH` accepts either the libclang file or its containing directory.
 An inherited value from another tool can block discovery; an E0205 diagnostic
 shows that value when it cannot be loaded. Unset it to retry discovery. Set
-`CXX` only if the default host C++ compiler is unsuitable. `zeo check` needs
-libclang but not the C++ compiler; `zeo build` needs both. These host tools are
-optional for projects without C++ imports.
+`CXX` only if the default host C++ compiler is unsuitable. `zeo check` uses
+libclang to inspect imported headers. `zeo build` also invokes the host C++
+compiler for generated adapters and any files listed in `[cpp].sources`.
 
 For a small executable, create these files:
 
@@ -239,9 +240,10 @@ Call the operator as `native.next(&mut counter)` or
 fields expose a getter and, if writable, a setter. Static `constexpr` scalars
 appear as constants such as `native.Counter_KIND`.
 
-Including `new` exposes an owned object and its release operation. Omitting it
-produces a copyable handle with a public `raw: RawPointer` field. Supply a pointer
-from the foreign API and keep the native object alive for every handle call.
+Including a `new` selection exposes an owned object and its release operation.
+Omitting it produces a copyable handle with a public `raw: RawPointer` field.
+Supply a pointer from the foreign API and keep the native object alive for every
+handle call.
 Public virtual methods use C++ dynamic dispatch, including pure virtual methods
 on an abstract base. Select the base and its methods and obtain a base pointer
 or reference from the C++ API. For example, if `demo::instance()` returns
@@ -289,9 +291,11 @@ calls must resolve unambiguously in C++ and return a `Result` because evaluating
 a default argument can throw.
 
 Possible C++ exceptions become `Result<_, CppError>` with allocation failure,
-standard exception, and unknown exception cases. A verified `noexcept` method
-returns its value directly. `CppError` is an enum, so match its variants rather
-than reading fields:
+standard exception, and unknown exception cases. A verified `noexcept` call
+returns its value directly when the adapter itself cannot fail. If the adapter
+allocates an owner for a class returned by value or evaluates an omitted
+default argument, the binding still returns `Result`. Match the variants of
+the `CppError` enum:
 
 ```zeo
 Result.Err(error) => {
@@ -392,9 +396,22 @@ checks size, alignment, and member offsets against the C ABI layout. A C++
 `const&` value parameter receives a temporary copy valid for the call.
 
 `CppStringView` contains `data: RawPointer` and `len: usize`. Its bytes may
-contain NULs and may require UTF-8 validation. Keep the backing storage alive
-for the duration of every use, including when C++ stores a view passed as
-`Text` or when a field setter stores it. An empty view may have a null pointer.
+contain NULs and may require UTF-8 validation. An empty view may have a null
+pointer. Use a returned view while its backing storage is alive and before
+mutating the owner in a way that invalidates the view. A `Text` argument
+supplies borrowed bytes to a C++ `std::string_view` parameter. If the C++
+object needs the bytes after the call, have it copy them into owned storage
+or keep the Zeo backing storage alive for as long as C++ uses it.
+
+In a safe wrapper, keep raw pointers inside the reviewed foreign call.
+`intrinsic.mem.raw_ref` and `intrinsic.mem.raw_ref_mut` convert a shared or
+mutable reference to a plain copyable value into a `RawPointer`. Use them
+when C++ accepts the corresponding pointer and respects the borrow.
+For a C++ API that expects a NUL-terminated `const char*`, use
+`intrinsic.text.c_string_heap` to create an owned `CString` from `Text`.
+Pass its pointer with `intrinsic.text.c_ptr` and defer releasing the string
+until the API has finished using it. Use `Result.map_err` to translate
+foreign or text-conversion errors into the wrapper's public error type.
 
 You can select enum members and `constexpr` values. For example,
 `cpp import native from "constants.hpp" { demo::Mode::Ready as ready; demo::limit; }`
@@ -415,20 +432,21 @@ Use a signature to choose other overloads explicitly. Inferred imports resolve t
 constructors and members used through the import alias. Importing inheritance
 relationships, inherited members or class conversions, function pointers,
 member pointers, rvalue references, and C++ coroutines is outside this slice.
-C variadic functions are unsupported. In the
-editor, navigation from an imported call opens its declaration in the header.
-For a multi-file C++ library with overloaded functions, default arguments, and
-value structs wrapped via a reviewed `extern "C"` shim and `[cpp].sources` (with
-incremental C++ object caching across Zeo edits), see the
-[Dear ImGui C++ binding example](../examples/cpp-imgui/README.md).
+C variadic functions are unsupported. In the editor, navigation from an
+imported call opens its declaration in the header.
 
-For a direct `cpp import` package with zero handwritten `extern "C"` glue
-(concrete template specializations, `constexpr`/enum/`macro` constants,
-`[cpp].defines`, public scalar field accessors, caught `CppError` variants, and
-deterministic `destroy` cleanup), see the
-[direct C++ import PCG example](../examples/cpp-direct/README.md).
+## Examples
 
-For C++ exception translation (`nlohmann::json::parse_error`, `type_error`,
-`out_of_range`, `std::bad_alloc`) into typed Zeo `Result<T, JsonError>` outcomes
-with `Slice` / `SliceMut` string bridging, see the
-[nlohmann/json C++ binding example](../examples/cpp-nlohmann-json/README.md).
+- Dear ImGui imports the upstream core and null backend headers directly.
+  It selects overloads and omitted defaults, binds value records and class
+  members, and uses `[cpp].sources` for upstream implementations and the
+  Win32/DirectX 11 host. [Dear ImGui C++ binding](../examples/cpp-imgui/README.md)
+- PCG uses a header-only C++17 facade. It imports concrete templates,
+  overloaded constructors and call operators, a statistics record by value,
+  string views, scalar fields, and mapped exceptions with captured messages.
+  [Direct PCG import](../examples/cpp-direct/README.md)
+- nlohmann/json uses a header-only C++17 facade over the upstream header.
+  It passes `Text` to `std::string_view` parameters, inspects returned views
+  while the document is alive, and writes strings into caller-owned buffers.
+  Its mapped JSON exceptions expose captured messages through a detailed
+  parse result. [nlohmann/json C++ binding](../examples/cpp-nlohmann-json/README.md)
