@@ -377,6 +377,19 @@ fn direct_wasm_relinks_cached_c_and_cpp_without_clang() {
 
     ws.write_file(
         "src/app/main.zeo",
+        r#"extern C fn shim(x: i32) -> i32;
+export C fn result() -> i32 {
+    unsafe {
+        if intrinsic.mem.raw_is_null(intrinsic.mem.raw_slice(b"")) { return 0; }
+        return shim(2);
+    }
+}"#,
+    );
+    assert_built(build());
+    assert_eq!(mixed_result(&ws), 12);
+
+    ws.write_file(
+        "src/app/main.zeo",
         "extern C fn shim() -> i32;\nexport C fn result() -> i32 { unsafe { return shim(); } }",
     );
     let incompatible = build();

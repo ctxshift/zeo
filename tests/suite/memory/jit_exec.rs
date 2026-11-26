@@ -10,6 +10,12 @@ fn jit_exec_alloc_write_protect_and_invoke_x86_64_stub() {
                 var buf = move b;
                 const slice = intrinsic.mem.exec_slice_mut(&mut buf);
                 unsafe {
+                    const empty = intrinsic.mem.subslice_mut(move slice, 4096, 0);
+                    if intrinsic.mem.raw_is_null(intrinsic.mem.raw_slice_mut(&empty)) {
+                        intrinsic.mem.free_exec(move buf);
+                        return 3;
+                    }
+                    const slice = intrinsic.mem.exec_slice_mut(&mut buf);
                     const raw = intrinsic.mem.raw_slice_mut(&slice);
                     intrinsic.mem.raw_write(raw, 0, 0xB8);
                     intrinsic.mem.raw_write(raw, 1, 0x2A);

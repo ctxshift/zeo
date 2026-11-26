@@ -81,6 +81,16 @@ test "sums borrowed bytes" {
 borrow live through the synchronous C call. For a C function that writes bytes,
 use `SliceMut` and `intrinsic.mem.raw_slice_mut(&input)` under a reviewed write contract.
 
+Valid `Slice`, `SliceMut`, and `Text` values always carry a non-null data
+pointer, even at length zero. Pass that pointer and length directly to APIs
+that accept empty inputs. A zero-length view grants access to zero bytes.
+
+Use `intrinsic.mem.raw_null()` and `intrinsic.mem.raw_is_null(pointer)` to
+construct and test nullable `RawPointer` values in safe code. Inside an
+`unsafe` block, `intrinsic.mem.raw_copy(destination, source, length)` copies
+bytes between valid writable and readable ranges. The ranges may overlap.
+Zero length performs no access and permits null pointers.
+
 Inside an `unsafe` block, `intrinsic.mem.raw_ref(&value)` exposes the address of
 an initialized, plain copyable value as a `RawPointer` for reads.
 `intrinsic.mem.raw_ref_mut(&mut value)` permits reads and writes through that

@@ -32,7 +32,7 @@ impl Emitter<'_> {
         if let Op::Heap = op {
             return self.temporary(ty, "{0}");
         }
-        if let Op::RawPtrNull = op {
+        if matches!(op, Op::RawPtrNull | Op::RawNull) {
             return self.temporary(ty, "NULL");
         }
         if let Op::SizeOf(target) = op {
@@ -49,6 +49,7 @@ impl Emitter<'_> {
             | Op::Map(_)
             | Op::Heap
             | Op::RawPtrNull
+            | Op::RawNull
             | Op::SizeOf(_)
             | Op::AlignOf(_) => {
                 unreachable!()
@@ -232,7 +233,18 @@ impl Emitter<'_> {
             Op::RawPtrFromAddr => {
                 self.temporary(ty, &format!("(({})(uintptr_t){first})", c_type(ty)))
             }
-            Op::RawPtrIsNull => self.temporary(ty, &format!("({first} == NULL)")),
+            Op::Lease => {
+                self.line(&format!("(void){first};"));
+                self.temporary(ty, "{0}")
+            }
+            Op::RawCopy => {
+                self.line(&format!(
+                    "zeo_raw_copy({first}, {}, {});",
+                    values[1], values[2]
+                ));
+                String::new()
+            }
+            Op::RawPtrIsNull | Op::RawIsNull => self.temporary(ty, &format!("({first} == NULL)")),
             Op::RawPtrRead => self.temporary(ty, &format!("(*{first})")),
             Op::RawPtrWrite => {
                 self.line(&format!("*{first} = {};", values[1]));

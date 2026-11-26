@@ -252,6 +252,9 @@ fn main() -> i32 {{
             if intrinsic.fs.mapped_len(&empty_map) != 0 {{ return 12; }}
             const empty_view = intrinsic.fs.mapped_slice(&empty_map);
             if intrinsic.mem.len(empty_view) != 0 {{ return 13; }}
+            unsafe {{
+                if intrinsic.mem.raw_is_null(intrinsic.mem.raw_slice(empty_view)) {{ return 15; }}
+            }}
         }}
         Result.Err(_) => return 14,
     }}

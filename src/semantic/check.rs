@@ -133,6 +133,7 @@ struct Checker<'a> {
     temporary_loans: Vec<borrow::Loan>,
     protected_loans: Vec<borrow::Loan>,
     cleanups: Vec<Vec<cleanup::Deferred>>,
+    deferred_referent_loans: HashMap<usize, (borrow::Loan, Option<Type>)>,
     in_deferred: bool,
     validating_deferred: bool,
     deferred_binding_start: Option<usize>,

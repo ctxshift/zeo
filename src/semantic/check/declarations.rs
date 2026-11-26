@@ -431,6 +431,7 @@ pub(super) fn check_expanded_collect(
                 temporary_loans: Vec::new(),
                 protected_loans: Vec::new(),
                 cleanups: Vec::new(),
+                deferred_referent_loans: HashMap::new(),
                 in_deferred: false,
                 validating_deferred: false,
                 deferred_binding_start: None,

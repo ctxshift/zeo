@@ -164,7 +164,7 @@ impl Document {
         // SAFETY: The view borrows the live owner and only the view's metadata is inspected.
         unsafe {
             const view = try raw.RawDocument_get_string_view(&(*doc).raw, pointer).map_err(map_error);
-            if view.len == 0 || intrinsic.mem.raw_addr(view.data) != 0 {
+            if view.len == 0 || !intrinsic.mem.raw_is_null(view.data) {
                 return Result.Ok(view.len);
             }
             return Result.Err(JsonError.UnknownError);
@@ -174,14 +174,9 @@ impl Document {
     pub fn get_string(doc: &Document, pointer: Text, out: SliceMut) -> Result<usize,
     JsonError> {
         const out_cap = intrinsic.mem.len(out);
-        var empty_byte: u8 = 0;
         // SAFETY: The call borrows the live owner and writes at most out_cap bytes to out_ptr.
         unsafe {
-            const out_ptr = if out_cap == 0 {
-                intrinsic.mem.raw_ref_mut(&mut empty_byte)
-            } else {
-                intrinsic.mem.raw_slice_mut(&out)
-            };
+            const out_ptr = intrinsic.mem.raw_slice_mut(&out);
             const native_cap = intrinsic.num.assert_exact(u64, out_cap);
             const len = try raw.RawDocument_get_string(&(*doc).raw, pointer, out_ptr, native_cap).map_err(map_error);
             return Result.Ok(intrinsic.num.assert_exact(usize, len));
@@ -195,14 +190,9 @@ impl Document {
             DumpFormat.Pretty => PRETTY_INDENT,
         };
         const out_cap = intrinsic.mem.len(out);
-        var empty_byte: u8 = 0;
         // SAFETY: The call borrows the live owner and writes at most out_cap bytes to out_ptr.
         unsafe {
-            const out_ptr = if out_cap == 0 {
-                intrinsic.mem.raw_ref_mut(&mut empty_byte)
-            } else {
-                intrinsic.mem.raw_slice_mut(&out)
-            };
+            const out_ptr = intrinsic.mem.raw_slice_mut(&out);
             const native_cap = intrinsic.num.assert_exact(u64, out_cap);
             const len = try raw.RawDocument_dump(&(*doc).raw, indent, out_ptr, native_cap).map_err(map_error);
             return Result.Ok(intrinsic.num.assert_exact(usize, len));

@@ -66,7 +66,7 @@ private fn crc32_unsafe(ptr: RawPointer, len: usize) -> u32 {
     }
     // SAFETY: Caller verifies `ptr` is non-null and readable for `len` bytes.
     unsafe {
-        if intrinsic.mem.raw_addr(ptr) == 0 {
+        if intrinsic.mem.raw_is_null(ptr) {
             return 0;
         }
         var crc: u32 = 0xFFFFFFFF;
@@ -162,13 +162,13 @@ export C fn pkt_build_frame(
     };
     // SAFETY: Checks non-null pointers synchronously with the caller's contract.
     unsafe {
-        if intrinsic.mem.raw_addr(out_buf) == 0 {
+        if intrinsic.mem.raw_is_null(out_buf) {
             return PktBuildResult {
                 status: STATUS_NULL_PTR,
                 bytes_written: 0,
             };
         }
-        if payload_len > 0 && intrinsic.mem.raw_addr(payload) == 0 {
+        if payload_len > 0 && intrinsic.mem.raw_is_null(payload) {
             return PktBuildResult {
                 status: STATUS_NULL_PTR,
                 bytes_written: 0,
@@ -198,11 +198,10 @@ export C fn pkt_build_frame(
         write_u32_le(out_buf, 8, sequence);
         write_u32_le(out_buf, 12, wire_payload_len);
 
-        var i: usize = 0;
-        while i < payload_len {
-            intrinsic.mem.raw_write(out_buf, HEADER_LEN + i, intrinsic.mem.raw_read(payload, i));
-            i = i + 1;
-        }
+        const output = intrinsic.mem.raw_ptr_from_raw(u8, out_buf);
+        const offset = intrinsic.num.assert_exact(isize, HEADER_LEN);
+        const payload_out = intrinsic.mem.raw_ptr_offset(output, offset);
+        intrinsic.mem.raw_copy(intrinsic.mem.raw_ptr_to_raw(payload_out), payload, payload_len);
 
         const header_and_payload = HEADER_LEN + payload_len;
         const crc = crc32_unsafe(out_buf, header_and_payload);
@@ -217,7 +216,7 @@ export C fn pkt_build_frame(
 export C fn pkt_parse_and_verify(frame: RawPointer, frame_len: usize) -> PktHeader {
     // SAFETY: Caller guarantees `frame` points to `frame_len` readable bytes if non-null.
     unsafe {
-        if intrinsic.mem.raw_addr(frame) == 0 {
+        if intrinsic.mem.raw_is_null(frame) {
             return error_header(STATUS_NULL_PTR);
         }
         if frame_len < OVERHEAD_LEN {
@@ -292,18 +291,12 @@ pub fn build_frame_slice(
             bytes_written: OVERHEAD_LEN + p_len,
         };
     }
-    const empty_sentinel = b" ";
-    const p_view = if p_len == 0 {
-        empty_sentinel
-    } else {
-        payload
-    };
-    // SAFETY: `p_view` and `out` are valid borrowed byte slices for this call.
+    // SAFETY: `payload` and `out` are valid borrowed byte slices for this call.
     unsafe {
         return pkt_build_frame(
             kind,
             sequence,
-            intrinsic.mem.raw_slice(p_view),
+            intrinsic.mem.raw_slice(payload),
             p_len,
             intrinsic.mem.raw_slice_mut(&out),
             out_cap,

@@ -14,6 +14,8 @@ fn resize(buffer: &mut Buffer, length: usize, fill: u8) -> Result<void, AllocErr
 fn end(allocator: FixedAllocator | HeapAllocator) -> void;
 fn release(buffer: Buffer | UninitBuffer) -> void;
 unsafe fn assume_init(buffer: UninitBuffer) -> Buffer;
+fn lease(owner: &'a T) -> Lease<'a>;
+fn lease_mut(owner: &'a mut T) -> LeaseMut<'a>;
 fn slice(buffer: &Buffer) -> Slice;
 fn slice_mut(buffer: &mut Buffer) -> SliceMut;
 fn subslice(source: Slice, offset: usize, length: usize) -> Slice;
@@ -34,6 +36,9 @@ unsafe fn raw_slice(source: Slice) -> RawPointer;
 unsafe fn raw_slice_mut(source: &SliceMut) -> RawPointer;
 unsafe fn raw_ref(value: &T) -> RawPointer;
 unsafe fn raw_ref_mut(value: &mut T) -> RawPointer;
+fn raw_null() -> RawPointer;
+fn raw_is_null(pointer: RawPointer) -> bool;
+unsafe fn raw_copy(destination: RawPointer, source: RawPointer, length: usize) -> void;
 unsafe fn raw_read(pointer: RawPointer, offset: usize) -> u8;
 unsafe fn raw_write(pointer: RawPointer, offset: usize, value: u8) -> void;
 unsafe fn raw_from_addr(addr: usize) -> RawPointer;

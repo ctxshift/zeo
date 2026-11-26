@@ -1,6 +1,28 @@
 use super::{Workspace, instantiate};
 
 #[test]
+fn direct_wasm_ffi_memory_contract_in_both_runtime_check_modes() {
+    let source = include_str!("../../fixtures/ffi_memory.zeo");
+    for backend in ["direct-wasm", "c"] {
+        if backend == "c" && crate::common::wasi::installed_tools().is_none() {
+            continue;
+        }
+        for checks in [true, false] {
+            let ws = Workspace::new("wasm-ffi-memory");
+            let (mut store, _, instance) = instantiate(&ws, source, backend, checks);
+            let exercise = instance
+                .get_typed_func::<(), i32>(&store, "exercise")
+                .unwrap();
+            assert_eq!(
+                exercise.call(&mut store, ()).unwrap(),
+                42,
+                "{backend} {checks}"
+            );
+        }
+    }
+}
+
+#[test]
 fn raw_ref_round_trips_scalars_and_stack_array_elements() {
     let source = r"
 export C fn exercise() -> i32 {

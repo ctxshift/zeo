@@ -32,7 +32,7 @@ repr(C) struct PngWriteState {
 }
 
 export C fn stb_png_write_cb(context: RawPointer, data: RawPointer, size: i32) -> void {
-    if is_null(context) || size <= 0 || is_null(data) {
+    if intrinsic.mem.raw_is_null(context) || size <= 0 || intrinsic.mem.raw_is_null(data) {
         return;
     }
     const state_ptr: RawPtr<PngWriteState>;
@@ -49,12 +49,12 @@ export C fn stb_png_write_cb(context: RawPointer, data: RawPointer, size: i32) -
     if count > state.cap || state.len > state.cap - count {
         state.overflow = 1;
     } else {
-        for i in 0..count {
-            const index = state.len + i;
-            // SAFETY: stb supplies count readable bytes, and index is within state.cap.
-            unsafe {
-                intrinsic.mem.raw_write(state.dst, index, intrinsic.mem.raw_read(data, i));
-            }
+        // SAFETY: stb supplies count readable bytes and the checked range fits state.dst.
+        unsafe {
+            const dst = intrinsic.mem.raw_ptr_from_raw(u8, state.dst);
+            const offset = intrinsic.num.assert_exact(isize, state.len);
+            const start = intrinsic.mem.raw_ptr_offset(dst, offset);
+            intrinsic.mem.raw_copy(intrinsic.mem.raw_ptr_to_raw(start), data, count);
         }
         state.len = state.len + count;
     }
@@ -92,7 +92,7 @@ pub struct ImageInfo {
 }
 
 pub struct PixelView<'img> {
-    lease: Slice<'img>,
+    lease: Lease<'img>,
     pixels: RawPointer,
     width: u32,
     height: u32,
@@ -106,16 +106,6 @@ pub local resource struct Image {
     height: u32,
     channels: u32,
     byte_len: usize,
-    lock: [u8; 1],
-}
-
-private fn is_null(ptr: RawPointer) -> bool {
-    const addr: usize;
-    // SAFETY: Inspecting the address does not dereference ptr.
-    unsafe {
-        addr = intrinsic.mem.raw_addr(ptr);
-    }
-    return addr == 0;
 }
 
 private fn channel_count(channels: Channels) -> i32 {
@@ -126,7 +116,7 @@ private fn channel_count(channels: Channels) -> i32 {
 }
 
 private fn read_raw_byte(
-    lease: Slice,
+    _lease: Lease,
     pixels: RawPointer,
     byte_len: usize,
     index: usize,
@@ -134,7 +124,6 @@ private fn read_raw_byte(
     if index >= byte_len {
         return Result.Err(StbError.OutOfBounds);
     }
-    _ = intrinsic.mem.len(lease);
     const byte: u8;
     // SAFETY: index is within the readable allocation kept live by lease.
     unsafe {
@@ -144,7 +133,7 @@ private fn read_raw_byte(
 }
 
 private fn copy_raw_bytes(
-    lease: Slice,
+    _lease: Lease,
     pixels: RawPointer,
     needed: usize,
     dst: SliceMut,
@@ -152,14 +141,9 @@ private fn copy_raw_bytes(
     if intrinsic.mem.len(dst) < needed {
         return Result.Err(StbError.BufferTooSmall);
     }
-    _ = intrinsic.mem.len(lease);
-    for i in 0..needed {
-        const byte: u8;
-        // SAFETY: pixels has needed readable bytes kept live by lease.
-        unsafe {
-            byte = intrinsic.mem.raw_read(pixels, i);
-        }
-        dst[i] = byte;
+    // SAFETY: The foreign buffer holds needed readable bytes and dst has room for them.
+    unsafe {
+        intrinsic.mem.raw_copy(intrinsic.mem.raw_slice_mut(&dst), pixels, needed);
     }
     return Result.Ok(needed);
 }
@@ -232,7 +216,7 @@ impl Image {
                 raw.STBI_rgb_alpha,
             );
         }
-        if is_null(pixels) {
+        if intrinsic.mem.raw_is_null(pixels) {
             return Result.Err(StbError.DecodeFailed);
         }
         errdefer {
@@ -252,7 +236,6 @@ impl Image {
             height: intrinsic.num.assert_exact(u32, y),
             channels: RGBA_CHANNELS,
             byte_len,
-            lock: [b'I'],
         });
     }
 
@@ -330,11 +313,7 @@ impl Image {
 
     pub fn pixels<'img>(img: &'img Image) -> Result<PixelView<'img>,
     StbError> {
-        const lock_text = match intrinsic.text.validate(&(*img).lock) {
-            Result.Ok(t) => t,
-            Result.Err(_) => { return Result.Err(StbError.DecodeFailed); }
-        };
-        const lease = intrinsic.text.bytes(lock_text);
+        const lease = intrinsic.mem.lease(img);
         return Result.Ok(PixelView::<'img> {
             lease,
             pixels: (*img).pixels,
@@ -347,11 +326,7 @@ impl Image {
 
     pub fn copy_pixels_to(img: &Image, dst: SliceMut) -> Result<usize,
     StbError> {
-        const lock_text = match intrinsic.text.validate(&(*img).lock) {
-            Result.Ok(t) => t,
-            Result.Err(_) => { return Result.Err(StbError.DecodeFailed); }
-        };
-        const lease = intrinsic.text.bytes(lock_text);
+        const lease = intrinsic.mem.lease(img);
         return copy_raw_bytes(lease, (*img).pixels, (*img).byte_len, move dst);
     }
 

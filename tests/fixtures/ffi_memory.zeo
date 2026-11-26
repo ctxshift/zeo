@@ -1,0 +1,131 @@
+use intrinsic;
+
+fn empty(slice: Slice) -> bool {
+    unsafe {
+        return intrinsic.mem.len(slice) == 0 && !intrinsic.mem.raw_is_null(intrinsic.mem.raw_slice(slice));
+    }
+}
+
+fn empty_mut(slice: SliceMut) -> bool {
+    unsafe {
+        return intrinsic.mem.len(slice) == 0 && !intrinsic.mem.raw_is_null(intrinsic.mem.raw_slice_mut(&slice));
+    }
+}
+
+fn empty_views() -> Result<bool, AllocError> {
+    if !empty(b"") || !empty(intrinsic.text.bytes("")) {
+        return Result.Ok(false);
+    }
+    const array: [u8; 0] = [0; 0];
+    match intrinsic.text.validate(&array) {
+        Result.Ok(text) => {
+            if !empty(intrinsic.text.bytes(text)) {
+                return Result.Ok(false);
+            }
+        }
+        Result.Err(_) => return Result.Ok(false),
+    }
+    match intrinsic.text.validate(b"") {
+        Result.Ok(text) => {
+            if !empty(intrinsic.text.bytes(text)) {
+                return Result.Ok(false);
+            }
+        }
+        Result.Err(_) => return Result.Ok(false),
+    }
+    var zero: [u8; 0] = [0; 0];
+    var fixed = intrinsic.mem.fixed(&mut zero);
+    defer intrinsic.mem.end(move fixed);
+    var buffer = intrinsic.mem.allocate_or_panic(&mut fixed, 0, 0);
+    defer intrinsic.mem.release(move buffer);
+    if !empty(intrinsic.mem.slice(&buffer)) {
+        return Result.Ok(false);
+    }
+    if !empty_mut(intrinsic.mem.slice_mut(&mut buffer)) {
+        return Result.Ok(false);
+    }
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    var allocated = intrinsic.mem.allocate_heap_or_panic(&heap, 0, 0);
+    defer intrinsic.mem.release(move allocated);
+    if !empty_mut(intrinsic.mem.slice_mut(&mut allocated)) {
+        return Result.Ok(false);
+    }
+    try intrinsic.mem.resize(&mut allocated, 4, 0);
+    const tail = intrinsic.mem.subslice(intrinsic.mem.slice(&allocated), 4, 0);
+    if !empty(tail) {
+        return Result.Ok(false);
+    }
+    const tail_mut = intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut allocated), 4, 0);
+    if !empty_mut(move tail_mut) {
+        return Result.Ok(false);
+    }
+    try intrinsic.mem.resize(&mut allocated, 0, 0);
+    return Result.Ok(empty(intrinsic.mem.slice(&allocated)));
+}
+
+fn raw_copy_overlaps() -> bool {
+    const null = intrinsic.mem.raw_null();
+    if !intrinsic.mem.raw_is_null(null) {
+        return false;
+    }
+    var bytes: [u8; 4] = [1, 2, 3, 4];
+    unsafe {
+        const base = intrinsic.mem.raw_ref_mut(&mut bytes[0]);
+        if intrinsic.mem.raw_is_null(base) {
+            return false;
+        }
+        const typed = intrinsic.mem.raw_ptr_from_raw(u8, base);
+        const next = intrinsic.mem.raw_ptr_to_raw(intrinsic.mem.raw_ptr_offset(typed, 1));
+        intrinsic.mem.raw_copy(next, base, 3);
+        if bytes[0] != 1 || bytes[1] != 1 || bytes[2] != 2 || bytes[3] != 3 {
+            return false;
+        }
+        intrinsic.mem.raw_copy(base, next, 3);
+        intrinsic.mem.raw_copy(null, base, 0);
+        intrinsic.mem.raw_copy(base, null, 0);
+        intrinsic.mem.raw_copy(null, null, 0);
+        const unused = intrinsic.mem.raw_from_addr(4294967295);
+        intrinsic.mem.raw_copy(unused, unused, 0);
+    }
+    return bytes[0] == 1 && bytes[1] == 2 && bytes[2] == 3 && bytes[3] == 3;
+}
+
+fn shared<'a>(value: &'a i32) -> Lease<'a> {
+    return intrinsic.mem.lease(value);
+}
+
+fn exclusive<'a>(value: &'a mut i32) -> LeaseMut<'a> {
+    return intrinsic.mem.lease_mut(&mut *value);
+}
+
+fn leases() -> bool {
+    var value = 41;
+    const token: Lease = shared(&value);
+    const copied = token;
+    _ = token;
+    _ = copied;
+    const unique: LeaseMut = exclusive(&mut value);
+    const moved = move unique;
+    _ = move moved;
+    value += 1;
+    return value == 42;
+}
+
+export C fn exercise() -> i32 {
+    match empty_views() {
+        Result.Ok(ok) => {
+            if !ok {
+                return 1;
+            }
+        }
+        Result.Err(_) => return 2,
+    }
+    if !raw_copy_overlaps() {
+        return 3;
+    }
+    if !leases() {
+        return 4;
+    }
+    return 42;
+}

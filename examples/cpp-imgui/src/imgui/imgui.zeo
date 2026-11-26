@@ -148,31 +148,27 @@ pub enum ImGuiError {
 
 pub local resource struct Context {
     handle: RawPointer,
-    lock: [u8; 1],
 }
 
 pub local resource struct Frame<'ctx> {
-    lease: Slice<'ctx>,
+    lease: LeaseMut<'ctx>,
     handle: RawPointer,
-    lock: [u8; 1],
 }
 
 pub local resource struct Window<'frame> {
-    lease: Slice<'frame>,
+    lease: LeaseMut<'frame>,
     handle: RawPointer,
     visible: bool,
 }
 
 pub local resource struct GuiApp {
     raw: host.RawGuiHost,
-    lock: [u8; 1],
 }
 
 pub local resource struct GuiFrame<'app> {
-    lease: Slice<'app>,
+    lease: LeaseMut<'app>,
     session: host.HostSession,
     handle: RawPointer,
-    lock: [u8; 1],
 }
 
 private fn map_raw_error(err: raw.CppError) -> ImGuiError {
@@ -259,7 +255,7 @@ private fn set_next_window_for_context(
 }
 
 private fn begin_window_for_context<'a>(
-    lease: Slice<'a>,
+    lease: LeaseMut<'a>,
     ctx: RawPointer,
     title: Text,
 ) -> Result<Window<'a>, ImGuiError> {
@@ -273,7 +269,7 @@ private fn begin_window_for_context<'a>(
         try raw.set_current_context(ctx).map_err(map_raw_error);
         const visible = try raw.begin(intrinsic.text.c_ptr(&title_cstr)).map_err(map_raw_error);
         return Result.Ok(Window::<'a> {
-            lease,
+            lease: move lease,
             handle: ctx,
             visible,
         });
@@ -301,7 +297,7 @@ impl Context {
         // SAFETY: Direct Dear ImGui initialization sets `IniFilename = nullptr` and starts `imgui_impl_null`.
         unsafe {
             const handle = try raw.create_context().map_err(map_raw_error);
-            if intrinsic.mem.raw_addr(handle) == 0 {
+            if intrinsic.mem.raw_is_null(handle) {
                 return Result.Err(ImGuiError.ContextCreationFailed);
             }
             errdefer {
@@ -309,13 +305,13 @@ impl Context {
             }
             try raw.set_current_context(handle).map_err(map_raw_error);
             var io = try raw.get_io().map_err(map_raw_error);
-            raw.RawIo_set_IniFilename(&mut io, intrinsic.mem.raw_from_addr(0));
+            raw.RawIo_set_IniFilename(&mut io, intrinsic.mem.raw_null());
             try raw.style_colors_dark().map_err(map_raw_error);
             const ok = try null_backend.init().map_err(map_null_error);
             if !ok {
                 return Result.Err(ImGuiError.AllocationFailure);
             }
-            return Result.Ok(Context { handle, lock: [b'C'] });
+            return Result.Ok(Context { handle });
         }
     }
 
@@ -377,12 +373,8 @@ impl Context {
         if width <= 0.0 || height <= 0.0 || dt <= 0.0 {
             return Result.Err(ImGuiError.InvalidArgument);
         }
-        const lock_text = match intrinsic.text.validate(&(*ctx).lock) {
-            Result.Ok(t) => t,
-            Result.Err(_) => { return Result.Err(ImGuiError.InvalidArgument); }
-        };
-        const lease = intrinsic.text.bytes(lock_text);
         const handle = (*ctx).handle;
+        const lease = intrinsic.mem.lease_mut(&mut *ctx);
         // SAFETY: `handle` is live and `Frame<'ctx>` keeps `&'ctx mut Context` borrowed until `render` or `discard`.
         unsafe {
             try raw.set_current_context(handle).map_err(map_raw_error);
@@ -393,9 +385,8 @@ impl Context {
             try raw.new_frame().map_err(map_raw_error);
         }
         return Result.Ok(Frame::<'ctx> {
-            lease,
+            lease: move lease,
             handle,
-            lock: [b'F'],
         });
     }
 
@@ -642,12 +633,9 @@ impl<'ctx> Frame<'ctx> {
         title: Text,
     ) -> Result<Window<'a>,
     ImGuiError> {
-        const lock_text = match intrinsic.text.validate(&(*frame).lock) {
-            Result.Ok(t) => t,
-            Result.Err(_) => { return Result.Err(ImGuiError.InvalidArgument); }
-        };
-        const lease = intrinsic.text.bytes(lock_text);
-        return begin_window_for_context(lease, (*frame).handle, title);
+        const handle = (*frame).handle;
+        const lease = intrinsic.mem.lease_mut(&mut *frame);
+        return begin_window_for_context(move lease, handle, title);
     }
 
     pub fn show_demo_window(frame: &mut Frame<'ctx>, open: &mut bool) -> Result<void,
@@ -664,7 +652,7 @@ impl<'ctx> Frame<'ctx> {
             try raw.set_current_context(handle).map_err(map_raw_error);
             try raw.render().map_err(map_raw_error);
             const dd_ptr = try raw.get_draw_data().map_err(map_raw_error);
-            if intrinsic.mem.raw_addr(dd_ptr) == 0 {
+            if intrinsic.mem.raw_is_null(dd_ptr) {
                 return Result.Ok(DrawStats {
                     valid: 0,
                     cmd_list_count: 0,
@@ -708,7 +696,7 @@ impl GuiApp {
         // SAFETY: `RawGuiHost` owns the Win32 window, D3D11 device/swapchain, and Dear ImGui context.
         unsafe {
             const raw_host = try host.RawGuiHost(title, width, height).map_err(map_host_error);
-            return Result.Ok(GuiApp { raw: move raw_host, lock: [b'G'] });
+            return Result.Ok(GuiApp { raw: move raw_host });
         }
     }
 
@@ -742,11 +730,6 @@ impl GuiApp {
     }
 
     pub fn begin_frame<'app>(app: &'app mut GuiApp) -> Option<GuiFrame<'app>> {
-        const lock_text = match intrinsic.text.validate(&(*app).lock) {
-            Result.Ok(t) => t,
-            Result.Err(_) => { return Option.None; }
-        };
-        const lease = intrinsic.text.bytes(lock_text);
         // SAFETY: `session` belongs to `app.raw` and `GuiFrame<'app>` keeps `&'app mut GuiApp` borrowed until `render_present` or `discard`.
         unsafe {
             var session = host.RawGuiHost_session(&mut (*app).raw);
@@ -754,15 +737,15 @@ impl GuiApp {
                 return Option.None;
             }
             const handle = host.HostSession_context(&session);
-            if intrinsic.mem.raw_addr(handle) == 0 {
+            if intrinsic.mem.raw_is_null(handle) {
                 host.HostSession_end_frame_discard(&mut session);
                 return Option.None;
             }
+            const lease = intrinsic.mem.lease_mut(&mut *app);
             return Option.Some(GuiFrame::<'app> {
-                lease,
+                lease: move lease,
                 session,
                 handle,
-                lock: [b'G'],
             });
         }
     }
@@ -784,12 +767,9 @@ impl<'app> GuiFrame<'app> {
         title: Text,
     ) -> Result<Window<'a>,
     ImGuiError> {
-        const lock_text = match intrinsic.text.validate(&(*frame).lock) {
-            Result.Ok(t) => t,
-            Result.Err(_) => { return Result.Err(ImGuiError.InvalidArgument); }
-        };
-        const lease = intrinsic.text.bytes(lock_text);
-        return begin_window_for_context(lease, (*frame).handle, title);
+        const handle = (*frame).handle;
+        const lease = intrinsic.mem.lease_mut(&mut *frame);
+        return begin_window_for_context(move lease, handle, title);
     }
 
     pub fn show_demo_window(frame: &mut GuiFrame<'app>, open: &mut bool) -> Result<void,

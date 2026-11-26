@@ -58,6 +58,10 @@ produces an exclusive, non-copy `SliceMut`. Index with `usize`; `std.mem.len(sli
 returns `usize`. Bounds checks follow `--runtime-checks`. An unchecked out-of-range
 access violates the programmer's preconditions. A slice keeps its buffer live,
 and a buffer keeps its allocator live even after its last ordinary read.
+Valid `Slice`, `SliceMut`, and `Text` values have non-null data pointers,
+including when their length is zero. Empty views allow zero-byte reads or
+writes at their raw pointers.
+
 An exclusive slice can be passed to helpers through sequential `&mut SliceMut`
 reborrows, including from a `const` slice binding. The checker rejects
 overlapping mutable reborrows and mutation through a shared `&SliceMut`.
@@ -85,6 +89,16 @@ allocator/data pointers and a length; slices
 contain a data pointer and length, without per-allocation headers. On MSVC the
 allocation helper remains out of line to avoid an observed MSVC 19.44 `/O2`
 miscompilation covered by the runtime-input tests. Other compilers may inline it.
+
+## Borrow leases
+
+Use `intrinsic.mem.lease(&owner)` or `intrinsic.mem.lease_mut(&mut owner)`
+to store a checked borrow in an aggregate, such as a wrapper for a foreign
+handle. `Lease<'a>` is shared and copyable. `LeaseMut<'a>` is exclusive and
+moves by value. Both are non-owning and contain no usable pointer or data.
+The normal borrow rules keep the owner live and prevent conflicting access
+while a lease is live. A foreign wrapper must still enforce the foreign API's
+retention and aliasing contract.
 
 ## Scoped byte arenas
 

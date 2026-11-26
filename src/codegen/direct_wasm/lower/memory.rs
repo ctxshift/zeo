@@ -3,6 +3,7 @@ use super::{E, Expression, I, Lowerer, Mem, MemArg, Type, Types, ValType, index}
 use crate::aggregate::Shape;
 use crate::memory::Kind;
 use crate::memory::objects::Kind as ObjectKind;
+use wasm_encoder::BlockType;
 
 #[derive(Clone, Copy)]
 pub(crate) struct StorageLayout {
@@ -108,7 +109,7 @@ pub(crate) fn by_address(types: &Types, ty: Type) -> bool {
         Shape::Record { .. } | Shape::Array { .. } | Shape::Tuple(_) | Shape::Enumeration { .. }
         | Shape::Interior(_) | Shape::SmallCString(_)
         | Shape::Object {kind: ObjectKind::Vector | ObjectKind::Storage, ..}
-        | Shape::Memory(Kind::FixedAllocator | Kind::HeapAllocator | Kind::Buffer | Kind::UninitBuffer)))
+        | Shape::Memory(Kind::FixedAllocator | Kind::HeapAllocator | Kind::Lease | Kind::LeaseMut | Kind::Buffer | Kind::UninitBuffer)))
         && !super::super::packed_variant(types, ty)
 }
 
@@ -171,7 +172,7 @@ pub(crate) fn storage_layout(types: &Types, ty: Type) -> Result<StorageLayout, S
             }
             Shape::Memory(kind) => match kind {
                 Kind::Slice | Kind::SliceMut | Kind::Text => StorageLayout { size: 8, align: 4 },
-                Kind::HeapAllocator => scalar(1),
+                Kind::HeapAllocator | Kind::Lease | Kind::LeaseMut => scalar(1),
                 Kind::Buffer
                 | Kind::UninitBuffer
                 | Kind::String
@@ -485,7 +486,11 @@ impl Lowerer<'_> {
         ty: Type,
     ) -> Result<(), String> {
         match op {
-            Mem::Heap => {
+            Mem::Heap | Mem::Lease => {
+                if matches!(op, Mem::Lease) {
+                    self.expr(&args[0])?;
+                    self.push(I::Drop);
+                }
                 let handle = self.reserve(ty)?;
                 self.frame_address(handle)?;
                 self.push(I::I32Const(0));
@@ -530,7 +535,26 @@ impl Lowerer<'_> {
             Mem::AlignOf(t) => self.push(I::I32Const(
                 storage_layout(self.types, t)?.align.cast_signed(),
             )),
-            Mem::RawPtrNull => self.push(I::I32Const(0)),
+            Mem::RawPtrNull | Mem::RawNull => self.push(I::I32Const(0)),
+            Mem::RawCopy => {
+                let mut operands = Vec::with_capacity(args.len());
+                for arg in args {
+                    let local = self.temp(ValType::I32)?;
+                    self.expr(arg)?;
+                    self.push(I::LocalSet(local));
+                    operands.push(local);
+                }
+                self.push(I::LocalGet(operands[2]));
+                self.push(I::If(BlockType::Empty));
+                for local in operands {
+                    self.push(I::LocalGet(local));
+                }
+                self.push(I::MemoryCopy {
+                    src_mem: 0,
+                    dst_mem: 0,
+                });
+                self.push(I::End);
+            }
             Mem::RawRead | Mem::RawReadUsize | Mem::RawReadU64 | Mem::RawReadU32 => {
                 self.expr(&args[0])?;
                 self.expr(&args[1])?;
@@ -556,7 +580,7 @@ impl Lowerer<'_> {
                     memory_index: 0,
                 }));
             }
-            Mem::RawPtrIsNull => {
+            Mem::RawPtrIsNull | Mem::RawIsNull => {
                 self.expr(&args[0])?;
                 self.push(I::I32Eqz);
             }

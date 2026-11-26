@@ -258,6 +258,7 @@ impl Emitter<'_> {
                 Kind::Buffer | Kind::UninitBuffer | Kind::String | Kind::CString => "zeo_buffer",
                 Kind::Text | Kind::Slice => "zeo_slice",
                 Kind::SliceMut => "zeo_slice_mut",
+                Kind::Lease | Kind::LeaseMut => "zeo_lease",
                 Kind::RawPointer | Kind::SendRawPtr => "uint8_t *",
                 Kind::ExecBuffer => "zeo_exec_buffer",
             };

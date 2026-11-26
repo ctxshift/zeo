@@ -29,6 +29,10 @@ static inline bool zeo_alloc_exec(uintptr_t size, zeo_exec_buffer *output) {
 #else
     void *ptr = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (ptr == MAP_FAILED) return false;
+    if (ptr == NULL) {
+        munmap(ptr, (size_t)size);
+        return false;
+    }
 #endif
     output->data = (uint8_t *)ptr;
     output->size = size;

@@ -1023,6 +1023,11 @@ static inline bool zeo_fs_mmap_read(zeo_slice path, zeo_mapped_file *out, uint32
         *out_err = zeo_posix_io_error(saved_err);
         return false;
     }
+    if (mapped == NULL) {
+        munmap(mapped, (size_t)st.st_size);
+        *out_err = zeo_posix_io_error(ENOMEM);
+        return false;
+    }
     out->data = (const uint8_t *)mapped;
     out->length = (uintptr_t)st.st_size;
     out->unmap_ptr = mapped;

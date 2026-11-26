@@ -650,7 +650,10 @@ impl Types {
             Shape::Closure(c) => c.captures.iter().any(|ty| self.exclusive_reference(*ty)),
             Shape::Reference { mutable, .. } => *mutable,
             Shape::View(view) => view.mutable,
-            Shape::Memory(kind) => *kind == crate::memory::Kind::SliceMut,
+            Shape::Memory(kind) => matches!(
+                kind,
+                crate::memory::Kind::SliceMut | crate::memory::Kind::LeaseMut
+            ),
             Shape::Record { fields, .. } => fields
                 .iter()
                 .any(|field| self.exclusive_reference(field.ty)),

@@ -15,8 +15,25 @@ typedef struct {
     uintptr_t length;
 } zeo_buffer;
 
+typedef struct { uint8_t reserved; } zeo_lease;
 typedef struct { uint8_t const *data; uintptr_t length; } zeo_slice;
 typedef struct { uint8_t *data; uintptr_t length; } zeo_slice_mut;
+
+static inline void zeo_raw_copy(uint8_t *dst, uint8_t const *src, uintptr_t len) {
+    if (len == 0) return;
+#if defined(__wasm__) && !defined(__wasi__)
+    if ((uintptr_t)dst > (uintptr_t)src && (uintptr_t)dst - (uintptr_t)src < len) {
+        while (len != 0) {
+            --len;
+            dst[len] = src[len];
+        }
+    } else {
+        for (uintptr_t i = 0; i < len; ++i) dst[i] = src[i];
+    }
+#else
+    memmove(dst, src, len);
+#endif
+}
 
 static inline bool zeo_capacity_fits(uintptr_t capacity, uintptr_t offset, uintptr_t length);
 

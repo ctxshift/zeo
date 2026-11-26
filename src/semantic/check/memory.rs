@@ -33,6 +33,7 @@ memory_operations! {
         "allocate_heap_or_panic",
         "resize",
         "raw_write",
+        "raw_copy",
         "raw_write_usize",
         "raw_write_u64",
         "raw_write_u32",
@@ -75,6 +76,9 @@ memory_operations! {
         "raw_ref_mut",
         "raw_from_addr",
         "raw_addr",
+        "raw_is_null",
+        "lease",
+        "lease_mut",
         "raw_ptr_addr",
         "raw_ptr_null",
         "raw_ptr_is_null",
@@ -92,6 +96,7 @@ memory_operations! {
     ],
     0 => [
         "heap",
+        "raw_null",
     ],
 }
 
@@ -288,6 +293,7 @@ impl Checker<'_> {
             name,
             "raw_read"
                 | "raw_write"
+                | "raw_copy"
                 | "raw_from_addr"
                 | "raw_addr"
                 | "raw_read_usize"
@@ -547,9 +553,10 @@ impl Checker<'_> {
                 values.push(self.memory_reference(&arguments[0], Kind::SliceMut, false)?);
                 (Op::RawSliceMut, self.types.memory(Kind::RawPointer))
             }
-            "raw_ref" | "raw_ref_mut" => {
+            "lease" | "lease_mut" | "raw_ref" | "raw_ref_mut" => {
                 let value = self.expression(&arguments[0])?;
-                let mutable = name == "raw_ref_mut";
+                let mutable = matches!(name, "raw_ref_mut" | "lease_mut");
+                let lease = matches!(name, "lease" | "lease_mut");
                 let Some((inner, _)) = self
                     .types
                     .reference_parts(value.ty)
@@ -561,10 +568,11 @@ impl Checker<'_> {
                         format!("mem.{name} requires {required}"),
                     ));
                 };
-                if self.types.noncopy(inner)
-                    || self.types.owns_resources(inner)
-                    || self.types.carries_borrow(inner)
-                    || self.types.contains_result(inner)
+                if !lease
+                    && (self.types.noncopy(inner)
+                        || self.types.owns_resources(inner)
+                        || self.types.carries_borrow(inner)
+                        || self.types.contains_result(inner))
                 {
                     return Err(Diagnostic::new(
                         token.offset,
@@ -574,10 +582,18 @@ impl Checker<'_> {
                     ));
                 }
                 values.push(value);
-                (
-                    if mutable { Op::RawRefMut } else { Op::RawRef },
-                    self.types.memory(Kind::RawPointer),
-                )
+                if lease {
+                    (
+                        Op::Lease,
+                        self.types
+                            .memory(if mutable { Kind::LeaseMut } else { Kind::Lease }),
+                    )
+                } else {
+                    (
+                        if mutable { Op::RawRefMut } else { Op::RawRef },
+                        self.types.memory(Kind::RawPointer),
+                    )
+                }
             }
             "slice_as_raw_ptr" => {
                 let element = self.memory_type_arg(
@@ -608,16 +624,27 @@ impl Checker<'_> {
                 values.push(self.memory_number(&arguments[0], "usize")?);
                 (Op::RawFromAddr, self.types.memory(Kind::RawPointer))
             }
-            "raw_addr" => {
-                let value = self.expression(&arguments[0])?;
-                if self.types.memory_kind(value.ty) != Some(Kind::RawPointer) {
-                    return Err(Diagnostic::new(
-                        token.offset,
-                        "raw operation requires a RawPointer",
-                    ));
+            "raw_null" => (Op::RawNull, self.types.memory(Kind::RawPointer)),
+            "raw_addr" | "raw_is_null" | "raw_copy" => {
+                let pointer_count = if name == "raw_copy" { 2 } else { 1 };
+                for argument in &arguments[..pointer_count] {
+                    let value = self.expression(argument)?;
+                    if self.types.memory_kind(value.ty) != Some(Kind::RawPointer) {
+                        return Err(Diagnostic::new(
+                            token.offset,
+                            "raw operation requires a RawPointer",
+                        ));
+                    }
+                    values.push(value);
                 }
-                values.push(value);
-                (Op::RawAddr, index_type(self.project.settings.pointer_bits))
+                match name {
+                    "raw_copy" => {
+                        values.push(self.memory_number(&arguments[2], "usize")?);
+                        (Op::RawCopy, Type::Void)
+                    }
+                    "raw_is_null" => (Op::RawIsNull, Type::Bool),
+                    _ => (Op::RawAddr, index_type(self.project.settings.pointer_bits)),
+                }
             }
             "raw_read" | "raw_write" => {
                 let value = self.expression(&arguments[0])?;

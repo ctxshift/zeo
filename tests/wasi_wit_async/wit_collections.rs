@@ -2,6 +2,62 @@ use crate::common::wasi::{Trial, installed_tools};
 use std::process::Command;
 
 #[test]
+fn wit_empty_byte_sequences_have_non_null_borrowed_views() {
+    let Some(tools) = installed_tools() else {
+        return;
+    };
+    let trial = Trial::new();
+    let manifest = trial.0.join("package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        manifest,
+        text.replace("wasi:cli/command@0.3.0", "demo:empty/app@0.1.0"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(trial.0.join("wit")).unwrap();
+    std::fs::write(
+        trial.0.join("wit/api.wit"),
+        "package demo:empty@0.1.0;
+         world app {
+             export check-text: func(value: string) -> bool;
+             export check-bytes: func(value: list<u8>) -> bool;
+         }",
+    )
+    .unwrap();
+    trial.source(
+        r"
+use intrinsic;
+pub fn check_text(value: Text) -> bool {
+    return check_bytes(intrinsic.text.bytes(value));
+}
+pub fn check_bytes(value: Slice) -> bool {
+    unsafe {
+        return intrinsic.mem.len(value) == 0 && !intrinsic.mem.raw_is_null(intrinsic.mem.raw_slice(value));
+    }
+}
+",
+    );
+    let guest = trial.build("iteration");
+    for call in [r#"check-text("")"#, "check-bytes([])"] {
+        let run = Command::new(&tools.runtime)
+            .args(["run", "--invoke", call])
+            .arg(&guest)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{call}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(run.stdout).unwrap().trim(),
+            "true",
+            "{call}"
+        );
+    }
+}
+
+#[test]
 fn zeo_forwards_strings_and_byte_lists_between_independent_c_components() {
     let Some(composer) = std::env::var_os("ZEO_WAC") else {
         return;

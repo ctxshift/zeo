@@ -513,7 +513,7 @@ fn copies_text_and_c_strings_with_explicit_allocator_cleanup() {
 
 #[test]
 fn handles_empty_text_capacity_failure_and_independent_owned_storage() {
-    Workspace::new("zeo-text").run(r"
+    Workspace::new("zeo-text").run(r#"
         fn copy<'a>(allocator: &'a mut FixedAllocator) -> Result<OwnedString<'a>, TextError> {
             const source: [u8; 2] = [65, 66];
             match intrinsic.text.validate(&source) {
@@ -543,7 +543,13 @@ fn handles_empty_text_capacity_failure_and_independent_owned_storage() {
             match intrinsic.text.validate(&input) {
                 Result.Ok(value) => {
                     match intrinsic.text.copy(&mut zero, value) {
-                        Result.Ok(owner) => { intrinsic.text.release(move owner); }
+                        Result.Ok(owner) => {
+                            const bytes = intrinsic.text.bytes(intrinsic.text.view(&owner));
+                            const valid: bool;
+                            unsafe { valid = !intrinsic.mem.raw_is_null(intrinsic.mem.raw_slice(bytes)); }
+                            intrinsic.text.release(move owner);
+                            if !valid { intrinsic.mem.end(move zero); return 10; }
+                        }
                         Result.Err(error) => { intrinsic.mem.end(move zero); return 2; }
                     }
                     match intrinsic.text.c_string(&mut zero, value) {
@@ -569,9 +575,21 @@ fn handles_empty_text_capacity_failure_and_independent_owned_storage() {
                 }
                 Result.Err(error) => { intrinsic.mem.end(move zero); return 8; }
             }
-            return 42;
+            var heap = intrinsic.mem.heap();
+            defer intrinsic.mem.end(move heap);
+            match intrinsic.text.copy_heap(&heap, "") {
+                Result.Ok(owner) => {
+                    defer intrinsic.text.release(move owner);
+                    const bytes = intrinsic.text.bytes(intrinsic.text.view(&owner));
+                    unsafe {
+                        if intrinsic.mem.raw_is_null(intrinsic.mem.raw_slice(bytes)) { return 11; }
+                    }
+                    return 42;
+                }
+                Result.Err(_) => return 12,
+            }
         }
-    ", true);
+    "#, true);
 }
 
 #[test]

@@ -162,15 +162,19 @@ impl Checker<'_> {
             .iter()
             .flat_map(|scope| scope.values().map(|binding| binding.id))
             .collect();
-        let mut hidden = Vec::new();
-        self.borrowed.retain(|id, loan| {
-            if active_bindings.contains(id) {
-                true
-            } else {
-                hidden.push((*id, loan.clone()));
-                false
-            }
-        });
+        let hidden: Vec<_> = self
+            .borrowed
+            .keys()
+            .copied()
+            .filter(|id| !active_bindings.contains(id))
+            .collect();
+        // A late binding can still be the referent of a visible, rebound
+        // loan. Keep its stored loans available when following that edge.
+        for &id in &hidden {
+            let ty = self.binding_by_id(id).map(|binding| binding.ty);
+            let loan = self.borrowed.remove(&id).unwrap();
+            self.deferred_referent_loans.insert(id, (loan, ty));
+        }
         let scopes = std::mem::replace(&mut self.scopes, deferred.scopes.clone());
         let in_deferred = self.in_deferred;
         let unsafe_depth = self.unsafe_depth;
@@ -185,7 +189,8 @@ impl Checker<'_> {
         self.in_deferred = in_deferred;
         self.unsafe_depth = unsafe_depth;
         self.scopes = scopes;
-        for (id, loan) in hidden {
+        for id in hidden {
+            let (loan, _) = self.deferred_referent_loans.remove(&id).unwrap();
             self.borrowed.entry(id).or_insert(loan);
         }
         checked.map(|(body, _)| body)

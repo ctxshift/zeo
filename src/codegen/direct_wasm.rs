@@ -99,9 +99,13 @@ impl Literals {
         }
         let offset = index(self.bytes.len())?;
         offset
-            .checked_add(index(bytes.len())?)
+            .checked_add(index(bytes.len().max(1))?)
             .ok_or("wasm32 literal pool is too large")?;
-        self.bytes.extend(bytes);
+        if bytes.is_empty() {
+            self.bytes.push(0);
+        } else {
+            self.bytes.extend(bytes);
+        }
         self.offsets.insert(bytes.to_vec(), offset);
         Ok(offset)
     }

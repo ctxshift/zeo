@@ -531,8 +531,14 @@ impl Checker<'_> {
                     }
                 }
             }
-            let before_origins = before.map_or(&[][..], |loan| loan.origins.as_slice());
-            for origin in &after_loan.origins {
+            let before_origins: Vec<_> = self
+                .with_referent_loans(&frame.before_borrowed, before.into_iter())
+                .flat_map(|loan| &loan.origins)
+                .collect();
+            let after_origins = self
+                .with_referent_loans(borrowed, std::iter::once(after_loan))
+                .flat_map(|loan| &loan.origins);
+            for origin in after_origins {
                 let covered = before_origins.iter().any(|old| {
                     old.root == origin.root
                         && old.path == origin.path

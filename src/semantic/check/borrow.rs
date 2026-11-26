@@ -1,7 +1,7 @@
 //! Borrow origins, alias conflicts, and signature-based returned references.
 use super::borrow_scopes::access_conflicts_with_origin;
 use super::{
-    Binding, Checker, Diagnostic, Expression, ExpressionKind, Place, Result, Token, Type,
+    Binding, Checker, Diagnostic, Expression, ExpressionKind, HashMap, Place, Result, Token, Type,
     lifetimes, liveness, syntax,
 };
 use crate::aggregate::Shape;
@@ -697,6 +697,59 @@ impl Checker<'_> {
         )
     }
 
+    fn loan_in_referent<'a>(
+        &'a self,
+        borrowed: &'a HashMap<usize, Loan>,
+        origin: &Origin,
+    ) -> Option<&'a Loan> {
+        let Root::Local(id) = origin.root else {
+            return None;
+        };
+        let (mut loan, ty) = if let Some(loan) = borrowed.get(&id) {
+            (loan, self.binding_by_id(id).map(|binding| binding.ty))
+        } else {
+            let (loan, ty) = self.deferred_referent_loans.get(&id)?;
+            (loan, *ty)
+        };
+        if let Some(mut ty) = ty {
+            for &field in origin.path.iter().flatten() {
+                if field >= self.types.children(ty).0 {
+                    break;
+                }
+                ty = self.types.child(ty, field);
+                if !self.types.carries_borrow(ty) {
+                    return None;
+                }
+                if let Some(fields) = self.field_loans.get(&loan.id) {
+                    loan = fields.get(field)?.as_ref()?;
+                }
+            }
+        }
+        Some(loan)
+    }
+
+    pub(super) fn with_referent_loans<'a>(
+        &'a self,
+        borrowed: &'a HashMap<usize, Loan>,
+        mut active: impl Iterator<Item = &'a Loan> + 'a,
+    ) -> impl Iterator<Item = &'a Loan> + 'a {
+        let mut pending = Vec::new();
+        let mut visited = BTreeSet::new();
+        std::iter::from_fn(move || {
+            let loan = pending.pop().or_else(|| active.next())?;
+            // A borrowed place cannot replace its stored value until the
+            // outer loan ends. Keep that value's loans live even after its
+            // binding's last direct use, with their original permissions.
+            pending.extend(
+                loan.origins
+                    .iter()
+                    .filter_map(|origin| self.loan_in_referent(borrowed, origin))
+                    .filter(|referent| visited.insert(std::ptr::from_ref(*referent))),
+            );
+            Some(loan)
+        })
+    }
+
     pub(super) fn check_access(
         &self,
         origins: &[Origin],
@@ -704,6 +757,9 @@ impl Checker<'_> {
         access: Access,
         offset: usize,
     ) -> Result<()> {
+        if origins.is_empty() {
+            return Ok(());
+        }
         let active = self
             .borrowed
             .iter()
@@ -714,11 +770,10 @@ impl Checker<'_> {
                             && !self.flow.is_moved(binding.id, &[], binding.ty, self.types))
                 })
             })
-            .map(|(_, loan)| loan);
-        for loan in active
+            .map(|(_, loan)| loan)
             .chain(self.temporary_loans.iter())
-            .chain(self.protected_loans.iter())
-        {
+            .chain(self.protected_loans.iter());
+        for loan in self.with_referent_loans(&self.borrowed, active) {
             if self.validating_deferred
                 && self.deferred_loan_start.is_none_or(|start| loan.id < start)
             {

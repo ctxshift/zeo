@@ -361,7 +361,7 @@ pub(super) fn sequence_from_c(input: &str, output: &str, text: bool, owned: bool
     } else {
         let _ = writeln!(
             source,
-            "  zeo_slice {output} = {{{input}.ptr, {input}.len}};"
+            "  zeo_slice {output} = {{{input}.ptr ? {input}.ptr : (const uint8_t*)\"\", {input}.len}};"
         );
     }
     source

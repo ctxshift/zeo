@@ -91,18 +91,11 @@ pub fn compress(src: Slice, dst: SliceMut) -> Result<usize, Lz4Error> {
     if c_dst_len <= 0 {
         return Result.Err(Lz4Error.DestinationTooSmall);
     }
-    const empty_sentinel = b" ";
-    // Supply a valid non-null address when `src_len == 0` so C never receives a null pointer.
-    const src_view = if src_len == 0 {
-        empty_sentinel
-    } else {
-        src
-    };
     const written: i32;
-    // SAFETY: `src_view` and `dst` are live borrowed buffers for the duration of `LZ4_compress_default`.
+    // SAFETY: `src` and `dst` are live borrowed buffers for the duration of `LZ4_compress_default`.
     unsafe {
         written = raw.LZ4_compress_default(
-            intrinsic.mem.raw_slice(src_view),
+            intrinsic.mem.raw_slice(src),
             intrinsic.mem.raw_slice_mut(&dst),
             c_src_len,
             c_dst_len,
@@ -129,17 +122,11 @@ pub fn compress_fast(
     if c_dst_len <= 0 {
         return Result.Err(Lz4Error.DestinationTooSmall);
     }
-    const empty_sentinel = b" ";
-    const src_view = if src_len == 0 {
-        empty_sentinel
-    } else {
-        src
-    };
     const written: i32;
-    // SAFETY: `src_view` and `dst` stay live across `LZ4_compress_fast`, and `acceleration.0` is validated `> 0`.
+    // SAFETY: `src` and `dst` stay live across `LZ4_compress_fast`, and `acceleration.0` is validated `> 0`.
     unsafe {
         written = raw.LZ4_compress_fast(
-            intrinsic.mem.raw_slice(src_view),
+            intrinsic.mem.raw_slice(src),
             intrinsic.mem.raw_slice_mut(&dst),
             c_src_len,
             c_dst_len,
@@ -167,26 +154,12 @@ pub fn decompress(src: Slice, dst: SliceMut) -> Result<usize, Lz4Error> {
         Option.None => { return Result.Err(Lz4Error.DestinationTooSmall); }
     };
 
-    var empty_byte: u8 = 0;
-    const dst_ptr: RawPointer;
-    if dst_len == 0 {
-        // SAFETY: The stack byte stays live through decompression with zero destination capacity.
-        unsafe {
-            dst_ptr = intrinsic.mem.raw_ref_mut(&mut empty_byte);
-        }
-    } else {
-        // SAFETY: dst remains live and writable through decompression.
-        unsafe {
-            dst_ptr = intrinsic.mem.raw_slice_mut(&dst);
-        }
-    }
-
     const written: i32;
-    // SAFETY: src is live and nonempty, and dst_ptr is non-null with c_dst_len writable bytes.
+    // SAFETY: src is live and nonempty, and dst has a non-null pointer with c_dst_len writable bytes.
     unsafe {
         written = raw.LZ4_decompress_safe(
             intrinsic.mem.raw_slice(src),
-            dst_ptr,
+            intrinsic.mem.raw_slice_mut(&dst),
             c_src_len,
             c_dst_len,
         );
@@ -223,26 +196,12 @@ pub fn decompress_partial(
         Option.None => { return Result.Err(Lz4Error.DestinationTooSmall); }
     };
 
-    var empty_byte: u8 = 0;
-    const dst_ptr: RawPointer;
-    if dst_len == 0 {
-        // SAFETY: The stack byte stays live through decompression with zero destination capacity.
-        unsafe {
-            dst_ptr = intrinsic.mem.raw_ref_mut(&mut empty_byte);
-        }
-    } else {
-        // SAFETY: dst remains live and writable through decompression.
-        unsafe {
-            dst_ptr = intrinsic.mem.raw_slice_mut(&dst);
-        }
-    }
-
     const written: i32;
     // SAFETY: src stays live and c_target_len fits the c_dst_len bytes at dst_ptr.
     unsafe {
         written = raw.LZ4_decompress_safe_partial(
             intrinsic.mem.raw_slice(src),
-            dst_ptr,
+            intrinsic.mem.raw_slice_mut(&dst),
             c_src_len,
             c_target_len,
             c_dst_len,

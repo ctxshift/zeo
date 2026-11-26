@@ -3,6 +3,34 @@ use crate::common::{self, Workspace};
 use std::process::Command;
 
 #[test]
+fn zero_capacity_arena_produces_a_non_null_empty_slice() {
+    Workspace::new("zeo-empty-arena").run_program(
+        r"
+use intrinsic;
+fn main() -> i32 {
+    var backing: [u8; 0] = [0; 0];
+    var arena = intrinsic.arena.init(&mut backing);
+    defer intrinsic.arena.end(move arena);
+    var region = intrinsic.arena.begin(&mut arena);
+    defer intrinsic.region.end(move region);
+    match intrinsic.region.allocate(&region, 0, 0) {
+        Result.Ok(empty) => {
+            if intrinsic.mem.len(empty) != 0 { return 1; }
+            unsafe {
+                const raw = intrinsic.mem.raw_slice_mut(&empty);
+                if intrinsic.mem.raw_is_null(raw) { return 2; }
+                intrinsic.mem.raw_copy(raw, intrinsic.mem.raw_null(), 0);
+            }
+            return 42;
+        }
+        Result.Err(_) => return 3,
+    }
+}
+",
+    );
+}
+
+#[test]
 fn allocates_disjoint_region_bytes_and_resets_after_last_use() {
     let workspace = Workspace::new("zeo-memory");
     let source = workspace.source(r"
@@ -16,6 +44,9 @@ fn work() -> Result<i32, AllocError> {
     const second = try intrinsic.region.allocate(&session, 2, 0);
     const empty = try intrinsic.region.allocate(&session, 0, 0);
     if intrinsic.mem.len(empty) != 0 { return Result.Ok(1); }
+    unsafe {
+        if intrinsic.mem.raw_is_null(intrinsic.mem.raw_slice_mut(&empty)) { return Result.Ok(1); }
+    }
     first[0] = 20;
     second[0] = 22;
     match intrinsic.region.allocate(&session, 1, 0) {
