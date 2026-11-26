@@ -353,6 +353,7 @@ fn expression<'a>(value: &'a Expression, visit: &mut impl FnMut(Event<'a>)) {
             walk(cleanup, visit);
         }
         E::FunctionPointer(_)
+        | E::PointerSentinel(_)
         | E::Bool(_)
         | E::Integer(_)
         | E::Float(_)

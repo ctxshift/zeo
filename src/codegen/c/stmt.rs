@@ -175,6 +175,9 @@ impl Emitter<'_> {
                                 let arg = self.expression(argument);
                                 values.push(self.temporary(argument.ty, &arg));
                             }
+                            self.line(&format!(
+                                "if ({callee_temp} == NULL) zeo_null_callback_failure();"
+                            ));
                             (
                                 format!("{callee_temp}({})", values.join(", ")),
                                 self.strict_float_boundaries,

@@ -33,6 +33,10 @@ test('reports newer sources and binaries only in a compiler checkout', async () 
     await create(path.join(checkout, server), 100);
     await create(path.join(checkout, asset), 300);
     assert.equal(await newerCompilerInput(checkout, active), asset);
+    const ffiAsset = 'assets/std-ffi.zeo';
+    await create(path.join(checkout, asset), 200);
+    await create(path.join(checkout, ffiAsset), 300);
+    assert.equal(await newerCompilerInput(checkout, active), ffiAsset);
   } finally {
     await rm(root, { recursive: true });
   }

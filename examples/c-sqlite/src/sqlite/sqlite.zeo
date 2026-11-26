@@ -43,6 +43,7 @@ c import raw from "sqlite3.h" {
     macro SQLITE_TEXT;
     macro SQLITE_BLOB;
     macro SQLITE_NULL;
+    macro SQLITE_TRANSIENT;
 }
 
 repr(C) struct ProgressBudget {
@@ -139,26 +140,11 @@ private fn check_ok(rc: i32) -> Result<void, SqliteError> {
     return Result.Err(map_error(rc));
 }
 
-private fn transient_destructor() -> Callback<RawPointer, void> {
-    const zero: usize = 0;
-    const one: usize = 1;
-    const addr = intrinsic.num.wrapping_sub(zero, one);
-    // SAFETY: SQLite recognizes this function-pointer sentinel as SQLITE_TRANSIENT and never invokes it.
-    unsafe {
-        return intrinsic.mem.raw_to_callback(
-            Callback<RawPointer,
-            void>,
-            intrinsic.mem.raw_from_addr(addr),
-        );
-    }
-}
-
 private fn clear_progress_handler_on(db_handle: RawPointer) -> void {
+    const null_cb = intrinsic.ffi.callback_null(Callback<RawPointer, i32>);
     // SAFETY: Passing zero ops and a null callback disables any installed SQLite progress handler.
     unsafe {
-        const null_ptr = intrinsic.mem.raw_null();
-        const null_cb = intrinsic.mem.raw_to_callback(Callback<RawPointer, i32>, null_ptr);
-        raw.sqlite3_progress_handler(db_handle, 0, null_cb, null_ptr);
+        raw.sqlite3_progress_handler(db_handle, 0, null_cb, intrinsic.mem.raw_null());
     }
 }
 
@@ -259,18 +245,11 @@ impl Database {
         const c_sql = try intrinsic.text.c_string_small(SQL_STACK_CAPACITY, &heap, sql).map_err(map_c_string_error);
         defer intrinsic.text.release(move c_sql);
 
+        const callback = intrinsic.ffi.callback_null(Callback<RawPointer, i32, RawPointer, RawPointer, i32>);
         const null_ptr = intrinsic.mem.raw_null();
         const rc: i32;
         // SAFETY: `db.handle` is open and `c_sql` is a live NUL-terminated UTF-8 string for the duration of `sqlite3_exec`.
         unsafe {
-            const callback = intrinsic.mem.raw_to_callback(
-                Callback<RawPointer,
-                i32,
-                RawPointer,
-                RawPointer,
-                i32>,
-                null_ptr,
-            );
             rc = raw.sqlite3_exec(
                 (*db).handle,
                 intrinsic.text.c_ptr(&c_sql),
@@ -473,7 +452,7 @@ impl<'db> Statement<'db> {
                 index,
                 intrinsic.mem.raw_slice(bytes),
                 c_len,
-                transient_destructor(),
+                raw.SQLITE_TRANSIENT,
             );
         }
         return check_ok(rc);
@@ -499,7 +478,7 @@ impl<'db> Statement<'db> {
                 index,
                 intrinsic.mem.raw_slice(data),
                 c_len,
-                transient_destructor(),
+                raw.SQLITE_TRANSIENT,
             );
         }
         return check_ok(rc);

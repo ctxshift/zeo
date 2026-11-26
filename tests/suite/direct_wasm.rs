@@ -99,6 +99,17 @@ fn direct_wasm_scalar_needs_no_sdk() {
     );
     assert!(!rejected.status.success());
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("direct-wasm"));
+    let callback = build(
+        &workspace,
+        "use intrinsic; export C fn probe() -> i32 { _ = intrinsic.ffi.callback_null(Callback<i32>); return 0; }",
+        "direct-wasm",
+        true,
+    );
+    assert!(!callback.status.success());
+    assert!(
+        String::from_utf8_lossy(&callback.stderr)
+            .contains("direct-wasm does not support type C callback")
+    );
     assert_eq!(
         std::fs::read(workspace.0.join("output.wasm")).unwrap(),
         bytes

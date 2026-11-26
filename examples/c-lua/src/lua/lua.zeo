@@ -180,16 +180,10 @@ private fn load_and_call(
         return Result.Err(map_status(load_rc));
     }
 
+    const continuation = intrinsic.ffi.callback_null(Callback<RawPointer, i32, i64, i32>);
     const call_rc: i32;
     // SAFETY: `luaL_loadbufferx` left the compiled chunk on top of `handle`'s stack.
     unsafe {
-        const continuation = intrinsic.mem.raw_to_callback(
-            Callback<RawPointer,
-            i32,
-            i64,
-            i32>,
-            intrinsic.mem.raw_null(),
-        );
         call_rc = raw.lua_pcallk(handle, 0, nresults, 0, zero_ctx, continuation);
     }
     if intrinsic.num.assert_exact(i64, call_rc) != raw.LUA_OK {

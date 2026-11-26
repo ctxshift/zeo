@@ -266,6 +266,10 @@ impl Lowerer<'_> {
     fn expr(&mut self, expr: &Expression) -> Result<(), String> {
         layout(self.types, expr.ty)?;
         match &expr.kind {
+            E::PointerSentinel(address) => {
+                let [a, b, c, d, ..] = address.to_le_bytes();
+                self.push(I::I32Const(i32::from_le_bytes([a, b, c, d])));
+            }
             E::Local(id) => self.push(I::LocalGet(self.slot(*id)?)),
             E::Integer(n) => self.integer_literal(expr.ty, n)?,
             E::Float(bits) => self.float_literal(expr.ty, *bits)?,

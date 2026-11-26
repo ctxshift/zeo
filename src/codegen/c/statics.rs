@@ -27,7 +27,7 @@ impl Emitter<'_> {
         }
     }
 
-    fn static_initial(&self, expression: &Expression) -> String {
+    pub(super) fn static_initial(&self, expression: &Expression) -> String {
         match &expression.kind {
             E::Bool(value) => value.to_string(),
             E::Integer(value) => {
@@ -41,6 +41,15 @@ impl Emitter<'_> {
                     unreachable!()
                 };
                 static_float_literal(format, *bits)
+            }
+            E::PointerSentinel(0) => "NULL".into(),
+            // C11 allows an integer constant cast directly to a pointer in a
+            // static initializer. Runtime callback conversion uses memcpy.
+            E::PointerSentinel(address) => {
+                format!(
+                    "(({})(uintptr_t)UINT64_C({address}))",
+                    c_type(expression.ty)
+                )
             }
             E::FunctionPointer(id) => format!("&{}", self.program.functions[*id].symbol),
             E::Interior(_, args) => format!("{{ {} }}", self.static_initial(&args[0])),

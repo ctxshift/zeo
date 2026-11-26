@@ -204,6 +204,7 @@ pub enum ExpressionKind {
         arguments: Vec<Expression>,
     },
     FunctionPointer(usize),
+    PointerSentinel(u64),
     CallbackCall {
         callee: Box<Expression>,
         arguments: Vec<Expression>,

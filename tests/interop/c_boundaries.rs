@@ -4,6 +4,316 @@ use std::fmt::Write as _;
 use std::process::Command;
 
 #[test]
+fn typed_pointer_macros_and_callback_null_round_trip_through_c() {
+    let work = Workspace::new("zeo-pointer-sentinels");
+    let header = work.0.join("sentinels.h");
+    let native = work.0.join("sentinels.c");
+    common::write_source(
+        &header,
+        r"
+#include <stddef.h>
+#include <stdint.h>
+typedef void (*destructor)(void *);
+typedef void (*variadic)(int, ...);
+extern int object;
+void function(void *);
+destructor get_destructor(void);
+#define EMPTY ((destructor)0)
+#define TRANSIENT ((destructor)-1)
+#define SPECIAL ((destructor)16)
+#define OBJECT_NULL ((void *)0)
+#define OBJECT_SPECIAL ((const int *)(uintptr_t)16)
+#define BAD_OBJECT (&object)
+#define BAD_FUNCTION (&function)
+#define BAD_CALL (get_destructor())
+#define BAD_VARIABLE ((void *)(uintptr_t)object)
+#define BAD_VARIADIC ((variadic)0)
+int verify(destructor a, destructor b, destructor c, void *d, void *e);
+",
+    )
+    .unwrap();
+    common::write_source(
+        &native,
+        "#include \"sentinels.h\"\nint verify(destructor a, destructor b, destructor c, void *d, void *e) { return a == EMPTY && b == TRANSIENT && c == SPECIAL && d == OBJECT_NULL && e == OBJECT_SPECIAL ? 42 : 1; }\n",
+    ).unwrap();
+    let source = r#"
+use intrinsic;
+c import raw from "sentinels.h" {
+    macro EMPTY;
+    macro TRANSIENT;
+    macro SPECIAL as Distinct;
+    macro OBJECT_NULL;
+    macro OBJECT_SPECIAL;
+    macro NULL as HeaderNull;
+    verify;
+}
+fn missing<T>() -> Callback<RawPointer, void> {
+    return intrinsic.ffi.callback_null(Callback<RawPointer, void>);
+}
+repr(transparent) struct Tagged<T>(pub i32);
+fn missing_tagged<T>() -> Callback<Tagged<T>, void> {
+    return intrinsic.ffi.callback_null(Callback<Tagged<T>, void>);
+}
+fn static_callback() -> Callback<RawPointer, void> {
+    unsafe { return raw.TRANSIENT; }
+}
+static EMPTY: Callback<RawPointer, void> = intrinsic.ffi.callback_null(Callback<RawPointer, void>);
+static TRANSIENT: Callback<RawPointer, void> = static_callback();
+static mut SPECIAL: RawPointer = raw.OBJECT_SPECIAL;
+fn main() -> i32 {
+    const tagged: Callback<Tagged<u8>, void> = missing_tagged::<u8>();
+    _ = tagged;
+    const a = missing::<i32>();
+    const b = intrinsic.comptime.eval(missing::<i32>());
+    const c = raw.EMPTY;
+    const address = intrinsic.comptime.eval(raw.OBJECT_SPECIAL);
+    unsafe {
+        if raw.verify(a, raw.TRANSIENT, raw.Distinct, raw.OBJECT_NULL, SPECIAL) != 42 { return 1; }
+        if raw.verify(b, TRANSIENT, raw.Distinct, raw.HeaderNull, address) != 42 { return 2; }
+        const folded = intrinsic.comptime.eval(raw.Distinct);
+        if raw.verify(c, TRANSIENT, folded, raw.OBJECT_NULL, address) != 42 { return 3; }
+        return raw.verify(EMPTY, raw.TRANSIENT, folded, raw.OBJECT_NULL, SPECIAL);
+    }
+}
+"#;
+    let emitted = work.emit(source);
+    if String::from_utf8_lossy(&emitted.stderr).contains("requires libclang") {
+        assert!(!emitted.status.success());
+        return;
+    }
+    success(&emitted);
+    let mut generated = std::fs::read_dir(work.0.join("output.c"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "c"))
+        .collect::<Vec<_>>();
+    assert!(generated.iter().any(|path| {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .contains("zeo_callback_from_address(")
+    }));
+    generated.push(native);
+    let binary = work.native(
+        &generated
+            .iter()
+            .map(std::path::PathBuf::as_path)
+            .collect::<Vec<_>>(),
+        false,
+    );
+    assert_eq!(Command::new(binary).status().unwrap().code(), Some(42));
+
+    let check = |source: &str| {
+        let path = work.0.join("input.zeo");
+        common::write_source(&path, source).unwrap();
+        common::zeo_bin().arg("check").arg(path).output().unwrap()
+    };
+    success(&check(source));
+    for (name, message) in [
+        (
+            "BAD_OBJECT",
+            "C object and function addresses are unsupported",
+        ),
+        (
+            "BAD_FUNCTION",
+            "C object and function addresses are unsupported",
+        ),
+        ("BAD_CALL", "not a supported constant"),
+        ("BAD_VARIABLE", "not a supported constant"),
+        ("BAD_VARIADIC", "unsupported C function pointer type"),
+    ] {
+        let bad = check(&format!(
+            "c import raw from \"sentinels.h\" {{ macro {name}; }} fn main() -> i32 {{ return 0; }}"
+        ));
+        assert!(!bad.status.success());
+        let diagnostic = String::from_utf8_lossy(&bad.stderr);
+        assert!(
+            diagnostic.contains(message) && diagnostic.contains(name),
+            "{diagnostic}"
+        );
+    }
+    let bad = check(
+        "c import raw from \"sentinels.h\" { macro TRANSIENT; } fn main() -> i32 { _ = raw.TRANSIENT; return 0; }",
+    );
+    assert!(!bad.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad.stderr)
+            .contains("nonzero C callback sentinels require an unsafe block")
+    );
+}
+
+#[test]
+fn callback_null_rejects_invalid_type_arguments_and_traps_on_call() {
+    let work = Workspace::new("zeo-null-callback");
+    for (args, message) in [
+        ("", "expects one Callback"),
+        ("Callback<i32>, Callback<i32>", "expects one Callback"),
+        ("i32", "requires a Callback"),
+        ("42", "requires a Callback"),
+    ] {
+        let bad = work.emit(&format!(
+            "fn main() -> i32 {{ _ = intrinsic.ffi.callback_null({args}); return 0; }}"
+        ));
+        assert!(!bad.status.success());
+        let diagnostic = String::from_utf8_lossy(&bad.stderr);
+        assert!(diagnostic.contains(message), "{diagnostic}");
+    }
+    for keyword in ["return", "tail return"] {
+        let emitted = work.emit(&format!(
+            "fn run(cb: Callback<i32>) -> i32 {{ {keyword} cb(); }} fn main() -> i32 {{ return run(intrinsic.ffi.callback_null(Callback<i32>)); }}"
+        ));
+        success(&emitted);
+        let binary = work.native(&[&work.0.join("output.c")], true);
+        let output = Command::new(binary).output().unwrap();
+        assert_eq!(output.status.code(), Some(101));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("null callback invocation"));
+    }
+}
+
+#[test]
+fn c_macro_import_rejects_transitive_expansion_context() {
+    let work = Workspace::new("zeo-context-macros");
+    common::write_source(
+        work.0.join("helpers.h"),
+        r"
+#define LINE_HELPER() __LINE__
+#define COUNTER __COUNTER__
+#define PASTE(a, b) a ## b
+#define REPLACED __LINE__
+#define REMOVED __COUNTER__
+",
+    )
+    .unwrap();
+    common::write_source(
+        work.0.join("macros.h"),
+        r#"
+#include <stdint.h>
+#include "helpers.h"
+#define DIRECT ((void *)(uintptr_t)__LINE__)
+#define VIA_ALIAS DIRECT
+#define POINTER_HOPS (VIA_ALIAS)
+#define VIA_HELPER (LINE_HELPER() + 1)
+#define VIA_COUNTER COUNTER
+#define COMPOUND_COUNTER (VIA_COUNTER + 1)
+#define VIA_PASTE PASTE(4, 2)
+#define BUILTIN ((void *)(uintptr_t)__builtin_LINE())
+#define BUILTIN_COLUMN ((void *)(uintptr_t)__builtin_COLUMN())
+#define BUILTIN_FILE __builtin_FILE()
+#define BUILTIN_FILE_NAME __builtin_FILE_NAME()
+#define BUILTIN_FUNCTION __builtin_FUNCTION()
+#define BUILTIN_FUNCSIG __builtin_FUNCSIG()
+#define BUILTIN_SOURCE_LOCATION __builtin_source_location()
+#define FUNCTION_SIZE ((void *)(uintptr_t)sizeof(__func__))
+#define FUNCTION_SIZE_ALIAS FUNCTION_SIZE
+#define FUNCTION_EXTENSION_SIZE sizeof(__FUNCTION__)
+#define PRETTY_FUNCTION_SIZE sizeof(__PRETTY_FUNCTION__)
+#define FUNCSIG_SIZE sizeof(__FUNCSIG__)
+#define FUNCDNAME_SIZE sizeof(__FUNCDNAME__)
+#define FILE_NAME_SIZE sizeof(__FILE_NAME__)
+#if __is_identifier(L__FUNCTION__)
+enum { L__FUNCTION__ = 42 };
+#define STABLE_WIDE L__FUNCTION__
+#define WIDE_FUNCTION_SIZE sizeof(__func__)
+#define WIDE_FUNCSIG_SIZE sizeof(__FUNCSIG__)
+#else
+#define STABLE_WIDE 42
+#define WIDE_FUNCTION_SIZE sizeof(L__FUNCTION__)
+#define WIDE_FUNCSIG_SIZE sizeof(L__FUNCSIG__)
+#endif
+enum { LOC = 42 };
+#define LOC(x) (__LINE__ + (x))
+#define ENUM_ALIAS LOC
+#define DISCARD(x) 42
+#define STABLE DISCARD(__LINE__)
+#define STABLE_PASTE DISCARD(PASTE(4, 2))
+#define STABLE_LITERAL (sizeof("__builtin_LINE()") ? 42 : 0)
+#define STABLE_BUILTIN DISCARD(__builtin_COLUMN())
+#define STABLE_FUNCTION_NAME DISCARD(__func__)
+#if __INCLUDE_LEVEL__ > 0
+#define INCLUDE_ONLY __LINE__
+#endif
+#define VIA_INCLUDE_ONLY INCLUDE_ONLY
+#define BASE ((void *)16)
+#define ALIAS BASE
+#define ALIAS_HOPS ALIAS
+#define UNDEFINED __LINE__
+#undef UNDEFINED
+enum { UNDEFINED = 42 };
+#undef REPLACED
+#define REPLACED 42
+#define USE_REPLACED REPLACED
+#undef REMOVED
+enum { REMOVED = 42 };
+#define USE_REMOVED REMOVED
+"#,
+    )
+    .unwrap();
+    let check = |selection: &str, body: &str| {
+        let path = work.0.join("input.zeo");
+        common::write_source(
+            &path,
+            format!(
+                "c import raw from \"macros.h\" {{ {selection} }} fn main() -> i32 {{ {body} }}"
+            ),
+        )
+        .unwrap();
+        common::zeo_bin().arg("check").arg(path).output().unwrap()
+    };
+    let good = check(
+        "macro ALIAS_HOPS; macro USE_REPLACED; macro USE_REMOVED; macro ENUM_ALIAS; macro STABLE; macro STABLE_PASTE; macro STABLE_LITERAL; macro STABLE_BUILTIN; macro STABLE_FUNCTION_NAME; macro STABLE_WIDE;",
+        "const pointer: RawPointer = raw.ALIAS_HOPS; _ = pointer; if raw.USE_REPLACED != 42 || raw.USE_REMOVED != 42 || raw.ENUM_ALIAS != 42 || raw.STABLE != 42 || raw.STABLE_PASTE != 42 || raw.STABLE_LITERAL != 42 || raw.STABLE_BUILTIN != 42 || raw.STABLE_FUNCTION_NAME != 42 || raw.STABLE_WIDE != 42 { return 1; } return 0;",
+    );
+    if String::from_utf8_lossy(&good.stderr).contains("requires libclang") {
+        assert!(!good.status.success());
+        return;
+    }
+    success(&good);
+    for name in [
+        "DIRECT",
+        "VIA_ALIAS",
+        "POINTER_HOPS",
+        "VIA_HELPER",
+        "COUNTER",
+        "VIA_COUNTER",
+        "COMPOUND_COUNTER",
+        "VIA_PASTE",
+        "VIA_INCLUDE_ONLY",
+        "BUILTIN",
+        "BUILTIN_COLUMN",
+        "BUILTIN_FILE",
+        "BUILTIN_FILE_NAME",
+        "BUILTIN_FUNCTION",
+        "BUILTIN_FUNCSIG",
+        "BUILTIN_SOURCE_LOCATION",
+        "FUNCTION_SIZE",
+        "FUNCTION_SIZE_ALIAS",
+        "FUNCTION_EXTENSION_SIZE",
+        "PRETTY_FUNCTION_SIZE",
+        "FUNCSIG_SIZE",
+        "FUNCDNAME_SIZE",
+        "FILE_NAME_SIZE",
+        "WIDE_FUNCTION_SIZE",
+        "WIDE_FUNCSIG_SIZE",
+    ] {
+        let bad = check(&format!("macro {name};"), "return 0;");
+        assert!(!bad.status.success(), "{name}");
+        let diagnostic = String::from_utf8_lossy(&bad.stderr);
+        assert!(
+            diagnostic.contains("[E0205]")
+                && diagnostic.contains("macro depends on its expansion context")
+                && diagnostic.contains(name),
+            "{diagnostic}"
+        );
+    }
+
+    let undefined = check("macro UNDEFINED;", "return 0;");
+    assert!(!undefined.status.success());
+    assert!(
+        String::from_utf8_lossy(&undefined.stderr)
+            .contains("macro is not defined after including the C header")
+    );
+}
+
+#[test]
 fn imports_selected_c_header_declarations() {
     let work = Workspace::new("zeo-interop");
     std::fs::create_dir_all(work.0.join("src/app")).unwrap();
@@ -12,10 +322,10 @@ fn imports_selected_c_header_declarations() {
         work.0.join("package.toml"),
         "manifest-version = 1\nnative-sources = ['src/native/math.c']\n[package]\nname = 'c-app'\nversion = '0.1.0'\nsource-root = 'src'\n[c]\ninclude-dirs = ['src/native']\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
     ).unwrap();
-    common::write_source(work.0.join("src/native/math.h"), "#include <stdint.h>\n#include <stddef.h>\n#define C_OFFSET 2\nenum { C_BONUS = 1 };\nuint32_t answer(size_t length, uint32_t seed);\nint inspect(const void *data);\n").unwrap();
+    common::write_source(work.0.join("src/native/math.h"), "#include <stdint.h>\n#include <stddef.h>\nextern int zeo_c_address, zeo_c_probe;\nextern int __zeo_c_probe_type, __zeo_c_probe_address;\nextern int __zeo_c_macro_probe_0_type;\n#define __zeo_c_macro_probe_1_expand(...) 1\nenum { __zeo_c_macro_probe_2_address = 0 };\n#if __INCLUDE_LEVEL__ > 0\nextern int __zeo_c_macro_probe_3_type;\n#endif\ntypedef void (*handler)(void);\n#define EMPTY ((handler)0)\n#define NUMBER 42\n#define C_OFFSET 2\nenum { C_BONUS = 1 };\nuint32_t answer(size_t length, uint32_t seed);\nint inspect(const void *data);\n").unwrap();
     common::write_source(work.0.join("src/native/math.c"), "#include \"math.h\"\nuint32_t answer(size_t length, uint32_t seed) { return (uint32_t)length + seed + C_OFFSET + C_BONUS; }\nint inspect(const void *data) { return data != 0; }\n").unwrap();
     let zeo = work.0.join("src/app/main.zeo");
-    common::write_source(&zeo, "c import math from \"math.h\" { answer as add; C_BONUS; macro C_OFFSET; inspect; }\nfn main() -> i32 { if math.C_BONUS != 1 || math.C_OFFSET != 2 { return 1; } unsafe { if math.add(39, 0) != 42 { return 2; } } return 0; }\n").unwrap();
+    common::write_source(&zeo, "c import math from \"math.h\" { answer as add; C_BONUS; macro C_OFFSET; macro EMPTY; macro NUMBER; inspect; }\nfn main() -> i32 { const empty: Callback<void> = math.EMPTY; _ = empty; if math.C_BONUS != 1 || math.C_OFFSET != 2 || math.NUMBER != 42 { return 1; } unsafe { if math.add(39, 0) != 42 { return 2; } } return 0; }\n").unwrap();
     let check = common::zeo_bin()
         .arg("check")
         .arg(work.0.join("package.toml"))
@@ -27,6 +337,16 @@ fn imports_selected_c_header_declarations() {
         return;
     }
     success(&check);
+    success(
+        &common::zeo_bin()
+            .arg("emit-c")
+            .arg(work.0.join("package.toml"))
+            .arg("-o")
+            .arg(work.0.join("emitted"))
+            .args(["--target", "app"])
+            .output()
+            .unwrap(),
+    );
     let executable = work
         .0
         .join(format!("c-package{}", std::env::consts::EXE_SUFFIX));

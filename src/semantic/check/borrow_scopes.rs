@@ -325,6 +325,7 @@ impl Checker<'_> {
             ExpressionKind::Static(_)
             | ExpressionKind::Yield
             | ExpressionKind::FunctionPointer(_)
+            | ExpressionKind::PointerSentinel(_)
             | ExpressionKind::Bool(_)
             | ExpressionKind::Integer(_)
             | ExpressionKind::Float(_)

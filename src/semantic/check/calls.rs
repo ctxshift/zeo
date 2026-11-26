@@ -249,7 +249,7 @@ impl Checker<'_> {
             if !crate::comptime::is_comptime_eval_type(self.types, inner.ty) {
                 return Err(Diagnostic::new(
                     offset,
-                    "comptime currently returns an integer, float, boolean, callback, or fixed-size array",
+                    "comptime currently returns an integer, float, boolean, raw pointer, callback, or fixed-size array",
                 ));
             }
             return Ok(Some(Expression {
@@ -411,10 +411,12 @@ impl Checker<'_> {
         {
             return self.numeric(name, arguments, expected, &callee.token);
         }
-        if crate::aggregate::Types::builtin_generic(self.project, self.file, "ffi")
-            && intrinsic == "ffi.callback"
-        {
-            return self.callback(arguments, &callee.token);
+        if crate::aggregate::Types::builtin_generic(self.project, self.file, "ffi") {
+            match intrinsic.as_ref() {
+                "ffi.callback" => return self.callback(arguments, &callee.token),
+                "ffi.callback_null" => return self.callback_null(arguments, &callee.token),
+                _ => {}
+            }
         }
         if crate::aggregate::Types::builtin_generic(self.project, self.file, "ownership")
             && let Some(name) = intrinsic.strip_prefix("ownership.")

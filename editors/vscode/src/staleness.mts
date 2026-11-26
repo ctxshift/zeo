@@ -22,6 +22,7 @@ export async function newerCompilerInput(root: string, executable: string): Prom
     'src/frontend/syntax/lexer.rs',
     'src/frontend/syntax/expr.rs',
     'src/frontend/intrinsics.rs',
+    'assets/std-ffi.zeo',
     'assets/std-mem.zeo',
     'assets/std-text.zeo',
     path.join('target', 'debug', binary), path.join('target', 'release', binary),

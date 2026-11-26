@@ -1766,7 +1766,8 @@ fn expression(
             expression(value, comptime, program, observe_type, out, visit);
             statements(cleanup, comptime, program, observe_type, out, visit);
         }
-        E::Bool(_)
+        E::PointerSentinel(_)
+        | E::Bool(_)
         | E::Integer(_)
         | E::Float(_)
         | E::String(_)
@@ -2297,7 +2298,8 @@ fn remap_and_rebase_expression(
                     delta,
                 )
         }
-        E::Bool(_)
+        E::PointerSentinel(_)
+        | E::Bool(_)
         | E::Integer(_)
         | E::Float(_)
         | E::String(_)

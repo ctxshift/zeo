@@ -6,6 +6,7 @@ use clang::{
     Unsaved,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -28,6 +29,10 @@ pub enum DeclarationKind {
     Constant {
         ty: String,
         value: String,
+    },
+    PointerSentinel {
+        ty: String,
+        address: u64,
     },
     ValueStruct(Vec<(String, String)>),
 }
@@ -55,6 +60,9 @@ impl Candidate {
                 format!("fn {name}({parameters}) -> {result}")
             }
             DeclarationKind::Constant { ty, value } => format!("const {name}: {ty} = {value}"),
+            DeclarationKind::PointerSentinel { ty, address } => {
+                format!("const {name}: {ty} = {address}")
+            }
             DeclarationKind::ValueStruct(_) => format!("repr(C) struct {name}"),
         };
         Self {
@@ -66,7 +74,7 @@ impl Candidate {
     }
 }
 
-/// Discovers C declarations and integer macro candidates from `header`.
+/// Discovers C declarations and constant macro candidates from `header`.
 ///
 /// # Errors
 /// Returns an error if `libclang` cannot be initialized or the header fails to parse.
@@ -91,6 +99,8 @@ pub fn candidates(
         .parse()
         .map_err(|error| error.to_string())?;
     let entities = unit.get_entity().get_children();
+    let definitions = macro_definitions(&entities);
+    let occupied = probe_identifiers(&entities);
     let mut records = Records::default();
     for &(name, alias) in selected_values {
         if let Ok(entity) = resolve_record(&entities, name) {
@@ -135,7 +145,8 @@ pub fn candidates(
                     .is_some_and(|file| file.get_path() == header)
             })
             && let Some(name) = entity.get_name()
-            && let Ok(declaration) = inspect_macro(&index, unit.get_entity(), header, &name, &args)
+            && let Ok(declaration) =
+                inspect_macro(&index, &definitions, &occupied, header, &name, &args)
         {
             found
                 .entry((name, "macro"))
@@ -209,8 +220,18 @@ pub fn inspect(
     }) {
         return Err(format!("{}: {}", header.display(), error.get_text()));
     }
-    let root = unit.get_entity();
-    let entities = root.get_children();
+    let entities = unit.get_entity().get_children();
+    let has_macros = selections.iter().any(|selection| selection.macro_constant);
+    let definitions = if has_macros {
+        macro_definitions(&entities)
+    } else {
+        BTreeMap::new()
+    };
+    let occupied = if has_macros {
+        probe_identifiers(&entities)
+    } else {
+        BTreeSet::new()
+    };
     let mut records = Records::default();
     for selection in selections {
         let name = &selection.name.text;
@@ -240,7 +261,7 @@ pub fn inspect(
                 .ok_or_else(|| "C value selection does not have a definition".into())
                 .and_then(|record| records.inspect_record(record, alias))
         } else if selection.macro_constant {
-            inspect_macro(&index, root, header, name, &args)
+            inspect_macro(&index, &definitions, &occupied, header, name, &args)
         } else {
             inspect_named(&entities, name, &records)
         };
@@ -353,43 +374,82 @@ fn inspect_entity(
     })
 }
 
+fn macro_definitions<'tu>(entities: &[Entity<'tu>]) -> BTreeMap<String, Vec<Entity<'tu>>> {
+    let mut definitions = BTreeMap::<_, Vec<_>>::new();
+    for &entity in entities {
+        if entity.get_kind() == EntityKind::MacroDefinition
+            && let Some(name) = entity.get_name()
+        {
+            definitions.entry(name).or_default().push(entity);
+        }
+    }
+    definitions
+}
+
+fn macro_dependencies(
+    definitions: &BTreeMap<String, Vec<Entity<'_>>>,
+    name: &str,
+) -> BTreeSet<String> {
+    let mut queried = BTreeSet::new();
+    let mut pending = vec![name.to_owned()];
+    while let Some(name) = pending.pop() {
+        if let Some(history) = definitions.get(&name)
+            && queried.insert(name)
+        {
+            pending.extend(history.iter().flat_map(|entity| macro_parts(*entity).1));
+        }
+    }
+    queried
+}
+
+const CONTEXT_MACROS: &[&str] = &[
+    "__LINE__",
+    "__FILE__",
+    "__FILE_NAME__",
+    "__COUNTER__",
+    "__DATE__",
+    "__TIME__",
+    "__TIMESTAMP__",
+    "__BASE_FILE__",
+    "__INCLUDE_LEVEL__",
+];
+const EXPANSION_CONTEXT: &str = "macro depends on its expansion context";
+
+fn probe_identifiers(entities: &[Entity<'_>]) -> BTreeSet<String> {
+    fn record(entity: Entity<'_>, names: &mut BTreeSet<String>) {
+        if let Some(name) = entity.get_name()
+            && name.starts_with("__zeo_c_macro_probe_")
+        {
+            names.insert(name);
+        }
+        if matches!(
+            entity.get_kind(),
+            EntityKind::EnumDecl | EntityKind::StructDecl | EntityKind::UnionDecl
+        ) {
+            for child in entity.get_children() {
+                record(child, names);
+            }
+        }
+    }
+    let mut names = BTreeSet::new();
+    for &entity in entities {
+        record(entity, &mut names);
+    }
+    names
+}
+
 fn inspect_macro(
     index: &Index<'_>,
-    root: Entity<'_>,
+    definitions: &BTreeMap<String, Vec<Entity<'_>>>,
+    occupied: &BTreeSet<String>,
     header: &Path,
     name: &str,
     args: &[String],
 ) -> Result<Declaration, String> {
-    let definition = root
-        .get_children()
-        .into_iter()
-        .filter(|entity| {
-            entity.get_kind() == EntityKind::MacroDefinition
-                && entity.get_name().as_deref() == Some(name)
-        })
-        .next_back()
-        .ok_or("macro not found in C header")?;
-    if definition.is_function_like_macro() {
-        return Err("function-like macros cannot be imported as constants".into());
+    if !definitions.contains_key(name) {
+        return Err("macro not found in C header".into());
     }
-    if definition.get_range().is_some_and(|range| {
-        range.tokenize().iter().any(|token| {
-            matches!(
-                token.get_spelling().as_str(),
-                "__LINE__"
-                    | "__FILE__"
-                    | "__COUNTER__"
-                    | "__DATE__"
-                    | "__TIME__"
-                    | "__TIMESTAMP__"
-                    | "__BASE_FILE__"
-                    | "__INCLUDE_LEVEL__"
-                    | "##"
-            )
-        })
-    }) {
-        return Err("macro depends on its expansion context".into());
-    }
+
     let file_name = header
         .file_name()
         .and_then(|name| name.to_str())
@@ -398,14 +458,113 @@ fn inspect_macro(
         return Err("header name contains a quote".into());
     }
     let probe = header.with_extension("zeo-c-probe.c");
-    let source =
-        format!("#include \"{file_name}\"\nstatic const long long zeo_c_probe = ({name});\n");
-    let unit = index
-        .parser(&probe)
-        .arguments(args)
-        .unsaved(&[Unsaved::new(&probe, source)])
-        .parse()
-        .map_err(|error| error.to_string())?;
+    let parse = |queried: &BTreeSet<String>, stem: &str, paste_overrides: &str| {
+        let mut source = format!("#include \"{file_name}\"\n");
+        // Clang records the active definition referenced by each #ifdef.
+        for macro_name in queried {
+            let _ = write!(source, "#ifdef {macro_name}\n#endif\n");
+        }
+        // Two-stage stringification captures the tokens that reach the
+        // expression after Clang expands the selection.
+        let _ = write!(
+            source,
+            "#define {stem}quote(...) #__VA_ARGS__\n\
+             #define {stem}expand(...) {stem}quote(__VA_ARGS__)\n\
+             static const int {stem}wide_keywords = !__is_identifier(L__FUNCTION__);\n\
+             static const char *{stem}original = {stem}expand({name});\n\
+             static const __auto_type {stem}type = ({name});\n\
+             static const __UINTPTR_TYPE__ {stem}address = (__UINTPTR_TYPE__)({name});\n\
+             #line 32767 \"zeo-macro-context.c\"\n"
+        );
+        for builtin in CONTEXT_MACROS {
+            let _ = write!(
+                source,
+                "#undef {builtin}\n#define {builtin} {stem}context_{builtin}\n"
+            );
+        }
+        source.push_str(paste_overrides);
+        let _ = writeln!(
+            source,
+            "static const char *{stem}shifted =\n    {stem}expand({name});"
+        );
+        index
+            .parser(&probe)
+            .arguments(args)
+            .unsaved(&[Unsaved::new(&probe, source)])
+            .detailed_preprocessing_record(true)
+            .parse()
+            .map_err(|error| error.to_string())
+    };
+    let mut queried = macro_dependencies(definitions, name);
+    let mut occupied = occupied.clone();
+    let (unit, stem) = loop {
+        let stem = (0..=occupied.len())
+            .map(|id| format!("__zeo_c_macro_probe_{id}_"))
+            .find(|stem| !occupied.iter().any(|name| name.starts_with(stem)))
+            .expect("a finite header cannot occupy all probe names");
+        let unit = parse(&queried, &stem, "")?;
+        let entities = unit.get_entity().get_children();
+        // Inclusion can expose declarations hidden when parsing the header as
+        // the main file. Check these names and dependencies before proceeding.
+        let included = entities
+            .iter()
+            .copied()
+            .filter(|entity| {
+                entity.get_location().is_some_and(|at| {
+                    at.get_file_location()
+                        .file
+                        .is_some_and(|file| file.get_path() != probe)
+                })
+            })
+            .collect::<Vec<_>>();
+        occupied.extend(probe_identifiers(&included));
+        let original_queries = queried.len();
+        queried.extend(macro_dependencies(&macro_definitions(&included), name));
+        if queried.len() == original_queries && !occupied.iter().any(|name| name.starts_with(&stem))
+        {
+            break (unit, stem);
+        }
+    };
+    let last_query_line = 1 + 2 * queried.len();
+    let entities = unit.get_entity().get_children();
+    let active: BTreeMap<_, _> = entities
+        .iter()
+        .filter(|entity| entity.get_kind() == EntityKind::MacroExpansion)
+        .filter_map(|entity| {
+            let at = entity.get_location()?.get_file_location();
+            if at.line as usize > last_query_line || at.file?.get_path() != probe {
+                return None;
+            }
+            Some((entity.get_name()?, entity.get_reference()?))
+        })
+        .collect();
+    let definition = *active
+        .get(name)
+        .ok_or("macro is not defined after including the C header")?;
+    if definition.is_function_like_macro() {
+        return Err("function-like macros cannot be imported as constants".into());
+    }
+    let original = macro_expansion(&entities, &stem, "original");
+    if let Some(original) = &original {
+        // Clang reserves the wide forms in Microsoft mode.
+        let wide_keywords =
+            macro_probe(&entities, &format!("{stem}wide_keywords")).is_ok_and(|probe| {
+                matches!(probe.evaluate(), Some(EvaluationResult::SignedInteger(1)))
+            });
+        if macro_expansion(&entities, &stem, "shifted").as_ref() != Some(original)
+            || contains_context_builtin(original.as_bytes(), wide_keywords)
+        {
+            return Err(EXPANSION_CONTEXT.into());
+        }
+        let overrides = paste_macro_overrides(&active, name, &stem);
+        if !overrides.is_empty() {
+            let altered = parse(&queried, &stem, &overrides)?;
+            let altered = altered.get_entity().get_children();
+            if macro_expansion(&altered, &stem, "shifted").as_ref() != Some(original) {
+                return Err(EXPANSION_CONTEXT.into());
+            }
+        }
+    }
     if let Some(error) = unit.get_diagnostics().into_iter().find(|error| {
         matches!(
             error.get_severity(),
@@ -413,37 +572,170 @@ fn inspect_macro(
         )
     }) {
         return Err(format!(
-            "macro is not a supported integer constant: {}",
+            "macro is not a supported constant: {}",
             error.get_text()
         ));
     }
-    let value = unit
-        .get_entity()
-        .get_children()
-        .into_iter()
-        .find(|entity| entity.get_name().as_deref() == Some("zeo_c_probe"))
-        .and_then(|entity| {
-            entity.evaluate().or_else(|| {
-                entity
-                    .get_children()
-                    .into_iter()
-                    .find_map(|child| child.evaluate())
-            })
-        })
-        .ok_or("macro could not be evaluated as an integer constant")?;
-    let value = match value {
-        EvaluationResult::SignedInteger(value) => value.to_string(),
-        EvaluationResult::UnsignedInteger(value) => value.to_string(),
-        _ => return Err("macro is not an integer constant".into()),
+    if original.is_none() {
+        return Err("macro expansion could not be inspected".into());
+    }
+    let probe = macro_probe(&entities, &format!("{stem}type"))?;
+    let ty = probe.get_type().ok_or("macro expression has no C type")?;
+    let canonical = ty.get_canonical_type();
+    let kind = if canonical.get_kind() == TypeKind::Pointer {
+        let pointee = canonical
+            .get_pointee_type()
+            .ok_or("macro pointer has no pointee type")?;
+        let ty = if matches!(
+            pointee.get_kind(),
+            TypeKind::FunctionPrototype | TypeKind::FunctionNoPrototype
+        ) {
+            callback_type(typedef_target(ty).get_pointee_type().unwrap_or(pointee))
+                .ok_or("macro uses an unsupported C function pointer type")?
+        } else {
+            "RawPointer".into()
+        };
+        let Some(EvaluationResult::UnsignedInteger(address)) =
+            macro_probe(&entities, &format!("{stem}address"))?.evaluate()
+        else {
+            return Err(
+                "macro must be a numeric pointer sentinel; C object and function addresses are unsupported"
+                    .into(),
+            );
+        };
+        DeclarationKind::PointerSentinel { ty, address }
+    } else {
+        let value = match probe.evaluate() {
+            Some(EvaluationResult::SignedInteger(value)) => value,
+            Some(EvaluationResult::UnsignedInteger(value)) => value.cast_signed(),
+            _ => return Err("macro is not an integer constant or numeric pointer sentinel".into()),
+        };
+        DeclarationKind::Constant {
+            ty: "i64".into(),
+            value: value.to_string(),
+        }
     };
     Ok(Declaration {
         name: name.into(),
-        kind: DeclarationKind::Constant {
-            ty: "i64".into(),
-            value,
-        },
+        kind,
         location: location(definition)?,
     })
+}
+
+fn macro_expansion(entities: &[Entity<'_>], stem: &str, suffix: &str) -> Option<std::ffi::CString> {
+    match macro_probe(entities, &format!("{stem}{suffix}"))
+        .ok()?
+        .evaluate()?
+    {
+        EvaluationResult::String(value) => Some(value),
+        _ => None,
+    }
+}
+
+fn contains_context_builtin(mut tokens: &[u8], wide_keywords: bool) -> bool {
+    let identifier_byte =
+        |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$' | 0x80..=0xff);
+    while let Some((&first, rest)) = tokens.split_first() {
+        if matches!(first, b'"' | b'\'') {
+            tokens = rest;
+            while let Some((&byte, rest)) = tokens.split_first() {
+                tokens = rest;
+                if byte == first {
+                    break;
+                }
+                if byte == b'\\' && !tokens.is_empty() {
+                    tokens = &tokens[1..];
+                }
+            }
+        } else if identifier_byte(first) {
+            let end = tokens
+                .iter()
+                .position(|&byte| !identifier_byte(byte))
+                .unwrap_or(tokens.len());
+            let (word, rest) = tokens.split_at(end);
+            let predefined = matches!(
+                word,
+                b"__func__"
+                    | b"__FUNCTION__"
+                    | b"__PRETTY_FUNCTION__"
+                    | b"__FUNCSIG__"
+                    | b"__FUNCDNAME__"
+            );
+            let wide_predefined =
+                wide_keywords && matches!(word, b"L__FUNCTION__" | b"L__FUNCSIG__");
+            let location_call = matches!(
+                word,
+                b"__builtin_LINE"
+                    | b"__builtin_COLUMN"
+                    | b"__builtin_FILE"
+                    | b"__builtin_FUNCTION"
+                    | b"__builtin_FILE_NAME"
+                    | b"__builtin_FUNCSIG"
+                    | b"__builtin_source_location"
+            ) && rest.trim_ascii_start().starts_with(b"(");
+            if predefined || wide_predefined || location_call {
+                return true;
+            }
+            tokens = rest;
+        } else {
+            tokens = rest;
+        }
+    }
+    false
+}
+
+fn paste_macro_overrides(active: &BTreeMap<String, Entity<'_>>, name: &str, stem: &str) -> String {
+    let mut overrides = String::new();
+    let mut visited = BTreeSet::new();
+    let mut pending = vec![name.to_owned()];
+    while let Some(name) = pending.pop() {
+        if let Some(&definition) = active.get(&name)
+            && visited.insert(name.clone())
+        {
+            let (signature, replacement) = macro_parts(definition);
+            if replacement
+                .iter()
+                .any(|token| matches!(token.as_str(), "##" | "%:%:"))
+            {
+                let _ = write!(
+                    overrides,
+                    "#undef {name}\n#define {name}{signature} {stem}paste\n"
+                );
+            }
+            pending.extend(replacement);
+        }
+    }
+    overrides
+}
+
+fn macro_parts(definition: Entity<'_>) -> (String, Vec<String>) {
+    let Some(range) = definition.get_range() else {
+        return (String::new(), Vec::new());
+    };
+    let tokens = range.tokenize();
+    let mut tokens = tokens.iter().skip(1).map(clang::token::Token::get_spelling);
+    let signature = if definition.is_function_like_macro() {
+        let mut signature = tokens
+            .by_ref()
+            .take_while(|token| token != ")")
+            .collect::<Vec<_>>()
+            .join(" ");
+        signature.push(')');
+        signature
+    } else {
+        String::new()
+    };
+    (signature, tokens.collect())
+}
+
+fn macro_probe<'tu>(entities: &[Entity<'tu>], name: &str) -> Result<Entity<'tu>, String> {
+    entities
+        .iter()
+        .copied()
+        .rfind(|entity| {
+            entity.get_kind() == EntityKind::VarDecl && entity.get_name().as_deref() == Some(name)
+        })
+        .ok_or_else(|| "macro expression could not be inspected".into())
 }
 
 fn struct_entity(entity: Entity<'_>) -> Option<Entity<'_>> {

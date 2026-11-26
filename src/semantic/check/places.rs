@@ -595,16 +595,6 @@ impl Checker<'_> {
         let Some(constant) = crate::constants::lookup(self.project, self.file, token)? else {
             return Ok(None);
         };
-        if self.project.symbols.is_some() {
-            let target = self.project.source_token(constant.file, constant.offset);
-            self.project.record_symbol(
-                self.file,
-                token,
-                (constant.file, &target),
-                crate::symbols::SymbolKind::Static,
-                constant.ty.name(),
-            );
-        }
         let (ty, kind) = match (constant.ty, constant.data) {
             (crate::constants::Kind::Scalar(ty), crate::constants::Data::Integer(value)) => {
                 (ty, ExpressionKind::Integer(value.to_string()))
@@ -619,8 +609,39 @@ impl Checker<'_> {
                 self.types.memory(crate::memory::Kind::Text),
                 ExpressionKind::String(value),
             ),
+            (
+                crate::constants::Kind::Pointer,
+                crate::constants::Data::PointerSentinel(ty, address),
+            ) => {
+                let ty = self.types.resolve(self.project, constant.file, &ty)?;
+                if address != 0
+                    && self.unsafe_depth == 0
+                    && matches!(ty, Type::Aggregate(key)
+                        if matches!(self.types.get(key), crate::aggregate::Shape::Callback { .. }))
+                {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "nonzero C callback sentinels require an unsafe block and a reviewed C safety contract",
+                    ).end(token.end));
+                }
+                (ty, ExpressionKind::PointerSentinel(address))
+            }
             _ => unreachable!(),
         };
+        if self.project.symbols.is_some() {
+            let target = self.project.source_token(constant.file, constant.offset);
+            self.project.record_symbol(
+                self.file,
+                token,
+                (constant.file, &target),
+                crate::symbols::SymbolKind::Static,
+                if constant.ty == crate::constants::Kind::Pointer {
+                    self.types.name(ty)
+                } else {
+                    constant.ty.name()
+                },
+            );
+        }
         Ok(Some(Expression { ty, kind }))
     }
 }

@@ -79,6 +79,7 @@ impl Project {
             })?;
         let mut generated = String::new();
         let mut symbols = BTreeMap::new();
+        let mut pointer_sentinels = BTreeMap::new();
         let mut origins = BTreeMap::new();
         let mut c_import_labels = BTreeMap::new();
         for declaration in declarations {
@@ -108,6 +109,10 @@ impl Project {
                 DeclarationKind::Constant { ty, value } => {
                     let _ = writeln!(generated, "pub const {name}: {ty} = {value};");
                 }
+                DeclarationKind::PointerSentinel { ty, address } => {
+                    let _ = writeln!(generated, "pub const {name}: {ty} = {address};");
+                    pointer_sentinels.insert(name.clone(), address);
+                }
                 DeclarationKind::ValueStruct(fields) => {
                     let _ = writeln!(generated, "pub repr(C) struct {name} {{");
                     for (field, ty) in fields {
@@ -130,6 +135,9 @@ impl Project {
         }
         for function in &mut unit.functions {
             function.link_name = symbols.get(&function.name.text).cloned();
+        }
+        for constant in &mut unit.constants {
+            constant.pointer_sentinel = pointer_sentinels.get(&constant.name.text).copied();
         }
         let key = module_key(
             package,

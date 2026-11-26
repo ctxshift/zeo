@@ -264,7 +264,19 @@ impl Checker<'_> {
                     visibility,
                     &qualified,
                 ) {
-                    add(name.text.clone(), name.text.clone(), kind);
+                    let detail = source
+                        .unit
+                        .constants
+                        .iter()
+                        .find(|constant| {
+                            constant.name.offset == name.offset
+                                && constant.pointer_sentinel.is_some()
+                        })
+                        .map_or_else(
+                            || name.text.clone(),
+                            |constant| self.project.c_constant_detail(owner, constant),
+                        );
+                    add(name.text.clone(), detail, kind);
                 }
             }
         }

@@ -506,7 +506,7 @@ fn inherent_methods_consts_and_intrinsic_comptime_features() {
 }
 
 #[test]
-fn recent_memory_and_text_operations_have_editor_signatures() {
+fn intrinsic_operations_have_editor_signatures() {
     let project = Workspace::new("zeo lsp intrinsic api");
     let uri = project.uri("main.zeo");
     let source = concat!(
@@ -519,6 +519,8 @@ fn recent_memory_and_text_operations_have_editor_signatures() {
         "    _ = lease;\n",
         "    const exclusive_lease = intrinsic.mem.lease_mut(&mut value);\n",
         "    _ = move exclusive_lease;\n",
+        "    const missing = intrinsic.ffi.callback_null(Callback<i32>);\n",
+        "    _ = missing;\n",
         "    const address = intrinsic.mem.raw_null();\n",
         "    if intrinsic.mem.raw_is_null(address) {\n",
         "        unsafe { intrinsic.mem.raw_copy(address, address, 0); }\n",
@@ -545,6 +547,7 @@ fn recent_memory_and_text_operations_have_editor_signatures() {
         ("lease", "std-mem.zeo", "Lease<\'a>"),
         ("lease_mut", "std-mem.zeo", "LeaseMut<\'a>"),
         ("raw_null", "std-mem.zeo", "-> RawPointer"),
+        ("callback_null", "std-ffi.zeo", "-> CallbackType"),
         ("raw_is_null", "std-mem.zeo", "-> bool"),
         ("raw_copy", "std-mem.zeo", "length: usize"),
         ("c_string_into", "std-text.zeo", "Result<Slice, TextError>"),

@@ -1,0 +1,5 @@
+// Editor reference for compiler-provided intrinsic.ffi operations.
+// CallbackType is the exact Callback<ParameterTypes..., ResultType> supplied.
+
+fn callback(function: ExportedCFunction) -> CallbackType;
+fn callback_null(callback_type: CallbackType) -> CallbackType;

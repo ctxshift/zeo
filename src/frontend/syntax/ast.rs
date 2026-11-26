@@ -271,6 +271,7 @@ pub struct Constant {
     pub visibility: Visibility,
     pub ty: TypeExpr,
     pub value: Expression,
+    pub(crate) pointer_sentinel: Option<u64>,
 }
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]

@@ -214,6 +214,7 @@ impl Checker<'_> {
         &mut self,
         expr: &syntax::Expression,
         token: &Token,
+        operation: &str,
     ) -> Result<Type> {
         let ty = match &expr.kind {
             syntax::ExpressionKind::Type(ty_expr) => self.resolve_local_type(ty_expr)?,
@@ -227,7 +228,7 @@ impl Checker<'_> {
                         syntax::GenericArgument::Value(_) => {
                             return Err(Diagnostic::new(
                                 token.offset,
-                                "raw_to_callback requires a Callback<A..., R> type argument",
+                                format!("{operation} requires a Callback<A..., R> type argument"),
                             ));
                         }
                     }
@@ -244,7 +245,7 @@ impl Checker<'_> {
             _ => {
                 return Err(Diagnostic::new(
                     token.offset,
-                    "raw_to_callback requires a Callback<A..., R> type argument",
+                    format!("{operation} requires a Callback<A..., R> type argument"),
                 ));
             }
         };
@@ -254,7 +255,7 @@ impl Checker<'_> {
         ) {
             return Err(Diagnostic::new(
                 expr.token.offset,
-                "raw_to_callback requires a Callback<A..., R> type argument",
+                format!("{operation} requires a Callback<A..., R> type argument"),
             ));
         }
         Ok(ty)
@@ -813,7 +814,7 @@ impl Checker<'_> {
                 (Op::FreeExec, Type::Void)
             }
             "raw_to_callback" => {
-                let cb_ty = self.callback_type_arg(&arguments[0], token)?;
+                let cb_ty = self.callback_type_arg(&arguments[0], token, "raw_to_callback")?;
                 let ptr = self.expression(&arguments[1])?;
                 if self.types.memory_kind(ptr.ty) != Some(Kind::RawPointer) {
                     return Err(Diagnostic::new(

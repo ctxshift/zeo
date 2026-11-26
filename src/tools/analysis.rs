@@ -539,18 +539,17 @@ impl Snapshot {
                             .iter()
                             .find(|constant| constant.name.text == name.text)
                         {
-                            let value = generated.text.get(constant.value.span()).unwrap_or("");
-                            index.import_selection(
-                                &project,
-                                file,
-                                &selection.name,
-                                (owner, &constant.name),
-                                SymbolKind::Static,
-                                format!(
-                                    "const {}: {} = {value}",
-                                    name.text, constant.ty.token.text
-                                ),
-                            );
+                            let detail = project.c_constant_detail(owner, constant);
+                            for token in std::iter::once(&selection.name).chain(&selection.alias) {
+                                index.import_selection(
+                                    &project,
+                                    file,
+                                    token,
+                                    (owner, &constant.name),
+                                    SymbolKind::Static,
+                                    detail.clone(),
+                                );
+                            }
                         }
                     }
                 }

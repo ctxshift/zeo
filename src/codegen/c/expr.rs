@@ -143,6 +143,23 @@ impl Emitter<'_> {
                     self.temporary(expression.ty, &call)
                 }
             }
+            E::PointerSentinel(address) => {
+                if *address != 0
+                    && matches!(expression.ty, Type::Aggregate(key)
+                        if matches!(self.program.types.get(key), crate::aggregate::Shape::Callback { .. }))
+                {
+                    let result = self.temporary(expression.ty, "NULL");
+                    self.line(&format!(
+                        "_Static_assert(sizeof({result}) == sizeof(void *), \"callback and raw pointer sizes must match\");"
+                    ));
+                    self.line(&format!(
+                        "zeo_callback_from_address(&{result}, (uintptr_t)UINT64_C({address}));"
+                    ));
+                    result
+                } else {
+                    self.static_initial(expression)
+                }
+            }
             E::FunctionPointer(id) => format!("&{}", self.program.functions[*id].symbol),
             E::CallbackCall { callee, arguments } => {
                 let callee_expr = self.expression(callee);
@@ -152,6 +169,9 @@ impl Emitter<'_> {
                     let value = self.expression(argument);
                     values.push(self.temporary(argument.ty, &value));
                 }
+                self.line(&format!(
+                    "if ({callee_temp} == NULL) zeo_null_callback_failure();"
+                ));
                 let call = format!("{callee_temp}({})", values.join(", "));
                 if expression.ty == Type::Void {
                     self.line(&format!("{call};"));

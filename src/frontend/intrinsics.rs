@@ -1,3 +1,5 @@
+pub(crate) const FFI_OPERATIONS: &[&str] = &["callback", "callback_null"];
+
 pub(crate) const TEXT_OPERATIONS: &[&str] = &[
     "validate",
     "bytes",
@@ -65,10 +67,11 @@ pub(crate) fn is_builtin_path(path: &str) -> bool {
     let Some((namespace, operation)) = path.split_once('.') else {
         return false;
     };
-    if namespace == "text" {
-        return TEXT_OPERATIONS.contains(&operation);
+    match namespace {
+        "text" => TEXT_OPERATIONS.contains(&operation),
+        "ffi" => FFI_OPERATIONS.contains(&operation),
+        _ => is_namespace(namespace),
     }
-    is_namespace(namespace)
 }
 
 pub(crate) fn qualified<'a>(

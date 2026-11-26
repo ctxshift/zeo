@@ -11,6 +11,23 @@ impl Checker<'_> {
             _ => false,
         }
     }
+    pub(super) fn callback_null(
+        &mut self,
+        arguments: &[syntax::Expression],
+        token: &Token,
+    ) -> Result<Expression> {
+        let [argument] = arguments else {
+            return Err(Diagnostic::new(
+                token.offset,
+                "ffi.callback_null expects one Callback<A..., R> type argument",
+            ));
+        };
+        Ok(Expression {
+            ty: self.callback_type_arg(argument, token, "ffi.callback_null")?,
+            kind: ExpressionKind::PointerSentinel(0),
+        })
+    }
+
     pub(super) fn callback(
         &mut self,
         arguments: &[syntax::Expression],

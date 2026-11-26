@@ -51,6 +51,7 @@ pub(super) struct Features {
     pub(super) floating: bool,
     pub(super) conversions: bool,
     pub(super) callback_call: bool,
+    pub(super) pointer_sentinel: bool,
     pub(super) callback_targets: std::collections::BTreeSet<usize>,
     pub(super) aggregates: std::collections::BTreeSet<crate::aggregate::Key>,
     pub(super) bounds: bool,
@@ -588,6 +589,12 @@ pub fn emit(
         crate::metrics::count("c_units_emitted", 1);
         let mut emitter = Emitter { output: String::from("#if !defined(_WIN32) && !defined(__wasm__)\n#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n#ifndef _DEFAULT_SOURCE\n#define _DEFAULT_SOURCE\n#endif\n#endif\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n#if defined(__wasm__) && !defined(__wasi__)\n#define memmove __builtin_memmove\n#define memcpy __builtin_memcpy\n#define memset __builtin_memset\n#define memcmp __builtin_memcmp\n#define strlen __builtin_strlen\n#else\n#include <string.h>\n#endif\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks, float_mode, strict_float_boundaries, program_uses_heap_text, inlined_callees: std::collections::BTreeSet::new(), task_state: None, threaded_dispatch: Vec::new(), inner_loop_depth: 0 };
         emitter.output.push_str(&crate::arithmetic::integer::helpers(runtime_checks));
+        if features.pointer_sentinel {
+            emitter.line("static inline void zeo_callback_from_address(void *out, uintptr_t address) { void *raw = (void *)address; memcpy(out, &raw, sizeof(raw)); }");
+        }
+        if features.callback_call {
+            emitter.line("#if defined(__wasm__) && !defined(__wasi__)\nstatic inline void zeo_null_callback_failure(void) { __builtin_trap(); }\n#else\n#include <stdio.h>\n#include <stdlib.h>\nstatic inline void zeo_null_callback_failure(void) { fputs(\"Zeo panic: null callback invocation\\n\", stderr); fflush(stderr); _Exit(101); }\n#endif");
+        }
         if features.bitops { emitter.output.push_str(include_str!("../runtime/bitops.c")); }
         if features.indices {
             emitter.line(&format!("_Static_assert(sizeof(uintptr_t) * CHAR_BIT == {}, \"unsupported C target index width: selected Zeo and C target must agree\");", project.settings.pointer_bits));
@@ -1045,6 +1052,7 @@ fn collect_expression(
                 collect_expression(argument, calls, features);
             }
         }
+        E::PointerSentinel(address) => features.pointer_sentinel |= *address != 0,
         E::FunctionPointer(id) => {
             features.callback_targets.insert(*id);
             calls.insert(*id);
@@ -1474,6 +1482,7 @@ fn collect_direct_inline_expression(
         E::Static(_)
         | E::Yield
         | E::FunctionPointer(_)
+        | E::PointerSentinel(_)
         | E::Bool(_)
         | E::Integer(_)
         | E::Float(_)
@@ -2121,6 +2130,10 @@ fn hash_expression(
             for arm in arms {
                 hash_arm(hasher, program, type_digests, arm);
             }
+        }
+        E::PointerSentinel(address) => {
+            hasher.update(&[57]);
+            let _ = hasher.feed(address);
         }
     }
 }

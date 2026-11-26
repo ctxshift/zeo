@@ -80,6 +80,7 @@ impl Evaluator<'_> {
                 )
             }
             Value::FunctionPointer(id) => E::FunctionPointer(id),
+            Value::PointerSentinel(address) => E::PointerSentinel(address),
             Value::Array(items) => {
                 let Type::Aggregate(key) = ty else {
                     return Err("static storage requires an array type".into());
@@ -303,6 +304,7 @@ impl Evaluator<'_> {
             }
             E::Void => Value::Void,
             E::FunctionPointer(id) => Value::FunctionPointer(*id),
+            E::PointerSentinel(address) => Value::PointerSentinel(*address),
             E::Repeat(inner, count) => self.eval_repeat(inner, *count, locals)?,
             E::Aggregate(fields) => self.eval_aggregate(expression.ty, fields, locals)?,
             E::Index(base, index, _) => self.eval_index(base, index, locals)?,

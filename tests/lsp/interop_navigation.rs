@@ -477,7 +477,7 @@ fn imported_c_call_uses_header_names_and_location() {
 fn c_import_list_completes_header_declarations() {
     let project = Workspace::new("zeo lsp ü");
     project.write("package.toml", "manifest-version = 1\n[package]\nname = \"c-editor-probe\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n[c]\ninclude-dirs = [\"src/vendor\"]\n[targets.app]\nkind = \"executable\"\nroot-module = \"app\"\n");
-    project.write("src/vendor/math.h", "int answer(int value);\nint extra(int value);\nenum { SUCCESS = 1, FAILURE = -1 };\n#define MAGIC 42\n#define BAD(x) (x)\n");
+    project.write("src/vendor/math.h", "int answer(int value);\nint extra(int value);\nenum { SUCCESS = 1, FAILURE = -1 };\n#define MAGIC 42\n#define BAD(x) (x)\ntypedef void (*handler)(void *);\n#define NO_HANDLER ((handler)0)\n#define NO_CONTEXT ((void *)0)\n#define BUILTIN ((void *)(__UINTPTR_TYPE__)__builtin_LINE())\n#define BUILTIN_COLUMN ((void *)(__UINTPTR_TYPE__)__builtin_COLUMN())\n#define FUNCTION_SIZE ((void *)(__UINTPTR_TYPE__)sizeof(__func__))\n#define FUNCTION_EXTENSION_SIZE sizeof(__FUNCTION__)\n#define PRETTY_FUNCTION_SIZE sizeof(__PRETTY_FUNCTION__)\n#define FUNCSIG_SIZE sizeof(__FUNCSIG__)\nenum { LOC = 42 };\n#define LOC(x) (__LINE__ + (x))\n#define ENUM_ALIAS LOC\n#define DISCARD(x) 42\n#define STABLE DISCARD(__LINE__)\n");
     let uri = project.uri("src/app/main.zeo");
     let mut client = Client::initialize(json!({"capabilities":{},"rootUri":project.uri("")}));
     for (version, source, character, expected, insertion) in [
@@ -541,6 +541,24 @@ fn c_import_list_completes_header_declarations() {
             "{result}"
         );
         if version == 1 {
+            for name in [
+                "BUILTIN",
+                "BUILTIN_COLUMN",
+                "FUNCTION_SIZE",
+                "FUNCTION_EXTENSION_SIZE",
+                "PRETTY_FUNCTION_SIZE",
+                "FUNCSIG_SIZE",
+            ] {
+                assert!(!items.iter().any(|item| item["label"] == name), "{result}");
+            }
+            for name in ["ENUM_ALIAS", "STABLE"] {
+                let candidate = items
+                    .iter()
+                    .find(|item| item["label"] == name)
+                    .unwrap_or_else(|| panic!("{result}"));
+                assert_eq!(candidate["detail"], format!("const {name}: i64 = 42"));
+                assert_eq!(candidate["textEdit"]["newText"], format!("macro {name};"));
+            }
             assert_eq!(
                 items
                     .iter()
@@ -552,6 +570,17 @@ fn c_import_list_completes_header_declarations() {
                 items.iter().find(|item| item["label"] == "MAGIC").unwrap()["textEdit"]["newText"],
                 "macro MAGIC;"
             );
+            for (name, ty) in [
+                ("NO_HANDLER", "Callback<RawPointer, void>"),
+                ("NO_CONTEXT", "RawPointer"),
+            ] {
+                let candidate = items
+                    .iter()
+                    .find(|item| item["label"] == name)
+                    .unwrap_or_else(|| panic!("{result}"));
+                assert_eq!(candidate["textEdit"]["newText"], format!("macro {name};"));
+                assert_eq!(candidate["detail"], format!("const {name}: {ty} = 0"));
+            }
         }
     }
     let unfinished = "c import math from \"math.h\" {\n    \n}\nfn main() -> i32 { return 0; }\n";
@@ -571,7 +600,12 @@ fn c_import_list_completes_header_declarations() {
             .any(|item| item["label"] == "answer"),
         "{completion}"
     );
-    let constants = "c import math from \"math.h\" {\n    answer;\n    macro MAGIC;\n    SUCCESS;\n}\nfn main() -> i32 { return 0; }\n";
+    let constants = concat!(
+        "c import math from \"math.h\" {\n",
+        "    answer;\n    macro MAGIC;\n    SUCCESS;\n",
+        "    macro NO_HANDLER as Missing;\n    macro NO_CONTEXT;\n}\n",
+        "fn main() -> i32 {\n    _ = math.Missing;\n    _ = math.NO_CONTEXT;\n    return 0;\n}\n",
+    );
     client.notify(
         "textDocument/didChange",
         json!({"textDocument":{"uri":uri,"version":5},"contentChanges":[{"text":constants}]}),
@@ -580,6 +614,26 @@ fn c_import_list_completes_header_declarations() {
     for (line, character, name, detail) in [
         (2, 12, "MAGIC", "const MAGIC: i64 = 42"),
         (3, 7, "SUCCESS", "const SUCCESS: i32 = 1"),
+        (
+            4,
+            13,
+            "NO_HANDLER",
+            "const Missing: Callback<RawPointer, void> = 0",
+        ),
+        (
+            4,
+            26,
+            "Missing",
+            "const Missing: Callback<RawPointer, void> = 0",
+        ),
+        (5, 13, "NO_CONTEXT", "const NO_CONTEXT: RawPointer = 0"),
+        (
+            8,
+            14,
+            "Missing",
+            "const Missing: Callback<RawPointer, void> = 0",
+        ),
+        (9, 14, "NO_CONTEXT", "const NO_CONTEXT: RawPointer = 0"),
     ] {
         let params =
             json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}});
@@ -595,6 +649,19 @@ fn c_import_list_completes_header_declarations() {
             "{name}: {definition}"
         );
     }
+    let completion = client.request(
+        "textDocument/completion",
+        json!({"textDocument":{"uri":uri},"position":{"line":8,"character":13}}),
+    );
+    assert!(
+        completion["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["label"] == "Missing"
+                && item["detail"] == "const Missing: Callback<RawPointer, void> = 0"),
+        "{completion}"
+    );
     client.shutdown();
 }
 

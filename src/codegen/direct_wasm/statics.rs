@@ -35,6 +35,11 @@ impl StaticData {
         };
         let (bits, size) = match (&init.kind, item.ty) {
             (ExpressionKind::Bool(b), Type::Bool) => (u64::from(*b), 1),
+            (ExpressionKind::PointerSentinel(address), _)
+                if program.types.memory_kind(item.ty) == Some(crate::memory::Kind::RawPointer) =>
+            {
+                (*address, 4)
+            }
             (ExpressionKind::Integer(s), Type::Integer(n))
                 if matches!(n.bits, 8 | 16 | 32 | 64) =>
             {

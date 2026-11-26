@@ -183,6 +183,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                     visibility,
                     ty,
                     value,
+                    pointer_sentinel: None,
                 });
                 return Ok(());
             }

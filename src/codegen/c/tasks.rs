@@ -122,6 +122,7 @@ pub(super) fn expand_frames(
             features.indices |= frame.features.indices;
             features.floating |= frame.features.floating;
             features.callback_call |= frame.features.callback_call;
+            features.pointer_sentinel |= frame.features.pointer_sentinel;
             features
                 .callback_targets
                 .extend(&frame.features.callback_targets);

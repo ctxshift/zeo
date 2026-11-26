@@ -17,6 +17,7 @@ pub(super) enum Value {
     Option(Option<Box<Value>>),
     Bool(bool),
     FunctionPointer(usize),
+    PointerSentinel(u64),
     Array(Vec<Value>),
     Void,
 }
@@ -231,6 +232,7 @@ fn expression_contains_comptime(value: &Expression) -> bool {
             expression_contains_comptime(value) || statements_contain_comptime(cleanup)
         }
         E::FunctionPointer(_)
+        | E::PointerSentinel(_)
         | E::Bool(_)
         | E::Integer(_)
         | E::Float(_)
@@ -282,7 +284,8 @@ pub(crate) fn is_comptime_eval_type(types: &crate::aggregate::Types, ty: Type) -
         return false;
     };
     match types.get(key) {
-        crate::aggregate::Shape::Callback { .. } => true,
+        crate::aggregate::Shape::Callback { .. }
+        | crate::aggregate::Shape::Memory(crate::memory::Kind::RawPointer) => true,
         crate::aggregate::Shape::Array { element, .. } => is_comptime_eval_type(types, *element),
         _ => false,
     }

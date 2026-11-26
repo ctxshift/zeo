@@ -20,12 +20,14 @@ pub enum Data {
     Bool(bool),
     Float(u64),
     Text(Vec<u8>),
+    PointerSentinel(syntax::TypeExpr, u64),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Scalar(Type),
     Text,
+    Pointer,
 }
 
 impl Kind {
@@ -33,6 +35,7 @@ impl Kind {
         match self {
             Self::Scalar(ty) => ty.name(),
             Self::Text => "Text".into(),
+            Self::Pointer => "pointer".into(),
         }
     }
 }
@@ -144,6 +147,14 @@ fn evaluate(
     constant: &syntax::Constant,
     stack: &mut Vec<(usize, usize)>,
 ) -> syntax::Result<Value> {
+    if let Some(address) = constant.pointer_sentinel {
+        return Ok(Value {
+            ty: Kind::Pointer,
+            data: Data::PointerSentinel(constant.ty.clone(), address),
+            file,
+            offset: constant.name.offset,
+        });
+    }
     let key = (file, constant.name.offset);
     if stack.contains(&key) || stack.len() >= 64 {
         return Err(Diagnostic::new(

@@ -719,6 +719,7 @@ impl Expansion {
                     intrinsic.as_deref(),
                     Some(
                         "mem.raw_to_callback"
+                            | "ffi.callback_null"
                             | "mem.size_of"
                             | "mem.align_of"
                             | "mem.raw_ptr_from_addr"

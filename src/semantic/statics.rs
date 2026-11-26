@@ -104,7 +104,9 @@ fn storage_type(types: &Types, ty: Type) -> bool {
         return ty != Type::Void;
     };
     match types.get(key) {
-        Shape::Interior(_) | Shape::Callback { .. } => true,
+        Shape::Interior(_)
+        | Shape::Callback { .. }
+        | Shape::Memory(crate::memory::Kind::RawPointer) => true,
         Shape::Record { fields, .. } => fields.iter().all(|f| storage_type(types, f.ty)),
         Shape::Tuple(fields) => fields.iter().all(|t| storage_type(types, *t)),
         Shape::Array { element, .. } => storage_type(types, *element),

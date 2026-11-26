@@ -1,6 +1,15 @@
 use super::Project;
 
 impl Project {
+    pub(crate) fn c_constant_detail(
+        &self,
+        file: usize,
+        constant: &crate::syntax::Constant,
+    ) -> String {
+        let declaration = &self.sources[file].text[constant.name.offset..constant.value.span().end];
+        format!("const {declaration}")
+    }
+
     pub(crate) fn display_type(&self, ty: &str) -> String {
         let mut display = ty.to_owned();
         let mut previous = None;

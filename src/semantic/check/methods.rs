@@ -562,6 +562,13 @@ impl Checker<'_> {
                         crate::constants::Kind::Text => {
                             Some(self.types.memory(crate::memory::Kind::Text))
                         }
+                        crate::constants::Kind::Pointer => {
+                            let crate::constants::Data::PointerSentinel(ty, _) = constant.data
+                            else {
+                                unreachable!()
+                            };
+                            self.types.resolve(self.project, constant.file, &ty).ok()
+                        }
                     }
                 } else {
                     self.types

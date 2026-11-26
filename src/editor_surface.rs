@@ -21,6 +21,11 @@ pub fn mem_operations() -> &'static [&'static str] {
 }
 
 #[must_use]
+pub fn ffi_operations() -> &'static [&'static str] {
+    crate::intrinsics::FFI_OPERATIONS
+}
+
+#[must_use]
 pub fn text_operations() -> &'static [&'static str] {
     crate::intrinsics::TEXT_OPERATIONS
 }
@@ -58,6 +63,7 @@ pub fn language_surface_id() -> String {
         include_bytes!("frontend/syntax/expr.rs").as_slice(),
         include_bytes!("frontend/intrinsics.rs").as_slice(),
         include_bytes!("tools/lsp/std_namespace.rs").as_slice(),
+        include_bytes!("../assets/std-ffi.zeo").as_slice(),
         include_bytes!("../assets/std-mem.zeo").as_slice(),
         include_bytes!("../assets/std-text.zeo").as_slice(),
         include_bytes!("frontend/constants.rs").as_slice(),

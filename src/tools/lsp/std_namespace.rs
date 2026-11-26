@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+const FFI_API: &str = include_str!("../../../assets/std-ffi.zeo");
 const MEM_API: &str = include_str!("../../../assets/std-mem.zeo");
 const TEXT_API: &str = include_str!("../../../assets/std-text.zeo");
 pub(crate) const COMPTIME_ENTRIES: &[(&str, &str)] = &[
@@ -101,9 +102,11 @@ pub(crate) fn api_entries(api: &str) -> impl Iterator<Item = (&str, &str, usize)
 }
 
 fn api_file(namespace: &str) -> Option<PathBuf> {
+    static FFI_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
     static MEM_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
     static TEXT_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
     let (path, api) = match namespace {
+        "ffi" => (&FFI_PATH, FFI_API),
         "mem" => (&MEM_PATH, MEM_API),
         "text" => (&TEXT_PATH, TEXT_API),
         _ => return None,
@@ -258,8 +261,12 @@ impl Workspace {
                 return None;
             }
             match module {
-                "mem" | "text" => {
-                    let api = if module == "mem" { MEM_API } else { TEXT_API };
+                "ffi" | "mem" | "text" => {
+                    let api = match module {
+                        "ffi" => FFI_API,
+                        "mem" => MEM_API,
+                        _ => TEXT_API,
+                    };
                     for (name, detail, _) in
                         api_entries(api).filter(|(name, _, _)| name.starts_with(prefix))
                     {
@@ -316,8 +323,12 @@ impl Workspace {
                     return None;
                 }
                 (format!("module {alias}.{first}"), path, 0..0)
-            } else if matches!(first, "mem" | "text") {
-                let api = if first == "mem" { MEM_API } else { TEXT_API };
+            } else if matches!(first, "ffi" | "mem" | "text") {
+                let api = match first {
+                    "ffi" => FFI_API,
+                    "mem" => MEM_API,
+                    _ => TEXT_API,
+                };
                 let operation = module.split_once('.').map(|(_, operation)| operation);
                 let (detail, start, end) = if let Some(operation) = operation {
                     let (name, detail, start) =

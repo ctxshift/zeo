@@ -21,6 +21,10 @@ fn intrinsic_reference_assets_match_the_compiler() {
     assert!(!memory.contains("AllocationError"));
     assert_api(memory, surface::mem_operations());
     assert_api(
+        include_str!("../../assets/std-ffi.zeo"),
+        surface::ffi_operations(),
+    );
+    assert_api(
         include_str!("../../assets/std-text.zeo"),
         surface::text_operations(),
     );

@@ -129,8 +129,16 @@ Packages without `c import` do not load libclang. `[c]` also accepts `defines`.
 `zeo check` checks Zeo types and header declarations but does not link native
 objects. `zeo build` reports a missing C symbol at its Zeo declaration or
 import selection; set `ZEO_NATIVE_LINK_VERBOSE=1` for full linker output.
-Selected integer macros use `macro NAME;`; enum constants may be selected by
-name. C enums map to integers with the underlying type's width and signedness
+Select object-like integer macros and typed pointer sentinels with
+`macro NAME;` or `macro NAME as Alias;`. A numeric C object pointer becomes
+`RawPointer`. A numeric C function pointer with a supported prototype becomes
+the corresponding `Callback`. For example, you can pass `raw.SQLITE_TRANSIENT`
+directly to SQLite's bind functions after selecting `macro SQLITE_TRANSIENT;`.
+The C API defines where a sentinel may be passed. Macros that evaluate to a
+symbolic object or function address, or require runtime evaluation, are rejected.
+Accessing a nonzero callback sentinel requires `unsafe`. Only pass it to C
+APIs that document its meaning.
+Select enum constants by name. C enums map to integers with the underlying type's width and signedness
 in both signatures and constants. Global `size_t` and `ptrdiff_t` typedefs map
 to `usize` and `isize` when their width matches a target pointer and their
 signedness matches the standard typedef. Other typedefs use their underlying
@@ -245,8 +253,11 @@ not outlive its function image or any state passed through its pointers.
 to `Callback` types, including typedefs. Variadic, unprototyped, or otherwise
 unsupported function pointers remain `RawPointer`, including callbacks whose
 own parameters or result are function pointers. Use
-`intrinsic.mem.raw_to_callback` inside `unsafe` when a C API expects a typed
-null or another documented sentinel. Callback environments are unsupported.
+`intrinsic.ffi.callback_null(Callback<RawPointer, i32>)` to construct a null
+callback in safe code. The result has the exact callback type supplied and can
+also initialize a static or be returned from `intrinsic.comptime.eval`. Import
+named C sentinel macros to pass other documented values. Invoking a null
+callback in Zeo panics. Callback environments are unsupported.
 
 The reviewed contract specifies callback retention, invocation thread,
 reentrancy, and the lifetime of the containing executable/shared library. C must
