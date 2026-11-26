@@ -28,6 +28,8 @@ pub use value_abi::{declaration_types, default_type_name};
 pub enum ValueType {
     Void,
     Bool,
+    USize,
+    ISize,
     Signed(u8),
     Unsigned(u8),
     Float(u8),
@@ -122,6 +124,8 @@ fn zeo_scalar(value: &ValueType) -> Result<&'static str, String> {
     match value {
         ValueType::Void => Ok("void"),
         ValueType::Bool => Ok("bool"),
+        ValueType::USize => Ok("usize"),
+        ValueType::ISize => Ok("isize"),
         ValueType::Signed(8) => Ok("i8"),
         ValueType::Signed(16) => Ok("i16"),
         ValueType::Signed(32) => Ok("i32"),

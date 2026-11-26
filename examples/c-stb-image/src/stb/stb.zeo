@@ -9,20 +9,9 @@ c import raw from "stb_image.h" {
     STBI_rgb_alpha;
 }
 
-// `stbi_write_png_to_func` uses a C function-pointer callback and `ptrdiff_t`
-// (`isize`) stride, so declare the reviewed C ABI signature directly.
-extern C fn stbi_write_png_to_func(
-    func: Callback<RawPointer,
-    RawPointer,
-    i32,
-    void>,
-    context: RawPointer,
-    w: i32,
-    h: i32,
-    comp: i32,
-    data: RawPointer,
-    stride_in_bytes: isize,
-) -> i32;
+c import writer from "stb_image_write.h" {
+    stbi_write_png_to_func;
+}
 
 repr(C) struct PngWriteState {
     pub dst: RawPointer,
@@ -110,8 +99,8 @@ pub local resource struct Image {
 
 private fn channel_count(channels: Channels) -> i32 {
     match channels {
-        Channels.Rgb => { return raw.STBI_rgb; }
-        Channels.Rgba => { return raw.STBI_rgb_alpha; }
+        Channels.Rgb => { return intrinsic.num.assert_exact(i32, raw.STBI_rgb); }
+        Channels.Rgba => { return intrinsic.num.assert_exact(i32, raw.STBI_rgb_alpha); }
     }
 }
 
@@ -213,7 +202,7 @@ impl Image {
                 intrinsic.mem.raw_ref_mut(&mut x),
                 intrinsic.mem.raw_ref_mut(&mut y),
                 intrinsic.mem.raw_ref_mut(&mut comp),
-                raw.STBI_rgb_alpha,
+                intrinsic.num.assert_exact(i32, raw.STBI_rgb_alpha),
             );
         }
         if intrinsic.mem.raw_is_null(pixels) {
@@ -276,7 +265,7 @@ impl Image {
         // SAFETY: pixels contains needed readable bytes, and stb invokes the matching
         // callback synchronously with the live stack state without retaining pointers.
         unsafe {
-            ok = stbi_write_png_to_func(
+            ok = writer.stbi_write_png_to_func(
                 intrinsic.ffi.callback(stb_png_write_cb),
                 intrinsic.mem.raw_ref_mut(&mut state),
                 c_width,

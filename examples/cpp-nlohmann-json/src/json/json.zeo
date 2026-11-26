@@ -155,7 +155,7 @@ impl Document {
         unsafe {
             const len = try raw.RawDocument_array_len(&(*doc).raw, pointer).map_err(map_error);
             // The imported size_t has the host's pointer width.
-            return Result.Ok(intrinsic.num.assert_exact(usize, len));
+            return Result.Ok(len);
         }
     }
 
@@ -177,9 +177,8 @@ impl Document {
         // SAFETY: The call borrows the live owner and writes at most out_cap bytes to out_ptr.
         unsafe {
             const out_ptr = intrinsic.mem.raw_slice_mut(&out);
-            const native_cap = intrinsic.num.assert_exact(u64, out_cap);
-            const len = try raw.RawDocument_get_string(&(*doc).raw, pointer, out_ptr, native_cap).map_err(map_error);
-            return Result.Ok(intrinsic.num.assert_exact(usize, len));
+            const len = try raw.RawDocument_get_string(&(*doc).raw, pointer, out_ptr, out_cap).map_err(map_error);
+            return Result.Ok(len);
         }
     }
 
@@ -193,9 +192,8 @@ impl Document {
         // SAFETY: The call borrows the live owner and writes at most out_cap bytes to out_ptr.
         unsafe {
             const out_ptr = intrinsic.mem.raw_slice_mut(&out);
-            const native_cap = intrinsic.num.assert_exact(u64, out_cap);
-            const len = try raw.RawDocument_dump(&(*doc).raw, indent, out_ptr, native_cap).map_err(map_error);
-            return Result.Ok(intrinsic.num.assert_exact(usize, len));
+            const len = try raw.RawDocument_dump(&(*doc).raw, indent, out_ptr, out_cap).map_err(map_error);
+            return Result.Ok(len);
         }
     }
 

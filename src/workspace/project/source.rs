@@ -37,6 +37,7 @@ pub struct Source {
     pub editable: bool,
     pub wit_generated: bool,
     pub(crate) cpp_generated: bool,
+    pub(super) c_import_labels: BTreeMap<usize, Label>,
     pub c_backends: CBackends,
     pub path: PathBuf,
     pub logical: String,
@@ -83,11 +84,39 @@ pub struct Project {
 
 impl Source {
     pub fn diagnostic(&self, error: Diagnostic) -> Failure {
-        Failure::source(error, &self.path, &self.text)
+        let mut failure = Failure::source(error, &self.path, &self.text);
+        if !self.c_import_labels.is_empty() {
+            for report in &mut failure.diagnostics {
+                for label in report.primary.iter_mut().chain(&mut report.related) {
+                    if label.path == self.path.to_string_lossy()
+                        && let Some(origin) = self.c_import_label(label.byte_start)
+                    {
+                        let message = std::mem::take(&mut label.label);
+                        *label = origin.clone();
+                        label.label = message;
+                    }
+                }
+                report.suggestions.clear();
+            }
+        }
+        failure
     }
 
     pub fn label(&self, offset: usize, label: impl Into<String>) -> Label {
-        Label::new(&self.path, &self.text, offset, None, label.into())
+        let label = label.into();
+        if let Some(origin) = self.c_import_label(offset) {
+            let mut origin = origin.clone();
+            origin.label = label;
+            return origin;
+        }
+        Label::new(&self.path, &self.text, offset, None, label)
+    }
+
+    fn c_import_label(&self, offset: usize) -> Option<&Label> {
+        self.c_import_labels
+            .range(..=offset)
+            .next_back()
+            .map(|(_, label)| label)
     }
 }
 

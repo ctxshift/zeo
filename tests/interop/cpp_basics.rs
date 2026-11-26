@@ -292,6 +292,659 @@ fn imports_selected_cpp_constants() {
 }
 
 #[test]
+fn imports_cpp_pointer_sized_typedefs() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("sizes.hpp"),
+        r"
+#include <stddef.h>
+#include <cstddef>
+namespace st = std;
+namespace sizes = st;
+namespace demo {
+    inline ::std::size_t qualified_size(const ::std::size_t n) noexcept { return n; }
+    inline ::std::ptrdiff_t qualified_offset(const ::std::ptrdiff_t n) noexcept { return n; }
+    inline st::size_t alias_size(const st::size_t n) noexcept { return n; }
+    inline sizes::ptrdiff_t alias_offset(const st::ptrdiff_t n) noexcept { return n; }
+    inline ::size_t global_size(const ::size_t n) noexcept { return n; }
+    inline ::ptrdiff_t global_offset(const ::ptrdiff_t n) noexcept { return n; }
+    constexpr std::size_t capacity = 7;
+    constexpr ptrdiff_t adjustment = -3;
+    struct Sizes { std::size_t length; ptrdiff_t offset; };
+    inline Sizes round_trip(Sizes value) noexcept { return value; }
+    inline std::size_t pick(const size_t count) noexcept { return count + 1; }
+    inline std::ptrdiff_t pick(const std::ptrdiff_t offset) noexcept { return offset - 1; }
+    struct Reader {
+        size_t read(const ptrdiff_t offset) const noexcept { return static_cast<size_t>(-offset); }
+    };
+}
+",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &source,
+        r#"
+cpp import api from "sizes.hpp" {
+    demo::capacity;
+    demo::qualified_size;
+    demo::qualified_offset;
+    demo::alias_size;
+    demo::alias_offset;
+    demo::global_size;
+    demo::global_offset;
+    demo::adjustment;
+    value demo::Sizes;
+    demo::round_trip;
+    demo::pick(size_t) as size_pick;
+    demo::pick(std::ptrdiff_t) as offset_pick;
+    demo::Reader { new(); read(ptrdiff_t) const; }
+}
+const capacity: usize = api.capacity;
+const adjustment: isize = api.adjustment;
+fn verify() -> Result<bool, api.CppError> {
+    unsafe {
+        const reader = try api.Reader_new();
+        defer api.destroy(move reader);
+        const sizes = api.round_trip(api.Sizes { length: capacity, offset: adjustment });
+        const length: usize = api.size_pick(sizes.length);
+        const offset: isize = api.offset_pick(sizes.offset);
+        const read: usize = api.Reader_read(&reader, offset);
+        const qualified_size: usize = api.qualified_size(length);
+        const qualified_offset: isize = api.qualified_offset(offset);
+        const alias_size: usize = api.alias_size(length);
+        const alias_offset: isize = api.alias_offset(offset);
+        const global_size: usize = api.global_size(length);
+        const global_offset: isize = api.global_offset(offset);
+        return Result.Ok(length == 8 && offset == -4 && read == 4 &&
+            qualified_size == length && qualified_offset == offset &&
+            alias_size == length && alias_offset == offset &&
+            global_size == length && global_offset == offset);
+    }
+}
+fn main() -> i32 {
+    match verify() {
+        Result.Ok(ok) => { if ok { return 0; } }
+        Result.Err(_) => {}
+    }
+    return 1;
+}
+"#,
+    )
+    .unwrap();
+    let check = common::zeo_bin()
+        .arg("check")
+        .arg(&source)
+        .output()
+        .unwrap();
+    if String::from_utf8_lossy(&check.stderr).contains("requires libclang") {
+        return;
+    }
+    success(&check);
+    let executable = work
+        .0
+        .join(format!("cpp-sizes{}", std::env::consts::EXE_SUFFIX));
+    success(
+        &common::zeo_bin()
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(0));
+}
+
+#[test]
+fn cpp_import_uses_canonical_scalars_for_unrelated_pointer_sized_typedef_names() {
+    use zeo::cpp_import::{self, Declaration, ValueType};
+
+    let work = Workspace::new("zeo-interop");
+    let header = work.0.join("api.hpp");
+    common::write_source(
+        &header,
+        r"
+#ifndef _MSC_VER
+using size_t = unsigned char;
+inline size_t global_size(size_t n) noexcept { return n; }
+#else
+namespace std { using size_t = unsigned char; }
+inline std::size_t global_size(std::size_t n) noexcept { return n; }
+#endif
+using ptrdiff_t = unsigned char;
+inline ptrdiff_t global_offset(ptrdiff_t n) noexcept { return n; }
+namespace demo {
+    using size_t = unsigned char;
+    using ptrdiff_t = signed char;
+    inline size_t count(size_t n) noexcept { return n; }
+    inline ptrdiff_t offset(ptrdiff_t n) noexcept { return n; }
+    namespace nested {
+        using size_t = decltype(sizeof(0));
+        inline size_t identity(size_t n) noexcept { return n; }
+    }
+}
+inline namespace custom {
+    using size_t = decltype(sizeof(0));
+    inline size_t passthrough(size_t n) noexcept { return n; }
+}
+",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    let check = |body: &str| {
+        common::write_source(&source, format!(r#"
+cpp import api from "api.hpp" {{ global_size; global_offset; demo::count; demo::offset; demo::nested::identity; custom::passthrough; }}
+fn main() -> i32 {{ unsafe {{ {body} }} return 0; }}
+"#)).unwrap();
+        common::zeo_bin()
+            .arg("check")
+            .arg(&source)
+            .output()
+            .unwrap()
+    };
+    let checked = check(
+        "const n: u8 = 1; const x: i8 = -1; const a: u8 = api.global_size(n); const b: u8 = api.global_offset(n); const c: u8 = api.count(n); const d: i8 = api.offset(x);",
+    );
+    if String::from_utf8_lossy(&checked.stderr).contains("requires libclang") {
+        return;
+    }
+    success(&checked);
+    let declarations = cpp_import::inspect(
+        &header,
+        &["global_size".into()],
+        &["--target=x86_64-unknown-linux-gnu".into()],
+    )
+    .unwrap();
+    assert!(
+        matches!(&declarations[..], [Declaration::Functions(functions)]
+        if functions[0].parameters == [ValueType::Unsigned(8)] && functions[0].result == ValueType::Unsigned(8))
+    );
+    for name in ["count", "global_size"] {
+        let rejected = check(&format!("const n: usize = 257; _ = api.{name}(n);"));
+        let error = String::from_utf8_lossy(&rejected.stderr);
+        assert!(
+            !rejected.status.success() && error.contains("expected u8, found usize"),
+            "{error}"
+        );
+    }
+    for name in ["identity", "passthrough"] {
+        let rejected = check(&format!("const n: usize = 257; _ = api.{name}(n);"));
+        let error = String::from_utf8_lossy(&rejected.stderr);
+        assert!(
+            !rejected.status.success() && error.contains("found usize"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn imports_cpp_pointer_sized_using_declarations() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("sizes.hpp"),
+        r"
+#include <stddef.h>
+#include <cstddef>
+namespace demo {
+    using std::size_t;
+    using std::ptrdiff_t;
+    inline size_t from_std(const size_t n) noexcept { return n; }
+    inline ptrdiff_t offset_from_std(const ptrdiff_t n) noexcept { return n; }
+    namespace inner {
+        using size_t = unsigned char;
+        inline size_t shadowed(size_t n) noexcept { return n; }
+    }
+}
+namespace demo {
+    inline size_t reopened(size_t n) noexcept { return n; }
+}
+namespace global {
+    using ::size_t;
+    using ::ptrdiff_t;
+    inline size_t from_global(size_t n) noexcept { return n; }
+    inline ptrdiff_t offset_from_global(ptrdiff_t n) noexcept { return n; }
+}
+namespace chained {
+    using demo::size_t;
+    inline size_t from_chain(size_t n) noexcept { return n; }
+}
+namespace directive {
+    using namespace std;
+    inline size_t from_directive(size_t n) noexcept { return n; }
+}
+namespace alias = demo;
+inline demo::size_t qualified(::alias::size_t n) noexcept { return n; }
+",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &source,
+        r#"
+cpp import api from "sizes.hpp" {
+    demo::from_std; demo::offset_from_std; demo::inner::shadowed; demo::reopened;
+    global::from_global; global::offset_from_global; chained::from_chain;
+    directive::from_directive; qualified;
+}
+fn main() -> i32 {
+    unsafe {
+        const count: usize = 257;
+        const offset: isize = -3;
+        const byte: u8 = 42;
+        if api.from_std(count) == count && api.offset_from_std(offset) == offset &&
+            api.from_global(count) == count && api.offset_from_global(offset) == offset &&
+            api.qualified(count) == count && api.reopened(count) == count &&
+            api.from_chain(count) == count && api.from_directive(count) == count &&
+            api.shadowed(byte) == byte {
+            return 0;
+        }
+    }
+    return 1;
+}
+"#,
+    )
+    .unwrap();
+    let check = common::zeo_bin()
+        .arg("check")
+        .arg(&source)
+        .output()
+        .unwrap();
+    if String::from_utf8_lossy(&check.stderr).contains("requires libclang") {
+        return;
+    }
+    success(&check);
+    let executable = work
+        .0
+        .join(format!("cpp-using{}", std::env::consts::EXE_SUFFIX));
+    success(
+        &common::zeo_bin()
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(0));
+}
+
+#[test]
+fn cpp_import_uses_cpp_enclosing_scopes_for_using_directives() {
+    let work = Workspace::new("zeo-interop");
+    let header = work.0.join("api.hpp");
+    let source = work.0.join("main.zeo");
+    for (declarations, function, ty) in [
+        (
+            r"
+namespace fake { using size_t = unsigned long long; }
+namespace outer {
+    using std::size_t;
+    namespace demo {
+        using namespace fake;
+        inline size_t f(size_t n) noexcept { return n; }
+    }
+}
+",
+            "outer::demo::f",
+            "usize",
+        ),
+        (
+            r"
+namespace fake { using size_t = unsigned long long; }
+namespace demo {
+    namespace { using fake::size_t; }
+    inline size_t f(size_t n) noexcept { return n; }
+}
+",
+            "demo::f",
+            "u64",
+        ),
+        (
+            r"
+namespace outer {
+    namespace inner { using size_t = unsigned long long; }
+    namespace demo {
+        using namespace inner;
+        inline size_t f(size_t n) noexcept { return n; }
+    }
+}
+",
+            "outer::demo::f",
+            "u64",
+        ),
+        (
+            r"
+namespace demo {
+    namespace { using std::size_t; }
+    namespace { inline size_t g(size_t n) noexcept { return n; } }
+    inline size_t f(size_t n) noexcept { return g(n); }
+}
+",
+            "demo::f",
+            "usize",
+        ),
+        (
+            r"
+namespace fake { using size_t = unsigned long long; }
+namespace relay { using namespace fake; }
+namespace outer {
+    using std::size_t;
+    namespace demo {
+        using namespace relay;
+        inline size_t f(size_t n) noexcept { return n; }
+    }
+}
+",
+            "outer::demo::f",
+            "usize",
+        ),
+        (
+            r"
+namespace fake { using size_t = unsigned long long; }
+namespace relay { using namespace fake; }
+namespace demo { using namespace relay; using std::size_t; }
+inline demo::size_t f(demo::size_t n) noexcept { return n; }
+",
+            "f",
+            "usize",
+        ),
+    ] {
+        common::write_source(
+            &header,
+            format!("#include <cstddef>\n#include <cstdint>\n{declarations}"),
+        )
+        .unwrap();
+        common::write_source(
+            &source,
+            format!(
+                r#"
+cpp import api from "api.hpp" {{ {function}; }}
+fn main() -> i32 {{
+    unsafe {{
+        const count: {ty} = 257;
+        const result: {ty} = api.f(count);
+        if result == count {{ return 0; }}
+    }}
+    return 1;
+}}
+"#
+            ),
+        )
+        .unwrap();
+        let check = common::zeo_bin()
+            .arg("check")
+            .arg(&source)
+            .output()
+            .unwrap();
+        if String::from_utf8_lossy(&check.stderr).contains("requires libclang") {
+            return;
+        }
+        success(&check);
+    }
+
+    common::write_source(
+        &header,
+        r"
+#include <cstddef>
+struct Base { using size_t = unsigned long long; };
+struct Derived : Base {
+    size_t f(size_t n) const noexcept { return n; }
+};
+",
+    )
+    .unwrap();
+    common::write_source(
+        &source,
+        r#"
+cpp import api from "api.hpp" { Derived { new(); f; } }
+fn verify() -> Result<u64, api.CppError> {
+    unsafe {
+        const derived = try api.Derived_new();
+        defer api.destroy(move derived);
+        const n: u64 = 257;
+        return Result.Ok(api.Derived_f(&derived, n));
+    }
+}
+fn main() -> i32 {
+    match verify() {
+        Result.Ok(value) => { if value == 257 { return 0; } }
+        Result.Err(_) => {}
+    }
+    return 1;
+}
+"#,
+    )
+    .unwrap();
+    success(
+        &common::zeo_bin()
+            .arg("check")
+            .arg(&source)
+            .output()
+            .unwrap(),
+    );
+}
+
+#[test]
+fn cpp_qualified_typedef_lookup_prefers_direct_and_inline_declarations() {
+    let work = Workspace::new("zeo-interop");
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &source,
+        r#"
+cpp import api from "api.hpp" { f; }
+fn main() -> i32 {
+    unsafe {
+        const n: usize = 257;
+        const result: usize = api.f(n);
+        if result == n { return 0; }
+    }
+    return 1;
+}
+"#,
+    )
+    .unwrap();
+    for (standard, shadow) in [
+        ("using std::size_t;", "namespace { using fake::size_t; }"),
+        (
+            "inline namespace { using std::size_t; }",
+            "using namespace fake;",
+        ),
+    ] {
+        for underlying in ["unsigned short", "unsigned long long"] {
+            common::write_source(
+                work.0.join("api.hpp"),
+                format!(
+                    r"
+#include <cstddef>
+#include <cstdint>
+namespace fake {{ using size_t = {underlying}; }}
+namespace demo {{
+    {standard}
+    {shadow}
+}}
+inline demo::size_t f(demo::size_t n) noexcept {{ return n; }}
+static_assert(sizeof(f(0)) == sizeof(std::size_t));
+"
+                ),
+            )
+            .unwrap();
+            let result = common::zeo_bin()
+                .arg("check")
+                .arg(&source)
+                .output()
+                .unwrap();
+            if String::from_utf8_lossy(&result.stderr).contains("requires libclang") {
+                return;
+            }
+            success(&result);
+        }
+    }
+}
+
+#[test]
+fn cpp_typedef_lookup_respects_include_order() {
+    let work = Workspace::new("zeo-interop");
+    let source = work.0.join("main.zeo");
+    for (fragment, underlying, early, expected) in [
+        ("using fake::size_t;", "unsigned short", false, "usize"),
+        ("using fake::size_t;", "unsigned long long", false, "usize"),
+        (
+            "using namespace fake;",
+            "unsigned long long",
+            false,
+            "usize",
+        ),
+        (
+            "namespace { using fake::size_t; }",
+            "unsigned long long",
+            false,
+            "usize",
+        ),
+        ("using fake::size_t;", "unsigned long long", true, "u64"),
+    ] {
+        let included = if early { "early.hpp" } else { "late.hpp" };
+        let namespace_target = if fragment == "using namespace fake;" {
+            format!(
+                "namespace demo {{ namespace inner {{ namespace fake {{ using size_t = {underlying}; }} }} }}"
+            )
+        } else {
+            String::new()
+        };
+        let fake = if namespace_target.is_empty() {
+            format!("namespace fake {{ using size_t = {underlying}; }}")
+        } else {
+            String::new()
+        };
+        let reopened = fragment.starts_with("namespace {");
+        let anonymous = if reopened { "namespace {}" } else { "" };
+        let declarations =
+            format!("{fake}\nnamespace demo {{ namespace inner {{ {fragment} }} }}\n");
+        if reopened {
+            common::write_source(work.0.join("late-fragment.hpp"), declarations).unwrap();
+            common::write_source(work.0.join(included), "#include \"late-fragment.hpp\"\n")
+                .unwrap();
+        } else {
+            common::write_source(work.0.join(included), declarations).unwrap();
+        }
+        let include = format!("#include \"{included}\"");
+        let (before, after) = if early {
+            (include.as_str(), "")
+        } else {
+            ("", include.as_str())
+        };
+        common::write_source(
+            work.0.join("api.hpp"),
+            format!(
+                r"
+#include <cstddef>
+#include <cstdint>
+{before}
+{namespace_target}
+namespace demo {{
+    using std::size_t;
+    namespace inner {{
+        {anonymous}
+        inline size_t f(size_t n) noexcept {{ return n; }}
+    }}
+}}
+{after}
+static_assert(sizeof(demo::inner::f(0)) == sizeof(std::size_t));
+"
+            ),
+        )
+        .unwrap();
+        common::write_source(
+            &source,
+            format!(
+                r#"
+cpp import api from "api.hpp" {{ demo::inner::f; }}
+fn main() -> i32 {{
+    unsafe {{
+        const n: {expected} = 257;
+        const result: {expected} = api.f(n);
+        if result == n {{ return 0; }}
+    }}
+    return 1;
+}}
+"#
+            ),
+        )
+        .unwrap();
+        let result = common::zeo_bin()
+            .arg("check")
+            .arg(&source)
+            .output()
+            .unwrap();
+        if String::from_utf8_lossy(&result.stderr).contains("requires libclang") {
+            return;
+        }
+        success(&result);
+    }
+}
+
+#[test]
+fn cpp_import_preserves_scalar_types_for_nonstandard_aliases() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("api.hpp"),
+        r"
+#include <cstddef>
+using my_size = std::size_t;
+namespace demo {
+    using size_t = std::size_t;
+    inline size_t namespaced(size_t n) noexcept { return n; }
+    inline my_size renamed(my_size n) noexcept { return n; }
+    struct S { using size_t = unsigned int; };
+    inline S::size_t member(S::size_t n) noexcept { return n; }
+}
+namespace reexports {
+    using demo::size_t;
+    inline size_t through_using(size_t n) noexcept { return n; }
+}
+",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    for (call, bits) in [
+        ("namespaced", usize::BITS),
+        ("renamed", usize::BITS),
+        ("member", 32),
+        ("through_using", usize::BITS),
+    ] {
+        common::write_source(
+            &source,
+            format!(
+                r#"
+cpp import api from "api.hpp" {{ demo::namespaced; demo::renamed; demo::member; reexports::through_using; }}
+fn main() -> i32 {{
+    unsafe {{
+        const count: usize = 257;
+        _ = api.{call}(count);
+    }}
+    return 0;
+}}
+"#
+            ),
+        )
+        .unwrap();
+        let result = common::zeo_bin()
+            .arg("check")
+            .arg(&source)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&result.stderr);
+        if error.contains("requires libclang") {
+            return;
+        }
+        assert!(
+            !result.status.success() && error.contains(&format!("expected u{bits}, found usize")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn accesses_selected_public_cpp_fields_through_opaque_owner() {
     let work = Workspace::new("zeo-interop");
     common::write_source(

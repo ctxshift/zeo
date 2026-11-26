@@ -307,6 +307,96 @@ fn imported_cpp_overloads_navigate_to_the_selected_declarations() {
 }
 
 #[test]
+fn imported_c_value_struct_completes_and_navigates_to_header() {
+    let project = Workspace::new("zeo-lsp-c-value");
+    project.write(
+        "api.h",
+        "typedef struct NativePoint { int x; int y; } NativePoint;\nNativePoint origin(void);\n",
+    );
+    let source = concat!(
+        "c import api from \"api.h\" { origin; value NativePoint as Point; }\n",
+        "fn main() -> i32 { unsafe { const point: api.Point = api.origin(); return point.x; } }\n",
+    );
+    project.write("main.zeo", source);
+    let uri = project.uri("main.zeo");
+    let mut client = Client::initialize(json!({"capabilities":{},"rootUri":project.uri("")}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    let diagnostics = client.diagnostics(&uri, 1);
+    if diagnostics.to_string().contains("requires libclang") {
+        client.shutdown();
+        return;
+    }
+    assert_eq!(diagnostics, json!([]));
+    for (line, name) in [(0, "NativePoint"), (1, "Point")] {
+        let character = source.lines().nth(line).unwrap().find(name).unwrap();
+        let position =
+            json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}});
+        let definition = client.request("textDocument/definition", position.clone());
+        assert_eq!(
+            definition["result"]["uri"],
+            project.uri("api.h"),
+            "{definition}"
+        );
+        assert_eq!(
+            definition["result"]["range"]["start"]["line"], 0,
+            "{definition}"
+        );
+        let hover = client.request("textDocument/hover", position);
+        assert!(
+            hover["result"]["contents"]["value"]
+                .as_str()
+                .unwrap_or("")
+                .contains("struct Point"),
+            "{hover}"
+        );
+    }
+    for (version, prefix, expected) in [
+        (2, "Nat", "value NativePoint;"),
+        (3, "value Nat", "NativePoint;"),
+    ] {
+        let source = format!(
+            "c import api from \"api.h\" {{\n    {prefix}\n}}\nfn main() -> i32 {{ return 0; }}\n"
+        );
+        client.notify("textDocument/didChange", json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":source}]}));
+        client.diagnostics(&uri, version);
+        let completion = client.request(
+            "textDocument/completion",
+            json!({"textDocument":{"uri":uri},"position":{"line":1,"character":4+prefix.len()}}),
+        );
+        let items = completion["result"]["items"].as_array().unwrap();
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == "NativePoint"
+                    && item["textEdit"]["newText"] == expected),
+            "{completion}"
+        );
+    }
+    let unfinished = "c import api from \"api.h\" {\n    value NativePoint as Point;\n    ori\n}\nfn main() -> i32 { return 0; }\n";
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":4},"contentChanges":[{"text":unfinished}]}),
+    );
+    client.diagnostics(&uri, 4);
+    let completion = client.request(
+        "textDocument/completion",
+        json!({"textDocument":{"uri":uri},"position":{"line":2,"character":7}}),
+    );
+    assert!(
+        completion["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["label"] == "origin" && item["detail"] == "fn origin() -> Point"),
+        "{completion}"
+    );
+    client.shutdown();
+}
+
+#[test]
 fn imported_c_call_uses_header_names_and_location() {
     let project = Workspace::new("zeo lsp ü");
     project.write("math.h", "int answer(int measurement);\n");
@@ -387,7 +477,7 @@ fn imported_c_call_uses_header_names_and_location() {
 fn c_import_list_completes_header_declarations() {
     let project = Workspace::new("zeo lsp ü");
     project.write("package.toml", "manifest-version = 1\n[package]\nname = \"c-editor-probe\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n[c]\ninclude-dirs = [\"src/vendor\"]\n[targets.app]\nkind = \"executable\"\nroot-module = \"app\"\n");
-    project.write("src/vendor/math.h", "int answer(int value);\nint extra(int value);\nenum { SUCCESS = 1 };\n#define MAGIC 42\n#define BAD(x) (x)\n");
+    project.write("src/vendor/math.h", "int answer(int value);\nint extra(int value);\nenum { SUCCESS = 1, FAILURE = -1 };\n#define MAGIC 42\n#define BAD(x) (x)\n");
     let uri = project.uri("src/app/main.zeo");
     let mut client = Client::initialize(json!({"capabilities":{},"rootUri":project.uri("")}));
     for (version, source, character, expected, insertion) in [

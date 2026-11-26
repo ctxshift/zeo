@@ -5,11 +5,10 @@ Self-contained Zeo package binding `tree-sitter` `v0.27.2` and
 
 ## What this example demonstrates
 
-- **`c import` + reviewed by-value `repr(C)` ABI:** `Parser` and `Tree` cleanup
-  and parser construction use `c import ts_api from "tree_sitter/api.h"`, while
-  functions taking or returning `TSPoint` and `TSNode` by value declare reviewed
-  `repr(C)` structs (`Point` and flattened `TsNodeRaw`) validated at C compile
-  time via `_Static_assert` checks in `src/native/ts_abi_check.c`.
+- **By-value C structs:** `c import ts_api from "tree_sitter/api.h"` selects
+  `TSPoint`, `TSNode`, and the functions that pass them by value. The
+  importer checks both layouts, including the fixed `context` array in
+  `TSNode`. The public wrapper exposes a Zeo `Point` value.
 - **Linear resource ownership:** `Parser` (`ts_parser_delete`) and `Tree`
   (`ts_tree_delete`) are thread-affine `local resource struct`s released via
   `defer`.

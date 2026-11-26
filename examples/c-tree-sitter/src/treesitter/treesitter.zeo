@@ -1,64 +1,36 @@
 use intrinsic;
 
-// Safe Zeo bindings over Tree-sitter (`v0.27.2`) and `tree-sitter-json`.
-// Pointer-only functions come from `c import`; functions passing or returning
-// `TSPoint` and `TSNode` by value declare reviewed `repr(C)` ABI types guarded
-// by `_Static_assert` checks in `src/native/ts_abi_check.c`.
+// Safe Zeo bindings over Tree-sitter and its JSON grammar.
 c import ts_api from "tree_sitter/api.h" {
+    value TSPoint as Point;
+    value TSNode as TsNodeRaw;
     ts_parser_new;
     ts_parser_delete;
     ts_parser_set_language;
     ts_parser_parse_string;
     ts_tree_delete;
-}
-
-pub repr(C) struct Point {
-    pub row: u32,
-    pub column: u32,
-}
-
-repr(C) struct TsNodeRaw {
-    pub context0: u32,
-    pub context1: u32,
-    pub context2: u32,
-    pub context3: u32,
-    pub id: RawPointer,
-    pub tree: RawPointer,
+    ts_tree_root_node;
+    ts_node_type;
+    ts_node_is_null;
+    ts_node_is_named;
+    ts_node_has_error;
+    ts_node_start_byte;
+    ts_node_end_byte;
+    ts_node_start_point;
+    ts_node_end_point;
+    ts_node_child_count;
+    ts_node_named_child_count;
+    ts_node_child;
+    ts_node_named_child;
+    ts_node_child_by_field_name;
 }
 
 extern C fn tree_sitter_json() -> RawPointer;
 
-extern C fn ts_tree_root_node(tree: RawPointer) -> TsNodeRaw;
-
-extern C fn ts_node_type(node: TsNodeRaw) -> RawPointer;
-
-extern C fn ts_node_is_null(node: TsNodeRaw) -> bool;
-
-extern C fn ts_node_is_named(node: TsNodeRaw) -> bool;
-
-extern C fn ts_node_has_error(node: TsNodeRaw) -> bool;
-
-extern C fn ts_node_start_byte(node: TsNodeRaw) -> u32;
-
-extern C fn ts_node_end_byte(node: TsNodeRaw) -> u32;
-
-extern C fn ts_node_start_point(node: TsNodeRaw) -> Point;
-
-extern C fn ts_node_end_point(node: TsNodeRaw) -> Point;
-
-extern C fn ts_node_child_count(node: TsNodeRaw) -> u32;
-
-extern C fn ts_node_named_child_count(node: TsNodeRaw) -> u32;
-
-extern C fn ts_node_child(node: TsNodeRaw, index: u32) -> TsNodeRaw;
-
-extern C fn ts_node_named_child(node: TsNodeRaw, index: u32) -> TsNodeRaw;
-
-extern C fn ts_node_child_by_field_name(
-    node: TsNodeRaw,
-    name: RawPointer,
-    name_len: u32,
-) -> TsNodeRaw;
+pub struct Point {
+    pub row: u32,
+    pub column: u32,
+}
 
 pub enum TsError {
     AllocationFailure,
@@ -77,7 +49,7 @@ pub local resource struct Tree {
 
 pub struct Node<'tree> {
     lease: Lease<'tree>,
-    raw: TsNodeRaw,
+    raw: ts_api.TsNodeRaw,
 }
 
 impl Parser {
@@ -149,13 +121,13 @@ impl Tree {
     pub fn root_node<'tree>(tree: &'tree Tree) -> Result<Node<'tree>,
     TsError> {
         const lease = intrinsic.mem.lease(tree);
-        const raw: TsNodeRaw;
+        const raw: ts_api.TsNodeRaw;
         const missing: bool;
         // SAFETY: `(*tree).handle` is live and `Node<'tree>` ties the returned
         // `TSNode` to `&'tree Tree` so nodes cannot outlive their owning tree.
         unsafe {
-            raw = ts_tree_root_node((*tree).handle);
-            missing = ts_node_is_null(raw);
+            raw = ts_api.ts_tree_root_node((*tree).handle);
+            missing = ts_api.ts_node_is_null(raw);
         }
         if missing {
             return Result.Err(TsError.ParseFailed);
@@ -182,7 +154,7 @@ impl<'tree> Node<'tree> {
         const ptr: RawPointer;
         // SAFETY: The lease keeps the node's tree live during ts_node_type.
         unsafe {
-            ptr = ts_node_type((*node).raw);
+            ptr = ts_api.ts_node_type((*node).raw);
         }
         if intrinsic.mem.raw_is_null(ptr) {
             return false;
@@ -209,7 +181,7 @@ impl<'tree> Node<'tree> {
         const value: bool;
         // SAFETY: `(*node).raw` points into the live tree pinned by `lease`.
         unsafe {
-            value = ts_node_is_named((*node).raw);
+            value = ts_api.ts_node_is_named((*node).raw);
         }
         return value;
     }
@@ -218,7 +190,7 @@ impl<'tree> Node<'tree> {
         const value: bool;
         // SAFETY: `(*node).raw` points into the live tree pinned by `lease`.
         unsafe {
-            value = ts_node_has_error((*node).raw);
+            value = ts_api.ts_node_has_error((*node).raw);
         }
         return value;
     }
@@ -227,7 +199,7 @@ impl<'tree> Node<'tree> {
         const value: u32;
         // SAFETY: `(*node).raw` points into the live tree pinned by `lease`.
         unsafe {
-            value = ts_node_start_byte((*node).raw);
+            value = ts_api.ts_node_start_byte((*node).raw);
         }
         return value;
     }
@@ -236,34 +208,34 @@ impl<'tree> Node<'tree> {
         const value: u32;
         // SAFETY: `(*node).raw` points into the live tree pinned by `lease`.
         unsafe {
-            value = ts_node_end_byte((*node).raw);
+            value = ts_api.ts_node_end_byte((*node).raw);
         }
         return value;
     }
 
     pub fn start_point(node: &Node<'tree>) -> Point {
-        const value: Point;
+        const value: ts_api.Point;
         // SAFETY: `(*node).raw` points into the live tree pinned by `lease`.
         unsafe {
-            value = ts_node_start_point((*node).raw);
+            value = ts_api.ts_node_start_point((*node).raw);
         }
-        return value;
+        return Point { row: value.row, column: value.column };
     }
 
     pub fn end_point(node: &Node<'tree>) -> Point {
-        const value: Point;
+        const value: ts_api.Point;
         // SAFETY: `(*node).raw` points into the live tree pinned by `lease`.
         unsafe {
-            value = ts_node_end_point((*node).raw);
+            value = ts_api.ts_node_end_point((*node).raw);
         }
-        return value;
+        return Point { row: value.row, column: value.column };
     }
 
     pub fn child_count(node: &Node<'tree>) -> u32 {
         const value: u32;
         // SAFETY: `(*node).raw` points into the live tree pinned by `lease`.
         unsafe {
-            value = ts_node_child_count((*node).raw);
+            value = ts_api.ts_node_child_count((*node).raw);
         }
         return value;
     }
@@ -272,18 +244,18 @@ impl<'tree> Node<'tree> {
         const value: u32;
         // SAFETY: `(*node).raw` points into the live tree pinned by `lease`.
         unsafe {
-            value = ts_node_named_child_count((*node).raw);
+            value = ts_api.ts_node_named_child_count((*node).raw);
         }
         return value;
     }
 
     pub fn child(node: Node<'tree>, index: u32) -> Option<Node<'tree>> {
-        const raw_child: TsNodeRaw;
+        const raw_child: ts_api.TsNodeRaw;
         const missing: bool;
         // SAFETY: The lease keeps the tree live; an out-of-range index yields a null node.
         unsafe {
-            raw_child = ts_node_child(node.raw, index);
-            missing = ts_node_is_null(raw_child);
+            raw_child = ts_api.ts_node_child(node.raw, index);
+            missing = ts_api.ts_node_is_null(raw_child);
         }
         if missing {
             return Option.None;
@@ -292,12 +264,12 @@ impl<'tree> Node<'tree> {
     }
 
     pub fn named_child(node: Node<'tree>, index: u32) -> Option<Node<'tree>> {
-        const raw_child: TsNodeRaw;
+        const raw_child: ts_api.TsNodeRaw;
         const missing: bool;
         // SAFETY: The lease keeps the tree live; an out-of-range index yields a null node.
         unsafe {
-            raw_child = ts_node_named_child(node.raw, index);
-            missing = ts_node_is_null(raw_child);
+            raw_child = ts_api.ts_node_named_child(node.raw, index);
+            missing = ts_api.ts_node_is_null(raw_child);
         }
         if missing {
             return Option.None;
@@ -315,16 +287,16 @@ impl<'tree> Node<'tree> {
             Option.Some(v) => v,
             Option.None => { return Option.None; }
         };
-        const raw_child: TsNodeRaw;
+        const raw_child: ts_api.TsNodeRaw;
         const missing: bool;
         // SAFETY: The lease keeps the tree live and bytes holds c_len bytes for the call.
         unsafe {
-            raw_child = ts_node_child_by_field_name(
+            raw_child = ts_api.ts_node_child_by_field_name(
                 node.raw,
                 intrinsic.mem.raw_slice(bytes),
                 c_len,
             );
-            missing = ts_node_is_null(raw_child);
+            missing = ts_api.ts_node_is_null(raw_child);
         }
         if missing {
             return Option.None;

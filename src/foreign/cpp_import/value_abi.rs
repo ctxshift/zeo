@@ -486,7 +486,10 @@ impl ClassProbe<'_, '_> {
                     Ok(Field {
                         class: cpp_type.to_owned(),
                         name: field_name,
-                        ty: value_type(ty)?,
+                        ty: member
+                            .get_type()
+                            .and_then(|ty| super::select::pointer_sized_type(ty, *member))
+                            .map_or_else(|| value_type(ty, alias), Ok)?,
                         readonly: ty.is_const_qualified(),
                         location: location(*member)?,
                     })

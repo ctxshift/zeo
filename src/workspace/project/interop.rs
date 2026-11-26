@@ -1,5 +1,6 @@
 use super::source::module_key;
 use super::{CBackends, Project, Source};
+use crate::c_import::DeclarationKind;
 use crate::cpp_import::{
     Declaration, ExceptionMapping, ExceptionMessage, ExceptionPolicy, ValueType,
 };
@@ -47,57 +48,75 @@ impl Project {
                     .map(|(name, value)| format!("-D{name}={value}")),
             );
         }
-        let names = import
-            .selections
-            .iter()
-            .map(|selection| (selection.name.text.clone(), selection.macro_constant))
-            .collect::<Vec<_>>();
-        let declarations = crate::c_import::inspect(&header, &names, &args).map_err(|error| {
-            let offset = import
-                .selections
-                .iter()
-                .find(|selection| {
-                    error.starts_with(&format!("selection '{}':", selection.name.text))
-                })
-                .map_or(import.alias.offset, |selection| selection.name.offset);
-            source.diagnostic(
-                Diagnostic::new(offset, format!("C import failed: {error}")).code("E0205"),
-            )
-        })?;
-        let mut generated = String::new();
-        let mut symbols = BTreeMap::new();
-        let mut origins = BTreeMap::new();
-        let mut imported = BTreeSet::new();
-        for (selection, declaration) in import.selections.iter().zip(declarations) {
-            let name = selection
-                .alias
-                .as_ref()
-                .map_or(selection.name.text.as_str(), |alias| alias.text.as_str());
-            if !imported.insert(name.to_owned()) {
+        let mut imported = BTreeMap::new();
+        for selection in &import.selections {
+            let name = selection.alias.as_ref().unwrap_or(&selection.name);
+            if imported
+                .insert(name.text.as_str(), selection.name.offset)
+                .is_some()
+            {
                 return Err(source.diagnostic(
                     Diagnostic::new(
                         selection.name.offset,
-                        format!("duplicate C import name '{name}'"),
+                        format!("duplicate C import name '{}'", name.text),
                     )
                     .code("E0202"),
                 ));
             }
-            if let Some(parameters) = declaration.parameters {
-                let parameters = parameters
-                    .into_iter()
-                    .map(|(name, ty)| format!("{name}: {ty}"))
-                    .collect::<Vec<_>>();
-                let _ = writeln!(
-                    generated,
-                    "pub extern C fn {name}({}) -> {};",
-                    parameters.join(", "),
-                    declaration.zeo_type
-                );
-                symbols.insert(name.to_owned(), declaration.name);
-            } else {
-                let _ = writeln!(generated, "pub const {name}: {};", declaration.zeo_type);
+        }
+        let declarations =
+            crate::c_import::inspect(&header, &import.selections, &args).map_err(|error| {
+                let offset = import
+                    .selections
+                    .iter()
+                    .find(|selection| {
+                        error.starts_with(&format!("selection '{}':", selection.name.text))
+                    })
+                    .map_or(import.alias.offset, |selection| selection.name.offset);
+                source.diagnostic(
+                    Diagnostic::new(offset, format!("C import failed: {error}")).code("E0205"),
+                )
+            })?;
+        let mut generated = String::new();
+        let mut symbols = BTreeMap::new();
+        let mut origins = BTreeMap::new();
+        let mut c_import_labels = BTreeMap::new();
+        for declaration in declarations {
+            let name = declaration.name;
+            let offset = imported
+                .get(name.as_str())
+                .copied()
+                .unwrap_or(import.alias.offset);
+            c_import_labels.insert(generated.len(), source.label(offset, ""));
+            match declaration.kind {
+                DeclarationKind::Function {
+                    symbol,
+                    result,
+                    parameters,
+                } => {
+                    let parameters = parameters
+                        .into_iter()
+                        .map(|(name, ty)| format!("{name}: {ty}"))
+                        .collect::<Vec<_>>();
+                    let _ = writeln!(
+                        generated,
+                        "pub extern C fn {name}({}) -> {result};",
+                        parameters.join(", "),
+                    );
+                    symbols.insert(name.clone(), symbol);
+                }
+                DeclarationKind::Constant { ty, value } => {
+                    let _ = writeln!(generated, "pub const {name}: {ty} = {value};");
+                }
+                DeclarationKind::ValueStruct(fields) => {
+                    let _ = writeln!(generated, "pub repr(C) struct {name} {{");
+                    for (field, ty) in fields {
+                        let _ = writeln!(generated, "    pub {field}: {ty},");
+                    }
+                    let _ = writeln!(generated, "}}");
+                }
             }
-            origins.insert(name.to_owned(), declaration.location);
+            origins.insert(name, declaration.location);
         }
         let (mut unit, errors) = syntax::parse_recover(&generated);
         if let Some(error) = errors.first() {
@@ -129,6 +148,7 @@ impl Project {
             editable: false,
             wit_generated: false,
             cpp_generated: false,
+            c_import_labels,
             c_backends: CBackends::default(),
             path: source.path.with_extension("c-generated.zeo"),
             logical: format!("{key}/generated.zeo"),
@@ -703,6 +723,7 @@ impl Project {
             editable: false,
             wit_generated: false,
             cpp_generated: true,
+            c_import_labels: BTreeMap::new(),
             c_backends: CBackends::default(),
             path: source.path.with_extension("cpp-generated.zeo"),
             logical: format!("{key}/generated.zeo"),

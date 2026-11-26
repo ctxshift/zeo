@@ -5,8 +5,9 @@ Self-contained Zeo package binding the unmodified Lua `5.4.9` C library.
 ## What it demonstrates
 
 - **Multi-header `c import` + typed `Callback`:** Imports Lua core, auxiliary,
-  and standard library APIs from `lua.h`, `lauxlib.h`, and `lualib.h`, paired
-  with a reviewed `extern C fn lua_pushcclosure` taking `Callback<RawPointer, i32>`.
+  and standard library APIs from `lua.h`, `lauxlib.h`, and `lualib.h`.
+  The importer maps `lua_pushcclosure`'s `lua_CFunction` argument to
+  `Callback<RawPointer, i32>`.
 - **Bidirectional Zeo <-> Lua calls:** Zeo creates and configures a
   thread-affine `local resource struct LuaState` with immediate `defer close`,
   registers `export C fn` callbacks in Lua globals, and evaluates scripts that

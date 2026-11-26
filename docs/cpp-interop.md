@@ -384,6 +384,8 @@ setters.
 | C++ type | Zeo type |
 | --- | --- |
 | Scalar | Matching Zeo scalar |
+| `size_t` / `std::size_t` | `usize` |
+| `ptrdiff_t` / `std::ptrdiff_t` | `isize` |
 | Object pointer, including pointers to incomplete types, `void*`, and `const char*` | `RawPointer` |
 | Unscoped enum or `enum class` | Integer with the underlying type's width and signedness |
 | Eligible record by value or by `const&` | Generated `repr(C)` struct |
@@ -392,6 +394,10 @@ setters.
 | `C` result for a selected owning class | `Result<C, CppError>` |
 | Other object lvalue references, including results that borrow a selected owning class | `RawPointer` |
 | `std::string_view` or `const std::string_view&` | `Text` parameter or `CppStringView` result |
+
+The pointer-sized mappings apply to typedefs at global scope or in `std` and
+its inline namespaces when their width and signedness match the target's
+standard typedefs.
 
 Pointer and reference imports are unsafe. Keep the object alive, respect C++
 constness, and supply valid, aligned pointers for references. A raw pointer

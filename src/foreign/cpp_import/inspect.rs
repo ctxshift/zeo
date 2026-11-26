@@ -189,7 +189,7 @@ const MAX_SEARCH_DIRECTORIES: usize = 4_096;
 const MAX_SEARCH_ENTRIES: usize = 131_072;
 
 static CLANG_LOAD_FAILURE: OnceLock<String> = OnceLock::new();
-pub(super) const INSPECTION_SCHEMA: u32 = 13;
+pub(super) const INSPECTION_SCHEMA: u32 = 20;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1070,6 +1070,7 @@ fn macro_constant(
                 probe
                     .get_type()
                     .ok_or_else(|| format!("C++ macro '{name}' has no type"))?,
+                probe,
             )?;
             let value = scalar_constant_value(evaluated, &ty, name)?;
             (ty, value)
@@ -1270,7 +1271,10 @@ fn implicit_class(
                         Ok(ClassMember::Field(Field {
                             class: selection.to_owned(),
                             name,
-                            ty: value_type(ty)?,
+                            ty: member
+                                .get_type()
+                                .and_then(|ty| super::select::pointer_sized_type(ty, member))
+                                .map_or_else(|| value_type(ty, entity), Ok)?,
                             readonly: ty.is_const_qualified(),
                             location: location(member)?,
                         }))

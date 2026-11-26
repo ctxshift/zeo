@@ -17,8 +17,8 @@ Self-contained Zeo package binding the unmodified SQLite 3.54.1 amalgamation
   and `Slice` blobs synchronously to SQLite using `SQLITE_TRANSIENT`, converts
   lengths with checked `exact`, and surfaces SQLite status codes through
   `Result<T, SqliteError>`.
-- **Typed C callback:** Uses a reviewed `extern C fn` for
-  `sqlite3_progress_handler` with an `export C fn` callback backed by a
+- **Typed C callback:** Imports `sqlite3_progress_handler` with a typed callback
+  parameter and passes an `export C fn` backed by a
   `repr(C)` `ProgressBudget` struct to track VM progress ticks and enforce
   query interruption budgets.
 

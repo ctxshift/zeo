@@ -71,6 +71,9 @@ pub fn adapter_unit(bindings: &[&Binding]) -> Result<String, String> {
         source.push_str("#include <memory>\n");
     }
     let _ = writeln!(source, "#include \"{header}\"");
+    if types().any(uses_pointer_sized_integer) {
+        source.push_str("static_assert(sizeof(size_t) == sizeof(uintptr_t) && sizeof(ptrdiff_t) == sizeof(intptr_t));\n");
+    }
     if has_values {
         // The compiler intrinsic can produce a trivially copyable type even when
         // it has no accessible default constructor.
@@ -96,6 +99,17 @@ pub fn adapter_unit(bindings: &[&Binding]) -> Result<String, String> {
         source.push_str(&wrapper(binding)?);
     }
     Ok(source)
+}
+
+fn uses_pointer_sized_integer(ty: &ValueType) -> bool {
+    match ty {
+        ValueType::USize | ValueType::ISize => true,
+        ValueType::ValueStruct { definition, .. } => definition
+            .fields
+            .iter()
+            .any(|field| uses_pointer_sized_integer(&field.ty)),
+        _ => false,
+    }
 }
 
 fn value_name(record: &ValueStructDef) -> String {
@@ -450,6 +464,8 @@ fn cpp_type(value: &ValueType) -> Result<String, String> {
     let name = match value {
         ValueType::Void => "void",
         ValueType::Bool => "bool",
+        ValueType::USize => "size_t",
+        ValueType::ISize => "ptrdiff_t",
         ValueType::Signed(8) => "int8_t",
         ValueType::Signed(16) => "int16_t",
         ValueType::Signed(32) => "int32_t",

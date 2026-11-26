@@ -261,7 +261,8 @@ pub(super) fn field(entity: Entity<'_>, name: &str) -> Result<Field, String> {
         .get_type()
         .ok_or_else(|| format!("C++ field '{name}' has no type"))?;
     let readonly = ty.get_canonical_type().is_const_qualified();
-    let value_ty = value_type(ty).map_err(|error| format!("C++ field '{name}': {error}"))?;
+    let value_ty =
+        value_type(ty, entity).map_err(|error| format!("C++ field '{name}': {error}"))?;
     if value_ty == ValueType::Void {
         return Err(format!("C++ field '{name}' cannot be void"));
     }
@@ -287,7 +288,7 @@ pub(super) fn constant(entity: Entity<'_>, name: &str) -> Result<Constant, Strin
     let ty = entity
         .get_type()
         .ok_or_else(|| format!("C++ constant '{name}' has no supported type"))?;
-    let ty = value_type(ty)?;
+    let ty = value_type(ty, entity)?;
     if ty == ValueType::Void {
         return Err(format!("C++ constant '{name}' cannot be void"));
     }
@@ -323,12 +324,18 @@ pub(super) fn scalar_constant_value(
     let value = match (evaluated, ty) {
         (EvaluationResult::SignedInteger(value), ValueType::Bool) => (value != 0).to_string(),
         (EvaluationResult::UnsignedInteger(value), ValueType::Bool) => (value != 0).to_string(),
-        (EvaluationResult::SignedInteger(value), ValueType::Signed(_)) => value.to_string(),
-        (EvaluationResult::UnsignedInteger(value), ValueType::Unsigned(_)) => value.to_string(),
-        (EvaluationResult::SignedInteger(value), ValueType::Unsigned(_)) if value >= 0 => {
+        (EvaluationResult::SignedInteger(value), ValueType::Signed(_) | ValueType::ISize) => {
             value.to_string()
         }
-        (EvaluationResult::UnsignedInteger(value), ValueType::Signed(_))
+        (EvaluationResult::UnsignedInteger(value), ValueType::Unsigned(_) | ValueType::USize) => {
+            value.to_string()
+        }
+        (EvaluationResult::SignedInteger(value), ValueType::Unsigned(_) | ValueType::USize)
+            if value >= 0 =>
+        {
+            value.to_string()
+        }
+        (EvaluationResult::UnsignedInteger(value), ValueType::Signed(_) | ValueType::ISize)
             if i64::try_from(value).is_ok() =>
         {
             value.to_string()
@@ -999,6 +1006,7 @@ pub(super) fn function_signature(
             entity
                 .get_result_type()
                 .ok_or_else(|| format!("C++ function '{name}' has no result type"))?,
+            entity,
         )
         .map_err(&at_origin)?
     };
@@ -1007,15 +1015,26 @@ pub(super) fn function_signature(
         types
             .iter()
             .copied()
-            .map(value_type)
+            .enumerate()
+            .map(|(index, canonical)| {
+                // Overload identity uses canonical types. The binding retains
+                // pointer-sized typedefs from the selected declaration.
+                arguments
+                    .get(index)
+                    .and_then(|argument| pointer_sized_type(argument.get_type()?, *argument))
+                    .map_or_else(|| value_type(canonical, entity), Ok)
+            })
             .collect::<Result<Vec<_>, _>>()
     } else {
         arguments
             .iter()
             .map(|argument| {
-                value_type(argument.get_type().ok_or_else(|| {
-                    format!("C++ function '{name}' has an unknown parameter type")
-                })?)
+                value_type(
+                    argument.get_type().ok_or_else(|| {
+                        format!("C++ function '{name}' has an unknown parameter type")
+                    })?,
+                    *argument,
+                )
             })
             .collect::<Result<Vec<_>, _>>()
     }
@@ -1044,7 +1063,20 @@ pub(super) fn function_signature(
     })
 }
 
-pub(super) fn value_type(value: Type<'_>) -> Result<ValueType, String> {
+pub(super) fn pointer_sized_type<'tu>(value: Type<'tu>, origin: Entity<'tu>) -> Option<ValueType> {
+    use crate::interop::PointerSizedInteger;
+    Some(
+        match crate::interop::pointer_sized_typedef(value, Some(origin))? {
+            PointerSizedInteger::Signed => ValueType::ISize,
+            PointerSizedInteger::Unsigned => ValueType::USize,
+        },
+    )
+}
+
+pub(super) fn value_type<'tu>(value: Type<'tu>, origin: Entity<'tu>) -> Result<ValueType, String> {
+    if let Some(ty) = pointer_sized_type(value, origin) {
+        return Ok(ty);
+    }
     let canonical = value.get_canonical_type();
     let kind = canonical.get_kind();
     let bits = canonical
@@ -1077,12 +1109,13 @@ pub(super) fn value_type(value: Type<'_>) -> Result<ValueType, String> {
                 .get_declaration()
                 .and_then(|entity| entity.get_enum_underlying_type())
                 .ok_or_else(|| unsupported_type(value))?;
-            let (underlying_signed, underlying_bits) = match value_type(underlying)? {
-                ValueType::Signed(bits) => (true, bits),
-                ValueType::Unsigned(bits) => (false, bits),
-                ValueType::Bool => (false, 8),
-                _ => return Err(unsupported_type(value)),
-            };
+            let (underlying_signed, underlying_bits) =
+                match value_type(underlying.get_canonical_type(), origin)? {
+                    ValueType::Signed(bits) => (true, bits),
+                    ValueType::Unsigned(bits) => (false, bits),
+                    ValueType::Bool => (false, 8),
+                    _ => return Err(unsupported_type(value)),
+                };
             Ok(ValueType::Enum {
                 cpp_type: canonical.get_display_name(),
                 underlying_signed,

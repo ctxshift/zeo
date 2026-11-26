@@ -11,11 +11,10 @@ any custom C wrapper functions.
   `STB_IMAGE_WRITE_IMPLEMENTATION`) with `STBI_NO_STDIO`, `STBI_NO_LINEAR`,
   `STBI_NO_HDR`, and `STBI_WRITE_NO_STDIO` enabled so integer-only PNG
   decoding/encoding needs no disk I/O or `libm`.
-- **`c import` alongside `export C fn` callback writing:** `stb_image.h`
-  declarations and enum constants (`STBI_rgb`, `STBI_rgb_alpha`) are imported
-  directly via `c import`, while `stbi_write_png_to_func` streams encoded PNG
-  bytes directly into a caller-owned `SliceMut` through an `export C fn`
-  callback (`stb_png_write_cb`) without touching disk.
+- **`c import` with callbacks:** The bindings import functions and enum
+  constants from `stb_image.h`. The imported `stbi_write_png_to_func` from
+  `stb_image_write.h` calls the exported Zeo callback `stb_png_write_cb` to
+  stream encoded PNG bytes into a caller-owned `SliceMut`.
 - **Owned C-allocated pixel memory:** `Image` is a `local resource struct`
   owning the buffer returned by `stbi_load_from_memory`, releasing it cleanly via
   `stbi_image_free` in `Image.free(move img)`.

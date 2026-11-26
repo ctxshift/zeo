@@ -103,7 +103,350 @@ fn imports_selected_c_header_declarations() {
         .output()
         .unwrap();
     assert!(!unsupported.status.success());
-    assert!(String::from_utf8_lossy(&unsupported.stderr).contains("unsupported C type"));
+    assert!(String::from_utf8_lossy(&unsupported.stderr).contains("value Pair;"));
+}
+
+#[test]
+fn imports_c_records_callbacks_and_enums_by_value() {
+    let work = Workspace::new("zeo-interop");
+    let manifest = work.0.join("package.toml");
+    common::write_source(
+        &manifest,
+        r"
+manifest-version = 1
+native-sources = ['src/native/native.c']
+[package]
+name = 'c-values'
+version = '0.1.0'
+source-root = 'src'
+[c]
+include-dirs = ['src/native']
+[targets.app]
+kind = 'executable'
+root-module = 'app'
+",
+    )
+    .unwrap();
+    std::fs::create_dir_all(work.0.join("src/app")).unwrap();
+    std::fs::create_dir_all(work.0.join("src/native")).unwrap();
+    let header = r"
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+typedef struct Point { int32_t x; int32_t y; } Point;
+typedef unsigned int (*Adjust)(uint32_t, ptrdiff_t);
+typedef struct {
+    uint32_t context[4];
+    const void *id;
+    const void *tree;
+} Node;
+typedef struct { Node node; Point point; bool live; Adjust adjust; size_t length; } Envelope;
+enum Signed { NEGATIVE = -7 };
+Envelope transform(Envelope input, uint32_t (*seed)(void), Adjust adjust);
+enum Signed signed_identity(enum Signed input);
+int fallback(int (*variadic)(const char *, ...), int (*unprototyped)(), Point (*unsupported)(void));
+int layout(size_t size, size_t alignment, size_t context, size_t id, size_t tree);
+";
+    common::write_source(work.0.join("src/native/api.h"), header).unwrap();
+    let native = work.0.join("src/native/native.c");
+    common::write_source(&native, r#"
+#include "api.h"
+Envelope transform(Envelope input, uint32_t (*seed)(void), Adjust adjust) {
+    input.node.context[3] = adjust(seed(), -2);
+    input.point.x += input.point.y;
+    input.live = !input.live;
+    input.adjust = adjust;
+    input.length += 1;
+    return input;
+}
+enum Signed signed_identity(enum Signed input) { return input; }
+int fallback(int (*variadic)(const char *, ...), int (*unprototyped)(), Point (*unsupported)(void)) {
+    return variadic == NULL && unprototyped == NULL && unsupported == NULL;
+}
+int layout(size_t size, size_t alignment, size_t context, size_t id, size_t tree) {
+    return size == sizeof(Node) && alignment == _Alignof(Node) && context == offsetof(Node, context)
+        && id == offsetof(Node, id) && tree == offsetof(Node, tree);
+}
+"#).unwrap();
+    let source = work.0.join("src/app/main.zeo");
+    common::write_source(&source, r#"
+use intrinsic;
+c import api from "api.h" {
+    transform; signed_identity; fallback; layout; NEGATIVE;
+    value Envelope; value Node as RawNode;
+}
+export C fn seed() -> u32 { return 44; }
+export C fn adjust(value: u32, offset: isize) -> u32 {
+    return intrinsic.num.assert_exact(u32, intrinsic.num.assert_exact(isize, value) + offset);
+}
+fn main() -> i32 {
+    const missing = intrinsic.mem.raw_null();
+    const node = api.RawNode { context: [0; 4], id: missing, tree: missing };
+    const input = api.Envelope {
+        node: node, point: api.Point { x: 3, y: 4 }, live: false,
+        adjust: intrinsic.ffi.callback(adjust), length: 9,
+    };
+    unsafe {
+        const base = intrinsic.mem.raw_addr(intrinsic.mem.raw_ref(&node));
+        if api.layout(
+            intrinsic.mem.size_of(api.RawNode), intrinsic.mem.align_of(api.RawNode),
+            intrinsic.mem.raw_addr(intrinsic.mem.raw_ref(&node.context)) - base,
+            intrinsic.mem.raw_addr(intrinsic.mem.raw_ref(&node.id)) - base,
+            intrinsic.mem.raw_addr(intrinsic.mem.raw_ref(&node.tree)) - base,
+        ) != 1 { return 1; }
+        const output = api.transform(input, intrinsic.ffi.callback(seed), intrinsic.ffi.callback(adjust));
+        if output.node.context[3] != 42 || output.point.x != 7 || !output.live || output.length != 10 {
+            return 2;
+        }
+        const callback = output.adjust;
+        if callback(42, -2) != 40 { return 3; }
+        const signed_value: i32 = api.signed_identity(api.NEGATIVE);
+        if signed_value != -7 { return 4; }
+        if api.fallback(missing, missing, missing) != 1 { return 5; }
+    }
+    return 0;
+}
+"#).unwrap();
+    let check = common::zeo_bin()
+        .arg("check")
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    if String::from_utf8_lossy(&check.stderr).contains("requires libclang") {
+        return;
+    }
+    success(&check);
+    let executable = work
+        .0
+        .join(format!("c-values{}", std::env::consts::EXE_SUFFIX));
+    let build = |profile: &str| {
+        common::zeo_bin()
+            .arg("build")
+            .arg(&manifest)
+            .args(["--target", "app", "--profile", profile, "-o"])
+            .arg(&executable)
+            .output()
+            .unwrap()
+    };
+    for profile in ["debug", "iteration"] {
+        success(&build(profile));
+        assert_eq!(Command::new(&executable).status().unwrap().code(), Some(0));
+    }
+
+    common::write_source(
+        work.0.join("src/native/api.h"),
+        r"
+enum Unsigned : unsigned int { HIGH = 0xffffffffU };
+enum Unsigned unsigned_identity(enum Unsigned input);
+enum Wide : unsigned long long { TOP = 0xffffffffffffffffULL };
+enum WideSigned : long long { LOW = -0x100000000LL };
+",
+    )
+    .unwrap();
+    common::write_source(
+        &source,
+        r#"
+c import api from "api.h" { unsigned_identity; HIGH; TOP; LOW; }
+fn unsigned_value() -> u32 { unsafe { return api.unsigned_identity(api.HIGH); } }
+const top: u64 = api.TOP;
+const low: i64 = api.LOW;
+fn main() -> i32 {
+    if unsigned_value() == 4294967295 && top == 18446744073709551615 && low == -4294967296 { return 0; }
+    return 1;
+}
+"#,
+    )
+    .unwrap();
+    // The fixed-width enum declaration is understood by libclang; the
+    // native C implementation uses its unsigned int ABI on C11 compilers.
+    common::write_source(
+        &native,
+        "unsigned int unsigned_identity(unsigned int input) { return input; }\n",
+    )
+    .unwrap();
+    success(&build("iteration"));
+    assert_eq!(Command::new(executable).status().unwrap().code(), Some(0));
+}
+
+#[test]
+fn rejects_unsupported_c_value_structs_at_the_selection() {
+    let work = Workspace::new("zeo-interop");
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &source,
+        r#"
+c import api from "api.h" { value Bad; }
+fn main() -> i32 { return 0; }
+"#,
+    )
+    .unwrap();
+    for (header, diagnostic) in [
+        ("typedef struct Bad Bad;", "complete C struct definition"),
+        ("typedef union { int member; } Bad;", "C unions"),
+        (
+            "typedef struct { int member : 3; } Bad;",
+            "bitfield 'member'",
+        ),
+        (
+            "typedef struct { int length; int values[]; } Bad;",
+            "flexible array",
+        ),
+        (
+            "typedef struct { struct { int member; }; } Bad;",
+            "anonymous fields",
+        ),
+        (
+            "typedef struct { long double member; } Bad;",
+            "unsupported C type",
+        ),
+        (
+            "#pragma pack(push, 1)\ntypedef struct { char tag; int member; } Bad;\n#pragma pack(pop)",
+            "non-natural C layout",
+        ),
+        (
+            "struct __attribute__((packed)) Bad { char tag; };",
+            "non-natural C layout",
+        ),
+        (
+            "typedef struct { int x; } Bad __attribute__((aligned(16)));",
+            "non-natural C layout",
+        ),
+        (
+            "typedef int AlignedInt __attribute__((aligned(8))); struct Bad { long long head; AlignedInt a; int tail; };",
+            "non-natural C layout",
+        ),
+        (
+            "typedef struct { int values[2]; } Aligned __attribute__((aligned(8))); struct Bad { long long head; Aligned items[2]; };",
+            "non-natural C layout",
+        ),
+        (
+            "typedef struct { _Alignas(32) int member; } Bad;",
+            "non-natural C layout",
+        ),
+    ] {
+        common::write_source(work.0.join("api.h"), header).unwrap();
+        let result = common::zeo_bin()
+            .arg("check")
+            .arg(&source)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&result.stderr);
+        if error.contains("requires libclang") {
+            return;
+        }
+        assert!(!result.status.success(), "accepted {header}");
+        assert!(
+            error.contains("selection 'Bad'") && error.contains(diagnostic),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn imports_c_structs_with_layout_neutral_pragmas() {
+    let work = Workspace::new("zeo-interop");
+    common::write_source(
+        work.0.join("api.h"),
+        r"
+#pragma pack(push, 1)
+struct SingleByte { char tag; };
+#pragma pack(pop)
+#pragma GCC visibility push(default)
+struct Visible { int value; };
+#pragma GCC visibility pop
+",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    common::write_source(
+        &source,
+        r#"
+c import api from "api.h" { value SingleByte; value Visible; }
+fn main() -> i32 { return 0; }
+"#,
+    )
+    .unwrap();
+    let checked = common::zeo_bin()
+        .arg("check")
+        .arg(&source)
+        .output()
+        .unwrap();
+    if String::from_utf8_lossy(&checked.stderr).contains("requires libclang") {
+        return;
+    }
+    success(&checked);
+}
+
+#[test]
+fn c_import_checks_typedefs_and_nested_callbacks() {
+    let work = Workspace::new("zeo-interop");
+    let header = work.0.join("api.h");
+    common::write_source(
+        &header,
+        r"
+#ifndef _MSC_VER
+typedef unsigned char size_t;
+size_t count(size_t input);
+#else
+unsigned char count(unsigned char input);
+#endif
+typedef unsigned char ptrdiff_t;
+ptrdiff_t offset(ptrdiff_t input);
+typedef int (*Inner)(void);
+typedef Inner (*Factory)(void);
+typedef void (*Consumer)(Inner);
+void accept_factory(Factory factory);
+void accept_consumer(Consumer consumer);
+void accept_callback(Inner callback);
+",
+    )
+    .unwrap();
+    let source = work.0.join("main.zeo");
+    let check = |body: &str| {
+        common::write_source(
+            &source,
+            format!(
+                r#"
+use intrinsic;
+c import api from "api.h" {{ count; offset; accept_factory; accept_consumer; accept_callback; }}
+fn main() -> i32 {{ unsafe {{ {body} }} return 0; }}
+"#
+            ),
+        )
+        .unwrap();
+        common::zeo_bin()
+            .arg("check")
+            .arg(&source)
+            .output()
+            .unwrap()
+    };
+    let checked = check(
+        "const n: u8 = 1; const a: u8 = api.count(n); const b: u8 = api.offset(n); api.accept_factory(intrinsic.mem.raw_null()); api.accept_consumer(intrinsic.mem.raw_null());",
+    );
+    if String::from_utf8_lossy(&checked.stderr).contains("requires libclang") {
+        return;
+    }
+    success(&checked);
+    let candidates =
+        zeo::c_import::candidates(&header, &["--target=x86_64-unknown-linux-gnu".into()], &[])
+            .unwrap();
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.detail == "fn count(input: u8) -> u8")
+    );
+    let rejected = check("api.accept_callback(intrinsic.mem.raw_null());");
+    let error = String::from_utf8_lossy(&rejected.stderr);
+    assert!(!rejected.status.success());
+    assert!(
+        error.contains("expected C callback, found RawPointer")
+            && error.contains("parameter type declared here"),
+        "{error}"
+    );
+    assert!(
+        !error.contains(".c-generated.zeo") && error.contains("main.zeo:3:"),
+        "{error}"
+    );
 }
 
 #[test]

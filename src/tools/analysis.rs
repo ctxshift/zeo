@@ -519,6 +519,20 @@ impl Snapshot {
                                 SymbolKind::Function,
                                 detail,
                             );
+                        } else if let Some(record) = generated
+                            .unit
+                            .records
+                            .iter()
+                            .find(|record| record.name.text == name.text)
+                        {
+                            index.import_selection(
+                                &project,
+                                file,
+                                &selection.name,
+                                (owner, &record.name),
+                                SymbolKind::Record,
+                                format!("repr(C) struct {}", record.name.text),
+                            );
                         } else if let Some(constant) = generated
                             .unit
                             .constants

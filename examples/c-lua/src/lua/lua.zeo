@@ -19,6 +19,7 @@ c import raw from "lua.h" {
     lua_getglobal;
     lua_setglobal;
     lua_pcallk;
+    lua_pushcclosure;
     macro LUA_VERSION_NUM;
     macro LUA_OK;
     macro LUA_YIELD;
@@ -42,14 +43,6 @@ c import aux from "lauxlib.h" {
 c import libs from "lualib.h" {
     luaL_openlibs;
 }
-
-// `lua_pushcclosure` takes `lua_CFunction` (`int (*)(lua_State *)`); imported here so Zeo passes a typed `Callback`.
-extern C fn lua_pushcclosure(
-    state: RawPointer,
-    func: Callback<RawPointer,
-    i32>,
-    n_upvalues: i32,
-) -> void;
 
 // Lua C API relative index for the top stack slot.
 const LUA_STACK_TOP: i32 = -1;
@@ -190,7 +183,14 @@ private fn load_and_call(
     const call_rc: i32;
     // SAFETY: `luaL_loadbufferx` left the compiled chunk on top of `handle`'s stack.
     unsafe {
-        call_rc = raw.lua_pcallk(handle, 0, nresults, 0, zero_ctx, intrinsic.mem.raw_null());
+        const continuation = intrinsic.mem.raw_to_callback(
+            Callback<RawPointer,
+            i32,
+            i64,
+            i32>,
+            intrinsic.mem.raw_null(),
+        );
+        call_rc = raw.lua_pcallk(handle, 0, nresults, 0, zero_ctx, continuation);
     }
     if intrinsic.num.assert_exact(i64, call_rc) != raw.LUA_OK {
         pop_one(handle);
@@ -277,7 +277,7 @@ impl LuaState {
         defer intrinsic.text.release(move c_name);
         // SAFETY: `(*vm).handle` is open, `func` is a valid C function pointer, and `c_name` is NUL-terminated.
         unsafe {
-            lua_pushcclosure((*vm).handle, func, 0);
+            raw.lua_pushcclosure((*vm).handle, func, 0);
             raw.lua_setglobal((*vm).handle, intrinsic.text.c_ptr(&c_name));
         }
         return Result.Ok;

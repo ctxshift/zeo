@@ -72,10 +72,13 @@ test('C++ import keywords and selected types', () => {
 });
 
 test('C header import keywords', () => {
-  const source = 'c import hash from "xxhash.h" { XXH32; macro VERSION; }';
+  const source = 'c import hash from "xxhash.h" { XXH32; macro VERSION; value State as HashState; }';
   expectScope(source, 'c', 'storage.modifier.zeo');
   expectScope(source, 'import', 'keyword.control.zeo');
   expectScope(source, 'from', 'keyword.control.zeo');
+  for (const keyword of ['macro', 'value', 'as']) {
+    expectScope(source, keyword, 'keyword.control.zeo');
+  }
 });
 
 test('quoted URLs do not turn into comments', () => {

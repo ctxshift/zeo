@@ -22,7 +22,7 @@ struct Details {
     suggestions: Vec<Edit>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Label {
     pub path: String,
     pub byte_start: usize,
@@ -35,7 +35,7 @@ pub struct Label {
     pub snippet: Vec<Snippet>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Snippet {
     pub line: usize,
     pub text: String,

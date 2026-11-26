@@ -130,8 +130,27 @@ Packages without `c import` do not load libclang. `[c]` also accepts `defines`.
 objects. `zeo build` reports a missing C symbol at its Zeo declaration or
 import selection; set `ZEO_NATIVE_LINK_VERBOSE=1` for full linker output.
 Selected integer macros use `macro NAME;`; enum constants may be selected by
-name. Scalar, pointer, and scalar typedef parameters are supported. Variadic
-functions and records passed by value need a reviewed handwritten binding.
+name. C enums map to integers with the underlying type's width and signedness
+in both signatures and constants. Global `size_t` and `ptrdiff_t` typedefs map
+to `usize` and `isize` when their width matches a target pointer and their
+signedness matches the standard typedef. Other typedefs use their underlying
+type. Variadic functions require a C wrapper.
+
+Use `value StructName;` or `value StructName as Alias;` to import a complete
+C struct by tag or typedef. A function that takes or returns a struct by value
+requires an explicit selection in the same block. The generated `repr(C)`
+struct has public fields in header order. Fields may contain ABI scalars,
+pointers, typed callbacks, enums, nested value structs, and positive-length
+fixed arrays of supported field types. Nested structs resolve from the field's
+C type and use a selected alias when available. Zeo checks the size, alignment,
+and field offsets reported by libclang against natural C layout, including
+alignment on typedefs and array elements. Zeo rejects packed or aligned
+struct attributes that libclang exposes, and any packing or alignment that
+changes the layout. A layout-neutral `#pragma pack` can be
+imported when libclang does not expose its packing attribute. Unions, bitfields,
+unnamed fields, and flexible array members are unsupported.
+Imported function parameters are positional. Zeo replaces C parameter names
+that are Zeo keywords with valid names in the generated signature.
 
 The wrapper is still a safety contract: the header cannot prove the C code
 reads only the supplied bytes, retains no pointer, or uses the declared ABI.
@@ -179,10 +198,11 @@ Supported ABI values are `bool`, `f32`, `f64`, signed/unsigned integers of
 8/16/32/64 bits, `usize`/`isize`, `RawPointer`, `Callback` types (taking ABI
 scalars, `RawPointer`, or `repr(transparent)` wrappers around them), `repr(transparent)`
 single-field value records wrapping an ABI value, and nonempty `repr(C)` records
-recursively containing these values. `void` is a
-result only. Native records without `repr(C)` or `repr(transparent)`, checked
-references/slices, resource owners, enums, arrays, arbitrary-width integers, and
-variadic calls are outside this boundary. Use C wrapper functions for unsupported
+recursively containing these values or positive-length fixed arrays of
+compatible field types. `void` is a result only. Native records without
+`repr(C)` or `repr(transparent)`, checked references/slices, resource owners,
+Zeo enums, standalone arrays, arbitrary-width integers, and variadic calls
+are outside this boundary. Use C wrapper functions for unsupported
 representations. `repr(transparent)` lowers in C directly to a `typedef` of its
 single inner field type (`typedef uint16_t ...`), matching the inner C ABI layout
 across function boundaries and `RawPtr<T>`.
@@ -221,7 +241,12 @@ parameters and a scalar, `RawPointer`, or void result. It allocates nothing and
 captures no local state. A `RawPointer` passed to a callback is only valid while
 the pointed-to storage remains live; an asynchronously retained callback must
 not outlive its function image or any state passed through its pointers.
-Callback environments and callbacks imported from C are not supported yet.
+`c import` maps non-variadic C function pointers with compatible prototypes
+to `Callback` types, including typedefs. Variadic, unprototyped, or otherwise
+unsupported function pointers remain `RawPointer`, including callbacks whose
+own parameters or result are function pointers. Use
+`intrinsic.mem.raw_to_callback` inside `unsafe` when a C API expects a typed
+null or another documented sentinel. Callback environments are unsupported.
 
 The reviewed contract specifies callback retention, invocation thread,
 reentrancy, and the lifetime of the containing executable/shared library. C must

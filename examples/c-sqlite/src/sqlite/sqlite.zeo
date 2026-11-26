@@ -5,6 +5,7 @@ c import raw from "sqlite3.h" {
     sqlite3_open_v2;
     sqlite3_close_v2;
     sqlite3_exec;
+    sqlite3_progress_handler;
     sqlite3_prepare_v2;
     sqlite3_step;
     sqlite3_reset;
@@ -43,14 +44,6 @@ c import raw from "sqlite3.h" {
     macro SQLITE_BLOB;
     macro SQLITE_NULL;
 }
-
-extern C fn sqlite3_progress_handler(
-    db: RawPointer,
-    n_ops: i32,
-    handler: Callback<RawPointer,
-    i32>,
-    user_data: RawPointer,
-) -> void;
 
 repr(C) struct ProgressBudget {
     pub ticks: i32,
@@ -146,16 +139,18 @@ private fn check_ok(rc: i32) -> Result<void, SqliteError> {
     return Result.Err(map_error(rc));
 }
 
-private fn transient_destructor() -> RawPointer {
+private fn transient_destructor() -> Callback<RawPointer, void> {
     const zero: usize = 0;
     const one: usize = 1;
     const addr = intrinsic.num.wrapping_sub(zero, one);
-    const ptr: RawPointer;
-    // SAFETY: `((void(*)(void*))-1)` is SQLite's `SQLITE_TRANSIENT` sentinel, never dereferenced.
+    // SAFETY: SQLite recognizes this function-pointer sentinel as SQLITE_TRANSIENT and never invokes it.
     unsafe {
-        ptr = intrinsic.mem.raw_from_addr(addr);
+        return intrinsic.mem.raw_to_callback(
+            Callback<RawPointer,
+            void>,
+            intrinsic.mem.raw_from_addr(addr),
+        );
     }
-    return ptr;
 }
 
 private fn clear_progress_handler_on(db_handle: RawPointer) -> void {
@@ -163,7 +158,7 @@ private fn clear_progress_handler_on(db_handle: RawPointer) -> void {
     unsafe {
         const null_ptr = intrinsic.mem.raw_null();
         const null_cb = intrinsic.mem.raw_to_callback(Callback<RawPointer, i32>, null_ptr);
-        sqlite3_progress_handler(db_handle, 0, null_cb, null_ptr);
+        raw.sqlite3_progress_handler(db_handle, 0, null_cb, null_ptr);
     }
 }
 
@@ -268,10 +263,18 @@ impl Database {
         const rc: i32;
         // SAFETY: `db.handle` is open and `c_sql` is a live NUL-terminated UTF-8 string for the duration of `sqlite3_exec`.
         unsafe {
+            const callback = intrinsic.mem.raw_to_callback(
+                Callback<RawPointer,
+                i32,
+                RawPointer,
+                RawPointer,
+                i32>,
+                null_ptr,
+            );
             rc = raw.sqlite3_exec(
                 (*db).handle,
                 intrinsic.text.c_ptr(&c_sql),
-                null_ptr,
+                callback,
                 null_ptr,
                 null_ptr,
             );
@@ -366,7 +369,7 @@ impl Database {
         unsafe {
             const typed = intrinsic.mem.raw_ptr_from_raw(ProgressBudget, ptr);
             intrinsic.mem.raw_ptr_write(typed, state);
-            sqlite3_progress_handler(
+            raw.sqlite3_progress_handler(
                 (*db).handle,
                 n_ops,
                 intrinsic.ffi.callback(sqlite_progress_callback),

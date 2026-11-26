@@ -508,11 +508,29 @@ impl Workspace {
         let parts = selections
             .split(|token| token.text == ";")
             .collect::<Vec<_>>();
-        let used = parts[..parts.len().saturating_sub(1)]
-            .iter()
-            .filter_map(|part| part.iter().find(|token| token.text != "macro"))
-            .map(|token| token.text.as_str())
-            .collect::<BTreeSet<_>>();
+        let mut used = BTreeSet::new();
+        let mut selected_values = Vec::new();
+        for part in &parts[..parts.len().saturating_sub(1)] {
+            match part {
+                [modifier, name, ..]
+                    if matches!(modifier.text.as_str(), "macro" | "value") && name.text != "as" =>
+                {
+                    let modifier = modifier.text.as_str();
+                    used.insert((name.text.as_str(), modifier));
+                    if modifier == "value" {
+                        let alias = match part {
+                            [_, _, keyword, alias] if keyword.text == "as" => alias,
+                            _ => name,
+                        };
+                        selected_values.push((name.text.as_str(), alias.text.as_str()));
+                    }
+                }
+                [name, ..] => {
+                    used.insert((name.text.as_str(), ""));
+                }
+                [] => {}
+            }
+        }
         let header_name = String::from_utf8(crate::syntax::decode_string(header).ok()?).ok()?;
         let (manifest_path, _) = self.project(&buffer.path);
         let manifest = crate::config::Manifest::load(&manifest_path).ok();
@@ -540,19 +558,30 @@ impl Workspace {
                     .map(|(name, value)| format!("-D{name}={value}")),
             );
         }
-        let after_macro = selections
+        let modifier = selections
             .iter()
             .rev()
             .find(|token| token.end <= start)
-            .is_some_and(|token| token.text == "macro");
-        let semicolon = !buffer.text[end..].trim_start().starts_with(';');
-        let items = crate::c_import::candidates(&resolved, &args).ok()?
+            .map(|token| token.text.as_str())
+            .filter(|modifier| matches!(*modifier, "macro" | "value"));
+        let semicolon = if buffer.text[end..].trim_start().starts_with(';') {
+            ""
+        } else {
+            ";"
+        };
+        let items = crate::c_import::candidates(&resolved, &args, &selected_values).ok()?
             .into_iter()
-            .filter(|candidate| candidate.name.starts_with(prefix) && !used.contains(candidate.name.as_str()))
-            .filter(|candidate| !after_macro || candidate.macro_constant)
+            .filter(|candidate| candidate.name.starts_with(prefix) && !used.contains(&(candidate.name.as_str(), candidate.modifier)))
+            .filter(|candidate| modifier.is_none_or(|modifier| modifier == candidate.modifier))
             .map(|candidate| {
-                let insertion = format!("{}{}{}", if candidate.macro_constant && !after_macro { "macro " } else { "" }, candidate.name, if semicolon { ";" } else { "" });
-                json!({"label":candidate.name,"detail":candidate.detail,"kind":if candidate.function {3} else {21},"textEdit":{"range":range,"newText":insertion}})
+                let prefix = if modifier.is_none() && !candidate.modifier.is_empty() {
+                    format!("{} ", candidate.modifier)
+                } else {
+                    String::new()
+                };
+                let insertion = format!("{prefix}{}{semicolon}", candidate.name);
+                let kind = if candidate.function { 3 } else if candidate.modifier == "value" { 22 } else { 21 };
+                json!({"label":candidate.name,"detail":candidate.detail,"kind":kind,"textEdit":{"range":range,"newText":insertion}})
             })
             .collect();
         Some(items)

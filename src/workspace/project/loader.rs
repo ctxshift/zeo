@@ -134,7 +134,7 @@ impl Project {
         for source in &mut self.sources {
             let (unit, errors) = parse_unit(&source.text, parse_cache);
             for error in errors {
-                failures.append(Failure::source(error, &source.path, &source.text));
+                failures.append(source.diagnostic(error));
             }
             source.unit = unit;
         }
@@ -575,6 +575,7 @@ impl Project {
             self.sources.push(Source {
                 editable: published.is_none() && generated.is_none(),
                 cpp_generated: false,
+                c_import_labels: BTreeMap::new(),
                 wit_generated: generated.is_some_and(|directory| {
                     graph.is_some_and(|graph| {
                         graph.packages[package].wit_generated.as_ref() == Some(directory)

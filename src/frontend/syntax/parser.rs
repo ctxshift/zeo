@@ -57,6 +57,20 @@ impl Parser {
             if macro_constant {
                 self.take();
             }
+            let value_struct = self.at("value")
+                && self
+                    .tokens
+                    .get(self.index + 1)
+                    .is_some_and(|token| token.text != "as" && is_identifier(&token.text));
+            if value_struct {
+                let token = self.take();
+                if macro_constant || self.at("macro") {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "C import cannot combine 'macro' and 'value'",
+                    ));
+                }
+            }
             let name = self.name()?;
             let rename = if self.at("as") {
                 self.take();
@@ -69,7 +83,7 @@ impl Parser {
                 name,
                 alias: rename,
                 macro_constant,
-                value_struct: false,
+                value_struct,
                 signature: None,
                 members: None,
             });
