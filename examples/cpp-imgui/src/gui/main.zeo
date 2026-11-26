@@ -1,6 +1,10 @@
 use imgui;
 use intrinsic;
 
+fn invalid_text_error(_err: TextError) -> imgui.ImGuiError {
+    return imgui.ImGuiError.InvalidArgument;
+}
+
 fn render_i32_line<'frame>(
     win: &mut imgui.Window<'frame>,
     prefix: Text,
@@ -24,10 +28,7 @@ fn render_i32_line<'frame>(
     };
     const total = head_end + num_len;
     const view = intrinsic.mem.subslice(intrinsic.mem.slice(&buf), 0, total);
-    const text = match intrinsic.text.validate(view) {
-        Result.Ok(t) => t,
-        Result.Err(_) => { return Result.Err(imgui.ImGuiError.InvalidArgument); }
-    };
+    const text = try intrinsic.text.validate(view).map_err(invalid_text_error);
     return imgui.Window.text(win, text);
 }
 
@@ -63,10 +64,7 @@ fn render_f32_line<'frame>(
         Option.None => { return Result.Err(imgui.ImGuiError.InvalidArgument); }
     };
     const view = intrinsic.mem.subslice(intrinsic.mem.slice(&buf), 0, end_pos);
-    const text = match intrinsic.text.validate(view) {
-        Result.Ok(t) => t,
-        Result.Err(_) => { return Result.Err(imgui.ImGuiError.InvalidArgument); }
-    };
+    const text = try intrinsic.text.validate(view).map_err(invalid_text_error);
     return imgui.Window.text(win, text);
 }
 

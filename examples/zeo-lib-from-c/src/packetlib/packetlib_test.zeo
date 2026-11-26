@@ -1,6 +1,10 @@
 use intrinsic;
 use testing;
 
+private fn alloc_test_error(_err: AllocError) -> i32 {
+    return 1;
+}
+
 test "computes standard IEEE 802.3 CRC-32 check vector" {
     const crc = crc32_slice(intrinsic.text.bytes("123456789"));
     // Standard IEEE 802.3 CRC-32 check value for "123456789" is 0xCBF43926.
@@ -12,10 +16,7 @@ test "computes standard IEEE 802.3 CRC-32 check vector" {
 test "builds and verifies packet frame round-trip" {
     var heap = intrinsic.mem.heap();
     defer intrinsic.mem.end(move heap);
-    var out = match intrinsic.mem.allocate_heap(&heap, 128, 0) {
-        Result.Ok(b) => move b,
-        Result.Err(_) => { return Result.Err(1); }
-    };
+    var out = try intrinsic.mem.allocate_heap(&heap, 128, 0).map_err(alloc_test_error);
     defer intrinsic.mem.release(move out);
 
     const payload = intrinsic.text.bytes("hello-zeo-packet");
@@ -36,10 +37,7 @@ test "builds and verifies packet frame round-trip" {
 test "rejects corrupt checksum invalid kind and small buffers" {
     var heap = intrinsic.mem.heap();
     defer intrinsic.mem.end(move heap);
-    var out = match intrinsic.mem.allocate_heap(&heap, 64, 0) {
-        Result.Ok(b) => move b,
-        Result.Err(_) => { return Result.Err(1); }
-    };
+    var out = try intrinsic.mem.allocate_heap(&heap, 64, 0).map_err(alloc_test_error);
     defer intrinsic.mem.release(move out);
 
     const payload = intrinsic.text.bytes("abc");
@@ -49,10 +47,7 @@ test "rejects corrupt checksum invalid kind and small buffers" {
     var tiny: [u8; 8] = [0; 8];
     var tiny_alloc = intrinsic.mem.fixed(&mut tiny);
     defer intrinsic.mem.end(move tiny_alloc);
-    var tiny_buf = match intrinsic.mem.allocate(&mut tiny_alloc, 8, 0) {
-        Result.Ok(b) => move b,
-        Result.Err(_) => { return Result.Err(2); }
-    };
+    var tiny_buf = try intrinsic.mem.allocate(&mut tiny_alloc, 8, 0).map_err(alloc_test_error);
     defer intrinsic.mem.release(move tiny_buf);
 
     const too_small = build_frame_slice(2, 7, payload, intrinsic.mem.slice_mut(&mut tiny_buf));

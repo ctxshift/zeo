@@ -293,7 +293,7 @@ impl Database {
             Option.Some(v) => v,
             Option.None => { return Result.Err(SqliteError.InvalidArgument); }
         };
-        // Tie `Statement<'db>` to `db` via a borrowed slice from `db.lock` before allocating native resources.
+        // Tie `Statement<'db>` to `db` via a mutable lease before allocating native resources.
         const db_handle = (*db).handle;
         const lease = intrinsic.mem.lease_mut(&mut *db);
 

@@ -136,7 +136,7 @@ pub enum ButtonAction {
     Release,
 }
 
-pub enum ImGuiError {
+pub derive(Eq) enum ImGuiError {
     ContextCreationFailed,
     InvalidArgument,
     AllocationFailure,
@@ -431,28 +431,13 @@ impl<'frame> Window<'frame> {
     pub fn text(win: &mut Window<'frame>, text: Text) -> Result<void,
     ImGuiError> {
         const bytes = intrinsic.text.bytes(text);
-        const len = intrinsic.mem.len(bytes);
-        if len == 0 {
-            const empty = b" ";
-            // SAFETY: `[p, p)` is a valid empty non-null pointer range for `TextUnformatted`.
-            unsafe {
-                try raw.set_current_context((*win).handle).map_err(map_raw_error);
-                const p = intrinsic.mem.raw_slice(empty);
-                return raw.text_unformatted(p, p).map_err(map_raw_error);
-            }
-        }
-        const signed_len = match intrinsic.num.exact(isize, len) {
-            Option.Some(v) => v,
-            Option.None => { return Result.Err(ImGuiError.InvalidArgument); }
-        };
-        // SAFETY: `bytes` stays live synchronously during `ImGui::TextUnformatted(begin, begin + len)`.
+        const end = intrinsic.mem.subslice(bytes, intrinsic.mem.len(bytes), 0);
+        // SAFETY: `bytes` stays live synchronously during `ImGui::TextUnformatted(begin, end)` and `[begin, end)` is non-null even when empty.
         unsafe {
             try raw.set_current_context((*win).handle).map_err(map_raw_error);
-            const begin_ptr = intrinsic.mem.slice_as_raw_ptr(u8, bytes);
-            const end_ptr = intrinsic.mem.raw_ptr_offset(begin_ptr, signed_len);
             return raw.text_unformatted(
-                intrinsic.mem.raw_ptr_to_raw(begin_ptr),
-                intrinsic.mem.raw_ptr_to_raw(end_ptr),
+                intrinsic.mem.raw_slice(bytes),
+                intrinsic.mem.raw_slice(end),
             ).map_err(map_raw_error);
         }
     }

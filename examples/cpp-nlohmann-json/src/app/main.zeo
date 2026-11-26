@@ -1,6 +1,10 @@
 use intrinsic;
 use json;
 
+fn map_alloc_error(_err: AllocError) -> json.JsonError {
+    return json.JsonError.AllocationFailure;
+}
+
 fn run_json_demo() -> Result<void, json.JsonError> {
     const sample = "{\"name\":\"zeo\",\"version\":1,\"features\":[\"c\",\"cpp\"]}";
     var doc = try json.Document.parse(sample);
@@ -15,10 +19,7 @@ fn run_json_demo() -> Result<void, json.JsonError> {
 
     var heap = intrinsic.mem.heap();
     defer intrinsic.mem.end(move heap);
-    var buf = match intrinsic.mem.allocate_heap(&heap, 128, 0) {
-        Result.Ok(b) => move b,
-        Result.Err(_) => { return Result.Err(json.JsonError.AllocationFailure); }
-    };
+    var buf = try intrinsic.mem.allocate_heap(&heap, 128, 0).map_err(map_alloc_error);
     defer intrinsic.mem.release(move buf);
 
     const n = try json.Document.get_string(&doc, "/name", intrinsic.mem.slice_mut(&mut buf));
@@ -36,30 +37,16 @@ fn run_json_demo() -> Result<void, json.JsonError> {
             return Result.Err(json.JsonError.UnknownError);
         }
         Result.Err(err) => {
-            match err {
-                json.JsonError.ParseError => {
-                }
-                json.JsonError.TypeError => { return Result.Err(json.JsonError.UnknownError); }
-                json.JsonError.OutOfRange => { return Result.Err(json.JsonError.UnknownError); }
-                json.JsonError.AllocationFailure => { return Result.Err(json.JsonError.UnknownError); }
-                json.JsonError.InvalidArgument => { return Result.Err(json.JsonError.UnknownError); }
-                json.JsonError.BufferTooSmall => { return Result.Err(json.JsonError.UnknownError); }
-                json.JsonError.UnknownError => { return Result.Err(json.JsonError.UnknownError); }
+            if err != json.JsonError.ParseError {
+                return Result.Err(json.JsonError.UnknownError);
             }
         }
     }
     match json.Document.get_i64(&doc, "/name") {
         Result.Ok(_) => { return Result.Err(json.JsonError.UnknownError); }
         Result.Err(err) => {
-            match err {
-                json.JsonError.TypeError => {
-                }
-                json.JsonError.ParseError => { return Result.Err(json.JsonError.UnknownError); }
-                json.JsonError.OutOfRange => { return Result.Err(json.JsonError.UnknownError); }
-                json.JsonError.AllocationFailure => { return Result.Err(json.JsonError.UnknownError); }
-                json.JsonError.InvalidArgument => { return Result.Err(json.JsonError.UnknownError); }
-                json.JsonError.BufferTooSmall => { return Result.Err(json.JsonError.UnknownError); }
-                json.JsonError.UnknownError => { return Result.Err(json.JsonError.UnknownError); }
+            if err != json.JsonError.TypeError {
+                return Result.Err(json.JsonError.UnknownError);
             }
         }
     }

@@ -20,7 +20,7 @@ cpp import raw from "json_bridge.hpp" {
     }
 }
 
-pub enum JsonError {
+pub derive(Eq) enum JsonError {
     ParseError,
     TypeError,
     OutOfRange,
