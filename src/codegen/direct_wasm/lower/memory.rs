@@ -524,6 +524,29 @@ impl Lowerer<'_> {
                 self.expr(&args[0])?;
                 self.push(I::I64Load(memarg(4)));
             }
+            Mem::SliceFromRaw => {
+                self.expr(&args[0])?;
+                self.push(I::Drop);
+                let data = self.save(&args[1], ValType::I32)?;
+                let len = self.save(&args[2], ValType::I32)?;
+                self.push(I::LocalGet(len));
+                self.push(I::If(BlockType::Result(ValType::I64)));
+                if self.checks {
+                    self.push(I::LocalGet(data));
+                    self.push(I::I32Eqz);
+                    self.trap_if();
+                }
+                self.push(I::LocalGet(data));
+                self.push(I::I64ExtendI32U);
+                self.push(I::LocalGet(len));
+                self.push(I::I64ExtendI32U);
+                self.push(I::I64Const(32));
+                self.push(I::I64Shl);
+                self.push(I::I64Or);
+                self.push(I::Else);
+                self.literal_slice(&[])?;
+                self.push(I::End);
+            }
             Mem::Release => self.release_buffer(&args[0])?,
             Mem::End => {
                 self.expr(&args[0])?;

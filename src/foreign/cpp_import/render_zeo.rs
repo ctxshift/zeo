@@ -308,6 +308,75 @@ pub fn render_field(
     })
 }
 
+pub(crate) fn render_string(
+    binding: &Binding,
+    source: &mut String,
+) -> (BTreeMap<String, String>, Vec<Binding>) {
+    let mut symbols = BTreeMap::new();
+    let mut helpers = Vec::new();
+    let class = "::std::string";
+    for (method, result) in [
+        ("size", ValueType::USize),
+        (
+            "data",
+            ValueType::Pointer {
+                cpp_type: "const char*".into(),
+                is_ref: false,
+                is_const: true,
+            },
+        ),
+        ("release", ValueType::Void),
+    ] {
+        let mut helper = binding.clone();
+        helper.link_name = format!("{}_string_{method}", binding.link_name);
+        helper.operation = Some(if method == "release" {
+            ClassOperation::Release(class.into())
+        } else {
+            ClassOperation::Method {
+                class: class.into(),
+                name: method.into(),
+            }
+        });
+        helper.function = Function {
+            name: format!("{class}::{method}"),
+            zeo_alias: None,
+            result,
+            parameters: Vec::new(),
+            parameter_names: Vec::new(),
+            static_method: false,
+            const_method: method != "release",
+            may_throw: false,
+            overload: None,
+            usr: None,
+            location: binding.function.location.clone(),
+        };
+        let raw = format!("raw_{}", helper.link_name.trim_start_matches("zcpp_"));
+        let ty = zeo_type(&helper.function.result).expect("supported string helper result");
+        let _ = writeln!(source, "extern C fn {raw}(value: RawPointer) -> {ty};");
+        symbols.insert(raw, helper.link_name.clone());
+        helpers.push(helper);
+    }
+    let stem = binding.link_name.trim_start_matches("zcpp_");
+    let _ = writeln!(
+        source,
+        "pub resource struct CppString {{ raw: RawPointer }}
+pub fn CppString_len(value: &CppString) -> usize {{ unsafe {{ return raw_{stem}_string_size((*value).raw); }} }}
+pub fn CppString_bytes<'a>(value: &'a CppString) -> Slice<'a> {{ unsafe {{
+    return intrinsic.mem.slice_from_raw(intrinsic.mem.lease(value), raw_{stem}_string_data((*value).raw), CppString_len(value));
+}} }}
+pub fn CppString_release(value: CppString) -> void {{ unsafe {{
+    const raw = value.raw;
+    intrinsic.ownership.assume_released(move value);
+    raw_{stem}_string_release(raw);
+}} }}
+impl CppString {{
+    pub fn len(self: &Self) -> usize {{ return CppString_len(self); }}
+    pub fn bytes<'a>(self: &'a Self) -> Slice<'a> {{ return CppString_bytes(self); }}
+}}"
+    );
+    (symbols, helpers)
+}
+
 #[must_use]
 pub fn zeo_parameter_names(function: &Function, has_self: bool) -> Vec<String> {
     let mut used = BTreeSet::from(["outcome".to_owned()]);
@@ -493,7 +562,7 @@ fn render_callable(
     for (index, (ty, name)) in function.parameters.iter().zip(&names).enumerate() {
         let p = format!("p{index}");
         match ty {
-            ValueType::StringView { .. } => {
+            ValueType::StringView { .. } | ValueType::String(_) => {
                 params.push(format!("{name}: Text"));
                 raw_params.extend([format!("{p}_data: RawPointer"), format!("{p}_len: usize")]);
                 args.extend([
@@ -522,6 +591,7 @@ fn render_callable(
     let class = match (kind, &function.result) {
         (CallableKind::Constructor(class), _) => Some(class),
         (_, ValueType::ClassHandle { zeo_name, .. }) => Some(zeo_name.as_str()),
+        (_, ValueType::String(_)) => Some("CppString"),
         _ => None,
     };
     let result = if let Some(class) = class {

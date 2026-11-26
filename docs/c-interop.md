@@ -239,6 +239,12 @@ representations. `repr(transparent)` lowers in C directly to a `typedef` of its
 single inner field type (`typedef uint16_t ...`), matching the inner C ABI layout
 across function boundaries and `RawPtr<T>`.
 
+For a C function that returns a byte pointer and length, use
+`intrinsic.mem.slice_from_raw(intrinsic.mem.lease(owner), data, len)` inside an
+`unsafe` block to borrow the bytes in Zeo. The owner must keep that range
+initialized and readable for the borrow. An empty range may have a null input
+pointer. See [Borrow leases](memory-and-regions.md#borrow-leases).
+
 Record fields retain their declared C names and order. Ordinary C records use
 the selected C compiler's layout. `align(N)` requests at least that alignment
 without reducing natural alignment; N must be a decimal power of two up to

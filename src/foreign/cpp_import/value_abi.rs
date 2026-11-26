@@ -71,10 +71,17 @@ pub(super) fn resolve(
         };
         match declaration {
             Declaration::Class(class) => {
-                resolver
+                let aliases = resolver
                     .classes
                     .entry(class.type_key.clone())
-                    .or_insert_with(|| (alias(), class.owned));
+                    .or_insert_with(|| ClassAliases {
+                        first_name: alias(),
+                        first_owned: class.owned,
+                        first_non_owning: None,
+                    });
+                if !class.owned {
+                    aliases.first_non_owning.get_or_insert_with(alias);
+                }
             }
             Declaration::ValueStruct(record) => {
                 record.zeo_name = alias();
@@ -109,9 +116,15 @@ pub(super) fn resolve(
 
 struct Resolver<'a, 'index, 'clang> {
     probe: &'a ClassProbe<'index, 'clang>,
-    classes: BTreeMap<String, (String, bool)>,
+    classes: BTreeMap<String, ClassAliases>,
     records: BTreeMap<String, Result<RecordState, String>>,
     explicit_records: BTreeSet<String>,
+}
+
+struct ClassAliases {
+    first_name: String,
+    first_owned: bool,
+    first_non_owning: Option<String>,
 }
 
 #[derive(Clone)]
@@ -190,8 +203,11 @@ impl Resolver<'_, '_, '_> {
             ValueType::ClassHandle {
                 mode: HandleMode::OwnedValueReturn,
                 ..
-            }
-        );
+            } | ValueType::String(_)
+        ) || function
+            .parameters
+            .iter()
+            .any(|ty| matches!(ty, ValueType::String(_)));
         Ok(())
     }
 
@@ -204,10 +220,14 @@ impl Resolver<'_, '_, '_> {
             } | ValueType::Pointer { is_ref: true, .. }
                 | ValueType::StringView { by_const_ref: true }
         ) {
-            field.readonly = true;
+            return Err(format!(
+                "C++ field '{}::{}' is a reference; reference fields are unsupported",
+                field.class, field.name,
+            ));
         }
         self.ty(&mut field.ty, Position::Field)
             .map_err(|error| format!("C++ field '{}::{}': {error}", field.class, field.name))?;
+        field.readonly |= matches!(field.ty, ValueType::ClassHandle { .. });
         if !field.readonly
             && let ValueType::ValueStruct { definition, .. } = &field.ty
         {
@@ -217,6 +237,28 @@ impl Resolver<'_, '_, '_> {
     }
 
     fn ty(&mut self, ty: &mut ValueType, position: Position) -> Result<(), String> {
+        if let ValueType::String(use_kind) = ty {
+            return match (position, *use_kind) {
+                (Position::Parameter, RecordUse::Value | RecordUse::ConstRef)
+                | (Position::Return, RecordUse::Value) => Ok(()),
+                (Position::Parameter, RecordUse::MutRef) => {
+                    Err("mutable std::string& parameters are unsupported".into())
+                }
+                (Position::Return, RecordUse::ConstRef) => {
+                    *ty = ValueType::StringView { by_const_ref: true };
+                    Ok(())
+                }
+                (Position::Return, RecordUse::MutRef) => {
+                    *ty = ValueType::Pointer {
+                        cpp_type: "std::string".into(),
+                        is_ref: true,
+                        is_const: false,
+                    };
+                    Ok(())
+                }
+                (Position::Field, _) => Err("std::string fields are unsupported".into()),
+            };
+        }
         let ValueType::Record {
             cpp_type,
             key,
@@ -227,22 +269,27 @@ impl Resolver<'_, '_, '_> {
         };
         let class = self.classes.get(key);
         let explicit_value = self.explicit_records.contains(key);
-        if let Some((zeo_name, owned)) = class
+        if let Some(aliases) = class
             && !(*use_kind == RecordUse::Value && explicit_value)
         {
-            let mode = match (position, *use_kind, *owned) {
+            let mode = match (position, *use_kind, aliases.first_owned) {
                 (Position::Parameter, RecordUse::ConstRef, _) => Some(HandleMode::ConstRefParam),
                 (Position::Parameter, RecordUse::MutRef, _) => Some(HandleMode::MutRefParam),
                 (Position::Return, RecordUse::ConstRef | RecordUse::MutRef, false) => {
                     Some(HandleMode::NonOwningRefReturn)
                 }
+                (Position::Field, RecordUse::Value, _) => Some(HandleMode::NonOwningRefReturn),
                 (Position::Return, RecordUse::Value, true) => {
                     self.probe.owned_return(cpp_type)?;
                     Some(HandleMode::OwnedValueReturn)
                 }
                 _ => None,
             };
-            if let Some(mode) = mode {
+            let zeo_name = match position {
+                Position::Field => aliases.first_non_owning.as_ref(),
+                _ => Some(&aliases.first_name),
+            };
+            if let (Some(mode), Some(zeo_name)) = (mode, zeo_name) {
                 *ty = ValueType::ClassHandle {
                     cpp_type: cpp_type.clone(),
                     zeo_name: zeo_name.clone(),
@@ -250,7 +297,7 @@ impl Resolver<'_, '_, '_> {
                 };
                 return Ok(());
             }
-        } else if *use_kind != RecordUse::MutRef {
+        } else if *use_kind != RecordUse::MutRef || matches!(position, Position::Return) {
             match self.record(key, cpp_type) {
                 Ok(definition) => {
                     *ty = ValueType::ValueStruct {
@@ -259,11 +306,24 @@ impl Resolver<'_, '_, '_> {
                     };
                     return Ok(());
                 }
-                Err(error) if *use_kind == RecordUse::Value => return Err(error),
+                Err(error) if *use_kind == RecordUse::Value => {
+                    return Err(if matches!(position, Position::Field) {
+                        format!(
+                            "class field type '{cpp_type}' must be selected as a non-owning class in the same import block or be an eligible value struct: {error}"
+                        )
+                    } else {
+                        error
+                    });
+                }
                 Err(_) => {}
             }
         }
         if *use_kind == RecordUse::Value {
+            if matches!(position, Position::Field) {
+                return Err(format!(
+                    "class field type '{cpp_type}' must be selected as a non-owning class in the same import block"
+                ));
+            }
             return Err(format!("unsupported C++ class value '{cpp_type}'"));
         }
         let is_const = *use_kind == RecordUse::ConstRef;
@@ -311,13 +371,22 @@ impl Resolver<'_, '_, '_> {
                     use_kind: RecordUse::ConstRef | RecordUse::MutRef,
                     ..
                 }
-                | ValueType::StringView { .. } => {
+                | ValueType::StringView { .. }
+                | ValueType::String(_) => {
                     return Err(format!(
                         "unsupported C++ value field '{}::{}'",
                         record.cpp_type, field.name
                     ));
                 }
-                _ => self.ty(&mut field.ty, Position::Field)?,
+                _ => {
+                    self.ty(&mut field.ty, Position::Field)?;
+                    if matches!(field.ty, ValueType::ClassHandle { .. }) {
+                        return Err(format!(
+                            "unsupported C++ value field '{}::{}'",
+                            record.cpp_type, field.name
+                        ));
+                    }
+                }
             }
         }
         self.probe.value_layout(record)

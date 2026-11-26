@@ -33,6 +33,7 @@ fn fill(destination: SliceMut, byte: u8) -> void;
 fn slices_equal(a: Slice, b: Slice) -> bool;
 fn raw(buffer: &mut Buffer | &mut UninitBuffer) -> RawPointer;
 unsafe fn raw_slice(source: Slice) -> RawPointer;
+unsafe fn slice_from_raw(lease: Lease<'a>, data: RawPointer, len: usize) -> Slice<'a>;
 unsafe fn raw_slice_mut(source: &SliceMut) -> RawPointer;
 unsafe fn raw_ref(value: &T) -> RawPointer;
 unsafe fn raw_ref_mut(value: &mut T) -> RawPointer;

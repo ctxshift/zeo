@@ -3,6 +3,313 @@ use crate::success;
 use std::process::Command;
 
 #[test]
+fn class_fields_use_the_first_non_owning_alias_in_either_order() {
+    let work = Workspace::new("zeo-cpp-field-alias");
+    work.write_file(
+        "api.hpp",
+        r"
+#include <string>
+struct Child { std::string text; int size() const noexcept { return 42; } };
+struct Outer { Child child; };
+inline Outer& outer() noexcept { static Outer value; return value; }
+inline const Child& child() noexcept { return outer().child; }
+",
+    );
+    let owner = "Child as Owner { new; size; }";
+    let view = "Child as View { size; }";
+    for (name, first, second, ref_type) in [
+        ("owner_first.zeo", owner, view, "RawPointer"),
+        ("view_first.zeo", view, owner, "api.View"),
+    ] {
+        let source = work.write_file(
+            name,
+            &format!(
+                r#"
+cpp import api from "api.hpp" {{
+    {first}
+    {second}
+    Outer {{ child; }}
+    outer;
+    child;
+}}
+fn main() -> i32 {{
+    unsafe {{
+        const outer = api.outer();
+        const view: api.View = api.Outer_child(&outer);
+        const direct: {ref_type} = api.child();
+        _ = direct;
+        return api.View_size(&view);
+    }}
+}}
+"#
+            ),
+        );
+        let checked = common::zeo_bin()
+            .arg("check")
+            .arg(&source)
+            .output()
+            .unwrap();
+        if String::from_utf8_lossy(&checked.stderr).contains("requires libclang") {
+            return;
+        }
+        success(&checked);
+        success(&work.build_program(&source));
+        assert_eq!(work.run_exe().code(), Some(42));
+    }
+}
+
+#[test]
+fn private_cpp_owner_fields_use_the_import_site_in_cli_diagnostics() {
+    let work = Workspace::new("zeo-cpp-private-field");
+    work.write_file(
+        "api.hpp",
+        "#include <string>\nstd::string make_string();\nstruct Owner {};\n",
+    );
+    for construction in ["api.make_string()", "api.Owner()"] {
+        let source = work.source(&format!(
+            r#"cpp import api from "api.hpp" {{ make_string; Owner {{ new; }} }}
+fn probe() -> Result<void, api.CppError> {{
+    unsafe {{
+        const value = try {construction};
+        defer api.destroy(move value);
+        const bad = value.raw;
+        return Result.Ok;
+    }}
+}}
+fn main() -> i32 {{ return 0; }}
+"#
+        ));
+        let checked = common::zeo_bin()
+            .arg("check")
+            .arg(source)
+            .arg("--diagnostic-format=json")
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&checked.stderr);
+        if error.contains("requires libclang") {
+            return;
+        }
+        assert!(!checked.status.success(), "{error}");
+        assert!(!error.contains(".cpp-generated.zeo"), "{error}");
+        let report: serde_json::Value = serde_json::from_str(&error).unwrap();
+        let diagnostic = &report["diagnostics"][0];
+        assert_eq!(diagnostic["code"], "E0302", "{report}");
+        assert_eq!(diagnostic["primary"]["line"], 6, "{report}");
+        assert_eq!(diagnostic["related"][0]["line"], 1, "{report}");
+        assert_eq!(
+            diagnostic["primary"]["path"], diagnostic["related"][0]["path"],
+            "{report}"
+        );
+    }
+}
+
+#[test]
+fn imports_owned_strings_and_borrows_their_bytes() {
+    let work = Workspace::new("zeo-cpp-string");
+    work.write_file(
+        "strings.hpp",
+        r"
+#include <string>
+#include <new>
+inline std::string by_value(std::string value) noexcept { return value; }
+inline std::size_t by_ref(const std::string& value) noexcept { return value.size(); }
+inline void mut_ref(std::string&) noexcept {}
+inline const std::string& borrowed() noexcept {
+    static const std::string value(512, 'Z');
+    return value;
+}
+inline const char* address() noexcept { return borrowed().data(); }
+inline std::string empty() noexcept { return {}; }
+inline std::string allocation_failure() { throw std::bad_alloc(); }
+",
+    );
+    let imports = r#"
+use intrinsic;
+cpp import api from "strings.hpp" {
+    by_value(std::string);
+    by_ref(const std::string&);
+    borrowed;
+    address;
+    empty;
+    allocation_failure;
+}
+"#;
+    let run = r#"
+fn exercise() -> Result<bool, api.CppError> {
+    unsafe {
+        const text = "café\0雪";
+        const expected = intrinsic.text.bytes(text);
+        const len = try api.by_ref(text);
+        const zero = try api.by_ref("");
+        const empty = try api.by_value("");
+        defer api.destroy(move empty);
+        const empty_bytes = api.CppString_bytes(&empty);
+        const empty_ok = empty.len() == 0 && intrinsic.mem.len(empty_bytes) == 0
+            && !intrinsic.mem.raw_is_null(intrinsic.mem.raw_slice(empty_bytes));
+        const value = try api.by_value(text);
+        const bytes = value.bytes();
+        const copy_ok = value.len() == len && intrinsic.mem.slices_equal(bytes, expected);
+        api.CppString_release(move value);
+        const view = api.borrowed();
+        const view_ok = view.len == 512 && intrinsic.mem.raw_read(view.data, 511) == b'Z'
+            && intrinsic.mem.raw_addr(view.data) == intrinsic.mem.raw_addr(api.address());
+        var failed = false;
+        match api.allocation_failure() {
+            Result.Err(error) => {
+                match error {
+                    api.CppError.AllocationFailure => { failed = true; }
+                    _ => {}
+                }
+            }
+            Result.Ok(unexpected) => { api.destroy(move unexpected); }
+        }
+        return Result.Ok(empty_ok && copy_ok && zero == 0 && view_ok && failed);
+    }
+}
+fn main() -> i32 {
+    match exercise() {
+        Result.Ok(ok) => { if ok { return 0; } }
+        Result.Err(_) => {}
+    }
+    return 1;
+}
+"#;
+    let source = work.source(&format!("{imports}{run}"));
+    let output = work.build_program(&source);
+    if String::from_utf8_lossy(&output.stderr).contains("requires libclang") {
+        return;
+    }
+    success(&output);
+    assert_eq!(work.run_exe().code(), Some(0));
+
+    for (body, expected) in [
+        ("_ = value.len();", "unreleased"),
+        (
+            "const bytes = value.bytes(); api.destroy(move value); _ = intrinsic.mem.len(bytes);",
+            "live borrow",
+        ),
+        ("api.destroy(move value); _ = value.len();", "moved"),
+    ] {
+        let source = work.source(&format!(
+            "{imports} fn probe() -> Result<void, api.CppError> {{ unsafe {{ const value = try api.empty(); {body} return Result.Ok; }} }} fn main() -> i32 {{ return 0; }}"
+        ));
+        let checked = common::zeo_bin().arg("check").arg(source).output().unwrap();
+        let error = String::from_utf8_lossy(&checked.stderr);
+        assert!(
+            !checked.status.success() && error.contains(expected),
+            "{error}"
+        );
+        assert!(!error.contains(".cpp-generated.zeo"), "{error}");
+    }
+    let source = work
+        .source(r#"cpp import api from "strings.hpp" { mut_ref; } fn main() -> i32 { return 0; }"#);
+    let checked = common::zeo_bin().arg("check").arg(source).output().unwrap();
+    let error = String::from_utf8_lossy(&checked.stderr);
+    assert!(
+        !checked.status.success() && error.contains("mutable std::string&"),
+        "{error}"
+    );
+}
+
+#[test]
+fn imports_nested_class_fields_and_copies_indexed_value_references() {
+    let work = Workspace::new("zeo-cpp-subscript");
+    work.write_file(
+        "nested.hpp",
+        r"
+#include <string>
+struct Vertex { int x; };
+template <class T> struct Outer {
+    struct Inner {
+        std::string name;
+        T storage{40};
+        Inner* operator&() = delete;
+        const Inner* operator&() const = delete;
+        const T& operator[](int) const noexcept { return storage; }
+        T& operator[](int delta) noexcept { storage.x += delta; return storage; }
+    };
+    using Slots = Inner;
+};
+template <class T> struct Middle { typename Outer<T>::Slots slots; };
+struct Root { Middle<Vertex> middle; };
+struct Rejected {
+    int& reference;
+    int array[2];
+    unsigned bitfield : 2;
+private:
+    int hidden;
+};
+inline Root& root() { static Root value; return value; }
+",
+    );
+    let source = work.source(
+        r#"
+cpp import api from "nested.hpp" {
+    value Vertex as Point;
+    Outer<Vertex>::Slots as Slots {
+        operator[](int) const as read;
+        operator[](int) as bump;
+    }
+    Middle<Vertex> as Middle { slots; }
+    Root { middle; }
+    root;
+}
+fn run() -> Result<i32, api.CppError> {
+    unsafe {
+        const root = try api.root();
+        const middle = api.Root_middle(&root);
+        var slots = api.Middle_slots(&middle);
+        const before: api.Point = api.Slots_read(&slots, 0);
+        const after: api.Point = api.Slots_bump(&mut slots, 2);
+        if before.x != 40 { return Result.Ok(1); }
+        return Result.Ok(after.x);
+    }
+}
+fn main() -> i32 {
+    match run() {
+        Result.Ok(value) => { return value; }
+        Result.Err(_) => {}
+    }
+    return 1;
+}
+"#,
+    );
+    let output = work.build_program(&source);
+    if String::from_utf8_lossy(&output.stderr).contains("requires libclang") {
+        return;
+    }
+    success(&output);
+    assert_eq!(work.run_exe().code(), Some(42));
+    for (selections, expected) in [
+        (
+            "Middle<Vertex> as Middle { slots; }",
+            "must be selected as a non-owning class",
+        ),
+        (
+            "Rejected { reference; }",
+            "reference fields are unsupported",
+        ),
+        ("Rejected { array; }", "unsupported C++ type"),
+        ("Rejected { bitfield; }", "is a bitfield"),
+        ("Rejected { hidden; }", "is not public"),
+        (
+            "Outer<Vertex>::Slots as Slots { operator[](int) const; }",
+            "operator selection requires an alias",
+        ),
+    ] {
+        let source = work.source(&format!(
+            "cpp import api from \"nested.hpp\" {{ {selections} }} fn main() -> i32 {{ return 0; }}"
+        ));
+        let checked = common::zeo_bin().arg("check").arg(source).output().unwrap();
+        let error = String::from_utf8_lossy(&checked.stderr);
+        assert!(
+            !checked.status.success() && error.contains(expected),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn runs_cpp_overloads_and_default_arity_bindings() {
     let work = Workspace::new("zeo-interop");
     common::write_source(

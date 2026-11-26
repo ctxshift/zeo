@@ -21,7 +21,10 @@ Zeo imports unmodified `imgui.h` and `imgui_impl_null.h` directly in
 - **`value` structs & selective class member blocks:** maps `ImVec2` and
   `ImDrawVert` by value alongside selective field and method blocks on
   `ImGuiIO` (`IniFilename`, `DisplaySize`, `DeltaTime`, `Framerate`, mouse
-  input methods) and `ImDrawData`.
+  input methods) and `ImDrawData`. The vertex query follows `CmdLists` and
+  `VtxBuffer` through non-owning handles, checks the indices in Zeo, and calls
+  the const `ImVector::operator[]` overload. The adapter copies the indexed
+  `ImDrawVert` into a Zeo value.
 - **Exception isolation & linear owners:** [imgui_host.hpp](src/native/imgui_host.hpp)
   exposes `Win32Dx11Host` (with mapped `HostError` / `UnsupportedPlatformError`
   and `capture what;`) wrapped inside `GuiApp` -> `GuiFrame<'app>` ->

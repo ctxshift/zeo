@@ -189,7 +189,7 @@ const MAX_SEARCH_DIRECTORIES: usize = 4_096;
 const MAX_SEARCH_ENTRIES: usize = 131_072;
 
 static CLANG_LOAD_FAILURE: OnceLock<String> = OnceLock::new();
-pub(super) const INSPECTION_SCHEMA: u32 = 20;
+pub(super) const INSPECTION_SCHEMA: u32 = 21;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -614,6 +614,14 @@ fn inspect_dependencies(
                     return probe
                         .specialization(selection, class_selection())
                         .map(Declaration::Class);
+                }
+                // A nested type can exist only in an instantiated parent. Let
+                // Clang resolve the name as a type when cursor lookup misses it.
+                if found.is_err()
+                    && split_top_level(selection, "::")?.len() > 1
+                    && let Ok(class) = probe.probed_class(selection, class_selection())
+                {
+                    return class.map(Declaration::Class);
                 }
                 if request.members.is_some() {
                     return Err(format!(
@@ -1155,6 +1163,12 @@ fn primary_class_template<'tu>(
 
 fn instantiated_class_template(entity: Entity<'_>) -> Option<Entity<'_>> {
     let template = entity.get_template()?;
+    if !matches!(
+        template.get_kind(),
+        EntityKind::ClassTemplate | EntityKind::ClassTemplatePartialSpecialization
+    ) {
+        return None;
+    }
     let definition = template.get_definition().unwrap_or(template);
     // Instantiations can have no visible children and share the template's source location.
     // A concrete specialization has its own definition, even when it is empty.
@@ -1261,7 +1275,7 @@ fn implicit_class(
                 }
                 EntityKind::FieldDecl if member.get_bit_field_width().is_none() => {
                     let body = format!(
-                        "inline auto zeo_cpp_field_addr({selection}* self) {{ return &self->{name}; }}\nusing zeo_cpp_probe = decltype(static_cast<{selection}*>(nullptr)->{name});"
+                        "inline auto zeo_cpp_field_addr({selection}* self) {{ return __builtin_addressof(self->{name}); }}\nusing zeo_cpp_probe = decltype(static_cast<{selection}*>(nullptr)->{name});"
                     );
                     probe.with_entity(qualified, &body, |entity| {
                         let ty = entity
@@ -1445,9 +1459,19 @@ fn specialization_probe_types(
     } else {
         let (_, template_arguments) = template_id(concrete_name)?;
         let template_arguments = template_arguments.ok_or("missing C++ template arguments")?;
-        for (parameter, argument) in parameters.into_iter().zip(template_arguments) {
+        for (index, (parameter, argument)) in
+            parameters.into_iter().zip(template_arguments).enumerate()
+        {
             if let Some(name) = parameter.get_name() {
-                replacements.insert(name, argument.to_owned());
+                if parameter.get_kind() == EntityKind::TemplateTypeParameter {
+                    // Apply qualifiers to the complete type. For T = X*, const T&
+                    // is X* const&, not const X*&.
+                    let alias = format!("zeo_cpp_template_arg{index}");
+                    let _ = writeln!(prelude, "using {alias} = {argument};");
+                    replacements.insert(name, format!("::{alias}"));
+                } else {
+                    replacements.insert(name, argument.to_owned());
+                }
             }
         }
     }
@@ -2079,6 +2103,14 @@ impl ClassProbe<'_, '_> {
     }
 
     fn specialization(&self, name: &str, members: ClassSelection<'_>) -> Result<Class, String> {
+        self.probed_class(name, members)?
+    }
+
+    fn probed_class(
+        &self,
+        name: &str,
+        members: ClassSelection<'_>,
+    ) -> Result<Result<Class, String>, String> {
         let body =
             format!("using zeo_cpp_probe = {name};\nstatic_assert(sizeof(zeo_cpp_probe) > 0);");
         self.with_entity(name, &body, |entity| {
@@ -2089,19 +2121,27 @@ impl ClassProbe<'_, '_> {
             let declaration = ty
                 .get_declaration()
                 .ok_or("missing C++ specialization declaration")?;
+            if !matches!(
+                declaration.get_kind(),
+                EntityKind::ClassDecl | EntityKind::StructDecl
+            ) {
+                return Err("C++ type is not a class".into());
+            }
             if let Some(template) = instantiated_class_template(declaration) {
-                let mut class = implicit_class(
+                return Ok(implicit_class(
                     self,
                     name,
                     &ty.get_display_name(),
                     template,
                     declaration,
                     members,
-                )?;
-                class.type_key = record_key(ty);
-                return Ok(class);
+                )
+                .map(|mut class| {
+                    class.type_key = record_key(ty);
+                    class
+                }));
             }
-            class(
+            Ok(class(
                 self,
                 declaration,
                 declaration,
@@ -2111,7 +2151,7 @@ impl ClassProbe<'_, '_> {
                 |candidates, qualified, signature| {
                     select_overload(self, candidates, qualified, Some(name), signature)
                 },
-            )
+            ))
         })
     }
 
@@ -2365,16 +2405,26 @@ mod cache_tests {
             .path();
         let mut legacy: super::CachedInspection =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(legacy.schema, 21);
+        legacy.schema = 20;
+        std::fs::write(&file, serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+        enable();
+        let upgraded = inspect().unwrap();
+        assert_eq!(upgraded.identity, first.identity);
+        assert_eq!(observed_count("cpp_import_cache_misses"), 1);
+        legacy = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(legacy.schema, 21);
+
         let mut payload: super::InspectionPayload = serde_json::from_str(&legacy.payload).unwrap();
         payload.exception_origins.clear();
         legacy.payload = serde_json::to_string(&payload).unwrap();
         legacy.digest = crate::fingerprint::bytes(legacy.payload.as_bytes());
         std::fs::write(&file, serde_json::to_vec(&legacy).unwrap()).unwrap();
 
-        enable();
         let rebuilt = inspect().unwrap();
         assert_eq!(rebuilt.exception_origins["Error"].line, 2);
-        assert_eq!(observed_count("cpp_import_cache_misses"), 1);
+        assert_eq!(observed_count("cpp_import_cache_misses"), 2);
         let reused = inspect().unwrap();
         assert_eq!(reused.identity, rebuilt.identity);
         assert_eq!(observed_count("cpp_import_cache_hits"), 1);

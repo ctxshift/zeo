@@ -70,14 +70,14 @@ impl Project {
         let mut symbols = BTreeMap::new();
         let mut pointer_sentinels = BTreeMap::new();
         let mut origins = BTreeMap::new();
-        let mut c_import_labels = BTreeMap::new();
+        let mut import_labels = BTreeMap::new();
         for declaration in declarations {
             let name = declaration.name;
             let offset = imported
                 .get(name.as_str())
                 .copied()
                 .unwrap_or(import.alias.offset);
-            c_import_labels.insert(generated.len(), source.label(offset, ""));
+            import_labels.insert(generated.len(), source.label(offset, ""));
             match declaration.kind {
                 DeclarationKind::Function {
                     symbol,
@@ -145,7 +145,7 @@ impl Project {
             editable: false,
             wit_generated: false,
             cpp_generated: false,
-            c_import_labels,
+            import_labels,
             c_backends: CBackends::default(),
             path: source.path.with_extension("c-generated.zeo"),
             logical: format!("{key}/generated.zeo"),
@@ -423,7 +423,8 @@ impl Project {
                     || crate::cpp_import::declaration_types(declaration)
                         .iter()
                         .any(|(ty, parameter)| {
-                            *parameter && matches!(ty, ValueType::StringView { .. })
+                            matches!(ty, ValueType::String(_))
+                                || *parameter && matches!(ty, ValueType::StringView { .. })
                         })
             });
         let explicit_records = declarations
@@ -435,6 +436,7 @@ impl Project {
             .collect::<BTreeSet<_>>();
         let mut emitted_records = BTreeSet::new();
         let mut has_string_view = false;
+        let mut has_owned_string = false;
         let mut generated = if needs_intrinsic {
             "use intrinsic;\n".to_owned()
         } else {
@@ -462,6 +464,17 @@ impl Project {
                         record_cpp_export(source, &mut imported_names, "CppStringView", token)?;
                         generated.push_str("pub repr(C) struct CppStringView { pub data: RawPointer, pub len: usize }\n");
                         has_string_view = true;
+                    }
+                    ValueType::String(_) if !parameter && !has_owned_string => {
+                        for name in [
+                            "CppString",
+                            "CppString_len",
+                            "CppString_bytes",
+                            "CppString_release",
+                        ] {
+                            record_cpp_export(source, &mut imported_names, name, token)?;
+                        }
+                        has_owned_string = true;
                     }
                     _ => {}
                 }
@@ -677,6 +690,30 @@ impl Project {
             unsafe_wrappers.extend(rendered.unsafe_wrappers);
             bindings.extend(rendered.bindings);
         }
+        if has_owned_string {
+            let binding = bindings
+                .iter()
+                .find(|binding| matches!(binding.function.result, ValueType::String(_)))
+                .expect("owned string result has a binding");
+            for name in [
+                "CppString",
+                "CppString_len",
+                "CppString_bytes",
+                "CppString_release",
+            ] {
+                origin_names.insert(name.into(), binding.function.location.clone());
+            }
+            let (helpers, helper_bindings) =
+                crate::cpp_import::render_string(binding, &mut generated);
+            symbols.extend(helpers);
+            bindings.extend(helper_bindings);
+        }
+        if let Some(binding) = bindings
+            .iter()
+            .find(|binding| matches!(binding.function.result, ValueType::StringView { .. }))
+        {
+            origin_names.insert("CppStringView".into(), binding.function.location.clone());
+        }
         let (mut unit, errors) = syntax::parse_recover(&generated);
         if let Some(error) = errors.first() {
             return Err(source.diagnostic(
@@ -720,7 +757,7 @@ impl Project {
             editable: false,
             wit_generated: false,
             cpp_generated: true,
-            c_import_labels: BTreeMap::new(),
+            import_labels: BTreeMap::from([(0, source.label(import.alias.offset, ""))]),
             c_backends: CBackends::default(),
             path: source.path.with_extension("cpp-generated.zeo"),
             logical: format!("{key}/generated.zeo"),

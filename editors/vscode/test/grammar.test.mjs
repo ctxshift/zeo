@@ -149,6 +149,7 @@ test('recent builtins, byte strings, operators, and representation modifiers', (
   expectScope('AsyncTask', 'AsyncTask', 'support.type.zeo');
   expectScope('intrinsic.text.c_string_into(&mut buffer, value)', 'intrinsic', 'support.other.namespace.zeo');
   expectScope('intrinsic.text.c_string_into(&mut buffer, value)', 'c_string_into', 'entity.name.function.call.zeo');
+  expectScope('intrinsic.mem.slice_from_raw(lease, address, length)', 'slice_from_raw', 'entity.name.function.call.zeo');
   expectScope('b"bytes"', 'b"', 'string.quoted.double.zeo');
   for (const operator of ['..=', '..', '<<=', '>>=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=']) {
     expectScope('a ' + operator + ' b', operator, 'keyword.operator.zeo');
@@ -237,7 +238,7 @@ test('multiline foreign imports retain contextual scopes only through the import
     'cpp import api',
     'from "api.hpp"',
     '{',
-    '  Widget { operator()() const as read; }',
+    '  Widget { operator()() const as read; operator[](int) const as at; }',
     '  macro VERSION;',
     '}',
   ].join('\n');

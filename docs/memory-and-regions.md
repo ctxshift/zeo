@@ -100,6 +100,14 @@ The normal borrow rules keep the owner live and prevent conflicting access
 while a lease is live. A foreign wrapper must still enforce the foreign API's
 retention and aliasing contract.
 
+`unsafe intrinsic.mem.slice_from_raw(lease, data, len)` constructs a
+read-only `Slice<'a>` whose lifetime comes from the shared `Lease<'a>`.
+The caller must ensure that `data` addresses `len` initialized, readable
+bytes for the entire borrow and that foreign code respects shared access.
+A zero length produces a non-null empty slice even when the pointer is null.
+With runtime checks enabled, a null pointer with a positive length traps at
+construction.
+
 ## Scoped byte arenas
 
 `std.arena.init(&mut backing)` borrows a caller-owned `[u8; N]` array. Start one

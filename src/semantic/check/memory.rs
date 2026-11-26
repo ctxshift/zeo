@@ -39,6 +39,7 @@ memory_operations! {
         "raw_write_u32",
         "subslice",
         "subslice_mut",
+        "slice_from_raw",
     ],
     2 => [
         "allocate_uninit",
@@ -316,6 +317,7 @@ impl Checker<'_> {
                 | "raw_to_callback"
                 | "raw_slice"
                 | "raw_slice_mut"
+                | "slice_from_raw"
                 | "raw_ref"
                 | "raw_ref_mut"
                 | "slice_as_raw_ptr"
@@ -553,6 +555,16 @@ impl Checker<'_> {
             "raw_slice_mut" => {
                 values.push(self.memory_reference(&arguments[0], Kind::SliceMut, false)?);
                 (Op::RawSliceMut, self.types.memory(Kind::RawPointer))
+            }
+            "slice_from_raw" => {
+                for (argument, kind) in arguments.iter().zip([Kind::Lease, Kind::RawPointer]) {
+                    let expected = self.types.memory(kind);
+                    let value = self.expression_with(argument, Some(expected))?;
+                    self.require(value.ty, expected, argument.span())?;
+                    values.push(value);
+                }
+                values.push(self.memory_number(&arguments[2], "usize")?);
+                (Op::SliceFromRaw, self.types.memory(Kind::Slice))
             }
             "lease" | "lease_mut" | "raw_ref" | "raw_ref_mut" => {
                 let value = self.expression(&arguments[0])?;

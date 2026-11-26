@@ -23,6 +23,17 @@ cpp import raw from "imgui.h" {
         TotalVtxCount;
         TotalIdxCount;
         DisplaySize;
+        CmdLists;
+    }
+    ImVector<ImDrawList*> as RawDrawLists {
+        operator[](int) const as at;
+    }
+    ImDrawList as RawDrawList {
+        VtxBuffer;
+    }
+    ImVector<ImDrawVert> as RawDrawVertices {
+        Size;
+        operator[](int) const as at;
     }
     ImGui::CreateContext() as create_context;
     ImGui::DestroyContext(ImGuiContext*) as destroy_context;
@@ -62,7 +73,6 @@ cpp import host from "imgui_host.hpp" {
     catch imgui_host::UnsupportedPlatformError as UnsupportedPlatform;
     catch imgui_host::HostError as Host;
     capture what;
-    imgui_host::draw_vertex_at;
     imgui_host::HostSession as HostSession {
         begin_frame;
         render_present;
@@ -396,24 +406,31 @@ impl Context {
         vertex_index: i32,
     ) -> Result<DrawVertex,
     ImGuiError> {
-        var raw_v = raw.RawDrawVertex {
-            pos: raw.RawVec2 { x: 0.0, y: 0.0 },
-            uv: raw.RawVec2 { x: 0.0, y: 0.0 },
-            col: 0,
-        };
-        // SAFETY: `(*ctx).handle` is live and `host.draw_vertex_at` bounds-checks draw list indices before writing `raw_v`.
+        // Draw data belongs to the live context until the next frame. Check each
+        // index before calling the corresponding ImVector operator.
         unsafe {
             try raw.set_current_context((*ctx).handle).map_err(map_raw_error);
             const dd_ptr = try raw.get_draw_data().map_err(map_raw_error);
-            const found = host.draw_vertex_at(
-                dd_ptr,
-                list_index,
-                vertex_index,
-                intrinsic.mem.raw_ref_mut(&mut raw_v),
-            );
-            if !found {
+            if intrinsic.mem.raw_is_null(dd_ptr) {
                 return Result.Err(ImGuiError.OutOfRange);
             }
+            const draw_data = raw.RawDrawData { raw: dd_ptr };
+            if !raw.RawDrawData_Valid(&draw_data) || list_index < 0 || list_index >= raw.RawDrawData_CmdListsCount(&draw_data) {
+                return Result.Err(ImGuiError.OutOfRange);
+            }
+            const lists = raw.RawDrawData_CmdLists(&draw_data);
+            const list_slot = try raw.RawDrawLists_at(&lists, list_index).map_err(map_raw_error);
+            // operator[] returns a reference to the pointer stored in the vector.
+            const list_ptr = intrinsic.mem.raw_from_addr(intrinsic.mem.raw_read_usize(list_slot, 0));
+            if intrinsic.mem.raw_is_null(list_ptr) {
+                return Result.Err(ImGuiError.OutOfRange);
+            }
+            const list = raw.RawDrawList { raw: list_ptr };
+            const vertices = raw.RawDrawList_VtxBuffer(&list);
+            if vertex_index < 0 || vertex_index >= raw.RawDrawVertices_Size(&vertices) {
+                return Result.Err(ImGuiError.OutOfRange);
+            }
+            const raw_v = try raw.RawDrawVertices_at(&vertices, vertex_index).map_err(map_raw_error);
             return Result.Ok(DrawVertex {
                 pos: Vec2 { x: raw_v.pos.x, y: raw_v.pos.y },
                 uv: Vec2 { x: raw_v.uv.x, y: raw_v.uv.y },

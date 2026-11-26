@@ -498,7 +498,9 @@ impl Checker<'_> {
         signature: &super::declarations::Signature,
     ) {
         if self.project.symbols.is_some() {
-            let target = self.project.source_token(signature.file, signature.offset);
+            let target = self
+                .project
+                .function_reference_token(signature.file, signature.offset);
             self.project.record_symbol(
                 self.file,
                 token,
@@ -506,7 +508,7 @@ impl Checker<'_> {
                 crate::symbols::SymbolKind::Function,
                 self.project.function_detail(
                     signature.file,
-                    signature.offset,
+                    target.offset,
                     &signature
                         .parameters
                         .iter()

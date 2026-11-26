@@ -3,6 +3,117 @@ use crate::{Client, LspWorkspaceExt};
 use serde_json::json;
 
 #[test]
+fn cpp_owned_string_helpers_complete_and_keep_call_origins() {
+    let project = Workspace::new("zeo-lsp-cpp-string");
+    project.write(
+        "api.hpp",
+        "#include <string>\nstd::string copy(std::string value);\n",
+    );
+    let source = r#"cpp import api from "api.hpp" { copy; }
+fn measure() -> Result<usize, api.CppError> {
+    unsafe {
+        const text = try api.copy("hello");
+        defer api.destroy(move text);
+        _ = text.len();
+        _ = text.bytes();
+        _ = api.CppString_bytes(&text);
+        return Result.Ok(api.CppString_len(&text));
+    }
+}
+fn main() -> i32 { return 0; }
+"#;
+    project.write("main.zeo", source);
+    let uri = project.uri("main.zeo");
+    let mut client = Client::new();
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    let diagnostics = client.diagnostics(&uri, 1);
+    if diagnostics.to_string().contains("requires libclang") {
+        client.shutdown();
+        return;
+    }
+    assert_eq!(diagnostics, json!([]));
+    for (line, needle, detail) in [
+        (
+            3,
+            "copy",
+            "fn copy(value: Text) -> Result<CppString, CppError>",
+        ),
+        (5, ".len", "fn len(value: &CppString) -> usize"),
+        (6, ".bytes", "fn bytes(value: &CppString) -> Slice"),
+        (7, "CppString_bytes", "fn bytes(value: &CppString) -> Slice"),
+        (8, "CppString_len", "fn len(value: &CppString) -> usize"),
+    ] {
+        let character = source.lines().nth(line).unwrap().find(needle).unwrap() + 1;
+        let position =
+            json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}});
+        let definition = client.request("textDocument/definition", &position);
+        assert_eq!(
+            definition["result"]["uri"],
+            project.uri("api.hpp"),
+            "{definition}"
+        );
+        let hover = client.request("textDocument/hover", &position);
+        assert_eq!(hover["result"]["contents"]["value"], detail, "{hover}");
+    }
+
+    let character = source.lines().nth(6).unwrap().find("bytes").unwrap();
+    let completion = client.request(
+        "textDocument/completion",
+        json!({"textDocument":{"uri":uri},"position":{"line":6,"character":character}}),
+    );
+    for method in ["len", "bytes"] {
+        assert!(
+            completion["result"]["items"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["label"] == method)),
+            "{completion}"
+        );
+    }
+    client.shutdown();
+}
+
+#[test]
+fn private_cpp_owner_fields_use_the_import_site_in_lsp_diagnostics() {
+    let project = Workspace::new("zeo-lsp-cpp-private-field");
+    project.write(
+        "api.hpp",
+        "#include <string>\nstd::string make_string();\nstruct Owner {};\n",
+    );
+    let source = r#"cpp import api from "api.hpp" { make_string; Owner { new; } }
+fn string_raw(value: &api.CppString) -> RawPointer { return (*value).raw; }
+fn owner_raw(value: &api.Owner) -> RawPointer { return (*value).raw; }
+fn main() -> i32 { return 0; }
+"#;
+    project.write("main.zeo", source);
+    let uri = project.uri("main.zeo");
+    let mut client = Client::new();
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    let diagnostics = client.diagnostics(&uri, 1);
+    let rendered = diagnostics.to_string();
+    if rendered.contains("requires libclang") {
+        client.shutdown();
+        return;
+    }
+    assert!(!rendered.contains(".cpp-generated.zeo"), "{diagnostics}");
+    let items = diagnostics.as_array().unwrap();
+    assert_eq!(items.len(), 2, "{diagnostics}");
+    for (diagnostic, line) in items.iter().zip([1, 2]) {
+        assert_eq!(diagnostic["code"], "E0302", "{diagnostic}");
+        assert_eq!(diagnostic["range"]["start"]["line"], line, "{diagnostic}");
+        let related = &diagnostic["relatedInformation"][0]["location"];
+        assert_eq!(related["uri"], uri, "{diagnostic}");
+        assert_eq!(related["range"]["start"]["line"], 0, "{diagnostic}");
+    }
+    client.shutdown();
+}
+
+#[test]
 fn cpp_exception_policy_survives_lsp_overlays() {
     let project = Workspace::new("zeo-lsp-cpp-exceptions");
     project.write(
@@ -1113,6 +1224,7 @@ fn cpp_selection_names_and_aliases_navigate_to_header_declarations() {
         "  Box(int value);\n",
         "  int operator()() const noexcept;\n",
         "  int value;\n",
+        "  const Point& operator[](int) const noexcept;\n",
         "};\n",
         "}\n"
     );
@@ -1128,6 +1240,7 @@ fn cpp_selection_names_and_aliases_navigate_to_header_declarations() {
         "    new(int) as create;\n",
         "    operator()() const as read;\n",
         "    value as field;\n",
+        "    operator[](int) const as at;\n",
         "  }\n",
         "}\n",
         "fn main() -> i32 { return 0; }\n",
@@ -1167,6 +1280,7 @@ fn cpp_selection_names_and_aliases_navigate_to_header_declarations() {
             "fn read(self: &BoxHandle) -> i32",
         ),
         (9, "value", "field", 11, "fn field(self: &BoxHandle) -> i32"),
+        (10, "operator[]", "at;", 12, "fn at(self: &BoxHandle"),
     ] {
         let text = source.lines().nth(line).unwrap();
         for token in [name, alias] {

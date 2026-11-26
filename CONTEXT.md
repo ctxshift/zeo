@@ -28,6 +28,11 @@ _Avoid_: Module, source directory
 A designated resource owner's requirement for explicit cleanup, ownership transfer, or an explicit decision to leak on normal exit. The compiler checks this obligation without inserting implicit destruction.
 _Avoid_: Automatic cleanup
 
+**Borrow lease**:
+A capability that keeps a borrow live without carrying a usable pointer.
+An unsafe wrapper can bind a raw byte range to a shared lease to produce a
+checked slice with the same lifetime.
+
 **Completion obligation**:
 A started task's requirement to finish before storage it still uses is reclaimed, including borrowed data. Explicitly leaking a resource does not discharge this lifetime requirement.
 _Avoid_: Cleanup obligation, freeing the task handle

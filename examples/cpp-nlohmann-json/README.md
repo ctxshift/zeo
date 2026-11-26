@@ -1,9 +1,9 @@
 # `nlohmann/json` C++ Binding Example
 
 This Zeo package uses `cpp import` with the unmodified `nlohmann/json` v3.12.0
-(MIT). The `direct` target selects declarations from `json.hpp`. The `app`
-target imports the header-only C++17 facade `src/native/json_bridge.hpp` for
-JSON Pointer queries, string extraction, and serialization.
+(MIT). Both targets select declarations from `json.hpp`. The `app` target
+uses a Zeo `Document` facade for JSON Pointer queries, string extraction,
+and serialization.
 
 ## Direct root integer example
 
@@ -34,14 +34,16 @@ overflow into `i64`, and malformed input.
   With `capture what;`, `Document.parse_detailed` exposes the exception
   message as bytes. Read the first `message.len` bytes and use
   `message.truncated` to tell whether the message exceeded 256 bytes.
-- `Document.parse` and JSON Pointer queries pass Zeo `Text` directly to
-  `std::string_view` parameters. `Document.parse_bytes` validates UTF-8
+- `Document.parse` passes the input byte range to the parser, and JSON Pointer
+  queries pass `Text` to the nested `json_pointer` constructor's
+  `const std::string&` parameter. `Document.parse_bytes` validates UTF-8
   before parsing a `Slice`. `Document.string_len` reads the byte length from
   a borrowed `CppStringView` while the document is alive. String extraction
-  and serialization write into caller-provided `SliceMut` buffers.
+  and serialization write into caller-provided `SliceMut` buffers. The dump
+  wrapper copies from the owned `CppString` and then destroys it.
 - `Document` is a `local resource struct` that owns the imported
   `RawDocument`. `Document.destroy(move doc)` consumes the owner and runs
-  the C++ destructor. The tests track active owners with an atomic counter.
+  the C++ destructor. A Zeo atomic counter tracks active owners for the tests.
 
 ## Upstream provenance
 

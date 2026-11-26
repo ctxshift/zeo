@@ -1,6 +1,35 @@
 use super::Project;
 
 impl Project {
+    pub(crate) fn function_reference_token(
+        &self,
+        file: usize,
+        offset: usize,
+    ) -> crate::syntax::Token {
+        let source = &self.sources[file];
+        if source.cpp_generated {
+            for implementation in &source.unit.implementations {
+                if let Some(method) = implementation
+                    .methods
+                    .iter()
+                    .find(|method| method.name.offset == offset)
+                {
+                    let export = format!("{}_{}", implementation.ty.token.text, method.name.text);
+                    if self.cpp_origins.contains_key(&(file, export.clone()))
+                        && let Some(function) = source
+                            .unit
+                            .functions
+                            .iter()
+                            .find(|function| function.name.text == export)
+                    {
+                        return function.name.clone();
+                    }
+                }
+            }
+        }
+        self.source_token(file, offset)
+    }
+
     pub(crate) fn c_constant_detail(
         &self,
         file: usize,

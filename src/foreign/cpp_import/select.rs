@@ -251,7 +251,7 @@ pub(super) fn field(entity: Entity<'_>, name: &str) -> Result<Field, String> {
     }
     if entity.is_bit_field() {
         return Err(format!(
-            "C++ field '{name}' is a bitfield; only scalar fields are supported"
+            "C++ field '{name}' is a bitfield; bitfields are unsupported"
         ));
     }
     let parent = entity
@@ -1175,7 +1175,10 @@ fn record_type(ty: Type<'_>, use_kind: RecordUse) -> Result<ValueType, String> {
     }
     let spelling = ty.get_display_name();
     let cpp_type = spelling.strip_prefix("const ").unwrap_or(&spelling);
-    if use_kind != RecordUse::MutRef && is_string_view(ty) {
+    if is_std_byte_string(ty, "basic_string", true) {
+        return Ok(ValueType::String(use_kind));
+    }
+    if use_kind != RecordUse::MutRef && is_std_byte_string(ty, "basic_string_view", false) {
         return Ok(ValueType::StringView {
             by_const_ref: use_kind == RecordUse::ConstRef,
         });
@@ -1202,11 +1205,11 @@ pub(super) fn record_key(ty: Type<'_>) -> String {
         )
 }
 
-fn is_string_view(ty: Type<'_>) -> bool {
+fn is_std_byte_string(ty: Type<'_>, name: &str, owning: bool) -> bool {
     let Some(declaration) = ty.get_declaration() else {
         return false;
     };
-    if declaration.get_name().as_deref() != Some("basic_string_view") {
+    if declaration.get_name().as_deref() != Some(name) {
         return false;
     }
     let mut parent = declaration.get_semantic_parent();
@@ -1234,7 +1237,11 @@ fn is_string_view(ty: Type<'_>) -> bool {
             ) && args.get(1).copied().flatten().is_none_or(|arg| {
                 let spelling = arg.get_display_name();
                 spelling.starts_with("std::") && spelling.ends_with("::char_traits<char>")
-            })
+            }) && (!owning
+                || args.get(2).copied().flatten().is_none_or(|arg| {
+                    let spelling = arg.get_display_name();
+                    spelling.starts_with("std::") && spelling.ends_with("::allocator<char>")
+                }))
         })
 }
 

@@ -1,22 +1,30 @@
 use intrinsic;
 
-cpp import raw from "json_bridge.hpp" {
+cpp import raw from "json.hpp" {
     catch nlohmann::json::parse_error as ParseError;
     catch nlohmann::json::type_error as TypeError;
     catch nlohmann::json::out_of_range as OutOfRange;
-    catch json_bridge::BufferTooSmallError as BufferTooSmall;
-    catch std::invalid_argument as InvalidArgument;
     capture what;
-    json_bridge::live_documents;
-    json_bridge::JsonDocument as RawDocument {
+    nlohmann::json as RawDocument {
         new;
-        get_i64;
-        get_f64;
-        get_bool;
-        array_len;
-        get_string_view;
-        get_string;
-        dump;
+        parse<const char*>(const char*, const char*) as parse_range;
+        at(const nlohmann::json::json_pointer&) const;
+        dump(int) const;
+    }
+    nlohmann::json::json_pointer as JsonPointer {
+        new(const std::string&);
+    }
+    nlohmann::json as JsonValue {
+        get_ref<const std::string&>() const as string_view;
+        size;
+        is_number_integer;
+        is_number_unsigned;
+        is_number;
+        is_array;
+        get<std::int64_t>() const as get_signed;
+        get<std::uint64_t>() const as get_unsigned;
+        get<double>() const as get_double;
+        get<bool>() const as get_bool;
     }
 }
 
@@ -54,6 +62,8 @@ const COMPACT_INDENT: i32 = -1;
 
 const PRETTY_INDENT: i32 = 2;
 
+static LIVE_DOCUMENTS: AtomicI32 = intrinsic.atomic.i32(0);
+
 pub local resource struct Document {
     raw: raw.RawDocument,
 }
@@ -74,8 +84,6 @@ private fn map_failure(error: raw.CppError) -> JsonFailure {
         raw.CppError.ParseError(message) => failure(JsonError.ParseError, message),
         raw.CppError.TypeError(message) => failure(JsonError.TypeError, message),
         raw.CppError.OutOfRange(message) => failure(JsonError.OutOfRange, message),
-        raw.CppError.BufferTooSmall(message) => failure(JsonError.BufferTooSmall, message),
-        raw.CppError.InvalidArgument(message) => failure(JsonError.InvalidArgument, message),
         raw.CppError.AllocationFailure(message) => failure(JsonError.AllocationFailure, message),
         raw.CppError.StandardException(message) => failure(JsonError.UnknownError, message),
         raw.CppError.UnknownException => JsonFailure {
@@ -97,12 +105,25 @@ private fn parse_text_error(_error: TextError) -> JsonError {
     return JsonError.ParseError;
 }
 
+// The returned handle borrows doc. Keep it local to a query that holds &Document.
+private fn value_at(doc: &Document, pointer: Text) -> Result<raw.JsonValue, JsonError> {
+    unsafe {
+        const path = try raw.JsonPointer(pointer).map_err(map_error);
+        defer raw.destroy(move path);
+        const value = try raw.RawDocument_at(&(*doc).raw, &path).map_err(map_error);
+        return Result.Ok(raw.JsonValue { raw: value });
+    }
+}
+
 impl Document {
     pub fn parse_detailed(input: Text) -> Result<Document,
     JsonFailure> {
-        // SAFETY: The constructor reads input during the call and owns the parsed JSON.
+        const bytes = intrinsic.text.bytes(input);
+        const end = intrinsic.mem.subslice(bytes, intrinsic.mem.len(bytes), 0);
+        // The iterator pair borrows input during the call. The result owns the parsed JSON.
         unsafe {
-            const raw_doc = try raw.RawDocument(input).map_err(map_failure);
+            const raw_doc = try raw.RawDocument_parse_range(intrinsic.mem.raw_slice(bytes), intrinsic.mem.raw_slice(end)).map_err(map_failure);
+            _ = intrinsic.atomic.wrapping_fetch_add(&LIVE_DOCUMENTS, 1);
             return Result.Ok(Document { raw: move raw_doc });
         }
     }
@@ -119,17 +140,25 @@ impl Document {
     }
 
     pub fn live_documents() -> i32 {
-        // SAFETY: The native function reads an atomic counter.
-        unsafe {
-            return raw.live_documents();
-        }
+        return intrinsic.atomic.load(&LIVE_DOCUMENTS);
     }
 
     pub fn get_i64(doc: &Document, pointer: Text) -> Result<i64,
     JsonError> {
         // SAFETY: The const query borrows the live owner and reads pointer during the call.
         unsafe {
-            return raw.RawDocument_get_i64(&(*doc).raw, pointer).map_err(map_error);
+            const value = try value_at(doc, pointer);
+            if !raw.JsonValue_is_number_integer(&value) {
+                return Result.Err(JsonError.TypeError);
+            }
+            if raw.JsonValue_is_number_unsigned(&value) {
+                const number = try raw.JsonValue_get_unsigned(&value).map_err(map_error);
+                return match intrinsic.num.exact(i64, number) {
+                    Option.Some(integer) => Result.Ok(integer),
+                    Option.None => Result.Err(JsonError.OutOfRange),
+                };
+            }
+            return raw.JsonValue_get_signed(&value).map_err(map_error);
         }
     }
 
@@ -137,7 +166,11 @@ impl Document {
     JsonError> {
         // SAFETY: The const query borrows the live owner and reads pointer during the call.
         unsafe {
-            return raw.RawDocument_get_f64(&(*doc).raw, pointer).map_err(map_error);
+            const value = try value_at(doc, pointer);
+            if !raw.JsonValue_is_number(&value) {
+                return Result.Err(JsonError.TypeError);
+            }
+            return raw.JsonValue_get_double(&value).map_err(map_error);
         }
     }
 
@@ -145,7 +178,8 @@ impl Document {
     JsonError> {
         // SAFETY: The const query borrows the live owner and reads pointer during the call.
         unsafe {
-            return raw.RawDocument_get_bool(&(*doc).raw, pointer).map_err(map_error);
+            const value = try value_at(doc, pointer);
+            return raw.JsonValue_get_bool(&value).map_err(map_error);
         }
     }
 
@@ -153,9 +187,11 @@ impl Document {
     JsonError> {
         // SAFETY: The const query borrows the live owner and reads pointer during the call.
         unsafe {
-            const len = try raw.RawDocument_array_len(&(*doc).raw, pointer).map_err(map_error);
-            // The imported size_t has the host's pointer width.
-            return Result.Ok(len);
+            const value = try value_at(doc, pointer);
+            if !raw.JsonValue_is_array(&value) {
+                return Result.Err(JsonError.TypeError);
+            }
+            return Result.Ok(intrinsic.num.assert_exact(usize, raw.JsonValue_size(&value)));
         }
     }
 
@@ -163,22 +199,24 @@ impl Document {
     JsonError> {
         // SAFETY: The view borrows the live owner and only the view's metadata is inspected.
         unsafe {
-            const view = try raw.RawDocument_get_string_view(&(*doc).raw, pointer).map_err(map_error);
-            if view.len == 0 || !intrinsic.mem.raw_is_null(view.data) {
-                return Result.Ok(view.len);
-            }
-            return Result.Err(JsonError.UnknownError);
+            const value = try value_at(doc, pointer);
+            const view = try raw.JsonValue_string_view(&value).map_err(map_error);
+            return Result.Ok(view.len);
         }
     }
 
     pub fn get_string(doc: &Document, pointer: Text, out: SliceMut) -> Result<usize,
     JsonError> {
-        const out_cap = intrinsic.mem.len(out);
-        // SAFETY: The call borrows the live owner and writes at most out_cap bytes to out_ptr.
+        // The JSON string belongs to doc and remains live through the copy.
         unsafe {
-            const out_ptr = intrinsic.mem.raw_slice_mut(&out);
-            const len = try raw.RawDocument_get_string(&(*doc).raw, pointer, out_ptr, out_cap).map_err(map_error);
-            return Result.Ok(len);
+            const value = try value_at(doc, pointer);
+            const view = try raw.JsonValue_string_view(&value).map_err(map_error);
+            if intrinsic.mem.len(out) < view.len {
+                return Result.Err(JsonError.BufferTooSmall);
+            }
+            const bytes = intrinsic.mem.slice_from_raw(intrinsic.mem.lease(doc), view.data, view.len);
+            intrinsic.mem.copy(move out, bytes);
+            return Result.Ok(view.len);
         }
     }
 
@@ -188,11 +226,15 @@ impl Document {
             DumpFormat.Compact => COMPACT_INDENT,
             DumpFormat.Pretty => PRETTY_INDENT,
         };
-        const out_cap = intrinsic.mem.len(out);
-        // SAFETY: The call borrows the live owner and writes at most out_cap bytes to out_ptr.
+        // The dump call reads the live document and returns independent owned storage.
         unsafe {
-            const out_ptr = intrinsic.mem.raw_slice_mut(&out);
-            const len = try raw.RawDocument_dump(&(*doc).raw, indent, out_ptr, out_cap).map_err(map_error);
+            const serialized = try raw.RawDocument_dump(&(*doc).raw, indent).map_err(map_error);
+            defer raw.destroy(move serialized);
+            const len = serialized.len();
+            if intrinsic.mem.len(out) < len {
+                return Result.Err(JsonError.BufferTooSmall);
+            }
+            intrinsic.mem.copy(move out, serialized.bytes());
             return Result.Ok(len);
         }
     }
@@ -203,5 +245,6 @@ impl Document {
         unsafe {
             raw.destroy(move raw_doc);
         }
+        _ = intrinsic.atomic.wrapping_fetch_add(&LIVE_DOCUMENTS, -1);
     }
 }

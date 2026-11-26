@@ -20,8 +20,8 @@ pub use build::{compile_adapter_group, compile_source, compiler_identity, resolv
 pub(crate) use inspect::{Requests, clear_memory_cache, inspect_import};
 pub use inspect::{Usage, inspect, inspect_cached, inspect_inferred, inspect_inferred_cached};
 pub use render_cxx::{adapter, adapter_unit};
-pub(crate) use render_zeo::render_exception_types;
 pub use render_zeo::{render_class, render_field, render_function, render_value_struct};
+pub(crate) use render_zeo::{render_exception_types, render_string};
 pub use value_abi::{declaration_types, default_type_name};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +56,7 @@ pub enum ValueType {
     StringView {
         by_const_ref: bool,
     },
+    String(RecordUse),
     // Resolved after every class selection has established its ownership mode.
     Record {
         cpp_type: String,
@@ -116,6 +117,7 @@ pub fn zeo_type(value: &ValueType) -> Result<&str, String> {
         ValueType::ValueStruct { definition, .. } => Ok(&definition.zeo_name),
         ValueType::ClassHandle { zeo_name, .. } => Ok(zeo_name),
         ValueType::StringView { .. } => Ok("CppStringView"),
+        ValueType::String(_) => Ok("CppString"),
         _ => zeo_scalar(value),
     }
 }

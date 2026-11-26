@@ -240,6 +240,12 @@ Call the operator as `native.next(&mut counter)` or
 fields expose a getter and, if writable, a setter. Static `constexpr` scalars
 appear as constants such as `native.Counter_KIND`.
 
+A field whose type is a selected non-owning class exposes a getter that points
+to the field inside the parent. Keep the parent alive and observe the field's
+constness while using the handle. Select the field's class in the same import
+block. Class handles have getters only. Private fields, bitfields, references,
+and arrays are unsupported.
+
 Including a `new` selection exposes an owned object and its release operation.
 Omitting it produces a copyable handle with a public `raw: RawPointer` field.
 Supply a pointer from the foreign API and keep the native object alive for every
@@ -263,6 +269,10 @@ the base pointer before passing it across the boundary.
 Give overloaded selections a C++ parameter type list and distinct Zeo names.
 `operator() as call;` selects by name, while `operator()() const as call_zero;`
 selects the zero-parameter const overload. A lone `void` means zero parameters.
+`operator[](int) const as at;` selects a const indexing overload. Check bounds
+according to the C++ API before calling the adapter. Nested classes and type
+aliases can be selected through concrete types, including specializations such
+as `Outer<int>::Inner`.
 
 ```zeo
 cpp import native from "counter.hpp" {
@@ -388,12 +398,15 @@ setters.
 | `ptrdiff_t` / `std::ptrdiff_t` | `isize` |
 | Object pointer, including pointers to incomplete types, `void*`, and `const char*` | `RawPointer` |
 | Unscoped enum or `enum class` | Integer with the underlying type's width and signedness |
-| Eligible record by value or by `const&` | Generated `repr(C)` struct |
+| Eligible record by value, by `const&`, or as an lvalue-reference result | Generated `repr(C)` struct copied from the native value |
 | `const C&` / `C&` parameter for a selected class | `&C` / `&mut C` using the selected class's Zeo name |
 | `C&` or `const C&` result for a selected non-owning class | Non-owning handle |
 | `C` result for a selected owning class | `Result<C, CppError>` |
 | Other object lvalue references, including results that borrow a selected owning class | `RawPointer` |
 | `std::string_view` or `const std::string_view&` | `Text` parameter or `CppStringView` result |
+| `std::string` or `const std::string&` parameter | `Text` |
+| `std::string` result | `Result<CppString, CppError>` |
+| `const std::string&` result | Borrowed `CppStringView`, wrapped in `Result` if the call can throw |
 
 The pointer-sized mappings apply to typedefs at global scope or in `std` and
 its inline namespaces when their width and signedness match the target's
@@ -403,7 +416,8 @@ Pointer and reference imports are unsafe. Keep the object alive, respect C++
 constness, and supply valid, aligned pointers for references. A raw pointer
 result never transfers ownership automatically. Call `destroy` on a successful
 owned result just as you would for an imported constructor. If several class
-aliases select the same C++ type in one block, signatures use the first alias.
+aliases select the same C++ type in one block, function signatures use the
+first alias. A class field getter uses the field type's first non-owning alias.
 
 ```zeo
 cpp import native from "geometry.hpp" {
@@ -431,6 +445,19 @@ mutating the owner in a way that invalidates the view. A `Text` argument
 supplies borrowed bytes to a C++ `std::string_view` parameter. If the C++
 object needs the bytes after the call, have it copy them into owned storage
 or keep the Zeo backing storage alive for as long as C++ uses it.
+
+For `std::string` parameters, the adapter copies the full `Text` byte range,
+including embedded NULs. This copy can allocate, so the binding returns a
+`Result` even if the C++ function is `noexcept`. Allocation failure maps to
+`CppError.AllocationFailure`. Mutable `std::string&` parameters are unsupported.
+The copied argument lives through the call. Use a borrowed string result
+only when its backing storage is independent of that temporary argument.
+
+A by-value `std::string` result owns a native string. Call `s.len()` to get
+its byte count and `s.bytes()` to borrow its bytes. The borrow must end before
+`api.destroy(move s)` or `api.CppString_release(move s)` deletes the string.
+Call `intrinsic.text.validate` when the bytes need to be used as UTF-8 text.
+An import block that returns multiple owned strings emits one `CppString` type.
 
 In a safe wrapper, keep raw pointers inside the reviewed foreign call.
 `intrinsic.mem.raw_ref` and `intrinsic.mem.raw_ref_mut` convert a shared or

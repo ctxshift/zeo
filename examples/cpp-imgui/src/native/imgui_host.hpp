@@ -16,27 +16,6 @@ struct UnsupportedPlatformError : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-// Bounds-checked read of one rendered vertex for Zeo verification and tests.
-inline bool draw_vertex_at(
-    const ImDrawData *draw_data,
-    int list_index,
-    int vertex_index,
-    ImDrawVert *out_vertex
-) noexcept {
-    if (draw_data == nullptr || !draw_data->Valid || out_vertex == nullptr) {
-        return false;
-    }
-    if (list_index < 0 || list_index >= draw_data->CmdListsCount) {
-        return false;
-    }
-    const ImDrawList *cmd_list = draw_data->CmdLists[list_index];
-    if (cmd_list == nullptr || vertex_index < 0 || vertex_index >= cmd_list->VtxBuffer.Size) {
-        return false;
-    }
-    *out_vertex = cmd_list->VtxBuffer[vertex_index];
-    return true;
-}
-
 class Win32Dx11Host;
 struct HostImpl;
 

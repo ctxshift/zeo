@@ -1,5 +1,5 @@
 use super::{
-    Binding, ClassOperation, EXCEPTION_MESSAGE_CAPACITY, ExceptionMessage, HandleMode,
+    Binding, ClassOperation, EXCEPTION_MESSAGE_CAPACITY, ExceptionMessage, HandleMode, RecordUse,
     ValueStructDef, ValueType,
 };
 use std::collections::BTreeSet;
@@ -57,6 +57,15 @@ pub fn adapter_unit(bindings: &[&Binding]) -> Result<String, String> {
     }
     if has_view {
         source.push_str("#include <string_view>\n");
+    }
+    // A const std::string& result also uses the view ABI. Its declaration may
+    // only forward-declare std::string, so the adapter supplies the definition.
+    if types().any(|ty| matches!(ty, ValueType::String(_)))
+        || results
+            .clone()
+            .any(|ty| matches!(ty, ValueType::StringView { by_const_ref: true }))
+    {
+        source.push_str("#include <string>\n");
     }
     if results.clone().any(|ty| {
         matches!(
@@ -223,14 +232,21 @@ fn wrapper(binding: &Binding) -> Result<String, String> {
             ),
             None => argument,
         };
-        if matches!(ty, ValueType::StringView { .. }) {
+        if matches!(ty, ValueType::StringView { .. } | ValueType::String(_)) {
             parameters.push(format!("void* {p}_data"));
             parameters.push(format!("size_t {p}_len"));
-            let _ = write!(
-                setup,
-                "const auto {p}_view = {p}_len == 0 ? std::string_view() : std::string_view(static_cast<const char*>({p}_data), {p}_len); "
+            let (class, keep_local) = match ty {
+                ValueType::String(kind) => ("::std::string", *kind == RecordUse::ConstRef),
+                _ => ("::std::string_view", true),
+            };
+            let mut argument = format!(
+                "({p}_len == 0 ? {class}() : {class}(static_cast<const char*>({p}_data), {p}_len))"
             );
-            arguments.push(exact_argument(format!("{p}_view")));
+            if keep_local {
+                let _ = write!(setup, "const auto {p}_text = {argument}; ");
+                argument = format!("{p}_text");
+            }
+            arguments.push(exact_argument(argument));
             continue;
         }
         parameters.push(format!("{} {p}", cpp_type(ty)?));
@@ -346,8 +362,9 @@ fn wrapper(binding: &Binding) -> Result<String, String> {
                 mode: HandleMode::OwnedValueReturn,
                 ..
             } => format!("new {cpp_type}({call})"),
+            ValueType::String(_) => format!("new ::std::string({call})"),
             ValueType::StringView { .. } => {
-                let _ = write!(setup, "const auto zcpp_view = {call}; ");
+                let _ = write!(setup, "const auto& zcpp_view = {call}; ");
                 "zcpp_string_view{zcpp_view.data(), zcpp_view.size()}".into()
             }
             _ => call,
@@ -476,7 +493,7 @@ fn cpp_type(value: &ValueType) -> Result<String, String> {
         ValueType::Unsigned(64) => "uint64_t",
         ValueType::Float(32) => "float",
         ValueType::Float(64) => "double",
-        ValueType::Pointer { .. } | ValueType::ClassHandle { .. } => "void*",
+        ValueType::Pointer { .. } | ValueType::ClassHandle { .. } | ValueType::String(_) => "void*",
         ValueType::ValueStruct { definition, .. } => return Ok(value_name(definition)),
         ValueType::StringView { .. } => "zcpp_string_view",
         _ => return Err(format!("unsupported C++ ABI type: {value:?}")),

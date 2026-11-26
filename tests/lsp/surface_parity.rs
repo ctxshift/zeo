@@ -19,6 +19,9 @@ fn assert_api(source: &str, compiler: &[&str]) {
 fn intrinsic_reference_assets_match_the_compiler() {
     let memory = include_str!("../../assets/std-mem.zeo");
     assert!(!memory.contains("AllocationError"));
+    assert!(memory.contains(
+        "unsafe fn slice_from_raw(lease: Lease<'a>, data: RawPointer, len: usize) -> Slice<'a>;"
+    ));
     assert_api(memory, surface::mem_operations());
     assert_api(
         include_str!("../../assets/std-ffi.zeo"),

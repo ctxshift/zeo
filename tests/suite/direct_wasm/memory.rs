@@ -1,6 +1,41 @@
 use super::{Workspace, instantiate};
 
 #[test]
+fn direct_wasm_constructs_raw_slices_and_traps_on_checked_null_data() {
+    let source = r"
+use intrinsic;
+export C fn exercise(len: u32, valid: i32) -> i32 {
+    const owner: u8 = 42;
+    unsafe {
+        const data = if valid != 0 { intrinsic.mem.raw_ref(&owner) } else { intrinsic.mem.raw_null() };
+        const bytes = intrinsic.mem.slice_from_raw(
+            intrinsic.mem.lease(&owner), data, intrinsic.num.assert_exact(usize, len));
+        if intrinsic.mem.len(bytes) == 0 {
+            if intrinsic.mem.raw_is_null(intrinsic.mem.raw_slice(bytes)) { return -1; }
+            return 0;
+        }
+        if valid != 0 { return intrinsic.num.assert_exact(i32, bytes[0]); }
+        return 1;
+    }
+}";
+    for checks in [true, false] {
+        let ws = Workspace::new("wasm-slice-from-raw");
+        let (mut store, _, instance) = instantiate(&ws, source, "direct-wasm", checks);
+        let exercise = instance
+            .get_typed_func::<(i32, i32), i32>(&store, "exercise")
+            .unwrap();
+        assert_eq!(exercise.call(&mut store, (0, 0)).unwrap(), 0);
+        assert_eq!(exercise.call(&mut store, (1, 1)).unwrap(), 42);
+        let nonempty_null = exercise.call(&mut store, (1, 0));
+        if checks {
+            assert!(nonempty_null.is_err());
+        } else {
+            assert_eq!(nonempty_null.unwrap(), 1);
+        }
+    }
+}
+
+#[test]
 fn direct_wasm_ffi_memory_contract_in_both_runtime_check_modes() {
     let source = include_str!("../../fixtures/ffi_memory.zeo");
     for backend in ["direct-wasm", "c"] {

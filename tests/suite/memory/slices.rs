@@ -2,6 +2,78 @@ use super::MemoryExt;
 use crate::common::{self, Workspace};
 use std::process::Command;
 
+const RAW_SLICE_SOURCE: &str = r"
+use intrinsic;
+fn view<'a, T>(owner: &'a T, data: RawPointer, len: usize) -> Slice<'a> {
+    unsafe { return intrinsic.mem.slice_from_raw(intrinsic.mem.lease(owner), data, len); }
+}
+fn main() -> i32 {
+    const owner: u8 = 42;
+    unsafe {
+        const empty = view::<u8>(&owner, intrinsic.mem.raw_null(), 0);
+        if intrinsic.mem.len(empty) != 0
+            || intrinsic.mem.raw_is_null(intrinsic.mem.raw_slice(empty)) { return 1; }
+        const bytes = view::<u8>(&owner, intrinsic.mem.raw_ref(&owner), 1);
+        return intrinsic.num.assert_exact(i32, bytes[0]);
+    }
+}
+";
+
+#[test]
+fn raw_slice_constructor_normalizes_empty_data_and_checks_nonempty_data() {
+    let work = Workspace::new("zeo-raw-slice");
+    let valid = work.source(RAW_SLICE_SOURCE);
+    let built = work.build_program(&valid);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    assert_eq!(work.run_exe().code(), Some(42));
+
+    let invalid = work.source(&RAW_SLICE_SOURCE.replace(
+        "view::<u8>(&owner, intrinsic.mem.raw_ref(&owner), 1)",
+        "view::<u8>(&owner, intrinsic.mem.raw_null(), 1)",
+    ));
+    let built = work.build_program(&invalid);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let result = Command::new(work.executable()).output().unwrap();
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("null data for non-empty slice"),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn raw_slice_constructor_requires_unsafe_and_preserves_the_lease_origin() {
+    let work = Workspace::new("zeo-raw-slice-borrows");
+    for (body, expected) in [
+        (
+            "return intrinsic.mem.slice_from_raw(intrinsic.mem.lease(input), intrinsic.mem.raw_null(), 0);",
+            "unsafe block",
+        ),
+        (
+            "const local: u8 = 42; unsafe { return intrinsic.mem.slice_from_raw(intrinsic.mem.lease(&local), intrinsic.mem.raw_ref(&local), 1); }",
+            "returned borrow is not justified",
+        ),
+    ] {
+        let source = work.source(&format!(
+            "use intrinsic; pub fn view<'a>(input: &'a u8) -> Slice<'a> {{ {body} }} fn main() -> i32 {{ return 0; }}"
+        ));
+        let checked = common::zeo_bin().arg("check").arg(source).output().unwrap();
+        let error = String::from_utf8_lossy(&checked.stderr);
+        assert!(
+            !checked.status.success() && error.contains(expected),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn slice_value_type_argument_suggests_a_byte_view() {
     let workspace = Workspace::new("zeo-memory");

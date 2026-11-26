@@ -156,4 +156,5 @@ pub enum Operation {
     Fill,
     RawRef,
     RawRefMut,
+    SliceFromRaw,
 }

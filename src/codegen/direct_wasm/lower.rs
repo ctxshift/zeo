@@ -301,14 +301,7 @@ impl Lowerer<'_> {
                 self.load_value(expr.ty)?;
             }
             E::String(bytes) => {
-                let offset = self.literals.offset(bytes)?;
-                let length = index(bytes.len())?;
-                self.body.data_refs.insert(
-                    self.body.instructions.len(),
-                    super::DataRef::Slice(offset, length),
-                );
-                // The encoder selects the final address once it knows the stack and data layout.
-                self.push(I::I64Const(0));
+                self.literal_slice(bytes)?;
             }
             E::Assign(place, value) => {
                 if let E::Local(id) = place.kind
@@ -435,6 +428,18 @@ impl Lowerer<'_> {
         self.frame_address(offset)?;
         self.push(I::LocalSet(slot));
         Ok(slot)
+    }
+
+    fn literal_slice(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let offset = self.literals.offset(bytes)?;
+        let length = index(bytes.len())?;
+        self.body.data_refs.insert(
+            self.body.instructions.len(),
+            super::DataRef::Slice(offset, length),
+        );
+        // The encoder selects the final address once it knows the stack and data layout.
+        self.push(I::I64Const(0));
+        Ok(())
     }
 
     fn save(&mut self, value: &Expression, ty: ValType) -> Result<u32, String> {

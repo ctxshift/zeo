@@ -139,6 +139,17 @@ impl Emitter<'_> {
                 String::new()
             }
             Op::Slice { .. } => self.temporary(ty, &format!("{{{first}->data, {first}->length}}")),
+            Op::SliceFromRaw => {
+                let data = &values[1];
+                let len = &values[2];
+                if self.runtime_checks {
+                    self.line(&format!("if ({len} && !{data}) zeo_memory_panic(\"Zeo panic: null data for non-empty slice\\n\");"));
+                }
+                self.temporary(
+                    ty,
+                    &format!("{{{len} ? {data} : (const uint8_t *)\"\", {len}}}"),
+                )
+            }
             Op::Subslice => {
                 self.line(&format!("if ({} > {first}.length || {} > {first}.length - {}) zeo_memory_panic(\"Zeo panic: subslice out of bounds\\n\");", values[1], values[2], values[1]));
                 self.temporary(

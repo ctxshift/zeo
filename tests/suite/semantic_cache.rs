@@ -354,6 +354,38 @@ fn private_edit_rechecks_real_function_units_and_reuses_unrelated_bodies() {
 }
 
 #[test]
+fn reuses_a_lease_backed_raw_slice_body_after_a_caller_edit() {
+    let workspace = Workspace::new("zeo-semantic-raw-slice");
+    manifest(&workspace);
+    workspace.write(
+        "app/view.zeo",
+        r"
+use intrinsic;
+fn byte_view<'a>(owner: &'a u8) -> Slice<'a> {
+    unsafe {
+        const lease = intrinsic.mem.lease(owner);
+        return intrinsic.mem.slice_from_raw(lease, intrinsic.mem.raw_ref(owner), 1);
+    }
+}
+",
+    );
+    for (run, value) in [41, 42].into_iter().enumerate() {
+        workspace.write(
+            "app/main.zeo",
+            &format!(
+                "use intrinsic; fn main() -> i32 {{ const value: u8 = {value}; const bytes = byte_view(&value); return intrinsic.num.assert_exact(i32, bytes[0]); }}"
+            ),
+        );
+        let built = workspace.build(run);
+        assert!(built.status.success(), "{}", diagnostic(&built));
+        assert_eq!(workspace.run(run), Some(value));
+        if run == 1 {
+            assert_eq!(count(&timing(&built), "semantic_units_reused"), 1);
+        }
+    }
+}
+
+#[test]
 fn private_implementation_body_edit_rechecks_its_generated_unit() {
     let workspace = Workspace::new("zeo-semantic-cache");
     manifest(&workspace);
