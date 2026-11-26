@@ -535,29 +535,19 @@ impl Workspace {
         let (manifest_path, _) = self.project(&buffer.path);
         let manifest = crate::config::Manifest::load(&manifest_path).ok();
         let root = manifest_path.parent()?;
-        let settings = manifest.as_ref().and_then(|manifest| manifest.c.as_ref());
+        let settings = manifest
+            .as_ref()
+            .and_then(|manifest| manifest.c_options(root));
         let resolved = crate::c_import::resolve_header(
             root,
             &buffer.path,
             &header_name,
-            settings.map_or(&[][..], |settings| settings.include_dirs.as_slice()),
+            settings
+                .as_ref()
+                .map_or(&[][..], |settings| settings.include_dirs.as_slice()),
         )
         .ok()?;
-        let mut args = Vec::new();
-        if let Some(settings) = settings {
-            args.extend(
-                settings
-                    .include_dirs
-                    .iter()
-                    .map(|dir| format!("-I{}", root.join(dir).display())),
-            );
-            args.extend(
-                settings
-                    .defines
-                    .iter()
-                    .map(|(name, value)| format!("-D{name}={value}")),
-            );
-        }
+        let args = settings.map_or_else(Vec::new, |c| c.import_args());
         let modifier = selections
             .iter()
             .rev()

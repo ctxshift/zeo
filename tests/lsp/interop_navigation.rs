@@ -476,8 +476,21 @@ fn imported_c_call_uses_header_names_and_location() {
 #[test]
 fn c_import_list_completes_header_declarations() {
     let project = Workspace::new("zeo lsp ü");
-    project.write("package.toml", "manifest-version = 1\n[package]\nname = \"c-editor-probe\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n[c]\ninclude-dirs = [\"src/vendor\"]\n[targets.app]\nkind = \"executable\"\nroot-module = \"app\"\n");
-    project.write("src/vendor/math.h", "int answer(int value);\nint extra(int value);\nenum { SUCCESS = 1, FAILURE = -1 };\n#define MAGIC 42\n#define BAD(x) (x)\ntypedef void (*handler)(void *);\n#define NO_HANDLER ((handler)0)\n#define NO_CONTEXT ((void *)0)\n#define BUILTIN ((void *)(__UINTPTR_TYPE__)__builtin_LINE())\n#define BUILTIN_COLUMN ((void *)(__UINTPTR_TYPE__)__builtin_COLUMN())\n#define FUNCTION_SIZE ((void *)(__UINTPTR_TYPE__)sizeof(__func__))\n#define FUNCTION_EXTENSION_SIZE sizeof(__FUNCTION__)\n#define PRETTY_FUNCTION_SIZE sizeof(__PRETTY_FUNCTION__)\n#define FUNCSIG_SIZE sizeof(__FUNCSIG__)\nenum { LOC = 42 };\n#define LOC(x) (__LINE__ + (x))\n#define ENUM_ALIAS LOC\n#define DISCARD(x) 42\n#define STABLE DISCARD(__LINE__)\n");
+    project.write("package.toml", "manifest-version = 1\n[package]\nname = \"c-editor-probe\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n[c]\ninclude-dirs = [\"src/vendor\"]\ndefines = { MAGIC_VALUE = \"1\" }\n[c.windows-x64]\ninclude-dirs = [\"src/host\"]\ndefines = { MAGIC_VALUE = \"42\" }\n[c.linux-x64]\ninclude-dirs = [\"src/host\"]\ndefines = { MAGIC_VALUE = \"42\" }\n[targets.app]\nkind = \"executable\"\nroot-module = \"app\"\n");
+    let header = if cfg!(all(
+        target_arch = "x86_64",
+        any(windows, target_os = "linux")
+    )) {
+        "src/host/math.h"
+    } else {
+        "src/vendor/math.h"
+    };
+    let magic = if header == "src/host/math.h" {
+        "MAGIC_VALUE"
+    } else {
+        "42"
+    };
+    project.write(header, "int answer(int value);\nint extra(int value);\nenum { SUCCESS = 1, FAILURE = -1 };\n#define MAGIC MAGIC_REPLACEMENT\n#define BAD(x) (x)\ntypedef void (*handler)(void *);\n#define NO_HANDLER ((handler)0)\n#define NO_CONTEXT ((void *)0)\n#define BUILTIN ((void *)(__UINTPTR_TYPE__)__builtin_LINE())\n#define BUILTIN_COLUMN ((void *)(__UINTPTR_TYPE__)__builtin_COLUMN())\n#define FUNCTION_SIZE ((void *)(__UINTPTR_TYPE__)sizeof(__func__))\n#define FUNCTION_EXTENSION_SIZE sizeof(__FUNCTION__)\n#define PRETTY_FUNCTION_SIZE sizeof(__PRETTY_FUNCTION__)\n#define FUNCSIG_SIZE sizeof(__FUNCSIG__)\nenum { LOC = 42 };\n#define LOC(x) (__LINE__ + (x))\n#define ENUM_ALIAS LOC\n#define DISCARD(x) 42\n#define STABLE DISCARD(__LINE__)\n".replace("MAGIC_REPLACEMENT", magic).as_str());
     let uri = project.uri("src/app/main.zeo");
     let mut client = Client::initialize(json!({"capabilities":{},"rootUri":project.uri("")}));
     for (version, source, character, expected, insertion) in [
@@ -645,7 +658,7 @@ fn c_import_list_completes_header_declarations() {
         let definition = client.request("textDocument/definition", params);
         assert_eq!(
             definition["result"]["uri"],
-            project.uri("src/vendor/math.h"),
+            project.uri(header),
             "{name}: {definition}"
         );
     }

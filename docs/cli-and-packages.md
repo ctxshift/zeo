@@ -388,6 +388,10 @@ wasi-sources = ["src/native/wasi-shim.c"]
 
 Zeo compiles `common-sources` for either target with its selected C toolchain.
 It adds `native-sources` for hosts or `wasi-sources` for Wasm targets.
+`[c].sources` also selects host C files and supports package include directories,
+macro definitions, a C language standard, and host-specific settings.
+See [Build a C-backed package](c-interop.md#build-a-c-backed-package).
+`common-sources` and `native-sources` continue to use Zeo's strict C11 settings.
 `wasi-sources` also accepts C++20 files with a `.cc`, `.cpp`, or `.cxx` extension.
 For a freestanding mixed build, see
 [incremental builds with C and C++ dependencies](toolchain-internals.md#incremental-builds-with-c-and-c-dependencies).
@@ -395,9 +399,9 @@ Sources cannot appear in both the common
 and target-specific lists. A package with host native code must declare a WASI
 backend before a component can depend on it. Each source retains its original
 directory for local C includes. On host builds, editable packages key each
-`native-sources` object by the C file's content hash, validated header
-dependency closure, and package path set so editing unrelated `.zeo` files
-reuses compiled C objects without recompiling them; published package payloads
+`native-sources` or `[c].sources` object by the C file's content hash, compile
+settings, validated header dependency closure, and package path set. Editing
+unrelated `.zeo` files reuses compiled C objects. Published package payloads
 and `wasi-sources` still hash the full source-root tree, and package locks
 cover published files. When the native toolchain has a validated identity,
 unchanged package inputs reuse compiled objects and their link. Other

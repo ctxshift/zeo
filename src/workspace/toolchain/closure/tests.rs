@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 pub(super) fn fake_context(component: &Path, include_roots: Vec<PathBuf>) -> ToolchainContext {
     ToolchainContext {
+        command_line_defines: false,
         schema: CONTEXT_SCHEMA.into(),
         driver: ToolchainDriver::Msvc,
         supports_link_cache: true,

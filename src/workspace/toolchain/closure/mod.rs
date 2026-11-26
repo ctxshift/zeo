@@ -268,6 +268,7 @@ pub(crate) struct ToolchainContext {
     archive_recipe: String,
     components: Vec<FileDependency>,
     include_roots: Vec<PathIdentity>,
+    command_line_defines: bool,
     library_roots: Vec<PathIdentity>,
     environment: BTreeMap<String, Vec<u16>>,
 }
@@ -323,6 +324,29 @@ struct SearchResolution {
 }
 
 impl ToolchainContext {
+    pub(crate) fn for_c_options(&self, options: &crate::config::COptions) -> Option<Self> {
+        let mut context = self.clone();
+        let mut roots = options
+            .include_dirs
+            .iter()
+            .map(|dir| exec::identity(dir))
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        roots.append(&mut context.include_roots);
+        context.include_roots = roots;
+        context.command_line_defines = !options.defines.is_empty();
+        context.compile_recipe = crate::fingerprint::bytes(
+            &serde_json::to_vec(&(
+                "external-c",
+                &self.compile_recipe,
+                options,
+                &context.include_roots,
+            ))
+            .ok()?,
+        );
+        Some(context)
+    }
+
     pub(crate) fn compile_identity(&self) -> &str {
         &self.compile_recipe
     }
@@ -524,6 +548,7 @@ pub(super) fn depfile_context(
         archive_recipe,
         components,
         include_roots,
+        command_line_defines: false,
         library_roots: Vec::new(),
         environment,
     })
@@ -676,6 +701,7 @@ pub(super) fn context(toolchain: &Toolchain, bin: &Path) -> Result<ToolchainCont
         archive_recipe,
         components,
         include_roots,
+        command_line_defines: false,
         library_roots,
         environment,
     })

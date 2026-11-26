@@ -1,8 +1,4 @@
 manifest-version = 1
-native-sources = [
-    "src/native/ts_core_tu.c",
-    "src/vendor/tree-sitter-json/src/parser.c",
-]
 
 [package]
 name = "c-tree-sitter-example"
@@ -10,7 +6,11 @@ version = "0.1.0"
 source-root = "src"
 
 [c]
+sources = ["src/vendor/tree-sitter/lib.c", "src/vendor/tree-sitter-json/src/parser.c"]
 include-dirs = ["src/vendor/tree-sitter"]
+
+[c.linux-x64]
+defines = { _DEFAULT_SOURCE = "1", _POSIX_C_SOURCE = "200809L" }
 
 [targets.app]
 kind = "executable"

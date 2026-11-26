@@ -2,6 +2,54 @@ use super::*;
 use crate::config::{ArtifactKind, Profile};
 
 #[test]
+fn external_c_language_flags_apply_to_compile_and_dependency_commands() {
+    let mut toolchain = Toolchain::new(
+        &Profile::named("debug").unwrap(),
+        false,
+        false,
+        ArtifactKind::Executable,
+    )
+    .unwrap();
+    toolchain.msvc = false;
+    let source = Path::new("src/probe.c");
+    let object = Path::new("out/probe.o");
+    let depfile = Path::new("out/probe.d");
+    let args = |command: Command| {
+        command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+    };
+    let generated = args(toolchain.compile_command(object));
+    assert!(generated.iter().any(|arg| arg == "-std=c11"));
+    assert!(generated.iter().any(|arg| arg == "-pedantic-errors"));
+    let options = crate::config::COptions {
+        include_dirs: vec![PathBuf::from("include dir")],
+        defines: [
+            ("EMPTY".into(), String::new()),
+            ("TEXT".into(), "\"a b\"".into()),
+        ]
+        .into(),
+        standard: "c99".into(),
+    };
+    let external = toolchain.with_c_options(Some(&options));
+    for command in [
+        external.compile_command(object),
+        external.depfile_discovery_command(source, depfile).unwrap(),
+        external
+            .depfile_compile_command(source, object, depfile)
+            .unwrap(),
+        external.preprocess_command(source, object).unwrap(),
+    ] {
+        let arguments = args(command);
+        for flag in ["-std=c99", "-Iinclude dir", "-DEMPTY=", "-DTEXT=\"a b\""] {
+            assert!(arguments.iter().any(|arg| arg == flag), "{arguments:?}");
+        }
+        assert!(!arguments.iter().any(|arg| arg == "-pedantic-errors"));
+    }
+}
+
+#[test]
 fn compiles_batches_with_unicode_paths_and_reports_errors() {
     use std::fmt::Write as _;
     let root = std::env::temp_dir().join(format!("zeo batch Ω {}", std::process::id()));

@@ -3,6 +3,10 @@
 Self-contained Zeo package binding the unmodified SQLite 3.54.1 amalgamation
 (`sqlite3.c` / `sqlite3.h`).
 
+The package compiles upstream `sqlite3.c` through `[c].sources`. The manifest
+selects a single-threaded build, disables extension loading, and enables the
+POSIX declarations the Unix VFS uses on Linux.
+
 ## What it demonstrates
 
 - **`c import` declarations and macros:** Imports SQLite functions and integer

@@ -542,6 +542,398 @@ fn emits_a_manifest_library_and_rejects_a_conflicting_cli_kind() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn uppercase_source_alias_reports_duplicate_before_extension_error() {
+    let work = Workspace::new("zeo-interop");
+    std::fs::create_dir_all(work.0.join("src/app")).unwrap();
+    common::write_source(
+        work.0.join("src/app/main.zeo"),
+        "fn main() -> i32 { return 0; }",
+    )
+    .unwrap();
+    let original = "src/long_manifest_source_file.c";
+    common::write_source(work.0.join(original), "int answer(void) { return 42; }").unwrap();
+    let short = Command::new("cmd.exe")
+        .current_dir(&work.0)
+        .args([
+            "/d",
+            "/c",
+            "for",
+            "%I",
+            "in",
+            "(src\\long_manifest_source_file.c)",
+            "do",
+            "@echo",
+            "%~snxI",
+        ])
+        .output()
+        .unwrap();
+    success(&short);
+    let name = String::from_utf8(short.stdout)
+        .unwrap()
+        .trim()
+        .to_ascii_uppercase();
+    assert!(!name.is_empty());
+    let alias = if name.eq_ignore_ascii_case("long_manifest_source_file.c") {
+        let alias = "src/ALIAS.C".to_owned();
+        std::fs::hard_link(work.0.join(original), work.0.join(&alias)).unwrap();
+        alias
+    } else {
+        format!("src/{name}")
+    };
+    assert!(same_file::is_same_file(work.0.join(original), work.0.join(&alias)).unwrap());
+    for (sources, expected) in [
+        (format!("'{original}', '{alias}'"), "duplicate source"),
+        (
+            format!("'{alias}'"),
+            "c.sources must be .c files under source-root",
+        ),
+    ] {
+        common::write_source(
+            work.0.join("package.toml"),
+            format!(
+                "manifest-version = 1\n[package]\nname = 'example'\nversion = '0.1.0'\nsource-root = 'src'\n[c]\nsources = [{sources}]\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n"
+            ),
+        )
+        .unwrap();
+        for command in ["check", "build"] {
+            let result = common::zeo_bin()
+                .current_dir(&work.0)
+                .args([command, "package.toml"])
+                .output()
+                .unwrap();
+            let report = String::from_utf8_lossy(&result.stderr);
+            assert!(
+                !result.status.success() && report.contains(expected),
+                "{command}: {sources}\n{report}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rejects_hard_linked_native_sources_in_check_and_build() {
+    let work = Workspace::new("zeo-interop");
+    std::fs::create_dir_all(work.0.join("src/app")).unwrap();
+    common::write_source(
+        work.0.join("src/app/main.zeo"),
+        "fn main() -> i32 { return 0; }",
+    )
+    .unwrap();
+    let original = work.0.join("src/original.c");
+    common::write_source(&original, "int answer(void) { return 42; }").unwrap();
+    for alias in ["src/alias.c", "src/alias.cpp"] {
+        std::fs::hard_link(&original, work.0.join(alias)).unwrap();
+    }
+    let package = "\n[package]\nname = 'example'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n";
+    for (legacy, foreign) in [
+        ("", "[c]\nsources = ['src/original.c', 'src/alias.c']"),
+        (
+            "native-sources = ['src/original.c']",
+            "[c]\nsources = ['src/alias.c']",
+        ),
+        (
+            "common-sources = ['src/original.c']",
+            "[cpp]\nsources = ['src/alias.cpp']",
+        ),
+        (
+            "common-sources = ['src/original.c']\nwasi-sources = ['src/alias.c']",
+            "",
+        ),
+        (
+            "",
+            "[c]\nsources = ['src/original.c']\n[c.windows-x64]\nsources = ['src/alias.c']\n[c.linux-x64]\nsources = ['src/alias.c']",
+        ),
+    ] {
+        if foreign.contains("[c.windows-x64]")
+            && !cfg!(all(
+                target_arch = "x86_64",
+                any(windows, target_os = "linux")
+            ))
+        {
+            continue;
+        }
+        common::write_source(
+            work.0.join("package.toml"),
+            format!("manifest-version = 1\n{legacy}{package}{foreign}"),
+        )
+        .unwrap();
+        for command in ["check", "build"] {
+            let result = common::zeo_bin()
+                .current_dir(&work.0)
+                .args([command, "package.toml"])
+                .output()
+                .unwrap();
+            let report = String::from_utf8_lossy(&result.stderr);
+            assert!(
+                !result.status.success() && report.contains("duplicate source"),
+                "{command}: {legacy}\n{foreign}\n{report}"
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn builds_distinct_kelvin_sign_and_ascii_c_filenames() {
+    let work = Workspace::new("zeo-interop");
+    std::fs::create_dir_all(work.0.join("src/app")).unwrap();
+    common::write_source(
+        work.0.join("src/app/main.zeo"),
+        "extern C fn first() -> i32; extern C fn second() -> i32; fn main() -> i32 { unsafe { return first() + second(); } }",
+    )
+    .unwrap();
+    for (path, source) in [
+        ("src/\u{212A}.c", "int first(void) { return 40; }"),
+        ("src/k.c", "int second(void) { return 2; }"),
+        ("src/host.c", "int host(void) { return 0; }"),
+    ] {
+        common::write_source(work.0.join(path), source).unwrap();
+    }
+    common::write_source(
+        work.0.join("package.toml"),
+        concat!(
+            "manifest-version = 1\nwasi-sources = ['src/k.c']\n",
+            "[package]\nname = 'example'\nversion = '0.1.0'\nsource-root = 'src'\n",
+            "[c]\nsources = ['src/\u{212A}.c', 'src/k.c']\n",
+            "[c.windows-x64]\nsources = ['src/host.c']\n",
+            "[c.linux-x64]\nsources = ['src/host.c']\n",
+            "[targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+        ),
+    )
+    .unwrap();
+    success(
+        &common::zeo_bin()
+            .current_dir(&work.0)
+            .args(["check", "package.toml"])
+            .output()
+            .unwrap(),
+    );
+    success(
+        &common::zeo_bin()
+            .current_dir(&work.0)
+            .args(["build", "package.toml", "-o", "app.exe"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        Command::new(work.0.join("app.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+}
+
+#[test]
+fn rejects_package_c_source_aliases_in_check_and_build() {
+    let work = Workspace::new("zeo-interop");
+    std::fs::create_dir_all(work.0.join("src/app")).unwrap();
+    common::write_source(
+        work.0.join("src/app/main.zeo"),
+        "fn main() -> i32 { return 0; }",
+    )
+    .unwrap();
+    common::write_source(work.0.join("src/a.c"), "int answer(void) { return 42; }").unwrap();
+    let mut aliases = vec![
+        "[c]\nsources = ['src/a.c']\n[c.windows-x64]\nsources = ['src/A.c']",
+        "[c]\nsources = ['src/./a.c', 'src/a.c']",
+        "[c]\nsources = ['src\\a.c', 'src/a.c']",
+    ];
+    if cfg!(windows) {
+        aliases.push("[c]\nsources = ['src/a.c', 'src/A.c']");
+    }
+    for c in aliases {
+        common::write_source(
+            work.0.join("package.toml"),
+            format!("manifest-version = 1\n[package]\nname = 'example'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n{c}\n"),
+        )
+        .unwrap();
+        for command in ["check", "build"] {
+            let result = common::zeo_bin()
+                .current_dir(&work.0)
+                .args([command, "package.toml"])
+                .output()
+                .unwrap();
+            let report = String::from_utf8_lossy(&result.stderr);
+            assert!(
+                !result.status.success() && report.contains("duplicate source"),
+                "{command}: {c}\n{report}"
+            );
+        }
+    }
+}
+
+#[test]
+fn wasm_builds_require_a_backend_for_any_host_c_sources() {
+    let work = Workspace::new("zeo-interop");
+    std::fs::create_dir_all(work.0.join("src/app")).unwrap();
+    common::write_source(
+        work.0.join("src/app/main.zeo"),
+        "fn main() -> i32 { return 0; }",
+    )
+    .unwrap();
+    common::write_source(work.0.join("src/a.c"), "int answer(void) { return 42; }").unwrap();
+    for host in ["c", "c.linux-x64", "c.windows-x64"] {
+        common::write_source(
+            work.0.join("package.toml"),
+            format!(
+                "manifest-version = 1
+[package]
+name = 'host-c'
+version = '0.1.0'
+source-root = 'src'
+[{host}]
+sources = ['src/a.c']
+[targets.freestanding]
+kind = 'executable'
+root-module = 'app'
+platform = 'wasm32-freestanding'
+[targets.wasi]
+kind = 'component'
+root-module = 'app'
+platform = 'wasm32-wasip3'
+world = 'wasi:cli/command@0.3.0'
+"
+            ),
+        )
+        .unwrap();
+        for (target, platform) in [
+            ("freestanding", "wasm32-freestanding"),
+            ("wasi", "wasm32-wasip3"),
+        ] {
+            let result = common::zeo_bin()
+                .current_dir(&work.0)
+                .args(["build", "package.toml", "--target", target])
+                .output()
+                .unwrap();
+            let report = String::from_utf8_lossy(&result.stderr);
+            assert!(!result.status.success(), "{host}: {target}");
+            assert!(
+                report.contains(&format!(
+                    "has host native code but no wasi-sources backend for {platform}"
+                )),
+                "{host}: {report}"
+            );
+        }
+    }
+}
+
+#[test]
+fn package_c_options_drive_imports_compilation_and_cache() {
+    if !cfg!(all(
+        target_arch = "x86_64",
+        any(windows, target_os = "linux")
+    )) {
+        return;
+    }
+    let work = Workspace::new("zeo-interop");
+    for directory in ["app", "native", "first include", "host include"] {
+        std::fs::create_dir_all(work.0.join("src").join(directory)).unwrap();
+    }
+    let manifest = work.0.join("package.toml");
+    let write_manifest = |offset| {
+        common::write_source(
+            &manifest,
+            format!(
+                r#"
+manifest-version = 1
+[package]
+name = 'c-settings'
+version = '0.1.0'
+source-root = 'src'
+[c]
+include-dirs = ['src/first include']
+sources = ['./src/native/base.c']
+language-standard = 'c17'
+defines = {{ OFFSET = '1', LABEL = '"a b"', EMPTY = '' }}
+[c.windows-x64]
+include-dirs = ['src/host include']
+sources = ['src/native/host.c']
+defines = {{ OFFSET = '{offset}' }}
+[c.linux-x64]
+include-dirs = ['src/host include']
+sources = ['src/native/host.c']
+defines = {{ OFFSET = '{offset}' }}
+[targets.app]
+kind = 'executable'
+root-module = 'app'
+"#
+            ),
+        )
+        .unwrap();
+    };
+    write_manifest(40);
+    let write = |file, source| common::write_source(work.0.join(file), source).unwrap();
+    write(
+        "src/host include/api.h",
+        "#include <value.h>\nenum { NEGATIVE = -1, EXPECTED = OFFSET + VALUE };\nint answer(void);\n",
+    );
+    write("src/host include/value.h", "#define VALUE 2\n");
+    write("src/native/base.c", "int base(void) { return 0; }\n");
+    write(
+        "src/native/host.c",
+        concat!(
+            "#include <api.h>\n",
+            "#define STRINGIZE_DIRECT(x) #x\n#define STRINGIZE(x) STRINGIZE_DIRECT(x)\n",
+            "_Static_assert(sizeof(STRINGIZE(EMPTY)) == 1, \"empty macro replacement\");\n",
+            "_Static_assert(sizeof(LABEL) == 4, \"quoted macro replacement\");\n",
+            "int base(void);\n",
+            "int answer(void) { return base() + EXPECTED; }\n",
+        ),
+    );
+    write(
+        "src/app/main.zeo",
+        concat!(
+            "c import api from \"api.h\" { EXPECTED; answer; }\n",
+            "fn main() -> i32 { unsafe { if api.EXPECTED != api.answer() { return 1; } return api.answer(); } }\n",
+        ),
+    );
+    let output = work
+        .0
+        .join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    let build = |expected| {
+        let result = common::zeo_bin()
+            .arg("build")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(&output)
+            .args(["--target", "app", "--timings"])
+            .output()
+            .unwrap();
+        success(&result);
+        assert_eq!(
+            Command::new(&output).status().unwrap().code(),
+            Some(expected)
+        );
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        let timings = stderr
+            .lines()
+            .find(|line| line.contains("\"kind\":\"zeo.timings.v1\""))
+            .unwrap_or_else(|| panic!("missing timings: {stderr}"));
+        serde_json::from_str::<serde_json::Value>(timings).unwrap()["counts"].clone()
+    };
+
+    let check = common::zeo_bin()
+        .arg("check")
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    if String::from_utf8_lossy(&check.stderr).contains("requires libclang") {
+        return;
+    }
+    success(&check);
+    assert_eq!(build(42)["native_source_objects_compiled"], 2);
+    assert_eq!(build(42)["native_source_objects_reused"], 2);
+    write_manifest(41);
+    assert_eq!(build(43)["native_source_objects_compiled"], 2);
+    write("src/host include/value.h", "#define VALUE 3\n");
+    assert_eq!(build(44)["native_source_objects_compiled"], 1);
+    write("src/first include/value.h", "#define VALUE 4\n");
+    assert_eq!(build(45)["native_source_objects_compiled"], 2);
+}
+
 #[test]
 fn reuses_native_sources_across_zeo_edits_and_invalidates_headers() {
     let work = Workspace::new("zeo-interop");

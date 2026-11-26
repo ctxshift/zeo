@@ -9,6 +9,7 @@ mod tests;
 
 pub(crate) use closure::{DependencyClosure, ToolchainContext};
 
+#[derive(Clone)]
 pub struct Toolchain {
     kind: crate::config::ArtifactKind,
     compiler: OsString,
@@ -23,6 +24,7 @@ pub struct Toolchain {
     cpp_linker: bool,
     resolved_linker: zeo_build::native::ResolvedLinker,
     link_cache_root: Option<PathBuf>,
+    c_options: Option<crate::config::COptions>,
     #[cfg(windows)]
     environment: Option<crate::toolchain_env::MsvcEnvironment>,
 }
@@ -94,9 +96,15 @@ impl Toolchain {
             cpp_linker: false,
             resolved_linker,
             link_cache_root: None,
+            c_options: None,
             #[cfg(windows)]
             environment,
         })
+    }
+
+    pub(crate) fn with_c_options(mut self, options: Option<&crate::config::COptions>) -> Self {
+        self.c_options = options.cloned();
+        self
     }
 
     #[cfg(test)]
@@ -1134,9 +1142,21 @@ impl Toolchain {
     fn compile_base_command(&self) -> Command {
         let mut command = Command::new(&self.compiler);
         let lto = self.effective_lto();
+        let standard = self
+            .c_options
+            .as_ref()
+            .map_or("c11", |options| options.standard.as_str());
         if self.msvc {
             command
-                .args(["/nologo", "/std:c11", "/TC"])
+                .args([
+                    "/nologo",
+                    if standard == "c17" {
+                        "/std:c17"
+                    } else {
+                        "/std:c11"
+                    },
+                    "/TC",
+                ])
                 .arg(if self.profile.optimized { "/O2" } else { "/Od" });
             if self.floating {
                 command.arg(if self.profile.float_mode.is_fast() {
@@ -1161,15 +1181,17 @@ impl Toolchain {
                 }
             }
         } else {
-            command.args(["-std=c11", "-pedantic-errors"]).arg(
-                if self.profile.name == "shipping" {
-                    "-O3"
-                } else if self.profile.optimized {
-                    "-O2"
-                } else {
-                    "-O0"
-                },
-            );
+            command.arg(format!("-std={standard}"));
+            if self.c_options.is_none() {
+                command.arg("-pedantic-errors");
+            }
+            command.arg(if self.profile.name == "shipping" {
+                "-O3"
+            } else if self.profile.optimized {
+                "-O2"
+            } else {
+                "-O0"
+            });
             if self.kind == crate::config::ArtifactKind::SharedLibrary {
                 command.args(["-fPIC", "-fvisibility=hidden"]);
             }
@@ -1209,6 +1231,25 @@ impl Toolchain {
         }
         if self.threads && !self.msvc {
             command.arg("-pthread");
+        }
+        if let Some(options) = &self.c_options {
+            let (include, define) = if self.msvc {
+                ("/I", "/D")
+            } else {
+                ("-I", "-D")
+            };
+            command.args(
+                options
+                    .include_dirs
+                    .iter()
+                    .map(|dir| path_option(include, dir)),
+            );
+            command.args(
+                options
+                    .defines
+                    .iter()
+                    .map(|(name, value)| format!("{define}{name}={value}")),
+            );
         }
         command
     }

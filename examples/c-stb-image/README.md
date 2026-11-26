@@ -4,6 +4,9 @@ Self-contained Zeo package binding unmodified `stb_image.h` and
 `stb_image_write.h` (`Public Domain / MIT`) as a single-header C library without
 any custom C wrapper functions.
 
+The package registers `src/native/stb_impl.c` in `[c].sources` to instantiate
+both headers once.
+
 ## What this example demonstrates
 
 - **Single-header C instantiation:** `src/native/stb_impl.c` contains only the

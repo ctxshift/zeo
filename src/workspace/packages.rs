@@ -22,6 +22,7 @@ pub struct NativeSource {
     pub file_hash: String,
     pub input_hash: String,
     pub path_set_hash: String,
+    pub(crate) c_options: Option<crate::config::COptions>,
 }
 
 pub struct CppSource {
@@ -176,15 +177,8 @@ impl Graph {
             if package.manifest.native_assets.is_empty() {
                 continue;
             }
-            let host = match (std::env::consts::OS, std::env::consts::ARCH) {
-                ("windows", "x86_64") => "windows-x64",
-                ("linux", "x86_64") => "linux-x64",
-                _ => {
-                    return Err(
-                        "native package assets support Windows x64 and Linux x64 only".into(),
-                    );
-                }
-            };
+            let host = crate::config::native_host()
+                .ok_or("native package assets support Windows x64 and Linux x64 only")?;
             let assets = package.manifest.native_assets.get(host).ok_or_else(|| {
                 format!(
                     "package '{}' has no native assets for {host}",
@@ -315,6 +309,7 @@ impl Graph {
             if platform.is_wasm()
                 && selected.is_empty()
                 && (!package.manifest.native_sources.is_empty()
+                    || package.manifest.declares_host_c_sources()
                     || !package.manifest.native_assets.is_empty()
                     || package
                         .manifest
@@ -328,7 +323,7 @@ impl Graph {
                     platform.as_str()
                 ));
             }
-            if selected.is_empty() && package.manifest.common_sources.is_empty() {
+            if !package.manifest.has_c_backend(platform) {
                 continue;
             }
             let (full_input_hash, path_set_hash, wasm_input_hash) =
@@ -365,7 +360,18 @@ impl Graph {
                 .join(&package.manifest.package.source_root)
                 .canonicalize()
                 .map_err(|error| error.to_string())?;
-            for source in package.manifest.target_c_sources(platform) {
+            let compiler_directory = crate::project::lexical_key(&package.directory)
+                .map_err(|error| error.to_string())?;
+            let c_options = package.manifest.c_options(&compiler_directory);
+            let legacy = package.manifest.common_sources.iter().chain(selected);
+            let external = package
+                .manifest
+                .host_c_sources()
+                .filter(|_| !platform.is_wasm());
+            for (source, options) in legacy
+                .map(|source| (source, None))
+                .chain(external.map(|source| (source, c_options.clone())))
+            {
                 let raw_path = package.directory.join(source);
                 let meta = std::fs::symlink_metadata(&raw_path)
                     .map_err(|error| format!("native source '{}': {error}", source.display()))?;
@@ -384,7 +390,7 @@ impl Graph {
                         source.display()
                     ));
                 }
-                let relative = source
+                let relative = crate::config::without_current_dir(source)
                     .to_str()
                     .ok_or("native source path must be UTF-8")?
                     .replace('\\', "/");
@@ -409,6 +415,7 @@ impl Graph {
                     file_hash,
                     input_hash,
                     path_set_hash: path_set_hash.clone(),
+                    c_options: options,
                 });
             }
         }

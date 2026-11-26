@@ -21,33 +21,22 @@ impl Project {
     ) -> Result<(), Failure> {
         let source = &self.sources[file];
         let package_root = graph.map_or(root, |graph| graph.packages[package].directory.as_path());
-        let settings = graph.and_then(|graph| graph.packages[package].manifest.c.as_ref());
+        let settings =
+            graph.and_then(|graph| graph.packages[package].manifest.c_options(package_root));
         let header_name = syntax::decode_utf8_string(&import.header, "C header")
             .map_err(|error| source.diagnostic(error.code("E0205")))?;
         let header = crate::c_import::resolve_header(
             package_root,
             &source.path,
             &header_name,
-            settings.map_or(&[][..], |c| c.include_dirs.as_slice()),
+            settings
+                .as_ref()
+                .map_or(&[][..], |c| c.include_dirs.as_slice()),
         )
         .map_err(|error| {
             source.diagnostic(Diagnostic::new(import.header.offset, error).code("E0205"))
         })?;
-        let mut args = Vec::new();
-        if let Some(settings) = settings {
-            args.extend(
-                settings
-                    .include_dirs
-                    .iter()
-                    .map(|directory| format!("-I{}", package_root.join(directory).display())),
-            );
-            args.extend(
-                settings
-                    .defines
-                    .iter()
-                    .map(|(name, value)| format!("-D{name}={value}")),
-            );
-        }
+        let args = settings.map_or_else(Vec::new, |c| c.import_args());
         let mut imported = BTreeMap::new();
         for selection in &import.selections {
             let name = selection.alias.as_ref().unwrap_or(&selection.name);

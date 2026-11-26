@@ -1,5 +1,4 @@
 manifest-version = 1
-native-sources = ["src/native/stb_impl.c"]
 
 [package]
 name = "c-stb-image-example"
@@ -7,6 +6,7 @@ version = "0.1.0"
 source-root = "src"
 
 [c]
+sources = ["src/native/stb_impl.c"]
 include-dirs = ["src/vendor/stb"]
 defines = { STBI_NO_STDIO = "1", STBI_NO_LINEAR = "1", STBI_NO_HDR = "1", STBI_WRITE_NO_STDIO = "1" }
 

@@ -3,6 +3,9 @@
 Self-contained Zeo package binding `tree-sitter` `v0.27.2` and
 `tree-sitter-json` (`MIT`) without custom C wrapper functions.
 
+The package compiles upstream `lib.c` and the JSON grammar via `[c].sources`.
+The Linux host table sets the feature macros the Tree-sitter core needs.
+
 ## What this example demonstrates
 
 - **By-value C structs:** `c import ts_api from "tree_sitter/api.h"` selects

@@ -1,11 +1,12 @@
 use super::{
     ArtifactKind, Manifest, Platform, WitBindings, command_world_version, module_path,
-    version_numbers,
+    version_numbers, without_current_dir,
 };
-use std::path::Path;
+use std::collections::{BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
 
 impl Manifest {
-    pub(super) fn validate(&self) -> Result<(), String> {
+    pub(super) fn validate(&self, root: Option<&Path>) -> Result<(), String> {
         if self.manifest_version != 1 {
             return Err("unsupported manifest-version; expected 1".into());
         }
@@ -25,20 +26,38 @@ impl Manifest {
             }
         }
         relative_path(&self.package.source_root)?;
+        if let Some(root) = root {
+            self.validate_source_files(root)?;
+        }
         if let Some(c) = &self.c {
-            for directory in &c.include_dirs {
-                relative_path(directory)
-                    .map_err(|_| "c.include-dirs must be relative package paths")?;
+            if !matches!(c.language_standard.as_str(), "c99" | "c11" | "c17") {
+                return Err("c.language-standard must be c99, c11, or c17".into());
             }
-            for (name, value) in &c.defines {
-                if name.is_empty()
-                    || !name.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
-                    || !name
-                        .bytes()
-                        .all(|ch| ch.is_ascii_alphanumeric() || ch == b'_')
-                    || value.contains(['\n', '\r', '\0'])
-                {
-                    return Err("c.defines requires C identifiers and single-line values".into());
+            let inherited = self.common_sources.iter().chain(&self.native_sources);
+            let overrides = [
+                ("c.windows-x64", c.windows_x64.as_ref(), true),
+                ("c.linux-x64", c.linux_x64.as_ref(), cfg!(windows)),
+            ];
+            validate_source_duplicates(
+                "c.sources",
+                &c.base.sources,
+                inherited.clone(),
+                cfg!(windows),
+            )?;
+            for (label, host, ignore_case) in overrides {
+                if let Some(host) = host {
+                    validate_source_duplicates(
+                        &format!("{label}.sources"),
+                        &host.sources,
+                        inherited.clone().chain(&c.base.sources),
+                        ignore_case,
+                    )?;
+                }
+            }
+            self.validate_c_inputs("c", &c.base)?;
+            for (label, host, _) in overrides {
+                if let Some(host) = host {
+                    self.validate_c_inputs(label, host)?;
                 }
             }
         }
@@ -63,12 +82,14 @@ impl Manifest {
                 relative_path(directory)
                     .map_err(|_| "cpp.include-dirs must be relative package paths")?;
             }
-            let mut seen = std::collections::BTreeSet::new();
+            validate_source_duplicates(
+                "cpp.sources",
+                &cpp.sources,
+                std::iter::empty(),
+                cfg!(windows),
+            )?;
             for source in &cpp.sources {
                 relative_path(source).map_err(|_| "cpp.sources must be relative package paths")?;
-                if !seen.insert(source) {
-                    return Err("duplicate cpp.sources entry".into());
-                }
                 if !source.starts_with(&self.package.source_root)
                     || !matches!(
                         source.extension().and_then(|extension| extension.to_str()),
@@ -91,12 +112,31 @@ impl Manifest {
                 "invalid or conflicting package namespace '{namespace}'"
             ));
         }
+        let common_keys: BTreeSet<_> = self
+            .common_sources
+            .iter()
+            .map(|path| source_key(path, cfg!(windows)))
+            .collect();
+        for (label, sources) in [
+            ("native-sources", &self.native_sources),
+            ("wasi-sources", &self.wasi_sources),
+        ] {
+            if let Some(source) = sources
+                .iter()
+                .find(|source| common_keys.contains(&source_key(source, cfg!(windows))))
+            {
+                return Err(format!(
+                    "duplicate source '{}' appears in both common-sources and {label}",
+                    source.display()
+                ));
+            }
+        }
         for (label, sources) in [
             ("common-sources", &self.common_sources),
             ("native-sources", &self.native_sources),
             ("wasi-sources", &self.wasi_sources),
         ] {
-            let mut seen = std::collections::BTreeSet::new();
+            validate_source_duplicates(label, sources, std::iter::empty(), cfg!(windows))?;
             for source in sources {
                 relative_path(source)
                     .map_err(|_| format!("{label} must be relative package paths"))?;
@@ -111,23 +151,6 @@ impl Manifest {
                 if !source.starts_with(&self.package.source_root) {
                     return Err(format!("{label} must be within source-root"));
                 }
-                if !seen.insert(source) {
-                    return Err(format!("duplicate {label} entry"));
-                }
-            }
-        }
-        for (label, sources) in [
-            ("native-sources", &self.native_sources),
-            ("wasi-sources", &self.wasi_sources),
-        ] {
-            if let Some(source) = sources
-                .iter()
-                .find(|source| self.common_sources.contains(source))
-            {
-                return Err(format!(
-                    "{} appears in both common-sources and {label}",
-                    source.display()
-                ));
             }
         }
         for (host, assets) in &self.native_assets {
@@ -305,6 +328,108 @@ impl Manifest {
         }
         Ok(())
     }
+
+    fn validate_source_files(&self, root: &Path) -> Result<(), String> {
+        let source_root = without_current_dir(&self.package.source_root);
+        let cpp_sources = self.cpp.iter().flat_map(|cpp| &cpp.sources);
+        validate_source_identities(
+            root,
+            &source_root,
+            self.target_c_sources(Platform::Host).chain(cpp_sources),
+        )?;
+        validate_source_identities(
+            root,
+            &source_root,
+            self.target_c_sources(Platform::Wasm32Wasip3),
+        )
+    }
+
+    fn validate_c_inputs(&self, label: &str, inputs: &super::CInputs) -> Result<(), String> {
+        for directory in &inputs.include_dirs {
+            relative_path(directory)
+                .map_err(|_| format!("{label}.include-dirs must be relative package paths"))?;
+        }
+        for (name, value) in &inputs.defines {
+            if !name.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+                || !name
+                    .bytes()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == b'_')
+                || value.contains(['\n', '\r', '\0'])
+            {
+                return Err(format!(
+                    "{label}.defines requires C identifiers and single-line values"
+                ));
+            }
+        }
+        let source_root = without_current_dir(&self.package.source_root);
+        for raw_path in &inputs.sources {
+            relative_path(raw_path)
+                .map_err(|_| format!("{label}.sources must be relative package paths"))?;
+            let source = without_current_dir(raw_path);
+            if !source.starts_with(&source_root) || source.extension().is_none_or(|ext| ext != "c")
+            {
+                return Err(format!(
+                    "{label}.sources must be .c files under source-root"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn validate_source_duplicates<'a>(
+    label: &str,
+    sources: &[PathBuf],
+    inherited: impl Iterator<Item = &'a PathBuf>,
+    ignore_case: bool,
+) -> Result<(), String> {
+    let mut seen: BTreeSet<_> = inherited
+        .map(|path| source_key(path, ignore_case))
+        .collect();
+    for source in sources {
+        if !seen.insert(source_key(source, ignore_case)) {
+            return Err(format!(
+                "duplicate source '{}' in {label}",
+                source.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn source_key(path: &Path, ignore_case: bool) -> PathBuf {
+    let path = path.to_string_lossy().replace('\\', "/");
+    let path = if ignore_case {
+        path.to_ascii_lowercase()
+    } else {
+        path
+    };
+    without_current_dir(Path::new(&path))
+}
+
+fn validate_source_identities<'a>(
+    root: &Path,
+    source_root: &Path,
+    sources: impl Iterator<Item = &'a PathBuf>,
+) -> Result<(), String> {
+    let mut paths = HashSet::new();
+    let mut files = HashSet::new();
+    for source in sources {
+        if relative_path(source).is_err() || !without_current_dir(source).starts_with(source_root) {
+            continue;
+        }
+        // Unmaterialized sources can be supplied by a build step.
+        let Ok(path) = root.join(source).canonicalize() else {
+            continue;
+        };
+        if !paths.insert(path.clone())
+            || (path.is_file()
+                && same_file::Handle::from_path(&path).is_ok_and(|file| !files.insert(file)))
+        {
+            return Err(format!("duplicate source '{}'", source.display()));
+        }
+    }
+    Ok(())
 }
 
 fn validate_component_world(world: &str) -> Result<(), String> {

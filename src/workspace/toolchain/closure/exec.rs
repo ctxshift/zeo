@@ -63,6 +63,11 @@ pub(in crate::workspace::toolchain) fn compile_static(
     source: &Path,
     allow_empty: bool,
 ) -> Result<Option<DependencyClosure>, String> {
+    // The scanner models source directives. Command-line macros can expand
+    // to directives such as _Pragma, so require compiler transcript replay.
+    if context.command_line_defines {
+        return Ok(None);
+    }
     let bytes = std::fs::read(report).map_err(|e| format!("{}: {e}", report.display()))?;
     let paths = source_dependency_paths_with_options(&bytes, source, allow_empty)?;
     let source_dir = identity(
@@ -245,7 +250,9 @@ fn prove_compile_batch(
             dir_cache.insert(parent.to_path_buf(), resolved.clone());
             resolved
         };
-        let witness = if depfile_mode {
+        let witness = if context.command_line_defines {
+            None
+        } else if depfile_mode {
             let msvc_extensions = cfg!(windows)
                 || matches!(
                     context.driver(),

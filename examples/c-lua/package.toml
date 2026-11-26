@@ -1,5 +1,4 @@
 manifest-version = 1
-native-sources = ["src/native/lua_build.c"]
 
 [package]
 name = "c-lua-example"
@@ -7,6 +6,40 @@ version = "0.1.0"
 source-root = "src"
 
 [c]
+sources = [
+    "src/vendor/lua/lzio.c",
+    "src/vendor/lua/lctype.c",
+    "src/vendor/lua/lopcodes.c",
+    "src/vendor/lua/lmem.c",
+    "src/vendor/lua/lundump.c",
+    "src/vendor/lua/ldump.c",
+    "src/vendor/lua/lstate.c",
+    "src/vendor/lua/lgc.c",
+    "src/vendor/lua/llex.c",
+    "src/vendor/lua/lcode.c",
+    "src/vendor/lua/lparser.c",
+    "src/vendor/lua/ldebug.c",
+    "src/vendor/lua/lfunc.c",
+    "src/vendor/lua/lobject.c",
+    "src/vendor/lua/ltm.c",
+    "src/vendor/lua/lstring.c",
+    "src/vendor/lua/ltable.c",
+    "src/vendor/lua/ldo.c",
+    "src/vendor/lua/lvm.c",
+    "src/vendor/lua/lapi.c",
+    "src/vendor/lua/lauxlib.c",
+    "src/vendor/lua/lbaselib.c",
+    "src/vendor/lua/lcorolib.c",
+    "src/vendor/lua/ldblib.c",
+    "src/vendor/lua/liolib.c",
+    "src/vendor/lua/lmathlib.c",
+    "src/vendor/lua/loadlib.c",
+    "src/vendor/lua/loslib.c",
+    "src/vendor/lua/lstrlib.c",
+    "src/vendor/lua/ltablib.c",
+    "src/vendor/lua/lutf8lib.c",
+    "src/vendor/lua/linit.c",
+]
 include-dirs = ["src/vendor/lua"]
 
 [targets.app]

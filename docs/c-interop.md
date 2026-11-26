@@ -12,11 +12,10 @@ src/native/bytes.h
 src/native/bytes.c
 ```
 
-`package.toml` (keep `native-sources` at the top level):
+`package.toml`:
 
 ```toml
 manifest-version = 1
-native-sources = ["src/native/bytes.c"]
 
 [package]
 name = "c-bytes-example"
@@ -28,6 +27,7 @@ std = { registry = "zeo", package = "zeo-std", version = "0.2.4" }
 
 [c]
 include-dirs = ["src/native"]
+sources = ["src/native/bytes.c"]
 
 [targets.app]
 kind = "executable"
@@ -124,7 +124,31 @@ shows the header's parameter names, and Ctrl+click on `sum_bytes` opens
 `bytes.h`. C imports need libclang at check/build time; set `LIBCLANG_PATH`
 to its installed library or directory when discovery fails. The extension's
 user-level `zeo.libclangPath` setting applies to its language server.
-Packages without `c import` do not load libclang. `[c]` also accepts `defines`.
+Packages without `c import` do not load libclang.
+
+`[c].sources` lists host C translation units in build order. Each entry is a
+package-relative `.c` path under `source-root`. The native compiler and
+libclang both use `include-dirs` in manifest order and apply `defines` as
+macro replacements. Define names must be C identifiers and values must be
+single-line strings. An empty string defines a macro with an empty replacement.
+
+`language-standard` defaults to `"c11"` and also accepts `"c99"` and `"c17"`.
+GCC and Clang compile these sources with the selected standard and without
+`-pedantic-errors`. MSVC uses `/TC` with `/std:c11` for C99 and C11 or
+`/std:c17` for C17.
+
+Use `[c.windows-x64]` or `[c.linux-x64]` for host-specific `include-dirs`,
+`defines`, and `sources`. For the active host, Zeo appends directories and
+sources after the base lists, skips repeated include directories, and gives
+host defines precedence over the base definitions. Source entries must be
+unique across the base list, the active host list, `common-sources`, and
+`native-sources`. For example, a library that needs POSIX declarations on Linux
+can add this table:
+
+```toml
+[c.linux-x64]
+defines = { _DEFAULT_SOURCE = "1", _POSIX_C_SOURCE = "200809L" }
+```
 
 `zeo check` checks Zeo types and header declarations but does not link native
 objects. `zeo build` reports a missing C symbol at its Zeo declaration or

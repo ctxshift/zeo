@@ -30,16 +30,109 @@ pub struct Manifest {
     #[serde(default)]
     pub native_assets: BTreeMap<String, NativeAssets>,
     pub cpp: Option<Cpp>,
-    pub c: Option<CImportSettings>,
+    pub c: Option<C>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub struct CImportSettings {
+pub struct C {
+    #[serde(flatten)]
+    base: CInputs,
+    #[serde(default = "default_c_standard")]
+    language_standard: String,
+    windows_x64: Option<CInputs>,
+    linux_x64: Option<CInputs>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct CInputs {
     #[serde(default)]
+    include_dirs: Vec<PathBuf>,
+    #[serde(default)]
+    sources: Vec<PathBuf>,
+    #[serde(default)]
+    defines: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct COptions {
     pub include_dirs: Vec<PathBuf>,
-    #[serde(default)]
     pub defines: BTreeMap<String, String>,
+    pub standard: String,
+}
+
+impl COptions {
+    pub(crate) fn import_args(&self) -> Vec<String> {
+        std::iter::once(format!("-std={}", self.standard))
+            .chain(
+                self.include_dirs
+                    .iter()
+                    .map(|dir| format!("-I{}", dir.display())),
+            )
+            .chain(
+                self.defines
+                    .iter()
+                    .map(|(name, value)| format!("-D{name}={value}")),
+            )
+            .collect()
+    }
+}
+
+impl C {
+    fn host(&self) -> Option<&CInputs> {
+        match native_host()? {
+            "windows-x64" => self.windows_x64.as_ref(),
+            "linux-x64" => self.linux_x64.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn host_sources(&self) -> impl Iterator<Item = &PathBuf> {
+        self.base
+            .sources
+            .iter()
+            .chain(self.host().into_iter().flat_map(|host| &host.sources))
+    }
+
+    fn options(&self, root: &Path) -> COptions {
+        let mut include_dirs = Vec::new();
+        let mut defines = self.base.defines.clone();
+        for layer in std::iter::once(&self.base).chain(self.host()) {
+            for dir in &layer.include_dirs {
+                let dir = root.join(dir);
+                if !include_dirs.contains(&dir) {
+                    include_dirs.push(dir);
+                }
+            }
+        }
+        if let Some(host) = self.host() {
+            defines.extend(host.defines.clone());
+        }
+        COptions {
+            include_dirs,
+            defines,
+            standard: self.language_standard.clone(),
+        }
+    }
+}
+
+fn default_c_standard() -> String {
+    "c11".into()
+}
+
+pub(super) fn native_host() -> Option<&'static str> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => Some("windows-x64"),
+        ("linux", "x86_64") => Some("linux-x64"),
+        _ => None,
+    }
+}
+
+pub(super) fn without_current_dir(path: &Path) -> PathBuf {
+    path.components()
+        .filter(|component| !matches!(component, std::path::Component::CurDir))
+        .collect()
 }
 
 #[derive(Clone, Deserialize)]
@@ -406,6 +499,23 @@ impl Profile {
 }
 
 impl Manifest {
+    pub(crate) fn c_options(&self, root: &Path) -> Option<COptions> {
+        self.c.as_ref().map(|c| c.options(root))
+    }
+
+    pub(crate) fn host_c_sources(&self) -> impl Iterator<Item = &PathBuf> {
+        self.c.iter().flat_map(C::host_sources)
+    }
+
+    pub(crate) fn declares_host_c_sources(&self) -> bool {
+        self.c.as_ref().is_some_and(|c| {
+            [Some(&c.base), c.windows_x64.as_ref(), c.linux_x64.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|inputs| !inputs.sources.is_empty())
+        })
+    }
+
     pub fn target_c_sources(&self, platform: Platform) -> impl Iterator<Item = &PathBuf> {
         let selected = match platform {
             Platform::Host => &self.native_sources,
@@ -413,7 +523,10 @@ impl Manifest {
             | Platform::Wasm32Freestanding
             | Platform::Wasm64Freestanding => &self.wasi_sources,
         };
-        self.common_sources.iter().chain(selected)
+        self.common_sources.iter().chain(selected).chain(
+            self.host_c_sources()
+                .filter(move |_| platform == Platform::Host),
+        )
     }
 
     pub fn has_c_backend(&self, platform: Platform) -> bool {
@@ -434,7 +547,7 @@ impl Manifest {
             report
         })?;
         manifest
-            .validate()
+            .validate(path.parent())
             .map_err(|e| format!("{}: {e}", path.display()))?;
         manifest.fingerprint = crate::fingerprint::bytes(text.as_bytes());
         Ok(manifest)

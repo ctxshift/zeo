@@ -517,8 +517,10 @@ impl Project {
                         ));
                     }
                 }
-                let c_include_dirs = graph
-                    .and_then(|graph| graph.packages[package].manifest.c.as_ref())
+                let c_options = graph
+                    .and_then(|graph| graph.packages[package].manifest.c_options(package_root));
+                let c_include_dirs = c_options
+                    .as_ref()
                     .map_or(&[][..], |c| c.include_dirs.as_slice());
                 for import in &unit.c_imports {
                     let header = match syntax::decode_utf8_string(&import.header, "C header") {

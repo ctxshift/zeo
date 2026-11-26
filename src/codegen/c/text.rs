@@ -68,7 +68,7 @@ impl Emitter<'_> {
                 if matches!(op, Op::SmallCBytes) {
                     self.temporary(ty, &format!("{{{data}, {first}->length}}"))
                 } else {
-                    self.temporary(ty, &data)
+                    self.temporary(ty, &format!("(void *){data}"))
                 }
             }
             Op::SmallRelease => {

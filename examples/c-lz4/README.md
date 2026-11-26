@@ -3,6 +3,8 @@
 Self-contained Zeo package binding the unmodified LZ4 `v1.11.1` library
 (`lz4.c` / `lz4.h`).
 
+The package compiles upstream `lz4.c` directly through `[c].sources`.
+
 ## What it demonstrates
 
 - **`c import` with C functions and integer macros:** Imports LZ4 compression

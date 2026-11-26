@@ -2,6 +2,10 @@
 
 Self-contained Zeo package binding the unmodified Lua `5.4.9` C library.
 
+The `[c].sources` list compiles the upstream Lua library files as separate C
+translation units. The interpreter and bytecode compiler entry points are
+excluded.
+
 ## What it demonstrates
 
 - **Multi-header `c import` + typed `Callback`:** Imports Lua core, auxiliary,
