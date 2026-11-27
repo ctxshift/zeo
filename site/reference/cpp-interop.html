@@ -64,13 +64,13 @@ root-module = &quot;app&quot;
 <pre><code class="language-cpp">// src/native/math.hpp
 namespace demo { inline int answer() noexcept { return 42; } }
 </code></pre>
-<pre><code class="language-zeo">// src/app/main.zeo
-cpp import math from &quot;math.hpp&quot;;
-fn main() -&gt; i32 {
-    unsafe {
-        if math.answer() != 42 { return 1; }
+<pre><code class="language-zeo"><span class="tok-comment">//</span><span class="tok-comment"> src/app/main.zeo</span>
+<span class="tok-keyword">cpp</span> <span class="tok-keyword">import</span> <span class="tok-namespace">math</span> <span class="tok-keyword">from</span> <span class="tok-string">"</span><span class="tok-string">math.hpp</span><span class="tok-string">"</span>;
+<span class="tok-keyword">fn</span> <span class="tok-function">main</span>() -&gt; <span class="tok-type">i32</span> {
+    <span class="tok-keyword">unsafe</span> {
+        <span class="tok-keyword">if</span> math.<span class="tok-function">answer</span>() != <span class="tok-constant">42</span> { <span class="tok-keyword">return</span> <span class="tok-constant">1</span>; }
     }
-    return 0;
+    <span class="tok-keyword">return</span> <span class="tok-constant">0</span>;
 }
 </code></pre>
 <p>The short form imports declarations used through <code>math</code> and selects a unique
@@ -115,32 +115,32 @@ language-standard = &quot;c++17&quot;
 kind = &quot;executable&quot;
 root-module = &quot;app&quot;
 </code></pre>
-<pre><code class="language-zeo">// src/app/main.zeo
-cpp import kalman from &quot;SimpleKalmanFilter.h&quot;;
+<pre><code class="language-zeo"><span class="tok-comment">//</span><span class="tok-comment"> src/app/main.zeo</span>
+<span class="tok-keyword">cpp</span> <span class="tok-keyword">import</span> <span class="tok-namespace">kalman</span> <span class="tok-keyword">from</span> <span class="tok-string">"</span><span class="tok-string">SimpleKalmanFilter.h</span><span class="tok-string">"</span>;
 
-fn main() -&gt; i32 {
-    unsafe {
-        match kalman.SimpleKalmanFilter(2.0, 2.0, 0.01) {
-            Result.Ok(owner) =&gt; {
-                var filter = move owner;
-                defer kalman.destroy(move filter);
-                match kalman.updateEstimate(&amp;mut filter, 10.0) {
-                    Result.Ok(estimate) =&gt; {
-                        if estimate &lt; 4.9 { return 2; }
-                        if estimate &gt; 5.1 { return 3; }
+<span class="tok-keyword">fn</span> <span class="tok-function">main</span>() -&gt; <span class="tok-type">i32</span> {
+    <span class="tok-keyword">unsafe</span> {
+        <span class="tok-keyword">match</span> kalman.<span class="tok-function">SimpleKalmanFilter</span>(<span class="tok-constant">2.0</span>, <span class="tok-constant">2.0</span>, <span class="tok-constant">0.01</span>) {
+            <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(owner) =&gt; {
+                <span class="tok-keyword">var</span> filter = <span class="tok-keyword">move</span> owner;
+                <span class="tok-keyword">defer</span> kalman.<span class="tok-function">destroy</span>(<span class="tok-keyword">move</span> filter);
+                <span class="tok-keyword">match</span> kalman.<span class="tok-function">updateEstimate</span>(&amp;<span class="tok-keyword">mut</span> filter, <span class="tok-constant">10.0</span>) {
+                    <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(estimate) =&gt; {
+                        <span class="tok-keyword">if</span> estimate &lt; <span class="tok-constant">4.9</span> { <span class="tok-keyword">return</span> <span class="tok-constant">2</span>; }
+                        <span class="tok-keyword">if</span> estimate &gt; <span class="tok-constant">5.1</span> { <span class="tok-keyword">return</span> <span class="tok-constant">3</span>; }
                     }
-                    Result.Err(_) =&gt; { return 4; }
+                    <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(_) =&gt; { <span class="tok-keyword">return</span> <span class="tok-constant">4</span>; }
                 }
-                match kalman.getKalmanGain(&amp;mut filter) {
-                    Result.Ok(gain) =&gt; {
-                        if gain &lt; 0.49 { return 5; }
-                        if gain &gt; 0.51 { return 6; }
+                <span class="tok-keyword">match</span> kalman.<span class="tok-function">getKalmanGain</span>(&amp;<span class="tok-keyword">mut</span> filter) {
+                    <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(gain) =&gt; {
+                        <span class="tok-keyword">if</span> gain &lt; <span class="tok-constant">0.49</span> { <span class="tok-keyword">return</span> <span class="tok-constant">5</span>; }
+                        <span class="tok-keyword">if</span> gain &gt; <span class="tok-constant">0.51</span> { <span class="tok-keyword">return</span> <span class="tok-constant">6</span>; }
                     }
-                    Result.Err(_) =&gt; { return 7; }
+                    <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(_) =&gt; { <span class="tok-keyword">return</span> <span class="tok-constant">7</span>; }
                 }
-                return 0;
+                <span class="tok-keyword">return</span> <span class="tok-constant">0</span>;
             }
-            Result.Err(_) =&gt; { return 1; }
+            <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(_) =&gt; { <span class="tok-keyword">return</span> <span class="tok-constant">1</span>; }
         }
     }
 }
@@ -194,12 +194,12 @@ Imported signatures preserve usable parameter names from the header in hover
 and completion; unnamed or invalid names receive unique <code>pN</code>-style fallbacks.</p>
 <p>Use a member block to bind only the class API you need. This works with
 concrete class templates and aliases to concrete classes.</p>
-<pre><code class="language-zeo">cpp import native from &quot;counter.hpp&quot; {
-    demo::Counter as Counter {
-        new;
+<pre><code class="language-zeo"><span class="tok-keyword">cpp</span> <span class="tok-keyword">import</span> <span class="tok-namespace">native</span> <span class="tok-keyword">from</span> <span class="tok-string">"</span><span class="tok-string">counter.hpp</span><span class="tok-string">"</span> {
+    demo::Counter <span class="tok-keyword">as</span> Counter {
+        <span class="tok-keyword">new</span>;
         advance;
-        operator() as next;
-        value;
+        <span class="tok-keyword">operator</span>() <span class="tok-keyword">as</span> next;
+        <span class="tok-keyword">value</span>;
         KIND;
     }
 }
@@ -222,7 +222,7 @@ on an abstract base. Select the base and its methods and obtain a base pointer
 or reference from the C++ API. For example, if <code>demo::instance()</code> returns
 <code>demo::Base&amp;</code>, the following import makes <code>api.instance()</code> return a non-owning
 <code>api.Base</code> handle and <code>api.read(&amp;handle)</code> call the virtual method on that object.</p>
-<pre><code class="language-zeo">cpp import api from &quot;polymorphic.hpp&quot; {
+<pre><code class="language-zeo"><span class="tok-keyword">cpp</span> <span class="tok-keyword">import</span> <span class="tok-namespace">api</span> <span class="tok-keyword">from</span> <span class="tok-string">"</span><span class="tok-string">polymorphic.hpp</span><span class="tok-string">"</span> {
     demo::instance;
     demo::Base { read; }
 }
@@ -236,15 +236,15 @@ selects the zero-parameter const overload. A lone <code>void</code> means zero p
 according to the C++ API before calling the adapter. Nested classes and type
 aliases can be selected through concrete types, including specializations such
 as <code>Outer&lt;int&gt;::Inner</code>.</p>
-<pre><code class="language-zeo">cpp import native from &quot;counter.hpp&quot; {
-    demo::parse(const char*) as parse_text;
-    demo::parse(int) as parse_number;
-    demo::Counter as Counter {
-        new() as empty;
-        new(int) as sized;
-        at(int) as at_mut;
-        at(int) const as at_const;
-        operator()(int) const as call_at;
+<pre><code class="language-zeo"><span class="tok-keyword">cpp</span> <span class="tok-keyword">import</span> <span class="tok-namespace">native</span> <span class="tok-keyword">from</span> <span class="tok-string">"</span><span class="tok-string">counter.hpp</span><span class="tok-string">"</span> {
+    demo::parse(<span class="tok-keyword">const</span> char*) <span class="tok-keyword">as</span> parse_text;
+    demo::parse(int) <span class="tok-keyword">as</span> parse_number;
+    demo::Counter <span class="tok-keyword">as</span> Counter {
+        <span class="tok-keyword">new</span>() <span class="tok-keyword">as</span> empty;
+        <span class="tok-keyword">new</span>(int) <span class="tok-keyword">as</span> sized;
+        at(int) <span class="tok-keyword">as</span> at_mut;
+        at(int) <span class="tok-keyword">const</span> <span class="tok-keyword">as</span> at_const;
+        <span class="tok-keyword">operator</span>()(int) <span class="tok-keyword">const</span> <span class="tok-keyword">as</span> call_at;
     }
 }
 </code></pre>
@@ -260,11 +260,11 @@ calls must resolve unambiguously in C++ and return a <code>Result</code> because
 a default argument can throw.</p>
 <p>To bind a concrete static or instance member template, give its explicit
 template arguments, parameter signature, and Zeo alias in a class block:</p>
-<pre><code class="language-zeo">cpp import native from &quot;record.hpp&quot; {
-    demo::Record as Record {
-        new;
-        make&lt;int&gt;(int) as from_int;
-        read&lt;std::int64_t&gt;() const as read_i64;
+<pre><code class="language-zeo"><span class="tok-keyword">cpp</span> <span class="tok-keyword">import</span> <span class="tok-namespace">native</span> <span class="tok-keyword">from</span> <span class="tok-string">"</span><span class="tok-string">record.hpp</span><span class="tok-string">"</span> {
+    demo::Record <span class="tok-keyword">as</span> Record {
+        <span class="tok-keyword">new</span>;
+        make&lt;int&gt;(int) <span class="tok-keyword">as</span> from_int;
+        read&lt;std::int64_t&gt;() <span class="tok-keyword">const</span> <span class="tok-keyword">as</span> read_i64;
     }
 }
 </code></pre>
@@ -283,11 +283,11 @@ returns its value directly when the adapter itself cannot fail. If the adapter
 allocates an owner for a class returned by value or evaluates an omitted
 default argument, the binding still returns <code>Result</code>. Match the variants of
 the <code>CppError</code> enum:</p>
-<pre><code class="language-zeo">Result.Err(error) =&gt; {
-    match error {
-        kalman.CppError.AllocationFailure =&gt; { return 1; }
-        kalman.CppError.StandardException =&gt; { return 2; }
-        kalman.CppError.UnknownException =&gt; { return 3; }
+<pre><code class="language-zeo"><span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(error) =&gt; {
+    <span class="tok-keyword">match</span> error {
+        kalman.CppError.AllocationFailure =&gt; { <span class="tok-keyword">return</span> <span class="tok-constant">1</span>; }
+        kalman.CppError.StandardException =&gt; { <span class="tok-keyword">return</span> <span class="tok-constant">2</span>; }
+        kalman.CppError.UnknownException =&gt; { <span class="tok-keyword">return</span> <span class="tok-constant">3</span>; }
     }
 }
 </code></pre>
@@ -301,10 +301,10 @@ Zeo variants. Add <code>capture what;</code> to copy messages from standard exce
 Both options apply to the entire import, including free functions, methods,
 constructors, and adapters that can throw while evaluating a default argument
 or allocating a returned owner.</p>
-<pre><code class="language-zeo">cpp import config from &quot;config.hpp&quot; {
-    catch demo::ParseError as Parse;
-    catch demo::InputError as Input;
-    capture what;
+<pre><code class="language-zeo"><span class="tok-keyword">cpp</span> <span class="tok-keyword">import</span> <span class="tok-namespace">config</span> <span class="tok-keyword">from</span> <span class="tok-string">"</span><span class="tok-string">config.hpp</span><span class="tok-string">"</span> {
+    <span class="tok-keyword">catch</span> demo::ParseError <span class="tok-keyword">as</span> Parse;
+    <span class="tok-keyword">catch</span> demo::InputError <span class="tok-keyword">as</span> Input;
+    <span class="tok-keyword">capture</span> <span class="tok-keyword">what</span>;
     demo::load;
 }
 </code></pre>
@@ -408,8 +408,8 @@ result never transfers ownership automatically. Call <code>destroy</code> on a s
 owned result just as you would for an imported constructor. If several class
 aliases select the same C++ type in one block, function signatures use the
 first alias. A class field getter uses the field type's first non-owning alias.</p>
-<pre><code class="language-zeo">cpp import native from &quot;geometry.hpp&quot; {
-    value geometry::Vec2 as Point;
+<pre><code class="language-zeo"><span class="tok-keyword">cpp</span> <span class="tok-keyword">import</span> <span class="tok-namespace">native</span> <span class="tok-keyword">from</span> <span class="tok-string">"</span><span class="tok-string">geometry.hpp</span><span class="tok-string">"</span> {
+    <span class="tok-keyword">value</span> geometry::Vec2 <span class="tok-keyword">as</span> Point;
     geometry::offset;
 }
 </code></pre>

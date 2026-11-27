@@ -6,51 +6,51 @@
 <p class="lede">Start with a function you can run. Then follow the two things a systems program has to account for when it returns early: who owns its resources and who handles its errors.</p>
 <h2>Read a function</h2>
 <p>This program counts how many of a row&apos;s pixels are lit. Save it as <code>row.zeo</code> in your checkout and run <code>mise run example -- row.zeo</code>. A correct count gives exit status zero.</p>
-<pre><code>struct Row { width: i32, lit: bool }
+<pre><code class="language-zeo"><span class="tok-keyword">struct</span> <span class="tok-struct">Row</span> { <span class="tok-property">width</span>: <span class="tok-type">i32</span>, <span class="tok-property">lit</span>: <span class="tok-type">bool</span> }
 
-fn count(row: &amp;Row) -&gt; i32 {
-    var pixels = 0;
-    if row.lit {
-        for i in 0..row.width {
-            pixels += 1;
+<span class="tok-keyword">fn</span> <span class="tok-function">count</span>(<span class="tok-variable">row</span>: &amp;<span class="tok-struct">Row</span>) -&gt; <span class="tok-type">i32</span> {
+    <span class="tok-keyword">var</span> <span class="tok-variable">pixels</span> = <span class="tok-constant">0</span>;
+    <span class="tok-keyword">if</span> <span class="tok-variable">row</span>.<span class="tok-property">lit</span> {
+        <span class="tok-keyword">for</span> <span class="tok-variable">i</span> <span class="tok-keyword">in</span> <span class="tok-constant">0</span>..<span class="tok-variable">row</span>.<span class="tok-property">width</span> {
+            <span class="tok-variable">pixels</span> += <span class="tok-constant">1</span>;
         }
     }
-    return pixels;
+    <span class="tok-keyword">return</span> <span class="tok-variable">pixels</span>;
 }
 
-fn main() -&gt; i32 {
-    const row = Row { width: 4, lit: true };
-    if count(&amp;row) == 4 { return 0; }
-    return 1;
+<span class="tok-keyword">fn</span> <span class="tok-function">main</span>() -&gt; <span class="tok-type">i32</span> {
+    <span class="tok-keyword">const</span> <span class="tok-variable">row</span> = <span class="tok-struct">Row</span> { <span class="tok-property">width</span>: <span class="tok-constant">4</span>, <span class="tok-property">lit</span>: <span class="tok-constant">true</span> };
+    <span class="tok-keyword">if</span> <span class="tok-function">count</span>(&amp;<span class="tok-variable">row</span>) == <span class="tok-constant">4</span> { <span class="tok-keyword">return</span> <span class="tok-constant">0</span>; }
+    <span class="tok-keyword">return</span> <span class="tok-constant">1</span>;
 }</code></pre>
 <p>Read <code>row: &amp;Row</code> as &ldquo;a shared reference to a Row.&rdquo; The caller lends the row with <code>&amp;row</code>. The arrow gives the return type, a signed 32-bit integer. <code>const</code> fixes a binding, while <code>var</code> lets the counter change. The range <code>0..row.width</code> excludes its upper bound.</p>
 <h2>Propagate a failure</h2>
 <p>Suppose a read can fail with an integer error code. In <code>Result&lt;i32, i32&gt;</code> the first type describes success and the second describes failure.</p>
-<pre><code>fn read() -&gt; Result&lt;i32, i32&gt; { return Result.Err(7); }
+<pre><code class="language-zeo"><span class="tok-keyword">fn</span> <span class="tok-function">read</span>() -&gt; <span class="tok-type">Result</span>&lt;<span class="tok-type">i32</span>, <span class="tok-type">i32</span>&gt; { <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-constant">7</span>); }
 
-fn process() -&gt; Result&lt;i32, i32&gt; {
-    const value = try read();
-    return Result.Ok(value + 1);
+<span class="tok-keyword">fn</span> <span class="tok-function">process</span>() -&gt; <span class="tok-type">Result</span>&lt;<span class="tok-type">i32</span>, <span class="tok-type">i32</span>&gt; {
+    <span class="tok-keyword">const</span> value = <span class="tok-keyword">try</span> <span class="tok-function">read</span>();
+    <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(value + <span class="tok-constant">1</span>);
 }</code></pre>
 <p>Here <code>process()</code> returns <code>Result.Err(7)</code>. If the read had succeeded, <code>try</code> would have extracted the value and execution would have reached the addition.</p>
 <div class="tour-note"><strong>Results carry an obligation.</strong> Zeo checks that stored results are handled. The caller can inspect the variants with <code>match</code> or propagate the failure with <code>try</code>.</div>
 <h2>Account for a resource on every exit</h2>
 <p>Suppose a driver provides <code>acquire</code> and <code>release</code> for a handle. Here is the client side, using the fallible <code>read</code> above.</p>
-<pre><code>resource struct Handle { id: i32 }
+<pre><code class="language-zeo"><span class="tok-keyword">resource</span> <span class="tok-keyword">struct</span> <span class="tok-struct">Handle</span> { <span class="tok-property">id</span>: <span class="tok-type">i32</span> }
 
-fn sample() -&gt; Result&lt;i32, i32&gt; {
-    const handle = acquire();
-    defer release(move handle);
-    const value = try read();
-    return Result.Ok(handle.id + value);
+<span class="tok-keyword">fn</span> <span class="tok-function">sample</span>() -&gt; <span class="tok-type">Result</span>&lt;<span class="tok-type">i32</span>, <span class="tok-type">i32</span>&gt; {
+    <span class="tok-keyword">const</span> handle = <span class="tok-function">acquire</span>();
+    <span class="tok-keyword">defer</span> <span class="tok-function">release</span>(<span class="tok-keyword">move</span> handle);
+    <span class="tok-keyword">const</span> value = <span class="tok-keyword">try</span> <span class="tok-function">read</span>();
+    <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(handle.id + value);
 }</code></pre>
 <p><code>resource struct</code> makes the handle a non-copyable owner. The deferred call runs when the scope exits, so the function can still read <code>handle.id</code> before <code>move handle</code> transfers ownership to <code>release</code>.</p>
 <div class="tour-note"><strong>The compiler checks the cleanup you write.</strong> The same <code>defer</code> covers both the successful return and the early return from <code>try</code>. Remove it and Zeo rejects the function because an owned handle would leave scope unaccounted for.</div>
 <h2>Choose where an async task lives</h2>
 <p>In the repository&apos;s <a href="reference/transfer.html">task transfer example</a>, <code>work(job)</code> creates a future. These lines show how the caller starts it and retrieves the result.</p>
-<pre><code>var slot = intrinsic.task.storage(work);
-const running = intrinsic.task.start(&amp;mut slot, move future);
-return intrinsic.task.run(move running);</code></pre>
+<pre><code class="language-zeo"><span class="tok-keyword">var</span> slot = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">storage</span>(work);
+<span class="tok-keyword">const</span> running = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">start</span>(&amp;<span class="tok-keyword">mut</span> slot, <span class="tok-keyword">move</span> future);
+<span class="tok-keyword">return</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">run</span>(<span class="tok-keyword">move</span> running);</code></pre>
 <div class="tour-note"><strong>The caller supplies the task frame.</strong> <code>storage(work)</code> reserves space for this function&apos;s suspended state. <code>&amp;mut slot</code> lends that storage exclusively, while <code>move future</code> hands the future to the task. You can see where the state lives and when execution starts.</div>
 <p>Continue with the <a href="features.html">feature guide</a> for compile-time reflection and native interop, or explore the <a href="reference/language-tour.html">full language reference</a>.</p>
 </article></main>

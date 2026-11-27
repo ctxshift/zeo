@@ -10,59 +10,59 @@
 <a href="../features.html">Language features</a>
 <a href="../values.html">Core values</a></aside><article class="reference">
 <h1>scoped_tasks.zeo</h1>
-<pre><code>use intrinsic;
+<pre><code class="language-zeo"><span class="tok-keyword">use</span> <span class="tok-namespace">intrinsic</span>;
 
-resource struct File {
-    id: i32,
+<span class="tok-keyword">resource</span> <span class="tok-keyword">struct</span> <span class="tok-struct">File</span> {
+    <span class="tok-property">id</span>: <span class="tok-type">i32</span>,
 }
 
-fn close(file: File)-&gt;void {
-    unsafe {
-        intrinsic.ownership.assume_released(move file);
+<span class="tok-keyword">fn</span> <span class="tok-function">close</span>(<span class="tok-variable">file</span>: <span class="tok-struct">File</span>)-&gt;<span class="tok-type">void</span> {
+    <span class="tok-keyword">unsafe</span> {
+        <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">ownership</span>.<span class="tok-function">assume_released</span>(<span class="tok-keyword">move</span> <span class="tok-variable">file</span>);
     }
 }
 
-async fn body()-&gt;Result&lt;i32, i32&gt; {
-    return Result.Err(2);
+<span class="tok-keyword">async</span> <span class="tok-keyword">fn</span> <span class="tok-function">body</span>()-&gt;<span class="tok-type">Result</span>&lt;<span class="tok-type">i32</span>, <span class="tok-type">i32</span>&gt; {
+    <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-constant">2</span>);
 }
 
-async fn child(token: CancelToken, buffer: &amp;mut i32)-&gt;Result&lt;File, Cancelled&gt; {
-    await intrinsic.task.suspend();
-    // This simulated foreign operation finishes even after a cancellation request.
-    *buffer=40;
-    return Result.Ok(File { id: 40 });
+<span class="tok-keyword">async</span> <span class="tok-keyword">fn</span> <span class="tok-function">child</span>(<span class="tok-variable">token</span>: <span class="tok-type">CancelToken</span>, <span class="tok-variable">buffer</span>: &amp;<span class="tok-keyword">mut</span> <span class="tok-type">i32</span>)-&gt;<span class="tok-type">Result</span>&lt;<span class="tok-struct">File</span>, <span class="tok-type">Cancelled</span>&gt; {
+    <span class="tok-keyword">await</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">suspend</span>();
+    <span class="tok-comment">//</span><span class="tok-comment"> This simulated foreign operation finishes even after a cancellation request.</span>
+    *<span class="tok-variable">buffer</span>=<span class="tok-constant">40</span>;
+    <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-struct">File</span> { <span class="tok-property">id</span>: <span class="tok-constant">40</span> });
 }
 
-async fn scoped(buffer: &amp;mut i32)-&gt;i32 {
-    const source=intrinsic.cancel.source();
-    const outcomes=await intrinsic.task.scoped(body(), child(intrinsic.cancel.token(&amp;source), &amp;mut *buffer), &amp;source);
-    var result=0;
-    match outcomes.0 {
-        Result.Ok(value)=&gt; { result=value; }
-        Result.Err(error)=&gt; { result=error; }
+<span class="tok-keyword">async</span> <span class="tok-keyword">fn</span> <span class="tok-function">scoped</span>(<span class="tok-variable">buffer</span>: &amp;<span class="tok-keyword">mut</span> <span class="tok-type">i32</span>)-&gt;<span class="tok-type">i32</span> {
+    <span class="tok-keyword">const</span> <span class="tok-variable">source</span>=<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">cancel</span>.<span class="tok-function">source</span>();
+    <span class="tok-keyword">const</span> <span class="tok-variable">outcomes</span>=<span class="tok-keyword">await</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">scoped</span>(<span class="tok-function">body</span>(), <span class="tok-function">child</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">cancel</span>.<span class="tok-function">token</span>(&amp;<span class="tok-variable">source</span>), &amp;<span class="tok-keyword">mut</span> *<span class="tok-variable">buffer</span>), &amp;<span class="tok-variable">source</span>);
+    <span class="tok-keyword">var</span> <span class="tok-variable">result</span>=<span class="tok-constant">0</span>;
+    <span class="tok-keyword">match</span> <span class="tok-variable">outcomes</span>.<span class="tok-constant">0</span> {
+        <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-variable">value</span>)=&gt; { <span class="tok-variable">result</span>=<span class="tok-variable">value</span>; }
+        <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-variable">error</span>)=&gt; { <span class="tok-variable">result</span>=<span class="tok-variable">error</span>; }
     }
-    match move outcomes.1 {
-        Result.Ok(file)=&gt; {
-            result=result+file.id;
-            close(move file);
+    <span class="tok-keyword">match</span> <span class="tok-keyword">move</span> <span class="tok-variable">outcomes</span>.<span class="tok-constant">1</span> {
+        <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-variable">file</span>)=&gt; {
+            <span class="tok-variable">result</span>=<span class="tok-variable">result</span>+<span class="tok-variable">file</span>.<span class="tok-property">id</span>;
+            <span class="tok-function">close</span>(<span class="tok-keyword">move</span> <span class="tok-variable">file</span>);
         }
-        Result.Err(error)=&gt; { result=1; }
+        <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-variable">error</span>)=&gt; { <span class="tok-variable">result</span>=<span class="tok-constant">1</span>; }
     }
-    if !intrinsic.cancel.requested(intrinsic.cancel.token(&amp;source)) {
-        return 3;
+    <span class="tok-keyword">if</span> !<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">cancel</span>.<span class="tok-function">requested</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">cancel</span>.<span class="tok-function">token</span>(&amp;<span class="tok-variable">source</span>)) {
+        <span class="tok-keyword">return</span> <span class="tok-constant">3</span>;
     }
-    return result;
+    <span class="tok-keyword">return</span> <span class="tok-variable">result</span>;
 }
 
-fn main()-&gt;i32 {
-    var buffer=0;
-    var slot=intrinsic.task.storage(scoped);
-    const running=intrinsic.task.start(&amp;mut slot, scoped(&amp;mut buffer));
-    const value=intrinsic.task.run(move running);
-    if buffer!=40 {
-        return 4;
+<span class="tok-keyword">fn</span> <span class="tok-function">main</span>()-&gt;<span class="tok-type">i32</span> {
+    <span class="tok-keyword">var</span> <span class="tok-variable">buffer</span>=<span class="tok-constant">0</span>;
+    <span class="tok-keyword">var</span> <span class="tok-variable">slot</span>=<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">storage</span>(scoped);
+    <span class="tok-keyword">const</span> <span class="tok-variable">running</span>=<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">start</span>(&amp;<span class="tok-keyword">mut</span> <span class="tok-variable">slot</span>, <span class="tok-function">scoped</span>(&amp;<span class="tok-keyword">mut</span> <span class="tok-variable">buffer</span>));
+    <span class="tok-keyword">const</span> <span class="tok-variable">value</span>=<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">run</span>(<span class="tok-keyword">move</span> <span class="tok-variable">running</span>);
+    <span class="tok-keyword">if</span> <span class="tok-variable">buffer</span>!=<span class="tok-constant">40</span> {
+        <span class="tok-keyword">return</span> <span class="tok-constant">4</span>;
     }
-    return value;
+    <span class="tok-keyword">return</span> <span class="tok-variable">value</span>;
 }
 </code></pre>
 </article></main><footer><a class="brand" href="../index.html">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

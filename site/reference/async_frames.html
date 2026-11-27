@@ -10,33 +10,33 @@
 <a href="../features.html">Language features</a>
 <a href="../values.html">Core values</a></aside><article class="reference">
 <h1>async_frames.zeo</h1>
-<pre><code>use intrinsic;
+<pre><code class="language-zeo"><span class="tok-keyword">use</span> <span class="tok-namespace">intrinsic</span>;
 
-async fn child(value: &amp;i32) -&gt; i32 {
-    await intrinsic.task.suspend();
-    return *value + 1;
+<span class="tok-keyword">async</span> <span class="tok-keyword">fn</span> <span class="tok-function">child</span>(<span class="tok-variable">value</span>: &amp;<span class="tok-type">i32</span>) -&gt; <span class="tok-type">i32</span> {
+    <span class="tok-keyword">await</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">suspend</span>();
+    <span class="tok-keyword">return</span> *<span class="tok-variable">value</span> + <span class="tok-constant">1</span>;
 }
 
-async fn work(value: i32) -&gt; i32 {
-    const base = value;
-    const borrowed = &amp;base;
-    const result = await child(borrowed);
-    await intrinsic.task.suspend();
-    return result + 1;
+<span class="tok-keyword">async</span> <span class="tok-keyword">fn</span> <span class="tok-function">work</span>(<span class="tok-variable">value</span>: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">i32</span> {
+    <span class="tok-keyword">const</span> <span class="tok-variable">base</span> = <span class="tok-variable">value</span>;
+    <span class="tok-keyword">const</span> <span class="tok-variable">borrowed</span> = &amp;<span class="tok-variable">base</span>;
+    <span class="tok-keyword">const</span> <span class="tok-variable">result</span> = <span class="tok-keyword">await</span> <span class="tok-function">child</span>(<span class="tok-variable">borrowed</span>);
+    <span class="tok-keyword">await</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">suspend</span>();
+    <span class="tok-keyword">return</span> <span class="tok-variable">result</span> + <span class="tok-constant">1</span>;
 }
 
-fn main() -&gt; i32 {
-    const future = work(40);
-    const moved = move future;
-    var storage = intrinsic.task.storage(work);
-    const running = intrinsic.task.start(&amp;mut storage, move moved);
-    if intrinsic.task.poll(&amp;running) {
-        return intrinsic.task.run(move running) - 1;
+<span class="tok-keyword">fn</span> <span class="tok-function">main</span>() -&gt; <span class="tok-type">i32</span> {
+    <span class="tok-keyword">const</span> <span class="tok-variable">future</span> = <span class="tok-function">work</span>(<span class="tok-constant">40</span>);
+    <span class="tok-keyword">const</span> <span class="tok-variable">moved</span> = <span class="tok-keyword">move</span> <span class="tok-variable">future</span>;
+    <span class="tok-keyword">var</span> <span class="tok-variable">storage</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">storage</span>(work);
+    <span class="tok-keyword">const</span> <span class="tok-variable">running</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">start</span>(&amp;<span class="tok-keyword">mut</span> <span class="tok-variable">storage</span>, <span class="tok-keyword">move</span> <span class="tok-variable">moved</span>);
+    <span class="tok-keyword">if</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">poll</span>(&amp;<span class="tok-variable">running</span>) {
+        <span class="tok-keyword">return</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">run</span>(<span class="tok-keyword">move</span> <span class="tok-variable">running</span>) - <span class="tok-constant">1</span>;
     }
-    if intrinsic.task.poll(&amp;running) {
-        return intrinsic.task.run(move running) - 2;
+    <span class="tok-keyword">if</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">poll</span>(&amp;<span class="tok-variable">running</span>) {
+        <span class="tok-keyword">return</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">run</span>(<span class="tok-keyword">move</span> <span class="tok-variable">running</span>) - <span class="tok-constant">2</span>;
     }
-    return intrinsic.task.run(move running);
+    <span class="tok-keyword">return</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">run</span>(<span class="tok-keyword">move</span> <span class="tok-variable">running</span>);
 }
 </code></pre>
 </article></main><footer><a class="brand" href="../index.html">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

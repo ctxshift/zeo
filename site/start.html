@@ -7,13 +7,13 @@
 cd zeo
 mise trust
 mise install rust
-mise run example -- examples/rectangle.zeo</code></pre><p>The first run builds the compiler. This example checks the area of a rectangle and returns exit status zero when the check succeeds.</p><pre><code>fn area(width: i32, height: i32) -> i32 {
-    return width * height;
+mise run example -- examples/rectangle.zeo</code></pre><p>The first run builds the compiler. This example checks the area of a rectangle and returns exit status zero when the check succeeds.</p><pre><code class="language-zeo"><span class="tok-keyword">fn</span> <span class="tok-function">area</span>(<span class="tok-variable">width</span>: <span class="tok-type">i32</span>, <span class="tok-variable">height</span>: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">i32</span> {
+    <span class="tok-keyword">return</span> <span class="tok-variable">width</span> * <span class="tok-variable">height</span>;
 }
 
-fn main() -> i32 {
-    if area(6, 7) == 42 { return 0; }
-    return 1;
+<span class="tok-keyword">fn</span> <span class="tok-function">main</span>() -&gt; <span class="tok-type">i32</span> {
+    <span class="tok-keyword">if</span> <span class="tok-function">area</span>(<span class="tok-constant">6</span>, <span class="tok-constant">7</span>) == <span class="tok-constant">42</span> { <span class="tok-keyword">return</span> <span class="tok-constant">0</span>; }
+    <span class="tok-keyword">return</span> <span class="tok-constant">1</span>;
 }</code></pre>
 <h2>Create a project</h2><p>From the checkout, run <code>mise run build:release</code> and add its <code>target/release</code> directory to your PATH. Then create a project and fetch its declared standard library dependency.</p><pre><code>zeo init hello
 cd hello

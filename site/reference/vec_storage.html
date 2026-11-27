@@ -10,83 +10,83 @@
 <a href="../features.html">Language features</a>
 <a href="../values.html">Core values</a></aside><article class="reference">
 <h1>vec_storage.zeo</h1>
-<pre><code>use intrinsic;
-// A growable Vec&lt;T&gt; policy in Zeo over compiler-owned typed slots.
-struct Vec&lt;T&gt; {
-    storage: VectorStorage&lt;T&gt;,
+<pre><code class="language-zeo"><span class="tok-keyword">use</span> <span class="tok-namespace">intrinsic</span>;
+<span class="tok-comment">//</span><span class="tok-comment"> A growable Vec&lt;T&gt; policy in Zeo over compiler-owned typed slots.</span>
+<span class="tok-keyword">struct</span> <span class="tok-struct">Vec</span>&lt;<span class="tok-type">T</span>&gt; {
+    <span class="tok-property">storage</span>: <span class="tok-type">VectorStorage</span>&lt;<span class="tok-type">T</span>&gt;,
 }
 
-fn init&lt;&#x27;a, T&gt;(heap: &amp;&#x27;a HeapAllocator) -&gt; Result&lt;Vec&lt;T&gt;, AllocError&gt; {
-    var slots: VectorStorage&lt;T&gt; = try intrinsic.storage.heap(heap, 0);
-    return Result.Ok(Vec::&lt;T&gt; { storage: move slots });
+<span class="tok-keyword">fn</span> <span class="tok-function">init</span>&lt;'a, <span class="tok-type">T</span>&gt;(<span class="tok-variable">heap</span>: &amp;'a <span class="tok-type">HeapAllocator</span>) -&gt; <span class="tok-type">Result</span>&lt;<span class="tok-struct">Vec</span>&lt;<span class="tok-type">T</span>&gt;, <span class="tok-type">AllocError</span>&gt; {
+    <span class="tok-keyword">var</span> <span class="tok-variable">slots</span>: <span class="tok-type">VectorStorage</span>&lt;<span class="tok-type">T</span>&gt; = <span class="tok-keyword">try</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">storage</span>.<span class="tok-function">heap</span>(<span class="tok-variable">heap</span>, <span class="tok-constant">0</span>);
+    <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-struct">Vec</span>::&lt;<span class="tok-type">T</span>&gt; { <span class="tok-property">storage</span>: <span class="tok-keyword">move</span> <span class="tok-variable">slots</span> });
 }
 
-fn push&lt;T&gt;(vec: &amp;mut Vec&lt;T&gt;, value: T) -&gt; Result&lt;void, T&gt; {
-    const length = intrinsic.storage.len(&amp;(*vec).storage);
-    const capacity = intrinsic.storage.capacity(&amp;(*vec).storage);
-    if length == capacity {
-        var next = capacity;
-        if capacity == 0 {
-            next = 1;
-        } else {
-            next = capacity + capacity;
+<span class="tok-keyword">fn</span> <span class="tok-function">push</span>&lt;<span class="tok-type">T</span>&gt;(<span class="tok-variable">vec</span>: &amp;<span class="tok-keyword">mut</span> <span class="tok-struct">Vec</span>&lt;<span class="tok-type">T</span>&gt;, <span class="tok-variable">value</span>: <span class="tok-type">T</span>) -&gt; <span class="tok-type">Result</span>&lt;<span class="tok-type">void</span>, <span class="tok-type">T</span>&gt; {
+    <span class="tok-keyword">const</span> <span class="tok-variable">length</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">storage</span>.<span class="tok-function">len</span>(&amp;(*<span class="tok-variable">vec</span>).<span class="tok-property">storage</span>);
+    <span class="tok-keyword">const</span> <span class="tok-variable">capacity</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">storage</span>.<span class="tok-function">capacity</span>(&amp;(*<span class="tok-variable">vec</span>).<span class="tok-property">storage</span>);
+    <span class="tok-keyword">if</span> <span class="tok-variable">length</span> == <span class="tok-variable">capacity</span> {
+        <span class="tok-keyword">var</span> <span class="tok-variable">next</span> = <span class="tok-variable">capacity</span>;
+        <span class="tok-keyword">if</span> <span class="tok-variable">capacity</span> == <span class="tok-constant">0</span> {
+            <span class="tok-variable">next</span> = <span class="tok-constant">1</span>;
+        } <span class="tok-keyword">else</span> {
+            <span class="tok-variable">next</span> = <span class="tok-variable">capacity</span> + <span class="tok-variable">capacity</span>;
         }
-        match intrinsic.storage.grow(&amp;mut (*vec).storage, next) {
-            Result.Ok =&gt; {
+        <span class="tok-keyword">match</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">storage</span>.<span class="tok-function">grow</span>(&amp;<span class="tok-keyword">mut</span> (*<span class="tok-variable">vec</span>).<span class="tok-property">storage</span>, <span class="tok-variable">next</span>) {
+            <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span> =&gt; {
             }
-            Result.Err(error) =&gt; { return Result.Err(move value); }
+            <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-variable">error</span>) =&gt; { <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-keyword">move</span> <span class="tok-variable">value</span>); }
         }
     }
-    return intrinsic.storage.push(&amp;mut (*vec).storage, move value);
+    <span class="tok-keyword">return</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">storage</span>.<span class="tok-function">push</span>(&amp;<span class="tok-keyword">mut</span> (*<span class="tok-variable">vec</span>).<span class="tok-property">storage</span>, <span class="tok-keyword">move</span> <span class="tok-variable">value</span>);
 }
 
-fn pop&lt;T&gt;(vec: &amp;mut Vec&lt;T&gt;) -&gt; Option&lt;T&gt; {
-    return intrinsic.storage.pop(&amp;mut (*vec).storage);
+<span class="tok-keyword">fn</span> <span class="tok-function">pop</span>&lt;<span class="tok-type">T</span>&gt;(<span class="tok-variable">vec</span>: &amp;<span class="tok-keyword">mut</span> <span class="tok-struct">Vec</span>&lt;<span class="tok-type">T</span>&gt;) -&gt; <span class="tok-type">Option</span>&lt;<span class="tok-type">T</span>&gt; {
+    <span class="tok-keyword">return</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">storage</span>.<span class="tok-function">pop</span>(&amp;<span class="tok-keyword">mut</span> (*<span class="tok-variable">vec</span>).<span class="tok-property">storage</span>);
 }
 
-fn end&lt;T&gt;(vec: Vec&lt;T&gt;) -&gt; void {
-    intrinsic.storage.end(move vec.storage);
+<span class="tok-keyword">fn</span> <span class="tok-function">end</span>&lt;<span class="tok-type">T</span>&gt;(<span class="tok-variable">vec</span>: <span class="tok-struct">Vec</span>&lt;<span class="tok-type">T</span>&gt;) -&gt; <span class="tok-type">void</span> {
+    <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">storage</span>.<span class="tok-function">end</span>(<span class="tok-keyword">move</span> <span class="tok-variable">vec</span>.<span class="tok-property">storage</span>);
 }
 
-fn work() -&gt; Result&lt;i32, AllocError&gt; {
-    var heap = intrinsic.mem.heap();
-    defer intrinsic.mem.end(move heap);
-    var values = try init::&lt;i32&gt;(&amp;heap);
-    defer end::&lt;i32&gt;(move values);
-    match push::&lt;i32&gt;(&amp;mut values, 20) {
-        Result.Ok =&gt; {
+<span class="tok-keyword">fn</span> <span class="tok-function">work</span>() -&gt; <span class="tok-type">Result</span>&lt;<span class="tok-type">i32</span>, <span class="tok-type">AllocError</span>&gt; {
+    <span class="tok-keyword">var</span> <span class="tok-variable">heap</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">heap</span>();
+    <span class="tok-keyword">defer</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">end</span>(<span class="tok-keyword">move</span> <span class="tok-variable">heap</span>);
+    <span class="tok-keyword">var</span> <span class="tok-variable">values</span> = <span class="tok-keyword">try</span> <span class="tok-function">init</span>::&lt;<span class="tok-type">i32</span>&gt;(&amp;<span class="tok-variable">heap</span>);
+    <span class="tok-keyword">defer</span> <span class="tok-function">end</span>::&lt;<span class="tok-type">i32</span>&gt;(<span class="tok-keyword">move</span> <span class="tok-variable">values</span>);
+    <span class="tok-keyword">match</span> <span class="tok-function">push</span>::&lt;<span class="tok-type">i32</span>&gt;(&amp;<span class="tok-keyword">mut</span> <span class="tok-variable">values</span>, <span class="tok-constant">20</span>) {
+        <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span> =&gt; {
         }
-        Result.Err(value) =&gt; { return Result.Ok(value); }
+        <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-variable">value</span>) =&gt; { <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-variable">value</span>); }
     }
-    match push::&lt;i32&gt;(&amp;mut values, 22) {
-        Result.Ok =&gt; {
+    <span class="tok-keyword">match</span> <span class="tok-function">push</span>::&lt;<span class="tok-type">i32</span>&gt;(&amp;<span class="tok-keyword">mut</span> <span class="tok-variable">values</span>, <span class="tok-constant">22</span>) {
+        <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span> =&gt; {
         }
-        Result.Err(value) =&gt; {
-            match pop::&lt;i32&gt;(&amp;mut values) {
-                Option.Some(previous) =&gt; {
+        <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-variable">value</span>) =&gt; {
+            <span class="tok-keyword">match</span> <span class="tok-function">pop</span>::&lt;<span class="tok-type">i32</span>&gt;(&amp;<span class="tok-keyword">mut</span> <span class="tok-variable">values</span>) {
+                <span class="tok-type">Option</span>.<span class="tok-constant">Some</span>(<span class="tok-variable">previous</span>) =&gt; {
                 }
-                Option.None =&gt; {
+                <span class="tok-type">Option</span>.<span class="tok-constant">None</span> =&gt; {
                 }
             }
-            return Result.Ok(value);
+            <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-variable">value</span>);
         }
     }
-    var answer = 0;
-    match pop::&lt;i32&gt;(&amp;mut values) {
-        Option.Some(value) =&gt; { answer = value; }
-        Option.None =&gt; { return Result.Ok(1); }
+    <span class="tok-keyword">var</span> <span class="tok-variable">answer</span> = <span class="tok-constant">0</span>;
+    <span class="tok-keyword">match</span> <span class="tok-function">pop</span>::&lt;<span class="tok-type">i32</span>&gt;(&amp;<span class="tok-keyword">mut</span> <span class="tok-variable">values</span>) {
+        <span class="tok-type">Option</span>.<span class="tok-constant">Some</span>(<span class="tok-variable">value</span>) =&gt; { <span class="tok-variable">answer</span> = <span class="tok-variable">value</span>; }
+        <span class="tok-type">Option</span>.<span class="tok-constant">None</span> =&gt; { <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-constant">1</span>); }
     }
-    match pop::&lt;i32&gt;(&amp;mut values) {
-        Option.Some(value) =&gt; { answer = answer + value; }
-        Option.None =&gt; { return Result.Ok(2); }
+    <span class="tok-keyword">match</span> <span class="tok-function">pop</span>::&lt;<span class="tok-type">i32</span>&gt;(&amp;<span class="tok-keyword">mut</span> <span class="tok-variable">values</span>) {
+        <span class="tok-type">Option</span>.<span class="tok-constant">Some</span>(<span class="tok-variable">value</span>) =&gt; { <span class="tok-variable">answer</span> = <span class="tok-variable">answer</span> + <span class="tok-variable">value</span>; }
+        <span class="tok-type">Option</span>.<span class="tok-constant">None</span> =&gt; { <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-constant">2</span>); }
     }
-    return Result.Ok(answer);
+    <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-variable">answer</span>);
 }
 
-fn main() -&gt; i32 {
-    match work() {
-        Result.Ok(value) =&gt; { return value; }
-        Result.Err(error) =&gt; { return 3; }
+<span class="tok-keyword">fn</span> <span class="tok-function">main</span>() -&gt; <span class="tok-type">i32</span> {
+    <span class="tok-keyword">match</span> <span class="tok-function">work</span>() {
+        <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-variable">value</span>) =&gt; { <span class="tok-keyword">return</span> <span class="tok-variable">value</span>; }
+        <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-variable">error</span>) =&gt; { <span class="tok-keyword">return</span> <span class="tok-constant">3</span>; }
     }
 }
 

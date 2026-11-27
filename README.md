@@ -4,8 +4,12 @@ Zeo is a systems programming language with checked references, explicit resource
 
 Open [the language website](site/index.html) locally to browse the feature guide, getting-started instructions, and core values. The static site lives in `site/` and requires no build step.
 
-After editing a guide or example included in the site's reference pages, run
-`uv run scripts/build-site-reference.py` to refresh the checked-in HTML.
+To refresh the site after editing a guide or example, install the editor's
+locked dependencies with `npm ci --prefix editors/vscode`, then run
+`uv run scripts/build-site-reference.py` with Node and Cargo on PATH.
+Mark Zeo examples with a `zeo` Markdown fence or a `language-zeo` class on
+the HTML code block. The generator uses the editor grammar and the local
+`zeo-lsp` to embed highlighted code in the static pages.
 
 ## Quickstart
 

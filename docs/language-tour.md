@@ -63,7 +63,7 @@ nearest/ties-even; unannotated floating literals default to `f64`. Finite litera
 outside the destination range are rejected, even if rounding would produce the
 largest finite value. Typed numeric values do not convert implicitly.
 
-```text
+```zeo
 fn main() -> i32 {
     const a: f32 = 1.00000011920928955078125;
     const b: f32 = 0.99999988079071044921875;
@@ -100,7 +100,7 @@ these floating-point rules.
 
 Conversions name the destination type and never silently narrow a typed value:
 
-```text
+```zeo
 const n: i64 = 300;
 const checked = std.num.exact(u8, n);       // Option.None
 const fallback: u8 = std.num.value_or(checked, 0);
@@ -166,7 +166,7 @@ Wrapping discards overflowing high bits; saturating clamps to the appropriate
 bound. Both still panic on zero divisors and invalid shift counts. Checked
 operations return `Option<T>`, including for these errors:
 
-```text
+```zeo
 const result: Option<i32> = std.num.checked_add(value, 1);
 if std.num.is_ok(result) { return std.num.value_or(result, 0); }
 return 0;
@@ -191,7 +191,7 @@ non-resource subset. Structs and enums owned by the current package can also
 define associated functions and receiver methods in inherent `impl Type { ... }`
 blocks. They can nest, pass to functions, and return by value:
 
-```text
+```zeo
 struct Point { x: i32, y: i32 }
 struct Port(u16);
 fn main() -> i32 {
@@ -250,7 +250,7 @@ validated at their logical integer width before conversion to the C index type.
 Enums have unit, positional, or named payload variants. Construct only the
 selected payload and inspect it through a `match` statement or expression:
 
-```text
+```zeo
 enum Reading { Missing, Number(i32), Point { x: i32, y: i32 } }
 fn read(value: Reading) -> i32 {
     return match value {
@@ -305,7 +305,7 @@ constructor that has not yet completed; bind and handle that value explicitly.
 The bootstrap conservatively requires newly stored results to be handled before
 a loop repeats; an explicit `break` can carry a result to the code after the loop.
 
-```text
+```zeo
 fn read() -> Result<i32, i32> { return Result.Err(7); }
 fn process() -> Result<i32, i32> {
     const value = try read();
@@ -349,7 +349,7 @@ Option, and Result containing owners inherit cleanup obligations. Every normal
 exit, including a typed error return, must release, transfer, or explicitly leak
 each initialized owner. The compiler inserts no destructor.
 
-```text
+```zeo
 resource struct Handle { id: i32 }
 fn acquire() -> Handle { return Handle { id: 1 }; }
 fn transfer(handle: Handle) -> Handle { return move handle; }
@@ -416,7 +416,7 @@ call argument to a parameter expecting `&mut T`, the compiler automatically
 reborrows it (`&mut *arg`), preserving all aliasing and borrow checks. A
 `const` reference binding may still mutate its pointee when its type is `&mut T`.
 
-```text
+```zeo
 fn choose<'a>(left: &'a i32, right: &'a i32, take_left: bool) -> &'a i32 {
     if take_left { return left; }
     return right;

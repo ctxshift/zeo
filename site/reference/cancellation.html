@@ -10,58 +10,58 @@
 <a href="../features.html">Language features</a>
 <a href="../values.html">Core values</a></aside><article class="reference">
 <h1>cancellation.zeo</h1>
-<pre><code>use intrinsic;
+<pre><code class="language-zeo"><span class="tok-keyword">use</span> <span class="tok-namespace">intrinsic</span>;
 
-resource struct File {
-    id: i32,
+<span class="tok-keyword">resource</span> <span class="tok-keyword">struct</span> <span class="tok-struct">File</span> {
+    <span class="tok-property">id</span>: <span class="tok-type">i32</span>,
 }
 
-fn close(file: File)-&gt;void {
-    unsafe {
-        intrinsic.ownership.assume_released(move file);
+<span class="tok-keyword">fn</span> <span class="tok-function">close</span>(<span class="tok-variable">file</span>: <span class="tok-struct">File</span>)-&gt;<span class="tok-type">void</span> {
+    <span class="tok-keyword">unsafe</span> {
+        <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">ownership</span>.<span class="tok-function">assume_released</span>(<span class="tok-keyword">move</span> <span class="tok-variable">file</span>);
     }
 }
 
-async fn shutdown(token: CancelToken, count: &amp;mut i32)-&gt;void {
-    await intrinsic.task.suspend();
-    match intrinsic.cancel.check(token) {
-        Result.Ok =&gt; { *count=*count+1; }
-        Result.Err(error) =&gt; { *count=0; }
+<span class="tok-keyword">async</span> <span class="tok-keyword">fn</span> <span class="tok-function">shutdown</span>(<span class="tok-variable">token</span>: <span class="tok-type">CancelToken</span>, <span class="tok-variable">count</span>: &amp;<span class="tok-keyword">mut</span> <span class="tok-type">i32</span>)-&gt;<span class="tok-type">void</span> {
+    <span class="tok-keyword">await</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">suspend</span>();
+    <span class="tok-keyword">match</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">cancel</span>.<span class="tok-function">check</span>(<span class="tok-variable">token</span>) {
+        <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span> =&gt; { *<span class="tok-variable">count</span>=*<span class="tok-variable">count</span>+<span class="tok-constant">1</span>; }
+        <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-variable">error</span>) =&gt; { *<span class="tok-variable">count</span>=<span class="tok-constant">0</span>; }
     }
 }
 
-async fn work(token: CancelToken, count: &amp;mut i32)-&gt;Result&lt;File, Cancelled&gt; {
-    const file=File { id: 42 };
-    match intrinsic.cancel.check(token) {
-        Result.Err(error) =&gt; {
-            await shutdown(intrinsic.cancel.shield(token), &amp;mut *count);
-            close(move file);
-            return Result.Err(error);
+<span class="tok-keyword">async</span> <span class="tok-keyword">fn</span> <span class="tok-function">work</span>(<span class="tok-variable">token</span>: <span class="tok-type">CancelToken</span>, <span class="tok-variable">count</span>: &amp;<span class="tok-keyword">mut</span> <span class="tok-type">i32</span>)-&gt;<span class="tok-type">Result</span>&lt;<span class="tok-struct">File</span>, <span class="tok-type">Cancelled</span>&gt; {
+    <span class="tok-keyword">const</span> <span class="tok-variable">file</span>=<span class="tok-struct">File</span> { <span class="tok-property">id</span>: <span class="tok-constant">42</span> };
+    <span class="tok-keyword">match</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">cancel</span>.<span class="tok-function">check</span>(<span class="tok-variable">token</span>) {
+        <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-variable">error</span>) =&gt; {
+            <span class="tok-keyword">await</span> <span class="tok-function">shutdown</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">cancel</span>.<span class="tok-function">shield</span>(<span class="tok-variable">token</span>), &amp;<span class="tok-keyword">mut</span> *<span class="tok-variable">count</span>);
+            <span class="tok-function">close</span>(<span class="tok-keyword">move</span> <span class="tok-variable">file</span>);
+            <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-variable">error</span>);
         }
-        Result.Ok =&gt; { return Result.Ok(move file); }
+        <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span> =&gt; { <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-keyword">move</span> <span class="tok-variable">file</span>); }
     }
 }
 
-fn main()-&gt;i32 {
-    const source=intrinsic.cancel.source();
-    const token=intrinsic.cancel.token(&amp;source);
-    var count=41;
-    const future=work(token, &amp;mut count);
-    var slot=intrinsic.task.storage(work);
-    const running=intrinsic.task.start(&amp;mut slot, move future);
-    intrinsic.cancel.request(&amp;source);
-    match intrinsic.task.run(move running) {
-        Result.Ok(file) =&gt; {
-            close(move file);
-            return 1;
+<span class="tok-keyword">fn</span> <span class="tok-function">main</span>()-&gt;<span class="tok-type">i32</span> {
+    <span class="tok-keyword">const</span> <span class="tok-variable">source</span>=<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">cancel</span>.<span class="tok-function">source</span>();
+    <span class="tok-keyword">const</span> <span class="tok-variable">token</span>=<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">cancel</span>.<span class="tok-function">token</span>(&amp;<span class="tok-variable">source</span>);
+    <span class="tok-keyword">var</span> <span class="tok-variable">count</span>=<span class="tok-constant">41</span>;
+    <span class="tok-keyword">const</span> <span class="tok-variable">future</span>=<span class="tok-function">work</span>(<span class="tok-variable">token</span>, &amp;<span class="tok-keyword">mut</span> <span class="tok-variable">count</span>);
+    <span class="tok-keyword">var</span> <span class="tok-variable">slot</span>=<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">storage</span>(work);
+    <span class="tok-keyword">const</span> <span class="tok-variable">running</span>=<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">start</span>(&amp;<span class="tok-keyword">mut</span> <span class="tok-variable">slot</span>, <span class="tok-keyword">move</span> <span class="tok-variable">future</span>);
+    <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">cancel</span>.<span class="tok-function">request</span>(&amp;<span class="tok-variable">source</span>);
+    <span class="tok-keyword">match</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">run</span>(<span class="tok-keyword">move</span> <span class="tok-variable">running</span>) {
+        <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-variable">file</span>) =&gt; {
+            <span class="tok-function">close</span>(<span class="tok-keyword">move</span> <span class="tok-variable">file</span>);
+            <span class="tok-keyword">return</span> <span class="tok-constant">1</span>;
         }
-        Result.Err(error) =&gt; {
-            if !intrinsic.cancel.requested(token) {
-                return 2;
+        <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-variable">error</span>) =&gt; {
+            <span class="tok-keyword">if</span> !<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">cancel</span>.<span class="tok-function">requested</span>(<span class="tok-variable">token</span>) {
+                <span class="tok-keyword">return</span> <span class="tok-constant">2</span>;
             }
-            match intrinsic.cancel.check(token) {
-                Result.Ok =&gt; { return 3; }
-                Result.Err(pending) =&gt; { return count; }
+            <span class="tok-keyword">match</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">cancel</span>.<span class="tok-function">check</span>(<span class="tok-variable">token</span>) {
+                <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span> =&gt; { <span class="tok-keyword">return</span> <span class="tok-constant">3</span>; }
+                <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-variable">pending</span>) =&gt; { <span class="tok-keyword">return</span> <span class="tok-variable">count</span>; }
             }
         }
     }

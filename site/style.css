@@ -86,3 +86,10 @@ pre { background:#1c2424; color:#ebece1; padding:20px; border-radius:6px; overfl
 .reference th,.reference td { text-align:left; vertical-align:top; border-bottom:1px solid var(--line); padding:8px 12px }
 .reference { min-width:0; overflow-wrap:anywhere }
 .reference h3 { margin-top:24px }
+.tok-keyword { color:#ffac84 }
+.tok-comment { color:#a4b1ae; font-style:italic }
+.tok-string,.tok-constant { color:#c6d891 }
+.tok-type,.tok-struct,.tok-enum,.tok-interface { color:#87d9c6 }
+.tok-function { color:#f2d391 }
+.tok-property,.tok-variable { color:#b9daef }
+.tok-namespace { color:#cfbcef }

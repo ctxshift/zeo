@@ -12,18 +12,18 @@
 <h1 id="caller-owned-async-tasks">Caller-owned async tasks</h1>
 <p><code>async fn</code> constructs an unstarted task value. Calls do not execute its body.
 The application supplies storage and chooses when to poll or run it:</p>
-<pre><code class="language-zeo">use intrinsic;
+<pre><code class="language-zeo"><span class="tok-keyword">use</span> <span class="tok-namespace">intrinsic</span>;
 
-async fn answer(base: i32) -&gt; i32 {
-    await intrinsic.task.suspend();
-    return base + 2;
+<span class="tok-keyword">async</span> <span class="tok-keyword">fn</span> <span class="tok-function">answer</span>(<span class="tok-variable">base</span>: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">i32</span> {
+    <span class="tok-keyword">await</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">suspend</span>();
+    <span class="tok-keyword">return</span> <span class="tok-variable">base</span> + <span class="tok-constant">2</span>;
 }
-fn main() -&gt; i32 {
-    const pending = answer(40);
-    const moved = move pending;
-    var storage = intrinsic.task.storage(answer);
-    const running = intrinsic.task.start(&amp;mut storage, move moved);
-    return intrinsic.task.run(move running);
+<span class="tok-keyword">fn</span> <span class="tok-function">main</span>() -&gt; <span class="tok-type">i32</span> {
+    <span class="tok-keyword">const</span> <span class="tok-variable">pending</span> = <span class="tok-function">answer</span>(<span class="tok-constant">40</span>);
+    <span class="tok-keyword">const</span> <span class="tok-variable">moved</span> = <span class="tok-keyword">move</span> <span class="tok-variable">pending</span>;
+    <span class="tok-keyword">var</span> <span class="tok-variable">storage</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">storage</span>(answer);
+    <span class="tok-keyword">const</span> <span class="tok-variable">running</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">start</span>(&amp;<span class="tok-keyword">mut</span> <span class="tok-variable">storage</span>, <span class="tok-keyword">move</span> <span class="tok-variable">moved</span>);
+    <span class="tok-keyword">return</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">run</span>(<span class="tok-keyword">move</span> <span class="tok-variable">running</span>);
 }
 </code></pre>
 <p><code>intrinsic.task.start</code> transfers captures into the supplied storage and returns a running
@@ -39,14 +39,14 @@ uses the built-in <code>AsyncTask</code> bound and its <code>T.Output</code> typ
 derives caller-owned storage from <code>&amp;name</code> of an unstarted task. When a driver
 must create the task after opening borrowed state, <code>intrinsic.task.create</code> takes an
 explicit expected <code>Task&lt;function&gt;</code> type and the function's arguments:</p>
-<pre><code class="language-zeo">fn drive&lt;T: AsyncTask&gt;() -&gt; T.Output {
-    const state = open_state();
-    const pending: T = intrinsic.task.create(&amp;state);
-    var storage = intrinsic.task.storage_for(&amp;pending);
-    const running = intrinsic.task.start(&amp;mut storage, move pending);
-    const output = intrinsic.task.run(move running);
-    close_state(move state);
-    return move output;
+<pre><code class="language-zeo"><span class="tok-keyword">fn</span> <span class="tok-function">drive</span>&lt;<span class="tok-type">T</span>: <span class="tok-type">AsyncTask</span>&gt;() -&gt; T.Output {
+    <span class="tok-keyword">const</span> state = <span class="tok-function">open_state</span>();
+    <span class="tok-keyword">const</span> pending: <span class="tok-type">T</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">create</span>(&amp;state);
+    <span class="tok-keyword">var</span> storage = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">storage_for</span>(&amp;pending);
+    <span class="tok-keyword">const</span> running = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">start</span>(&amp;<span class="tok-keyword">mut</span> storage, <span class="tok-keyword">move</span> pending);
+    <span class="tok-keyword">const</span> output = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">run</span>(<span class="tok-keyword">move</span> running);
+    <span class="tok-function">close_state</span>(<span class="tok-keyword">move</span> state);
+    <span class="tok-keyword">return</span> <span class="tok-keyword">move</span> output;
 }
 </code></pre>
 <p>The compiler checks the concrete root's arguments and result at each

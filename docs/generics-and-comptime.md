@@ -69,7 +69,7 @@ schema declaration's scope; every reflected field must be visible there.
 `reflect.select(schema, field)` selects a named field, and `reflect.record(schema)`
 constructs a new nominal record declaration:
 
-```text
+```zeo
 struct Source { x: i32, y: i32 }
 schema Shape = reflect.fields(Source);
 comptime struct Generated = reflect.record(Shape);
@@ -96,7 +96,7 @@ measuring total compiler memory. Timing counters still report project-wide work.
 
 A concrete function signature can receive a body from an authorized schema:
 
-```text
+```zeo
 comptime fn total(value: &Generated) -> i32 = reflect.sum(Shape);
 comptime fn first(value: &Generated) -> i32 = reflect.project(Shape, x);
 comptime fn view<'a>(value: &'a Generated) -> &'a i32 = reflect.borrow(Shape, x);
@@ -124,7 +124,7 @@ Their bodies are checked even when never called. Explicit type arguments use
 `function::<Type>(arguments)`; `comptime` value arguments specialize a function
 on an integer or boolean literal, or a forwarded comptime parameter.
 
-```text
+```zeo
 interface Measure { fn measure(value: &Self) -> i32; }
 impl Measure for i32 {
     fn measure(value: &Self) -> i32 { return *value; }
@@ -171,7 +171,7 @@ and generic `impl<...> Type<...> { ... }` blocks for receiver methods and
 associated functions (`Type.new(...)`, `Type::<T>.new(...)`, or
 `Self.new(...)` inside `impl`):
 
-```text
+```zeo
 struct Counter { count: i32 }
 impl Counter {
     pub fn new(initial: i32) -> Self { return Counter { count: initial }; }
@@ -194,7 +194,7 @@ Operators include `+` (`interface Add { fn add(left: Self, right: Self) -> Self;
 `==`/`!=` (`Eq`), and `<`/`<=`/`>`/`>=` (`Ord`). Built-in comparison interfaces are
 always in scope when not shadowed by a user interface of the same name:
 
-```text
+```zeo
 // Built-in compiler contracts:
 // enum Order { Less, Equal, Greater }
 // interface Eq { fn eq(left: &Self, right: &Self) -> bool; }
@@ -219,7 +219,7 @@ integers and floats keep direct primitive codegen. Conversions are never searche
 Interfaces can declare associated types, integer or boolean constants, and
 default methods. Implementations supply required items and can override defaults:
 
-```text
+```zeo
 interface Source {
     type Item = i32;
     const OFFSET: i32 = 1;

@@ -18,13 +18,13 @@ ownership, move semantics, and lifetime contracts.</p>
 <p><code>std.mem.fixed(&amp;mut bytes)</code> creates a <code>FixedAllocator</code> retaining
 the exclusive borrow of a <code>[u8; N]</code> array. This first allocator supports one
 outstanding allocation; release permits another allocation from its capacity.</p>
-<pre><code class="language-text">var storage: [u8; 64] = [0; 64];
-var allocator = std.mem.fixed(&amp;mut storage);
-defer std.mem.end(move allocator);
-var buffer = try std.mem.allocate(&amp;mut allocator, 16, 0);
-const bytes = std.mem.slice_mut(&amp;mut buffer);
-bytes[0] = 42;
-std.mem.release(move buffer);
+<pre><code class="language-zeo"><span class="tok-keyword">var</span> storage: [<span class="tok-type">u8</span>; <span class="tok-constant">64</span>] = [<span class="tok-constant">0</span>; <span class="tok-constant">64</span>];
+<span class="tok-keyword">var</span> allocator = <span class="tok-namespace">std</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">fixed</span>(&amp;<span class="tok-keyword">mut</span> storage);
+<span class="tok-keyword">defer</span> <span class="tok-namespace">std</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">end</span>(<span class="tok-keyword">move</span> allocator);
+<span class="tok-keyword">var</span> buffer = <span class="tok-keyword">try</span> <span class="tok-namespace">std</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">allocate</span>(&amp;<span class="tok-keyword">mut</span> allocator, <span class="tok-constant">16</span>, <span class="tok-constant">0</span>);
+<span class="tok-keyword">const</span> bytes = <span class="tok-namespace">std</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">slice_mut</span>(&amp;<span class="tok-keyword">mut</span> buffer);
+bytes[<span class="tok-constant">0</span>] = <span class="tok-constant">42</span>;
+<span class="tok-namespace">std</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">release</span>(<span class="tok-keyword">move</span> buffer);
 </code></pre>
 <p><code>std.mem.allocate(allocator, length, fill)</code> returns <code>Result&lt;Buffer, AllocError&gt;</code>;
 <code>AllocError.OutOfMemory</code> represents unavailable capacity. The initialized bytes
@@ -65,9 +65,9 @@ writes at their raw pointers.</p>
 reborrows, including from a <code>const</code> slice binding. The checker rejects
 overlapping mutable reborrows and mutation through a shared <code>&amp;SliceMut</code>.
 Helpers can express these relationships as <code>Buffer&lt;'a&gt;</code> and <code>Slice&lt;'a&gt;</code>:</p>
-<pre><code class="language-text">fn allocate&lt;'a&gt;(allocator: &amp;'a mut FixedAllocator)
-    -&gt; Result&lt;Buffer&lt;'a&gt;, AllocError&gt; {
-    return std.mem.allocate(&amp;mut *allocator, 16, 0);
+<pre><code class="language-zeo"><span class="tok-keyword">fn</span> <span class="tok-function">allocate</span>&lt;'a&gt;(allocator: &amp;'a <span class="tok-keyword">mut</span> <span class="tok-type">FixedAllocator</span>)
+    -&gt; <span class="tok-type">Result</span>&lt;<span class="tok-type">Buffer</span>&lt;'a&gt;, <span class="tok-type">AllocError</span>&gt; {
+    <span class="tok-keyword">return</span> <span class="tok-namespace">std</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">allocate</span>(&amp;<span class="tok-keyword">mut</span> *allocator, <span class="tok-constant">16</span>, <span class="tok-constant">0</span>);
 }
 </code></pre>
 <p><code>std.mem.allocate_uninit</code> and <code>std.mem.allocate_uninit_or_panic</code> return <code>UninitBuffer</code>
@@ -102,17 +102,17 @@ construction.</p>
 <h2 id="scoped-byte-arenas">Scoped byte arenas</h2>
 <p><code>std.arena.init(&amp;mut backing)</code> borrows a caller-owned <code>[u8; N]</code> array. Start one
 session with <code>std.arena.begin(&amp;mut arena)</code>, then allocate multiple disjoint views:</p>
-<pre><code class="language-zeo">var backing: [u8; 64] = [0; 64];
-var arena = std.arena.init(&amp;mut backing);
-defer std.arena.end(move arena);
-var session = std.arena.begin(&amp;mut arena);
-defer std.region.end(move session);
-const first = try std.region.allocate(&amp;session, 16, 0);
-const second = try std.region.allocate(&amp;session, 16, 0);
-first[0] = 40;
-second[0] = 2;
-const answer = first[0] + second[0];
-std.region.reset(&amp;mut session); // Both views have reached their last use.
+<pre><code class="language-zeo"><span class="tok-keyword">var</span> backing: [<span class="tok-type">u8</span>; <span class="tok-constant">64</span>] = [<span class="tok-constant">0</span>; <span class="tok-constant">64</span>];
+<span class="tok-keyword">var</span> arena = <span class="tok-namespace">std</span>.<span class="tok-namespace">arena</span>.<span class="tok-function">init</span>(&amp;<span class="tok-keyword">mut</span> backing);
+<span class="tok-keyword">defer</span> <span class="tok-namespace">std</span>.<span class="tok-namespace">arena</span>.<span class="tok-function">end</span>(<span class="tok-keyword">move</span> arena);
+<span class="tok-keyword">var</span> session = <span class="tok-namespace">std</span>.<span class="tok-namespace">arena</span>.<span class="tok-function">begin</span>(&amp;<span class="tok-keyword">mut</span> arena);
+<span class="tok-keyword">defer</span> <span class="tok-namespace">std</span>.<span class="tok-namespace">region</span>.<span class="tok-function">end</span>(<span class="tok-keyword">move</span> session);
+<span class="tok-keyword">const</span> first = <span class="tok-keyword">try</span> <span class="tok-namespace">std</span>.<span class="tok-namespace">region</span>.<span class="tok-function">allocate</span>(&amp;session, <span class="tok-constant">16</span>, <span class="tok-constant">0</span>);
+<span class="tok-keyword">const</span> second = <span class="tok-keyword">try</span> <span class="tok-namespace">std</span>.<span class="tok-namespace">region</span>.<span class="tok-function">allocate</span>(&amp;session, <span class="tok-constant">16</span>, <span class="tok-constant">0</span>);
+first[<span class="tok-constant">0</span>] = <span class="tok-constant">40</span>;
+second[<span class="tok-constant">0</span>] = <span class="tok-constant">2</span>;
+<span class="tok-keyword">const</span> answer = first[<span class="tok-constant">0</span>] + second[<span class="tok-constant">0</span>];
+<span class="tok-namespace">std</span>.<span class="tok-namespace">region</span>.<span class="tok-function">reset</span>(&amp;<span class="tok-keyword">mut</span> session); <span class="tok-comment">//</span><span class="tok-comment"> Both views have reached their last use.</span>
 </code></pre>
 <p><code>std.region.allocate(&amp;session, length, fill)</code> returns
 <code>Result&lt;SliceMut, AllocError&gt;</code>. Allocation advances a byte offset; exhaustion
@@ -137,18 +137,18 @@ part of the byte-allocation interface.</p>
 <p>Resource storage uses a separate typed slot array so generated C preserves
 object alignment and type rules. The slots contain no initialized resource
 until <code>std.region.place</code> transfers one into a successful reservation:</p>
-<pre><code class="language-zeo">var backing = [std.region.storage(File); 4];
-var arena = std.arena.owners(&amp;mut backing);
-defer std.arena.end(move arena);
-var session = std.arena.begin(&amp;mut arena);
-defer std.region.end(move session);
-const slot = try std.region.reserve_owner(&amp;session);
-const file = File { id: 42 };
-const stored = std.region.place(move slot, move file);
-const view = std.region.borrow(&amp;stored);
-const id = (*view).id;
-close(std.region.take(move stored));
-std.region.reset(&amp;mut session);
+<pre><code class="language-zeo"><span class="tok-keyword">var</span> backing = [<span class="tok-namespace">std</span>.<span class="tok-namespace">region</span>.<span class="tok-function">storage</span>(<span class="tok-type">File</span>); <span class="tok-constant">4</span>];
+<span class="tok-keyword">var</span> arena = <span class="tok-namespace">std</span>.<span class="tok-namespace">arena</span>.<span class="tok-function">owners</span>(&amp;<span class="tok-keyword">mut</span> backing);
+<span class="tok-keyword">defer</span> <span class="tok-namespace">std</span>.<span class="tok-namespace">arena</span>.<span class="tok-function">end</span>(<span class="tok-keyword">move</span> arena);
+<span class="tok-keyword">var</span> session = <span class="tok-namespace">std</span>.<span class="tok-namespace">arena</span>.<span class="tok-function">begin</span>(&amp;<span class="tok-keyword">mut</span> arena);
+<span class="tok-keyword">defer</span> <span class="tok-namespace">std</span>.<span class="tok-namespace">region</span>.<span class="tok-function">end</span>(<span class="tok-keyword">move</span> session);
+<span class="tok-keyword">const</span> slot = <span class="tok-keyword">try</span> <span class="tok-namespace">std</span>.<span class="tok-namespace">region</span>.<span class="tok-function">reserve_owner</span>(&amp;session);
+<span class="tok-keyword">const</span> file = <span class="tok-type">File</span> { id: <span class="tok-constant">42</span> };
+<span class="tok-keyword">const</span> stored = <span class="tok-namespace">std</span>.<span class="tok-namespace">region</span>.<span class="tok-function">place</span>(<span class="tok-keyword">move</span> slot, <span class="tok-keyword">move</span> file);
+<span class="tok-keyword">const</span> view = <span class="tok-namespace">std</span>.<span class="tok-namespace">region</span>.<span class="tok-function">borrow</span>(&amp;stored);
+<span class="tok-keyword">const</span> id = (*view).id;
+<span class="tok-function">close</span>(<span class="tok-namespace">std</span>.<span class="tok-namespace">region</span>.<span class="tok-function">take</span>(<span class="tok-keyword">move</span> stored));
+<span class="tok-namespace">std</span>.<span class="tok-namespace">region</span>.<span class="tok-function">reset</span>(&amp;<span class="tok-keyword">mut</span> session);
 </code></pre>
 <p><code>std.region.storage(T)</code> creates vacant <code>OwnerStorage&lt;T&gt;</code>. <code>std.arena.owners</code> borrows
 an array of these slots as <code>OwnerArena&lt;T&gt;</code>; <code>std.arena.begin</code> creates its exclusive

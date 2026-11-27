@@ -3,7 +3,10 @@
 # ///
 """Refresh the checked-in reference pages with uv run scripts/build-site-reference.py."""
 
-from html import escape
+import json
+import re
+import subprocess
+from html import escape, unescape
 from pathlib import Path
 from urllib.parse import urlsplit
 from xml.etree.ElementTree import Element
@@ -73,21 +76,39 @@ def page(title, body):
 '''
 
 
-def write_page(source, body, title):
-    (OUTPUT / (source.stem + ".html")).write_text(page(title, body), encoding="utf-8", newline="\n")
+ZEO_BLOCK = re.compile(r'(<pre><code class="language-zeo">)(.*?)(</code></pre>)', re.DOTALL)
+TOKEN_TAG = re.compile(r'<span class="tok-[a-z]+">|</span>')
+
+
+def highlight_pages(pages):
+    def source(match):
+        return unescape(TOKEN_TAG.sub("", match[2]))
+
+    blocks = list(dict.fromkeys(source(m) for html in pages.values() for m in ZEO_BLOCK.finditer(html)))
+    result = subprocess.run(
+        ["node", "scripts/highlight-site.mjs"], cwd=ROOT, input=json.dumps(blocks),
+        stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    highlighted = dict(zip(blocks, json.loads(result.stdout), strict=True))
+    for path, html in pages.items():
+        rendered = ZEO_BLOCK.sub(lambda m: m[1] + highlighted[source(m)] + m[3], html)
+        if not path.exists() or path.read_text(encoding="utf-8") != rendered:
+            path.write_text(rendered, encoding="utf-8", newline="\n")
 
 
 def main():
     OUTPUT.mkdir(exist_ok=True)
+    pages = {p: p.read_text(encoding="utf-8") for p in SITE.glob("*.html")}
     for slug in GUIDES:
         source = ROOT / "docs" / (slug + ".md")
         content = source.read_text(encoding="utf-8")
         body = markdown.markdown(content, extensions=["fenced_code", "tables", "toc", LocalLinks()])
-        write_page(source, body, content.splitlines()[0].removeprefix("# "))
+        pages[OUTPUT / (slug + ".html")] = page(content.splitlines()[0].removeprefix("# "), body)
     for source in sorted(examples):
         code = escape(source.read_text(encoding="utf-8"))
-        body = f"<h1>{escape(source.name)}</h1>\n<pre><code>{code}</code></pre>"
-        write_page(source, body, source.name)
+        body = f'<h1>{escape(source.name)}</h1>\n<pre><code class="language-zeo">{code}</code></pre>'
+        pages[OUTPUT / (source.stem + ".html")] = page(source.name, body)
+    highlight_pages(pages)
 
 
 if __name__ == "__main__":

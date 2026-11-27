@@ -10,26 +10,26 @@
 <a href="../features.html">Language features</a>
 <a href="../values.html">Core values</a></aside><article class="reference">
 <h1>transfer.zeo</h1>
-<pre><code>use intrinsic;
+<pre><code class="language-zeo"><span class="tok-keyword">use</span> <span class="tok-namespace">intrinsic</span>;
 
-struct Job {
-    value: i32,
+<span class="tok-keyword">struct</span> <span class="tok-struct">Job</span> {
+    <span class="tok-property">value</span>: <span class="tok-type">i32</span>,
 }
 
-portable async fn work(job: Job)-&gt;i32 {
-    await intrinsic.task.suspend();
-    return job.value;
+<span class="tok-keyword">portable</span> <span class="tok-keyword">async</span> <span class="tok-keyword">fn</span> <span class="tok-function">work</span>(<span class="tok-variable">job</span>: <span class="tok-struct">Job</span>)-&gt;<span class="tok-type">i32</span> {
+    <span class="tok-keyword">await</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">suspend</span>();
+    <span class="tok-keyword">return</span> <span class="tok-variable">job</span>.<span class="tok-property">value</span>;
 }
 
-fn main()-&gt;i32 {
-    const job=Job { value: 42 };
-    intrinsic.thread.require_send(&amp;job);
-    intrinsic.thread.require_sync(&amp;job);
-    const future=work(job);
-    intrinsic.thread.require_send(&amp;future);
-    var slot=intrinsic.task.storage(work);
-    const running=intrinsic.task.start(&amp;mut slot, move future);
-    return intrinsic.task.run(move running);
+<span class="tok-keyword">fn</span> <span class="tok-function">main</span>()-&gt;<span class="tok-type">i32</span> {
+    <span class="tok-keyword">const</span> <span class="tok-variable">job</span>=<span class="tok-struct">Job</span> { <span class="tok-property">value</span>: <span class="tok-constant">42</span> };
+    <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">thread</span>.<span class="tok-function">require_send</span>(&amp;<span class="tok-variable">job</span>);
+    <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">thread</span>.<span class="tok-function">require_sync</span>(&amp;<span class="tok-variable">job</span>);
+    <span class="tok-keyword">const</span> <span class="tok-variable">future</span>=<span class="tok-function">work</span>(<span class="tok-variable">job</span>);
+    <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">thread</span>.<span class="tok-function">require_send</span>(&amp;<span class="tok-variable">future</span>);
+    <span class="tok-keyword">var</span> <span class="tok-variable">slot</span>=<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">storage</span>(work);
+    <span class="tok-keyword">const</span> <span class="tok-variable">running</span>=<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">start</span>(&amp;<span class="tok-keyword">mut</span> <span class="tok-variable">slot</span>, <span class="tok-keyword">move</span> <span class="tok-variable">future</span>);
+    <span class="tok-keyword">return</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">run</span>(<span class="tok-keyword">move</span> <span class="tok-variable">running</span>);
 }
 </code></pre>
 </article></main><footer><a class="brand" href="../index.html">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

@@ -11,7 +11,7 @@ ownership, move semantics, and lifetime contracts.
 the exclusive borrow of a `[u8; N]` array. This first allocator supports one
 outstanding allocation; release permits another allocation from its capacity.
 
-```text
+```zeo
 var storage: [u8; 64] = [0; 64];
 var allocator = std.mem.fixed(&mut storage);
 defer std.mem.end(move allocator);
@@ -67,7 +67,7 @@ reborrows, including from a `const` slice binding. The checker rejects
 overlapping mutable reborrows and mutation through a shared `&SliceMut`.
 Helpers can express these relationships as `Buffer<'a>` and `Slice<'a>`:
 
-```text
+```zeo
 fn allocate<'a>(allocator: &'a mut FixedAllocator)
     -> Result<Buffer<'a>, AllocError> {
     return std.mem.allocate(&mut *allocator, 16, 0);

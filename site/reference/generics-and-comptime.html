@@ -69,9 +69,9 @@ runtime metadata. <code>reflect.fields(Type)</code> inspects a concrete record i
 schema declaration's scope; every reflected field must be visible there.
 <code>reflect.select(schema, field)</code> selects a named field, and <code>reflect.record(schema)</code>
 constructs a new nominal record declaration:</p>
-<pre><code class="language-text">struct Source { x: i32, y: i32 }
-schema Shape = reflect.fields(Source);
-comptime struct Generated = reflect.record(Shape);
+<pre><code class="language-zeo"><span class="tok-keyword">struct</span> <span class="tok-struct">Source</span> { <span class="tok-property">x</span>: <span class="tok-type">i32</span>, <span class="tok-property">y</span>: <span class="tok-type">i32</span> }
+<span class="tok-keyword">schema</span> <span class="tok-type">Shape</span> = <span class="tok-namespace">reflect</span>.<span class="tok-function">fields</span>(<span class="tok-struct">Source</span>);
+<span class="tok-keyword">comptime</span> <span class="tok-keyword">struct</span> <span class="tok-struct">Generated</span> = <span class="tok-namespace">reflect</span>.<span class="tok-function">record</span>(Shape);
 </code></pre>
 <p>Generated fields are public, retain their concrete types, and use ordinary
 construction, layout, ownership, and field-access checks. Resource classification
@@ -90,9 +90,9 @@ The allocation budget conservatively charges work within each root, rather than
 measuring total compiler memory. Timing counters still report project-wide work.</p>
 <h3 id="typed-function-builders">Typed function builders</h3>
 <p>A concrete function signature can receive a body from an authorized schema:</p>
-<pre><code class="language-text">comptime fn total(value: &amp;Generated) -&gt; i32 = reflect.sum(Shape);
-comptime fn first(value: &amp;Generated) -&gt; i32 = reflect.project(Shape, x);
-comptime fn view&lt;'a&gt;(value: &amp;'a Generated) -&gt; &amp;'a i32 = reflect.borrow(Shape, x);
+<pre><code class="language-zeo"><span class="tok-keyword">comptime</span> <span class="tok-keyword">fn</span> <span class="tok-function">total</span>(value: &amp;Generated) -&gt; <span class="tok-type">i32</span> = <span class="tok-namespace">reflect</span>.<span class="tok-function">sum</span>(Shape);
+<span class="tok-keyword">comptime</span> <span class="tok-keyword">fn</span> <span class="tok-function">first</span>(value: &amp;Generated) -&gt; <span class="tok-type">i32</span> = <span class="tok-namespace">reflect</span>.<span class="tok-function">project</span>(Shape, x);
+<span class="tok-keyword">comptime</span> <span class="tok-keyword">fn</span> <span class="tok-function">view</span>&lt;'a&gt;(value: &amp;'a Generated) -&gt; &amp;'a <span class="tok-type">i32</span> = <span class="tok-namespace">reflect</span>.<span class="tok-function">borrow</span>(Shape, x);
 </code></pre>
 <p>The initial builders accept one concrete record parameter (or a reference),
 with at most 128 schema fields. <code>sum</code> adds nonempty numeric fields in schema
@@ -112,16 +112,16 @@ outside this initial contract.</p>
 Their bodies are checked even when never called. Explicit type arguments use
 <code>function::&lt;Type&gt;(arguments)</code>; <code>comptime</code> value arguments specialize a function
 on an integer or boolean literal, or a forwarded comptime parameter.</p>
-<pre><code class="language-text">interface Measure { fn measure(value: &amp;Self) -&gt; i32; }
-impl Measure for i32 {
-    fn measure(value: &amp;Self) -&gt; i32 { return *value; }
+<pre><code class="language-zeo"><span class="tok-keyword">interface</span> <span class="tok-interface">Measure</span> { <span class="tok-keyword">fn</span> <span class="tok-function">measure</span>(value: &amp;<span class="tok-type">Self</span>) -&gt; <span class="tok-type">i32</span>; }
+<span class="tok-keyword">impl</span> Measure <span class="tok-keyword">for</span> <span class="tok-type">i32</span> {
+    <span class="tok-keyword">fn</span> <span class="tok-function">measure</span>(<span class="tok-variable">value</span>: &amp;<span class="tok-type">Self</span>) -&gt; <span class="tok-type">i32</span> { <span class="tok-keyword">return</span> *<span class="tok-variable">value</span>; }
 }
-fn score&lt;T: Measure, comptime Bonus: i32&gt;(value: &amp;T) -&gt; i32 {
-    return T.measure(value) + Bonus;
+<span class="tok-keyword">fn</span> <span class="tok-function">score</span>&lt;<span class="tok-type">T</span>: Measure, <span class="tok-keyword">comptime</span> <span class="tok-variable">Bonus</span>: <span class="tok-type">i32</span>&gt;(<span class="tok-variable">value</span>: &amp;<span class="tok-type">T</span>) -&gt; <span class="tok-type">i32</span> {
+    <span class="tok-keyword">return</span> T.<span class="tok-function">measure</span>(<span class="tok-variable">value</span>) + <span class="tok-variable">Bonus</span>;
 }
-fn main() -&gt; i32 {
-    const value = 41;
-    return score::&lt;i32, comptime 1&gt;(&amp;value);
+<span class="tok-keyword">fn</span> <span class="tok-function">main</span>() -&gt; <span class="tok-type">i32</span> {
+    <span class="tok-keyword">const</span> <span class="tok-variable">value</span> = <span class="tok-constant">41</span>;
+    <span class="tok-keyword">return</span> <span class="tok-function">score</span>::&lt;<span class="tok-type">i32</span>, <span class="tok-keyword">comptime</span> <span class="tok-constant">1</span>&gt;(&amp;<span class="tok-variable">value</span>);
 }
 </code></pre>
 <p>Implementations must match the interface's parameter, result, and lifetime
@@ -150,10 +150,10 @@ argument evaluation rules; non-place temporaries cannot be auto-borrowed.</p>
 and generic <code>impl&lt;...&gt; Type&lt;...&gt; { ... }</code> blocks for receiver methods and
 associated functions (<code>Type.new(...)</code>, <code>Type::&lt;T&gt;.new(...)</code>, or
 <code>Self.new(...)</code> inside <code>impl</code>):</p>
-<pre><code class="language-text">struct Counter { count: i32 }
-impl Counter {
-    pub fn new(initial: i32) -&gt; Self { return Counter { count: initial }; }
-    pub fn value(self: &amp;Self) -&gt; i32 { return self.count; }
+<pre><code class="language-zeo"><span class="tok-keyword">struct</span> <span class="tok-struct">Counter</span> { <span class="tok-property">count</span>: <span class="tok-type">i32</span> }
+<span class="tok-keyword">impl</span> <span class="tok-struct">Counter</span> {
+    <span class="tok-keyword">pub</span> <span class="tok-keyword">fn</span> <span class="tok-function">new</span>(initial: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">Self</span> { <span class="tok-keyword">return</span> Counter { count: initial }; }
+    <span class="tok-keyword">pub</span> <span class="tok-keyword">fn</span> <span class="tok-function">value</span>(self: &amp;<span class="tok-type">Self</span>) -&gt; <span class="tok-type">i32</span> { <span class="tok-keyword">return</span> self.count; }
 }
 </code></pre>
 <p>Inherent methods support per-method <code>pub</code>, module-default, and <code>private</code>
@@ -168,10 +168,10 @@ Free functions allow only one signature per name in each scope.</p>
 <p>Operators include <code>+</code> (<code>interface Add { fn add(left: Self, right: Self) -&gt; Self; }</code>),
 <code>==</code>/<code>!=</code> (<code>Eq</code>), and <code>&lt;</code>/<code>&lt;=</code>/<code>&gt;</code>/<code>&gt;=</code> (<code>Ord</code>). Built-in comparison interfaces are
 always in scope when not shadowed by a user interface of the same name:</p>
-<pre><code class="language-text">// Built-in compiler contracts:
-// enum Order { Less, Equal, Greater }
-// interface Eq { fn eq(left: &amp;Self, right: &amp;Self) -&gt; bool; }
-// interface Ord { fn cmp(left: &amp;Self, right: &amp;Self) -&gt; Order; }
+<pre><code class="language-zeo"><span class="tok-comment">//</span><span class="tok-comment"> Built-in compiler contracts:</span>
+<span class="tok-comment">//</span><span class="tok-comment"> enum Order { Less, Equal, Greater }</span>
+<span class="tok-comment">//</span><span class="tok-comment"> interface Eq { fn eq(left: &amp;Self, right: &amp;Self) -&gt; bool; }</span>
+<span class="tok-comment">//</span><span class="tok-comment"> interface Ord { fn cmp(left: &amp;Self, right: &amp;Self) -&gt; Order; }</span>
 </code></pre>
 <p>Comparisons use explicit opt-in: structs and enums only support <code>==</code>/<code>!=</code> or
 <code>&lt;</code>/<code>&lt;=</code>/<code>&gt;</code>/<code>&gt;=</code> when decorated with <code>derive(Eq)</code>, <code>derive(Ord)</code> (or
@@ -188,13 +188,13 @@ integers and floats keep direct primitive codegen. Conversions are never searche
 <h3 id="associated-items-and-defaults">Associated items and defaults</h3>
 <p>Interfaces can declare associated types, integer or boolean constants, and
 default methods. Implementations supply required items and can override defaults:</p>
-<pre><code class="language-text">interface Source {
-    type Item = i32;
-    const OFFSET: i32 = 1;
-    fn get(value: &amp;Self) -&gt; Self.Item;
-    fn consume(value: Self.Item) -&gt; i32;
-    fn score(value: &amp;Self) -&gt; i32 {
-        return Self.consume(Self.get(value)) + Self.OFFSET;
+<pre><code class="language-zeo"><span class="tok-keyword">interface</span> <span class="tok-interface">Source</span> {
+    <span class="tok-keyword">type</span> <span class="tok-type">Item</span> = <span class="tok-type">i32</span>;
+    <span class="tok-keyword">const</span> <span class="tok-variable">OFFSET</span>: <span class="tok-type">i32</span> = <span class="tok-constant">1</span>;
+    <span class="tok-keyword">fn</span> <span class="tok-function">get</span>(value: &amp;<span class="tok-type">Self</span>) -&gt; <span class="tok-type">Self</span>.<span class="tok-type">Item</span>;
+    <span class="tok-keyword">fn</span> <span class="tok-function">consume</span>(value: <span class="tok-type">Self</span>.<span class="tok-type">Item</span>) -&gt; <span class="tok-type">i32</span>;
+    <span class="tok-keyword">fn</span> <span class="tok-function">score</span>(value: &amp;<span class="tok-type">Self</span>) -&gt; <span class="tok-type">i32</span> {
+        <span class="tok-keyword">return</span> <span class="tok-type">Self</span>.<span class="tok-function">consume</span>(<span class="tok-type">Self</span>.<span class="tok-function">get</span>(value)) + <span class="tok-type">Self</span>.OFFSET;
     }
 }
 </code></pre>
