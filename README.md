@@ -2,6 +2,8 @@
 
 Zeo is a systems programming language with checked references, explicit resource ownership, and errors you handle as values. Its Rust compiler translates Zeo to C11 and uses a C toolchain to build native programs and libraries. It also supports freestanding C output and WASI 0.3 components.
 
+Open [the language website](site/index.html) locally to browse the feature guide, getting-started instructions, and core values. The static site lives in `site/` and requires no build step.
+
 ## Quickstart
 
 Install mise and a C toolchain for the host where you will run Zeo. [Getting started with mise](https://mise.jdx.dev/getting-started.html)
