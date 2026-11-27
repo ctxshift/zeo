@@ -47,11 +47,11 @@ fn sample() -&gt; Result&lt;i32, i32&gt; {
 <p><code>resource struct</code> makes the handle a non-copyable owner. The deferred call runs when the scope exits, so the function can still read <code>handle.id</code> before <code>move handle</code> transfers ownership to <code>release</code>.</p>
 <div class="tour-note"><strong>The compiler checks the cleanup you write.</strong> The same <code>defer</code> covers both the successful return and the early return from <code>try</code>. Remove it and Zeo rejects the function because an owned handle would leave scope unaccounted for.</div>
 <h2>Choose where an async task lives</h2>
-<p>In the repository&apos;s <a href="https://github.com/ctxshift/zeo/blob/main/examples/transfer.zeo">task transfer example</a>, <code>work(job)</code> creates a future. These lines show how the caller starts it and retrieves the result.</p>
+<p>In the repository&apos;s <a href="reference/transfer.html">task transfer example</a>, <code>work(job)</code> creates a future. These lines show how the caller starts it and retrieves the result.</p>
 <pre><code>var slot = intrinsic.task.storage(work);
 const running = intrinsic.task.start(&amp;mut slot, move future);
 return intrinsic.task.run(move running);</code></pre>
 <div class="tour-note"><strong>The caller supplies the task frame.</strong> <code>storage(work)</code> reserves space for this function&apos;s suspended state. <code>&amp;mut slot</code> lends that storage exclusively, while <code>move future</code> hands the future to the task. You can see where the state lives and when execution starts.</div>
-<p>Continue with the <a href="features.html">feature guide</a> for compile-time reflection and native interop, or explore the <a href="https://github.com/ctxshift/zeo/blob/main/docs/language-tour.md">full language reference</a>.</p>
+<p>Continue with the <a href="features.html">feature guide</a> for compile-time reflection and native interop, or explore the <a href="reference/language-tour.html">full language reference</a>.</p>
 </article></main>
 <footer><a class="brand" href="index.html"><i aria-hidden="true"></i>Zeo</a><a href="start.html">Documentation ↗</a></footer></body></html>

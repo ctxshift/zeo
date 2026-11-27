@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cancellation.zeo · Zeo</title><link rel="stylesheet" href="../style.css"></head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><div class="bar"><a class="brand" href="../index.html"><i aria-hidden="true"></i>Zeo</a>
+<nav aria-label="Main navigation"><a href="../index.html#features">Features</a><a href="../start.html">Documentation</a><a href="../values.html">Core values</a></nav></div></header>
+<main class="docs" id="main"><aside><p class="mono">Documentation</p>
+<a href="../start.html">Getting started</a>
+<a href="../tour.html">Syntax tour</a>
+<a href="../features.html">Language features</a>
+<a href="../values.html">Core values</a></aside><article class="reference">
+<h1>cancellation.zeo</h1>
+<pre><code>use intrinsic;
+
+resource struct File {
+    id: i32,
+}
+
+fn close(file: File)-&gt;void {
+    unsafe {
+        intrinsic.ownership.assume_released(move file);
+    }
+}
+
+async fn shutdown(token: CancelToken, count: &amp;mut i32)-&gt;void {
+    await intrinsic.task.suspend();
+    match intrinsic.cancel.check(token) {
+        Result.Ok =&gt; { *count=*count+1; }
+        Result.Err(error) =&gt; { *count=0; }
+    }
+}
+
+async fn work(token: CancelToken, count: &amp;mut i32)-&gt;Result&lt;File, Cancelled&gt; {
+    const file=File { id: 42 };
+    match intrinsic.cancel.check(token) {
+        Result.Err(error) =&gt; {
+            await shutdown(intrinsic.cancel.shield(token), &amp;mut *count);
+            close(move file);
+            return Result.Err(error);
+        }
+        Result.Ok =&gt; { return Result.Ok(move file); }
+    }
+}
+
+fn main()-&gt;i32 {
+    const source=intrinsic.cancel.source();
+    const token=intrinsic.cancel.token(&amp;source);
+    var count=41;
+    const future=work(token, &amp;mut count);
+    var slot=intrinsic.task.storage(work);
+    const running=intrinsic.task.start(&amp;mut slot, move future);
+    intrinsic.cancel.request(&amp;source);
+    match intrinsic.task.run(move running) {
+        Result.Ok(file) =&gt; {
+            close(move file);
+            return 1;
+        }
+        Result.Err(error) =&gt; {
+            if !intrinsic.cancel.requested(token) {
+                return 2;
+            }
+            match intrinsic.cancel.check(token) {
+                Result.Ok =&gt; { return 3; }
+                Result.Err(pending) =&gt; { return count; }
+            }
+        }
+    }
+}
+</code></pre>
+</article></main><footer><a class="brand" href="../index.html">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

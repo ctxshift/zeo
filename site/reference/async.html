@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Caller-owned async tasks · Zeo</title><link rel="stylesheet" href="../style.css"></head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><div class="bar"><a class="brand" href="../index.html"><i aria-hidden="true"></i>Zeo</a>
+<nav aria-label="Main navigation"><a href="../index.html#features">Features</a><a href="../start.html">Documentation</a><a href="../values.html">Core values</a></nav></div></header>
+<main class="docs" id="main"><aside><p class="mono">Documentation</p>
+<a href="../start.html">Getting started</a>
+<a href="../tour.html">Syntax tour</a>
+<a href="../features.html">Language features</a>
+<a href="../values.html">Core values</a></aside><article class="reference">
+<h1 id="caller-owned-async-tasks">Caller-owned async tasks</h1>
+<p><code>async fn</code> constructs an unstarted task value. Calls do not execute its body.
+The application supplies storage and chooses when to poll or run it:</p>
+<pre><code class="language-zeo">use intrinsic;
+
+async fn answer(base: i32) -&gt; i32 {
+    await intrinsic.task.suspend();
+    return base + 2;
+}
+fn main() -&gt; i32 {
+    const pending = answer(40);
+    const moved = move pending;
+    var storage = intrinsic.task.storage(answer);
+    const running = intrinsic.task.start(&amp;mut storage, move moved);
+    return intrinsic.task.run(move running);
+}
+</code></pre>
+<p><code>intrinsic.task.start</code> transfers captures into the supplied storage and returns a running
+handle. It does not poll. <code>intrinsic.task.poll(&amp;running)</code> advances execution until the next
+suspension or completion and returns whether the result is ready.
+<code>intrinsic.task.run(move running)</code> is a deliberately small local test executor: it polls
+until completion, consumes the handle, and returns the result. There is no global
+scheduler, automatic worker thread, implicit allocation, or fairness promise.
+Applications can select their own polling loop. A noncooperating operation may
+block that loop.</p>
+<p>Generic async functions specialize at concrete calls. A generic task driver
+uses the built-in <code>AsyncTask</code> bound and its <code>T.Output</code> type. <code>intrinsic.task.storage_for</code>
+derives caller-owned storage from <code>&amp;name</code> of an unstarted task. When a driver
+must create the task after opening borrowed state, <code>intrinsic.task.create</code> takes an
+explicit expected <code>Task&lt;function&gt;</code> type and the function's arguments:</p>
+<pre><code class="language-zeo">fn drive&lt;T: AsyncTask&gt;() -&gt; T.Output {
+    const state = open_state();
+    const pending: T = intrinsic.task.create(&amp;state);
+    var storage = intrinsic.task.storage_for(&amp;pending);
+    const running = intrinsic.task.start(&amp;mut storage, move pending);
+    const output = intrinsic.task.run(move running);
+    close_state(move state);
+    return move output;
+}
+</code></pre>
+<p>The compiler checks the concrete root's arguments and result at each
+specialization. A task type argument such as <code>Task&lt;root&gt;</code> preserves the root's
+frame layout and borrow lifetime; no task boxing or runtime dispatch occurs.
+The <code>open_state</code> and <code>close_state</code> calls above stand for the caller's resource
+operations. Hosted commands can use <code>std.reactor.run</code> or <code>run_with</code> to own this
+sequence, including reactor wakeups and close reporting.</p>
+<p>Within an async body, <code>await intrinsic.task.suspend()</code> yields once to its poll caller.
+<code>await child(arguments)</code> runs a child in storage embedded in the parent's frame.
+Locals, expression temporaries, and child storage remain at stable addresses.
+Loops, branches, matches, typed errors, and synchronous deferred cleanup retain
+their ordinary behavior across suspension. Each poll reestablishes any required
+floating-point environment before resuming.</p>
+<h2 id="storage-and-completion">Storage and completion</h2>
+<p><code>Task&lt;function&gt;</code>, <code>TaskStorage&lt;function&gt;</code>, and <code>RunningTask&lt;function&gt;</code> name the
+unstarted value, opaque caller slot, and running handle respectively. Borrowing
+task values and handles can include a leading lifetime argument such as
+<code>Task&lt;'a, function&gt;</code>; their signature lifetime must justify every captured origin.
+Async results cannot yet borrow. Unstarted values move explicitly; their captures
+can be discarded with <code>intrinsic.task.discard(move pending)</code> only if they contain no owners.
+Captures containing pending <code>Result</code> values are currently rejected.</p>
+<p>Starting a task borrows its slot exclusively until the running handle is consumed.
+The compiler rejects copying, moving, overwriting, or reclaiming that storage
+while it remains borrowed. Captured storage also stays borrowed. Handles can move
+without changing the frame address. A started handle has a completion obligation:
+it cannot be dropped or leaked, including through a closure, aggregate, or another
+task. <code>intrinsic.ownership.assume_released</code> cannot waive completion.</p>
+<p>Task results retain their ordinary cleanup or error-handling obligations. <code>defer</code>
+and <code>errdefer</code> remain synchronous; they cannot await or drive an executor. Explicit
+shutdown must finish before resource release. Worker scheduling is explicit.</p>
+<h2 id="cooperative-cancellation">Cooperative cancellation</h2>
+<p><code>intrinsic.cancel.source()</code> creates local <code>CancelSource</code> storage. <code>intrinsic.cancel.token(&amp;source)</code>
+returns a copyable borrowed <code>CancelToken</code> (or <code>CancelToken&lt;'a&gt;</code> in a signature).
+<code>intrinsic.cancel.request(&amp;source)</code> sets a persistent request. These are local, single-thread
+capabilities; the signal is not atomic. A source value may move before it is
+borrowed, but a source cannot be shared and tokens cannot cross worker threads.
+The source must remain alive and cannot be replaced while a token is in use.
+Copying a source creates independent signal storage; copying a token shares its
+existing source. The built-in request operation is an audited interior mutation
+through a shared source reference. Other writes still require exclusive access.</p>
+<p><code>intrinsic.cancel.check(token)</code> is the cancellation point. It returns <code>Result&lt;void,
+Cancelled&gt;</code>: <code>Result.Ok</code> or <code>Result.Err(Cancelled.Requested)</code>. A task can propagate
+it with <code>try</code> or handle it to perform explicit asynchronous shutdown. Checking does
+not itself suspend. <code>await intrinsic.task.suspend()</code> and ordinary awaits do not check a token
+implicitly. Long CPU loops must check explicitly. A request made before the first
+poll is observed at the task's first check; it never destroys the unpolled frame.</p>
+<p><code>intrinsic.cancel.shield(token)</code> produces a borrowed token whose checks succeed even while a
+request is pending. Pass this view to the shutdown operation and await completion
+before synchronous final release. Shielding is explicit token flow, with no global
+or thread-local cancellation state. <code>intrinsic.cancel.requested(token)</code> observes the raw
+request even on a shielded token. The original token still reports cancellation;
+requests are never cleared. Shielding provides no deadline or completion bound.</p>
+<p>A noncooperating operation must finish before its task's borrowed memory can be
+reclaimed. Cancellation does not waive completion or the cleanup obligations of
+an owning success result. <a href="cancellation.html">The cancellation example</a>
+requests cancellation before polling, awaits shielded shutdown, and then releases
+the resource. Multiple-failure aggregation and deadlines remain outside this API.</p>
+<h2 id="scoped-children">Scoped children</h2>
+<p><code>await intrinsic.task.scoped(body_task, child_task, ..., &amp;cancel_source)</code> groups one body
+and one to seven children. All unstarted tasks must return <code>Result</code> values. The
+helper returns a tuple of outcomes in argument order after every task completes.
+The caller must handle every outcome, including owning successes or errors. Any
+task error (body or child) requests cancellation through the supplied source;
+tasks should capture tokens from that source. A task that ignores the request
+still has to finish.</p>
+<p>The helper polls each task once per turn and suspends while any task is pending.
+This is cooperative concurrency on one thread. If a task fails, the request is
+set before subsequent task polls in that turn or the next. No outcome is discarded or
+replaced with the other outcome. There is no hidden completion on scope exit:
+the helper requires an explicit <code>await</code> and cannot run in deferred cleanup.</p>
+<p>All frames are embedded in the awaiting caller's compiler-sized frame. Capacity
+is reserved when the caller's storage is provided, before tasks are transferred
+to the helper. Starting this bounded helper is infallible and performs no heap
+allocation. Borrowed captures stay valid through completion; caller storage
+cannot be reclaimed while the enclosing task runs. More than seven children,
+dynamic child counts, and fallible executor admission are separate capabilities.
+The bootstrap compiler
+lowers this helper directly; no generic async-library ABI is implied.</p>
+<p>The hosted <code>std.reactor</code> loop provides wakeable timers and TCP operations for
+these tasks. A pending operation yields to the loop instead of repeatedly
+polling a native handle. Cancelling an operation with a borrowed buffer requests
+native cancellation and keeps its task frame alive until native completion is
+observed; only then may the caller reuse or release the buffer. The independent
+stdlib consumer exercises timers, a three-task scope, TCP exchange, and
+cancellation on Windows x64 and Linux x64.</p>
+<p>On Windows x64, Zeo links executables with an 8 MiB stack reserve so a bounded
+server can keep dozens of caller-owned task frames live. This reserves virtual
+address space; committed stack pages still grow on demand. Large scopes still
+consume stack, so applications should bound their worker count deliberately.</p>
+<p><a href="scoped_tasks.html">The scoped-task example</a> preserves an owning child
+success despite a body error and reuses the borrowed buffer after completion.</p>
+<p><span>Thread-transfer permissions — <code>docs/thread-permissions.md</code></span> describes local-only values,
+inferred task portability, and explicit <code>portable async fn</code> promises.
+The <span>hosted CPU executor — <code>docs/cpu-executor.md</code></span> adds explicitly selected parallel workers.</p>
+<h2 id="frame-dependencies-and-current-scope">Frame dependencies and current scope</h2>
+<p>The compiler emits a concrete C frame layout for each allocating caller. Its size,
+alignment, and embedded child frames are compilation dependencies. A private body
+edit that preserves the emitted layout can reuse caller objects; changing frame
+requirements rebuilds allocating callers. This is a compiler-controlled native
+layout, not a stable external ABI or a frame-size optimization claim. The initial
+lowering retains every local and temporary rather than optimizing their storage.</p>
+<p>The current async surface accepts concrete standalone functions and generic async
+functions specialized at concrete calls via <code>AsyncTask</code>. Recursive
+caller-owned frame layouts require explicit indirection and are rejected. Async
+interface methods and async C boundaries are not yet
+supported. <a href="async_frames.html">The executable example</a> moves a task
+before start and keeps a reference to a frame local across a nested await.</p>
+</article></main><footer><a class="brand" href="../index.html">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

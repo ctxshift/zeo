@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vec_storage.zeo · Zeo</title><link rel="stylesheet" href="../style.css"></head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><div class="bar"><a class="brand" href="../index.html"><i aria-hidden="true"></i>Zeo</a>
+<nav aria-label="Main navigation"><a href="../index.html#features">Features</a><a href="../start.html">Documentation</a><a href="../values.html">Core values</a></nav></div></header>
+<main class="docs" id="main"><aside><p class="mono">Documentation</p>
+<a href="../start.html">Getting started</a>
+<a href="../tour.html">Syntax tour</a>
+<a href="../features.html">Language features</a>
+<a href="../values.html">Core values</a></aside><article class="reference">
+<h1>vec_storage.zeo</h1>
+<pre><code>use intrinsic;
+// A growable Vec&lt;T&gt; policy in Zeo over compiler-owned typed slots.
+struct Vec&lt;T&gt; {
+    storage: VectorStorage&lt;T&gt;,
+}
+
+fn init&lt;&#x27;a, T&gt;(heap: &amp;&#x27;a HeapAllocator) -&gt; Result&lt;Vec&lt;T&gt;, AllocError&gt; {
+    var slots: VectorStorage&lt;T&gt; = try intrinsic.storage.heap(heap, 0);
+    return Result.Ok(Vec::&lt;T&gt; { storage: move slots });
+}
+
+fn push&lt;T&gt;(vec: &amp;mut Vec&lt;T&gt;, value: T) -&gt; Result&lt;void, T&gt; {
+    const length = intrinsic.storage.len(&amp;(*vec).storage);
+    const capacity = intrinsic.storage.capacity(&amp;(*vec).storage);
+    if length == capacity {
+        var next = capacity;
+        if capacity == 0 {
+            next = 1;
+        } else {
+            next = capacity + capacity;
+        }
+        match intrinsic.storage.grow(&amp;mut (*vec).storage, next) {
+            Result.Ok =&gt; {
+            }
+            Result.Err(error) =&gt; { return Result.Err(move value); }
+        }
+    }
+    return intrinsic.storage.push(&amp;mut (*vec).storage, move value);
+}
+
+fn pop&lt;T&gt;(vec: &amp;mut Vec&lt;T&gt;) -&gt; Option&lt;T&gt; {
+    return intrinsic.storage.pop(&amp;mut (*vec).storage);
+}
+
+fn end&lt;T&gt;(vec: Vec&lt;T&gt;) -&gt; void {
+    intrinsic.storage.end(move vec.storage);
+}
+
+fn work() -&gt; Result&lt;i32, AllocError&gt; {
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    var values = try init::&lt;i32&gt;(&amp;heap);
+    defer end::&lt;i32&gt;(move values);
+    match push::&lt;i32&gt;(&amp;mut values, 20) {
+        Result.Ok =&gt; {
+        }
+        Result.Err(value) =&gt; { return Result.Ok(value); }
+    }
+    match push::&lt;i32&gt;(&amp;mut values, 22) {
+        Result.Ok =&gt; {
+        }
+        Result.Err(value) =&gt; {
+            match pop::&lt;i32&gt;(&amp;mut values) {
+                Option.Some(previous) =&gt; {
+                }
+                Option.None =&gt; {
+                }
+            }
+            return Result.Ok(value);
+        }
+    }
+    var answer = 0;
+    match pop::&lt;i32&gt;(&amp;mut values) {
+        Option.Some(value) =&gt; { answer = value; }
+        Option.None =&gt; { return Result.Ok(1); }
+    }
+    match pop::&lt;i32&gt;(&amp;mut values) {
+        Option.Some(value) =&gt; { answer = answer + value; }
+        Option.None =&gt; { return Result.Ok(2); }
+    }
+    return Result.Ok(answer);
+}
+
+fn main() -&gt; i32 {
+    match work() {
+        Result.Ok(value) =&gt; { return value; }
+        Result.Err(error) =&gt; { return 3; }
+    }
+}
+
+</code></pre>
+</article></main><footer><a class="brand" href="../index.html">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

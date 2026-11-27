@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>async_frames.zeo · Zeo</title><link rel="stylesheet" href="../style.css"></head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><div class="bar"><a class="brand" href="../index.html"><i aria-hidden="true"></i>Zeo</a>
+<nav aria-label="Main navigation"><a href="../index.html#features">Features</a><a href="../start.html">Documentation</a><a href="../values.html">Core values</a></nav></div></header>
+<main class="docs" id="main"><aside><p class="mono">Documentation</p>
+<a href="../start.html">Getting started</a>
+<a href="../tour.html">Syntax tour</a>
+<a href="../features.html">Language features</a>
+<a href="../values.html">Core values</a></aside><article class="reference">
+<h1>async_frames.zeo</h1>
+<pre><code>use intrinsic;
+
+async fn child(value: &amp;i32) -&gt; i32 {
+    await intrinsic.task.suspend();
+    return *value + 1;
+}
+
+async fn work(value: i32) -&gt; i32 {
+    const base = value;
+    const borrowed = &amp;base;
+    const result = await child(borrowed);
+    await intrinsic.task.suspend();
+    return result + 1;
+}
+
+fn main() -&gt; i32 {
+    const future = work(40);
+    const moved = move future;
+    var storage = intrinsic.task.storage(work);
+    const running = intrinsic.task.start(&amp;mut storage, move moved);
+    if intrinsic.task.poll(&amp;running) {
+        return intrinsic.task.run(move running) - 1;
+    }
+    if intrinsic.task.poll(&amp;running) {
+        return intrinsic.task.run(move running) - 2;
+    }
+    return intrinsic.task.run(move running);
+}
+</code></pre>
+</article></main><footer><a class="brand" href="../index.html">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

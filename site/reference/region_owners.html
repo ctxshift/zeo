@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>region_owners.zeo · Zeo</title><link rel="stylesheet" href="../style.css"></head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><div class="bar"><a class="brand" href="../index.html"><i aria-hidden="true"></i>Zeo</a>
+<nav aria-label="Main navigation"><a href="../index.html#features">Features</a><a href="../start.html">Documentation</a><a href="../values.html">Core values</a></nav></div></header>
+<main class="docs" id="main"><aside><p class="mono">Documentation</p>
+<a href="../start.html">Getting started</a>
+<a href="../tour.html">Syntax tour</a>
+<a href="../features.html">Language features</a>
+<a href="../values.html">Core values</a></aside><article class="reference">
+<h1>region_owners.zeo</h1>
+<pre><code>use intrinsic;
+// A concrete two-entry owning collection. Ordinary generics are a later slice.
+resource struct File {
+    id: i32,
+}
+
+fn close(file: File) -&gt; i32 {
+    const id = file.id;
+    // This example models an external release by consuming the File token.
+    unsafe {
+        intrinsic.ownership.assume_released(move file);
+    }
+    return id;
+}
+
+fn open(id: i32, fail: bool) -&gt; Result&lt;File, AllocError&gt; {
+    if fail {
+        return Result.Err(AllocError.OutOfMemory);
+    }
+    return Result.Ok(File { id: id });
+}
+
+fn prepare&lt;&#x27;a&gt;(
+    session: &amp;&#x27;a OwnerRegion&lt;File&gt;,
+    id: i32,
+    fail: bool,
+) -&gt; Result&lt;RegionOwner&lt;&#x27;a, File&gt;, AllocError&gt; {
+    const slot = try intrinsic.region.reserve_owner(session);
+    errdefer intrinsic.region.cancel(move slot);
+    const file = try open(id, fail);
+    return Result.Ok(intrinsic.region.place(move slot, move file));
+}
+
+fn insert&lt;&#x27;a&gt;(
+    collection: (Option&lt;RegionOwner&lt;&#x27;a, File&gt;&gt;, Option&lt;RegionOwner&lt;&#x27;a, File&gt;&gt;),
+    owner: RegionOwner&lt;&#x27;a,
+    File&gt;,
+) -&gt; Result&lt;(Option&lt;RegionOwner&lt;&#x27;a, File&gt;&gt;, Option&lt;RegionOwner&lt;&#x27;a, File&gt;&gt;),(
+    (Option&lt;RegionOwner&lt;&#x27;a, File&gt;&gt;, Option&lt;RegionOwner&lt;&#x27;a, File&gt;&gt;),
+    RegionOwner&lt;&#x27;a,
+    File&gt;,
+)&gt; {
+    match move collection.0 {
+        Option.None =&gt; { return Result.Ok((Option.Some(move owner), move collection.1)); }
+        Option.Some(first) =&gt; {
+            match move collection.1 {
+                Option.None =&gt; {
+                    return Result.Ok((Option.Some(move first), Option.Some(move owner)));
+                }
+                Option.Some(second) =&gt; {
+                    return Result.Err(((Option.Some(move first), Option.Some(move second)), move owner));
+                }
+            }
+        }
+    }
+}
+
+fn prepare_pair&lt;&#x27;a&gt;(
+    session: &amp;&#x27;a OwnerRegion&lt;File&gt;,
+    fail_second: bool,
+) -&gt; Result&lt;(RegionOwner&lt;&#x27;a, File&gt;, RegionOwner&lt;&#x27;a, File&gt;), AllocError&gt; {
+    const slot = try intrinsic.region.reserve_owner(session);
+    const first = intrinsic.region.place(move slot, File { id: 10 });
+    errdefer {
+        close(intrinsic.region.take(move first));
+    }
+    const second = try prepare(session, 12, fail_second);
+    return Result.Ok((move first, move second));
+}
+
+fn drain&lt;&#x27;a&gt;(collection: (Option&lt;RegionOwner&lt;&#x27;a, File&gt;&gt;, Option&lt;RegionOwner&lt;&#x27;a, File&gt;&gt;)) -&gt; i32 {
+    var total = 0;
+    match move collection.0 {
+        Option.Some(owner) =&gt; { total = total + close(intrinsic.region.take(move owner)); }
+        Option.None =&gt; {
+        }
+    }
+    match move collection.1 {
+        Option.Some(owner) =&gt; { total = total + close(intrinsic.region.take(move owner)); }
+        Option.None =&gt; {
+        }
+    }
+    return total;
+}
+
+fn scenario(fail_open: bool) -&gt; Result&lt;i32, AllocError&gt; {
+    var backing = [intrinsic.region.storage(File); 3];
+    var arena = intrinsic.arena.owners(&amp;mut backing);
+    defer intrinsic.arena.end(move arena);
+    var session = intrinsic.arena.begin(&amp;mut arena);
+    defer intrinsic.region.end(move session);
+
+    match prepare_pair(&amp;session, fail_open) {
+        Result.Ok(pair) =&gt; {
+            close(intrinsic.region.take(move pair.0));
+            close(intrinsic.region.take(move pair.1));
+        }
+        Result.Err(error) =&gt; {
+        }
+    }
+
+    // Failed construction cancels its reservation; all three slots remain usable.
+    match prepare(&amp;session, 99, fail_open) {
+        Result.Ok(owner) =&gt; { close(intrinsic.region.take(move owner)); }
+        Result.Err(error) =&gt; {
+        }
+    }
+    const first_slot = try intrinsic.region.reserve_owner(&amp;session);
+    const first = intrinsic.region.place(move first_slot, File { id: 10 });
+    errdefer {
+        close(intrinsic.region.take(move first));
+    }
+    const second_slot = try intrinsic.region.reserve_owner(&amp;session);
+    const second = intrinsic.region.place(move second_slot, File { id: 12 });
+    errdefer {
+        close(intrinsic.region.take(move second));
+    }
+    const third_slot = try intrinsic.region.reserve_owner(&amp;session);
+    const third = intrinsic.region.place(move third_slot, File { id: 20 });
+
+    const empty: (Option&lt;RegionOwner&lt;File&gt;&gt;, Option&lt;RegionOwner&lt;File&gt;&gt;) = (Option.None, Option.None);
+    match insert(move empty, move first) {
+        Result.Err(failed) =&gt; {
+            drain(move failed.0);
+            close(intrinsic.region.take(move failed.1));
+            close(intrinsic.region.take(move second));
+            close(intrinsic.region.take(move third));
+            return Result.Ok(1);
+        }
+        Result.Ok(one) =&gt; {
+            match insert(move one, move second) {
+                Result.Err(failed) =&gt; {
+                    drain(move failed.0);
+                    close(intrinsic.region.take(move failed.1));
+                    close(intrinsic.region.take(move third));
+                    return Result.Ok(2);
+                }
+                Result.Ok(two) =&gt; {
+                    match insert(move two, move third) {
+                        Result.Ok(unexpected) =&gt; {
+                            drain(move unexpected);
+                            return Result.Ok(3);
+                        }
+                        Result.Err(full) =&gt; {
+                            const answer = drain(move full.0) + close(intrinsic.region.take(move full.1));
+                            intrinsic.region.reset(&amp;mut session);
+                            return Result.Ok(answer);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn run(fail_open: bool) -&gt; i32 {
+    match scenario(fail_open) {
+        Result.Ok(value) =&gt; { return value; }
+        Result.Err(error) =&gt; { return 3; }
+    }
+}
+
+fn main() -&gt; i32 {
+    if run(false) != 42 {
+        return 1;
+    }
+    return run(true);
+}
+</code></pre>
+</article></main><footer><a class="brand" href="../index.html">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

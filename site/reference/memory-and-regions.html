@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memory, Byte Buffers, and Typed Regions · Zeo</title><link rel="stylesheet" href="../style.css"></head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><div class="bar"><a class="brand" href="../index.html"><i aria-hidden="true"></i>Zeo</a>
+<nav aria-label="Main navigation"><a href="../index.html#features">Features</a><a href="../start.html">Documentation</a><a href="../values.html">Core values</a></nav></div></header>
+<main class="docs" id="main"><aside><p class="mono">Documentation</p>
+<a href="../start.html">Getting started</a>
+<a href="../tour.html">Syntax tour</a>
+<a href="../features.html">Language features</a>
+<a href="../values.html">Core values</a></aside><article class="reference">
+<h1 id="memory-byte-buffers-and-typed-regions">Memory, Byte Buffers, and Typed Regions</h1>
+<p>This guide covers explicit byte allocators (<code>FixedAllocator</code> and hosted heap
+allocation), typed <code>VectorStorage&lt;T&gt;</code> containers, scoped byte arenas, and typed
+resource region handles in Zeo. See the <a href="language-tour.html">Language Tour</a> for
+ownership, move semantics, and lifetime contracts.</p>
+<h2 id="explicit-byte-buffers">Explicit byte buffers</h2>
+<p><code>std.mem.fixed(&amp;mut bytes)</code> creates a <code>FixedAllocator</code> retaining
+the exclusive borrow of a <code>[u8; N]</code> array. This first allocator supports one
+outstanding allocation; release permits another allocation from its capacity.</p>
+<pre><code class="language-text">var storage: [u8; 64] = [0; 64];
+var allocator = std.mem.fixed(&amp;mut storage);
+defer std.mem.end(move allocator);
+var buffer = try std.mem.allocate(&amp;mut allocator, 16, 0);
+const bytes = std.mem.slice_mut(&amp;mut buffer);
+bytes[0] = 42;
+std.mem.release(move buffer);
+</code></pre>
+<p><code>std.mem.allocate(allocator, length, fill)</code> returns <code>Result&lt;Buffer, AllocError&gt;</code>;
+<code>AllocError.OutOfMemory</code> represents unavailable capacity. The initialized bytes
+have the requested fill value. <code>std.mem.allocate_or_panic</code> explicitly chooses panic
+on failure, including when implicit runtime checks are off. Release consumes
+the buffer and uses its retained allocator pointer; callers do not supply an
+allocator again. <code>std.mem.end</code> consumes the allocator after dependent owners and
+borrows end. Neither operation inserts resource destructors.</p>
+<p><code>std.mem.resize(&amp;mut buffer, new_length, fill)</code> returns <code>Result&lt;void, AllocError&gt;</code>.
+Growth fills new bytes; shrinkage changes the visible length. A capacity failure
+leaves the buffer and its contents unchanged. A fixed allocator remains exclusive
+to that buffer, so its resize never moves storage. Live slices prevent resize.</p>
+<p>Hosted programs can opt into <code>std.mem.heap()</code> and <code>std.mem.allocate_heap(&amp;heap, length,
+fill)</code>. The latter returns <code>Result&lt;Buffer, AllocError&gt;</code>; the
+<code>std.mem.allocate_heap_or_panic</code> variant chooses panic on failure. One heap
+capability supports multiple live buffers. <code>std.mem.resize</code> may move a heap buffer,
+so its slices must end first. <code>std.mem.release</code> frees its allocation; <code>std.mem.end</code>
+consumes the heap capability after every dependent buffer is released. No
+allocation or cleanup occurs implicitly.</p>
+<p>Typed <code>VectorStorage&lt;T&gt;</code> gives a library implementation contiguous owner slots
+without byte casts. <code>std.storage.fixed(&amp;mut slots)</code> borrows an array of
+<code>OwnerStorage&lt;T&gt;</code>; <code>std.storage.heap(T, &amp;heap, capacity)</code> allocates slots and returns
+<code>Result&lt;VectorStorage&lt;T&gt;, AllocError&gt;</code>. Generic code can use
+<code>var slots: VectorStorage&lt;T&gt; = try std.storage.heap(&amp;heap, capacity)</code> to infer the
+element type from the annotation. The <a href="vec_storage.html">Vec example</a>
+keeps its growth policy in Zeo. <code>VectorStorage&lt;T&gt;</code> slots accept plain values and resource owners without borrowed fields or
+pending Results. <code>std.storage.push</code> transfers <code>T</code> into the next slot and returns it in <code>Result.Err</code> when full. <code>std.storage.pop</code> returns an <code>Option&lt;T&gt;</code>, and <code>std.storage.get</code>/<code>get_mut</code> lend a checked reference whose fields, indices, and methods auto-dereference directly (for example <code>std.storage.get(&amp;values, i).field</code>, <code>std.storage.get_mut(&amp;mut values, i).field = value</code>, and <code>std.storage.get(&amp;values, i).method()</code>). For element types without owned resources or pending <code>Result</code>s, <code>std.storage.clear(&amp;mut values)</code> clears all occupied slots and resets the length to <code>0</code>. A heap store can grow with <code>std.storage.grow</code>; a fixed store reports <code>AllocError.OutOfMemory</code> when its capacity is exceeded. <code>std.storage.end</code> consumes an empty store and frees heap slots. Stored values must be cleared, popped, or released explicitly before <code>std.storage.end</code>. A Zeo library can set its own growth policy around these operations.</p>
+<p><code>std.mem.size_of(Type)</code> and <code>std.mem.align_of(Type)</code> return the C <code>sizeof</code> and <code>_Alignof</code> layout metrics of a concrete, qualified, specialized, or generic <code>T</code> value type as <code>usize</code> without requiring <code>unsafe</code>.</p>
+<p><code>std.mem.slice(&amp;buffer)</code> produces a shared <code>Slice</code>; <code>std.mem.slice_mut(&amp;mut buffer)</code>
+produces an exclusive, non-copy <code>SliceMut</code>. Index with <code>usize</code>; <code>std.mem.len(slice)</code>
+returns <code>usize</code>. Bounds checks follow <code>--runtime-checks</code>. An unchecked out-of-range
+access violates the programmer's preconditions. A slice keeps its buffer live,
+and a buffer keeps its allocator live even after its last ordinary read.
+Valid <code>Slice</code>, <code>SliceMut</code>, and <code>Text</code> values have non-null data pointers,
+including when their length is zero. Empty views allow zero-byte reads or
+writes at their raw pointers.</p>
+<p>An exclusive slice can be passed to helpers through sequential <code>&amp;mut SliceMut</code>
+reborrows, including from a <code>const</code> slice binding. The checker rejects
+overlapping mutable reborrows and mutation through a shared <code>&amp;SliceMut</code>.
+Helpers can express these relationships as <code>Buffer&lt;'a&gt;</code> and <code>Slice&lt;'a&gt;</code>:</p>
+<pre><code class="language-text">fn allocate&lt;'a&gt;(allocator: &amp;'a mut FixedAllocator)
+    -&gt; Result&lt;Buffer&lt;'a&gt;, AllocError&gt; {
+    return std.mem.allocate(&amp;mut *allocator, 16, 0);
+}
+</code></pre>
+<p><code>std.mem.allocate_uninit</code> and <code>std.mem.allocate_uninit_or_panic</code> return <code>UninitBuffer</code>
+owners. They provide no safe initialized slice. <code>std.mem.raw(&amp;mut buffer)</code> exposes
+a <code>RawPointer</code>; <code>std.mem.raw_read(pointer, index)</code> and
+<code>std.mem.raw_write(pointer, index, byte)</code> require <code>unsafe</code>, valid live storage, and
+an in-range address. Reads additionally require initialized bytes.
+<code>unsafe { std.mem.assume_init(move buffer) }</code> asserts that every byte is initialized
+and returns a <code>Buffer</code>. The assertion performs no initialization or validation.
+Raw pointers carry no checked lifetime; auditing raw accesses remains the
+caller's responsibility. These unsafe requirements remain with checks off.</p>
+<p>Current limits: byte storage only, initialized bindings for memory capabilities, and no raw <code>&amp;T</code>/<code>&amp;mut T</code> fields inside aggregates. Local <code>var</code> rebinding of <code>Slice</code>, <code>SliceMut</code>, and <code>Text</code> views is supported, and <code>Option</code>, <code>struct</code>, <code>enum</code>, and tuples can store <code>Slice</code>, <code>SliceMut</code>, and <code>Text</code> values. Compound memory types at function boundaries use one common lifetime. Buffers contain
+allocator/data pointers and a length; slices
+contain a data pointer and length, without per-allocation headers. On MSVC the
+allocation helper remains out of line to avoid an observed MSVC 19.44 <code>/O2</code>
+miscompilation covered by the runtime-input tests. Other compilers may inline it.</p>
+<h2 id="borrow-leases">Borrow leases</h2>
+<p>Use <code>intrinsic.mem.lease(&amp;owner)</code> or <code>intrinsic.mem.lease_mut(&amp;mut owner)</code>
+to store a checked borrow in an aggregate, such as a wrapper for a foreign
+handle. <code>Lease&lt;'a&gt;</code> is shared and copyable. <code>LeaseMut&lt;'a&gt;</code> is exclusive and
+moves by value. Both are non-owning and contain no usable pointer or data.
+The normal borrow rules keep the owner live and prevent conflicting access
+while a lease is live. A foreign wrapper must still enforce the foreign API's
+retention and aliasing contract.</p>
+<p><code>unsafe intrinsic.mem.slice_from_raw(lease, data, len)</code> constructs a
+read-only <code>Slice&lt;'a&gt;</code> whose lifetime comes from the shared <code>Lease&lt;'a&gt;</code>.
+The caller must ensure that <code>data</code> addresses <code>len</code> initialized, readable
+bytes for the entire borrow and that foreign code respects shared access.
+A zero length produces a non-null empty slice even when the pointer is null.
+With runtime checks enabled, a null pointer with a positive length traps at
+construction.</p>
+<h2 id="scoped-byte-arenas">Scoped byte arenas</h2>
+<p><code>std.arena.init(&amp;mut backing)</code> borrows a caller-owned <code>[u8; N]</code> array. Start one
+session with <code>std.arena.begin(&amp;mut arena)</code>, then allocate multiple disjoint views:</p>
+<pre><code class="language-zeo">var backing: [u8; 64] = [0; 64];
+var arena = std.arena.init(&amp;mut backing);
+defer std.arena.end(move arena);
+var session = std.arena.begin(&amp;mut arena);
+defer std.region.end(move session);
+const first = try std.region.allocate(&amp;session, 16, 0);
+const second = try std.region.allocate(&amp;session, 16, 0);
+first[0] = 40;
+second[0] = 2;
+const answer = first[0] + second[0];
+std.region.reset(&amp;mut session); // Both views have reached their last use.
+</code></pre>
+<p><code>std.region.allocate(&amp;session, length, fill)</code> returns
+<code>Result&lt;SliceMut, AllocError&gt;</code>. Allocation advances a byte offset; exhaustion
+returns <code>AllocError.OutOfMemory</code> without changing it. Zero-length allocations
+are allowed. There is no heap allocation or per-allocation header. Each view
+holds a pointer and length; the compiler tracks its session dependency and
+disjointness. Slice views and <code>Result</code>s containing exclusive views require
+explicit moves and can cross function boundaries or be stored in <code>Option</code>,
+<code>struct</code>, <code>enum</code>, and tuple containers.</p>
+<p>Reset and end require all dependent views to have reached their last use.
+<code>std.region.end(move session)</code> consumes the session and resets its arena;
+<code>std.arena.end(move arena)</code> then releases the backing-array borrow. Both operations
+leave the byte contents alone. Reset does not perform resource cleanup.
+Allocation exhaustion remains a typed error with runtime checks disabled;
+only slice bounds checks follow the runtime-check setting.</p>
+<p><code>Arena&lt;'a&gt;</code>, <code>Region&lt;'a&gt;</code>, and <code>SliceMut&lt;'a&gt;</code> use the existing lifetime contracts.
+A helper returning a view from a session is conservatively treated as borrowing
+that session; its signature does not promise a fresh disjoint allocation.
+Arbitrary typed arena objects and unrestricted region relationships are not
+part of the byte-allocation interface.</p>
+<h2 id="resources-in-typed-regions">Resources in typed regions</h2>
+<p>Resource storage uses a separate typed slot array so generated C preserves
+object alignment and type rules. The slots contain no initialized resource
+until <code>std.region.place</code> transfers one into a successful reservation:</p>
+<pre><code class="language-zeo">var backing = [std.region.storage(File); 4];
+var arena = std.arena.owners(&amp;mut backing);
+defer std.arena.end(move arena);
+var session = std.arena.begin(&amp;mut arena);
+defer std.region.end(move session);
+const slot = try std.region.reserve_owner(&amp;session);
+const file = File { id: 42 };
+const stored = std.region.place(move slot, move file);
+const view = std.region.borrow(&amp;stored);
+const id = (*view).id;
+close(std.region.take(move stored));
+std.region.reset(&amp;mut session);
+</code></pre>
+<p><code>std.region.storage(T)</code> creates vacant <code>OwnerStorage&lt;T&gt;</code>. <code>std.arena.owners</code> borrows
+an array of these slots as <code>OwnerArena&lt;T&gt;</code>; <code>std.arena.begin</code> creates its exclusive
+<code>OwnerRegion&lt;T&gt;</code> session. <code>std.region.reserve_owner</code> returns
+<code>Result&lt;VacantSlot&lt;T&gt;, AllocError&gt;</code>. Reservation failure changes no slot.
+<code>std.region.place</code> consumes the reservation and resource, cannot fail, and returns
+<code>RegionOwner&lt;T&gt;</code>. <code>std.region.borrow</code> returns a shared checked reference. <code>std.region.take</code>
+consumes the handle, vacates its slot, and transfers the resource back to the
+caller for explicit release. <code>std.region.cancel</code> consumes an unused reservation.</p>
+<p>Both reservations and initialized owner handles must be resolved before reset
+or end, including when they have no further reads. Borrowing a stored resource
+prevents taking its handle until the borrow ends. Reset never releases external
+resources. Fallible construction should use <code>errdefer std.region.cancel(move slot)</code>
+before acquiring the resource, as shown in
+<a href="region_owners.html"><code>examples/region_owners.zeo</code></a>.</p>
+<p>That executable example also provides a concrete two-entry owning collection:
+<code>insert</code> returns the collection on success, or both the collection and the
+uninserted owner on failure; <code>drain</code> explicitly takes and closes each owner.
+Its ordinary tuple/Option implementation requires no special collection
+operation in the compiler. General generic <code>struct</code>, <code>enum</code>, and <code>impl</code>
+collections with interface bounds, <code>comptime</code> parameters, and lifetimes are
+supported.</p>
+<p>Typed slots use a reservation flag and an aligned C union. Reservation scans
+for a vacant slot; take/cancel vacate one slot; reset/end scan the array.
+No operation allocates from a heap or invokes implicit resource cleanup.
+Currently stored resource types cannot themselves contain checked lifetime
+dependencies or pending Results. Capability lifetime arguments, for example
+<code>RegionOwner&lt;'a, File&gt;</code>, follow the same signature-based rules as byte regions.</p>
+<h2 id="searching-and-filling-byte-slices">Searching and filling byte slices</h2>
+<p>The following operations are available in <code>core.mem</code> and <code>std.mem</code> on native
+and freestanding targets. They use borrowed storage and allocate no memory.</p>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>find_byte(slice, byte)</code></td>
+<td>First matching byte offset as <code>Option&lt;usize&gt;</code></td>
+</tr>
+<tr>
+<td><code>find_any_byte2(slice, a, b)</code>, <code>find_any_byte3(slice, a, b, c)</code>, <code>find_any_byte4(slice, a, b, c, d)</code></td>
+<td>First offset matching any supplied byte</td>
+</tr>
+<tr>
+<td><code>index_of(slice, needle)</code></td>
+<td>First matching subslice, or <code>None</code>. An empty needle returns <code>Some(0)</code></td>
+</tr>
+<tr>
+<td><code>cmp(left, right)</code></td>
+<td>Unsigned lexicographic comparison yielding <code>-1</code>, <code>0</code>, or <code>1</code> as <code>i32</code></td>
+</tr>
+<tr>
+<td><code>fill(destination, byte)</code></td>
+<td>Writes the byte throughout a <code>SliceMut</code></td>
+</tr>
+<tr>
+<td><code>ascii_prefix_len(slice)</code></td>
+<td>Number of consecutive bytes below 128 at the start</td>
+</tr>
+</tbody>
+</table>
+<p>Long substring searches use the Two-Way algorithm with linear worst-case
+time and constant auxiliary space. All offsets count bytes from the beginning
+of the supplied slice.</p>
+</article></main><footer><a class="brand" href="../index.html">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

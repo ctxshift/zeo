@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>text.zeo · Zeo</title><link rel="stylesheet" href="../style.css"></head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><div class="bar"><a class="brand" href="../index.html"><i aria-hidden="true"></i>Zeo</a>
+<nav aria-label="Main navigation"><a href="../index.html#features">Features</a><a href="../start.html">Documentation</a><a href="../values.html">Core values</a></nav></div></header>
+<main class="docs" id="main"><aside><p class="mono">Documentation</p>
+<a href="../start.html">Getting started</a>
+<a href="../tour.html">Syntax tour</a>
+<a href="../features.html">Language features</a>
+<a href="../values.html">Core values</a></aside><article class="reference">
+<h1>text.zeo</h1>
+<pre><code>use intrinsic;
+
+fn main() -&gt; i32 {
+    var storage: [u8; 8] = [0; 8];
+    var allocator = intrinsic.mem.fixed(&amp;mut storage);
+    const input: [u8; 3] = [65, 195, 169];
+    match intrinsic.text.validate(&amp;input) {
+        Result.Ok(value) =&gt; {
+            match intrinsic.text.copy(&amp;mut allocator, value) {
+                Result.Ok(owner) =&gt; {
+                    const view = intrinsic.text.view(&amp;owner);
+                    const bytes = intrinsic.text.bytes(view);
+                    const valid = intrinsic.mem.len(bytes) == 3 &amp;&amp; bytes[2] == 169;
+                    intrinsic.text.release(move owner);
+                    if !valid {
+                        intrinsic.mem.end(move allocator);
+                        return 1;
+                    }
+                }
+                Result.Err(error) =&gt; {
+                    intrinsic.mem.end(move allocator);
+                    return 2;
+                }
+            }
+            match intrinsic.text.c_string(&amp;mut allocator, value) {
+                Result.Ok(owner) =&gt; {
+                    const bytes = intrinsic.text.c_bytes(&amp;owner);
+                    const valid = intrinsic.mem.len(bytes) == 4 &amp;&amp; bytes[3] == 0;
+                    intrinsic.text.release(move owner);
+                    if !valid {
+                        intrinsic.mem.end(move allocator);
+                        return 3;
+                    }
+                }
+                Result.Err(error) =&gt; {
+                    intrinsic.mem.end(move allocator);
+                    return 4;
+                }
+            }
+        }
+        Result.Err(error) =&gt; {
+            intrinsic.mem.end(move allocator);
+            return 5;
+        }
+    }
+    const nul: [u8; 1] = [0];
+    match intrinsic.text.validate(&amp;nul) {
+        Result.Ok(value) =&gt; {
+            match intrinsic.text.c_string(&amp;mut allocator, value) {
+                Result.Ok(owner) =&gt; {
+                    intrinsic.text.release(move owner);
+                    intrinsic.mem.end(move allocator);
+                    return 6;
+                }
+                Result.Err(error) =&gt; {
+                    match error {
+                        TextError.EmbeddedZero =&gt; {
+                        }
+                        _ =&gt; {
+                            intrinsic.mem.end(move allocator);
+                            return 7;
+                        }
+                    }
+                }
+            }
+        }
+        Result.Err(error) =&gt; {
+            intrinsic.mem.end(move allocator);
+            return 8;
+        }
+    }
+    intrinsic.mem.end(move allocator);
+    return 42;
+}
+</code></pre>
+</article></main><footer><a class="brand" href="../index.html">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Core values · Zeo</title><link rel="stylesheet" href="../style.css"></head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><div class="bar"><a class="brand" href="../index.html"><i aria-hidden="true"></i>Zeo</a>
+<nav aria-label="Main navigation"><a href="../index.html#features">Features</a><a href="../start.html">Documentation</a><a href="../values.html">Core values</a></nav></div></header>
+<main class="docs" id="main"><aside><p class="mono">Documentation</p>
+<a href="../start.html">Getting started</a>
+<a href="../tour.html">Syntax tour</a>
+<a href="../features.html">Language features</a>
+<a href="../values.html">Core values</a></aside><article class="reference">
+<h1 id="core-values">Core values</h1>
+<p>These principles guide the design and implementation of the Zeo programming language, its compiler, and its tooling. They are ordered by tie-breaking precedence: when two goals conflict, earlier values take priority. Architecture Decision Records in <span><code>docs/adr/</code> — <code>docs/adr</code></span> reference these values when weighing trade-offs.</p>
+<h2 id="1-soundness-and-safety-by-default">1. Soundness and safety by default</h2>
+<p>Verify memory, ownership, numeric, and concurrency invariants statically and consistently, and never let optimization silently disable safety. Checked references, non-nullability, bounded slices, checked arithmetic, strict floating-point semantics, definite initialization, and derived thread-transfer permissions are the default across every build profile.</p>
+<p>Escape hatches (<code>unsafe</code>, explicit unchecked builds, and fast-math modes) must be explicit, narrow, and honest about the invariants they hand back to the programmer. They never silently weaken unrelated compile-time checks.</p>
+<h2 id="2-explicitness-over-hidden-behavior">2. Explicitness over hidden behavior</h2>
+<p>The compiler checks obligations; the programmer writes execution, allocation, cleanup, control flow, and cost. Avoid implicit destructors, exception unwinding, hidden heap allocations, ambient suspension, hidden static startup or shutdown code, implicit local zeroing, and silent lossy conversions.</p>
+<p>Make the explicit path concise and compiler-checked (such as <code>defer</code>, <code>errdefer</code>, <code>try</code>, and linear resource obligations) rather than hiding work behind syntax.</p>
+<h2 id="3-fast-sound-incremental-compilation">3. Fast, sound incremental compilation</h2>
+<p>Do not force a choice between fast rebuilds and fast binaries. Design language boundaries and persistent, dependency-tracked caches so both routine optimized iteration builds (targeting sub-2-second private-edit rebuilds within a provisional 5% runtime budget of maximum shipping builds) and full release (<code>shipping</code>) builds compile fast and reuse prior work intelligently.</p>
+<p>Isolate ordinary private function bodies from caller dependencies, deduplicate generic specializations, track comptime and native-header closures soundly, and carry reuse through linking with incremental links and persistent ThinLTO caches. Speed never justifies reusing a stale safety verdict or an unvalidated artifact.</p>
+<h2 id="4-freestanding-foundation-application-owned-policy">4. Freestanding foundation, application-owned policy</h2>
+<p>Require no operating system, heap, garbage collector, or global scheduler in the core language so the same language scales from 32-bit microcontrollers and WebAssembly components to hosted native systems.</p>
+<p>Put mechanisms in the language and leave allocation, scheduling, container growth, and runtime capability policies to libraries and applications. Report target capabilities honestly rather than fabricating unsupported features behind hidden locks or runtime fallbacks.</p>
+<h2 id="5-local-readable-semantics-over-cleverness">5. Local, readable semantics over cleverness</h2>
+<p>A reader and a compiler should be able to understand code from its signatures and local definitions without whole-program search or syntactic magic. Favor value types and composition over classes and inheritance, exhaustive pattern matching, signature-local lifetime contracts, constrained generics with definition-site lookup, package-owned non-overlapping implementations, bounded overload resolution, typed visibility-respecting compile-time execution over text macros, and one canonical formatting style.</p>
+<h2 id="6-pragmatic-honest-interoperability">6. Pragmatic, honest interoperability</h2>
+<p>Integrate cleanly with native and WebAssembly ecosystems through explicit C and WIT boundaries without distorting the core language. Use portable C output as a practical first backend decoupled from semantic analysis, keep C++ bindings optional behind cached C-compatible adapters that translate exceptions, and make foreign layouts explicit while keeping native layouts free.</p>
+<p>Importing a foreign declaration never implies safety. Raw foreign calls stay <code>unsafe</code> until wrapped behind a reviewed contract.</p>
+<h2 id="7-clear-explainable-diagnostics-and-tooling">7. Clear, explainable diagnostics and tooling</h2>
+<p>Explain compiler errors and build invalidations in user terms with accurate source provenance across lowering and generated code. Never guess programmer intent, fabricate blame, or suggest <code>unsafe</code>, resource leaks, or lossy conversions merely to silence a diagnostic.</p>
+<p>Treat diagnostics, build-explanation output (<code>--explain</code>), formatting, linting, testing, and language-server support as first-class parts of every feature.</p>
+<h2 id="8-evidence-over-dogma">8. Evidence over dogma</h2>
+<p>Keep Zeo general-purpose rather than letting any single workload domain distort the language. Treat performance budgets, optimization trade-offs, and backend choices as testable hypotheses backed by real benchmarks, and verify critical compiler and cache protocols rigorously with conformance suites, stale-cache tests, and formal models where warranted.</p>
+<h2 id="resolving-trade-offs">Resolving trade-offs</h2>
+<p>When evaluating a proposal or writing an ADR, check tensions against this order:</p>
+<ul>
+<li><strong>Soundness over speed (#1 over #3):</strong> Never weaken safety checks or reuse an unverified cache entry to shave compile time. Fall back to fuller validation whenever a sound fast path cannot be proven.</li>
+<li><strong>Explicitness over pure isolation (#2 over #3):</strong> Preserve explicit, heap-free representations (such as caller-owned async task frames) rather than hiding allocation behind an opaque pointer solely to hide layout dependencies.</li>
+<li><strong>Incremental reuse over unbounded magic (#3 over #5 and #6):</strong> Exclude features that break modular checking or sound caching, such as unrestricted comptime side effects, implicit cross-unit inlining, arbitrary overload sets, or cross-module import cycles.</li>
+<li><strong>Freestanding core over ecosystem breadth (#4 over #6):</strong> Keep heavy host-only tooling such as C++ importers optional and isolated so C-only, embedded, and WASI targets pay no complexity or runtime cost.</li>
+</ul>
+</article></main><footer><a class="brand" href="../index.html">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

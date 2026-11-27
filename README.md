@@ -4,6 +4,9 @@ Zeo is a systems programming language with checked references, explicit resource
 
 Open [the language website](site/index.html) locally to browse the feature guide, getting-started instructions, and core values. The static site lives in `site/` and requires no build step.
 
+After editing a guide or example included in the site's reference pages, run
+`uv run scripts/build-site-reference.py` to refresh the checked-in HTML.
+
 ## Quickstart
 
 Install mise and a C toolchain for the host where you will run Zeo. [Getting started with mise](https://mise.jdx.dev/getting-started.html)

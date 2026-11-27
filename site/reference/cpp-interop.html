@@ -1,0 +1,495 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Direct C++ imports · Zeo</title><link rel="stylesheet" href="../style.css"></head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><div class="bar"><a class="brand" href="../index.html"><i aria-hidden="true"></i>Zeo</a>
+<nav aria-label="Main navigation"><a href="../index.html#features">Features</a><a href="../start.html">Documentation</a><a href="../values.html">Core values</a></nav></div></header>
+<main class="docs" id="main"><aside><p class="mono">Documentation</p>
+<a href="../start.html">Getting started</a>
+<a href="../tour.html">Syntax tour</a>
+<a href="../features.html">Language features</a>
+<a href="../values.html">Core values</a></aside><article class="reference">
+<h1 id="direct-c-imports">Direct C++ imports</h1>
+<p>Zeo can import selected declarations from a C++ header without copying their
+signatures into Zeo or writing a C wrapper. This host-only feature needs
+libclang to read the header and a compatible C++ compiler to compile generated
+adapters and package-owned C++ sources.
+Zeo compiles generated adapters that share a header and compiler settings into
+one object file.
+Projects without header imports do not load libclang. Zeo generates C++
+adapters only for <code>cpp import</code>.</p>
+<h2 id="install-the-host-tools">Install the host tools</h2>
+<p>On <strong>Windows x64</strong>, install <a href="https://learn.microsoft.com/en-us/cpp/overview/acquire-msvc">MSVC Build Tools with the Desktop development with
+C++ workload</a>
+and <a href="https://llvm.org/">LLVM/Clang</a>. For example, PowerShell can install LLVM
+with <code>winget install --id LLVM.LLVM -e</code>. Zeo locates the installed x64 MSVC
+tools from an ordinary shell; a Developer Command Prompt is not required.
+If libclang is not found, point to the installed DLL or its directory:</p>
+<pre><code class="language-powershell">$env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
+Test-Path &quot;$env:LIBCLANG_PATH\libclang.dll&quot;
+</code></pre>
+<p>On <strong>WSL Ubuntu x64</strong>, install the native C++ compiler and libclang, then point
+Zeo at the installed library if automatic discovery fails:</p>
+<pre><code class="language-bash">sudo apt update
+sudo apt install g++ libclang-dev
+find /usr/lib/llvm-*/lib -name 'libclang.so*' -print
+export LIBCLANG_PATH=/usr/lib/llvm-14/lib  # use the directory found above
+</code></pre>
+<p><code>LIBCLANG_PATH</code> accepts either the libclang file or its containing directory.
+An inherited value from another tool can block discovery; an E0205 diagnostic
+shows that value when it cannot be loaded. Unset it to retry discovery. Set
+<code>CXX</code> only if the default host C++ compiler is unsuitable. <code>zeo check</code> uses
+libclang to inspect imported headers. <code>zeo build</code> also invokes the host C++
+compiler for generated adapters and any files listed in <code>[cpp].sources</code>.</p>
+<p>For a small executable, create these files:</p>
+<pre><code class="language-text">package.toml
+src/app/main.zeo
+src/native/math.hpp
+</code></pre>
+<pre><code class="language-toml"># package.toml
+manifest-version = 1
+[package]
+name = &quot;cpp-demo&quot;
+version = &quot;0.1.0&quot;
+source-root = &quot;src&quot;
+[cpp]
+include-dirs = [&quot;src/native&quot;]
+language-standard = &quot;c++17&quot;
+# Optional: passed to header inspection and every package-owned C++ compilation.
+# defines = { FEATURE_LEVEL = &quot;2&quot; }
+[targets.app]
+kind = &quot;executable&quot;
+root-module = &quot;app&quot;
+</code></pre>
+<pre><code class="language-cpp">// src/native/math.hpp
+namespace demo { inline int answer() noexcept { return 42; } }
+</code></pre>
+<pre><code class="language-zeo">// src/app/main.zeo
+cpp import math from &quot;math.hpp&quot;;
+fn main() -&gt; i32 {
+    unsafe {
+        if math.answer() != 42 { return 1; }
+    }
+    return 0;
+}
+</code></pre>
+<p>The short form imports declarations used through <code>math</code> and selects a unique
+C++ declaration with each referenced name. An unused declaration in the header
+does not create a binding. Use an explicit selection block for ambiguous names,
+concrete templates, or renamed declarations, for example
+<code>cpp import math from "math.hpp" { demo::answer as answer; }</code>.</p>
+<p>Run <code>zeo build</code> or <code>zeo run</code> from the package directory. If implementation
+code is in a <code>.cpp</code>, <code>.cc</code>, or <code>.cxx</code> file, add it to <code>[cpp].sources</code> using a
+path under <code>source-root</code>, for example <code>sources = ["src/native/math.cpp"]</code>.
+<code>include-dirs</code> are ordered package-relative paths; a quoted header is searched
+beside the Zeo file first. Add native libraries through the ordinary package
+link settings when the implementation comes from an external library.</p>
+<p>C++ imports are unsupported in WASI components. <code>zeo build --timings</code> shows
+importer and C++ object reuse. Objects and validated imports live under
+<code>.zeo-cache</code> beside the output. Enabling <code>cpp import</code> or <code>[cpp].sources</code>
+preserves Zeo native C object caching (and validated linking when complete
+linker closures are captured), keying <code>cpp_linker</code> only in the link recipe so C
+compilation caches remain shared: a private Zeo edit recompiles only changed
+Zeo units while reusing unchanged Zeo objects and foreign C++ artifacts, and a
+C++ edit rebuilds the changed C++ unit while reusing unchanged Zeo objects.</p>
+<h2 id="import-an-external-library">Import an external library</h2>
+<p>The <a href="https://github.com/denyssene/SimpleKalmanFilter">MIT-licensed SimpleKalmanFilter</a>
+at commit <code>fc29b517874b40f9bd8f802f3cb2579ccc651855</code> is a small example
+with a real <code>.cpp</code>, a constructor, mutable methods, and an owned object. Copy
+its <code>src/SimpleKalmanFilter.h</code>, <code>src/SimpleKalmanFilter.cpp</code>, and <code>LICENSE</code> into
+<code>src/vendor/SimpleKalmanFilter/</code> in a new Zeo package. Record the upstream
+commit and local changes beside the copied license. Its <code>.cpp</code> includes an
+unused <code>Arduino.h</code>; remove that include for a native Windows/Linux build. No
+C++ declaration or algorithm change is needed.</p>
+<pre><code class="language-toml"># package.toml (relevant sections)
+manifest-version = 1
+[package]
+name = &quot;cpp-kalman&quot;
+version = &quot;0.1.0&quot;
+source-root = &quot;src&quot;
+[cpp]
+include-dirs = [&quot;src/vendor/SimpleKalmanFilter&quot;]
+sources = [&quot;src/vendor/SimpleKalmanFilter/SimpleKalmanFilter.cpp&quot;]
+language-standard = &quot;c++17&quot;
+[targets.app]
+kind = &quot;executable&quot;
+root-module = &quot;app&quot;
+</code></pre>
+<pre><code class="language-zeo">// src/app/main.zeo
+cpp import kalman from &quot;SimpleKalmanFilter.h&quot;;
+
+fn main() -&gt; i32 {
+    unsafe {
+        match kalman.SimpleKalmanFilter(2.0, 2.0, 0.01) {
+            Result.Ok(owner) =&gt; {
+                var filter = move owner;
+                defer kalman.destroy(move filter);
+                match kalman.updateEstimate(&amp;mut filter, 10.0) {
+                    Result.Ok(estimate) =&gt; {
+                        if estimate &lt; 4.9 { return 2; }
+                        if estimate &gt; 5.1 { return 3; }
+                    }
+                    Result.Err(_) =&gt; { return 4; }
+                }
+                match kalman.getKalmanGain(&amp;mut filter) {
+                    Result.Ok(gain) =&gt; {
+                        if gain &lt; 0.49 { return 5; }
+                        if gain &gt; 0.51 { return 6; }
+                    }
+                    Result.Err(_) =&gt; { return 7; }
+                }
+                return 0;
+            }
+            Result.Err(_) =&gt; { return 1; }
+        }
+    }
+}
+</code></pre>
+<p>The class call constructs an owned C++ object. <code>destroy(move filter)</code> consumes
+that owner and calls C++ <code>delete</code>, running its destructor and freeing its
+allocation. It does not expose C++ <code>unique_ptr::release()</code> or <code>destroy_at()</code>.
+The generated <code>_new</code> and <code>_release</code> names remain accepted for existing code.</p>
+<p>From the package directory, run:</p>
+<pre><code class="language-text">zeo check
+zeo run
+zeo build --timings
+</code></pre>
+<p><code>zeo run</code> exits zero when the estimate is in range. To run a named test target
+from this library, add it to the manifest and run
+<code>zeo test package.toml --target NAME</code>.
+This example was verified on Windows x64 and WSL Ubuntu x64 with the upstream
+revision and single include patch above.</p>
+<p><code>[cpp].sources</code> compiles implementation files with the host C++ compiler. If
+the implementation is supplied as a <strong>prebuilt static</strong> library instead, omit
+<code>sources</code> and declare host-specific link inputs under the package source root:</p>
+<pre><code class="language-toml">[native-assets.windows-x64]
+link-inputs = [&quot;src/native/windows/vendor.lib&quot;]
+[native-assets.linux-x64]
+link-inputs = [&quot;src/native/linux/libvendor.a&quot;]
+</code></pre>
+<p>These inputs must match the target host and C++ ABI. The manifest accepts
+Windows <code>.obj</code>/<code>.lib</code> and Linux <code>.o</code>/<code>.a</code> inputs here; it does not package
+runtime <code>.dll</code>/<code>.so</code> dependencies. Keep the upstream license and binary
+provenance with vendored assets.</p>
+<p>Selected names are fully qualified, and a concrete template specialization
+such as <code>demo::Box&lt;int&gt;</code> may be selected. A class template can mix type and
+non-type arguments. For a header that declares <code>template&lt;class T, int N, bool
+Enabled&gt; struct Buffer</code>, select <code>demo::Buffer&lt;int, -4, true&gt; as Buffer;</code> or use
+the same specialization in a member block. Signed integer literals, booleans,
+and qualified C++ constants such as <code>demo::Mode::Ready</code> use C++ spelling.
+Clang checks argument kinds, conversions, and defaults and instantiates the
+matching class. To use a more complex constant expression, define a C++ alias
+for the specialization in the header and import that alias.</p>
+<p>A class imported as <code>Box</code> exposes an
+opaque owner <code>Box</code>, direct constructor/destructor/method calls (<code>Box(...)</code>, <code>destroy(move box)</code>, and <code>box.METHOD(...)</code>), as well as <code>Box_new</code>, <code>Box_release</code>, and <code>Box_METHOD</code>. Public scalar fields can be selected alongside the owner:
+<code>cpp import native from "box.hpp" { demo::Box as Box; demo::Box::value; }</code>.
+This exposes <code>Box_value(&amp;owner)</code> and <code>Box_set_value(&amp;mut owner, value)</code>;
+<code>const</code> fields have only a getter. These raw operations require <code>unsafe</code> and
+keep C++ layout behind the generated adapter. Private fields, bitfields,
+arrays, references, and nontrivial objects are not imported.
+The generated owner cannot be copied or transferred across threads. Its calls
+require <code>unsafe</code>; a binding package can expose safe Zeo functions after
+reviewing the foreign lifetime, mutation, failure, and thread contracts.
+Imported signatures preserve usable parameter names from the header in hover
+and completion; unnamed or invalid names receive unique <code>pN</code>-style fallbacks.</p>
+<p>Use a member block to bind only the class API you need. This works with
+concrete class templates and aliases to concrete classes.</p>
+<pre><code class="language-zeo">cpp import native from &quot;counter.hpp&quot; {
+    demo::Counter as Counter {
+        new;
+        advance;
+        operator() as next;
+        value;
+        KIND;
+    }
+}
+</code></pre>
+<p>Call the operator as <code>native.next(&amp;mut counter)</code> or
+<code>native.Counter_next(&amp;mut counter)</code>. Operators require a Zeo alias. Supported
+fields expose a getter and, if writable, a setter. Static <code>constexpr</code> scalars
+appear as constants such as <code>native.Counter_KIND</code>.</p>
+<p>A field whose type is a selected non-owning class exposes a getter that points
+to the field inside the parent. Keep the parent alive and observe the field's
+constness while using the handle. Select the field's class in the same import
+block. Class handles have getters only. Private fields, bitfields, references,
+and arrays are unsupported.</p>
+<p>Including a <code>new</code> selection exposes an owned object and its release operation.
+Omitting it produces a copyable handle with a public <code>raw: RawPointer</code> field.
+Supply a pointer from the foreign API and keep the native object alive for every
+handle call.
+Public virtual methods use C++ dynamic dispatch, including pure virtual methods
+on an abstract base. Select the base and its methods and obtain a base pointer
+or reference from the C++ API. For example, if <code>demo::instance()</code> returns
+<code>demo::Base&amp;</code>, the following import makes <code>api.instance()</code> return a non-owning
+<code>api.Base</code> handle and <code>api.read(&amp;handle)</code> call the virtual method on that object.</p>
+<pre><code class="language-zeo">cpp import api from &quot;polymorphic.hpp&quot; {
+    demo::instance;
+    demo::Base { read; }
+}
+</code></pre>
+<p>Abstract classes expose no constructors. C++ must perform any conversion to
+the base pointer before passing it across the boundary.</p>
+<p>Give overloaded selections a C++ parameter type list and distinct Zeo names.
+<code>operator() as call;</code> selects by name, while <code>operator()() const as call_zero;</code>
+selects the zero-parameter const overload. A lone <code>void</code> means zero parameters.
+<code>operator[](int) const as at;</code> selects a const indexing overload. Check bounds
+according to the C++ API before calling the adapter. Nested classes and type
+aliases can be selected through concrete types, including specializations such
+as <code>Outer&lt;int&gt;::Inner</code>.</p>
+<pre><code class="language-zeo">cpp import native from &quot;counter.hpp&quot; {
+    demo::parse(const char*) as parse_text;
+    demo::parse(int) as parse_number;
+    demo::Counter as Counter {
+        new() as empty;
+        new(int) as sized;
+        at(int) as at_mut;
+        at(int) const as at_const;
+        operator()(int) const as call_at;
+    }
+}
+</code></pre>
+<p>These constructors are <code>native.Counter_empty()</code> and <code>native.Counter_sized(n)</code>.
+Both return the same owner type and share <code>destroy</code> and <code>Counter_release</code>.
+Parameter matching uses C++ types, including typedefs, qualified names,
+templates, pointers, and references. The trailing <code>const</code> selects a const
+instance method. Without it, selection prefers a matching non-const method.</p>
+<p>An explicit signature can omit trailing defaulted parameters. For example,
+<code>demo::open(const char*)</code> can select <code>open(const char*, Options* = nullptr)</code>.
+Zeo uses only the supplied parameter types for the binding ABI. Defaulted
+calls must resolve unambiguously in C++ and return a <code>Result</code> because evaluating
+a default argument can throw.</p>
+<p>To bind a concrete static or instance member template, give its explicit
+template arguments, parameter signature, and Zeo alias in a class block:</p>
+<pre><code class="language-zeo">cpp import native from &quot;record.hpp&quot; {
+    demo::Record as Record {
+        new;
+        make&lt;int&gt;(int) as from_int;
+        read&lt;std::int64_t&gt;() const as read_i64;
+    }
+}
+</code></pre>
+<p>Clang resolves a full parameter list through a typed function or member
+pointer. For an overloaded member template with arguments left to deduce,
+Zeo can use a concrete return type from the declaration to form the pointer
+type. When a selection omits trailing defaults, Clang checks the call
+with the supplied arguments. The generated adapter applies the existing ABI
+rules to the instantiated types and translates exceptions. Inline namespace
+members can be selected through their enclosing namespace.
+See the <span>direct JSON example — <code>examples/cpp-nlohmann-json/README.md</code></span>
+for a static template returning an owner and const templates reading scalars.</p>
+<p>Possible C++ exceptions become <code>Result&lt;_, CppError&gt;</code> with allocation failure,
+standard exception, and unknown exception cases. A verified <code>noexcept</code> call
+returns its value directly when the adapter itself cannot fail. If the adapter
+allocates an owner for a class returned by value or evaluates an omitted
+default argument, the binding still returns <code>Result</code>. Match the variants of
+the <code>CppError</code> enum:</p>
+<pre><code class="language-zeo">Result.Err(error) =&gt; {
+    match error {
+        kalman.CppError.AllocationFailure =&gt; { return 1; }
+        kalman.CppError.StandardException =&gt; { return 2; }
+        kalman.CppError.UnknownException =&gt; { return 3; }
+    }
+}
+</code></pre>
+<p><code>AllocationFailure</code> catches <code>std::bad_alloc</code>, <code>StandardException</code> catches
+other <code>std::exception</code> values, and <code>UnknownException</code> catches anything else.
+By default these variants carry no payload. Call <code>destroy</code> on every
+successful owner path.</p>
+<h3 id="mapping-exceptions-and-capturing-messages">Mapping exceptions and capturing messages</h3>
+<p>Add <code>catch</code> entries to a C++ import block to give exception classes distinct
+Zeo variants. Add <code>capture what;</code> to copy messages from standard exceptions.
+Both options apply to the entire import, including free functions, methods,
+constructors, and adapters that can throw while evaluating a default argument
+or allocating a returned owner.</p>
+<pre><code class="language-zeo">cpp import config from &quot;config.hpp&quot; {
+    catch demo::ParseError as Parse;
+    catch demo::InputError as Input;
+    capture what;
+    demo::load;
+}
+</code></pre>
+<p>The exception types must be complete classes that publicly and unambiguously
+derive from <code>std::exception</code>. Aliases are resolved without their top-level
+<code>const</code> or <code>volatile</code> qualifiers. The adapter catches <code>std::bad_alloc</code> first, then
+the listed types in source order, then the remaining <code>std::exception</code> values,
+and finally anything else. Put a derived type before its base when listing
+both. Zeo rejects duplicate variants, the three built-in variant names, and
+types already covered by an earlier mapping or by <code>AllocationFailure</code>.
+An import block containing only exception options still infers declarations
+from uses of the import alias.</p>
+<p>With message capture enabled, the mapped variants, <code>StandardException</code>, and
+<code>AllocationFailure</code> each carry a <code>CppExceptionMessage</code>. Match them with a
+payload pattern such as <code>config.CppError.Parse(message)</code>. The copyable message
+contains <code>bytes: [u8; 256]</code>, <code>len: usize</code>, and <code>truncated: bool</code>. The first
+<code>len</code> bytes are the prefix of <code>what()</code> before the terminating NUL. They may
+contain invalid UTF-8. <code>truncated</code> is true when the message exceeds the buffer
+capacity, and unused bytes are zero. The adapter copies the bytes while the
+exception is alive, without allocating or borrowing foreign storage. Zeo code
+can keep the value and needs no cleanup. <code>UnknownException</code> stays a unit
+variant because the thrown value has no available <code>what()</code> method.</p>
+<p>With mappings alone, the new variants are unit variants. Options on one
+import leave other imports of the same C++ function independent. Adapters
+that already return directly for <code>noexcept</code> calls keep their original ABI.</p>
+<p>Free functions, methods, and constructors use the following type
+mappings. Fields use the result type for getters and the parameter type for
+setters.</p>
+<table>
+<thead>
+<tr>
+<th>C++ type</th>
+<th>Zeo type</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Scalar</td>
+<td>Matching Zeo scalar</td>
+</tr>
+<tr>
+<td><code>size_t</code> / <code>std::size_t</code></td>
+<td><code>usize</code></td>
+</tr>
+<tr>
+<td><code>ptrdiff_t</code> / <code>std::ptrdiff_t</code></td>
+<td><code>isize</code></td>
+</tr>
+<tr>
+<td>Object pointer, including pointers to incomplete types, <code>void*</code>, and <code>const char*</code></td>
+<td><code>RawPointer</code></td>
+</tr>
+<tr>
+<td>Unscoped enum or <code>enum class</code></td>
+<td>Integer with the underlying type's width and signedness</td>
+</tr>
+<tr>
+<td>Eligible record by value, by <code>const&amp;</code>, or as an lvalue-reference result</td>
+<td>Generated <code>repr(C)</code> struct copied from the native value</td>
+</tr>
+<tr>
+<td><code>const C&amp;</code> / <code>C&amp;</code> parameter for a selected class</td>
+<td><code>&amp;C</code> / <code>&amp;mut C</code> using the selected class's Zeo name</td>
+</tr>
+<tr>
+<td><code>C&amp;</code> or <code>const C&amp;</code> result for a selected non-owning class</td>
+<td>Non-owning handle</td>
+</tr>
+<tr>
+<td><code>C</code> result for a selected owning class</td>
+<td><code>Result&lt;C, CppError&gt;</code></td>
+</tr>
+<tr>
+<td>Other object lvalue references, including results that borrow a selected owning class</td>
+<td><code>RawPointer</code></td>
+</tr>
+<tr>
+<td><code>std::string_view</code> or <code>const std::string_view&amp;</code></td>
+<td><code>Text</code> parameter or <code>CppStringView</code> result</td>
+</tr>
+<tr>
+<td><code>std::string</code> or <code>const std::string&amp;</code> parameter</td>
+<td><code>Text</code></td>
+</tr>
+<tr>
+<td><code>std::string</code> result</td>
+<td><code>Result&lt;CppString, CppError&gt;</code></td>
+</tr>
+<tr>
+<td><code>const std::string&amp;</code> result</td>
+<td>Borrowed <code>CppStringView</code>, wrapped in <code>Result</code> if the call can throw</td>
+</tr>
+</tbody>
+</table>
+<p>The pointer-sized mappings apply to typedefs at global scope or in <code>std</code> and
+its inline namespaces when their width and signedness match the target's
+standard typedefs.</p>
+<p>Pointer and reference imports are unsafe. Keep the object alive, respect C++
+constness, and supply valid, aligned pointers for references. A raw pointer
+result never transfers ownership automatically. Call <code>destroy</code> on a successful
+owned result just as you would for an imported constructor. If several class
+aliases select the same C++ type in one block, function signatures use the
+first alias. A class field getter uses the field type's first non-owning alias.</p>
+<pre><code class="language-zeo">cpp import native from &quot;geometry.hpp&quot; {
+    value geometry::Vec2 as Point;
+    geometry::offset;
+}
+</code></pre>
+<p><code>value</code> gives a C++ record an explicit Zeo name. The importer also generates
+record types used by selected signatures, unless the record is selected as a
+class in the same block. If both forms are selected explicitly, by-value
+signatures use the value type and reference signatures follow the class rules.
+Eligible records are trivially copyable and
+standard-layout, with at least one public non-static, non-bitfield field, no base classes,
+and no unions. Fields can be scalars, pointers, enums, or eligible nested
+records. Typedefs and concrete template specializations are supported. A
+<code>constexpr</code> constructor is compatible with these requirements. The adapter
+checks size, alignment, and member offsets against the C ABI layout. A C++
+<code>const&amp;</code> value parameter receives a temporary copy valid for the call.</p>
+<p><code>CppStringView</code> contains <code>data: RawPointer</code> and <code>len: usize</code>. Its bytes may
+contain NULs and may require UTF-8 validation. An empty view may have a null
+pointer. Use a returned view while its backing storage is alive and before
+mutating the owner in a way that invalidates the view. A <code>Text</code> argument
+supplies borrowed bytes to a C++ <code>std::string_view</code> parameter. If the C++
+object needs the bytes after the call, have it copy them into owned storage
+or keep the Zeo backing storage alive for as long as C++ uses it.</p>
+<p>For <code>std::string</code> parameters, the adapter copies the full <code>Text</code> byte range,
+including embedded NULs. This copy can allocate, so the binding returns a
+<code>Result</code> even if the C++ function is <code>noexcept</code>. Allocation failure maps to
+<code>CppError.AllocationFailure</code>. Mutable <code>std::string&amp;</code> parameters are unsupported.
+The copied argument lives through the call. Use a borrowed string result
+only when its backing storage is independent of that temporary argument.</p>
+<p>A by-value <code>std::string</code> result owns a native string. Call <code>s.len()</code> to get
+its byte count and <code>s.bytes()</code> to borrow its bytes. The borrow must end before
+<code>api.destroy(move s)</code> or <code>api.CppString_release(move s)</code> deletes the string.
+Call <code>intrinsic.text.validate</code> when the bytes need to be used as UTF-8 text.
+An import block that returns multiple owned strings emits one <code>CppString</code> type.</p>
+<p>In a safe wrapper, keep raw pointers inside the reviewed foreign call.
+<code>intrinsic.mem.raw_ref</code> and <code>intrinsic.mem.raw_ref_mut</code> convert a shared or
+mutable reference to a plain copyable value into a <code>RawPointer</code>. Use them
+when C++ accepts the corresponding pointer and respects the borrow.
+For a C++ API that reads a NUL-terminated <code>const char*</code>, use
+<code>intrinsic.text.c_string_into(&amp;mut buffer, value)</code> when the UTF-8 bytes and
+terminator fit a caller-owned buffer, then pass the slice's address with
+<code>intrinsic.mem.raw_slice</code>. For variable-length input, use
+<code>intrinsic.text.c_string_small(N, &amp;heap, value)</code> to keep up to <code>N</code> bytes
+inline and spill longer values to the heap. Pass the owner's pointer with
+<code>intrinsic.text.c_ptr</code> and defer <code>intrinsic.text.release</code> until the API finishes
+using it. Use <code>Result.map_err</code> to translate
+foreign or text-conversion errors into the wrapper's public error type.</p>
+<p>You can select enum members and <code>constexpr</code> values. For example,
+<code>cpp import native from "constants.hpp" { demo::Mode::Ready as ready; demo::limit; }</code>
+exposes <code>native.ready</code> and <code>native.limit</code> as typed Zeo constants. Constant
+imports must be usable in a C++ compile-time expression; ordinary runtime
+<code>const</code> variables are rejected. Only selected declarations enter the module.
+Object-like macros must be requested with <code>macro</code>, for example
+<code>cpp import native from "flags.hpp" { macro FEATURE_LEVEL as level; }</code>.
+Supported values are compile-time integers, booleans, finite floats, and UTF-8
+string literals. Function-like and nonconstant macros fail at the selection.
+Zeo evaluates selected macros for the active host and <code>[cpp].defines</code>; changing
+a define or transitive header invalidates the cached import. String values are
+<code>Text</code> constants. Macros not named in the import stay out of the Zeo module.
+Bare class selections reject overloads and skip deleted members, copy and move
+constructors, and assignment operators. A member block can select a unique
+default constructor or a unique zero-argument <code>operator()</code> from an overload set.
+Use a signature to choose other overloads explicitly. Inferred imports resolve the
+constructors and members used through the import alias. Importing inheritance
+relationships, inherited members or class conversions, function pointers,
+member pointers, rvalue references, and C++ coroutines is outside this slice.
+C variadic functions are unsupported. In the editor, navigation from an
+imported call opens its declaration in the header.</p>
+<h2 id="examples">Examples</h2>
+<ul>
+<li>Dear ImGui imports the upstream core and null backend headers directly.
+  It selects overloads and omitted defaults, binds value records and class
+  members, and uses <code>[cpp].sources</code> for upstream implementations and the
+  Win32/DirectX 11 host. <span>Dear ImGui C++ binding — <code>examples/cpp-imgui/README.md</code></span></li>
+<li>PCG uses a header-only C++17 facade. It imports concrete templates,
+  overloaded constructors and call operators, a statistics record by value,
+  string views, scalar fields, and mapped exceptions with captured messages.
+  <span>Direct PCG import — <code>examples/cpp-direct/README.md</code></span></li>
+<li>nlohmann/json uses a header-only C++17 facade over the upstream header.
+  It passes <code>Text</code> to <code>std::string_view</code> parameters, inspects returned views
+  while the document is alive, and writes strings into caller-owned buffers.
+  Its mapped JSON exceptions expose captured messages through a detailed
+  parse result. <span>nlohmann/json C++ binding — <code>examples/cpp-nlohmann-json/README.md</code></span></li>
+</ul>
+</article></main><footer><a class="brand" href="../index.html">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

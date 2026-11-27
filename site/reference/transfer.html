@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>transfer.zeo · Zeo</title><link rel="stylesheet" href="../style.css"></head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><div class="bar"><a class="brand" href="../index.html"><i aria-hidden="true"></i>Zeo</a>
+<nav aria-label="Main navigation"><a href="../index.html#features">Features</a><a href="../start.html">Documentation</a><a href="../values.html">Core values</a></nav></div></header>
+<main class="docs" id="main"><aside><p class="mono">Documentation</p>
+<a href="../start.html">Getting started</a>
+<a href="../tour.html">Syntax tour</a>
+<a href="../features.html">Language features</a>
+<a href="../values.html">Core values</a></aside><article class="reference">
+<h1>transfer.zeo</h1>
+<pre><code>use intrinsic;
+
+struct Job {
+    value: i32,
+}
+
+portable async fn work(job: Job)-&gt;i32 {
+    await intrinsic.task.suspend();
+    return job.value;
+}
+
+fn main()-&gt;i32 {
+    const job=Job { value: 42 };
+    intrinsic.thread.require_send(&amp;job);
+    intrinsic.thread.require_sync(&amp;job);
+    const future=work(job);
+    intrinsic.thread.require_send(&amp;future);
+    var slot=intrinsic.task.storage(work);
+    const running=intrinsic.task.start(&amp;mut slot, move future);
+    return intrinsic.task.run(move running);
+}
+</code></pre>
+</article></main><footer><a class="brand" href="../index.html">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

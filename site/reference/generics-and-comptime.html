@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Generics, Interfaces, and Compile-Time Execution · Zeo</title><link rel="stylesheet" href="../style.css"></head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><div class="bar"><a class="brand" href="../index.html"><i aria-hidden="true"></i>Zeo</a>
+<nav aria-label="Main navigation"><a href="../index.html#features">Features</a><a href="../start.html">Documentation</a><a href="../values.html">Core values</a></nav></div></header>
+<main class="docs" id="main"><aside><p class="mono">Documentation</p>
+<a href="../start.html">Getting started</a>
+<a href="../tour.html">Syntax tour</a>
+<a href="../features.html">Language features</a>
+<a href="../values.html">Core values</a></aside><article class="reference">
+<h1 id="generics-interfaces-and-compile-time-execution">Generics, Interfaces, and Compile-Time Execution</h1>
+<p>This guide covers bounded compile-time evaluation, compile-time reflection and
+code generation, constrained generics, methods, operators, and associated items
+in Zeo. See the <a href="language-tour.html">Language Tour</a> for core types, ownership,
+and error handling, and the <span>Source Grammar — <code>docs/source-grammar.md</code></span> for syntax
+details.</p>
+<h2 id="bounded-compile-time-execution">Bounded compile-time execution</h2>
+<p><code>std.comptime.eval(expression)</code> executes checked integer, <code>f32</code>/<code>f64</code> float, and
+boolean code and substitutes its scalar result before C emission. Eligible
+functions use scalar parameters, locals, aggregates/options internally,
+assignments, branches, loops, deterministic <code>std.num.*</code> primitives (including
+float classification, <code>fma</code>, <code>to_bits</code>/<code>from_bits</code>, <code>checked_*</code>, <code>wrapping_*</code>,
+<code>saturating_*</code>, <code>exact</code>, <code>assert_exact</code>, <code>truncate</code>, <code>round</code>, <code>is_ok</code>, and
+<code>value_or</code>), and calls to other eligible functions. Logical integer widths,
+checked arithmetic, IEEE floating-point arithmetic, and short-circuit evaluation
+match runtime semantics. Invalid arithmetic remains an error with runtime checks
+disabled. Returning non-scalar aggregates directly from <code>std.comptime.eval</code>,
+references, allocation, native calls, and other effects remain outside the
+evaluator subset. A comptime expression cannot capture runtime locals.</p>
+<p><code>std.comptime.pointer_bits()</code> exposes the selected pointer width. The
+<code>--target-pointer-bits 16|32|64</code> option controls <code>usize</code>/<code>isize</code> checking and defaults
+to the bootstrap host width. Generated C using pointer-sized types asserts that
+the C target agrees; this option alone does not configure a cross C toolchain.</p>
+<p>Compile-time target and mode queries are also exposed as zero-argument
+<code>std.comptime.*()</code> calls returning <code>bool</code>:</p>
+<ul>
+<li><code>std.comptime.is_host()</code>, <code>std.comptime.is_wasm()</code>, <code>std.comptime.is_wasi()</code>, <code>std.comptime.is_freestanding()</code></li>
+<li><code>std.comptime.is_windows()</code>, <code>std.comptime.is_unix()</code>, <code>std.comptime.is_linux()</code>, <code>std.comptime.is_macos()</code></li>
+<li><code>std.comptime.single_threaded()</code>, <code>std.comptime.has_atomics()</code></li>
+</ul>
+<h3 id="conditional-compilation-comptime-if">Conditional compilation (<code>comptime if</code>)</h3>
+<p><code>comptime if &lt;condition&gt; { ... }</code> (with optional <code>else</code>, <code>else if</code>, or <code>else comptime if</code>,
+in both statement and expression positions) evaluates its condition at compile time
+using top-level <code>const</code> bindings, local <code>const</code> scalar constants, generic <code>comptime</code>
+value parameters, or <code>std.comptime.*()</code> queries. Only the taken branch is specialized,
+typechecked, target-checked, borrow-checked, and lowered to C; untaken branches can
+safely reference target-specific APIs (such as <code>std.fs</code> or <code>std.net</code> guarded by
+<code>std.comptime.is_host()</code>) without failing compilation on WASM or other targets. Top-level
+<code>const</code> declarations also accept <code>comptime if</code> expressions and <code>std.comptime.*()</code> queries.</p>
+<p>Declare an integer or boolean input file with <code>--comptime-input NAME=FILE</code>, then
+read its value with <code>std.comptime.input.NAME()</code>. Each file is limited to 4096 bytes.
+The compiler snapshots declared file contents before checking; contents, target
+width, and evaluator limits participate in checked-cache keys. Ambient file,
+environment, and native-tool access are unavailable to evaluated code.</p>
+<p>Limits apply across evaluations in a compilation:</p>
+<ul>
+<li><code>--comptime-steps N</code>: statement/expression steps (default 100000).</li>
+<li><code>--comptime-memory N</code>: conservative cumulative allocation charge in bytes
+  (default 16777216; each evaluator step charges 1024 bytes, without refunds).</li>
+<li><code>--comptime-ms N</code>: wall-clock time (default 1000 milliseconds).</li>
+<li>Calls have an additional fixed depth limit of 128.</li>
+</ul>
+<p>A zero limit disables evaluation by making it fail immediately. Limit failures
+produce a source diagnostic and publish no successful checked result or executable.</p>
+<h3 id="reflected-schemas-and-record-generation">Reflected schemas and record generation</h3>
+<p>A schema is a compile-time list of named, typed record fields. It carries no
+runtime metadata. <code>reflect.fields(Type)</code> inspects a concrete record in the
+schema declaration's scope; every reflected field must be visible there.
+<code>reflect.select(schema, field)</code> selects a named field, and <code>reflect.record(schema)</code>
+constructs a new nominal record declaration:</p>
+<pre><code class="language-text">struct Source { x: i32, y: i32 }
+schema Shape = reflect.fields(Source);
+comptime struct Generated = reflect.record(Shape);
+</code></pre>
+<p>Generated fields are public, retain their concrete types, and use ordinary
+construction, layout, ownership, and field-access checks. Resource classification
+is preserved, including when selecting a subset of fields. Forward dependencies
+are resolved before checking; cyclic generators are errors.</p>
+<p>A defining module may intentionally export a <code>pub schema</code> for selected private
+fields. Consumers use that authorized schema through their import; direct
+reflection of the original private fields is still rejected. These generators
+operate on typed declarations, never source-text macros. Ordinary generic
+functions still cannot inspect unknown fields of unconstrained parameters.
+Reflection applies the configured step, allocation, and time budgets separately
+to each top-level schema, record generator, or function builder. Nested schema
+and type dependencies share that root's budget and dependency-depth limit;
+adding independent generators does not consume another generator's allowance.
+The allocation budget conservatively charges work within each root, rather than
+measuring total compiler memory. Timing counters still report project-wide work.</p>
+<h3 id="typed-function-builders">Typed function builders</h3>
+<p>A concrete function signature can receive a body from an authorized schema:</p>
+<pre><code class="language-text">comptime fn total(value: &amp;Generated) -&gt; i32 = reflect.sum(Shape);
+comptime fn first(value: &amp;Generated) -&gt; i32 = reflect.project(Shape, x);
+comptime fn view&lt;'a&gt;(value: &amp;'a Generated) -&gt; &amp;'a i32 = reflect.borrow(Shape, x);
+</code></pre>
+<p>The initial builders accept one concrete record parameter (or a reference),
+with at most 128 schema fields. <code>sum</code> adds nonempty numeric fields in schema
+order using typed temporaries. <code>project</code> returns a selected field value, and
+<code>borrow</code> returns its shared reference. Field names and types must agree with
+the parameter, and normal field visibility still applies at the function's
+own declaration. An exported schema does not grant access to private values.</p>
+<p>Generated operations pass through ordinary signature, lifetime, ownership,
+and arithmetic checks before C emission. Borrowing a temporary or copying a
+resource remains invalid. Bodies contain no runtime reflection. Generated
+functions use the same independently reusable native artifacts as generic
+specializations; schema and builder changes recheck code and rebuild changed
+outputs. Generic function builders and arbitrary statement-builder APIs remain
+outside this initial contract.</p>
+<h2 id="constrained-generic-functions">Constrained generic functions</h2>
+<p>Ordinary generic functions declare their required operations through interfaces.
+Their bodies are checked even when never called. Explicit type arguments use
+<code>function::&lt;Type&gt;(arguments)</code>; <code>comptime</code> value arguments specialize a function
+on an integer or boolean literal, or a forwarded comptime parameter.</p>
+<pre><code class="language-text">interface Measure { fn measure(value: &amp;Self) -&gt; i32; }
+impl Measure for i32 {
+    fn measure(value: &amp;Self) -&gt; i32 { return *value; }
+}
+fn score&lt;T: Measure, comptime Bonus: i32&gt;(value: &amp;T) -&gt; i32 {
+    return T.measure(value) + Bonus;
+}
+fn main() -&gt; i32 {
+    const value = 41;
+    return score::&lt;i32, comptime 1&gt;(&amp;value);
+}
+</code></pre>
+<p>Implementations must match the interface's parameter, result, and lifetime
+contracts. Their package must own either the interface or the implementing
+type; overlapping implementations are errors. Calls select concrete functions
+with static dispatch, without an interface allocation or runtime method table.
+Nested generic calls retain the defining function's lookup and privacy context.</p>
+<p>Unknown type parameters are conservatively treated as non-copy values: transfer
+them with <code>move</code>, or borrow them using <code>&amp;T</code> and <code>&amp;mut T</code>. Their fields and numeric
+operations are unavailable without an interface operation. The built-in <code>Copy</code>
+bound (<code>fn push_copy&lt;T: Copy&gt;(value: T)</code>, <code>struct Box&lt;T: Copy&gt;</code>) constrains <code>T</code> to
+copyable value types without owned resources, borrowed fields/references, or
+pending <code>Result</code>s, allowing by-value copies and <code>std.storage.clear</code> inside
+generic code. Concrete type
+arguments can be scalars, aggregates, or borrow-bearing <code>Slice</code>, <code>SliceMut</code>, and <code>Text</code> values, but cannot currently contain raw <code>&amp;T</code>/<code>&amp;mut T</code> fields or pending Results. Lifetime parameters on types, implementations, and functions are supported and inferred at calls.</p>
+<p>The subset supports function templates, generic <code>struct</code> and <code>enum</code> types, and generic <code>impl</code> blocks. Interface bounds (<code>T: Measure</code>), <code>comptime</code> value parameters (<code>comptime N: usize</code>), and lifetime parameters (<code>'a</code>) are supported symmetrically on <code>fn</code>, <code>struct</code>, <code>enum</code>, and <code>impl</code> declarations. Generic interface methods, arbitrary comptime expressions, and value-dependent types remain outside this subset. Comptime parameters keep their declared types inside specialized bodies. Generic-parameter shadowing is rejected, and each compilation is limited to 256 concrete specializations.</p>
+<p>Value declarations accept type, bound, comptime, and lifetime parameters: <code>struct Pair&lt;T, U&gt; { first: T, second: U }</code>, <code>struct Fixed&lt;T, comptime N: usize&gt;</code>, <code>struct RefBox&lt;'a, T: Measure&gt;</code>, and <code>enum Maybe&lt;T&gt; { None, Some(T) }</code>. Instantiate a record with <code>Pair::&lt;i32, bool&gt; { first: 42, second: true }</code> (or <code>TuplePair::&lt;i32, bool&gt;(42, true)</code> for a tuple struct). Enum variants use the expected instantiated type, for example <code>const value: Maybe&lt;i32&gt; = Maybe.Some(42);</code>. Every specialization has its own layout, and a generic type without its arguments is an error.</p>
+<h3 id="methods-and-operators">Methods and operators</h3>
+<p>A method whose first parameter is <code>Self</code>, <code>&amp;Self</code>, or <code>&amp;mut Self</code> also supports
+receiver syntax: <code>value.method(arguments)</code>. The receiver adapts checked
+references (<code>&amp;T</code>, <code>&amp;mut T</code>) and local places via automatic dereferencing,
+shared reborrowing (<code>&amp;*receiver</code>), or place borrowing to match the declared
+<code>Self</code> parameter while keeping ordinary move, mutability, borrow, lifetime, and
+argument evaluation rules; non-place temporaries cannot be auto-borrowed.</p>
+<p>Types owned by the current package also support inherent <code>impl Type { ... }</code>
+and generic <code>impl&lt;...&gt; Type&lt;...&gt; { ... }</code> blocks for receiver methods and
+associated functions (<code>Type.new(...)</code>, <code>Type::&lt;T&gt;.new(...)</code>, or
+<code>Self.new(...)</code> inside <code>impl</code>):</p>
+<pre><code class="language-text">struct Counter { count: i32 }
+impl Counter {
+    pub fn new(initial: i32) -&gt; Self { return Counter { count: initial }; }
+    pub fn value(self: &amp;Self) -&gt; i32 { return self.count; }
+}
+</code></pre>
+<p>Inherent methods support per-method <code>pub</code>, module-default, and <code>private</code>
+visibility, and take precedence over interface methods with the same name when
+called via receiver syntax (<code>value.method()</code>).</p>
+<p>Different types can provide interface methods with the same name. If a type implements
+multiple visible interfaces with that name (or an inherent method shadows an
+interface method), qualify the call as
+<code>Interface.method::&lt;Type&gt;(receiver, arguments)</code>. Inside a constrained generic
+function, <code>T.Interface.method(receiver, arguments)</code> selects a declared bound.
+Free functions allow only one signature per name in each scope.</p>
+<p>Operators include <code>+</code> (<code>interface Add { fn add(left: Self, right: Self) -&gt; Self; }</code>),
+<code>==</code>/<code>!=</code> (<code>Eq</code>), and <code>&lt;</code>/<code>&lt;=</code>/<code>&gt;</code>/<code>&gt;=</code> (<code>Ord</code>). Built-in comparison interfaces are
+always in scope when not shadowed by a user interface of the same name:</p>
+<pre><code class="language-text">// Built-in compiler contracts:
+// enum Order { Less, Equal, Greater }
+// interface Eq { fn eq(left: &amp;Self, right: &amp;Self) -&gt; bool; }
+// interface Ord { fn cmp(left: &amp;Self, right: &amp;Self) -&gt; Order; }
+</code></pre>
+<p>Comparisons use explicit opt-in: structs and enums only support <code>==</code>/<code>!=</code> or
+<code>&lt;</code>/<code>&lt;=</code>/<code>&gt;</code>/<code>&gt;=</code> when decorated with <code>derive(Eq)</code>, <code>derive(Ord)</code> (or
+<code>derive(Eq, Ord)</code>), or when given a manual <code>impl Eq for Type</code> / <code>impl Ord for Type</code>
+(which borrows operands via <code>&amp;Self</code> without moving resources). <code>derive(Eq, Ord)</code>
+is rejected on <code>resource struct</code> declarations and synthesizes generic bounds on
+type parameters automatically. Built-in <code>Eq</code> covers <code>bool</code>, integers, floats, <code>Text</code>,
+<code>OwnedString</code>, built-in unit enums (<code>Order</code>, <code>Ordering</code>, <code>AllocError</code>, <code>TextError</code>,
+<code>Cancelled</code>, <code>IoError</code>, <code>NetError</code>), tuples, fixed arrays, and non-resource <code>Option&lt;T&gt;</code>.
+Built-in <code>Ord</code> covers <code>bool</code>, integers, <code>Text</code>, <code>OwnedString</code>, <code>Order</code>, tuples, and
+fixed arrays (floats intentionally do not implement <code>Ord</code>). Generic bodies with
+<code>T: Add</code>, <code>T: Eq</code>, or <code>T: Ord</code> bind operators before specialization, while concrete
+integers and floats keep direct primitive codegen. Conversions are never searched.</p>
+<h3 id="associated-items-and-defaults">Associated items and defaults</h3>
+<p>Interfaces can declare associated types, integer or boolean constants, and
+default methods. Implementations supply required items and can override defaults:</p>
+<pre><code class="language-text">interface Source {
+    type Item = i32;
+    const OFFSET: i32 = 1;
+    fn get(value: &amp;Self) -&gt; Self.Item;
+    fn consume(value: Self.Item) -&gt; i32;
+    fn score(value: &amp;Self) -&gt; i32 {
+        return Self.consume(Self.get(value)) + Self.OFFSET;
+    }
+}
+</code></pre>
+<p>An implementation defines an associated type with <code>type Item = Type;</code> and a
+constant with <code>const OFFSET: i32 = 2;</code>. A constrained function names the items
+through its type parameter, such as <code>T.Item</code> or <code>T.OFFSET</code>. Associated types are
+opaque while checking a generic body, including when the interface supplies a
+default type. Default method bodies are checked independently of concrete uses.</p>
+<p>Default methods and default associated types resolve names in the interface's
+defining file and module. Overrides resolve names in their implementation's
+defining file and module. Import order and caller declarations cannot change
+that lookup. A package can implement a foreign interface for its own wrapper
+around a foreign type; it cannot implement a foreign interface directly for a
+foreign type. Two implementations of the same interface and type are rejected.</p>
+<p>Associated type definitions currently require concrete types without embedded
+borrows or pending Results; they cannot depend on another associated item.
+Associated constants currently require integer or boolean literals.</p>
+<h2 id="unsigned-bit-operations">Unsigned bit operations</h2>
+<p>Both <code>core.num</code> and <code>std.num</code> provide these operations for <code>u8</code>, <code>u16</code>,
+<code>u32</code>, <code>u64</code>, and <code>usize</code>. They also work inside <code>std.comptime.eval</code>.
+<code>leading_zeros(x)</code>, <code>trailing_zeros(x)</code>, and <code>count_ones(x)</code> return a <code>u32</code>.
+For zero, both zero-count operations return the operand's width in bits.</p>
+<p><code>byte_swap(x)</code> reverses the bytes of the operand. <code>rotate_left(x, shift)</code>
+and <code>rotate_right(x, shift)</code> take a <code>u32</code> shift modulo the operand's width.
+All three return the operand's type. The width of <code>usize</code> follows the target.</p>
+</article></main><footer><a class="brand" href="../index.html">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

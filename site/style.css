@@ -82,3 +82,7 @@ pre { background:#1c2424; color:#ebece1; padding:20px; border-radius:6px; overfl
 }
 .tour-note { margin:18px 0; padding:14px 18px; background:#f2ede2; border-left:3px solid var(--orange) }
 .tour-note strong { display:block; margin-bottom:3px }
+.reference table { display:block; overflow-x:auto; border-collapse:collapse; margin:18px 0 }
+.reference th,.reference td { text-align:left; vertical-align:top; border-bottom:1px solid var(--line); padding:8px 12px }
+.reference { min-width:0; overflow-wrap:anywhere }
+.reference h3 { margin-top:24px }

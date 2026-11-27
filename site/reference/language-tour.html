@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zeo Language Tour · Zeo</title><link rel="stylesheet" href="../style.css"></head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><div class="bar"><a class="brand" href="../index.html"><i aria-hidden="true"></i>Zeo</a>
+<nav aria-label="Main navigation"><a href="../index.html#features">Features</a><a href="../start.html">Documentation</a><a href="../values.html">Core values</a></nav></div></header>
+<main class="docs" id="main"><aside><p class="mono">Documentation</p>
+<a href="../start.html">Getting started</a>
+<a href="../tour.html">Syntax tour</a>
+<a href="../features.html">Language features</a>
+<a href="../values.html">Core values</a></aside><article class="reference">
+<h1 id="zeo-language-tour">Zeo Language Tour</h1>
+<p>This guide walks through the core implemented Zeo language features: primitives,
+conversions, structured values, variants, typed errors, ownership, references,
+and UTF-8 text. For related topics, see:</p>
+<ul>
+<li><span>Source Grammar — <code>docs/source-grammar.md</code></span> — lexical structure and syntax</li>
+<li><a href="generics-and-comptime.html">Generics, Interfaces, and Compile-Time Execution</a> — <code>std.comptime.eval</code>, reflection builders, generics, and interfaces</li>
+<li><a href="memory-and-regions.html">Memory, Byte Buffers, and Typed Regions</a> — <code>Buffer</code>, <code>FixedAllocator</code>, <code>VectorStorage</code>, <code>Region</code>, and typed owner slots</li>
+</ul>
+<h2 id="implemented-source-subset">Implemented source subset</h2>
+<p>The <span>source grammar — <code>docs/source-grammar.md</code></span> supplies the spellings. This
+bootstrap supports:</p>
+<ul>
+<li>Ordinary named functions with explicit parameter and return types, direct
+  calls, forward references, and recursion, plus explicit cross-unit inlining
+  with <code>inline fn</code> (including on <code>pub</code> functions, generic functions, and <code>impl</code>
+  methods for hot paths across separate compilation units in <code>iteration</code>
+  builds). Parameters are non-reassignable.</li>
+<li><code>bool</code>, <code>i1</code> through <code>i128</code>, <code>u1</code> through <code>u128</code>, <code>isize</code>, <code>usize</code>, and <code>void</code> results;
+  boolean and integer parameters and bindings.</li>
+<li>Initialized <code>const</code> and <code>var</code> locals, optional type annotations, assignment to
+  mutable locals, and nested lexical scopes. Duplicate names in one scope fail;
+  a nested scope can shadow an outer binding.</li>
+<li>Explicit <code>return</code>, <code>tail return</code> (guaranteed tail-call lowering for direct calls), <code>if</code> / <code>else if</code> / <code>else</code> and <code>comptime if</code> (as statements or value-producing expressions, with untaken <code>comptime if</code> branches skipped during checking), <code>while</code>, <code>for i in start..end</code> exclusive range loops, optional <code>'label:</code> loop labels with <code>break 'label</code> / <code>continue 'label</code>, and <code>dispatch match</code> for direct-threaded computed-goto (<code>while</code> + <code>dispatch match</code>) and jump-table dispatch loops (spans up to 1024, or 4096 when dense).</li>
+<li>Boolean literals, <code>!</code>, short-circuit <code>&amp;&amp;</code> / <code>||</code>, and same-type equality.
+  integers also support <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>, and <code>&gt;=</code>; comparisons cannot chain.</li>
+<li>Checked <code>+ - * / %</code>, runtime negation, <code>~ &amp; | ^</code>, <code>&lt;&lt; &gt;&gt;</code> on integers, and
+  compound assignments (<code>+=</code>, <code>-=</code>, <code>*=</code>, <code>/=</code>, <code>%=</code>, <code>&amp;=</code>, <code>|=</code>, <code>^=</code>, <code>&lt;&lt;=</code>,
+  <code>&gt;&gt;=</code>) on assignable places. Typed operands must agree, except that a shift
+  count may have any integer type.</li>
+<li>Decimal, hexadecimal, octal, and binary integer literals, digit separators, and
+  signed literal initialization including the signed minimum. Literal types
+  follow annotations, returns, parameters, and typed operands; otherwise they
+  default to <code>i32</code>. Typed values never convert implicitly. Out-of-range literals
+  fail before code generation. <code>()</code> is the void value; assignment produces void.</li>
+<li>Byte character literals such as <code>b'/'</code>, <code>b'\n'</code>, and <code>b'\xFF'</code> have type <code>u8</code>.
+  Each contains exactly one ASCII byte or an escape; Unicode characters require
+  a text literal.</li>
+<li>UTF-8 files, an optional initial BOM, ASCII identifiers, comments, and trailing
+  commas in parameter and argument lists.</li>
+</ul>
+<p>The bootstrap entry convention is <code>fn main() -&gt; i32</code>; its result becomes the
+host process exit status (whose observable range is platform-dependent). This
+is a bootstrap convention, not a completed application/runtime API. C lowering
+sequences call arguments and non-short-circuit operands left to right using
+local temporaries; logical right operands execute only when required.</p>
+<p>This is a subset, not full 0.1 conformance. Several deferred design features
+remain unimplemented. Non-void functions
+need a structurally guaranteed return; the checker conservatively assumes a
+loop may terminate. Floating-point and explicit numeric conversions are supported.
+Language execution here uses stack locals and direct calls with
+explicit heap allocation when a program requests it and no implicit cleanup. The hosted Rust compiler uses
+its own standard-library allocations.</p>
+<h3 id="floating-point-arithmetic">Floating-point arithmetic</h3>
+<p><code>f32</code> and <code>f64</code> support decimal/exponent literals, arithmetic, negation, and
+comparisons. Context rounds a literal directly to its destination using
+nearest/ties-even; unannotated floating literals default to <code>f64</code>. Finite literals
+outside the destination range are rejected, even if rounding would produce the
+largest finite value. Typed numeric values do not convert implicitly.</p>
+<pre><code class="language-text">fn main() -&gt; i32 {
+    const a: f32 = 1.00000011920928955078125;
+    const b: f32 = 0.99999988079071044921875;
+    if a * b - 1.0 == 0.0 &amp;&amp; std.num.fma(a, b, -1.0) &lt; 0.0 { return 42; }
+    return 1;
+}
+</code></pre>
+<p>Arithmetic preserves signed zeros, gradual underflow, infinities, and NaNs;
+NaN payload identity is not promised. <code>std.num.fma(a, b, c)</code> explicitly requests a
+single-rounding fused multiply-add. <code>std.num.is_nan</code>, <code>std.num.is_inf</code>, and <code>std.num.signbit</code>
+classify values. Ordinary multiplication/addition does not implicitly fuse.</p>
+<p>The current float backend validates hosted x86-64 and <code>wasm32-wasip3</code> with IEEE binary32/binary64, hardware subnormals, and no excess evaluation precision. Other targets fail explicitly; software floating point and embedded ports remain future work.</p>
+<p>Strict floating-point execution (<code>float-mode = "strict"</code>, the default) establishes
+nearest/even rounding and disables flush-to-zero/denormals-are-zero once at
+program entry, thread startup, exported C entries, callback entries, and on return
+from foreign calls and callbacks—rather than inside every internal Zeo function.
+There are no forced <code>volatile</code> arithmetic temporaries.</p>
+<p>Default strict <code>build</code> uses MSVC <code>/fp:strict</code>, or GCC-compatible
+<code>-ffp-contract=off -frounding-math -fexcess-precision=standard</code> and links <code>-lm</code>.
+Use these options when compiling strict <code>emit-c</code> output independently.
+Fast-math, finite-math-only, and detected MSVC contraction modes are rejected
+unless <code>float-mode = "fast"</code> (<code>--float-mode fast</code>) is selected in a profile or
+on the CLI. Fast mode enables native C floating-point operators, contraction,
+and auto-vectorization (<code>/fp:fast</code> on MSVC; <code>-ffast-math -fno-finite-math-only
+-ffp-contract=fast</code> on GCC/Clang) while preserving explicit IEEE layout checks
+and bit-level intrinsics. Disabling integer runtime checks does not change
+these floating-point rules.</p>
+<h3 id="explicit-numeric-conversions">Explicit numeric conversions</h3>
+<p>Conversions name the destination type and never silently narrow a typed value:</p>
+<pre><code class="language-text">const n: i64 = 300;
+const checked = std.num.exact(u8, n);       // Option.None
+const fallback: u8 = std.num.value_or(checked, 0);
+const low: u8 = std.num.truncate(u8, n);    // 44, low bits of the integer
+const whole = std.num.round(i32, 2.5, std.num.nearest_even); // Option.Some(2)
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>Primitive</th>
+<th>Contract</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>std.num.exact(T, value)</code></td>
+<td>Returns <code>Option&lt;T&gt;</code>; requires an exactly representable value</td>
+</tr>
+<tr>
+<td><code>std.num.assert_exact(T, value)</code></td>
+<td>Returns <code>T</code>; panics if exact conversion fails, even with runtime checks off</td>
+</tr>
+<tr>
+<td><code>std.num.truncate(T, value)</code></td>
+<td>Integer-to-integer only; keeps destination-width low bits, with two's-complement interpretation</td>
+</tr>
+<tr>
+<td><code>std.num.round(T, value, mode)</code></td>
+<td>Returns <code>Option&lt;T&gt;</code> after explicitly requested rounding; integer destinations still reject nonfinite or out-of-range results</td>
+</tr>
+</tbody>
+</table>
+<p>Rounding modes are <code>std.num.nearest_even</code>, <code>std.num.toward_zero</code>, <code>std.num.toward_positive</code>,
+and <code>std.num.toward_negative</code>. Floating destinations permit directed overflow to
+infinity or the largest finite value, gradual underflow, and rounded NaNs without
+payload identity. Exact float conversions reject NaNs and inexact values;
+infinities are preserved between float types. Floating zero sign is preserved.</p>
+<p><code>std.num.is_ok</code> and <code>std.num.value_or</code> work on any <code>Option&lt;Number&gt;</code>, including both
+integer and float results. The fallback is evaluated eagerly, as with other
+primitive arguments. Checked numeric operations (<code>std.num.checked_*</code>,
+<code>std.num.exact</code>, <code>std.num.round</code>) return standard <code>Option&lt;T&gt;</code>, so they can be
+named in signatures, stored in aggregates, and pattern-matched with <code>Option.Some</code>
+and <code>Option.None</code> alongside <code>std.num.is_ok</code> and <code>std.num.value_or</code>.</p>
+<p>Conversion of a literal examines its original exact spelling:
+<code>std.num.exact(f32, 0.1)</code> is a failed result, while <code>const x: f32 = 0.1;</code> constructs a
+rounded value and <code>std.num.exact(f64, x)</code> succeeds. Integer literals in conversions
+can exceed the ordinary default <code>i32</code> range. Explicit rounding can produce
+infinity from a literal such as <code>1e100</code>; ordinary out-of-range <code>f32</code> initialization
+still fails during compilation. Runtime conversions use bits and unsigned
+magnitudes, avoiding double rounding through <code>f64</code> and invalid C numeric casts.</p>
+<h3 id="integer-safety-and-explicit-alternatives">Integer safety and explicit alternatives</h3>
+<p>Logical integer width controls the value range, overflow and shift checks,
+independently of storage size. Widths through 64 use a suitable native C carrier;
+65–128-bit values use two 64-bit limbs with portable helpers, including long
+division. No C <code>__int128</code> extension is required. An <code>i7</code> is not implicitly packed into seven storage bits; layout attributes like <code>repr(C, packed)</code> and <code>repr(C, align(N))</code> control C ABI struct packing and alignment (see the <span>C interoperability guide — <code>docs/c-interop.md</code></span>), while arbitrary packed bitfields remain later work.</p>
+<p><code>isize</code> and <code>usize</code> are distinct from fixed-width types. The current host build
+supports the host's index width and validates it against C <code>uintptr_t</code> with a
+static assertion. A different C target pointer width fails explicitly; selecting
+and probing cross-compilation targets remains future work. Integer literals and
+cached checked programs preserve the full 128-bit range without floating-point
+serialization.</p>
+<p>Ordinary overflow, division by zero, signed-minimum division by minus one,
+and invalid shift counts panic in every profile with runtime checks enabled.
+Explicit numeric alternatives preserve their own checks even in unchecked builds.
+The hosted panic handler
+writes a diagnostic to stderr and terminates with status 101 without unwinding
+or running Zeo cleanup. Signed-minimum remainder by minus one is zero;
+division truncates toward zero. Left shifts check representability (including
+negative signed values); signed right shifts preserve the sign. Counts must be
+nonnegative and less than the left operand's width, even for wrapping shifts.</p>
+<p>The compiler-provided <code>num</code> family supports <code>checked_</code>, <code>wrapping_</code>, and
+<code>saturating_</code> forms of <code>add</code>, <code>sub</code>, <code>mul</code>, <code>div</code>, <code>rem</code>, <code>neg</code>, <code>shl</code>, and <code>shr</code>.
+Wrapping discards overflowing high bits; saturating clamps to the appropriate
+bound. Both still panic on zero divisors and invalid shift counts. Checked
+operations return <code>Option&lt;T&gt;</code>, including for these errors:</p>
+<pre><code class="language-text">const result: Option&lt;i32&gt; = std.num.checked_add(value, 1);
+if std.num.is_ok(result) { return std.num.value_or(result, 0); }
+return 0;
+</code></pre>
+<p><code>std.num.value_or(result, fallback)</code> returns the value on <code>Option.Some</code> and the
+fallback on <code>Option.None</code>; both arguments evaluate left to right, eagerly, like
+ordinary calls. Because checked operations return standard <code>Option&lt;T&gt;</code>, their
+results can also be matched with <code>Option.Some</code> / <code>Option.None</code> or named in
+function signatures. A local binding or imported alias named <code>num</code> resolves only
+when explicitly imported as a module alias.</p>
+<p>For <code>std.comptime.eval</code>, reflected schemas, typed function builders, constrained
+generics, inherent <code>impl Type</code> methods, interface methods, operators, and
+associated items, see
+<a href="generics-and-comptime.html">Generics, Interfaces, and Compile-Time Execution</a>.</p>
+<h2 id="structured-values">Structured values</h2>
+<p>Records, tuples, and fixed arrays are ordinary copyable values in this initial
+non-resource subset. Structs and enums owned by the current package can also
+define associated functions and receiver methods in inherent <code>impl Type { ... }</code>
+blocks. They can nest, pass to functions, and return by value:</p>
+<pre><code class="language-text">struct Point { x: i32, y: i32 }
+struct Port(u16);
+fn main() -&gt; i32 {
+    var point: Point;
+    point.x = 12;
+    point.y = 30;
+    const port = Port(80);
+    const points = [point, Point { x: 0, y: 0 }];
+    const pair: (i32, u16) = (points[0].x + points[0].y, port.0);
+    return pair.0;
+}
+</code></pre>
+<p>Array types use <code>[T; N]</code>; <code>[value; N]</code> evaluates its value once and copies it to
+each element. Lengths accept nonnegative integer literals and visible module
+constants and local <code>const</code> values whose initializer can be evaluated at compile
+time, such as <code>const CAPACITY: usize = 64;</code>. Module constants are evaluated at
+compile time and inlined without native static storage. Empty
+arrays need an element type from context. Records (including tuple structs such as <code>struct Port(private u16);</code> constructed
+with <code>Port(80)</code> and accessed via <code>.0</code>) are nominal types; tuples and arrays with
+equal element types and lengths are the same structural type. Single-field non-resource
+wrapper structs preserve their inner ABI with <code>repr(transparent)</code>, work directly as
+<code>HashMap&lt;K, V&gt;</code> keys around valid key types (<code>integer</code>, <code>bool</code>, <code>Text</code>), and opt into
+<code>==</code>/<code>!=</code> and ordering comparisons (<code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>, <code>&gt;=</code> via built-in <code>Order</code>)
+using <code>derive(Eq, Ord)</code> or manual <code>impl Eq</code> / <code>impl Ord</code> blocks. Named record
+literals support field shorthand (<code>Point { x, y }</code>), and unparenthesized braced struct
+literals are disallowed directly in <code>if</code>, <code>while</code>, <code>for</code>, and <code>match</code> headers. Fields
+follow module/public/file-private visibility. Tuple fields use <code>.0</code>, <code>.1</code>, and so on.
+C storage uses naturally aligned structs, including wrappers for arrays so that copies
+and function boundaries preserve value semantics. Empty records and arrays use a dummy
+byte. Native layout is compiler-controlled; there is no C ABI, packing, or exact
+byte-size promise unless <code>repr(C)</code> or <code>repr(transparent)</code> is specified.</p>
+<p>Locals without initializers require an explicit type. The checker tracks nested
+fields and constant array indices, merges initialization across continuing
+branches, and rejects incomplete copies and reads. Dynamic-index reads require
+the entire indexed array to be initialized; dynamic-index writes do not prove
+which element was initialized. A loop body alone does not prove initialization
+after the loop. <code>const</code> fields can be initialized once; repeated loop writes to
+an outer uninitialized <code>const</code> are conservatively rejected. Storage is not
+implicitly zeroed.</p>
+<p>Local shared references use <code>const reference = &amp;value</code> and <code>*reference</code>.
+Borrowing requires the selected value to be fully initialized. A borrowed root
+cannot be mutated while its shared borrow is live. See
+<a href="#references-and-lifetime-contracts">References and lifetime contracts</a> for
+reference signatures, mutable borrows, and last-use lifetime analysis.</p>
+<p>Statically out-of-range indices are errors in every build. Dynamic out-of-range
+indices panic with status 101 when runtime checks are on. Unchecked builds omit
+these guards, and the programmer must supply valid indices. Index values are
+validated at their logical integer width before conversion to the C index type.</p>
+<h2 id="tagged-variants-and-option">Tagged variants and Option</h2>
+<p>Enums have unit, positional, or named payload variants. Construct only the
+selected payload and inspect it through a <code>match</code> statement or expression:</p>
+<pre><code class="language-text">enum Reading { Missing, Number(i32), Point { x: i32, y: i32 } }
+fn read(value: Reading) -&gt; i32 {
+    return match value {
+        Reading.Missing =&gt; 0,
+        Reading.Number(number) =&gt; number,
+        Reading.Point { x: a, y: b } =&gt; a + b,
+    };
+}
+</code></pre>
+<p>Arms may use either a block (<code>=&gt; { ... }</code>) or a single-expression shorthand
+(<code>=&gt; expr,</code>), including diverging expressions such as <code>=&gt; return false,</code>.
+In statement position, <code>dispatch match</code> requests jump-table / computed-goto
+dispatch lowering when writing interpreter or state-machine loops.</p>
+<p>Unit construction accepts <code>Reading.Missing</code> or <code>Reading.Missing()</code>; positional
+construction uses <code>Reading.Number(42)</code> and named construction uses
+<code>Reading.Point { x: 12, y: 30 }</code>. Named payload fields obey field visibility.
+Every constructed payload must be completely initialized. Payload fields cannot
+be accessed directly on an enum; matches expose only the selected variant.</p>
+<p>Pattern names bind immutable copies; <code>_</code> discards a copyable payload. Named
+patterns may select a subset of fields. Arms run in source order, and an <code>if</code>
+guard may reject an otherwise matching arm. Guarded arms do not establish
+exhaustiveness: every variant needs an unguarded arm, or an unguarded <code>_</code>
+fallback. Initialization after a match uses only arms that continue there.
+<code>break</code>, <code>continue</code>, and <code>return</code> retain their enclosing targets inside arms.</p>
+<p>The bootstrap provides <code>Option&lt;T&gt;</code> with <code>Option.Some(value)</code> and <code>Option.None()</code>.
+<code>Some</code> can infer <code>T</code> from its argument; <code>None</code> requires context. Nested options,
+record/array payloads, and copies through function boundaries are supported.
+A visible declaration or module alias named <code>Option</code> shadows the bootstrap
+name. <code>Option</code>, <code>struct</code>, <code>enum</code>, and tuples can hold borrow-bearing <code>Slice</code>, <code>SliceMut</code>, and <code>Text</code> values (raw <code>&amp;T</code>/<code>&amp;mut T</code> fields remain restricted);
+resource payloads follow the explicit ownership rules below.</p>
+<p>Lowering uses a tag and a C union with naturally aligned payloads. No native tag
+encoding or C ABI is promised. Match selection remains ordinary program control
+flow in both checked and unchecked builds.</p>
+<h2 id="typed-errors-and-deferred-cleanup">Typed errors and deferred cleanup</h2>
+<p><code>Result&lt;T, E&gt;</code> has <code>Result.Ok(value)</code> and <code>Result.Err(error)</code> variants. The
+surrounding binding, parameter, or return type supplies its two type arguments.
+Use <code>Result.Ok()</code> for a <code>void</code> success value. Match a result locally, return it,
+pass responsibility to another binding or function, or explicitly discard it
+with <code>_ = result</code>. A Result binding or aggregate containing results cannot leave
+scope unhandled or overwrite a pending result. Static field and index selections
+track individual results; dynamic selection requires handling or explicitly
+discarding the remaining aggregate. Borrowing alone does not handle a result.
+Propagation cannot abandon an earlier Result-valued operand of a call or
+constructor that has not yet completed; bind and handle that value explicitly.
+The bootstrap conservatively requires newly stored results to be handled before
+a loop repeats; an explicit <code>break</code> can carry a result to the code after the loop.</p>
+<pre><code class="language-text">fn read() -&gt; Result&lt;i32, i32&gt; { return Result.Err(7); }
+fn process() -&gt; Result&lt;i32, i32&gt; {
+    const value = try read();
+    return Result.Ok(value + 1);
+}
+</code></pre>
+<p><code>try</code> extracts <code>Result.Ok</code> or returns <code>Result.Err</code> from the enclosing
+<code>Result</code>-returning function (whose error type must match exactly), and also
+unwraps <code>Option&lt;T&gt;</code> inside an <code>Option&lt;U&gt;</code>-returning function (yielding the
+<code>Option.Some</code> payload or returning <code>Option.None</code> after running cleanup).</p>
+<p><code>result.map_err(mapper)</code> preserves the success value and calls <code>mapper</code> on
+the error branch. The mapper is a visible synchronous function taking the old
+error and returning the new one. A <code>void</code> error calls a mapper with no
+arguments. A borrowed return follows the mapper's lifetime contract with the
+error payload. The mapped value is still a <code>Result</code> and keeps the success
+payload's ownership and lifetime obligations. For a bound non-copy result, use
+<code>(move result).map_err(mapper)</code>. Use
+<code>try read().map_err(convert_error)</code> to propagate an error in the enclosing
+function's declared error type.</p>
+<p><code>defer { ... }</code> runs on ordinary scope exits;
+<code>errdefer { ... }</code> runs when an error leaves a Result-returning function. Both
+run synchronously in reverse registration order across the scopes being left.
+Expression forms such as <code>defer close();</code> are also accepted. Names resolve where
+cleanup is registered; reads must be initialized at every exit that runs it.
+Return values are evaluated and saved before cleanup executes.</p>
+<p>Cleanup may match fallible operations and store both operation and cleanup
+errors in an explicitly constructed result. It cannot use <code>try</code> to escape,
+return from the enclosing function, break an enclosing loop, or suspend.
+Loops inside cleanup may use their own break and continue. Panic invokes the
+non-returning hosted handler with no cleanup unwinding. Result selection,
+propagation, and explicit cleanup remain active with runtime safety checks off.</p>
+<h2 id="resource-ownership-and-explicit-moves">Resource ownership and explicit moves</h2>
+<p><code>resource struct</code> designates a non-copy owner. Records, tuples, arrays, enums,
+Option, and Result containing owners inherit cleanup obligations. Every normal
+exit, including a typed error return, must release, transfer, or explicitly leak
+each initialized owner. The compiler inserts no destructor.</p>
+<pre><code class="language-text">resource struct Handle { id: i32 }
+fn acquire() -&gt; Handle { return Handle { id: 1 }; }
+fn transfer(handle: Handle) -&gt; Handle { return move handle; }
+fn use_handle() -&gt; void {
+    const handle = acquire();
+    defer release(move handle);
+    const id = handle.id;
+}
+</code></pre>
+<p>Here <code>release</code> is an explicitly implemented function. Existing owners need
+<code>move</code> when passed by value, returned, or placed into another aggregate. Fresh
+values can transfer directly. Reads, borrows, and repeated transfers of moved
+storage are rejected. Static fields of ordinary aggregates can move separately;
+inside a <code>resource struct</code>'s defining module, module-private field moves are also
+permitted (allowing destructuring or releasing inner resource fields), while
+outside the defining module designated resources must be transferred whole.
+Replacing a live owner requires discharging
+the previous obligation first. Arrays require static indices for owner transfers
+and assignments, and repetition cannot duplicate or discard owners.</p>
+<p>An unconditional deferred transfer reserves that place immediately, while its
+move executes only during cleanup. <code>errdefer</code> permits success transfer and
+releases on error; an error path that would read an already moved place is
+rejected. When an <code>errdefer</code> transfers resource ownership, returning an unbranched
+non-variant <code>Result</code> expression (such as <code>return helper();</code> or <code>return res;</code>) is
+rejected unless you propagate with <code>try</code> or <code>match</code> it before returning
+<code>Result.Ok(...)</code> or <code>Result.Err(...)</code>. Partial construction tracks only initialized fields. New owners must
+be resolved before a loop repeats; a break may carry an owner out of the loop.
+Moved outer storage must be reinitialized before another iteration. Loop
+conditions cannot consume existing outer owners; express that decision inside
+the body with an explicit break instead.</p>
+<p>Consuming matches use <code>match move value</code> for existing owners, or match a fresh
+value directly. Payload bindings receive ownership. Each variant must be handled
+without guards or a discarding fallback; owning payloads cannot be omitted or
+bound to <code>_</code>. Cleanup functions may return <code>Result&lt;void, Error&gt;</code> after consuming
+an owner, or return it inside an error payload for retry. The caller must resolve
+the returned owner's obligation.</p>
+<p>The bootstrap exposes two explicit ownership operations:</p>
+<ul>
+<li><code>std.ownership.leak(move value)</code> abandons cleanup intentionally. It performs no
+  reclamation and does not waive borrowing or lifetime validity.</li>
+<li><code>unsafe { std.ownership.assume_released(move value); }</code> is a trusted assertion for
+  a release implementation, after it performs its actual resource-specific
+  cleanup. The assertion itself performs no cleanup; auditing that contract is
+  the unsafe block's responsibility. It is also useful for model resource tokens
+  in conformance fixtures.</li>
+</ul>
+<p>Unsafe blocks do not suppress ownership or borrowing checks.</p>
+<h2 id="references-and-lifetime-contracts">References and lifetime contracts</h2>
+<p><code>&amp;value</code> creates a shared reference; <code>&amp;mut value</code> grants exclusive access to
+mutable storage. Dereference whole values with <code>*reference</code>. Postfix field
+access (<code>reference.field</code>), array/slice indexing (<code>reference[index]</code>), and
+interface method calls (<code>reference.method()</code>) automatically dereference <code>&amp;T</code>
+and <code>&amp;mut T</code> (raw pointers stay explicit inside <code>unsafe</code>) while enforcing
+shared/exclusive mutability and disjoint field borrow rules. Shared references
+copy, while exclusive references transfer with <code>move reference</code> or temporarily
+reborrow with <code>&amp;mut *reference</code>. When passing an existing <code>&amp;mut T</code> place as a
+call argument to a parameter expecting <code>&amp;mut T</code>, the compiler automatically
+reborrows it (<code>&amp;mut *arg</code>), preserving all aliasing and borrow checks. A
+<code>const</code> reference binding may still mutate its pointee when its type is <code>&amp;mut T</code>.</p>
+<pre><code class="language-text">fn choose&lt;'a&gt;(left: &amp;'a i32, right: &amp;'a i32, take_left: bool) -&gt; &amp;'a i32 {
+    if take_left { return left; }
+    return right;
+}
+fn increment(value: &amp;mut i32) -&gt; void { *value = *value + 1; }
+</code></pre>
+<p>A returned reference must originate from an input permitted by the signature.
+With one distinct input lifetime, the return lifetime can be omitted. Multiple
+possible input lifetimes require named relationships. <code>where 'long: 'short</code>
+allows a reference valid for <code>'long</code> to be shortened to <code>'short</code>. Functions are
+checked independently; lifetime names are erased before C generation and do
+not create extra function versions or runtime checks.</p>
+<p>Local borrows end at their last use, including uses in deferred cleanup and
+later loop iterations. Until then, conflicting reads, writes, and owner releases
+are rejected. Static fields and array indices can be borrowed independently;
+dynamic indices conservatively overlap the entire indexed storage. A parent
+exclusive reference remains unavailable while a conflicting child is live.</p>
+<p>Zeo supports references in parameters, returns, and <code>const</code> or <code>var</code> locals (including rebinding <code>var</code> references and <code>Slice</code>/<code>SliceMut</code>/<code>Text</code> views across branches and loops with escape and conflict checks). <code>Option</code>, <code>struct</code>, <code>enum</code>, and tuples can store <code>Slice</code>, <code>SliceMut</code>, and <code>Text</code> borrows. <code>Option</code>, <code>Result</code>, and tuple enum variants also accept <code>&amp;T</code> and <code>&amp;mut T</code> payloads. Direct storage of references in other aggregates and nested reference types remain unsupported. Assignment through a reference currently accepts plain values; replacing resource owners or pending Results requires a future explicit replacement operation.</p>
+<h2 id="memory-and-typed-regions">Memory and typed regions</h2>
+<p>For explicit byte allocators (<code>FixedAllocator</code> and hosted heap allocation),
+<code>VectorStorage&lt;T&gt;</code>, <code>Slice</code>/<code>SliceMut</code>, <code>UninitBuffer</code>/<code>RawPointer</code>, scoped
+byte arenas (<code>Arena</code>/<code>Region</code>), and typed resource region slots (<code>OwnerArena</code>,
+<code>OwnerRegion</code>, <code>RegionOwner</code>), see
+<a href="memory-and-regions.html">Memory, Byte Buffers, and Typed Regions</a>.</p>
+<h2 id="utf-8-text-and-owned-strings">UTF-8 text and owned strings</h2>
+<p><code>std.text.validate</code> creates a borrowed <code>Text</code> view from bytes with a typed validation
+error. <code>std.text.copy</code> and <code>std.text.c_string</code> explicitly use caller-supplied allocator
+storage for <code>OwnedString</code> and zero-terminated <code>CString</code> owners. Owners require
+explicit release, and borrowed views keep their storage alive. Validation and
+allocation failures remain active with runtime checks off.</p>
+<p>See <span>text operations and lifetime contracts — <code>docs/text.md</code></span> and the runnable
+<a href="text.html"><code>examples/text.zeo</code></a> example.</p>
+<h2 id="concurrency-and-synchronization">Concurrency and synchronization</h2>
+<p><code>std.sync</code> provides explicit-cleanup OS/single-threaded synchronization and typed
+thread handles, checked by Zeo's <code>Send</code>/<code>Sync</code> rules in
+<span>Thread-transfer permissions — <code>docs/thread-permissions.md</code></span>:</p>
+<ul>
+<li>Typed locks and guards: <code>std.sync.mutex(value)</code> (<code>Mutex&lt;T&gt;</code>) and
+  <code>std.sync.rwlock(value)</code> (<code>RwLock&lt;T&gt;</code>) alongside bare <code>Mutex</code>/<code>RwLock</code>, with
+  <code>lock</code>/<code>try_lock</code>, <code>read_lock</code>/<code>try_read_lock</code>, <code>write_lock</code>/<code>try_write_lock</code>,
+  <code>guard_get(&amp;g)</code>, <code>guard_get_mut(&amp;mut g)</code>, <code>unlock(move g)</code>, <code>into_inner(move lock)</code>,
+  and <code>destroy(move lock)</code>.</li>
+<li>Condition variables: <code>std.sync.condvar()</code>, <code>cond_signal</code>, <code>cond_broadcast</code>,
+  <code>cond_wait(&amp;cv, &amp;mu_or_mut_guard)</code>, and
+  <code>cond_wait_timeout(&amp;cv, &amp;mu_or_mut_guard, timeout_ms) -&gt; bool</code>.</li>
+<li>Shared ownership: <code>std.sync.arc(val)</code> / <code>try_arc(val)</code> (<code>Arc&lt;T&gt;</code>),
+  <code>arc_clone(&amp;a)</code>, <code>arc_get(&amp;a)</code>, <code>arc_count(&amp;a)</code>, <code>arc_release(move a) -&gt; Option&lt;T&gt;</code>,
+  and <code>arc_drop(move a)</code>.</li>
+<li>Safe closure threads: <code>std.sync.spawn(closure) -&gt; JoinHandle&lt;R&gt;</code> (owned
+  captures; stores cleanly in containers for persistent worker pools) and
+  <code>std.sync.spawn_scoped(closure) -&gt; ScopedThread&lt;R&gt;</code> (borrows stack storage until
+  <code>std.sync.join(move handle)</code>).</li>
+</ul>
+<h2 id="future-self-hosting">Future self-hosting</h2>
+<p>Zeo is intended eventually to compile a compiler written in Zeo; the Rust
+implementation remains the bootstrap and behavioral reference while language
+and host-library prerequisites mature. The planned source-bootstrap route uses a
+versioned generated-C bootstrap snapshot built by a supported C toolchain into a
+seed compiler, verified through shared conformance tests and staged self-rebuilds
+recording provenance, hashes, and build inputs. No self-hosted compiler or C
+snapshot exists yet.</p>
+<h2 id="nonblocking-tcp-connections">Nonblocking TCP connections</h2>
+<p><code>std.net.connect_nonblocking(host, port)</code> resolves the host synchronously before
+starting a nonblocking TCP connection. When a caller already has an IPv4 address,
+<code>std.net.connect_addr4_nonblocking(address, port)</code> skips name resolution. It takes
+the same <code>u32</code> address and <code>u16</code> port returned by <code>std.net.listener_addr4</code>
+(for example, 2130706433 represents 127.0.0.1). Both calls return an owned
+<code>TcpStream</code> on success. Wait for writable readiness and check
+<code>std.net.stream_error</code> before using the stream.</p>
+</article></main><footer><a class="brand" href="../index.html">Zeo</a><a href="../features.html">Language features</a></footer></body></html>
