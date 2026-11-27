@@ -80,3 +80,5 @@ pre { background:#1c2424; color:#ebece1; padding:20px; border-radius:6px; overfl
  .docs { gap:30px; padding-top:24px }
  aside { position:static }
 }
+.tour-note { margin:18px 0; padding:14px 18px; background:#f2ede2; border-left:3px solid var(--orange) }
+.tour-note strong { display:block; margin-bottom:3px }

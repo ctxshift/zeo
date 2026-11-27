@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Syntax tour · Zeo</title><link rel="stylesheet" href="style.css"></head>
+<body><a class="skip" href="#main">Skip to content</a><header><div class="bar"><a class="brand" href="index.html" aria-label="Zeo home"><i aria-hidden="true"></i>Zeo</a><nav aria-label="Main navigation"><a href="index.html#features">Features</a><a href="start.html">Documentation</a><a href="values.html">Core values</a></nav><a class="repo" href="https://github.com/ctxshift/zeo">GitHub ↗</a></div></header>
+<main class="docs" id="main"><aside><p class="mono">Documentation</p><a href="start.html">Getting started</a><a aria-current="page" href="tour.html">Syntax tour</a><a href="features.html">Language features</a><a href="values.html">Core values</a></aside><article>
+<h1>Syntax tour</h1>
+<p class="lede">Start with a function you can run. Then follow the two things a systems program has to account for when it returns early: who owns its resources and who handles its errors.</p>
+<h2>Read a function</h2>
+<p>This program counts how many of a row&apos;s pixels are lit. Save it as <code>row.zeo</code> in your checkout and run <code>mise run example -- row.zeo</code>. A correct count gives exit status zero.</p>
+<pre><code>struct Row { width: i32, lit: bool }
+
+fn count(row: &amp;Row) -&gt; i32 {
+    var pixels = 0;
+    if row.lit {
+        for i in 0..row.width {
+            pixels += 1;
+        }
+    }
+    return pixels;
+}
+
+fn main() -&gt; i32 {
+    const row = Row { width: 4, lit: true };
+    if count(&amp;row) == 4 { return 0; }
+    return 1;
+}</code></pre>
+<p>Read <code>row: &amp;Row</code> as &ldquo;a shared reference to a Row.&rdquo; The caller lends the row with <code>&amp;row</code>. The arrow gives the return type, a signed 32-bit integer. <code>const</code> fixes a binding, while <code>var</code> lets the counter change. The range <code>0..row.width</code> excludes its upper bound.</p>
+<h2>Propagate a failure</h2>
+<p>Suppose a read can fail with an integer error code. In <code>Result&lt;i32, i32&gt;</code> the first type describes success and the second describes failure.</p>
+<pre><code>fn read() -&gt; Result&lt;i32, i32&gt; { return Result.Err(7); }
+
+fn process() -&gt; Result&lt;i32, i32&gt; {
+    const value = try read();
+    return Result.Ok(value + 1);
+}</code></pre>
+<p>Here <code>process()</code> returns <code>Result.Err(7)</code>. If the read had succeeded, <code>try</code> would have extracted the value and execution would have reached the addition.</p>
+<div class="tour-note"><strong>Results carry an obligation.</strong> Zeo checks that stored results are handled. The caller can inspect the variants with <code>match</code> or propagate the failure with <code>try</code>.</div>
+<h2>Account for a resource on every exit</h2>
+<p>Suppose a driver provides <code>acquire</code> and <code>release</code> for a handle. Here is the client side, using the fallible <code>read</code> above.</p>
+<pre><code>resource struct Handle { id: i32 }
+
+fn sample() -&gt; Result&lt;i32, i32&gt; {
+    const handle = acquire();
+    defer release(move handle);
+    const value = try read();
+    return Result.Ok(handle.id + value);
+}</code></pre>
+<p><code>resource struct</code> makes the handle a non-copyable owner. The deferred call runs when the scope exits, so the function can still read <code>handle.id</code> before <code>move handle</code> transfers ownership to <code>release</code>.</p>
+<div class="tour-note"><strong>The compiler checks the cleanup you write.</strong> The same <code>defer</code> covers both the successful return and the early return from <code>try</code>. Remove it and Zeo rejects the function because an owned handle would leave scope unaccounted for.</div>
+<h2>Choose where an async task lives</h2>
+<p>In the repository&apos;s <a href="https://github.com/ctxshift/zeo/blob/main/examples/transfer.zeo">task transfer example</a>, <code>work(job)</code> creates a future. These lines show how the caller starts it and retrieves the result.</p>
+<pre><code>var slot = intrinsic.task.storage(work);
+const running = intrinsic.task.start(&amp;mut slot, move future);
+return intrinsic.task.run(move running);</code></pre>
+<div class="tour-note"><strong>The caller supplies the task frame.</strong> <code>storage(work)</code> reserves space for this function&apos;s suspended state. <code>&amp;mut slot</code> lends that storage exclusively, while <code>move future</code> hands the future to the task. You can see where the state lives and when execution starts.</div>
+<p>Continue with the <a href="features.html">feature guide</a> for compile-time reflection and native interop, or explore the <a href="https://github.com/ctxshift/zeo/blob/main/docs/language-tour.md">full language reference</a>.</p>
+</article></main>
+<footer><a class="brand" href="index.html"><i aria-hidden="true"></i>Zeo</a><a href="start.html">Documentation ↗</a></footer></body></html>
