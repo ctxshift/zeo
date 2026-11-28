@@ -3,11 +3,11 @@
 <body><a class="skip" href="#main">Skip to content</a><header><div class="bar"><a class="brand" href="index.html" aria-label="Zeo home"><i aria-hidden="true"></i>Zeo</a><nav aria-label="Main navigation"><a href="index.html#features">Features</a><a href="start.html">Documentation</a><a href="values.html">Core values</a></nav><a class="repo" href="https://github.com/ctxshift/zeo">GitHub ↗</a></div></header>
 <main class="docs" id="main"><aside><p class="mono">Documentation</p><a aria-current="page" href="start.html">Getting started</a><a href="tour.html">Syntax tour</a><a href="features.html">Language features</a><a href="values.html">Core values</a></aside><article><h1>Getting started</h1><p class="lede">Build the compiler, run a small program, then create a package of your own.</p>
 <h2>Prepare your toolchain</h2><p>Install <a href="https://mise.jdx.dev/getting-started.html">mise</a> and Git. On Windows, install Visual Studio C++ Build Tools with x64 MSVC and the Windows SDK. On Linux or WSL2, install GCC or Clang and make it available as <code>cc</code>, or set <code>CC</code>.</p>
-<h2>Run the first example</h2><pre><code>git clone https://github.com/ctxshift/zeo.git
-cd zeo
-mise trust
-mise install rust
-mise run example -- examples/rectangle.zeo</code></pre><p>The first run builds the compiler. This example checks the area of a rectangle and returns exit status zero when the check succeeds.</p><pre><code class="language-zeo"><span class="tok-keyword">fn</span> <span class="tok-function">area</span>(<span class="tok-variable">width</span>: <span class="tok-type">i32</span>, <span class="tok-variable">height</span>: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">i32</span> {
+<h2>Run the first example</h2><pre><code class="language-sh"><span class="tok-function">git</span> <span class="tok-string">clone</span> <span class="tok-string">https://github.com/ctxshift/zeo.git</span>
+<span class="tok-function">cd</span> <span class="tok-string">zeo</span>
+<span class="tok-function">mise</span> <span class="tok-string">trust</span>
+<span class="tok-function">mise</span> <span class="tok-string">install</span> <span class="tok-string">rust</span>
+<span class="tok-function">mise</span> <span class="tok-string">run</span> <span class="tok-string">example</span> <span class="tok-string">-</span><span class="tok-string">-</span> <span class="tok-string">examples/rectangle.zeo</span></code></pre><p>The first run builds the compiler. This example checks the area of a rectangle and returns exit status zero when the check succeeds.</p><pre><code class="language-zeo"><span class="tok-keyword">fn</span> <span class="tok-function">area</span>(<span class="tok-variable">width</span>: <span class="tok-type">i32</span>, <span class="tok-variable">height</span>: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">i32</span> {
     <span class="tok-keyword">return</span> <span class="tok-variable">width</span> * <span class="tok-variable">height</span>;
 }
 
@@ -15,9 +15,9 @@ mise run example -- examples/rectangle.zeo</code></pre><p>The first run builds t
     <span class="tok-keyword">if</span> <span class="tok-function">area</span>(<span class="tok-constant">6</span>, <span class="tok-constant">7</span>) == <span class="tok-constant">42</span> { <span class="tok-keyword">return</span> <span class="tok-constant">0</span>; }
     <span class="tok-keyword">return</span> <span class="tok-constant">1</span>;
 }</code></pre>
-<h2>Create a project</h2><p>From the checkout, run <code>mise run build:release</code> and add its <code>target/release</code> directory to your PATH. Then create a project and fetch its declared standard library dependency.</p><pre><code>zeo init hello
-cd hello
-zeo fetch
-zeo test
-zeo run</code></pre><p>Read the <a href="tour.html">syntax tour</a> next, then explore the <a href="features.html">feature guide</a> or the <a href="reference/cli-and-packages.html">CLI and packages reference</a>.</p></article></main>
+<h2>Create a project</h2><p>From the checkout, run <code>mise run build:release</code> and add its <code>target/release</code> directory to your PATH. Then create a project and fetch its declared standard library dependency.</p><pre><code class="language-sh"><span class="tok-function">zeo</span> <span class="tok-string">init</span> <span class="tok-string">hello</span>
+<span class="tok-function">cd</span> <span class="tok-string">hello</span>
+<span class="tok-function">zeo</span> <span class="tok-string">fetch</span>
+<span class="tok-function">zeo</span> <span class="tok-string">test</span>
+<span class="tok-function">zeo</span> <span class="tok-string">run</span></code></pre><p>Read the <a href="tour.html">syntax tour</a> next, then explore the <a href="features.html">feature guide</a> or the <a href="reference/cli-and-packages.html">CLI and packages reference</a>.</p></article></main>
 <footer><a class="brand" href="index.html"><i aria-hidden="true"></i>Zeo</a><a href="start.html">Documentation ↗</a></footer></body></html>

@@ -25,15 +25,15 @@ and <a href="https://llvm.org/">LLVM/Clang</a>. For example, PowerShell can inst
 with <code>winget install --id LLVM.LLVM -e</code>. Zeo locates the installed x64 MSVC
 tools from an ordinary shell; a Developer Command Prompt is not required.
 If libclang is not found, point to the installed DLL or its directory:</p>
-<pre><code class="language-powershell">$env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
-Test-Path &quot;$env:LIBCLANG_PATH\libclang.dll&quot;
+<pre><code class="language-powershell"><span class="tok-property">$</span><span class="tok-property">env:</span><span class="tok-property">LIBCLANG_PATH</span> <span class="tok-keyword">=</span> <span class="tok-string">'</span><span class="tok-string">C:\Program Files\LLVM\bin</span><span class="tok-string">'</span>
+<span class="tok-function">Test-Path</span> <span class="tok-string">"</span><span class="tok-string">$</span><span class="tok-string">env:</span><span class="tok-string">LIBCLANG_PATH</span><span class="tok-string">\libclang.dll</span><span class="tok-string">"</span>
 </code></pre>
 <p>On <strong>WSL Ubuntu x64</strong>, install the native C++ compiler and libclang, then point
 Zeo at the installed library if automatic discovery fails:</p>
-<pre><code class="language-bash">sudo apt update
-sudo apt install g++ libclang-dev
-find /usr/lib/llvm-*/lib -name 'libclang.so*' -print
-export LIBCLANG_PATH=/usr/lib/llvm-14/lib  # use the directory found above
+<pre><code class="language-bash"><span class="tok-function">sudo</span> <span class="tok-string">apt</span> <span class="tok-string">update</span>
+<span class="tok-function">sudo</span> <span class="tok-string">apt</span> <span class="tok-string">install</span> <span class="tok-string">g++</span> <span class="tok-string">libclang-dev</span>
+<span class="tok-function">find</span> <span class="tok-string">/usr/lib/llvm-</span><span class="tok-string">*</span><span class="tok-string">/lib</span> <span class="tok-string">-</span><span class="tok-string">name</span> <span class="tok-string">'</span><span class="tok-string">libclang.so*</span><span class="tok-string">'</span> <span class="tok-string">-</span><span class="tok-string">print</span>
+<span class="tok-keyword">export</span> <span class="tok-property">LIBCLANG_PATH</span><span class="tok-keyword">=</span>/<span class="tok-property">usr</span>/<span class="tok-property">lib</span>/<span class="tok-property">llvm-14</span>/<span class="tok-property">lib</span>  <span class="tok-comment">#</span><span class="tok-comment"> use the directory found above</span>
 </code></pre>
 <p><code>LIBCLANG_PATH</code> accepts either the libclang file or its containing directory.
 An inherited value from another tool can block discovery; an E0205 diagnostic
@@ -46,20 +46,20 @@ compiler for generated adapters and any files listed in <code>[cpp].sources</cod
 src/app/main.zeo
 src/native/math.hpp
 </code></pre>
-<pre><code class="language-toml"># package.toml
-manifest-version = 1
-[package]
-name = &quot;cpp-demo&quot;
-version = &quot;0.1.0&quot;
-source-root = &quot;src&quot;
-[cpp]
-include-dirs = [&quot;src/native&quot;]
-language-standard = &quot;c++17&quot;
-# Optional: passed to header inspection and every package-owned C++ compilation.
-# defines = { FEATURE_LEVEL = &quot;2&quot; }
-[targets.app]
-kind = &quot;executable&quot;
-root-module = &quot;app&quot;
+<pre><code class="language-toml"><span class="tok-comment">#</span><span class="tok-comment"> package.toml</span>
+<span class="tok-property">manifest-version</span> = <span class="tok-constant">1</span>
+<span class="tok-namespace">[</span><span class="tok-namespace">package</span><span class="tok-namespace">]</span>
+<span class="tok-property">name</span> = <span class="tok-string">"</span><span class="tok-string">cpp-demo</span><span class="tok-string">"</span>
+<span class="tok-property">version</span> = <span class="tok-string">"</span><span class="tok-string">0.1.0</span><span class="tok-string">"</span>
+<span class="tok-property">source-root</span> = <span class="tok-string">"</span><span class="tok-string">src</span><span class="tok-string">"</span>
+<span class="tok-namespace">[</span><span class="tok-namespace">cpp</span><span class="tok-namespace">]</span>
+<span class="tok-property">include-dirs</span> = [<span class="tok-string">"</span><span class="tok-string">src/native</span><span class="tok-string">"</span>]
+<span class="tok-property">language-standard</span> = <span class="tok-string">"</span><span class="tok-string">c++17</span><span class="tok-string">"</span>
+<span class="tok-comment">#</span><span class="tok-comment"> Optional: passed to header inspection and every package-owned C++ compilation.</span>
+<span class="tok-comment">#</span><span class="tok-comment"> defines = { FEATURE_LEVEL = "2" }</span>
+<span class="tok-namespace">[</span><span class="tok-namespace">targets</span>.<span class="tok-namespace">app</span><span class="tok-namespace">]</span>
+<span class="tok-property">kind</span> = <span class="tok-string">"</span><span class="tok-string">executable</span><span class="tok-string">"</span>
+<span class="tok-property">root-module</span> = <span class="tok-string">"</span><span class="tok-string">app</span><span class="tok-string">"</span>
 </code></pre>
 <pre><code class="language-cpp">// src/native/math.hpp
 namespace demo { inline int answer() noexcept { return 42; } }
@@ -101,19 +101,19 @@ its <code>src/SimpleKalmanFilter.h</code>, <code>src/SimpleKalmanFilter.cpp</cod
 commit and local changes beside the copied license. Its <code>.cpp</code> includes an
 unused <code>Arduino.h</code>; remove that include for a native Windows/Linux build. No
 C++ declaration or algorithm change is needed.</p>
-<pre><code class="language-toml"># package.toml (relevant sections)
-manifest-version = 1
-[package]
-name = &quot;cpp-kalman&quot;
-version = &quot;0.1.0&quot;
-source-root = &quot;src&quot;
-[cpp]
-include-dirs = [&quot;src/vendor/SimpleKalmanFilter&quot;]
-sources = [&quot;src/vendor/SimpleKalmanFilter/SimpleKalmanFilter.cpp&quot;]
-language-standard = &quot;c++17&quot;
-[targets.app]
-kind = &quot;executable&quot;
-root-module = &quot;app&quot;
+<pre><code class="language-toml"><span class="tok-comment">#</span><span class="tok-comment"> package.toml (relevant sections)</span>
+<span class="tok-property">manifest-version</span> = <span class="tok-constant">1</span>
+<span class="tok-namespace">[</span><span class="tok-namespace">package</span><span class="tok-namespace">]</span>
+<span class="tok-property">name</span> = <span class="tok-string">"</span><span class="tok-string">cpp-kalman</span><span class="tok-string">"</span>
+<span class="tok-property">version</span> = <span class="tok-string">"</span><span class="tok-string">0.1.0</span><span class="tok-string">"</span>
+<span class="tok-property">source-root</span> = <span class="tok-string">"</span><span class="tok-string">src</span><span class="tok-string">"</span>
+<span class="tok-namespace">[</span><span class="tok-namespace">cpp</span><span class="tok-namespace">]</span>
+<span class="tok-property">include-dirs</span> = [<span class="tok-string">"</span><span class="tok-string">src/vendor/SimpleKalmanFilter</span><span class="tok-string">"</span>]
+<span class="tok-property">sources</span> = [<span class="tok-string">"</span><span class="tok-string">src/vendor/SimpleKalmanFilter/SimpleKalmanFilter.cpp</span><span class="tok-string">"</span>]
+<span class="tok-property">language-standard</span> = <span class="tok-string">"</span><span class="tok-string">c++17</span><span class="tok-string">"</span>
+<span class="tok-namespace">[</span><span class="tok-namespace">targets</span>.<span class="tok-namespace">app</span><span class="tok-namespace">]</span>
+<span class="tok-property">kind</span> = <span class="tok-string">"</span><span class="tok-string">executable</span><span class="tok-string">"</span>
+<span class="tok-property">root-module</span> = <span class="tok-string">"</span><span class="tok-string">app</span><span class="tok-string">"</span>
 </code></pre>
 <pre><code class="language-zeo"><span class="tok-comment">//</span><span class="tok-comment"> src/app/main.zeo</span>
 <span class="tok-keyword">cpp</span> <span class="tok-keyword">import</span> <span class="tok-namespace">kalman</span> <span class="tok-keyword">from</span> <span class="tok-string">"</span><span class="tok-string">SimpleKalmanFilter.h</span><span class="tok-string">"</span>;
@@ -150,9 +150,9 @@ that owner and calls C++ <code>delete</code>, running its destructor and freeing
 allocation. It does not expose C++ <code>unique_ptr::release()</code> or <code>destroy_at()</code>.
 The generated <code>_new</code> and <code>_release</code> names remain accepted for existing code.</p>
 <p>From the package directory, run:</p>
-<pre><code class="language-text">zeo check
-zeo run
-zeo build --timings
+<pre><code class="language-sh"><span class="tok-function">zeo</span> <span class="tok-string">check</span>
+<span class="tok-function">zeo</span> <span class="tok-string">run</span>
+<span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">-</span><span class="tok-string">-timings</span>
 </code></pre>
 <p><code>zeo run</code> exits zero when the estimate is in range. To run a named test target
 from this library, add it to the manifest and run
@@ -162,10 +162,10 @@ revision and single include patch above.</p>
 <p><code>[cpp].sources</code> compiles implementation files with the host C++ compiler. If
 the implementation is supplied as a <strong>prebuilt static</strong> library instead, omit
 <code>sources</code> and declare host-specific link inputs under the package source root:</p>
-<pre><code class="language-toml">[native-assets.windows-x64]
-link-inputs = [&quot;src/native/windows/vendor.lib&quot;]
-[native-assets.linux-x64]
-link-inputs = [&quot;src/native/linux/libvendor.a&quot;]
+<pre><code class="language-toml"><span class="tok-namespace">[</span><span class="tok-namespace">native-assets</span>.<span class="tok-namespace">windows-x64</span><span class="tok-namespace">]</span>
+<span class="tok-property">link-inputs</span> = [<span class="tok-string">"</span><span class="tok-string">src/native/windows/vendor.lib</span><span class="tok-string">"</span>]
+<span class="tok-namespace">[</span><span class="tok-namespace">native-assets</span>.<span class="tok-namespace">linux-x64</span><span class="tok-namespace">]</span>
+<span class="tok-property">link-inputs</span> = [<span class="tok-string">"</span><span class="tok-string">src/native/linux/libvendor.a</span><span class="tok-string">"</span>]
 </code></pre>
 <p>These inputs must match the target host and C++ ABI. The manifest accepts
 Windows <code>.obj</code>/<code>.lib</code> and Linux <code>.o</code>/<code>.a</code> inputs here; it does not package

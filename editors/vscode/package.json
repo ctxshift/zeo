@@ -195,6 +195,7 @@
     "test:smoke": "node test/run-smoke.mjs"
   },
   "devDependencies": {
+    "@shikijs/langs": "3.22.0",
     "@types/node": "22.19.0",
     "@types/vscode": "1.90.0",
     "@vscode/test-electron": "2.5.2",

@@ -14,8 +14,8 @@
 manifest targets, build profiles, locked source dependencies, and source diagnostics.</p>
 <h2 id="quick-compile-and-run">Quick compile and run</h2>
 <p>From the repository root:</p>
-<pre><code class="language-powershell">mise run example -- examples/rectangle.zeo
-mise run example -- &quot;path with spaces/main.zeo&quot; --profile iteration
+<pre><code class="language-powershell">mise run example <span class="tok-keyword">-</span><span class="tok-keyword">-</span> examples<span class="tok-keyword">/</span>rectangle.zeo
+mise run example <span class="tok-keyword">-</span><span class="tok-keyword">-</span> <span class="tok-string">"</span><span class="tok-string">path with spaces/main.zeo</span><span class="tok-string">"</span> <span class="tok-keyword">-</span><span class="tok-keyword">-</span>profile iteration
 </code></pre>
 <p>The task refreshes the release build of the Zeo compiler, compiles the file to a temporary
 executable, and runs it only if both builds succeed. The rectangle example returns zero. The task passes through the program's exit
@@ -29,8 +29,8 @@ uses <code>CC</code> or the default <code>cc</code>. Each invocation owns its ou
 after the program exits.
 Use <code>zeo build -o &lt;path&gt;</code> to keep an executable.</p>
 <p>To configure the current <strong>Nushell</strong> session once and then invoke Zeo directly:</p>
-<pre><code class="language-nu">mise run env | from json | load-env
-./target/release/zeo.exe build ./tmp/hello.zeo -o ./tmp/hello.exe --profile iteration --timings
+<pre><code class="language-nu">mise <span class="tok-string">run</span> <span class="tok-string">env</span> <span class="tok-keyword">|</span> <span class="tok-keyword">from json</span> <span class="tok-keyword">|</span> <span class="tok-keyword">load-env</span>
+.<span class="tok-string">/target/release/zeo.exe</span> <span class="tok-string">build</span> <span class="tok-string">./tmp/hello.zeo</span> <span class="tok-property">-</span><span class="tok-property">o</span> <span class="tok-string">./tmp/hello.exe</span> <span class="tok-property">--</span><span class="tok-property">profile</span> <span class="tok-string">iteration</span> <span class="tok-property">--</span><span class="tok-property">timings</span>
 </code></pre>
 <p>The environment task exports the Windows C toolchain settings as JSON; <code>load-env</code>
 applies them to the calling shell. Running <code>mise run env</code> alone only prints the
@@ -40,11 +40,11 @@ This setup does not build Zeo; build the release compiler first if needed. Direc
 invocations avoid mise, PowerShell startup, and Cargo overhead on each compile.
 <code>--timings</code> measures compilation phases, excluding the one-time shell setup.</p>
 <p>From the repository root, in the configured toolchain environment:</p>
-<pre><code class="language-powershell">cargo build --locked
-New-Item -ItemType Directory -Force build
-cargo run --locked -- build tests/fixtures/control_flow.zeo -o build/program.exe
-./build/program.exe
-$LASTEXITCODE # 42
+<pre><code class="language-powershell">cargo build <span class="tok-keyword">-</span><span class="tok-keyword">-</span>locked
+<span class="tok-function">New-Item</span> <span class="tok-keyword">-</span>ItemType Directory <span class="tok-keyword">-</span>Force build
+cargo run <span class="tok-keyword">-</span><span class="tok-keyword">-</span>locked <span class="tok-keyword">-</span><span class="tok-keyword">-</span> build tests<span class="tok-keyword">/</span>fixtures<span class="tok-keyword">/</span>control_flow.zeo <span class="tok-keyword">-</span>o build<span class="tok-keyword">/</span><span class="tok-function">program.exe</span>
+.<span class="tok-keyword">/</span>build<span class="tok-keyword">/</span><span class="tok-function">program.exe</span>
+<span class="tok-property">$</span><span class="tok-property">LASTEXITCODE</span> <span class="tok-comment">#</span><span class="tok-comment"> 42</span>
 </code></pre>
 <p>The CLI accepts <code>zeo build SOURCE -o OUTPUT</code> and <code>zeo emit-c SOURCE -o OUTPUT</code>.
 <code>emit-c</code> exposes checked C without invoking a C compiler, for inspection or
@@ -189,7 +189,7 @@ generated C, object, and link artifacts in <code>.zeo-cache</code> beside the re
 executable. Use <code>--cache-dir DIR</code> to choose another cache and <code>--explain</code> to
 report checking, C-content reuse, object compilation/reuse, and linking/reuse
 with their input reasons:</p>
-<pre><code class="language-text">zeo build app -o build/app.exe --cache-dir build/cache --explain
+<pre><code class="language-sh"><span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">app</span> <span class="tok-string">-</span><span class="tok-string">o</span> <span class="tok-string">build/app.exe</span> <span class="tok-string">-</span><span class="tok-string">-cache-dir</span> <span class="tok-string">build/cache</span> <span class="tok-string">-</span><span class="tok-string">-explain</span>
 </code></pre>
 <p>Successful checked results depend on source contents, module membership, and
 the Zeo compiler executable. Source changes recheck the program; identical
@@ -234,19 +234,19 @@ Source-oriented <code>emit-c</code> output still groups functions by source file
 --profile iteration --explain</code>. Imports resolve from the package's source root;
 the selected target identifies the module containing <code>main</code>. A sole target is
 selected automatically. The manifest supports:</p>
-<pre><code class="language-toml">manifest-version = 1
-[package]
-name = &quot;sample&quot;
-version = &quot;0.1.0&quot;
-source-root = &quot;src&quot;
-[targets.app]
-kind = &quot;executable&quot;
-root-module = &quot;app&quot;
-[profiles.iteration]
-optimization = &quot;speed&quot;
-debug-info = true
-cross-unit-inlining = &quot;explicit&quot;
-lto = &quot;off&quot;
+<pre><code class="language-toml"><span class="tok-property">manifest-version</span> = <span class="tok-constant">1</span>
+<span class="tok-namespace">[</span><span class="tok-namespace">package</span><span class="tok-namespace">]</span>
+<span class="tok-property">name</span> = <span class="tok-string">"</span><span class="tok-string">sample</span><span class="tok-string">"</span>
+<span class="tok-property">version</span> = <span class="tok-string">"</span><span class="tok-string">0.1.0</span><span class="tok-string">"</span>
+<span class="tok-property">source-root</span> = <span class="tok-string">"</span><span class="tok-string">src</span><span class="tok-string">"</span>
+<span class="tok-namespace">[</span><span class="tok-namespace">targets</span>.<span class="tok-namespace">app</span><span class="tok-namespace">]</span>
+<span class="tok-property">kind</span> = <span class="tok-string">"</span><span class="tok-string">executable</span><span class="tok-string">"</span>
+<span class="tok-property">root-module</span> = <span class="tok-string">"</span><span class="tok-string">app</span><span class="tok-string">"</span>
+<span class="tok-namespace">[</span><span class="tok-namespace">profiles</span>.<span class="tok-namespace">iteration</span><span class="tok-namespace">]</span>
+<span class="tok-property">optimization</span> = <span class="tok-string">"</span><span class="tok-string">speed</span><span class="tok-string">"</span>
+<span class="tok-property">debug-info</span> = <span class="tok-constant">true</span>
+<span class="tok-property">cross-unit-inlining</span> = <span class="tok-string">"</span><span class="tok-string">explicit</span><span class="tok-string">"</span>
+<span class="tok-property">lto</span> = <span class="tok-string">"</span><span class="tok-string">off</span><span class="tok-string">"</span>
 </code></pre>
 <table>
 <thead>
@@ -300,16 +300,16 @@ default to <code>debug</code>; <code>zeo build</code>, <code>zeo run</code>, and
 <p>All profiles run the same compile-time semantic checks. Optimizations alone do
 not disable runtime safety checks. Set <code>runtime-checks = false</code> in any profile,
 including debug, to explicitly omit implicit dynamic guards:</p>
-<pre><code class="language-toml">[profiles.shipping]
-runtime-checks = false
+<pre><code class="language-toml"><span class="tok-namespace">[</span><span class="tok-namespace">profiles</span>.<span class="tok-namespace">shipping</span><span class="tok-namespace">]</span>
+<span class="tok-property">runtime-checks</span> = <span class="tok-constant">false</span>
 
-[profiles.debug]
-runtime-checks = false
+<span class="tok-namespace">[</span><span class="tok-namespace">profiles</span>.<span class="tok-namespace">debug</span><span class="tok-namespace">]</span>
+<span class="tok-property">runtime-checks</span> = <span class="tok-constant">false</span>
 </code></pre>
 <p>For either a source file or a manifest, <code>--runtime-checks on|off</code> overrides the
 selected profile in both <code>build</code> and <code>emit-c</code>:</p>
-<pre><code class="language-text">zeo build main.zeo -o app --profile shipping --runtime-checks off
-zeo build package.toml -o app --profile debug --runtime-checks off
+<pre><code class="language-sh"><span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">main.zeo</span> <span class="tok-string">-</span><span class="tok-string">o</span> <span class="tok-string">app</span> <span class="tok-string">-</span><span class="tok-string">-profile</span> <span class="tok-string">shipping</span> <span class="tok-string">-</span><span class="tok-string">-runtime-checks</span> <span class="tok-string">off</span>
+<span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">package.toml</span> <span class="tok-string">-</span><span class="tok-string">o</span> <span class="tok-string">app</span> <span class="tok-string">-</span><span class="tok-string">-profile</span> <span class="tok-string">debug</span> <span class="tok-string">-</span><span class="tok-string">-runtime-checks</span> <span class="tok-string">off</span>
 </code></pre>
 <p>Checks default to <strong>on</strong>. With checks off, violating an implicit arithmetic
 precondition (overflow, zero divisor, or invalid shift count) is undefined
@@ -331,10 +331,10 @@ native work; an unchanged downstream C artifact can still preserve object reuse.
 Profile changes affect object/link fingerprints without changing type checking.</p>
 <h2 id="locked-source-packages-and-native-inputs">Locked source packages and native inputs</h2>
 <p>Manifest dependencies use file-local import aliases:</p>
-<pre><code class="language-toml">[dependencies]
-support = { path = &quot;../support&quot; }
-codec_v1 = { registry = &quot;team&quot;, package = &quot;codec&quot;, version = &quot;1.0.0&quot; }
-codec_v2 = { registry = &quot;team&quot;, package = &quot;codec&quot;, version = &quot;2.0.0&quot; }
+<pre><code class="language-toml"><span class="tok-namespace">[</span><span class="tok-namespace">dependencies</span><span class="tok-namespace">]</span>
+<span class="tok-property">support</span> = <span class="tok-namespace">{</span><span class="tok-namespace"> </span><span class="tok-namespace">path</span><span class="tok-namespace"> </span><span class="tok-namespace">=</span><span class="tok-namespace"> </span><span class="tok-string">"</span><span class="tok-string">../support</span><span class="tok-string">"</span><span class="tok-namespace"> </span><span class="tok-namespace">}</span>
+<span class="tok-property">codec_v1</span> = <span class="tok-namespace">{</span><span class="tok-namespace"> </span><span class="tok-namespace">registry</span><span class="tok-namespace"> </span><span class="tok-namespace">=</span><span class="tok-namespace"> </span><span class="tok-string">"</span><span class="tok-string">team</span><span class="tok-string">"</span><span class="tok-namespace">,</span><span class="tok-namespace"> </span><span class="tok-namespace">package</span><span class="tok-namespace"> </span><span class="tok-namespace">=</span><span class="tok-namespace"> </span><span class="tok-string">"</span><span class="tok-string">codec</span><span class="tok-string">"</span><span class="tok-namespace">,</span><span class="tok-namespace"> </span><span class="tok-namespace">version</span><span class="tok-namespace"> </span><span class="tok-namespace">=</span><span class="tok-namespace"> </span><span class="tok-string">"</span><span class="tok-string">1.0.0</span><span class="tok-string">"</span><span class="tok-namespace"> </span><span class="tok-namespace">}</span>
+<span class="tok-property">codec_v2</span> = <span class="tok-namespace">{</span><span class="tok-namespace"> </span><span class="tok-namespace">registry</span><span class="tok-namespace"> </span><span class="tok-namespace">=</span><span class="tok-namespace"> </span><span class="tok-string">"</span><span class="tok-string">team</span><span class="tok-string">"</span><span class="tok-namespace">,</span><span class="tok-namespace"> </span><span class="tok-namespace">package</span><span class="tok-namespace"> </span><span class="tok-namespace">=</span><span class="tok-namespace"> </span><span class="tok-string">"</span><span class="tok-string">codec</span><span class="tok-string">"</span><span class="tok-namespace">,</span><span class="tok-namespace"> </span><span class="tok-namespace">version</span><span class="tok-namespace"> </span><span class="tok-namespace">=</span><span class="tok-namespace"> </span><span class="tok-string">"</span><span class="tok-string">2.0.0</span><span class="tok-string">"</span><span class="tok-namespace"> </span><span class="tok-namespace">}</span>
 </code></pre>
 <p><code>use support;</code> makes the dependency available as a package namespace:
 <code>support.testing.expect(...)</code> resolves the public <code>expect</code> function in its
@@ -352,8 +352,8 @@ can likewise expose their own namespace, such as <code>use std;</code> and
 <code>std.testing.expect(...)</code>.</p>
 <p>For a hosted application, <code>zeo init</code> declares <code>zeo-std</code> under the alias <code>std</code>.
 For a portable library, declare <code>zeo-core</code> directly to use its modules:</p>
-<pre><code class="language-toml">[dependencies]
-core = { registry = &quot;zeo&quot;, package = &quot;zeo-core&quot;, version = &quot;0.2.3&quot; }
+<pre><code class="language-toml"><span class="tok-namespace">[</span><span class="tok-namespace">dependencies</span><span class="tok-namespace">]</span>
+<span class="tok-property">core</span> = <span class="tok-namespace">{</span><span class="tok-namespace"> </span><span class="tok-namespace">registry</span><span class="tok-namespace"> </span><span class="tok-namespace">=</span><span class="tok-namespace"> </span><span class="tok-string">"</span><span class="tok-string">zeo</span><span class="tok-string">"</span><span class="tok-namespace">,</span><span class="tok-namespace"> </span><span class="tok-namespace">package</span><span class="tok-namespace"> </span><span class="tok-namespace">=</span><span class="tok-namespace"> </span><span class="tok-string">"</span><span class="tok-string">zeo-core</span><span class="tok-string">"</span><span class="tok-namespace">,</span><span class="tok-namespace"> </span><span class="tok-namespace">version</span><span class="tok-namespace"> </span><span class="tok-namespace">=</span><span class="tok-namespace"> </span><span class="tok-string">"</span><span class="tok-string">0.2.3</span><span class="tok-string">"</span><span class="tok-namespace"> </span><span class="tok-namespace">}</span>
 </code></pre>
 <p>Run <code>zeo fetch</code> and import the modules you need, for example
 <code>use core.ascii as ascii;</code> for <code>ascii.is_digit(...)</code>. Both first-party packages expose compiler
@@ -387,8 +387,8 @@ asset. Use <code>--github-repo OWNER/REPO</code> when the library lives in anoth
 repository. Other registries require <code>--registry-url HTTPS_BASE</code>, which serves
 <code>REGISTRY/PACKAGE/VERSION.tar.gz</code>; an HTTP base is also accepted for local
 development.</p>
-<pre><code class="language-text">zeo fetch package.toml --package-cache STORE
-zeo build package.toml -o build/app.exe --package-cache STORE --locked
+<pre><code class="language-sh"><span class="tok-function">zeo</span> <span class="tok-string">fetch</span> <span class="tok-string">package.toml</span> <span class="tok-string">-</span><span class="tok-string">-package-cache</span> <span class="tok-string">STORE</span>
+<span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">package.toml</span> <span class="tok-string">-</span><span class="tok-string">o</span> <span class="tok-string">build/app.exe</span> <span class="tok-string">-</span><span class="tok-string">-package-cache</span> <span class="tok-string">STORE</span> <span class="tok-string">-</span><span class="tok-string">-locked</span>
 </code></pre>
 <p>The default store is <code>.zeo-packages</code> beside the root manifest. <code>zeo lock</code>
 resolves sources already installed there without network access. Both commands
@@ -407,9 +407,9 @@ and source bytes are checked against that snapshot before compilation. Published
 packages cannot depend on editable paths. Dependency cycles are rejected even
 before loading imports.</p>
 <p>Packages can list C translation units under their source root:</p>
-<pre><code class="language-toml">common-sources = [&quot;src/native/portable.c&quot;]
-native-sources = [&quot;src/native/host-shim.c&quot;]
-wasi-sources = [&quot;src/native/wasi-shim.c&quot;]
+<pre><code class="language-toml"><span class="tok-property">common-sources</span> = [<span class="tok-string">"</span><span class="tok-string">src/native/portable.c</span><span class="tok-string">"</span>]
+<span class="tok-property">native-sources</span> = [<span class="tok-string">"</span><span class="tok-string">src/native/host-shim.c</span><span class="tok-string">"</span>]
+<span class="tok-property">wasi-sources</span> = [<span class="tok-string">"</span><span class="tok-string">src/native/wasi-shim.c</span><span class="tok-string">"</span>]
 </code></pre>
 <p>Zeo compiles <code>common-sources</code> for either target with its selected C toolchain.
 It adds <code>native-sources</code> for hosts or <code>wasi-sources</code> for Wasm targets.
@@ -440,11 +440,11 @@ native sources out of the build.</p>
 sources of its dependencies too. A C file can call another package's C
 functions without declaring them in Zeo. For a self-contained shim, set
 <code>native-dependencies = []</code> on the freestanding target:</p>
-<pre><code class="language-toml">[targets.wasm32]
-kind = &quot;shared-library&quot;
-platform = &quot;wasm32-freestanding&quot;
-root-module = &quot;app&quot;
-native-dependencies = []
+<pre><code class="language-toml"><span class="tok-namespace">[</span><span class="tok-namespace">targets</span>.<span class="tok-namespace">wasm32</span><span class="tok-namespace">]</span>
+<span class="tok-property">kind</span> = <span class="tok-string">"</span><span class="tok-string">shared-library</span><span class="tok-string">"</span>
+<span class="tok-property">platform</span> = <span class="tok-string">"</span><span class="tok-string">wasm32-freestanding</span><span class="tok-string">"</span>
+<span class="tok-property">root-module</span> = <span class="tok-string">"</span><span class="tok-string">app</span><span class="tok-string">"</span>
+<span class="tok-property">native-dependencies</span> = []
 </code></pre>
 <p>If the shim calls C from a dependency, list its manifest alias, for example
 <code>native-dependencies = ["codec"]</code>. Zeo includes that package's native inputs
@@ -455,10 +455,10 @@ this list. The setting also applies to <code>wasm64-freestanding</code>.</p>
 <p>Prebuilt objects or static libraries can instead be selected for each supported
 host. Place the files under the package source root and declare their link
 inputs in dependency order:</p>
-<pre><code class="language-toml">[native-assets.windows-x64]
-link-inputs = [&quot;src/native/windows/shim.lib&quot;]
-[native-assets.linux-x64]
-link-inputs = [&quot;src/native/linux/libshim.a&quot;]
+<pre><code class="language-toml"><span class="tok-namespace">[</span><span class="tok-namespace">native-assets</span>.<span class="tok-namespace">windows-x64</span><span class="tok-namespace">]</span>
+<span class="tok-property">link-inputs</span> = [<span class="tok-string">"</span><span class="tok-string">src/native/windows/shim.lib</span><span class="tok-string">"</span>]
+<span class="tok-namespace">[</span><span class="tok-namespace">native-assets</span>.<span class="tok-namespace">linux-x64</span><span class="tok-namespace">]</span>
+<span class="tok-property">link-inputs</span> = [<span class="tok-string">"</span><span class="tok-string">src/native/linux/libshim.a</span><span class="tok-string">"</span>]
 </code></pre>
 <p>The selected inputs propagate through dependencies into ordinary <code>build</code>, <code>run</code>,
 and <code>test</code> commands. Published package locks cover their exact bytes; missing

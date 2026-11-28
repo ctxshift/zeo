@@ -150,7 +150,7 @@ executable. Use `--cache-dir DIR` to choose another cache and `--explain` to
 report checking, C-content reuse, object compilation/reuse, and linking/reuse
 with their input reasons:
 
-```text
+```sh
 zeo build app -o build/app.exe --cache-dir build/cache --explain
 ```
 
@@ -259,7 +259,7 @@ runtime-checks = false
 For either a source file or a manifest, `--runtime-checks on|off` overrides the
 selected profile in both `build` and `emit-c`:
 
-```text
+```sh
 zeo build main.zeo -o app --profile shipping --runtime-checks off
 zeo build package.toml -o app --profile debug --runtime-checks off
 ```
@@ -355,7 +355,7 @@ repository. Other registries require `--registry-url HTTPS_BASE`, which serves
 `REGISTRY/PACKAGE/VERSION.tar.gz`; an HTTP base is also accepted for local
 development.
 
-```text
+```sh
 zeo fetch package.toml --package-cache STORE
 zeo build package.toml -o build/app.exe --package-cache STORE --locked
 ```

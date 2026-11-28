@@ -169,7 +169,7 @@ The generated `_new` and `_release` names remain accepted for existing code.
 
 From the package directory, run:
 
-```text
+```sh
 zeo check
 zeo run
 zeo build --timings

@@ -76,22 +76,25 @@ def page(title, body):
 '''
 
 
-ZEO_BLOCK = re.compile(r'(<pre><code class="language-zeo">)(.*?)(</code></pre>)', re.DOTALL)
+CODE_BLOCK = re.compile(
+    r'(<pre><code class="language-(zeo|toml|bash|sh|shell|powershell|nu)">)(.*?)(</code></pre>)',
+    re.DOTALL,
+)
 TOKEN_TAG = re.compile(r'<span class="tok-[a-z]+">|</span>')
 
 
 def highlight_pages(pages):
     def source(match):
-        return unescape(TOKEN_TAG.sub("", match[2]))
+        return match[2], unescape(TOKEN_TAG.sub("", match[3]))
 
-    blocks = list(dict.fromkeys(source(m) for html in pages.values() for m in ZEO_BLOCK.finditer(html)))
+    blocks = list(dict.fromkeys(source(m) for html in pages.values() for m in CODE_BLOCK.finditer(html)))
     result = subprocess.run(
         ["node", "scripts/highlight-site.mjs"], cwd=ROOT, input=json.dumps(blocks),
         stdout=subprocess.PIPE, encoding="utf-8", check=True,
     )
     highlighted = dict(zip(blocks, json.loads(result.stdout), strict=True))
     for path, html in pages.items():
-        rendered = ZEO_BLOCK.sub(lambda m: m[1] + highlighted[source(m)] + m[3], html)
+        rendered = CODE_BLOCK.sub(lambda m: m[1] + highlighted[source(m)] + m[4], html)
         if not path.exists() or path.read_text(encoding="utf-8") != rendered:
             path.write_text(rendered, encoding="utf-8", newline="\n")
 
