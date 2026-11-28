@@ -1,13 +1,13 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Getting started · Zeo</title><link rel="stylesheet" href="style.css"></head>
 <body><a class="skip" href="#main">Skip to content</a><header><div class="bar"><a class="brand" href="index.html" aria-label="Zeo home"><i aria-hidden="true"></i>Zeo</a><nav aria-label="Main navigation"><a href="index.html#features">Features</a><a href="start.html">Documentation</a><a href="values.html">Core values</a></nav><a class="repo" href="https://github.com/ctxshift/zeo">GitHub ↗</a></div></header>
-<main class="docs" id="main"><aside><p class="mono">Documentation</p><a aria-current="page" href="start.html">Getting started</a><a href="tour.html">Syntax tour</a><a href="features.html">Language features</a><a href="values.html">Core values</a></aside><article><h1>Getting started</h1><p class="lede">Build the compiler, run a small program, then create a package of your own.</p>
-<h2>Prepare your toolchain</h2><p>Install <a href="https://mise.jdx.dev/getting-started.html">mise</a> and Git. On Windows, install Visual Studio C++ Build Tools with x64 MSVC and the Windows SDK. On Linux or WSL2, install GCC or Clang and make it available as <code>cc</code>, or set <code>CC</code>.</p>
-<h2>Run the first example</h2><pre><code class="language-sh"><span class="tok-function">git</span> <span class="tok-string">clone</span> <span class="tok-string">https://github.com/ctxshift/zeo.git</span>
-<span class="tok-function">cd</span> <span class="tok-string">zeo</span>
-<span class="tok-function">mise</span> <span class="tok-string">trust</span>
-<span class="tok-function">mise</span> <span class="tok-string">install</span> <span class="tok-string">rust</span>
-<span class="tok-function">mise</span> <span class="tok-string">run</span> <span class="tok-string">example</span> <span class="tok-string">-</span><span class="tok-string">-</span> <span class="tok-string">examples/rectangle.zeo</span></code></pre><p>The first run builds the compiler. This example checks the area of a rectangle and returns exit status zero when the check succeeds.</p><pre><code class="language-zeo"><span class="tok-keyword">fn</span> <span class="tok-function">area</span>(<span class="tok-variable">width</span>: <span class="tok-type">i32</span>, <span class="tok-variable">height</span>: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">i32</span> {
+<main class="docs" id="main"><aside><p class="mono">Documentation</p><a aria-current="page" href="start.html">Getting started</a><a href="tour.html">Syntax tour</a><a href="features.html">Language features</a><a href="values.html">Core values</a></aside><article><h1>Getting started</h1><p class="lede">Install the compiler and language server, then build and run a native program.</p>
+<h2>Install Zeo</h2>
+<p>With <a href="https://mise.jdx.dev/getting-started.html">mise</a> active in your shell, install version 0.2.0:</p>
+<pre><code class="language-sh"><span class="tok-function">mise</span> <span class="tok-string">use</span> <span class="tok-string">-</span><span class="tok-string">g</span> <span class="tok-string">github:ctxshift/zeo@0.2.0</span>
+<span class="tok-function">zeo</span> <span class="tok-string">-</span><span class="tok-string">-version</span></code></pre>
+<p>For a manual installation, download the <a href="https://github.com/ctxshift/zeo/releases/download/v0.2.0/zeo-v0.2.0-windows-x64.zip">Windows x64 ZIP</a> or <a href="https://github.com/ctxshift/zeo/releases/download/v0.2.0/zeo-v0.2.0-linux-x64.tar.gz">Linux x64 archive</a> (Ubuntu 22.04 or compatible). Check the archive against <a href="https://github.com/ctxshift/zeo/releases/download/v0.2.0/SHA256SUMS">SHA256SUMS</a>, extract it, and add its <code>bin</code> directory to your PATH.</p>
+<h2>Run the first example</h2><p>On Windows, install Visual Studio C++ Build Tools with x64 MSVC and the Windows SDK. On Linux or WSL2, install GCC or Clang as <code>cc</code>, or set <code>CC</code>.</p><p>Save this program as <code>rectangle.zeo</code> and run <code>zeo run rectangle.zeo</code>. It returns exit status zero when the area is 42.</p><pre><code class="language-zeo"><span class="tok-keyword">fn</span> <span class="tok-function">area</span>(<span class="tok-variable">width</span>: <span class="tok-type">i32</span>, <span class="tok-variable">height</span>: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">i32</span> {
     <span class="tok-keyword">return</span> <span class="tok-variable">width</span> * <span class="tok-variable">height</span>;
 }
 
@@ -15,7 +15,7 @@
     <span class="tok-keyword">if</span> <span class="tok-function">area</span>(<span class="tok-constant">6</span>, <span class="tok-constant">7</span>) == <span class="tok-constant">42</span> { <span class="tok-keyword">return</span> <span class="tok-constant">0</span>; }
     <span class="tok-keyword">return</span> <span class="tok-constant">1</span>;
 }</code></pre>
-<h2>Create a project</h2><p>From the checkout, run <code>mise run build:release</code> and add its <code>target/release</code> directory to your PATH. Then create a project and fetch its declared standard library dependency.</p><pre><code class="language-sh"><span class="tok-function">zeo</span> <span class="tok-string">init</span> <span class="tok-string">hello</span>
+<h2>Create a project</h2><p>Create a project, fetch its standard library, and run its tests and executable.</p><pre><code class="language-sh"><span class="tok-function">zeo</span> <span class="tok-string">init</span> <span class="tok-string">hello</span>
 <span class="tok-function">cd</span> <span class="tok-string">hello</span>
 <span class="tok-function">zeo</span> <span class="tok-string">fetch</span>
 <span class="tok-function">zeo</span> <span class="tok-string">test</span>

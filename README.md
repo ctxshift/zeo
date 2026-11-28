@@ -13,10 +13,38 @@ the HTML code block. The generator uses the editor grammar and the local
 
 ## Quickstart
 
-Install mise and a C toolchain for the host where you will run Zeo. [Getting started with mise](https://mise.jdx.dev/getting-started.html)
+Install Zeo 0.2.0 and its language server with [mise](https://mise.jdx.dev/getting-started.html):
+
+```sh
+mise use -g github:ctxshift/zeo@0.2.0
+zeo --version
+```
+
+For a manual installation, download the [Windows x64 ZIP](https://github.com/ctxshift/zeo/releases/download/v0.2.0/zeo-v0.2.0-windows-x64.zip) or
+[Linux x64 archive](https://github.com/ctxshift/zeo/releases/download/v0.2.0/zeo-v0.2.0-linux-x64.tar.gz) (Ubuntu 22.04 or compatible).
+Compare the archive's SHA-256 hash with [SHA256SUMS](https://github.com/ctxshift/zeo/releases/download/v0.2.0/SHA256SUMS), extract it,
+and add the extracted `bin` directory to your PATH.
+
+Native programs need a C toolchain:
 
 - On **Windows**, install Visual Studio C++ Build Tools with x64 MSVC and the Windows SDK. An ordinary PowerShell session works.
 - On **Linux or WSL2**, install GCC or Clang inside your Linux environment. Make it available as `cc`, or set `CC` to the compiler.
+
+```sh
+zeo init hello
+cd hello
+zeo fetch
+zeo test
+zeo run
+```
+
+`zeo init` declares the hosted `zeo-std` dependency as `std`. After fetching
+it, `use std;` makes its APIs available in a source file. A portable package
+can declare `zeo-core` as `core`. The standalone examples in this repository
+use `use intrinsic;` when they need compiler primitives without a package.
+See [CLI and packages](docs/cli-and-packages.md) for manifests and build commands.
+
+## Build Zeo from source
 
 From the root of your Zeo checkout:
 
@@ -46,24 +74,6 @@ To see how the return value reaches your shell, change `42` to `41` in [rectangl
 - Start with the [language tour](docs/language-tour.md) for functions, structs, enums, pattern matching, and error handling.
 - Learn how [ownership and memory](docs/memory-and-regions.md) work when a program borrows storage or releases a resource.
 - Explore [generics and compile-time execution](docs/generics-and-comptime.md), [async tasks](docs/async.md), and [runnable examples](examples/).
-
-## Build and run
-
-Use `mise run example -- path/to/file.zeo` for a single file. For a project, build the release tools with `mise run build:release`. The binaries are under `target/release/` by default. With that directory on your PATH:
-
-```sh
-zeo init hello
-cd hello
-zeo fetch
-zeo test
-zeo run
-```
-
-`zeo init` declares the hosted `zeo-std` dependency as `std`. After fetching
-it, `use std;` makes its APIs available in a source file. A portable package
-can declare `zeo-core` as `core`. The standalone examples in this repository
-use `use intrinsic;` when they need compiler primitives without a package.
-See [CLI and packages](docs/cli-and-packages.md) for manifests and build commands.
 
 ## Project status
 
