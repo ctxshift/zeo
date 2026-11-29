@@ -1,0 +1,350 @@
+use intrinsic;
+
+c import native from "inspector.h" {
+    inspector_init;
+    inspector_finish;
+    inspector_terminal;
+    inspector_key;
+    inspector_help;
+    inspector_usage;
+    inspector_write;
+    inspector_show_path;
+    inspector_number;
+    inspector_open;
+    inspector_close;
+    inspector_read;
+}
+
+c import lz4 from "lz4.h" {
+    LZ4_compressBound;
+    LZ4_compress_default;
+}
+
+// 64 KiB is the largest selectable block. LZ4_COMPRESSBOUND adds n / 255 + 16.
+const MAX_BLOCK: usize = 65_536;
+
+const COMPRESSED_CAPACITY: usize = MAX_BLOCK + MAX_BLOCK / 255 + 16;
+
+enum BlockSize {
+    Small,
+    Medium,
+    Large,
+}
+
+impl BlockSize {
+    fn bytes(self: Self) -> i32 {
+        return match self {
+            BlockSize.Small => 4_096,
+            BlockSize.Medium => 16_384,
+            BlockSize.Large => 65_536,
+        };
+    }
+
+    fn smaller(self: Self) -> Self {
+        return match self {
+            BlockSize.Small => BlockSize.Small,
+            BlockSize.Medium => BlockSize.Small,
+            BlockSize.Large => BlockSize.Medium,
+        };
+    }
+
+    fn larger(self: Self) -> Self {
+        return match self {
+            BlockSize.Small => BlockSize.Medium,
+            BlockSize.Medium => BlockSize.Large,
+            BlockSize.Large => BlockSize.Large,
+        };
+    }
+}
+
+enum Key {
+    Previous,
+    Next,
+    Smaller,
+    Larger,
+    Measure,
+    Quit,
+    Other,
+}
+
+enum ScanError {
+    Open,
+    Read,
+    Compress,
+}
+
+struct Totals {
+    input: u64,
+    payload: u64,
+    blocks: u64,
+}
+
+enum Status {
+    Ready,
+    Measuring,
+    Done(Totals),
+    Failed(ScanError),
+}
+
+resource struct InputFile(private i32);
+
+impl InputFile {
+    fn open(index: i32) -> Result<Self,
+    ScanError> {
+        const fd: i32;
+        // SAFETY: index is within the argument list owned by the live session.
+        unsafe {
+            fd = native.inspector_open(index);
+        }
+        if fd < 0 {
+            return Result.Err(ScanError.Open);
+        }
+        return Result.Ok(InputFile(fd));
+    }
+
+    fn close(file: Self) -> void {
+        // SAFETY: consuming this owner closes its descriptor exactly once.
+        unsafe {
+            native.inspector_close(file.0);
+            intrinsic.ownership.assume_released(move file);
+        }
+    }
+}
+
+fn measure(selected: i32, block: BlockSize) -> Result<Totals, ScanError> {
+    const file = try InputFile.open(selected);
+    defer InputFile.close(move file);
+    var input: [u8; MAX_BLOCK] = [0; MAX_BLOCK];
+    var output: [u8; COMPRESSED_CAPACITY] = [0; COMPRESSED_CAPACITY];
+    var totals = Totals { input: 0, payload: 0, blocks: 0 };
+    while true {
+        const read: i32;
+        // SAFETY: the descriptor is open and the selected block fits the byte array.
+        unsafe {
+            read = native.inspector_read(file.0, intrinsic.mem.raw_ref_mut(&mut input), block.bytes());
+        }
+        if read < 0 {
+            return Result.Err(ScanError.Read);
+        }
+        if read == 0 {
+            break;
+        }
+
+        const written: i32;
+        // SAFETY: read is the initialized input prefix and output meets the LZ4 bound.
+        unsafe {
+            written = lz4.LZ4_compress_default(
+                intrinsic.mem.raw_ref(&input),
+                intrinsic.mem.raw_ref_mut(&mut output),
+                read,
+                intrinsic.num.assert_exact(i32, COMPRESSED_CAPACITY),
+            );
+        }
+        if written <= 0 {
+            return Result.Err(ScanError.Compress);
+        }
+        totals.input += intrinsic.num.assert_exact(u64, read);
+        totals.payload += intrinsic.num.assert_exact(u64, written);
+        totals.blocks += 1;
+    }
+    return Result.Ok(totals);
+}
+
+fn write(text: Slice) -> void {
+    const length = intrinsic.num.assert_exact(i32, intrinsic.mem.len(text));
+    // SAFETY: the console reads this slice synchronously and copies exactly length bytes.
+    unsafe {
+        native.inspector_write(intrinsic.mem.raw_slice(text), length);
+    }
+}
+
+fn number(value: u64) -> void {
+    // SAFETY: the console adapter takes a scalar and uses a fixed local buffer.
+    unsafe {
+        native.inspector_number(value);
+    }
+}
+
+fn draw(selected: i32, count: i32, block: BlockSize, status: &Status) -> void {
+    write(b"\x1b[H\x1b[2JLZ4 Inspector\r\n\r\n");
+    write(b"File ");
+    number(intrinsic.num.assert_exact(u64, selected + 1));
+    write(b" / ");
+    number(intrinsic.num.assert_exact(u64, count));
+    write(b": ");
+    // SAFETY: selected is within the live argument list.
+    unsafe {
+        native.inspector_show_path(selected);
+    }
+    write(b"\r\nBlock size: ");
+    number(intrinsic.num.assert_exact(u64, block.bytes() / 1024));
+    write(b" KiB\r\n\r\n");
+
+    match *status {
+        Status.Ready => { write(b"Press Enter to measure.\r\n"); }
+        Status.Measuring => { write(b"Reading and compressing blocks...\r\n"); }
+        Status.Done(totals) => {
+            write(b"Original: ");
+            number(totals.input);
+            write(b" bytes\r\nLZ4 payload: ");
+            number(totals.payload);
+            write(b" bytes in ");
+            number(totals.blocks);
+            write(b" blocks\r\n");
+            if totals.payload < totals.input {
+                write(b"Payload saves ");
+                number(totals.input - totals.payload);
+            } else {
+                write(b"Payload adds ");
+                number(totals.payload - totals.input);
+            }
+            write(b" bytes (before framing)\r\n");
+        }
+        Status.Failed(error) => {
+            write(match error {
+                ScanError.Open => b"Cannot open this file.\r\n",
+                ScanError.Read => b"Cannot finish reading this file.\r\n",
+                ScanError.Compress => b"LZ4 could not compress a block.\r\n",
+            });
+        }
+    }
+    write(b"\r\nUp/Down  File    Left/Right  Block size    Enter  Measure    Esc/q  Quit\r\n");
+}
+
+fn key() -> Key {
+    const code: i32;
+    // SAFETY: main initialized an interactive console before running this loop.
+    unsafe {
+        code = native.inspector_key();
+    }
+    const byte = match intrinsic.num.exact(u8, code) {
+        Option.Some(value) => value,
+        Option.None => { return Key.Other; }
+    };
+    if byte == b'k' {
+        return Key.Previous;
+    }
+    if byte == b'j' {
+        return Key.Next;
+    }
+    if byte == b'h' {
+        return Key.Smaller;
+    }
+    if byte == b'l' {
+        return Key.Larger;
+    }
+    if byte == b'\r' {
+        return Key.Measure;
+    }
+    if byte == b'q' {
+        return Key.Quit;
+    }
+    return Key.Other;
+}
+
+fn interact(count: i32) -> void {
+    var selected: i32 = 0;
+    var block = BlockSize.Medium;
+    var status = Status.Ready;
+    while true {
+        draw(selected, count, block, &status);
+        match key() {
+            Key.Previous => {
+                if selected > 0 {
+                    selected -= 1;
+                    status = Status.Ready;
+                }
+            }
+            Key.Next => {
+                if selected < count - 1 {
+                    selected += 1;
+                    status = Status.Ready;
+                }
+            }
+            Key.Smaller => {
+                block = block.smaller();
+                status = Status.Ready;
+            }
+            Key.Larger => {
+                block = block.larger();
+                status = Status.Ready;
+            }
+            Key.Measure => {
+                const measuring = Status.Measuring;
+                draw(selected, count, block, &measuring);
+                status = match measure(selected, block) {
+                    Result.Ok(totals) => Status.Done(totals),
+                    Result.Err(error) => Status.Failed(error),
+                };
+            }
+            Key.Quit => { return; }
+            Key.Other => {
+            }
+        }
+    }
+}
+
+fn finish() -> void {
+    // SAFETY: main calls this once after successful session initialization.
+    unsafe {
+        native.inspector_finish();
+    }
+}
+
+fn main() -> i32 {
+    const count: i32;
+    // SAFETY: this single-threaded entry point owns the argument list and console.
+    unsafe {
+        count = native.inspector_init();
+    }
+    if count < 0 {
+        return 1;
+    }
+    defer finish();
+    const help: i32;
+    // SAFETY: only inspect argv[1] when exactly one argument was supplied.
+    if count == 1 {
+        unsafe {
+            help = native.inspector_help();
+        }
+    } else {
+        help = 0;
+    }
+    if count == 0 || help != 0 {
+        // SAFETY: usage writes a constant message to stdout.
+        unsafe {
+            native.inspector_usage();
+        }
+        if count == 0 {
+            return 2;
+        }
+        return 0;
+    }
+    const terminal: i32;
+    // SAFETY: the session owns the console mode until finish restores it.
+    unsafe {
+        terminal = native.inspector_terminal();
+    }
+    if terminal == 0 {
+        return 2;
+    }
+    interact(count);
+    return 0;
+}
+
+test "largest selectable block fits both fixed buffers" {
+    const profile = BlockSize.Large;
+    const largest = profile.bytes();
+    if intrinsic.num.assert_exact(usize, largest) != MAX_BLOCK {
+        return Result.Err(1);
+    }
+    const bound: i32;
+    // SAFETY: LZ4_compressBound computes a bound from a scalar input length.
+    unsafe {
+        bound = lz4.LZ4_compressBound(largest);
+    }
+    if bound <= 0 || intrinsic.num.assert_exact(usize, bound) != COMPRESSED_CAPACITY {
+        return Result.Err(1);
+    }
+    return Result.Ok;
+}

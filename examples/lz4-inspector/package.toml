@@ -1,0 +1,14 @@
+manifest-version = 1
+
+[package]
+name = "lz4-inspector"
+version = "0.1.0"
+source-root = "src"
+
+[c]
+sources = ["src/native/windows.c", "src/vendor/lz4/lz4.c"]
+include-dirs = ["src/native", "src/vendor/lz4"]
+
+[targets.lz4-inspector]
+kind = "executable"
+root-module = "app"
