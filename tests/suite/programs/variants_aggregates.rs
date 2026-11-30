@@ -2,6 +2,85 @@ use crate::common::{self, Workspace};
 use std::process::Command;
 
 #[test]
+fn calls_by_value_methods_on_unit_variants() {
+    let workspace = Workspace::new("zeo-programs");
+    let source = workspace.source(
+        r"
+enum BlockSize { Small, Large }
+impl BlockSize {
+    fn bytes(self: Self) -> i32 {
+        return match self { BlockSize.Small => 1, BlockSize.Large => 42 };
+    }
+    fn same(self: Self) -> Self { return self; }
+}
+fn main() -> i32 {
+    if BlockSize.Large.bytes() != 42 { return 1; }
+    return BlockSize.Large.same().bytes();
+}
+",
+    );
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+}
+
+#[test]
+fn enum_variant_receivers_require_a_local_for_borrowing() {
+    let workspace = Workspace::new("zeo-programs");
+    let declaration = "
+enum Choice { Empty, Full }
+impl Choice {
+    fn read(self: &Self) -> i32 { return 42; }
+    fn clear(self: &mut Self) -> void { *self = Choice.Empty; }
+    fn snapshot(self: &Self) -> Self { return *self; }
+}
+";
+    for (call, binding) in [
+        ("Choice.Full.read();", "const"),
+        ("Choice.Full.clear();", "var"),
+        ("Choice.Full.snapshot().read();", "const"),
+    ] {
+        let source = workspace.source(&format!(
+            "{declaration} fn main() -> i32 {{ {call} return 0; }}"
+        ));
+        let check = common::zeo_bin()
+            .arg("check")
+            .arg(&source)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            !check.status.success()
+                && stderr.contains("cannot borrow an enum variant temporary as a method receiver")
+                && stderr.contains("E0302")
+                && stderr.contains(&format!("{binding} value = Choice.Full;")),
+            "{call}: {stderr}"
+        );
+    }
+
+    let source = workspace.source(&format!(
+        "{declaration}
+fn main() -> i32 {{
+    const choice = Choice.Full;
+    var other = choice;
+    other.clear();
+    return match other {{ Choice.Empty => choice.read(), Choice.Full => 1 }};
+}}"
+    ));
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+}
+
+#[test]
 fn matches_tagged_variants_and_nested_options() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(

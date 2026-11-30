@@ -3,6 +3,11 @@ use super::{
     Statement, Token, Type, declarations::Signature, syntax,
 };
 
+enum MethodReceiver {
+    Value(syntax::Expression),
+    UnitVariant(syntax::Expression),
+}
+
 impl Checker<'_> {
     pub(super) fn map_err_receiver(
         &self,
@@ -318,14 +323,7 @@ impl Checker<'_> {
                     .map(|(ty, _)| ty)
             }
             E::Call(callee, args) => {
-                if let Some((receiver, name)) = self.member(callee) {
-                    let receiver = self.receiver_type(&receiver)?;
-                    let candidates = self.method_candidates(receiver, |method| method.name == name);
-                    if candidates.len() != 1 {
-                        return None;
-                    }
-                    Some(self.signatures.get(&candidates[0].target.1)?.result)
-                } else if let Some(method) = self.associated_method(callee) {
+                if let Some((method, _)) = self.resolve_method(callee).ok()? {
                     Some(self.signatures.get(&method.target.1)?.result)
                 } else {
                     if matches!(callee.kind, E::Name) {
@@ -937,21 +935,46 @@ impl Checker<'_> {
         let E::Call(callee, arguments) = &expression.kind else {
             return Ok(None);
         };
-        let Some((receiver, name)) = self.member(callee) else {
-            if let Some(selected) = self.associated_method(callee) {
-                return Ok(Some(self.direct_call(
-                    &selected,
-                    &expression.token,
-                    &callee.token,
-                    arguments.clone(),
-                    false,
-                )));
-            }
+        let Some((selected, receiver)) = self.resolve_method(callee)? else {
             return Ok(None);
         };
-        let ty = self.receiver_type(&receiver).ok_or_else(|| {
-            Diagnostic::new(callee.token.offset, "method receiver needs a known type")
-        })?;
+        let mut arguments = arguments.clone();
+        let has_receiver = receiver.is_some();
+        if let Some(receiver) = receiver {
+            let receiver = match receiver {
+                MethodReceiver::Value(value) => self.adapt_method_receiver(value, &selected),
+                MethodReceiver::UnitVariant(value) => {
+                    self.require_by_value_variant_receiver(&value, callee, &selected)?;
+                    value
+                }
+            };
+            arguments.insert(0, receiver);
+        }
+        Ok(Some(self.direct_call(
+            &selected,
+            &expression.token,
+            &callee.token,
+            arguments,
+            has_receiver,
+        )))
+    }
+
+    fn resolve_method(
+        &mut self,
+        callee: &syntax::Expression,
+    ) -> Result<Option<(syntax::Method, Option<MethodReceiver>)>> {
+        let (receiver, name, ty) = if let Some((receiver, name)) = self.member(callee) {
+            let ty = self.receiver_type(&receiver).ok_or_else(|| {
+                Diagnostic::new(callee.token.offset, "method receiver needs a known type")
+            })?;
+            (MethodReceiver::Value(receiver), name, ty)
+        } else if let Some(selected) = self.associated_method(callee) {
+            return Ok(Some((selected, None)));
+        } else if let Some((receiver, name, ty)) = self.variant_member(callee)? {
+            (MethodReceiver::UnitVariant(receiver), name.into(), ty)
+        } else {
+            return Ok(None);
+        };
         let candidates = self.method_candidates(ty, |method| method.name == name);
         if candidates.len() != 1 {
             return Err(Diagnostic::new(
@@ -963,15 +986,74 @@ impl Checker<'_> {
                 },
             ));
         }
-        let receiver = self.adapt_method_receiver(receiver, &candidates[0]);
-        let mut arguments = arguments.clone();
-        arguments.insert(0, receiver);
-        Ok(Some(self.direct_call(
-            &candidates[0],
-            &expression.token,
-            &callee.token,
-            arguments,
-            true,
+        let selected = candidates
+            .into_iter()
+            .next()
+            .expect("exactly one candidate");
+        Ok(Some((selected, Some(receiver))))
+    }
+
+    fn require_by_value_variant_receiver(
+        &self,
+        receiver: &syntax::Expression,
+        callee: &syntax::Expression,
+        selected: &syntax::Method,
+    ) -> Result<()> {
+        if let Some((_, mutable)) = self
+            .signatures
+            .get(&selected.target.1)
+            .and_then(|signature| signature.parameters.first())
+            .and_then(|&ty| self.types.reference_parts(ty))
+        {
+            let binding = if mutable { "var" } else { "const" };
+            return Err(Diagnostic::new(
+                callee.token.offset,
+                "cannot borrow an enum variant temporary as a method receiver",
+            )
+            .end(callee.token.end)
+            .code("E0302")
+            .note(format!(
+                "Bind the variant to a local first: `{binding} value = {};`, then call `value.{}(...)`.",
+                receiver.token.text, selected.name
+            )));
+        }
+        Ok(())
+    }
+
+    fn variant_member<'a>(
+        &mut self,
+        callee: &'a syntax::Expression,
+    ) -> Result<Option<(syntax::Expression, &'a str, Type)>> {
+        if !matches!(callee.kind, E::Name)
+            || self.signatures.contains_key(&callee.token.text)
+            || self.forbidden.contains_key(&callee.token.text)
+        {
+            return Ok(None);
+        }
+        let Some((receiver, name)) = callee.token.text.rsplit_once('.') else {
+            return Ok(None);
+        };
+        let token = Token {
+            text: receiver.into(),
+            ..callee.token.clone()
+        };
+        let Some((ty, _, variant)) = self.types.variant(self.project, self.file, &token, None)?
+        else {
+            return Ok(None);
+        };
+        if variant.payload.is_some() {
+            return Err(Diagnostic::new(
+                token.offset,
+                "variant requires payload construction",
+            ));
+        }
+        Ok(Some((
+            syntax::Expression {
+                token,
+                kind: E::Name,
+            },
+            name,
+            ty,
         )))
     }
 
