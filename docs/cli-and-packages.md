@@ -51,7 +51,7 @@ $LASTEXITCODE # 42
 
 The CLI accepts `zeo build SOURCE -o OUTPUT` and `zeo emit-c SOURCE -o OUTPUT`.
 `emit-c` exposes checked C without invoking a C compiler, for inspection or
-independent compilation. Output directories must already exist. Build staging
+independent compilation. Native builds create missing parent directories for the executable. Create the parent directory yourself before writing C with `emit-c -o`. Build staging
 uses a temporary directory in the cache; the executable is published only after
 successful C compilation. A failed build leaves an existing output untouched, so
 callers must check the compiler's exit status before running it. Neither command

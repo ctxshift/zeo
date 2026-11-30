@@ -17,8 +17,11 @@ Install Zeo 0.2.0 and its language server with [mise](https://mise.jdx.dev/getti
 
 ```sh
 mise use -g github:ctxshift/zeo@0.2.0
-zeo --version
+mise which zeo
+mise exec -- zeo --version
 ```
+
+Run these commands outside the Zeo source checkout to avoid loading its contributor mise configuration. Activate mise in your shell to run `zeo` directly.
 
 For a manual installation, download the [Windows x64 ZIP](https://github.com/ctxshift/zeo/releases/download/v0.2.0/zeo-v0.2.0-windows-x64.zip) or
 [Linux x64 archive](https://github.com/ctxshift/zeo/releases/download/v0.2.0/zeo-v0.2.0-linux-x64.tar.gz) (Ubuntu 22.04 or compatible).
@@ -29,6 +32,8 @@ Native programs need a C toolchain:
 
 - On **Windows**, install Visual Studio C++ Build Tools with x64 MSVC and the Windows SDK. An ordinary PowerShell session works.
 - On **Linux or WSL2**, install GCC or Clang inside your Linux environment. Make it available as `cc`, or set `CC` to the compiler.
+
+For projects that import C or C++ headers on Windows, also install LLVM and point `LIBCLANG_PATH` at the directory containing `libclang.dll`. The [LZ4 Inspector example](examples/lz4-inspector/README.md) walks through a native build with fixed byte buffers and explicit handle cleanup.
 
 ```sh
 zeo init hello

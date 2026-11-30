@@ -48,7 +48,7 @@ cargo run <span class="tok-keyword">-</span><span class="tok-keyword">-</span>lo
 </code></pre>
 <p>The CLI accepts <code>zeo build SOURCE -o OUTPUT</code> and <code>zeo emit-c SOURCE -o OUTPUT</code>.
 <code>emit-c</code> exposes checked C without invoking a C compiler, for inspection or
-independent compilation. Output directories must already exist. Build staging
+independent compilation. Native builds create missing parent directories for the executable. Create the parent directory yourself before writing C with <code>emit-c -o</code>. Build staging
 uses a temporary directory in the cache; the executable is published only after
 successful C compilation. A failed build leaves an existing output untouched, so
 callers must check the compiler's exit status before running it. Neither command
