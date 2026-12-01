@@ -11,6 +11,13 @@ Mark Zeo examples with a `zeo` Markdown fence or a `language-zeo` class on
 the HTML code block. The generator uses the editor grammar and the local
 `zeo-lsp` to embed highlighted code in the static pages.
 
+The [Publish Zeo docs workflow](.github/workflows/docs.yml) rebuilds the site
+when documentation changes land on `main`, deploys it to Cloudflare Workers,
+and checks the public homepage and reference guide. It reads the repository
+variable `CLOUDFLARE_ACCOUNT_ID` and Actions secret `CLOUDFLARE_API_TOKEN`.
+To retry a deployment after changing credentials, run the workflow on `main`
+from the Actions tab.
+
 ## Quickstart
 
 Install Zeo 0.2.0 and its language server with [mise](https://mise.jdx.dev/getting-started.html):
