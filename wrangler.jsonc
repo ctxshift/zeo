@@ -1,0 +1,12 @@
+{
+  "name": "zeo-docs",
+  "compatibility_date": "2026-07-08",
+  "workers_dev": false,
+  "routes": [
+    { "pattern": "zeolang.com", "custom_domain": true }
+  ],
+  "assets": {
+    "directory": "./site",
+    "not_found_handling": "none"
+  }
+}
