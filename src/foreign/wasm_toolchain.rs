@@ -23,7 +23,7 @@ struct Asset {
     executable: &'static str,
 }
 
-#[cfg(windows)]
+#[cfg(all(target_arch = "x86_64", windows))]
 const ASSETS: &[Asset] = &[
     Asset {
         name: "wasi-sdk-34.0",
@@ -55,7 +55,7 @@ const ASSETS: &[Asset] = &[
     },
 ];
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 const ASSETS: &[Asset] = &[
     Asset {
         name: "wasi-sdk-34.0",
@@ -87,7 +87,42 @@ const ASSETS: &[Asset] = &[
     },
 ];
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+const ASSETS: &[Asset] = &[
+    Asset {
+        name: "wasi-sdk-34.0",
+        url: "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-arm64-macos.tar.gz",
+        sha256: "9c59398106b417f8f14913380fdf0097a8cc0ff4af9eb3ce0065a859e88d49e9",
+        bytes: 180_322_002,
+        executable: "clang",
+    },
+    Asset {
+        name: "wasmtime-49.0.1",
+        url: "https://github.com/bytecodealliance/wasmtime/releases/download/v49.0.1/wasmtime-v49.0.1-aarch64-macos.tar.xz",
+        sha256: "93dde14d4efb20046e5af75517ac6a7f2246f6c2370fecff8f68839d4a9028f7",
+        bytes: 9_566_152,
+        executable: "wasmtime",
+    },
+    Asset {
+        name: "wasm-tools-1.259.0",
+        url: "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.259.0/wasm-tools-1.259.0-aarch64-macos.tar.gz",
+        sha256: "b662d939220b2c49ea9f1d81a19776e47d72bb5ba580f08107c7dc865e1f8c66",
+        bytes: 5_121_483,
+        executable: "wasm-tools",
+    },
+    Asset {
+        name: "wit-bindgen-0.62.0",
+        url: "https://github.com/bytecodealliance/wit-bindgen/releases/download/v0.62.0/wit-bindgen-0.62.0-aarch64-macos.tar.gz",
+        sha256: "68a8898f8d139d24bd129c5206007dfb7636898edf7659348760d8159ecea9d6",
+        bytes: 5_251_430,
+        executable: "wit-bindgen",
+    },
+];
+
+#[cfg(not(any(
+    all(target_arch = "x86_64", any(windows, target_os = "linux")),
+    all(target_arch = "aarch64", target_os = "macos")
+)))]
 const ASSETS: &[Asset] = &[];
 
 pub(crate) use zeo_build::Compiler as Tool;
@@ -169,8 +204,10 @@ fn platform() -> Result<&'static str, String> {
         Ok("x86_64-windows")
     } else if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
         Ok("x86_64-linux")
+    } else if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+        Ok("aarch64-macos")
     } else {
-        Err("WASI setup currently supports Windows x64 and Linux x64 only".into())
+        Err("WASI setup supports Windows x64, Linux x64, and macOS arm64".into())
     }
 }
 

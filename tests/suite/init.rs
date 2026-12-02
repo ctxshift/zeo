@@ -16,10 +16,14 @@ fn initializes_standalone_project_with_compatible_std() {
     );
     let manifest = std::fs::read_to_string(package.join("package.toml")).unwrap();
     assert!(manifest.contains("name = \"fresh-project\""));
-    assert!(
-        manifest
-            .contains("std = { registry = \"zeo\", package = \"zeo-std\", version = \"0.2.6\" }")
-    );
+    let version = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "0.2.7"
+    } else {
+        "0.2.6"
+    };
+    assert!(manifest.contains(&format!(
+        "std = {{ registry = \"zeo\", package = \"zeo-std\", version = \"{version}\" }}"
+    )));
     assert!(
         std::fs::read_to_string(package.join("src/app/main.zeo"))
             .unwrap()
@@ -31,16 +35,15 @@ fn initializes_standalone_project_with_compatible_std() {
             .contains("/build/")
     );
 
-    assert!(
-        std::fs::read_to_string(package.join("README.md"))
-            .unwrap()
-            .contains("zeo fetch\n")
-    );
-    assert!(
-        std::fs::read_to_string(package.join("README.md"))
-            .unwrap()
-            .contains("zeo fetch package.toml")
-    );
+    let readme = std::fs::read_to_string(package.join("README.md")).unwrap();
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        assert!(readme.contains("zeo fetch --registry-url \"$REGISTRY_URL\"\n"));
+        assert!(readme.contains("`zeo fetch package.toml --registry-url \"$REGISTRY_URL\"`"));
+    } else {
+        assert!(readme.contains("zeo fetch\n"));
+        assert!(readme.contains("`zeo fetch package.toml`"));
+    }
+    assert!(readme.contains("zeo check package.toml --target app --locked"));
 }
 
 #[test]

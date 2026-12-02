@@ -63,7 +63,12 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
         println!("Created Zeo package {}", directory.display());
         return Ok(());
     }
-    let std_version = compatible_std_version("0.2.6").ok_or(format!(
+    let native_std_version = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "0.2.7"
+    } else {
+        "0.2.6"
+    };
+    let std_version = compatible_std_version(native_std_version).ok_or(format!(
         "no published std preview supports Zeo {}; update the compiler",
         env!("CARGO_PKG_VERSION")
     ))?;
@@ -96,10 +101,18 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
         &directory.join(".gitignore"),
         "/build/\n/.zeo-cache/\n/.zeo-packages/\n",
     )?;
+    let (fetch, explicit_fetch) = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        (
+            "# For a staged zeo-std 0.2.7, set REGISTRY_URL to the mirror serving it.\n# After publication, use zeo fetch.\nzeo fetch --registry-url \"$REGISTRY_URL\"",
+            "zeo fetch package.toml --registry-url \"$REGISTRY_URL\"",
+        )
+    } else {
+        ("zeo fetch", "zeo fetch package.toml")
+    };
     write_new(
         &directory.join("README.md"),
         &format!(
-            "# {name}\n\nThis Zeo package has an app, one named test target, and a pinned standard library preview. Imports in a manifest build start at `src`, so `app.math` names `src/app/math`. Test targets begin with `test_`; their named test declarations run through `zeo test`.\n\nWith `zeo` installed:\n\n```sh\nzeo fetch\nzeo check package.toml --locked\nzeo build --locked --explain\n./build/app\nzeo test --profile iteration --locked\nzeo build -o build/app-shipping --profile shipping --locked\n```\n\nThe explicit form `zeo fetch package.toml` also works. Commit `package.lock` so subsequent builds use the exact source content. Add `zeo-http` explicitly if the application needs HTTP; plain console applications only fetch `zeo-std` and `zeo-core`. On Windows, Zeo discovers and caches the installed x64 MSVC setup automatically in an ordinary PowerShell shell; use `build/app.exe` and `build/app-shipping.exe` for the output paths. Generated C, objects, link records, and reusable images live in `build/.zeo-cache`; `--cache-dir DIR` moves that persistent cache without moving the executable. `zeo emit-c package.toml -o build/emitted-c` writes a separate C output directory. Test executables and cache are in `build/tests`. `--explain` summarizes reuse and shows artifact paths and detailed reasons. Runtime checks remain enabled in shipping unless explicitly changed.\n"
+            "# {name}\n\nThis Zeo package has an app, one named test target, and a pinned standard library preview. Imports in a manifest build start at `src`, so `app.math` names `src/app/math`. Test targets begin with `test_`; their named test declarations run through `zeo test`.\n\nWith `zeo` installed:\n\n```sh\n{fetch}\nzeo check package.toml --target app --locked\nzeo build --locked --explain\n./build/app\nzeo test --profile iteration --locked\nzeo build -o build/app-shipping --profile shipping --locked\n```\n\nThe explicit form `{explicit_fetch}` also works. Commit `package.lock` so subsequent builds use the exact source content. Add `zeo-http` explicitly if the application needs HTTP; plain console applications only fetch `zeo-std` and `zeo-core`. On Windows, Zeo discovers and caches the installed x64 MSVC setup automatically in an ordinary PowerShell shell; use `build/app.exe` and `build/app-shipping.exe` for the output paths. Generated C, objects, link records, and reusable images live in `build/.zeo-cache`; `--cache-dir DIR` moves that persistent cache without moving the executable. `zeo emit-c package.toml -o build/emitted-c` writes a separate C output directory. Test executables and cache are in `build/tests`. `--explain` summarizes reuse and shows artifact paths and detailed reasons. Runtime checks remain enabled in shipping unless explicitly changed.\n"
         ),
     )?;
     println!("Created Zeo package {}", directory.display());

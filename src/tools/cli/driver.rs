@@ -36,7 +36,12 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         Some(
             command @ ("init" | "lock" | "fetch" | "build" | "emit-c" | "check" | "lint" | "fmt"
             | "test" | "run" | "serve" | "env" | "setup" | "doctor" | "component"),
-        ) if args.len() == 2 && (args[1] == "--help" || args[1] == "-h") => {
+        ) if (args.len() == 2
+            || (matches!(command, "setup" | "doctor") && args.len() == 3 && args[1] == "wasm"))
+            && args
+                .last()
+                .is_some_and(|arg| arg == "--help" || arg == "-h") =>
+        {
             println!("{}", command_help(command));
             return Ok(());
         }

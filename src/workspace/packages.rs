@@ -178,7 +178,7 @@ impl Graph {
                 continue;
             }
             let host = crate::config::native_host()
-                .ok_or("native package assets support Windows x64 and Linux x64 only")?;
+                .ok_or("native package assets support Windows x64, Linux x64, and macOS arm64")?;
             let assets = package.manifest.native_assets.get(host).ok_or_else(|| {
                 format!(
                     "package '{}' has no native assets for {host}",

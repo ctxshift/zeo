@@ -55,7 +55,7 @@ Native programs need a C toolchain:
 
 - On **Windows**, install Visual Studio C++ Build Tools with x64 MSVC and the Windows SDK. An ordinary PowerShell session works.
 - On **Linux or WSL2**, install GCC or Clang inside your Linux environment. Make it available as `cc`, or set `CC` to the compiler.
-- On **Apple Silicon macOS**, install the Command Line Tools with `xcode-select --install`. See the [v0.2.0 macOS report](https://github.com/ctxshift/zeo/issues/1) for native build and WASI limitations in this release.
+- On **Apple Silicon macOS**, install the Xcode Command Line Tools with `xcode-select --install`. The [v0.2.0 macOS report](https://github.com/ctxshift/zeo/issues/1) covers limitations in the tagged binary. For the fixes on this branch, [build Zeo from source](#build-zeo-from-source) and follow the [macOS package requirements](docs/cli-and-packages.md#package-commands-and-tests).
 
 For projects that import C or C++ headers on Windows, also install LLVM and point `LIBCLANG_PATH` at the directory containing `libclang.dll`. The [LZ4 Inspector example](examples/lz4-inspector/README.md) walks through a native build with fixed byte buffers and explicit handle cleanup.
 
@@ -106,7 +106,7 @@ To see how the return value reaches your shell, change `42` to `41` in [rectangl
 
 ## Project status
 
-The [language tour](docs/language-tour.md#implemented-source-subset) describes the implemented language. The compiler supports native [C](docs/c-interop.md) and [C++](docs/cpp-interop.md) interoperation. For WebAssembly, see the [supported component workflows](docs/wasi-components.md) and [remaining async work](docs/wasi-async-open-issues.md). Windows and Linux (including WSL2) are the current development hosts. macOS verification is pending.
+The [language tour](docs/language-tour.md#implemented-source-subset) describes the implemented language. The compiler supports native [C](docs/c-interop.md) and [C++](docs/cpp-interop.md) interoperation. For WebAssembly, see the [supported component workflows](docs/wasi-components.md) and [remaining async work](docs/wasi-async-open-issues.md). On Apple Silicon, a source build supports native executables with Apple Clang and the pinned WASI command toolchain. The [package guide](docs/cli-and-packages.md#package-commands-and-tests) describes the macOS standard library requirement.
 
 ## Contribute
 

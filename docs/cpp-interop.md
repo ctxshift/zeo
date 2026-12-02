@@ -190,12 +190,14 @@ the implementation is supplied as a **prebuilt static** library instead, omit
 link-inputs = ["src/native/windows/vendor.lib"]
 [native-assets.linux-x64]
 link-inputs = ["src/native/linux/libvendor.a"]
+[native-assets.macos-arm64]
+link-inputs = ["src/native/macos-arm64/libvendor.a"]
 ```
 
 These inputs must match the target host and C++ ABI. The manifest accepts
-Windows `.obj`/`.lib` and Linux `.o`/`.a` inputs here; it does not package
-runtime `.dll`/`.so` dependencies. Keep the upstream license and binary
-provenance with vendored assets.
+Windows x64 `.obj`/`.lib` and Linux x64 or macOS arm64 `.o`/`.a` inputs.
+Distribute runtime libraries separately and keep the upstream license and
+binary provenance with vendored assets.
 
 Selected names are fully qualified, and a concrete template specialization
 such as `demo::Box<int>` may be selected. A class template can mix type and

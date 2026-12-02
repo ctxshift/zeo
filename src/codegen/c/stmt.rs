@@ -90,6 +90,18 @@ fn statements_always_exit(body: &[S]) -> bool {
 }
 
 impl Emitter<'_> {
+    pub(super) fn function_body(&mut self, function: &crate::check::Function) {
+        self.statements(&function.body);
+        if function.result != Type::Void && !matches!(function.body.last(), Some(S::Return { .. }))
+        {
+            // The Zeo checker proves the function returns, including exhaustive matches
+            // lowered to separate C conditions that a C compiler may see as falling through.
+            self.line(
+                "#if defined(__GNUC__) || defined(__clang__)\n__builtin_unreachable();\n#elif defined(_MSC_VER)\n__assume(0);\n#endif",
+            );
+        }
+    }
+
     pub(super) fn storage(&mut self, ty: Type) -> String {
         let name = format!("zeo_t{}", self.next);
         self.next += 1;

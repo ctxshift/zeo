@@ -81,6 +81,19 @@ fn gives_command_options_and_identifies_unknown_commands() {
 }
 
 #[test]
+fn wasm_subcommand_help_matches_command_help() {
+    for command in ["setup", "doctor"] {
+        let help = run(&[command, "--help"]);
+        for flag in ["--help", "-h"] {
+            let output = run(&[command, "wasm", flag]);
+            assert!(output.status.success());
+            assert_eq!(output.stdout, help.stdout);
+            assert!(output.stderr.is_empty());
+        }
+    }
+}
+
+#[test]
 fn wasm_doctor_explains_a_missing_explicit_installation() {
     let missing = std::env::temp_dir().join(format!("zeo-missing-wasm-{}", std::process::id()));
     let output = common::zeo_bin()

@@ -89,6 +89,14 @@ with an imported `app.math` module and console output, a compatible versioned
 The destination must be new or empty; initialization never overwrites existing
 files. A C11 toolchain is still required for `zeo build`.
 
+On Apple Silicon macOS, install the Xcode Command Line Tools to provide
+Apple Clang. The native template pins `zeo-std` 0.2.7 for its macOS arm64
+libuv archive. Until that version is available from the first-party registry,
+fetch it from a registry that hosts the 0.2.7 and Core 0.2.4 archives with
+`zeo fetch --registry-url URL`. Windows and Linux continue to use the
+published 0.2.6 pin. This macOS workflow covers native executables. The strict
+floating-point backend remains limited to x86-64 and Wasm.
+
 - `zeo check package.toml` typechecks every manifest target without a C compiler
   or an executable output (`--target NAME` checks one target).
 - `zeo lint package.toml` adds warnings for trailing whitespace (`W0001`) and
@@ -444,12 +452,17 @@ inputs in dependency order:
 link-inputs = ["src/native/windows/shim.lib"]
 [native-assets.linux-x64]
 link-inputs = ["src/native/linux/libshim.a"]
+[native-assets.macos-arm64]
+link-inputs = ["src/native/macos-arm64/libshim.a"]
 ```
 
 The selected inputs propagate through dependencies into ordinary `build`, `run`,
 and `test` commands. Published package locks cover their exact bytes; missing
 host entries and changed assets fail before linking. The source archive can
 include the recipes used to produce these assets.
+Use `.obj` or `.lib` for Windows x64 and `.o` or `.a` for Linux x64 and
+macOS arm64. Apple Clang produces thin Mach-O relocatable objects for
+`macos-arm64` link inputs.
 
 Logical identities include the published source/name/version or the editable
 package's name and relative source relationship. Content hashes remain separate:
