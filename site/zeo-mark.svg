@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-labelledby="title">
+  <title id="title">Zeo</title>
+  <path fill="#e76e36" d="M15 6h44v14L26 45h34L49 58H5V44l33-25H4Z"/>
+  <path fill="#ff995d" d="M15 6h44L38 19H4Z"/>
+  <path fill="#a84120" d="M5 58l21-13h34L49 58Z"/>
+</svg>

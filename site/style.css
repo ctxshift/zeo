@@ -10,7 +10,7 @@ header { border-bottom:1px solid var(--line) }
 .bar,main,footer { width:min(1240px,89%); margin:auto }
 .bar { display:flex; align-items:center; gap:52px; min-height:74px }
 .brand { display:inline-flex; gap:10px; align-items:center; font-size:29px; font-weight:760; letter-spacing:-1.8px }
-.brand i { display:block; width:30px; height:29px; background:#e26832; clip-path:polygon(7% 0,100% 0,94% 26%,38% 74%,87% 74%,81% 100%,0 100%,5% 72%,60% 26%,1% 26%) }
+.brand img { width:32px; height:32px; display:block }
 nav,.actions { display:flex; align-items:center; gap:28px }
 nav,.repo,.actions,.sectionhead>a,footer>a { font-size:14px; font-weight:600 }
 .repo { margin-left:auto; border:1px solid var(--line); padding:5px 14px; border-radius:5px }
