@@ -2317,10 +2317,11 @@ fn find_call_reference<'tu>(root: Entity<'tu>, kinds: &[EntityKind]) -> Option<E
 #[cfg(test)]
 mod cache_tests {
     use super::{Requests, SelectionRequest, inspect_import};
+    use crate::metrics::{Outcome, enable, finish, observed_count};
 
     #[test]
     fn editor_inspection_reuses_results_and_revalidates_dependencies() {
-        use crate::metrics::{Outcome, enable, finish, observed_count};
+        isolate_clang_test!(editor_inspection_reuses_results_and_revalidates_dependencies);
         let directory =
             std::env::temp_dir().join(format!("zeo-cpp-memory-cache-{}", std::process::id()));
         std::fs::create_dir(&directory).unwrap();
@@ -2361,7 +2362,7 @@ mod cache_tests {
 
     #[test]
     fn editor_inspection_rebuilds_legacy_cached_exception_origins() {
-        use crate::metrics::{Outcome, enable, finish, observed_count};
+        isolate_clang_test!(editor_inspection_rebuilds_legacy_cached_exception_origins);
         let directory =
             std::env::temp_dir().join(format!("zeo-cpp-exception-cache-{}", std::process::id()));
         std::fs::create_dir(&directory).unwrap();

@@ -1,5 +1,9 @@
 //! Optional C++ declaration inspection. No libclang is loaded for C-only builds.
 
+#[cfg(test)]
+#[macro_use]
+mod test_process;
+
 mod build;
 mod inspect;
 mod render_cxx;

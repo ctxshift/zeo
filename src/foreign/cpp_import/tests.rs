@@ -14,6 +14,7 @@ fn signature(params: &[&str], const_method: bool) -> CppSignature {
 
 #[test]
 fn matches_canonical_overloads_and_only_adapts_supplied_parameters() {
+    isolate_clang_test!(matches_canonical_overloads_and_only_adapts_supplied_parameters);
     let root = std::env::temp_dir().join(format!(
         "zeo-cpp-overloads-{}-{}",
         std::process::id(),
@@ -309,6 +310,7 @@ fn resolves_headers_in_declared_order() {
 
 #[test]
 fn inspects_selected_overloads_and_public_class_methods() {
+    isolate_clang_test!(inspects_selected_overloads_and_public_class_methods);
     let header = std::env::temp_dir().join(format!(
         "zeo-cpp-import-{}-{}.hpp",
         std::process::id(),
@@ -411,6 +413,7 @@ fn invalid_or_conflicting_header_names_get_unique_fallbacks() {
 
 #[test]
 fn inspects_explicit_function_and_class_specializations() {
+    isolate_clang_test!(inspects_explicit_function_and_class_specializations);
     let header = std::env::temp_dir().join(format!(
         "zeo-cpp-templates-{}-{}.hpp",
         std::process::id(),
@@ -437,6 +440,7 @@ fn inspects_explicit_function_and_class_specializations() {
 
 #[test]
 fn inspects_implicit_class_template_specialization() {
+    isolate_clang_test!(inspects_implicit_class_template_specialization);
     let header = std::env::temp_dir().join(format!(
         "zeo-cpp-implicit-{}-{}.hpp",
         std::process::id(),
@@ -470,6 +474,7 @@ fn inspects_implicit_class_template_specialization() {
 
 #[test]
 fn resolves_dependent_signatures_with_cpp_value_arguments() {
+    isolate_clang_test!(resolves_dependent_signatures_with_cpp_value_arguments);
     let header = std::env::temp_dir().join(format!(
         "zeo-cpp-value-args-{}-{}.hpp",
         std::process::id(),
@@ -527,6 +532,7 @@ fn resolves_dependent_signatures_with_cpp_value_arguments() {
 
 #[test]
 fn resolves_concrete_class_templates_and_c_typedefs() {
+    isolate_clang_test!(resolves_concrete_class_templates_and_c_typedefs);
     let header = std::env::temp_dir().join(format!(
         "zeo-cpp-concrete-{}-{}.hpp",
         std::process::id(),
@@ -606,6 +612,7 @@ fn resolves_concrete_class_templates_and_c_typedefs() {
 
 #[test]
 fn concurrent_cpp_imports_keep_declarations_consistent() {
+    isolate_clang_test!(concurrent_cpp_imports_keep_declarations_consistent);
     let header = std::env::temp_dir().join(format!(
         "zeo-cpp-parallel-{}-{}.hpp",
         std::process::id(),
@@ -644,6 +651,7 @@ fn concurrent_cpp_imports_keep_declarations_consistent() {
 
 #[test]
 fn concurrent_cached_cpp_imports_rebuild_after_header_edit() {
+    isolate_clang_test!(concurrent_cached_cpp_imports_rebuild_after_header_edit);
     let root = std::env::temp_dir().join(format!(
         "zeo-cpp-parallel-cache-{}-{}",
         std::process::id(),
@@ -690,6 +698,7 @@ fn concurrent_cached_cpp_imports_rebuild_after_header_edit() {
 
 #[test]
 fn cached_import_tracks_transitive_headers_and_corruption() {
+    isolate_clang_test!(cached_import_tracks_transitive_headers_and_corruption);
     let root = std::env::temp_dir().join(format!(
         "zeo-cpp-cache-{}-{}",
         std::process::id(),
@@ -754,6 +763,7 @@ fn cached_import_tracks_transitive_headers_and_corruption() {
 
 #[test]
 fn selects_members_without_binding_unrelated_declarations() {
+    isolate_clang_test!(selects_members_without_binding_unrelated_declarations);
     let root = std::env::temp_dir().join(format!(
         "zeo-cpp-selected-{}-{}",
         std::process::id(),
@@ -900,6 +910,7 @@ fn selects_members_without_binding_unrelated_declarations() {
 
 #[test]
 fn resolves_value_aliases_and_reuses_native_mirrors() {
+    isolate_clang_test!(resolves_value_aliases_and_reuses_native_mirrors);
     let header = std::env::temp_dir().join(format!(
         "zeo-cpp-value-{}-{}.hpp",
         std::process::id(),
