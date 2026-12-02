@@ -536,14 +536,55 @@ fn rejects_duplicate_named_tests_before_building() {
 }
 
 #[test]
-fn check_reports_errors_inside_named_tests() {
+fn check_and_lint_validate_named_test_targets_and_app_entry_points() {
     let trial = init_trial();
-    trial.add_test("broken", "test \"bad type\" { try testing.expect(42); }\n");
-    let result = trial.run(&["check", "package.toml", "--target", "test_broken"]);
-    assert!(!result.status.success());
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    assert!(stderr.contains("expected bool, found"), "{stderr}");
-    assert!(stderr.contains("main.zeo:1:"), "{stderr}");
+    let app = trial.join("src/app/main.zeo");
+    let smoke = trial.join("src/tests/smoke/main.zeo");
+    fixture_write(&app, "fn main() -> i32 { return 0; }\n").unwrap();
+    fixture_write(
+        &smoke,
+        "fn identity<T>(value: T) -> T { return move value; }\n\
+         test \"smoke\" { try testing.expect(identity::<bool>(true)); }\n",
+    )
+    .unwrap();
+    let fetched = trial.run(&["fetch"]);
+    assert!(
+        fetched.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fetched.stderr)
+    );
+    let commands = [["check", "--locked"], ["lint", "--deny-warnings"]];
+    for args in commands {
+        let result = trial.run(&args);
+        assert!(
+            result.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
+    fixture_write(
+        &smoke,
+        "fn identity<T>(value: T) -> T { return move value; }\n\
+         test \"bad type\" { try testing.expect(identity::<i32>(42)); }\n",
+    )
+    .unwrap();
+    for args in commands {
+        let result = trial.run(&args);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "{args:?}");
+        assert!(stderr.contains("expected bool, found"), "{stderr}");
+        assert!(stderr.contains("main.zeo:2:"), "{stderr}");
+    }
+
+    fixture_write(&smoke, "fn main() -> i32 { return 0; }\n").unwrap();
+    fixture_write(&app, "test \"unit test\" { try testing.expect(true); }\n").unwrap();
+    for args in commands {
+        let result = trial.run(&args);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "{args:?}");
+        assert!(stderr.contains("missing entry point"), "{stderr}");
+    }
 }
 
 #[test]
