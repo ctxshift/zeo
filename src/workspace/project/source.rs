@@ -2,16 +2,38 @@ use crate::diagnostics::{Failure, Label};
 use crate::syntax::{self, Diagnostic};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+#[cfg(feature = "host")]
+use std::path::Path;
+use std::path::PathBuf;
 
+pub(super) fn duplicate_import_aliases(unit: &syntax::Unit) -> impl Iterator<Item = Diagnostic> {
+    let mut aliases = BTreeMap::new();
+    unit.imports
+        .iter()
+        .map(|import| &import.alias)
+        .chain(unit.cpp_imports.iter().map(|import| &import.alias))
+        .chain(unit.c_imports.iter().map(|import| &import.alias))
+        .filter_map(move |alias| {
+            let previous = aliases.insert(&alias.text, alias.offset)?;
+            Some(
+                Diagnostic::new(alias.offset, "duplicate import alias")
+                    .code("E0202")
+                    .local(previous, "first import alias declared here"),
+            )
+        })
+}
+
+#[cfg(feature = "host")]
 pub(crate) trait SourceProvider {
     fn read(&self, path: &Path) -> std::io::Result<String>;
     fn files(&self, directory: &Path) -> std::io::Result<Vec<PathBuf>>;
     fn is_dir(&self, path: &Path) -> bool;
 }
 
+#[cfg(feature = "host")]
 pub(crate) struct Disk;
 
+#[cfg(feature = "host")]
 impl SourceProvider for Disk {
     fn read(&self, path: &Path) -> std::io::Result<String> {
         std::fs::read_to_string(path)
@@ -64,7 +86,7 @@ impl CBackends {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Project {
     pub(crate) symbols: Option<std::sync::Arc<std::sync::Mutex<crate::symbols::Index>>>,
     pub settings: crate::comptime::config::Settings,
@@ -74,11 +96,13 @@ pub struct Project {
     pub test_harness: Vec<String>,
     pub sources: Vec<Source>,
     pub modules: BTreeMap<String, Vec<usize>>,
+    #[cfg(feature = "host")]
     pub cpp_bindings: Vec<crate::cpp_import::Binding>,
     pub(crate) cpp_method_errors: BTreeMap<(usize, String, String), String>,
     pub(crate) cpp_selections: BTreeMap<(usize, usize), Vec<(usize, String)>>,
-    pub(crate) cpp_exception_origins: BTreeMap<(usize, usize), crate::cpp_import::Location>,
-    pub(crate) cpp_origins: BTreeMap<(usize, String), crate::cpp_import::Location>,
+    pub(crate) cpp_exception_origins: BTreeMap<(usize, usize), crate::foreign::Location>,
+    pub(crate) cpp_origins: BTreeMap<(usize, String), crate::foreign::Location>,
+    #[cfg(feature = "host")]
     pub(super) proofs: Vec<super::snapshot::ModuleProof>,
 }
 
@@ -252,6 +276,7 @@ pub fn symbol(identity: &str) -> String {
     crate::identity::generated_symbol(identity)
 }
 
+#[cfg(feature = "host")]
 pub(super) fn module_key(package: &str, module: &str) -> String {
     if package.is_empty() {
         module.into()
@@ -260,11 +285,13 @@ pub(super) fn module_key(package: &str, module: &str) -> String {
     }
 }
 
+#[cfg(feature = "host")]
 pub(super) fn is_sidecar(path: &Path) -> bool {
     path.file_stem()
         .is_some_and(|stem| stem.to_string_lossy().ends_with("_test"))
 }
 
+#[cfg(feature = "host")]
 pub(super) fn stable_path(path: &Path) -> Result<PathBuf, String> {
     std::path::absolute(path).map_err(|error| error.to_string())
 }
@@ -311,6 +338,7 @@ pub(crate) fn paired_unit_test(project: &Project, caller: usize, owner: usize) -
             })
 }
 
+#[cfg(feature = "host")]
 pub(super) fn package_namespace_imports(
     unit: &syntax::Unit,
     source: &str,
@@ -425,4 +453,5 @@ pub(super) fn package_namespace_imports(
     imports.into_values().collect()
 }
 
+#[cfg(feature = "host")]
 pub(crate) use zeo_build::lexical_key;

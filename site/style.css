@@ -93,3 +93,13 @@ pre { background:#1c2424; color:#ebece1; padding:20px; border-radius:6px; overfl
 .tok-function { color:#f2d391 }
 .tok-property,.tok-variable { color:#b9daef }
 .tok-namespace { color:#cfbcef }
+
+.playground label { display:block; margin:24px 0 8px; color:var(--orange) }
+.playground textarea { display:block; width:100%; min-height:18em; padding:16px; resize:vertical; tab-size:4; border:1px solid #313638; border-radius:6px; background:#1c2424; color:#ebece1; font:14px/1.6 var(--mono) }
+.playground .actions { margin-top:12px }
+.playground button { padding:9px 16px; border-radius:5px; font:inherit; font-weight:600; cursor:pointer }
+.playground button.primary { border:1px solid var(--ink) }
+.playground button.secondary { background:transparent; color:var(--ink) }
+.playground button:disabled { opacity:.55; cursor:default }
+.playground :is(button,textarea,pre):focus-visible { outline:3px solid var(--orange); outline-offset:3px }
+.playground pre { max-height:22em; white-space:pre-wrap; overflow-wrap:anywhere; font:14px/1.6 var(--mono) }

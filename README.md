@@ -2,7 +2,7 @@
 
 Zeo is a systems programming language with checked references, explicit resource ownership, and errors you handle as values. Its Rust compiler translates Zeo to C11 and uses a C toolchain to build native programs and libraries. It also supports freestanding C output and WASI 0.3 components.
 
-Open [the language website](site/index.html) locally to browse the feature guide, getting-started instructions, and core values. The static site lives in `site/` and requires no build step.
+Open [the language website](site/index.html) locally to browse the feature guide, getting-started instructions, and core values. The documentation pages are static files in `site/`.
 
 To refresh the site after editing a guide or example, install the editor's
 locked dependencies with `npm ci --prefix editors/vscode`, then run
@@ -11,10 +11,24 @@ Mark Zeo examples with a `zeo` Markdown fence or a `language-zeo` class on
 the HTML code block. The generator uses the editor grammar and the local
 `zeo-lsp` to embed highlighted code in the static pages.
 
+Build the [playground](site/playground.html) compiler from the repository root
+with Python 3.11 or newer, Rust from `rust-toolchain.toml`, and Node 22 or newer.
+
+```sh
+rustup target add wasm32-unknown-unknown
+python scripts/build-playground.py
+node --test scripts/test-playground.mjs
+python -m http.server --bind 127.0.0.1 --directory site 8000
+```
+
+Open [the local playground](http://127.0.0.1:8000/playground.html). The build
+script installs the wasm-bindgen CLI matching `Cargo.lock` and writes the
+compiler assets to `site/playground-assets/`.
+
 The [Publish Zeo docs workflow](.github/workflows/docs.yml) rebuilds the site
-when documentation changes land on `main`, deploys it to Cloudflare Workers,
-and checks the public homepage and reference guide. It reads the repository
-variable `CLOUDFLARE_ACCOUNT_ID` and Actions secret `CLOUDFLARE_API_TOKEN`.
+when its documentation or compiler inputs change on `main`, deploys it to
+Cloudflare Workers, and checks the public pages and playground compiler. It
+reads the repository variable `CLOUDFLARE_ACCOUNT_ID` and Actions secret `CLOUDFLARE_API_TOKEN`.
 To retry a deployment after changing credentials, run the workflow on `main`
 from the Actions tab.
 

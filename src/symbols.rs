@@ -364,7 +364,7 @@ impl Index {
     }
 }
 
-fn cpp_location(origin: &crate::cpp_import::Location) -> Option<Location> {
+fn cpp_location(origin: &crate::foreign::Location) -> Option<Location> {
     let text = std::fs::read_to_string(&origin.path).ok()?;
     let line = usize::try_from(origin.line).ok()?.checked_sub(1)?;
     let column = usize::try_from(origin.column).ok()?.checked_sub(1)?;

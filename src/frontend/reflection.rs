@@ -28,7 +28,7 @@ struct Reflection {
     resolved: HashSet<(usize, String)>,
     steps: u64,
     root_steps: u64,
-    start: std::time::Instant,
+    start: crate::Instant,
 }
 
 pub fn expand(project: &Project) -> std::result::Result<(Project, Types), Failure> {
@@ -45,7 +45,7 @@ pub fn expand(project: &Project) -> std::result::Result<(Project, Types), Failur
         resolved: HashSet::new(),
         steps: 0,
         root_steps: 0,
-        start: std::time::Instant::now(),
+        start: crate::Instant::now(),
     };
     let mut local = HashSet::new();
     let mut shared = HashSet::new();
@@ -108,7 +108,7 @@ impl Reflection {
     fn begin_root(&mut self) {
         // Nested schema and type dependencies share this root's budget.
         self.root_steps = 0;
-        self.start = std::time::Instant::now();
+        self.start = crate::Instant::now();
     }
 
     fn visible(

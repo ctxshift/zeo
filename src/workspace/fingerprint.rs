@@ -2,7 +2,9 @@
 use sha2::{Digest, Sha256};
 #[cfg(test)]
 use std::path::{Path, PathBuf};
-pub use zeo_build::fingerprint::{bytes, file, file_with_bytes, hex};
+pub use zeo_build::fingerprint::{bytes, hex};
+#[cfg(feature = "host")]
+pub use zeo_build::fingerprint::{file, file_with_bytes};
 #[cfg(test)]
 mod tests;
 

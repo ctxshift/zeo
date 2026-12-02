@@ -3,12 +3,12 @@ pub mod config;
 mod eval;
 mod numeric;
 
+use crate::Instant;
 use crate::arithmetic::float::Format;
 use crate::check::{Expression, ExpressionKind as E, Program, Statement as S, Type};
 use crate::project::Project;
 use crate::syntax::Diagnostic;
 use num_bigint::BigInt;
-use std::time::Instant;
 
 #[derive(Clone)]
 pub(super) enum Value {

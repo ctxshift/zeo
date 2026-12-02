@@ -1,10 +1,20 @@
 mod index;
+#[cfg(feature = "host")]
 mod interop;
+#[cfg(feature = "host")]
 mod loader;
+#[cfg(feature = "host")]
 mod snapshot;
 mod source;
+mod standalone;
 
+#[cfg(feature = "host")]
 pub(crate) use loader::ParseCache;
+#[cfg(feature = "host")]
 pub(crate) use snapshot::{Input, Snapshot};
-pub use source::{CBackends, Project, Source, symbol, visible};
-pub(crate) use source::{Disk, SourceProvider, lexical_key, paired_unit_test};
+#[cfg(feature = "host")]
+pub(crate) use source::CBackends;
+pub(crate) use source::paired_unit_test;
+#[cfg(feature = "host")]
+pub(crate) use source::{Disk, SourceProvider, lexical_key};
+pub use source::{Project, Source, symbol, visible};

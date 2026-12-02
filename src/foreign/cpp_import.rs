@@ -9,6 +9,7 @@ mod select;
 mod tests;
 mod value_abi;
 
+pub use super::interop_location::Location;
 use crate::syntax::CppSignature;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -299,13 +300,6 @@ pub struct Field {
     pub ty: ValueType,
     pub readonly: bool,
     pub location: Location,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Location {
-    pub path: PathBuf,
-    pub line: u32,
-    pub column: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -4,10 +4,9 @@ mod lexer;
 mod parser;
 
 pub use ast::*;
-pub(crate) use lexer::{
-    MULTI_CHAR_OPERATORS, RESERVED_KEYWORDS, decode_byte_character, decode_string, is_identifier,
-    lex,
-};
+#[cfg(feature = "host")]
+pub(crate) use lexer::{MULTI_CHAR_OPERATORS, RESERVED_KEYWORDS, is_identifier};
+pub(crate) use lexer::{decode_byte_character, decode_string, lex};
 
 use parser::Parser;
 

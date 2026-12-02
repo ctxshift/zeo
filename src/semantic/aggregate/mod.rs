@@ -4,6 +4,7 @@ mod resolve;
 mod shapes;
 
 pub use layout::literal_length;
+#[cfg(feature = "host")]
 pub(crate) use resolve::BUILTIN_TYPE_NAMES;
 pub(crate) use resolve::{Declaration, lookup_declaration};
 pub use shapes::*;

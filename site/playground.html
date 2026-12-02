@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Playground · Zeo</title>
+<link rel="icon" type="image/svg+xml" href="zeo-mark.svg">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="playground.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header><div class="bar">
+<a class="brand" href="index.html" aria-label="Zeo home"><img src="zeo-mark.svg" width="32" height="32" alt="">Zeo</a>
+<nav aria-label="Main navigation"><a href="index.html#features">Features</a><a href="start.html">Documentation</a><a href="playground.html" aria-current="page">Playground</a></nav>
+<a class="repo" href="https://github.com/ctxshift/zeo">GitHub ↗</a>
+</div></header>
+<main class="docs" id="main">
+<aside>
+<p class="mono">Documentation</p>
+<a href="start.html">Getting started</a>
+<a href="tour.html">Syntax tour</a>
+<a href="features.html">Language features</a>
+<a href="values.html">Core values</a>
+<a href="playground.html" aria-current="page">Playground</a>
+</aside>
+<article class="playground">
+<h1>Playground</h1>
+<p class="lede">Edit and run Zeo in your browser. The compiler turns one source file into WebAssembly and displays the integer returned by <code>run</code>.</p>
+<form id="playground-form">
+<label class="mono" for="source">playground.zeo</label>
+<textarea id="source" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" maxlength="16384" aria-describedby="playground-limits">
+fn area(width: i32, height: i32) -> i32 {
+    return width * height;
+}
+
+export C fn run() -> i32 {
+    return area(6, 7);
+}
+</textarea>
+<div class="actions">
+<button type="submit" class="primary" id="run" disabled>Run</button>
+<button type="button" class="secondary" id="cancel" disabled>Cancel</button>
+</div>
+</form>
+<noscript><p>Enable JavaScript to compile and run Zeo.</p></noscript>
+<p id="status" role="status"></p>
+<pre id="output" aria-label="Program output and compiler diagnostics" tabindex="0" hidden></pre>
+<p id="playground-limits">Use <code>export C fn run() -&gt; i32</code> as the entry point. Source is limited to 16 KiB and runs without packages or host access. The <a href="tour.html">syntax tour</a> has more examples.</p>
+</article>
+</main>
+<footer><a class="brand" href="index.html"><img src="zeo-mark.svg" width="32" height="32" alt="">Zeo</a><a href="start.html">Documentation ↗</a></footer>
+</body>
+</html>

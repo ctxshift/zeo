@@ -5,6 +5,13 @@ on:
     branches: [main]
     paths:
       - 'site/**'
+      - 'src/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'scripts/build-playground.py'
+      - 'scripts/test-playground.mjs'
       - 'docs/**'
       - 'examples/**/*.zeo'
       - 'scripts/build-site-reference.py'
@@ -40,6 +47,11 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/docs-python"
           "$RUNNER_TEMP/docs-python/bin/pip" install 'Markdown==3.8.2'
           "$RUNNER_TEMP/docs-python/bin/python" scripts/build-site-reference.py
+      - name: Build and test the playground compiler
+        run: |
+          rustup target add wasm32-unknown-unknown
+          python3 scripts/build-playground.py
+          node --test scripts/test-playground.mjs
       - name: Prepare Wrangler
         run: npm install --prefix "$RUNNER_TEMP/docs-deploy" --no-audit --no-fund wrangler@4.107.0
       - name: Deploy static assets and bind zeolang.com
@@ -50,9 +62,9 @@ jobs:
           : "${CLOUDFLARE_ACCOUNT_ID:?Set the repository variable CLOUDFLARE_ACCOUNT_ID}"
           : "${CLOUDFLARE_API_TOKEN:?Set the repository secret CLOUDFLARE_API_TOKEN}"
           "$RUNNER_TEMP/docs-deploy/node_modules/.bin/wrangler" deploy --config wrangler.jsonc
-      - name: Verify public homepage and reference
+      - name: Verify public docs and playground compiler
         run: |
-          for path in index.html reference/async.html; do
+          for path in index.html reference/async.html playground.html playground-assets/compiler_bg.wasm; do
             url="https://zeolang.com/${path#index.html}?revision=$GITHUB_SHA"
             for attempt in {1..12}; do
               if curl --fail --silent --show-error --location --max-time 15 "$url" -o "$RUNNER_TEMP/live-page" &&

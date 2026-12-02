@@ -112,17 +112,24 @@ impl Literals {
 }
 
 pub(crate) fn emit(program: &Program, runtime_checks: bool) -> Result<Vec<u8>, String> {
-    encode(program, runtime_checks, None)
+    encode(program, runtime_checks, None, None)
 }
 
+pub(crate) fn emit_playground(program: &Program) -> Result<Vec<u8>, String> {
+    const MEMORY_LIMIT_PAGES: u64 = 512; // 32 MiB
+    encode(program, true, None, Some(MEMORY_LIMIT_PAGES))
+}
+
+#[cfg(feature = "host")]
 pub(crate) struct LinkedObject {
     pub bytes: Vec<u8>,
     pub options: zeo_build::LinkOptions,
 }
 
+#[cfg(feature = "host")]
 pub(crate) fn emit_object(program: &Program, runtime_checks: bool) -> Result<LinkedObject, String> {
     let mut options = zeo_build::LinkOptions::default();
-    let bytes = encode(program, runtime_checks, Some(&mut options))?;
+    let bytes = encode(program, runtime_checks, Some(&mut options), None)?;
     Ok(LinkedObject { bytes, options })
 }
 
@@ -130,6 +137,7 @@ fn encode(
     program: &Program,
     runtime_checks: bool,
     mut options: Option<&mut zeo_build::LinkOptions>,
+    maximum_memory_pages: Option<u64>,
 ) -> Result<Vec<u8>, String> {
     let mut object = options.is_some().then(object::Metadata::default);
     let mut pending: Vec<_> = program
@@ -218,6 +226,9 @@ fn encode(
             },
         );
         if f.boundary == Some(Boundary::Import) {
+            if maximum_memory_pages.is_some() {
+                return Err("playground programs cannot import host functions".into());
+            }
             imports.import("env", &f.symbol, EntityType::Function(slot));
             if let Some(options) = &mut options {
                 options.host_imports.push(f.symbol.clone());
@@ -373,11 +384,17 @@ fn encode(
                 .ok_or("wasm32 static data overflow")?
         })
         .div_ceil(65536),
-        maximum: None,
+        maximum: maximum_memory_pages,
         memory64: false,
         shared: false,
         page_size_log2: None,
     };
+    if memory
+        .maximum
+        .is_some_and(|maximum| memory.minimum > maximum)
+    {
+        return Err("program exceeds the playground linear memory limit".into());
+    }
     if let Some(object) = object {
         imports.import("env", "__linear_memory", EntityType::Memory(memory));
         return object.finish(&types, &imports, &funcs, &code, pool, &state.bytes);

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/zeo-build"]
+members = ["crates/zeo-build", "crates/zeo-playground"]
 default-members = [".", "crates/zeo-build"]
 resolver = "3"
 
@@ -16,26 +16,55 @@ repository = "https://github.com/ctxshift/zeo"
 [[example]]
 name = "run-example"
 path = "scripts/run-example.rs"
+required-features = ["host"]
+
+[[bin]]
+name = "zeo"
+path = "src/main.rs"
+required-features = ["host"]
+
+[[bin]]
+name = "zeo-lsp"
+path = "src/bin/zeo-lsp.rs"
+required-features = ["host"]
+
+[features]
+default = ["host"]
+host = [
+    "dep:clang", "dep:clang-sys", "dep:crossbeam-channel", "dep:flate2",
+    "dep:lsp-server", "dep:same-file", "dep:tar", "dep:toml", "dep:ureq",
+    "dep:url", "dep:wit-parser", "zeo-build/host",
+]
 
 [dependencies]
-zeo-build = { path = "crates/zeo-build" }
-crossbeam-channel = "=0.5.15"
-lsp-server = "=0.10.0"
+zeo-build = { path = "crates/zeo-build", default-features = false }
+crossbeam-channel = { version = "=0.5.15", optional = true }
+lsp-server = { version = "=0.10.0", optional = true }
 num-bigint = "0.5.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 sha2 = "0.11.0"
-toml = { version = "0.9", default-features = false, features = ["display", "parse", "serde"] }
+toml = { optional = true, version = "0.9", default-features = false, features = ["display", "parse", "serde"] }
 unicode-width = "0.2"
-url = "=2.5.8"
-ureq = "=3.4.2"
-tar = "0.4.46"
-flate2 = "=1.1.5"
-wit-parser = "=0.259.0"
-clang = { version = "=2.1.0", features = ["runtime", "clang_9_0"] }
-clang-sys = { version = "1.9.1", features = ["runtime"] }
+url = { version = "=2.5.8", optional = true }
+ureq = { version = "=3.4.2", optional = true }
+tar = { version = "0.4.46", optional = true }
+flate2 = { version = "=1.1.5", optional = true }
+wit-parser = { version = "=0.259.0", optional = true }
+clang = { optional = true, version = "=2.1.0", features = ["runtime", "clang_9_0"] }
+clang-sys = { optional = true, version = "1.9.1", features = ["runtime"] }
 wasm-encoder = { version = "=0.259.0", default-features = false }
-same-file = "1.0.6"
+same-file = { version = "1.0.6", optional = true }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+web-time = "=1.1.0"
+
+[profile.playground]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = "debuginfo"
 
 [profile.dev.package."*"]
 opt-level = 2

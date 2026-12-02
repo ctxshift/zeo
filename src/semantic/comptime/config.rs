@@ -104,6 +104,7 @@ impl Settings {
     ///
     /// # Errors
     /// Returns an error if a single-threaded target is combined with shared atomics or invalid flags.
+    #[cfg(feature = "host")]
     pub fn select_target(
         &mut self,
         target: &crate::config::Target,

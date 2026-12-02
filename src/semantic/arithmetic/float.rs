@@ -130,6 +130,7 @@ pub fn env_helper() -> &'static str {
     include_str!("../../codegen/runtime/float_env.c")
 }
 
+#[cfg(feature = "host")]
 pub fn helpers(mode: crate::config::FloatMode) -> String {
     if mode.is_fast() {
         format!(

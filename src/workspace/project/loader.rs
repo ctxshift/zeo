@@ -176,22 +176,7 @@ impl Project {
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(Path::new("."))
         };
-        let mut project = Self {
-            symbols: None,
-            settings: crate::comptime::config::Settings::default(),
-            kind: crate::config::ArtifactKind::default(),
-            entry: String::new(),
-            test_entry: None,
-            test_harness: Vec::new(),
-            sources: Vec::new(),
-            modules: BTreeMap::new(),
-            cpp_bindings: Vec::new(),
-            cpp_method_errors: BTreeMap::new(),
-            cpp_selections: BTreeMap::new(),
-            cpp_exception_origins: BTreeMap::new(),
-            cpp_origins: BTreeMap::new(),
-            proofs: Vec::new(),
-        };
+        let mut project = Self::default();
         let result = project.load_module(
             &Loader {
                 root,
@@ -546,25 +531,9 @@ impl Project {
                     }
                 }
             }
-            let mut aliases = BTreeMap::new();
-            for alias in unit
-                .imports
-                .iter()
-                .map(|import| &import.alias)
-                .chain(unit.cpp_imports.iter().map(|import| &import.alias))
-                .chain(unit.c_imports.iter().map(|import| &import.alias))
-            {
-                if invalid_syntax {
-                    break;
-                }
-                if let Some(previous) = aliases.insert(&alias.text, alias.offset) {
-                    failures.append(Failure::source(
-                        Diagnostic::new(alias.offset, "duplicate import alias")
-                            .code("E0202")
-                            .local(previous, "first import alias declared here"),
-                        &path,
-                        &text,
-                    ));
+            if !invalid_syntax {
+                for error in super::source::duplicate_import_aliases(&unit) {
+                    failures.append(Failure::source(error, &path, &text));
                 }
             }
             let file = self.sources.len();

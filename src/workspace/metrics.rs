@@ -1,7 +1,7 @@
 //! Optional process-local measurements. Nested phases are inclusive, not additive.
+use crate::Instant;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::time::Instant;
 
 #[derive(Default, serde::Serialize)]
 struct Measurements {
