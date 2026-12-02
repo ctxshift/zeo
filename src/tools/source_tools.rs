@@ -88,9 +88,7 @@ pub(crate) fn run(
                 project.settings.atomic32 = false;
             }
             project.settings.wit_identity = preparation.as_ref().map(|p| p.identity.clone());
-            let allows_named_only = selected.kind != config::ArtifactKind::Executable
-                || selected.is_integration_test(name);
-            if !allows_named_only || !has_named_tests_without_main(&project) {
+            if !selected.is_integration_test(name) || !has_named_tests_without_main(&project) {
                 let program = check::check(&project)?;
                 if let Some(preparation) = &preparation {
                     preparation.export_adapters(&program, &project)?;

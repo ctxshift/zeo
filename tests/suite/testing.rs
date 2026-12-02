@@ -536,6 +536,32 @@ fn rejects_duplicate_named_tests_before_building() {
 }
 
 #[test]
+fn libraries_with_named_tests_still_require_exports() {
+    let trial = init_trial();
+    let manifest = trial.join("package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    fixture_write(
+        &manifest,
+        text.replacen("kind = \"executable\"", "kind = \"static-library\"", 1),
+    )
+    .unwrap();
+    fixture_write(
+        trial.join("src/app/main.zeo"),
+        "fn identity<T>(value: T) -> T { return move value; }\ntest \"valid\" {}\n",
+    )
+    .unwrap();
+    for command in ["check", "lint", "build"] {
+        let result = trial.run(&[command, "--target", "app"]);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "{command}");
+        assert!(
+            stderr.contains("requires at least one export C function"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
 fn check_and_lint_validate_named_test_targets_and_app_entry_points() {
     let trial = init_trial();
     let app = trial.join("src/app/main.zeo");
