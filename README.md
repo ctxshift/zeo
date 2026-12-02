@@ -45,8 +45,9 @@ mise exec -- zeo --version
 
 Run these commands outside the Zeo source checkout to avoid loading its contributor mise configuration. Activate mise in your shell to run `zeo` directly.
 
-For a manual installation, download the [Windows x64 ZIP](https://github.com/ctxshift/zeo/releases/download/v0.2.0/zeo-v0.2.0-windows-x64.zip) or
-[Linux x64 archive](https://github.com/ctxshift/zeo/releases/download/v0.2.0/zeo-v0.2.0-linux-x64.tar.gz) (Ubuntu 22.04 or compatible).
+For a manual installation, download the [Windows x64 ZIP](https://github.com/ctxshift/zeo/releases/download/v0.2.0/zeo-v0.2.0-windows-x64.zip),
+[Linux x64 archive](https://github.com/ctxshift/zeo/releases/download/v0.2.0/zeo-v0.2.0-linux-x64.tar.gz) (Ubuntu 22.04 or compatible), or
+[Apple Silicon macOS archive](https://github.com/ctxshift/zeo/releases/download/v0.2.0/zeo-v0.2.0-macos-arm64.tar.gz).
 Compare the archive's SHA-256 hash with [SHA256SUMS](https://github.com/ctxshift/zeo/releases/download/v0.2.0/SHA256SUMS), extract it,
 and add the extracted `bin` directory to your PATH.
 
@@ -54,6 +55,7 @@ Native programs need a C toolchain:
 
 - On **Windows**, install Visual Studio C++ Build Tools with x64 MSVC and the Windows SDK. An ordinary PowerShell session works.
 - On **Linux or WSL2**, install GCC or Clang inside your Linux environment. Make it available as `cc`, or set `CC` to the compiler.
+- On **Apple Silicon macOS**, install the Command Line Tools with `xcode-select --install`. See the [v0.2.0 macOS report](https://github.com/ctxshift/zeo/issues/1) for native build and WASI limitations in this release.
 
 For projects that import C or C++ headers on Windows, also install LLVM and point `LIBCLANG_PATH` at the directory containing `libclang.dll`. The [LZ4 Inspector example](examples/lz4-inspector/README.md) walks through a native build with fixed byte buffers and explicit handle cleanup.
 
