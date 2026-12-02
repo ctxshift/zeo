@@ -1,3 +1,4 @@
+import { zeoTokenStyle } from "../site/zeo-token-style.mjs";
 // Build-time renderer. Read [language, source] pairs and return HTML fragments.
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -27,13 +28,6 @@ const registry = new tm.Registry({
 const scopes = { zeo: 'source.zeo', toml: 'source.toml', bash: 'source.shell', sh: 'source.shell',
   shell: 'source.shell', powershell: 'source.powershell', nu: 'source.nushell' };
 
-const palette = [
-  [/^comment/, 'comment'], [/^string|^constant.character/, 'string'],
-  [/^constant/, 'constant'], [/^entity.name.function/, 'function'],
-  [/^support.type|^entity.name.type|^variable.language/, 'type'],
-  [/namespace/, 'namespace'], [/^storage|^keyword.control/, 'keyword'],
-];
-
 const shellAndTomlPalette = [
   [/comment/, 'comment'], [/^string/, 'string'], [/^constant/, 'constant'],
   [/function|command.name/, 'function'], [/table|section|namespace/, 'namespace'],
@@ -56,7 +50,7 @@ function render(grammar, source, data, legend, zeo) {
     const symbols = semantic.get(index) ?? [];
     const lexical = result.tokens.map(token => [
       token.startIndex, Math.min(line.length, token.endIndex),
-      zeo ? palette.find(([pattern]) => pattern.test(token.scopes.at(-1)))?.[1]
+      zeo ? zeoTokenStyle(token.scopes.at(-1))
         : shellAndTomlPalette.find(([pattern]) => token.scopes.some(scope => pattern.test(scope)))?.[1],
     ]);
     const ranges = [...symbols, ...lexical];

@@ -1,3 +1,6 @@
+import { examples } from "./playground-examples.mjs";
+import { enableHighlighting } from "./playground-highlight.js";
+
 const form = document.querySelector("#playground-form");
 const source = document.querySelector("#source");
 const run = document.querySelector("#run");
@@ -12,7 +15,22 @@ let worker;
 let timer;
 let ready = false;
 
+const picker = document.querySelector("#example");
+const drafts = new Map();
+let selected = 0;
+for (const example of examples) picker.add(new Option(example.title));
+picker.addEventListener("change", () => {
+    drafts.set(selected, source.value);
+    selected = picker.selectedIndex;
+    source.value = drafts.get(selected) ?? examples[selected - 1].source;
+    source.scrollTop = source.scrollLeft = 0;
+    source.dispatchEvent(new Event("input"));
+    finish("Ready to run.");
+});
+enableHighlighting(source, document.querySelector("#highlight")).catch(console.error);
+
 function setBusy(busy) {
+    picker.disabled = busy;
     run.disabled = busy;
     cancel.disabled = !busy;
 }
@@ -51,7 +69,7 @@ function startWorker() {
                 status.textContent = "Running…";
                 break;
             case "result":
-                finish(`Result ${data.value} · ${data.bytes} bytes of WebAssembly`);
+                finish(`Compiled · ${data.bytes} bytes of WebAssembly`, `> run()\n← ${data.value}`);
                 break;
             case "diagnostics":
                 finish("Compilation failed.", data.detail);

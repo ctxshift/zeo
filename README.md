@@ -16,6 +16,7 @@ with Python 3.11 or newer, Rust from `rust-toolchain.toml`, and Node 22 or newer
 
 ```sh
 rustup target add wasm32-unknown-unknown
+npm ci --prefix editors/vscode --ignore-scripts
 python scripts/build-playground.py
 node --test scripts/test-playground.mjs
 python -m http.server --bind 127.0.0.1 --directory site 8000

@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tomllib
 
@@ -20,6 +21,15 @@ def run(*args, **kwargs):
 
 
 def main():
+    editor = ROOT / "editors" / "vscode"
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    for package in ("vscode-textmate", "vscode-oniguruma"):
+        dependency = editor / "node_modules" / package
+        shutil.copyfile(dependency / "release" / "main.js", OUTPUT / f"{package}.js")
+        shutil.copyfile(dependency / "LICENSE.md" if (dependency / "LICENSE.md").exists()
+                        else dependency / "LICENSE.txt", OUTPUT / f"{package}-LICENSE.txt")
+    shutil.copyfile(editor / "node_modules/vscode-oniguruma/release/onig.wasm", OUTPUT / "onig.wasm")
+    shutil.copyfile(editor / "syntaxes/zeo.tmLanguage.json", OUTPUT / "zeo.tmLanguage.json")
     lock = tomllib.loads((ROOT / "Cargo.lock").read_text(encoding="utf-8"))
     version, = (pkg["version"] for pkg in lock["package"] if pkg["name"] == "wasm-bindgen")
     bindgen = TOOLS / "bin" / ("wasm-bindgen.exe" if os.name == "nt" else "wasm-bindgen")

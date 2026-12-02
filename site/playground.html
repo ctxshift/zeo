@@ -6,6 +6,8 @@
 <title>Playground · Zeo</title>
 <link rel="icon" type="image/svg+xml" href="zeo-mark.svg">
 <link rel="stylesheet" href="style.css">
+<script defer src="playground-assets/vscode-textmate.js"></script>
+<script defer src="playground-assets/vscode-oniguruma.js"></script>
 <script type="module" src="playground.js"></script>
 </head>
 <body>
@@ -28,7 +30,11 @@
 <h1>Playground</h1>
 <p class="lede">Edit and run Zeo in your browser. The compiler turns one source file into WebAssembly and displays the integer returned by <code>run</code>.</p>
 <form id="playground-form">
+<div class="example-picker"><label for="example">Example</label>
+<select id="example"><option>Functions · rectangle area</option></select></div>
 <label class="mono" for="source">playground.zeo</label>
+<div class="code-editor">
+<pre id="highlight" aria-hidden="true"></pre>
 <textarea id="source" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" maxlength="16384" aria-describedby="playground-limits">
 fn area(width: i32, height: i32) -> i32 {
     return width * height;
@@ -38,14 +44,18 @@ export C fn run() -> i32 {
     return area(6, 7);
 }
 </textarea>
+</div>
 <div class="actions">
 <button type="submit" class="primary" id="run" disabled>Run</button>
 <button type="button" class="secondary" id="cancel" disabled>Cancel</button>
 </div>
 </form>
 <noscript><p>Enable JavaScript to compile and run Zeo.</p></noscript>
-<p id="status" role="status"></p>
-<pre id="output" aria-label="Program output and compiler diagnostics" tabindex="0" hidden></pre>
+<section class="terminal" aria-labelledby="terminal-title">
+<h2 id="terminal-title">Terminal</h2>
+<p id="status" role="status">Ready to run.</p>
+<pre id="output" aria-label="Program output and compiler diagnostics" aria-live="polite" tabindex="0" hidden></pre>
+</section>
 <p id="playground-limits">Use <code>export C fn run() -&gt; i32</code> as the entry point. Source is limited to 16 KiB and runs without packages or host access. The <a href="tour.html">syntax tour</a> has more examples.</p>
 </article>
 </main>

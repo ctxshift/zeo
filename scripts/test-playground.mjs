@@ -1,3 +1,4 @@
+import { examples } from "../site/playground-examples.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -67,3 +68,7 @@ test("runs comptime evaluation and keeps guest runtime checks", () => {
     `);
     assert.throws(() => overflow.run(), WebAssembly.RuntimeError);
 });
+
+for (const { title, source, result } of examples) {
+    test(title, () => assert.equal(instantiate(source).run(), result));
+}
