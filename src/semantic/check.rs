@@ -266,7 +266,7 @@ fn analyze_incremental(
     Ok((program, state))
 }
 
-pub(crate) fn check_expanded(
+pub(crate) fn check_generic_templates(
     project: &Project,
     types: crate::aggregate::Types,
     abstract_comptime_params: &AbstractComptimeParams,
@@ -276,7 +276,7 @@ pub(crate) fn check_expanded(
         types,
         None,
         None,
-        true,
+        false,
         Some(abstract_comptime_params),
     )
     .map(|(program, _)| program)

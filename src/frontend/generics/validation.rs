@@ -267,7 +267,7 @@ impl Expansion {
             result.map_err(|e| self.project.sources[*file].diagnostic(e))?;
         }
         abstracted.install_methods();
-        let program = crate::check::check_expanded(
+        let program = crate::check::check_generic_templates(
             &abstracted.project,
             abstracted.types,
             &abstracted.abstract_comptime_params,

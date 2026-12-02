@@ -14,6 +14,18 @@ fn initializes_standalone_project_with_compatible_std() {
         "{}",
         String::from_utf8_lossy(&init.stderr)
     );
+    let formatted = common::zeo_bin()
+        .current_dir(&package)
+        .args(["fmt", "--check"])
+        .output()
+        .unwrap();
+    assert!(
+        formatted.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&formatted.stdout),
+        String::from_utf8_lossy(&formatted.stderr)
+    );
+
     let manifest = std::fs::read_to_string(package.join("package.toml")).unwrap();
     assert!(manifest.contains("name = \"fresh-project\""));
     let version = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {

@@ -67,14 +67,18 @@ pub(crate) fn run(
         }
         let mut graph = packages::Graph::load(source, &package_cache, false, locked)?;
         let targets: Vec<_> = if let Some(name) = target.as_deref() {
-            vec![manifest.target(Some(name))?]
+            vec![(name, manifest.target(Some(name))?)]
         } else {
-            manifest.targets.values().collect()
+            manifest
+                .targets
+                .iter()
+                .map(|(name, target)| (name.as_str(), target))
+                .collect()
         };
         if targets.is_empty() {
             return Err("manifest has no targets to check; pass a source module instead".into());
         }
-        for selected in targets {
+        for (name, selected) in targets {
             let preparation = wit_bindings::prepare(&mut graph, selected)?;
             let mut project = project::Project::target(&graph, &selected.root_module)?;
             project.kind = selected.kind;
@@ -84,7 +88,7 @@ pub(crate) fn run(
                 project.settings.atomic32 = false;
             }
             project.settings.wit_identity = preparation.as_ref().map(|p| p.identity.clone());
-            if !has_named_tests_without_main(&project) {
+            if !selected.is_integration_test(name) || !has_named_tests_without_main(&project) {
                 let program = check::check(&project)?;
                 if let Some(preparation) = &preparation {
                     preparation.export_adapters(&program, &project)?;

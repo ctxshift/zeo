@@ -87,7 +87,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
     )?;
     write_new(
         &source.join("main.zeo"),
-        "use app.math as math;\nuse std;\n\nfn main() -> i32 {\n    if math.answer() != 42 { return 1; }\n    match std.console.println(\"Hello from Zeo!\") {\n        Result.Ok => { return 0; }\n        Result.Err(error) => { return 2; }\n    }\n}\n",
+        "use app.math as math;\nuse std;\n\nfn main() -> i32 {\n    if math.answer() != 42 {\n        return 1;\n    }\n    match std.console.println(\"Hello from Zeo!\") {\n        Result.Ok => { return 0; }\n        Result.Err(error) => { return 2; }\n    }\n}\n",
     )?;
     write_new(
         &math.join("answer.zeo"),
