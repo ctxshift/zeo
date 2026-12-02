@@ -8,6 +8,18 @@ Install mise and a C toolchain for the host where you will run Zeo. [Getting sta
 
 - On **Windows**, install Visual Studio C++ Build Tools with x64 MSVC and the Windows SDK. An ordinary PowerShell session works.
 - On **Linux or WSL2**, install GCC or Clang inside your Linux environment. Make it available as `cc`, or set `CC` to the compiler.
+- On **Apple Silicon macOS**, install the Xcode Command Line Tools with `xcode-select --install`.
+
+To install the compiler and language server and run a new project:
+
+```sh
+mise use -g github:ctxshift/zeo@0.2.1
+zeo init hello
+cd hello
+zeo fetch
+zeo test --locked
+zeo run --locked
+```
 
 From the root of your Zeo checkout:
 
@@ -58,7 +70,7 @@ See [CLI and packages](docs/cli-and-packages.md) for manifests and build command
 
 ## Project status
 
-The [language tour](docs/language-tour.md#implemented-source-subset) describes the implemented language. The compiler supports native [C](docs/c-interop.md) and [C++](docs/cpp-interop.md) interoperation. For WebAssembly, see the [supported component workflows](docs/wasi-components.md) and [remaining async work](docs/wasi-async-open-issues.md). Windows and Linux (including WSL2) are the current development hosts. macOS verification is pending.
+The [language tour](docs/language-tour.md#implemented-source-subset) describes the implemented language. The compiler supports native [C](docs/c-interop.md) and [C++](docs/cpp-interop.md) interoperation. For WebAssembly, see the [supported component workflows](docs/wasi-components.md) and [remaining async work](docs/wasi-async-open-issues.md). The native quickstart supports Windows x64, Linux x64, and Apple Silicon macOS.
 
 ## Contribute
 

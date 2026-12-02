@@ -97,7 +97,7 @@ impl Helper {
             threaded_dispatch: Vec::new(),
             inner_loop_depth: 0,
         };
-        emitter.statements(&function.body);
+        emitter.function_body(function);
         emitter.line("}");
         Ok(emitter.output)
     }

@@ -1,5 +1,44 @@
 use crate::common::Workspace;
 
+#[cfg(target_os = "macos")]
+#[test]
+fn exhaustive_match_returns_compile_with_apple_clang() {
+    let workspace = Workspace::new("zeo-match-return");
+    let output = workspace.program_command(
+        r"
+fn choose(value: Option<i32>) -> i32 {
+    match value {
+        Option.None => { return 1; }
+        Option.Some(n) if n == 40 => { return n; }
+        Option.Some(n) => { return n + 1; }
+    }
+}
+
+fn main() -> i32 {
+    return choose(Option.None()) + choose(Option.Some(40)) + choose(Option.Some(0));
+}
+",
+        false,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let compile = std::process::Command::new(crate::common::c_compiler())
+        .current_dir(&workspace.0)
+        .args(["-std=c11", "-Werror=return-type", "output.c", "-o"])
+        .arg(workspace.executable())
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+}
+
 #[test]
 fn if_and_else_if_expressions_with_diverging_branches() {
     let workspace = Workspace::new("zeo-programs");

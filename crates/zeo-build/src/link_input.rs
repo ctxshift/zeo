@@ -47,7 +47,7 @@ pub fn validate_and_hash(path: &Path, objects_only: bool) -> Result<ValidatedLin
     let (mut file, locked) = open_for_read(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 65_536];
-    let mut header = [0u8; 8];
+    let mut header = [0u8; 32];
     let mut header_len = 0usize;
     let mut bytes = 0u64;
 
@@ -77,10 +77,12 @@ pub fn validate_and_hash(path: &Path, objects_only: bool) -> Result<ValidatedLin
             || head.starts_with(&[0x64, 0x86])
             || head.starts_with(&[0, 0, 0xff, 0xff])
             || head.starts_with(b"BC\xc0\xde")
-            || head.starts_with(&[0xde, 0xc0, 0x17, 0x0b]))
+            || head.starts_with(&[0xde, 0xc0, 0x17, 0x0b])
+            || is_mach_object(head, bytes))
     {
         return Err(
-            "native objects must be ELF or x64 COFF objects; linker scripts are unsupported".into(),
+            "native objects must be ELF, x64 COFF, LLVM bitcode, or thin Mach-O relocatable objects; linker scripts are unsupported"
+                .into(),
         );
     }
 
@@ -95,6 +97,26 @@ pub fn validate_and_hash(path: &Path, objects_only: bool) -> Result<ValidatedLin
         #[cfg(windows)]
         _read_lock: locked.then_some(file),
     })
+}
+
+fn is_mach_object(header: &[u8], bytes: u64) -> bool {
+    const MH_OBJECT: u32 = 1;
+    let (header_size, read_u32) = match header.get(..4) {
+        Some([0xce, 0xfa, 0xed, 0xfe]) => (28, u32::from_le_bytes as fn(_) -> _),
+        Some([0xcf, 0xfa, 0xed, 0xfe]) => (32, u32::from_le_bytes as fn(_) -> _),
+        Some([0xfe, 0xed, 0xfa, 0xce]) => (28, u32::from_be_bytes as fn(_) -> _),
+        Some([0xfe, 0xed, 0xfa, 0xcf]) => (32, u32::from_be_bytes as fn(_) -> _),
+        _ => return false,
+    };
+    if header.len() < header_size {
+        return false;
+    }
+    let file_type = read_u32(header[12..16].try_into().unwrap());
+    let commands = u64::from(read_u32(header[16..20].try_into().unwrap()));
+    let command_bytes = u64::from(read_u32(header[20..24].try_into().unwrap()));
+    file_type == MH_OBJECT
+        && commands * 8 <= command_bytes
+        && header_size as u64 + command_bytes <= bytes
 }
 
 #[cfg(windows)]
@@ -219,9 +241,52 @@ mod tests {
         assert!(
             validate_and_hash(&script, false)
                 .unwrap_err()
-                .contains("ELF or x64 COFF objects")
+                .contains("linker scripts are unsupported")
         );
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn accepts_only_thin_mach_o_relocatable_headers() {
+        let dir = scratch_dir("mach-o");
+        let object = dir.join("sample.o");
+        for (magic, header_size, encode) in [
+            (
+                [0xce, 0xfa, 0xed, 0xfe],
+                28,
+                u32::to_le_bytes as fn(u32) -> [u8; 4],
+            ),
+            ([0xcf, 0xfa, 0xed, 0xfe], 32, u32::to_le_bytes),
+            ([0xfe, 0xed, 0xfa, 0xce], 28, u32::to_be_bytes),
+            ([0xfe, 0xed, 0xfa, 0xcf], 32, u32::to_be_bytes),
+        ] {
+            let mut header = vec![0; header_size];
+            header[..4].copy_from_slice(&magic);
+            header[12..16].copy_from_slice(&encode(1));
+            std::fs::write(&object, &header).unwrap();
+            let validated = validate_and_hash(&object, true).unwrap();
+            assert_eq!(validated.digest, fingerprint::bytes(&header));
+            drop(validated);
+            for file_type in [2, 6, 8] {
+                header[12..16].copy_from_slice(&encode(file_type));
+                std::fs::write(&object, &header).unwrap();
+                assert!(validate_and_hash(&object, false).is_err());
+            }
+            header[12..16].copy_from_slice(&encode(1));
+            std::fs::write(&object, &header[..header_size - 1]).unwrap();
+            assert!(validate_and_hash(&object, true).is_err());
+            header[16..20].copy_from_slice(&encode(1));
+            header[20..24].copy_from_slice(&encode(8));
+            std::fs::write(&object, &header).unwrap();
+            assert!(validate_and_hash(&object, true).is_err());
+        }
+        for magic in [[0xca, 0xfe, 0xba, 0xbe], [0xca, 0xfe, 0xba, 0xbf]] {
+            let mut header = [0; 32];
+            header[..4].copy_from_slice(&magic);
+            std::fs::write(&object, header).unwrap();
+            assert!(validate_and_hash(&object, true).is_err());
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }

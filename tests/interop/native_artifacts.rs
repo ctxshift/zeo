@@ -96,6 +96,8 @@ fn selects_and_verifies_published_host_native_assets() {
     std::fs::create_dir_all(native.join("src/native")).unwrap();
     let host = if cfg!(windows) {
         "windows-x64"
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "macos-arm64"
     } else {
         "linux-x64"
     };

@@ -364,7 +364,10 @@ are validated and SHA-256 hashed in a streaming pass directly at their paths
 before publishing if unlocked) without copying archives into scratch. Changing
 an archive's bytes invalidates the consuming executable even when its filename
 is unchanged. Failed native builds publish no successful cache entry.
-Thin archives and linker scripts are outside this explicit-input contract.
+On macOS arm64, Apple Clang's thin Mach-O relocatable objects and regular
+static archives can be supplied when linking a native executable. Universal
+Mach-O files, Mach-O executables and dynamic libraries, thin archives, and
+linker scripts are outside the explicit-input contract.
 Final executable/shared links with supplied native inputs rerun conservatively:
 object files can name additional linker dependencies, whose full closure is not
 yet modeled. Checked code and generated object reuse remain available.
@@ -373,8 +376,8 @@ MSVC uses `lib.exe` and its DLL linker; Linux uses `AR` (default `ar`) for archi
 and the C driver for shared objects. Windows exports only explicit C functions.
 Linux compilation hides native symbols and marks C exports with default
 visibility. Supplied native objects retain their own visibility settings.
-Windows x64 MSVC and Linux x64 GCC are the validated library targets; Mach-O,
-automatic runtime search-path setup, generated public headers, and a stable
+Windows x64 MSVC and Linux x64 GCC are the validated library output targets.
+Automatic runtime search-path setup, generated public headers, and a stable
 native Zeo ABI are outside this slice. See
 [MSVC import libraries](https://learn.microsoft.com/en-us/cpp/build/reference/implib-name-import-library?view=msvc-170).
 

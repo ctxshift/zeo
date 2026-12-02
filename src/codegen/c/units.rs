@@ -684,7 +684,7 @@ pub fn emit(
             let path = path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r");
             emitter.mapping = format!("#line {line} \"{path}\"\n");
             emitter.line(&format!("{} {{", types::inline_signature(function)));
-            emitter.statements(&function.body);
+            emitter.function_body(function);
             emitter.line("}");
         }
         for &id in &members {
@@ -708,7 +708,7 @@ pub fn emit(
             {
                 emitter.line("zeo_float_environment();");
             }
-            if function.task.is_some() { emitter.task_constructor(function); } else { emitter.statements(&function.body); }
+            if function.task.is_some() { emitter.task_constructor(function); } else { emitter.function_body(function); }
             emitter.line("}");
             if let Some(frame) = frames.get(&id) { emitter.output.push_str(&frame.code); }
         }

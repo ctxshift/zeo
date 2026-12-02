@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn validates_macos_arm64_native_asset_paths() {
+    for (host, asset, expected_error) in [
+        ("macos-arm64", "src/native/libuv.a", None),
+        ("macos-arm64", "src/native/shim.o", None),
+        (
+            "macos-arm64",
+            "src/native/libuv.dylib",
+            Some("unsupported extension"),
+        ),
+        (
+            "macos-arm64",
+            "src/native/shim.obj",
+            Some("unsupported extension"),
+        ),
+        ("macos-arm64", "native/libuv.a", Some("within source-root")),
+        (
+            "macos-x64",
+            "src/native/libuv.a",
+            Some("unsupported native asset host"),
+        ),
+    ] {
+        let manifest: Manifest = toml::from_str(&format!(
+            "manifest-version = 1\n[package]\nname = 'example'\nversion = '0.1.0'\nsource-root = 'src'\n[native-assets.{host}]\nlink-inputs = ['{asset}']\n"
+        ))
+        .unwrap();
+        let result = manifest.validate(None);
+        if let Some(expected_error) = expected_error {
+            assert!(result.unwrap_err().contains(expected_error));
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
+#[test]
 fn validates_and_merges_host_c_inputs() {
     let base = "manifest-version = 1\n[package]\nname = 'example'\nversion = '0.1.0'\nsource-root = 'src'\n";
     let c = r"
