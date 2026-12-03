@@ -48,13 +48,8 @@ fn initializes_standalone_project_with_compatible_std() {
     );
 
     let readme = std::fs::read_to_string(package.join("README.md")).unwrap();
-    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        assert!(readme.contains("zeo fetch --registry-url \"$REGISTRY_URL\"\n"));
-        assert!(readme.contains("`zeo fetch package.toml --registry-url \"$REGISTRY_URL\"`"));
-    } else {
-        assert!(readme.contains("zeo fetch\n"));
-        assert!(readme.contains("`zeo fetch package.toml`"));
-    }
+    assert!(readme.contains("zeo fetch\n"));
+    assert!(readme.contains("`zeo fetch package.toml`"));
     assert!(readme.contains("zeo check package.toml --target app --locked"));
 }
 

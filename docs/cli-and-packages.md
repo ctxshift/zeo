@@ -66,17 +66,17 @@ See the [supported subset and runnable example](toolchain-internals.md#experimen
 
 | Command | Purpose | Default profile |
 | --- | --- | --- |
-| `zeo init [DIRECTORY]` | Scaffold a default executable project or WASI component (`--template wasi-command\|wasi-http-command`) | — |
-| `zeo check` | Typecheck, check ownership/lifetimes, and validate modules | — |
-| `zeo lint` / `zeo fmt` | Run lint checks or format `.zeo` source files | — |
+| `zeo init [DIRECTORY]` | Scaffold a default executable project or WASI component (`--template wasi-command\|wasi-http-command`) | â€” |
+| `zeo check` | Typecheck, check ownership/lifetimes, and validate modules | â€” |
+| `zeo lint` / `zeo fmt` | Run lint checks or format `.zeo` source files | â€” |
 | `zeo test` | Compile and run unit and integration tests | `debug` |
 | `zeo build` | Compile to native binary, library, or WASI component | `iteration` |
 | `zeo run` / `zeo serve` | Build and execute a binary or WASI HTTP component | `iteration` |
 | `zeo emit-c` | Emit standalone C11 source without linking | `debug` |
-| `zeo lock` / `zeo fetch` | Resolve and cache locked source package dependencies | — |
-| `zeo setup wasm` / `zeo doctor wasm` | Install or inspect WASI 0.3 component tooling | — |
-| `zeo component inspect` | Inspect a built WASI component's imports, exports, and worlds | — |
-| `zeo env powershell` | Print PowerShell environment commands for the MSVC x64 toolchain | — |
+| `zeo lock` / `zeo fetch` | Resolve and cache locked source package dependencies | â€” |
+| `zeo setup wasm` / `zeo doctor wasm` | Install or inspect WASI 0.3 component tooling | â€” |
+| `zeo component inspect` | Inspect a built WASI component's imports, exports, and worlds | â€” |
+| `zeo env powershell` | Print PowerShell environment commands for the MSVC x64 toolchain | â€” |
 
 ## Package commands and tests
 
@@ -91,9 +91,7 @@ files. A C11 toolchain is still required for `zeo build`.
 
 On Apple Silicon macOS, install the Xcode Command Line Tools to provide
 Apple Clang. The native template pins `zeo-std` 0.2.7 for its macOS arm64
-libuv archive. Until that version is available from the first-party registry,
-fetch it from a registry that hosts the 0.2.7 and Core 0.2.4 archives with
-`zeo fetch --registry-url URL`. Windows and Linux continue to use the
+libuv archive. Fetch it with `zeo fetch`. Windows and Linux continue to use the
 published 0.2.6 pin. This macOS workflow covers native executables. The strict
 floating-point backend remains limited to x86-64 and Wasm.
 
@@ -485,8 +483,8 @@ Use `--diagnostic-format=json` for one JSON object on stderr containing a
 `diagnostics` array. Human-readable output is the default; both formats use the
 same diagnostic records. With JSON diagnostics, `--explain` writes build reasons
 to stdout so stderr remains valid JSON. Successful commands produce no diagnostic
-object. Source syntax, resolution, and type errors use `E0001`, `E0201`–`E0203`,
-and `E0301`–`E0302`; setup, filesystem, configuration, and foreign compiler errors
+object. Source syntax, resolution, and type errors use `E0001`, `E0201`â€“`E0203`,
+and `E0301`â€“`E0302`; setup, filesystem, configuration, and foreign compiler errors
 use `E9000` and retain their original details.
 
 Each source range has a path, zero-based UTF-8 `byte_start`/`byte_end` (end
