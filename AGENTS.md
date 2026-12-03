@@ -1,3 +1,11 @@
+# Release notes
+
+Write checked-in release notes and GitHub Release descriptions as changelogs.
+List the features, fixes, breaking changes, and platform or compatibility
+changes that shipped in that version. Keep installation commands, project
+quickstarts, CLI walkthroughs, and build or verification procedures in the
+README, user guides, or contributor docs.
+
 # Native toolchain and verification
 
 Use `mise run test` for the Rust and end-to-end suite. Append Cargo arguments
