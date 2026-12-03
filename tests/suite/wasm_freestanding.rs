@@ -1,7 +1,366 @@
 use crate::common;
 
+use common::Workspace;
 use common::wasi::installed_tools;
+use std::path::Path;
 use std::process::Command;
+use std::sync::OnceLock;
+use wasmi::{Engine, F32, F64, Instance, Linker, Module, Store};
+
+fn freestanding_tools_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        // Use the build's receipt validation and exercise the SDK and validator.
+        let workspace = Workspace::new("zeo-wasm-toolchain-probe");
+        let source = workspace.source("export C fn probe() -> i32 { return 0; }");
+        let output = common::zeo_bin()
+            .arg("build")
+            .arg(source)
+            .args([
+                "--platform",
+                "wasm64-freestanding",
+                "--kind",
+                "shared-library",
+                "--cache-dir",
+            ])
+            .arg(workspace.join("cache"))
+            .arg("-o")
+            .arg(workspace.join("probe.wasm"))
+            .output()
+            .unwrap();
+        if output.status.success() {
+            return true;
+        }
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        // Other build failures may be compiler regressions and should fail the test.
+        let unavailable = stderr.contains("WASI toolchain is missing")
+            || stderr.contains("invalid WASI toolchain receipt:")
+            || stderr.contains("WASI toolchain receipt has a different schema or host platform")
+            || stderr.contains("SDK differs from the recorded installation")
+            || stderr.contains("wasm-tools differs from the recorded installation")
+            || stderr.contains("set ZEO_WASM_TOOLCHAIN_DIR")
+            || stderr.contains("WASI setup supports")
+            || stderr.contains("WASI runtime or validator version differs")
+            || stderr.starts_with("error: cannot run ")
+            || stderr.contains(" --version failed");
+        assert!(
+            unavailable && std::env::var_os("ZEO_REQUIRE_WASM_TESTS").is_none(),
+            "freestanding toolchain probe failed: {stderr}"
+        );
+        eprintln!("skipping freestanding Wasm test: {}", stderr.trim());
+        false
+    })
+}
+
+fn instantiate_freestanding(
+    source: &Path,
+    platform: &str,
+    profile: &str,
+    float_mode: &str,
+    runtime_checks: &str,
+) -> (Store<()>, Instance) {
+    let out = source.with_file_name(format!(
+        "{platform}-{profile}-{float_mode}-{runtime_checks}.wasm"
+    ));
+    let built = common::zeo_bin()
+        .arg("build")
+        .arg(source)
+        .args([
+            "--platform",
+            platform,
+            "--kind",
+            "shared-library",
+            "--profile",
+            profile,
+            "--float-mode",
+            float_mode,
+            "--runtime-checks",
+            runtime_checks,
+            "-o",
+        ])
+        .arg(&out)
+        .output()
+        .unwrap();
+    let build = format!("{platform} {profile}, {float_mode} floats, checks {runtime_checks}");
+    assert!(
+        built.status.success(),
+        "{build}: {}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+
+    let engine = Engine::default();
+    let module = Module::new(&engine, std::fs::read(out).unwrap()).unwrap();
+    let imports: Vec<_> = module.imports().map(|i| (i.module(), i.name())).collect();
+    assert!(
+        imports.is_empty(),
+        "{build}: unexpected imports {imports:?}"
+    );
+    let mut store = Store::new(&engine, ());
+    let instance = Linker::new(&engine)
+        .instantiate_and_start(&mut store, &module)
+        .unwrap();
+    let memory = instance.get_memory(&store, "memory").unwrap();
+    assert_eq!(
+        memory.ty(&store).is_64(),
+        platform == "wasm64-freestanding",
+        "{build}"
+    );
+    (store, instance)
+}
+
+// A fixed seed per format and build gives each module the same raw-bit corpus.
+fn fma_random_bits(state: &mut u64) -> [u8; 8] {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    state.to_le_bytes()
+}
+
+macro_rules! check_fma {
+    ($native:ident, $wasm:ident, $quiet_bit:expr, $store:ident, $instance:ident, $export:literal, $build:expr) => {{
+        let function = $instance
+            .get_typed_func::<($wasm, $wasm, $wasm), $wasm>(&$store, $export)
+            .unwrap();
+        let mut check = |a: $native, b: $native, c: $native| {
+            let expected = a.mul_add(b, c);
+            let input = (a.to_bits(), b.to_bits(), c.to_bits());
+            let result = function
+                .call(
+                    &mut $store,
+                    (
+                        $wasm::from_bits(input.0),
+                        $wasm::from_bits(input.1),
+                        $wasm::from_bits(input.2),
+                    ),
+                )
+                .unwrap()
+                .to_bits();
+            if expected.is_nan() {
+                assert!(
+                    $native::from_bits(result).is_nan() && result & $quiet_bit != 0,
+                    "{:?} {} {input:x?}: expected quiet NaN, got {result:x}",
+                    $build,
+                    $export
+                );
+            } else {
+                assert_eq!(
+                    result,
+                    expected.to_bits(),
+                    "{:?} {} {input:x?}",
+                    $build,
+                    $export
+                );
+            }
+        };
+
+        let tiny = $native::from_bits(1);
+        let normal = $native::MIN_POSITIVE;
+        let largest_subnormal = $native::from_bits(normal.to_bits() - 1);
+        let max = $native::MAX;
+        let half_ulp = $native::EPSILON / 2.0;
+        let overflow_half_ulp = (max - max.next_down()) / 2.0;
+        let special = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            tiny,
+            -tiny,
+            normal,
+            largest_subnormal,
+            max,
+            -max,
+            $native::INFINITY,
+            $native::NEG_INFINITY,
+            $native::NAN,
+            $native::from_bits($native::INFINITY.to_bits() | 1),
+        ];
+        for a in special {
+            for b in special {
+                for c in special {
+                    check(a, b, c);
+                }
+            }
+        }
+        for (a, b, c) in [
+            (1.0 + $native::EPSILON, 1.0 - $native::EPSILON, -1.0),
+            (1.5, 2.0, -3.0),
+            (1.0, half_ulp, 1.0),
+            (1.0, 3.0 * half_ulp, 1.0),
+            (1.0 + $native::EPSILON, half_ulp, 1.0),
+            (1.0 - half_ulp, half_ulp, 1.0),
+            (1.5, 1.0 + $native::EPSILON, tiny),
+            (1.5, 1.0 + $native::EPSILON, -tiny),
+            (tiny, 0.5, 0.0),
+            (-tiny, 0.5, 0.0),
+            (tiny, 1.5, 0.0),
+            (tiny, 0.5, largest_subnormal),
+            (tiny, 0.5 - half_ulp, largest_subnormal),
+            (normal, 0.5, 0.0),
+            (1.0, max, overflow_half_ulp.next_down()),
+            (1.0, max, overflow_half_ulp),
+            (max, 2.0, -max),
+            (max, 2.0, $native::NEG_INFINITY),
+            (-max, 2.0, $native::INFINITY),
+        ] {
+            check(a, b, c);
+        }
+        let mut state = 0x9e37_79b9_7f4a_7c15;
+        let mut random = || {
+            let bytes = fma_random_bits(&mut state);
+            $native::from_le_bytes(bytes[..size_of::<$native>()].try_into().unwrap())
+        };
+        for _ in 0..10_000 {
+            check(random(), random(), random());
+        }
+    }};
+}
+
+#[test]
+fn freestanding_wasm_fma_matches_native_single_rounding() {
+    if !freestanding_tools_available() {
+        return;
+    }
+    let workspace = Workspace::new("zeo-wasm-fma");
+    let source = workspace.source(
+        r"
+        use intrinsic;
+
+        export C fn fused32(x: f32, y: f32, z: f32) -> f32 {
+            return intrinsic.num.fma(x, y, z);
+        }
+
+        export C fn fused64(x: f64, y: f64, z: f64) -> f64 {
+            return intrinsic.num.fma(x, y, z);
+        }
+        ",
+    );
+    for platform in ["wasm32-freestanding", "wasm64-freestanding"] {
+        for (profile, float_mode) in [("debug", "strict"), ("shipping", "fast")] {
+            for runtime_checks in ["on", "off"] {
+                let (mut store, instance) = instantiate_freestanding(
+                    &source,
+                    platform,
+                    profile,
+                    float_mode,
+                    runtime_checks,
+                );
+                let build = (platform, profile, float_mode, runtime_checks);
+                check_fma!(f32, F32, 1 << 22, store, instance, "fused32", build);
+                check_fma!(f64, F64, 1 << 51, store, instance, "fused64", build);
+            }
+        }
+    }
+}
+
+#[test]
+fn freestanding_wasm64_executes_cpu_engine_primitives() {
+    if !freestanding_tools_available() {
+        return;
+    }
+    let workspace = Workspace::new("zeo-wasm64-cpu");
+    let source = workspace.source(
+        r"
+        use intrinsic;
+
+        repr(C) struct Cpu {
+            word: u64,
+            registers: [u64; 2],
+        }
+
+        fn step(cpu: RawPtr<Cpu>, index: usize, value: u64, count: u32) -> u64 {
+            dispatch match count {
+                0 => {
+                    unsafe { return (*cpu).registers[index]; }
+                }
+                1 => {
+                    unsafe {
+                        (*cpu).word = intrinsic.num.wrapping_add((*cpu).word, value);
+                        const previous = (*cpu).registers[index];
+                        const doubled = intrinsic.num.wrapping_mul(previous, 2);
+                        (*cpu).registers[index] = intrinsic.num.wrapping_sub(doubled, (*cpu).word);
+                    }
+                    tail return step(cpu, index, value, 0);
+                }
+                _ => { return 0; }
+            }
+        }
+
+        export C fn execute(cpu: RawPtr<Cpu>, index: usize, value: u64) -> u64 {
+            tail return step(cpu, index, value, 1);
+        }
+
+        export C fn bitops(one: u64, zero: u64, amount: u32) -> bool {
+            const high = intrinsic.num.rotate_right(one, amount);
+            return intrinsic.num.leading_zeros(zero) == 64
+                && intrinsic.num.leading_zeros(one) == 63
+                && intrinsic.num.trailing_zeros(high) == 63
+                && intrinsic.num.count_ones(high | one) == 2
+                && intrinsic.num.byte_swap(one) == 72057594037927936
+                && intrinsic.num.rotate_left(high, amount) == one
+                && intrinsic.num.wrapping_shl(one, 63) == high
+                && intrinsic.num.wrapping_shr(high, 63) == one;
+        }
+
+        export C fn unsigned_product(index: u64, amount: u32) -> u64 {
+            const limb = intrinsic.num.assert_exact(u128, index);
+            const magnitude = (limb << 64) | limb;
+            const product = intrinsic.num.wrapping_mul(magnitude, magnitude);
+            return intrinsic.num.truncate(u64, product >> amount);
+        }
+
+        export C fn signed_product(index: i64, amount: u32) -> i64 {
+            const limb = intrinsic.num.assert_exact(i128, index);
+            const magnitude = (limb << 64) | limb;
+            const product = intrinsic.num.wrapping_mul(magnitude, -3);
+            return intrinsic.num.truncate(i64, product >> amount);
+        }
+        ",
+    );
+    for runtime_checks in ["on", "off"] {
+        let (mut store, instance) = instantiate_freestanding(
+            &source,
+            "wasm64-freestanding",
+            "debug",
+            "strict",
+            runtime_checks,
+        );
+        let memory = instance.get_memory(&store, "memory").unwrap();
+        let address = memory.data_size(&store);
+        memory.grow(&mut store, 1).unwrap();
+        let input = [u64::MAX, 7, 21].map(u64::to_le_bytes).concat();
+        memory.write(&mut store, address, &input).unwrap();
+        let execute = instance
+            .get_typed_func::<(u64, u64, u64), u64>(&store, "execute")
+            .unwrap();
+        assert_eq!(
+            execute.call(&mut store, (address as u64, 1, 1)).unwrap(),
+            42,
+            "checks {runtime_checks}"
+        );
+        let mut output = [0; 24];
+        memory.read(&store, address, &mut output).unwrap();
+        assert_eq!(
+            output.as_slice(),
+            [0_u64, 7, 42].map(u64::to_le_bytes).concat(),
+            "checks {runtime_checks}"
+        );
+
+        let bitops = instance
+            .get_typed_func::<(u64, u64, u32), i32>(&store, "bitops")
+            .unwrap();
+        assert_eq!(bitops.call(&mut store, (1, 0, 1)).unwrap(), 1);
+        let unsigned_product = instance
+            .get_typed_func::<(u64, u32), u64>(&store, "unsigned_product")
+            .unwrap();
+        assert_eq!(unsigned_product.call(&mut store, (3, 64)).unwrap(), 18);
+        let signed_product = instance
+            .get_typed_func::<(i64, u32), i64>(&store, "signed_product")
+            .unwrap();
+        assert_eq!(signed_product.call(&mut store, (3, 64)).unwrap(), -10);
+    }
+}
 
 #[test]
 fn freestanding_wasm_emit_c_maps_exports_imports_and_pointer_width() {
