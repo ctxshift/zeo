@@ -16,7 +16,7 @@ impl Lowerer<'_> {
         let Type::Integer(int) = start.ty else {
             return Err("expected integer loop index".into());
         };
-        let repr = layout(self.types, start.ty)?.ok_or("void loop index")?;
+        let repr = layout(self.arch, self.types, start.ty)?.ok_or("void loop index")?;
         let wide = repr == ValType::I64;
         let iter = self.save(start, repr)?;
         let limit = self.save(end, repr)?;
@@ -70,7 +70,7 @@ impl Lowerer<'_> {
             // The tail is a value even if a deferred statement mutates its source.
             if target.is_some()
                 && !cleanup.is_empty()
-                && super::memory::by_address(self.types, tail.ty)
+                && super::memory::by_address(self.arch, self.types, tail.ty)
             {
                 let snapshot = self.reserve(tail.ty)?;
                 self.frame_address(snapshot)?;
@@ -97,7 +97,7 @@ impl Lowerer<'_> {
         ty: Type,
         diverges: bool,
     ) -> Result<(), String> {
-        let target = layout(self.types, ty)?
+        let target = layout(self.arch, self.types, ty)?
             .map(|repr| self.temp(repr))
             .transpose()?;
         self.expr(test)?;
@@ -123,16 +123,13 @@ impl Lowerer<'_> {
         tag: usize,
         payload: Option<&Expression>,
     ) -> Result<(), String> {
-        if !super::super::packed_variant(self.types, ty) {
+        if !super::super::packed_variant(self.arch, self.types, ty) {
             let slot = self.reserve(ty)?;
             self.frame_address(slot)?;
             self.push(I::I32Const(index(tag)?.cast_signed()));
             self.push(I::I32Store(memory::memarg(0)));
-            let offset = memory::variant_payload_offset(self.types, ty)?;
-            self.frame_address(
-                slot.checked_add(offset)
-                    .ok_or("enum frame offset overflow")?,
-            )?;
+            let offset = memory::variant_payload_offset(self.arch, self.types, ty)?;
+            self.frame_address_with_offset(slot, offset)?;
             if let Some(payload) = payload {
                 self.expr(payload)?;
                 self.store_value(payload.ty)?;
@@ -166,7 +163,7 @@ impl Lowerer<'_> {
 
     pub(super) fn variant_tag(&mut self, subject: u32, ty: Type) {
         self.push(I::LocalGet(subject));
-        if super::super::packed_variant(self.types, ty) {
+        if super::super::packed_variant(self.arch, self.types, ty) {
             self.high_word();
         } else {
             self.push(I::I32Load(memory::memarg(0)));
@@ -181,13 +178,14 @@ impl Lowerer<'_> {
         field_ty: Type,
     ) -> Result<(), String> {
         self.push(I::LocalGet(subject));
-        if super::super::packed_variant(self.types, ty) {
+        if super::super::packed_variant(self.arch, self.types, ty) {
             self.push(I::I32WrapI64);
         } else {
-            self.push(I::I32Const(
-                memory::variant_payload_offset(self.types, ty)?.cast_signed(),
-            ));
-            self.push(I::I32Add);
+            self.push(
+                self.arch
+                    .ptr_const(memory::variant_payload_offset(self.arch, self.types, ty)?),
+            );
+            self.push(self.arch.ptr_add());
             self.load_value(field_ty)?;
         }
         Ok(())
@@ -214,10 +212,10 @@ impl Lowerer<'_> {
             self.push(I::I32Const(tag));
             self.push(I::I32Store(memory::memarg(0)));
             self.push(I::LocalGet(0));
-            self.push(I::I32Const(
-                memory::variant_payload_offset(self.types, result)?.cast_signed(),
-            ));
-            self.push(I::I32Add);
+            self.push(self.arch.ptr_const(memory::variant_payload_offset(
+                self.arch, self.types, result,
+            )?));
+            self.push(self.arch.ptr_add());
             if let Some(t) = payload {
                 self.single_payload(subject, value.ty, t)?;
                 self.store_value(t)?;
@@ -302,10 +300,10 @@ impl Lowerer<'_> {
         ty: Type,
         diverges: bool,
     ) -> Result<(), String> {
-        let repr = layout(self.types, value.ty)?.ok_or("void direct-wasm match")?;
-        let packed = super::super::packed_variant(self.types, value.ty);
+        let repr = layout(self.arch, self.types, value.ty)?.ok_or("void direct-wasm match")?;
+        let packed = super::super::packed_variant(self.arch, self.types, value.ty);
         let subject = self.snapshot(value)?;
-        let target = layout(self.types, ty)?
+        let target = layout(self.arch, self.types, ty)?
             .map(|repr| self.temp(repr))
             .transpose()?;
         self.push(I::Block(BlockType::Empty));
@@ -348,10 +346,12 @@ impl Lowerer<'_> {
                         .and_then(|tag| variants.get(tag))
                         .and_then(|v| v.payload)
                         .ok_or("expected enum payload")?;
-                    let offset = memory::variant_payload_offset(self.types, value.ty)?
-                        .checked_add(memory::field_offset(self.types, payload, *field)?)
+                    let offset = memory::variant_payload_offset(self.arch, self.types, value.ty)?
+                        .checked_add(memory::field_offset(
+                            self.arch, self.types, payload, *field,
+                        )?)
                         .ok_or("enum binding offset overflow")?;
-                    let copy = if memory::by_address(self.types, *ty) {
+                    let copy = if memory::by_address(self.arch, self.types, *ty) {
                         Some(self.reserve(*ty)?)
                     } else {
                         None
@@ -360,8 +360,8 @@ impl Lowerer<'_> {
                         self.frame_address(copy)?;
                     }
                     self.push(I::LocalGet(subject));
-                    self.push(I::I32Const(offset.cast_signed()));
-                    self.push(I::I32Add);
+                    self.push(self.arch.ptr_const(offset));
+                    self.push(self.arch.ptr_add());
                     self.load_value(*ty)?;
                     if let Some(copy) = copy {
                         self.store_value(*ty)?;

@@ -182,6 +182,7 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
     let mut kind = None;
     let mut platform = None;
     let mut direct_wasm = false;
+    let mut emit_object = false;
     let mut link_inputs = Vec::new();
     let mut profile_name = String::from("debug");
     let mut runtime_checks = None;
@@ -210,6 +211,8 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             kind = Some(config::ArtifactKind::parse(
                 args[index].to_str().ok_or("artifact kind must be UTF-8")?,
             )?);
+        } else if args[index] == "--emit-object" {
+            emit_object = true;
         } else if args[index] == "--backend" && index + 1 < args.len() {
             if args[0] != "build" {
                 return Err("--backend is only supported by build".into());
@@ -316,6 +319,9 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             .into());
         }
         index += 1;
+    }
+    if emit_object && !direct_wasm {
+        return Err("--emit-object requires zeo build --backend direct-wasm".into());
     }
     if single_threaded {
         if args.iter().any(|arg| arg == "--target-atomics") && comptime.atomic32 {
@@ -630,19 +636,26 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
     }
     if direct_wasm {
         let _phase = metrics::phase("emit_direct_wasm");
-        if !native_sources.is_empty() {
-            let object =
-                crate::codegen::direct_wasm::emit_object(&program, profile.runtime_checks)?;
+        let platform = project.settings.platform;
+        if emit_object && !native_sources.is_empty() {
+            return Err("--emit-object does not support native sources (wasi-sources)".into());
+        }
+        let bytes = if emit_object {
+            crate::codegen::direct_wasm::emit_object(&program, profile.runtime_checks, platform)?
+                .bytes
+        } else if !native_sources.is_empty() {
             wasm_backend::build_direct_mixed(
-                &object,
+                &program,
+                platform,
                 &native_sources,
                 output,
                 &profile,
                 cache.as_ref().expect("manifest sources have a build cache"),
             )?;
             return Ok(());
-        }
-        let bytes = crate::codegen::direct_wasm::emit(&program, profile.runtime_checks)?;
+        } else {
+            crate::codegen::direct_wasm::emit(&program, profile.runtime_checks, platform)?
+        };
         if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }

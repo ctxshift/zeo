@@ -1,10 +1,11 @@
-//! First-fit allocator for freestanding wasm32 linear memory.
+//! First-fit allocator for freestanding Wasm linear memory.
 //!
 //! Each owned region starts on a fresh Wasm page. The singly linked list stays
 //! in address order even if the host or a foreign allocator also grows memory.
-//! A block stores its payload length, free flag, and successor in a 16-byte
+//! A block stores its payload length, free flag, and successor in an aligned
 //! header. Payloads and headers both have 16-byte alignment.
-use wasm_encoder::{BlockType, Function, Instruction as I, MemArg, ValType};
+use super::Arch;
+use wasm_encoder::{BlockType, Function, Instruction as I, MemArg};
 
 const HEADER: i32 = 16;
 
@@ -24,7 +25,7 @@ fn emit(code: &mut Function, instructions: &[I<'_>]) {
 
 /// Allocate `size` bytes using the list rooted at `*head_addr`. Return zero
 /// when the request cannot fit, including a failed `memory.grow`.
-pub(super) fn alloc() -> Function {
+pub(super) fn alloc(arch: Arch) -> Function {
     const SIZE: u32 = 0;
     const LINK: u32 = 1; // Initially head_addr, then &previous.next.
     const BLOCK: u32 = 2;
@@ -32,30 +33,36 @@ pub(super) fn alloc() -> Function {
     const CAPACITY: u32 = 4;
     const PAGES: u32 = 5;
     const REMAINDER: u32 = 6;
-    let mut f = Function::new([(5, ValType::I32)]);
+    let header = if arch == Arch::Wasm64 { 32 } else { HEADER };
+    let mut f = Function::new([(5, arch.ptr_val_type())]);
     // Leave room for alignment rounding and a header; zero-sized allocations
     // still have distinct, aligned addresses and may be released.
     emit(
         &mut f,
         &[
             I::LocalGet(SIZE),
-            I::I32Const(-32),
-            I::I32GtU,
+            arch.ptr_const(i64::from(-header - 16).cast_unsigned()),
+            arch.ptr_gt_u(),
             I::If(BlockType::Empty),
-            I::I32Const(0),
+            arch.ptr_const(0u32),
             I::Return,
             I::End,
             I::LocalGet(SIZE),
-            I::I32Eqz,
+            arch.ptr_eqz(),
+            if arch == Arch::Wasm64 {
+                I::I64ExtendI32U
+            } else {
+                I::Nop
+            },
             I::LocalGet(SIZE),
-            I::I32Add,
-            I::I32Const(15),
-            I::I32Add,
-            I::I32Const(-16),
-            I::I32And,
+            arch.ptr_add(),
+            arch.ptr_const(i64::from(15).cast_unsigned()),
+            arch.ptr_add(),
+            arch.ptr_const(i64::from(-16).cast_unsigned()),
+            arch.ptr_and(),
             I::LocalSet(SIZE),
             I::LocalGet(LINK),
-            I::I32Load(field(0)),
+            arch.ptr_load(field(0)),
             I::LocalSet(BLOCK),
             I::Loop(BlockType::Empty),
         ],
@@ -66,44 +73,44 @@ pub(super) fn alloc() -> Function {
         &mut f,
         &[
             I::LocalGet(BLOCK),
-            I::I32Eqz,
+            arch.ptr_eqz(),
             I::If(BlockType::Empty),
             I::LocalGet(SIZE),
-            I::I32Const(HEADER - 1),
-            I::I32Add,
-            I::I32Const(16),
-            I::I32ShrU,
-            I::I32Const(1),
-            I::I32Add,
+            arch.ptr_const(i64::from(header - 1).cast_unsigned()),
+            arch.ptr_add(),
+            arch.ptr_const(i64::from(16).cast_unsigned()),
+            arch.ptr_shr_u(),
+            arch.ptr_const(1u32),
+            arch.ptr_add(),
             I::LocalTee(PAGES),
             I::MemoryGrow(0),
             I::LocalTee(BLOCK),
-            I::I32Const(-1),
-            I::I32Eq,
+            arch.ptr_const(i64::from(-1).cast_unsigned()),
+            arch.ptr_eq(),
             I::If(BlockType::Empty),
-            I::I32Const(0),
+            arch.ptr_const(0u32),
             I::Return,
             I::End,
             I::LocalGet(BLOCK),
-            I::I32Const(16),
-            I::I32Shl,
+            arch.ptr_const(i64::from(16).cast_unsigned()),
+            arch.ptr_shl(),
             I::LocalSet(BLOCK),
             I::LocalGet(LINK),
             I::LocalGet(BLOCK),
-            I::I32Store(field(0)),
+            arch.ptr_store(field(0)),
             I::LocalGet(BLOCK),
             I::LocalGet(PAGES),
-            I::I32Const(16),
-            I::I32Shl,
-            I::I32Const(HEADER),
-            I::I32Sub,
-            I::I32Store(field(0)),
+            arch.ptr_const(i64::from(16).cast_unsigned()),
+            arch.ptr_shl(),
+            arch.ptr_const(i64::from(header).cast_unsigned()),
+            arch.ptr_sub(),
+            arch.ptr_store(field(0)),
             I::LocalGet(BLOCK),
             I::I32Const(1),
-            I::I32Store(field(4)),
+            I::I32Store(field(u64::from(arch.ptr_bytes()))),
             I::End,
             I::LocalGet(BLOCK),
-            I::I32Load(field(4)),
+            I::I32Load(field(u64::from(arch.ptr_bytes()))),
             I::If(BlockType::Empty),
         ],
     );
@@ -115,37 +122,37 @@ pub(super) fn alloc() -> Function {
             I::Block(BlockType::Empty),
             I::Loop(BlockType::Empty),
             I::LocalGet(BLOCK),
-            I::I32Load(field(0)),
+            arch.ptr_load(field(0)),
             I::LocalSet(CAPACITY),
             I::LocalGet(BLOCK),
-            I::I32Load(field(8)),
+            arch.ptr_load(field(u64::from(2 * arch.ptr_bytes()))),
             I::LocalTee(NEXT),
-            I::I32Eqz,
+            arch.ptr_eqz(),
             I::BrIf(1),
             I::LocalGet(NEXT),
-            I::I32Load(field(4)),
+            I::I32Load(field(u64::from(arch.ptr_bytes()))),
             I::I32Eqz,
             I::BrIf(1),
             I::LocalGet(BLOCK),
             I::LocalGet(CAPACITY),
-            I::I32Add,
-            I::I32Const(HEADER),
-            I::I32Add,
+            arch.ptr_add(),
+            arch.ptr_const(i64::from(header).cast_unsigned()),
+            arch.ptr_add(),
             I::LocalGet(NEXT),
-            I::I32Ne,
+            arch.ptr_ne(),
             I::BrIf(1),
             I::LocalGet(BLOCK),
             I::LocalGet(CAPACITY),
-            I::I32Const(HEADER),
-            I::I32Add,
+            arch.ptr_const(i64::from(header).cast_unsigned()),
+            arch.ptr_add(),
             I::LocalGet(NEXT),
-            I::I32Load(field(0)),
-            I::I32Add,
-            I::I32Store(field(0)),
+            arch.ptr_load(field(0)),
+            arch.ptr_add(),
+            arch.ptr_store(field(0)),
             I::LocalGet(BLOCK),
             I::LocalGet(NEXT),
-            I::I32Load(field(8)),
-            I::I32Store(field(8)),
+            arch.ptr_load(field(u64::from(2 * arch.ptr_bytes()))),
+            arch.ptr_store(field(u64::from(2 * arch.ptr_bytes()))),
             I::Br(0),
             I::End,
             I::End,
@@ -157,28 +164,28 @@ pub(super) fn alloc() -> Function {
         &[
             I::LocalGet(CAPACITY),
             I::LocalGet(SIZE),
-            I::I32GeU,
+            arch.ptr_ge_u(),
             I::If(BlockType::Empty),
         ],
     );
-    split(&mut f, BLOCK, SIZE, CAPACITY, REMAINDER);
+    split(&mut f, arch, header, BLOCK, SIZE, CAPACITY, REMAINDER);
     emit(
         &mut f,
         &[
             I::LocalGet(BLOCK),
             I::I32Const(0),
-            I::I32Store(field(4)),
+            I::I32Store(field(u64::from(arch.ptr_bytes()))),
             I::LocalGet(BLOCK),
-            I::I32Const(HEADER),
-            I::I32Add,
+            arch.ptr_const(i64::from(header).cast_unsigned()),
+            arch.ptr_add(),
             I::Return,
             I::End,
             I::End,
             I::LocalGet(BLOCK),
-            I::I32Const(8),
-            I::I32Add,
+            arch.ptr_const(2 * arch.ptr_bytes()),
+            arch.ptr_add(),
             I::LocalTee(LINK),
-            I::I32Load(field(0)),
+            arch.ptr_load(field(0)),
             I::LocalSet(BLOCK),
             I::Br(0),
             I::End,
@@ -189,42 +196,50 @@ pub(super) fn alloc() -> Function {
     f
 }
 
-fn split(f: &mut Function, block: u32, size: u32, capacity: u32, remainder: u32) {
+fn split(
+    f: &mut Function,
+    arch: Arch,
+    header: i32,
+    block: u32,
+    size: u32,
+    capacity: u32,
+    remainder: u32,
+) {
     emit(
         f,
         &[
             I::LocalGet(capacity),
             I::LocalGet(size),
-            I::I32Sub,
-            I::I32Const(HEADER + 16),
-            I::I32GeU,
+            arch.ptr_sub(),
+            arch.ptr_const(i64::from(header + 16).cast_unsigned()),
+            arch.ptr_ge_u(),
             I::If(BlockType::Empty),
             I::LocalGet(block),
-            I::I32Const(HEADER),
-            I::I32Add,
+            arch.ptr_const(i64::from(header).cast_unsigned()),
+            arch.ptr_add(),
             I::LocalGet(size),
-            I::I32Add,
+            arch.ptr_add(),
             I::LocalSet(remainder),
             I::LocalGet(remainder),
             I::LocalGet(capacity),
             I::LocalGet(size),
-            I::I32Sub,
-            I::I32Const(HEADER),
-            I::I32Sub,
-            I::I32Store(field(0)),
+            arch.ptr_sub(),
+            arch.ptr_const(i64::from(header).cast_unsigned()),
+            arch.ptr_sub(),
+            arch.ptr_store(field(0)),
             I::LocalGet(remainder),
             I::I32Const(1),
-            I::I32Store(field(4)),
+            I::I32Store(field(u64::from(arch.ptr_bytes()))),
             I::LocalGet(remainder),
             I::LocalGet(block),
-            I::I32Load(field(8)),
-            I::I32Store(field(8)),
+            arch.ptr_load(field(u64::from(2 * arch.ptr_bytes()))),
+            arch.ptr_store(field(u64::from(2 * arch.ptr_bytes()))),
             I::LocalGet(block),
             I::LocalGet(remainder),
-            I::I32Store(field(8)),
+            arch.ptr_store(field(u64::from(2 * arch.ptr_bytes()))),
             I::LocalGet(block),
             I::LocalGet(size),
-            I::I32Store(field(0)),
+            arch.ptr_store(field(0)),
             I::End,
         ],
     );
@@ -232,106 +247,115 @@ fn split(f: &mut Function, block: u32, size: u32, capacity: u32, remainder: u32)
 
 /// Resize a live block without moving it. Probe contiguous free successors before
 /// updating any list links, so a failed request leaves their storage available.
-pub(super) fn resize_in_place() -> Function {
+pub(super) fn resize_in_place(arch: Arch) -> Function {
     const BLOCK: u32 = 0; // parameter starts as the data pointer
     const SIZE: u32 = 1;
     const CAPACITY: u32 = 2;
     const CURSOR: u32 = 3;
     const NEXT: u32 = 4;
     const REMAINDER: u32 = 5;
-    let mut f = Function::new([(4, ValType::I32)]);
+    let header = if arch == Arch::Wasm64 { 32 } else { HEADER };
+    let mut f = Function::new([(4, arch.ptr_val_type())]);
     emit(
         &mut f,
         &[
             I::LocalGet(SIZE),
-            I::I32Const(-32),
-            I::I32GtU,
+            arch.ptr_const(i64::from(-header - 16).cast_unsigned()),
+            arch.ptr_gt_u(),
             I::If(BlockType::Empty),
             I::I32Const(0),
             I::Return,
             I::End,
             I::LocalGet(SIZE),
-            I::I32Eqz,
+            arch.ptr_eqz(),
+            if arch == Arch::Wasm64 {
+                I::I64ExtendI32U
+            } else {
+                I::Nop
+            },
             I::LocalGet(SIZE),
-            I::I32Add,
-            I::I32Const(15),
-            I::I32Add,
-            I::I32Const(-16),
-            I::I32And,
+            arch.ptr_add(),
+            arch.ptr_const(i64::from(15).cast_unsigned()),
+            arch.ptr_add(),
+            arch.ptr_const(i64::from(-16).cast_unsigned()),
+            arch.ptr_and(),
             I::LocalSet(SIZE),
             I::LocalGet(BLOCK),
-            I::I32Const(HEADER),
-            I::I32Sub,
+            arch.ptr_const(i64::from(header).cast_unsigned()),
+            arch.ptr_sub(),
             I::LocalTee(BLOCK),
             I::LocalTee(CURSOR),
-            I::I32Load(field(0)),
+            arch.ptr_load(field(0)),
             I::LocalSet(CAPACITY),
             I::Block(BlockType::Empty),
             I::Loop(BlockType::Empty),
             I::LocalGet(CAPACITY),
             I::LocalGet(SIZE),
-            I::I32GeU,
+            arch.ptr_ge_u(),
             I::BrIf(1),
             I::LocalGet(CURSOR),
-            I::I32Load(field(8)),
+            arch.ptr_load(field(u64::from(2 * arch.ptr_bytes()))),
             I::LocalTee(NEXT),
-            I::I32Eqz,
+            arch.ptr_eqz(),
             I::If(BlockType::Empty),
             I::I32Const(0),
             I::Return,
             I::End,
             I::LocalGet(NEXT),
-            I::I32Load(field(4)),
+            I::I32Load(field(u64::from(arch.ptr_bytes()))),
             I::I32Eqz,
             I::LocalGet(BLOCK),
             I::LocalGet(CAPACITY),
-            I::I32Add,
-            I::I32Const(HEADER),
-            I::I32Add,
+            arch.ptr_add(),
+            arch.ptr_const(i64::from(header).cast_unsigned()),
+            arch.ptr_add(),
             I::LocalGet(NEXT),
-            I::I32Ne,
+            arch.ptr_ne(),
             I::I32Or,
             I::If(BlockType::Empty),
             I::I32Const(0),
             I::Return,
             I::End,
             I::LocalGet(CAPACITY),
-            I::I32Const(HEADER),
-            I::I32Add,
+            arch.ptr_const(i64::from(header).cast_unsigned()),
+            arch.ptr_add(),
             I::LocalGet(NEXT),
             I::LocalTee(CURSOR),
-            I::I32Load(field(0)),
-            I::I32Add,
+            arch.ptr_load(field(0)),
+            arch.ptr_add(),
             I::LocalSet(CAPACITY),
             I::Br(0),
             I::End,
             I::End,
             I::LocalGet(BLOCK),
             I::LocalGet(CURSOR),
-            I::I32Load(field(8)),
-            I::I32Store(field(8)),
+            arch.ptr_load(field(u64::from(2 * arch.ptr_bytes()))),
+            arch.ptr_store(field(u64::from(2 * arch.ptr_bytes()))),
             I::LocalGet(BLOCK),
             I::LocalGet(CAPACITY),
-            I::I32Store(field(0)),
+            arch.ptr_store(field(0)),
         ],
     );
-    split(&mut f, BLOCK, SIZE, CAPACITY, REMAINDER);
+    split(&mut f, arch, header, BLOCK, SIZE, CAPACITY, REMAINDER);
     emit(&mut f, &[I::I32Const(1), I::End]);
     f
 }
 
-pub(super) fn free() -> Function {
+pub(super) fn free(arch: Arch) -> Function {
+    let header = if arch == Arch::Wasm64 { 32 } else { HEADER };
     let mut f = Function::new([]);
     emit(
         &mut f,
         &[
             I::LocalGet(0),
+            arch.ptr_eqz(),
+            I::I32Eqz,
             I::If(BlockType::Empty),
             I::LocalGet(0),
-            I::I32Const(HEADER),
-            I::I32Sub,
+            arch.ptr_const(i64::from(header).cast_unsigned()),
+            arch.ptr_sub(),
             I::I32Const(1),
-            I::I32Store(field(4)),
+            I::I32Store(field(u64::from(arch.ptr_bytes()))),
             I::End,
             I::End,
         ],
@@ -342,6 +366,7 @@ pub(super) fn free() -> Function {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wasm_encoder::ValType;
     use wasm_encoder::{
         CodeSection, ExportKind, ExportSection, FunctionSection, MemorySection, MemoryType, Module,
         TypeSection,
@@ -371,9 +396,9 @@ mod tests {
             .export("resize", ExportKind::Func, 2)
             .export("memory", ExportKind::Memory, 0);
         let mut code = CodeSection::new();
-        code.function(&alloc())
-            .function(&free())
-            .function(&resize_in_place());
+        code.function(&alloc(Arch::Wasm32))
+            .function(&free(Arch::Wasm32))
+            .function(&resize_in_place(Arch::Wasm32));
         let mut module = Module::new();
         module
             .section(&types)

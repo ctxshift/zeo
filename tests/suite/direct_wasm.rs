@@ -5,6 +5,7 @@ mod control;
 mod memory;
 mod numeric;
 mod vector;
+mod wasm64;
 
 const SCALAR: &str = include_str!("../fixtures/direct_wasm_scalar.zeo");
 
@@ -99,17 +100,6 @@ fn direct_wasm_scalar_needs_no_sdk() {
     );
     assert!(!rejected.status.success());
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("direct-wasm"));
-    let callback = build(
-        &workspace,
-        "use intrinsic; export C fn probe() -> i32 { _ = intrinsic.ffi.callback_null(Callback<i32>); return 0; }",
-        "direct-wasm",
-        true,
-    );
-    assert!(!callback.status.success());
-    assert!(
-        String::from_utf8_lossy(&callback.stderr)
-            .contains("direct-wasm does not support type C callback")
-    );
     assert_eq!(
         std::fs::read(workspace.0.join("output.wasm")).unwrap(),
         bytes
@@ -246,12 +236,7 @@ fn direct_wasm_rejects_other_targets_and_native_link_inputs() {
     ws.write_file("lib.zeo", SCALAR);
     ws.write_file("foreign.o", "unused");
     for (platform, options, expected) in [
-        ("host", &[][..], "wasm32-freestanding shared-library"),
-        (
-            "wasm64-freestanding",
-            &[][..],
-            "wasm32-freestanding shared-library",
-        ),
+        ("host", &[][..], "freestanding shared-library"),
         (
             "wasm32-freestanding",
             &["--link-input", "foreign.o"][..],

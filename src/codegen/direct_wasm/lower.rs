@@ -6,7 +6,7 @@ mod scalar;
 mod text;
 mod vector_alloc;
 mod vector_ops;
-use super::{Literals, index, layout};
+use super::{Arch, Literals, RelocRef, index, layout};
 use crate::aggregate::Types;
 use crate::check::{Expression, ExpressionKind as E, Function, Statement as S, Type};
 use crate::memory::Operation as Mem;
@@ -19,14 +19,16 @@ pub(super) use memory::pointer;
 pub(super) struct Body {
     pub locals: Vec<ValType>,
     pub instructions: Vec<I<'static>>,
-    /// Instructions that need a literal or static address during relocation.
-    pub data_refs: BTreeMap<usize, super::DataRef>,
+    pub relocs: BTreeMap<usize, RelocRef>,
 }
 
 struct Lowerer<'a> {
+    arch: Arch,
     types: &'a Types,
+    functions: &'a [Function],
     literals: &'a mut Literals,
     checks: bool,
+    emit_atomics: bool,
     parameters: u32,
     bindings: BTreeMap<usize, u32>,
     slot_types: BTreeMap<u32, Type>,
@@ -38,14 +40,27 @@ struct Lowerer<'a> {
 }
 
 impl Body {
+    pub fn with_locals(locals: Vec<ValType>) -> Self {
+        Self {
+            locals,
+            instructions: Vec::new(),
+            relocs: BTreeMap::new(),
+        }
+    }
+
     pub fn lower(
         f: &Function,
-        types: &Types,
+        program: &super::Program,
+        arch: Arch,
         literals: &mut Literals,
         checks: bool,
+        emit_atomics: bool,
     ) -> Result<Self, String> {
-        let sret = memory::by_address(types, f.result);
+        let types = &program.types;
+        let sret = memory::by_address(arch, types, f.result);
         let mut lower = Lowerer {
+            arch,
+            functions: &program.functions,
             sret,
             depth: 0,
             loops: vec![],
@@ -54,25 +69,29 @@ impl Body {
             types,
             literals,
             checks,
+            emit_atomics,
             parameters: index(f.parameters.len() + usize::from(sret))?,
             bindings: BTreeMap::new(),
-            body: Self {
-                locals: vec![],
-                instructions: vec![],
-                data_refs: BTreeMap::new(),
-            },
+            body: Self::with_locals(Vec::new()),
         };
         for (i, (id, ty)) in f.parameters.iter().enumerate() {
             let slot = index(i + usize::from(sret))?;
             lower.bindings.insert(*id, slot);
             lower.slot_types.insert(slot, *ty);
-            if f.boundary == Some(crate::syntax::Boundary::Export)
-                && let Type::Integer(ty) = ty
-                && ty.bits < 32
-            {
-                lower.push(I::LocalGet(slot));
-                lower.normalize(*ty);
-                lower.push(I::LocalSet(slot));
+            if f.boundary == Some(crate::syntax::Boundary::Export) {
+                match ty {
+                    Type::Bool => {
+                        lower.push(I::LocalGet(slot));
+                        lower.normalize_bool();
+                        lower.push(I::LocalSet(slot));
+                    }
+                    Type::Integer(ty) if ty.bits < 32 => {
+                        lower.push(I::LocalGet(slot));
+                        lower.normalize(*ty);
+                        lower.push(I::LocalSet(slot));
+                    }
+                    _ => {}
+                }
             }
         }
         lower.statements(&f.body)?;
@@ -105,7 +124,8 @@ impl Lowerer<'_> {
     }
 
     fn bind(&mut self, id: usize, ty: Type) -> Result<u32, String> {
-        let repr = layout(self.types, ty)?.ok_or("direct-wasm cannot store a void local")?;
+        let repr =
+            layout(self.arch, self.types, ty)?.ok_or("direct-wasm cannot store a void local")?;
         let slot = self.temp(repr)?;
         self.bindings.insert(id, slot);
         self.slot_types.insert(slot, ty);
@@ -264,12 +284,13 @@ impl Lowerer<'_> {
     }
 
     fn expr(&mut self, expr: &Expression) -> Result<(), String> {
-        layout(self.types, expr.ty)?;
+        layout(self.arch, self.types, expr.ty)?;
         match &expr.kind {
-            E::PointerSentinel(address) => {
-                let [a, b, c, d, ..] = address.to_le_bytes();
-                self.push(I::I32Const(i32::from_le_bytes([a, b, c, d])));
+            E::PointerSentinel(address) => self.push(self.arch.ptr_const(*address)),
+            E::FunctionPointer(id) => {
+                self.relocate(RelocRef::FuncPtr(*id), self.arch.ptr_const(0u32));
             }
+            E::CallbackCall { callee, arguments } => self.callback(callee, arguments, expr.ty)?,
             E::Local(id) => self.push(I::LocalGet(self.slot(*id)?)),
             E::Integer(n) => self.integer_literal(expr.ty, n)?,
             E::Float(bits) => self.float_literal(expr.ty, *bits)?,
@@ -278,6 +299,10 @@ impl Lowerer<'_> {
                 self.call(*id, args, expr.ty)?;
                 if let Type::Integer(ty) = expr.ty {
                     self.normalize(ty);
+                } else if expr.ty == Type::Bool
+                    && self.functions[*id].boundary == Some(crate::syntax::Boundary::Import)
+                {
+                    self.normalize_bool();
                 }
             }
             E::Aggregate(fields) => self.aggregate(expr.ty, fields)?,
@@ -301,11 +326,11 @@ impl Lowerer<'_> {
                 self.load_value(expr.ty)?;
             }
             E::String(bytes) => {
-                self.literal_slice(bytes)?;
+                self.literal_slice(bytes, expr.ty)?;
             }
             E::Assign(place, value) => {
                 if let E::Local(id) = place.kind
-                    && !memory::by_address(self.types, place.ty)
+                    && !memory::by_address(self.arch, self.types, place.ty)
                 {
                     self.expr(value)?;
                     self.push(I::LocalSet(self.slot(id)?));
@@ -321,7 +346,8 @@ impl Lowerer<'_> {
                 self.scalar_binary_value(op, left.ty, right)?;
             }
             E::CompoundAssign(op, place, rhs) => {
-                let repr = layout(self.types, rhs.ty)?.ok_or("void in direct-wasm assignment")?;
+                let repr = layout(self.arch, self.types, rhs.ty)?
+                    .ok_or("void in direct-wasm assignment")?;
                 let value = self.save(rhs, repr)?;
                 if let E::Local(id) = place.kind {
                     self.push(I::LocalGet(self.slot(id)?));
@@ -329,7 +355,7 @@ impl Lowerer<'_> {
                     self.push(I::LocalSet(self.slot(id)?));
                 } else {
                     self.address(place)?;
-                    let dest = self.temp(ValType::I32)?;
+                    let dest = self.temp(self.arch.ptr_val_type())?;
                     self.push(I::LocalTee(dest));
                     self.push(I::LocalGet(dest));
                     self.load_value(place.ty)?;
@@ -359,9 +385,9 @@ impl Lowerer<'_> {
             E::Interior(op, args) => self.interior(*op, args, expr.ty)?,
             E::Memory(Mem::Length | Mem::Text(crate::text::Operation::Length), args) => {
                 self.expr(&args[0])?;
-                self.high_word();
+                self.slice_length();
             }
-            E::Memory(Mem::Subslice, args) => self.subslice(args)?,
+            E::Memory(Mem::Subslice, args) => self.subslice(args, expr.ty)?,
             E::Memory(Mem::Object(ObjectOp::Storage), _) => {
                 let offset = self.zeroed_frame_value(expr.ty)?;
                 self.frame_address(offset)?;
@@ -414,31 +440,67 @@ impl Lowerer<'_> {
 
     // Save the value before a guard or destination expression can mutate its source.
     fn snapshot(&mut self, value: &Expression) -> Result<u32, String> {
-        if !memory::by_address(self.types, value.ty) {
+        if !memory::by_address(self.arch, self.types, value.ty) {
             return self.save(
                 value,
-                layout(self.types, value.ty)?.ok_or("expected non-void value")?,
+                layout(self.arch, self.types, value.ty)?.ok_or("expected non-void value")?,
             );
         }
         let offset = self.reserve(value.ty)?;
         self.frame_address(offset)?;
         self.expr(value)?;
         self.store_value(value.ty)?;
-        let slot = self.temp(ValType::I32)?;
+        let slot = self.temp(self.arch.ptr_val_type())?;
         self.frame_address(offset)?;
         self.push(I::LocalSet(slot));
         Ok(slot)
     }
 
-    fn literal_slice(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let offset = self.literals.offset(bytes)?;
-        let length = index(bytes.len())?;
-        self.body.data_refs.insert(
-            self.body.instructions.len(),
-            super::DataRef::Slice(offset, length),
+    fn relocate(&mut self, reference: RelocRef, placeholder: I<'static>) {
+        self.body
+            .relocs
+            .insert(self.body.instructions.len(), reference);
+        self.push(placeholder);
+    }
+
+    fn normalize_bool(&mut self) {
+        self.push(I::I32Const(0));
+        self.push(I::I32Ne);
+    }
+
+    fn callback(
+        &mut self,
+        callee: &Expression,
+        args: &[Expression],
+        result: Type,
+    ) -> Result<(), String> {
+        let pointer = self.save(callee, self.arch.ptr_val_type())?;
+        let mut arguments = Vec::with_capacity(args.len());
+        for arg in args {
+            arguments.push(self.snapshot(arg)?);
+        }
+        self.push(I::LocalGet(pointer));
+        self.push(self.arch.ptr_eqz());
+        self.trap_if();
+        for arg in arguments {
+            self.push(I::LocalGet(arg));
+        }
+        self.push(I::LocalGet(pointer));
+        let Type::Aggregate(key) = callee.ty else {
+            return Err("expected callback type".into());
+        };
+        self.relocate(
+            RelocRef::Callback(key),
+            I::CallIndirect {
+                type_index: 0,
+                table_index: 0,
+            },
         );
-        // The encoder selects the final address once it knows the stack and data layout.
-        self.push(I::I64Const(0));
+        match result {
+            Type::Bool => self.normalize_bool(),
+            Type::Integer(ty) => self.normalize(ty),
+            _ => {}
+        }
         Ok(())
     }
 
@@ -447,35 +509,5 @@ impl Lowerer<'_> {
         let id = self.temp(ty)?;
         self.push(I::LocalSet(id));
         Ok(id)
-    }
-
-    // Subslice bounds are explicit language checks in every build profile.
-    fn subslice(&mut self, args: &[Expression]) -> Result<(), String> {
-        let base = self.save(&args[0], ValType::I64)?;
-        let start = self.save(&args[1], ValType::I32)?;
-        let len = self.save(&args[2], ValType::I32)?;
-        self.push(I::LocalGet(start));
-        self.push(I::LocalGet(base));
-        self.high_word();
-        self.push(I::I32GtU);
-        self.trap_if();
-        self.push(I::LocalGet(len));
-        self.push(I::LocalGet(base));
-        self.high_word();
-        self.push(I::LocalGet(start));
-        self.push(I::I32Sub);
-        self.push(I::I32GtU);
-        self.trap_if();
-        self.push(I::LocalGet(base));
-        self.push(I::I32WrapI64);
-        self.push(I::LocalGet(start));
-        self.push(I::I32Add);
-        self.push(I::I64ExtendI32U);
-        self.push(I::LocalGet(len));
-        self.push(I::I64ExtendI32U);
-        self.push(I::I64Const(32));
-        self.push(I::I64Shl);
-        self.push(I::I64Or);
-        Ok(())
     }
 }

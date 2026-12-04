@@ -93,13 +93,26 @@ fn run(command: &mut Command, label: &str) -> Result<(), String> {
     Ok(())
 }
 
-const FLAGS: &[&str] = &[
-    "--no-default-config",
-    "--target=wasm32-unknown-unknown",
-    "-ffreestanding",
-    "-fno-fast-math",
-    "-ffp-contract=off",
-];
+#[derive(Clone, Copy)]
+pub enum WasmTarget {
+    Wasm32,
+    Wasm64,
+}
+
+impl WasmTarget {
+    fn flags(self) -> [&'static str; 5] {
+        [
+            "--no-default-config",
+            match self {
+                Self::Wasm32 => "--target=wasm32-unknown-unknown",
+                Self::Wasm64 => "--target=wasm64-unknown-unknown",
+            },
+            "-ffreestanding",
+            "-fno-fast-math",
+            "-ffp-contract=off",
+        ]
+    }
+}
 const SCHEMA: &str = "wasm-native-object-v1";
 
 #[derive(Serialize, Deserialize)]
@@ -134,6 +147,7 @@ fn cached_object(directory: &Path, key: &str, source: &Path) -> Option<Vec<u8>> 
 struct Compilation<'a> {
     compiler: &'a Compiler,
     compiler_verified: bool,
+    target: WasmTarget,
     optimization: Optimization,
     debug_info: bool,
     report: &'a mut dyn FnMut(String),
@@ -143,13 +157,14 @@ struct Compilation<'a> {
 impl Compilation<'_> {
     fn object(&mut self, source: &NativeSource, output: &Path) -> Result<(), String> {
         let optimization = self.optimization.flag();
+        let flags = self.target.flags();
         let path = lexical_key(&source.path).map_err(|e| e.to_string())?;
         let language = source_language(&path);
         let key = fingerprint::bytes(
             &serde_json::to_vec(&(
                 SCHEMA,
                 self.compiler,
-                FLAGS,
+                flags,
                 language,
                 optimization,
                 self.debug_info,
@@ -191,7 +206,7 @@ impl Compilation<'_> {
             }
             clang
                 .env("SOURCE_DATE_EPOCH", "0")
-                .args(FLAGS)
+                .args(flags)
                 .args(language)
                 .arg(optimization)
                 .args(self.debug_info.then_some("-g"))
@@ -274,11 +289,32 @@ pub fn build_wasm_with_options(
     native: &[NativeSource],
     output: &Path,
     options: &LinkOptions,
+    report: impl FnMut(String),
+) -> Result<(), String> {
+    build_wasm_for_target(
+        build,
+        object,
+        native,
+        output,
+        options,
+        WasmTarget::Wasm32,
+        report,
+    )
+}
+
+pub fn build_wasm_for_target(
+    build: &WasmBuild<'_>,
+    object: &[u8],
+    native: &[NativeSource],
+    output: &Path,
+    options: &LinkOptions,
+    target: WasmTarget,
     mut report: impl FnMut(String),
 ) -> Result<(), String> {
     let mut compile = Compilation {
         compiler: build.compiler,
         compiler_verified: false,
+        target,
         optimization: build.optimization,
         debug_info: build.debug_info,
         report: &mut report,
@@ -291,6 +327,9 @@ pub fn build_wasm_with_options(
     let mut link = Command::new(build.linker);
     link.args(["--no-entry", "--export-memory", "--fatal-warnings"])
         .arg(frontend);
+    if matches!(target, WasmTarget::Wasm64) {
+        link.arg("-mwasm64");
+    }
     if let Some(bytes) = options.stack_first_bytes {
         link.args(["--stack-first", "-z"])
             .arg(format!("stack-size={bytes}"));

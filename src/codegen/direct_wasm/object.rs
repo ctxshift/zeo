@@ -1,9 +1,9 @@
-//! Wasm tool-conventions linking metadata for scalar Zeo objects.
-use super::index;
+//! WebAssembly tool-conventions linking metadata.
+use super::{Arch, index};
 use crate::syntax::Boundary;
 use wasm_encoder::{
-    CodeSection, ConstExpr, CustomSection, DataSection, DataSymbolDefinition, Encode, Function,
-    FunctionSection, ImportSection, Instruction, Module, SymbolTable, TypeSection,
+    CodeSection, CustomSection, DataCountSection, DataSection, DataSymbolDefinition,
+    ElementSection, Encode, Function, Module, SymbolTable,
 };
 
 pub(super) struct Relocation {
@@ -12,10 +12,15 @@ pub(super) struct Relocation {
     kind: RelocKind,
 }
 
+#[derive(Clone, Copy)]
 enum RelocKind {
     Call,
-    Data(i32),
+    FuncPtr32,
+    Data32(i32),
+    Type,
     Global,
+    Data64(i64),
+    FuncPtr64,
 }
 
 #[derive(Default)]
@@ -25,19 +30,32 @@ pub(super) struct Metadata {
     relocations: Vec<Relocation>,
 }
 
-// R_WASM_FUNCTION_INDEX_LEB requires a five-byte immediate so the linker can
-// replace the function index in place even when its encoded width changes.
-pub(super) fn call(function: &mut Function, index: u32) -> Relocation {
-    function.raw([0x10]);
+pub(super) enum SegmentBytes<'a> {
+    Initialized(&'a [u8]),
+    Zero(u32),
+}
+
+pub(super) struct Segment<'a> {
+    pub name: &'static str,
+    pub symbol: &'static str,
+    pub align: u32,
+    pub address: u32,
+    pub bytes: SegmentBytes<'a>,
+}
+
+fn padded(function: &mut Function, opcode: u8, mut value: u32, width: u8) -> usize {
+    function.raw([opcode]);
     let offset = function.byte_len();
-    let mut value = index;
-    let mut bytes = [0; 5];
-    for byte in &mut bytes[..4] {
-        *byte = (value & 0x7f) as u8 | 0x80;
+    for _ in 1..width {
+        function.raw([(value.to_le_bytes()[0] & 0x7f) | 0x80]);
         value >>= 7;
     }
-    bytes[4] = value.to_le_bytes()[0];
-    function.raw(bytes);
+    function.raw([value.to_le_bytes()[0]]);
+    offset
+}
+
+pub(super) fn call(function: &mut Function, index: u32) -> Relocation {
+    let offset = padded(function, 0x10, index, 5);
     Relocation {
         offset,
         symbol: index,
@@ -45,10 +63,18 @@ pub(super) fn call(function: &mut Function, index: u32) -> Relocation {
     }
 }
 
+pub(super) fn indirect_call(function: &mut Function, type_index: u32) -> Relocation {
+    let offset = padded(function, 0x11, type_index, 5);
+    function.raw([0]); // table index
+    Relocation {
+        offset,
+        symbol: type_index,
+        kind: RelocKind::Type,
+    }
+}
+
 pub(super) fn stack_pointer(function: &mut Function, write: bool, symbol: u32) -> Relocation {
-    function.raw([if write { 0x24 } else { 0x23 }]); // global.set/get
-    let offset = function.byte_len();
-    function.raw([0x80, 0x80, 0x80, 0x80, 0]);
+    let offset = padded(function, if write { 0x24 } else { 0x23 }, 0, 5);
     Relocation {
         offset,
         symbol,
@@ -56,33 +82,43 @@ pub(super) fn stack_pointer(function: &mut Function, write: bool, symbol: u32) -
     }
 }
 
-pub(super) fn literal_slice(
-    function: &mut Function,
-    pool_symbol: u32,
-    addend: u32,
-    length: u32,
-) -> Result<Relocation, String> {
-    let relocation = address(function, pool_symbol, addend)?;
-    function.instruction(&Instruction::I64ExtendI32U);
-    function.instruction(&Instruction::I64Const(i64::from(length) << 32));
-    function.instruction(&Instruction::I64Or);
-    Ok(relocation)
+fn pointer_immediate(arch: Arch, function: &mut Function) -> usize {
+    match arch {
+        Arch::Wasm32 => padded(function, 0x41, 0, 5),
+        Arch::Wasm64 => padded(function, 0x42, 0, 10),
+    }
+}
+
+pub(super) fn function_pointer(arch: Arch, function: &mut Function, symbol: u32) -> Relocation {
+    let offset = pointer_immediate(arch, function);
+    let kind = match arch {
+        Arch::Wasm32 => RelocKind::FuncPtr32,
+        Arch::Wasm64 => RelocKind::FuncPtr64,
+    };
+    Relocation {
+        offset,
+        symbol,
+        kind,
+    }
 }
 
 pub(super) fn address(
+    arch: Arch,
     function: &mut Function,
-    pool_symbol: u32,
+    symbol: u32,
     addend: u32,
 ) -> Result<Relocation, String> {
-    function.raw([0x41]); // i32.const
-    let offset = function.byte_len();
-    function.raw([0x80, 0x80, 0x80, 0x80, 0]);
+    let kind = match arch {
+        Arch::Wasm32 => RelocKind::Data32(
+            i32::try_from(addend).map_err(|_| "data offset exceeds wasm32 relocation addend")?,
+        ),
+        Arch::Wasm64 => RelocKind::Data64(i64::from(addend)),
+    };
+    let offset = pointer_immediate(arch, function);
     Ok(Relocation {
         offset,
-        symbol: pool_symbol,
-        kind: RelocKind::Data(
-            i32::try_from(addend).map_err(|_| "literal offset exceeds wasm32 relocation addend")?,
-        ),
+        symbol,
+        kind,
     })
 }
 
@@ -91,9 +127,9 @@ impl Metadata {
         self.symbols
             .global(SymbolTable::WASM_SYM_UNDEFINED, 0, None);
     }
+
     pub fn symbol(&mut self, boundary: Option<Boundary>, slot: u32, name: &str) {
-        // Maintain exactly one symbol per function, in function-index order.
-        // A call's input function index is consequently also its symbol index.
+        // Function symbols come first, in function-index order.
         let (flags, name) = match boundary {
             Some(Boundary::Import) => (SymbolTable::WASM_SYM_UNDEFINED, None),
             Some(Boundary::Export) => (SymbolTable::WASM_SYM_EXPORTED, Some(name)),
@@ -110,7 +146,7 @@ impl Metadata {
         for mut relocation in relocations {
             relocation.offset = body_start
                 .checked_add(relocation.offset)
-                .ok_or("wasm32 code section is too large")?;
+                .ok_or("Wasm code section is too large")?;
             self.relocations.push(relocation);
         }
         Ok(())
@@ -118,68 +154,67 @@ impl Metadata {
 
     pub fn finish(
         mut self,
-        types: &TypeSection,
-        imports: &ImportSection,
-        functions: &FunctionSection,
+        arch: Arch,
+        mut module: Module,
+        elements: &ElementSection,
         code: &CodeSection,
-        pool: Option<&[u8]>,
-        state: &[u8],
+        segments: &[Segment<'_>],
     ) -> Result<Vec<u8>, String> {
-        let mut module = Module::new();
-        module.section(types).section(imports).section(functions);
-        // reloc.CODE references the zero-based section ordinal, not its Wasm section ID.
-        let code_section_ordinal = 3u32;
+        let has_elem = !elements.is_empty();
+        let has_datacount = !segments.is_empty();
+        if has_elem {
+            module.section(elements);
+        }
+        if has_datacount {
+            module.section(&DataCountSection {
+                count: index(segments.len())?,
+            });
+        }
+        let code_section_ordinal = 3 + u32::from(has_elem) + u32::from(has_datacount);
         module.section(code);
-        let mut linking = vec![2]; // Wasm linking metadata version
-        let mut data = DataSection::new();
-        if let Some(pool) = pool {
-            data.active(0, &ConstExpr::i32_const(0), pool.iter().copied());
 
+        let mut data = DataSection::new();
+        let mut segment_info = Vec::new();
+        index(segments.len())?.encode(&mut segment_info);
+        for segment in segments {
+            let id = data.len();
+            let address = arch.const_expr(segment.address);
+            let size = match segment.bytes {
+                SegmentBytes::Initialized(bytes) => {
+                    data.active(0, &address, bytes.iter().copied());
+                    index(bytes.len())?
+                }
+                SegmentBytes::Zero(size) => {
+                    data.active(0, &address, std::iter::repeat_n(0, size as usize));
+                    size
+                }
+            };
             self.symbols.data(
                 SymbolTable::WASM_SYM_BINDING_LOCAL,
-                "zeo.literal_pool",
+                segment.symbol,
                 Some(DataSymbolDefinition {
-                    index: 0,
+                    index: id,
                     offset: 0,
-                    size: index(pool.len())?,
+                    size,
                 }),
             );
+            segment.name.encode(&mut segment_info);
+            segment.align.trailing_zeros().encode(&mut segment_info);
+            segment_info.push(0); // segment flags
         }
-        if !state.is_empty() {
-            let segment = data.len();
-            data.active(0, &ConstExpr::i32_const(0), state.iter().copied());
-            self.symbols.data(
-                SymbolTable::WASM_SYM_BINDING_LOCAL,
-                "zeo.static_data",
-                Some(DataSymbolDefinition {
-                    index: segment,
-                    offset: 0,
-                    size: index(state.len())?,
-                }),
-            );
-        }
-        if !data.is_empty() {
-            module.section(&data);
-        }
+
+        let mut linking = vec![2]; // linking metadata version
         self.symbols.encode(&mut linking);
         if !data.is_empty() {
-            let mut segments = Vec::new();
-            data.len().encode(&mut segments);
-            if pool.is_some() {
-                ".rodata.zeo_literals".encode(&mut segments);
-                segments.extend([0, 0]);
-            }
-            if !state.is_empty() {
-                ".data.zeo_state".encode(&mut segments);
-                segments.extend([3, 0]);
-            }
+            module.section(&data);
             linking.push(5); // WASM_SEGMENT_INFO
-            segments.encode(&mut linking);
+            segment_info.encode(&mut linking);
         }
         module.section(&CustomSection {
             name: "linking".into(),
             data: linking.into(),
         });
+
         if !self.relocations.is_empty() {
             let mut count = Vec::new();
             code.len().encode(&mut count);
@@ -188,18 +223,25 @@ impl Metadata {
             code_section_ordinal.encode(&mut bytes);
             index(self.relocations.len())?.encode(&mut bytes);
             for relocation in self.relocations {
-                bytes.push(match relocation.kind {
-                    RelocKind::Call => 0,    // R_WASM_FUNCTION_INDEX_LEB
-                    RelocKind::Data(_) => 4, // R_WASM_MEMORY_ADDR_SLEB
-                    RelocKind::Global => 7,  // R_WASM_GLOBAL_INDEX_LEB
-                });
+                let kind = match relocation.kind {
+                    RelocKind::Call => 0,
+                    RelocKind::FuncPtr32 => 1,
+                    RelocKind::Data32(_) => 4,
+                    RelocKind::Type => 6,
+                    RelocKind::Global => 7,
+                    RelocKind::Data64(_) => 15,
+                    RelocKind::FuncPtr64 => 18,
+                };
+                bytes.push(kind);
                 index(relocation.offset)?
                     .checked_add(prefix)
-                    .ok_or("wasm32 code section is too large")?
+                    .ok_or("Wasm code section is too large")?
                     .encode(&mut bytes);
                 relocation.symbol.encode(&mut bytes);
-                if let RelocKind::Data(addend) = relocation.kind {
-                    addend.encode(&mut bytes);
+                match relocation.kind {
+                    RelocKind::Data32(addend) => addend.encode(&mut bytes),
+                    RelocKind::Data64(addend) => addend.encode(&mut bytes),
+                    _ => {}
                 }
             }
             module.section(&CustomSection {
@@ -207,6 +249,20 @@ impl Metadata {
                 data: bytes.into(),
             });
         }
+        let mut features = vec!["atomics", "bulk-memory", "mutable-globals", "sign-ext"];
+        if arch == Arch::Wasm64 {
+            features.push("memory64");
+        }
+        let mut bytes = Vec::new();
+        index(features.len())?.encode(&mut bytes);
+        for feature in features {
+            bytes.push(b'+');
+            feature.encode(&mut bytes);
+        }
+        module.section(&CustomSection {
+            name: "target_features".into(),
+            data: bytes.into(),
+        });
         Ok(module.finish())
     }
 }

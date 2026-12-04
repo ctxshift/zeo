@@ -1,5 +1,5 @@
-//! wasm32 C ABI storage for addressable places, including nested records and arrays.
-use super::{E, Expression, I, Lowerer, Mem, MemArg, Type, Types, ValType, index};
+//! Freestanding Wasm C ABI storage for addressable places, including nested records and arrays.
+use super::{Arch, E, Expression, I, Lowerer, Mem, MemArg, RelocRef, Type, Types, ValType, index};
 use crate::aggregate::Shape;
 use crate::memory::Kind;
 use crate::memory::objects::Kind as ObjectKind;
@@ -7,40 +7,48 @@ use wasm_encoder::BlockType;
 
 #[derive(Clone, Copy)]
 pub(crate) struct StorageLayout {
-    pub size: u32,
-    pub align: u32,
+    pub size: u64,
+    pub align: u64,
 }
 
-// wasm32 C descriptor: slot pointer, capacity, initialized length, heap ownership.
+// Word indices in the C vector descriptor.
 pub(super) mod vector {
-    use super::StorageLayout;
-
     pub const DATA: u64 = 0;
-    pub const CAPACITY: u64 = 4;
-    pub const LENGTH: u64 = 8;
-    pub const HEAP: u64 = 12;
-    pub const LAYOUT: StorageLayout = StorageLayout { size: 16, align: 4 };
+    pub const CAPACITY: u64 = 1;
+    pub const LENGTH: u64 = 2;
+    pub const HEAP: u64 = 3;
 }
 
-fn aligned(size: u32, align: u32) -> Result<u32, String> {
-    size.checked_next_multiple_of(align)
-        .ok_or_else(|| "direct-wasm layout exceeds wasm32 address space".into())
+pub(super) fn layout_size(arch: Arch, size: u64) -> Result<u64, String> {
+    if arch == Arch::Wasm32 && size > u64::from(u32::MAX) {
+        return Err("direct-wasm layout exceeds wasm32 address space".into());
+    }
+    Ok(size)
+}
+
+fn aligned(arch: Arch, size: u64, align: u64) -> Result<u64, String> {
+    layout_size(
+        arch,
+        size.checked_next_multiple_of(align)
+            .ok_or("direct-wasm layout alignment overflow")?,
+    )
 }
 
 fn fields_layout(
+    arch: Arch,
     types: &Types,
     fields: impl Iterator<Item = Type>,
     stop: Option<usize>,
     packed: bool,
-    alignment: u32,
+    alignment: u64,
 ) -> Result<StorageLayout, String> {
-    let mut size = 0u32;
+    let mut size = 0u64;
     let mut align = alignment;
     for (i, ty) in fields.enumerate() {
-        let field = storage_layout(types, ty)?;
+        let field = storage_layout(arch, types, ty)?;
         let field_align = if packed { 1 } else { field.align };
         align = align.max(field_align);
-        size = aligned(size, field_align)?;
+        size = aligned(arch, size, field_align)?;
         if Some(i) == stop {
             return Ok(StorageLayout { size, align });
         }
@@ -52,12 +60,17 @@ fn fields_layout(
         return Err("invalid direct-wasm field index".into());
     }
     Ok(StorageLayout {
-        size: aligned(size.max(1), align)?,
+        size: aligned(arch, size.max(1), align)?,
         align,
     })
 }
 
-fn fields(types: &Types, ty: Type, stop: Option<usize>) -> Result<StorageLayout, String> {
+fn fields(
+    arch: Arch,
+    types: &Types,
+    ty: Type,
+    stop: Option<usize>,
+) -> Result<StorageLayout, String> {
     let Type::Aggregate(key) = ty else {
         return Err("expected a record or tuple".into());
     };
@@ -70,28 +83,42 @@ fn fields(types: &Types, ty: Type, stop: Option<usize>) -> Result<StorageLayout,
         Shape::Record { fields, .. } => {
             let repr = def.representation;
             let packed = repr.is_some_and(|r| r.packed);
-            let alignment = index(repr.and_then(|r| r.alignment).unwrap_or(1))?;
-            if packed && alignment > 1 {
-                return Err("direct-wasm does not support packed aligned records".into());
-            }
-            fields_layout(types, fields.iter().map(|f| f.ty), stop, packed, alignment)
+            let alignment = repr.and_then(|r| r.alignment).unwrap_or(1) as u64;
+            fields_layout(
+                arch,
+                types,
+                fields.iter().map(|f| f.ty),
+                stop,
+                packed,
+                alignment,
+            )
         }
-        Shape::Tuple(fields) => fields_layout(types, fields.iter().copied(), stop, false, 1),
+        Shape::Tuple(fields) => fields_layout(arch, types, fields.iter().copied(), stop, false, 1),
         _ => Err("expected a record or tuple".into()),
     }
 }
 
-pub(crate) fn field_offset(types: &Types, ty: Type, field: usize) -> Result<u32, String> {
-    Ok(fields(types, ty, Some(field))?.size)
+pub(in crate::codegen::direct_wasm) fn field_offset(
+    arch: Arch,
+    types: &Types,
+    ty: Type,
+    field: usize,
+) -> Result<u64, String> {
+    Ok(fields(arch, types, ty, Some(field))?.size)
 }
 
-// The wasm32 C representation starts with a u32 tag, followed by the aligned union.
-pub(super) fn variant_payload_offset(types: &Types, ty: Type) -> Result<u32, String> {
-    aligned(4, storage_layout(types, ty)?.align)
+// The C representation starts with a u32 tag, followed by the aligned union.
+pub(in crate::codegen::direct_wasm) fn variant_payload_offset(
+    arch: Arch,
+    types: &Types,
+    ty: Type,
+) -> Result<u64, String> {
+    aligned(arch, 4, storage_layout(arch, types, ty)?.align)
 }
 
 pub(crate) fn pointer(types: &Types, ty: Type) -> bool {
-    types.raw_ptr_element(ty).is_some()
+    matches!(ty, Type::Aggregate(key) if matches!(types.get(key), Shape::Callback { .. }))
+        || types.raw_ptr_element(ty).is_some()
         || types.reference_parts(ty).is_some()
         || matches!(
             types.memory_kind(ty),
@@ -100,128 +127,228 @@ pub(crate) fn pointer(types: &Types, ty: Type) -> bool {
 }
 
 // OwnerStorage<T> has a one-byte occupied flag followed by an aligned union.
-pub(super) fn slot_payload_offset(types: &Types, element: Type) -> Result<u32, String> {
-    Ok(storage_layout(types, element)?.align)
+pub(super) fn slot_payload_offset(arch: Arch, types: &Types, element: Type) -> Result<u64, String> {
+    Ok(storage_layout(arch, types, element)?.align)
 }
 
-pub(crate) fn by_address(types: &Types, ty: Type) -> bool {
+pub(in crate::codegen::direct_wasm) fn by_address(arch: Arch, types: &Types, ty: Type) -> bool {
     matches!(ty, Type::Aggregate(k) if matches!(types.get(k),
         Shape::Record { .. } | Shape::Array { .. } | Shape::Tuple(_) | Shape::Enumeration { .. }
         | Shape::Interior(_) | Shape::SmallCString(_)
         | Shape::Object {kind: ObjectKind::Vector | ObjectKind::Storage, ..}
-        | Shape::Memory(Kind::FixedAllocator | Kind::HeapAllocator | Kind::Lease | Kind::LeaseMut | Kind::Buffer | Kind::UninitBuffer)))
-        && !super::super::packed_variant(types, ty)
+        | Shape::Memory(Kind::FixedAllocator | Kind::HeapAllocator | Kind::Lease | Kind::LeaseMut
+            | Kind::Buffer | Kind::UninitBuffer | Kind::String | Kind::CString | Kind::Arena)))
+        && !super::super::packed_variant(arch, types, ty)
+        || arch == Arch::Wasm64
+            && matches!(
+                types.memory_kind(ty),
+                Some(Kind::Slice | Kind::SliceMut | Kind::Text)
+            )
 }
 
-pub(crate) fn storage_layout(types: &Types, ty: Type) -> Result<StorageLayout, String> {
+pub(in crate::codegen::direct_wasm) fn storage_layout(
+    arch: Arch,
+    types: &Types,
+    ty: Type,
+) -> Result<StorageLayout, String> {
     let scalar = |bytes| StorageLayout {
         size: bytes,
         align: bytes,
     };
+    let word = u64::from(arch.ptr_bytes());
+    let descriptor = |words| StorageLayout {
+        size: word * words,
+        align: word,
+    };
     let layout = match ty {
         Type::Bool => scalar(1),
-        Type::Integer(i) if matches!(i.bits, 8 | 16 | 32 | 64) => scalar(u32::from(i.bits / 8)),
-        Type::Float(f) => scalar(u32::from(f.bits() / 8)),
-        _ if pointer(types, ty) => scalar(4),
+        Type::Integer(i) if matches!(i.bits, 8 | 16 | 32 | 64) => scalar(u64::from(i.bits / 8)),
+        Type::Float(f) => scalar(u64::from(f.bits() / 8)),
+        _ if pointer(types, ty) => scalar(word),
         Type::Aggregate(key) => match types.get(key) {
             Shape::Array { length: 0, .. } => scalar(1),
             Shape::Array { element, length } => {
-                let element = storage_layout(types, *element)?;
+                let element = storage_layout(arch, types, *element)?;
                 StorageLayout {
                     size: element
                         .size
-                        .checked_mul(index(*length)?)
+                        .checked_mul(*length as u64)
                         .ok_or("direct-wasm array size overflow")?,
                     align: element.align,
                 }
             }
-            Shape::Interior(kind) => storage_layout(types, kind.value_type(32))?,
-            Shape::Record { .. } | Shape::Tuple(_) => fields(types, ty, None)?,
+            Shape::Interior(kind) => storage_layout(arch, types, kind.value_type(arch.ptr_bits()))?,
+            Shape::Record { .. } | Shape::Tuple(_) => fields(arch, types, ty, None)?,
             Shape::Enumeration { variants, .. } => {
                 let mut payload = scalar(1);
                 for ty in variants.iter().filter_map(|v| v.payload) {
-                    let variant = storage_layout(types, ty)?;
+                    let variant = storage_layout(arch, types, ty)?;
                     payload.size = payload.size.max(variant.size);
                     payload.align = payload.align.max(variant.align);
                 }
                 let align = payload.align.max(4);
-                let end = aligned(4, payload.align)?
+                let end = aligned(arch, 4, payload.align)?
                     .checked_add(payload.size)
                     .ok_or("direct-wasm enum size overflow")?;
                 StorageLayout {
-                    size: aligned(end, align)?,
+                    size: aligned(arch, end, align)?,
                     align,
                 }
             }
             Shape::Object {
                 kind: ObjectKind::Vector,
                 ..
-            } => vector::LAYOUT,
+            } => descriptor(4),
             Shape::Object {
                 kind: ObjectKind::Storage,
                 element,
-            } => fields_layout(types, [Type::Bool, *element].into_iter(), None, false, 1)?,
+            } => fields_layout(
+                arch,
+                types,
+                [Type::Bool, *element].into_iter(),
+                None,
+                false,
+                1,
+            )?,
             Shape::SmallCString(capacity) => {
-                let end = 8u32
-                    .checked_add(index(*capacity)?)
+                let end = (2 * word)
+                    .checked_add(*capacity as u64)
                     .ok_or("direct-wasm SmallCString size overflow")?;
                 StorageLayout {
-                    size: aligned(end, 4)?,
-                    align: 4,
+                    size: aligned(arch, end, word)?,
+                    align: word,
                 }
             }
             Shape::Memory(kind) => match kind {
-                Kind::Slice | Kind::SliceMut | Kind::Text => StorageLayout { size: 8, align: 4 },
+                Kind::Slice | Kind::SliceMut | Kind::Text => descriptor(2),
                 Kind::HeapAllocator | Kind::Lease | Kind::LeaseMut => scalar(1),
                 Kind::Buffer
                 | Kind::UninitBuffer
                 | Kind::String
                 | Kind::CString
                 | Kind::FixedAllocator
-                | Kind::Arena => StorageLayout { size: 12, align: 4 },
-                Kind::Region => scalar(4),
+                | Kind::Arena => descriptor(3),
+                Kind::Region => scalar(word),
                 _ => return Err(format!("unsupported wasm32 storage: {}", types.name(ty))),
             },
             _ => return Err(format!("unsupported wasm32 storage: {}", types.name(ty))),
         },
         _ => return Err(format!("unsupported wasm32 storage: {}", types.name(ty))),
     };
+    layout_size(arch, layout.size)?;
+    layout_size(arch, layout.align)?;
     Ok(layout)
 }
 
 impl Lowerer<'_> {
+    pub(super) fn word(&self, index: u64) -> MemArg {
+        memarg(index * u64::from(self.arch.ptr_bytes()))
+    }
+
+    pub(super) fn slice_data(&mut self) {
+        self.push(match self.arch {
+            Arch::Wasm32 => I::I32WrapI64,
+            Arch::Wasm64 => self.arch.ptr_load(self.word(0)),
+        });
+    }
+
+    pub(super) fn slice_length(&mut self) {
+        match self.arch {
+            Arch::Wasm32 => self.high_word(),
+            Arch::Wasm64 => self.push(self.arch.ptr_load(self.word(1))),
+        }
+    }
+
+    // Consume a pointer and length, producing the target's slice representation.
+    pub(super) fn make_slice(&mut self, ty: Type) -> Result<(), String> {
+        if self.arch == Arch::Wasm32 {
+            let length = self.temp(ValType::I32)?;
+            self.push(I::LocalSet(length));
+            self.push(I::I64ExtendI32U);
+            self.push(I::LocalGet(length));
+            self.pack_slice_length();
+        } else {
+            let length = self.temp(self.arch.ptr_val_type())?;
+            let data = self.temp(self.arch.ptr_val_type())?;
+            self.push(I::LocalSet(length));
+            self.push(I::LocalSet(data));
+            let out = self.reserve(ty)?;
+            self.frame_address(out)?;
+            self.push(I::LocalGet(data));
+            self.push(self.arch.ptr_store(self.word(0)));
+            self.frame_address(out)?;
+            self.push(I::LocalGet(length));
+            self.push(self.arch.ptr_store(self.word(1)));
+            self.frame_address(out)?;
+        }
+        Ok(())
+    }
+
+    fn pack_slice_length(&mut self) {
+        self.push(I::I64ExtendI32U);
+        self.push(I::I64Const(32));
+        self.push(I::I64Shl);
+        self.push(I::I64Or);
+    }
+
+    pub(super) fn literal_slice(&mut self, bytes: &[u8], ty: Type) -> Result<(), String> {
+        let offset = self.literals.offset(bytes)?;
+        self.relocate(RelocRef::Literal(offset), self.arch.ptr_const(0u32));
+        self.push(self.arch.ptr_const(index(bytes.len())?));
+        self.make_slice(ty)
+    }
+
+    // Explicit subslice bounds apply in every build profile.
+    pub(super) fn subslice(&mut self, args: &[Expression], ty: Type) -> Result<(), String> {
+        let base = self.snapshot(&args[0])?;
+        let start = self.save(&args[1], self.arch.ptr_val_type())?;
+        let len = self.save(&args[2], self.arch.ptr_val_type())?;
+        self.push(I::LocalGet(start));
+        self.push(I::LocalGet(base));
+        self.slice_length();
+        self.push(self.arch.ptr_gt_u());
+        self.trap_if();
+        self.push(I::LocalGet(len));
+        self.push(I::LocalGet(base));
+        self.slice_length();
+        self.push(I::LocalGet(start));
+        self.push(self.arch.ptr_sub());
+        self.push(self.arch.ptr_gt_u());
+        self.trap_if();
+        self.push(I::LocalGet(base));
+        self.slice_data();
+        self.push(I::LocalGet(start));
+        self.push(self.arch.ptr_add());
+        self.push(I::LocalGet(len));
+        self.make_slice(ty)
+    }
+
     pub(super) fn address(&mut self, place: &Expression) -> Result<(), String> {
         match &place.kind {
             E::SliceIndex(slice, offset) => {
-                let base = self.save(slice, ValType::I64)?;
-                let offset = self.save(offset, ValType::I32)?;
+                let base = self.snapshot(slice)?;
+                let offset = self.save(offset, self.arch.ptr_val_type())?;
                 if self.checks {
                     self.push(I::LocalGet(offset));
                     self.push(I::LocalGet(base));
-                    self.high_word();
-                    self.push(I::I32GeU);
+                    self.slice_length();
+                    self.push(self.arch.ptr_ge_u());
                     self.trap_if();
                 }
                 self.push(I::LocalGet(base));
-                self.push(I::I32WrapI64);
+                self.slice_data();
                 self.push(I::LocalGet(offset));
-                self.push(I::I32Add);
+                self.push(self.arch.ptr_add());
             }
-            E::Static(id) => {
-                self.body.data_refs.insert(
-                    self.body.instructions.len(),
-                    super::super::DataRef::Static(*id),
-                );
-                self.push(I::I32Const(0));
-            }
+            E::Static(id) => self.relocate(RelocRef::Static(*id), self.arch.ptr_const(0u32)),
             E::Deref(base) => self.expr(base)?,
             E::Reference(value, _) => self.address(value)?,
             E::Field(base, field) => {
                 self.address(base)?;
-                let offset = field_offset(self.types, base.ty, *field)?;
+                let offset = field_offset(self.arch, self.types, base.ty, *field)?;
                 if offset != 0 {
-                    self.push(I::I32Const(offset.cast_signed()));
-                    self.push(I::I32Add);
+                    self.push(self.arch.ptr_const(offset));
+                    self.push(self.arch.ptr_add());
                 }
             }
             E::Index(base, offset, length) => {
@@ -233,7 +360,7 @@ impl Lowerer<'_> {
                 self.scaled_offset(offset, place.ty, None)?;
             }
             E::Local(id) => self.local_address(*id)?,
-            _ if by_address(self.types, place.ty) => self.expr(place)?,
+            _ if by_address(self.arch, self.types, place.ty) => self.expr(place)?,
             _ => {
                 return Err(format!(
                     "direct-wasm expected an addressable place of type {}",
@@ -255,30 +382,34 @@ impl Lowerer<'_> {
         };
         self.expr(offset)?;
         let wide = i.bits == 64;
+        if self.arch == Arch::Wasm64 && !wide {
+            self.push(if i.signed {
+                I::I64ExtendI32S
+            } else {
+                I::I64ExtendI32U
+            });
+        }
+        // Check a wider source index before truncating it on memory32.
+        let index_arch = if wide { Arch::Wasm64 } else { self.arch };
         if self.checks
             && let Some(count) = count
         {
-            let slot = self.temp(if wide { ValType::I64 } else { ValType::I32 })?;
+            let slot = self.temp(index_arch.ptr_val_type())?;
             self.push(I::LocalTee(slot));
-            if wide {
-                self.push(I::I64Const(i64::from(index(count)?)));
-                self.push(I::I64GeU);
-            } else {
-                self.push(I::I32Const(index(count)?.cast_signed()));
-                self.push(I::I32GeU);
-            }
+            self.push(index_arch.ptr_const(layout_size(self.arch, count as u64)?));
+            self.push(index_arch.ptr_ge_u());
             self.trap_if();
             self.push(I::LocalGet(slot));
         }
-        if wide {
+        if wide && self.arch == Arch::Wasm32 {
             self.push(I::I32WrapI64);
         }
-        let stride = storage_layout(self.types, element)?.size;
+        let stride = storage_layout(self.arch, self.types, element)?.size;
         if stride != 1 {
-            self.push(I::I32Const(stride.cast_signed()));
-            self.push(I::I32Mul);
+            self.push(self.arch.ptr_const(stride));
+            self.push(self.arch.ptr_mul());
         }
-        self.push(I::I32Add);
+        self.push(self.arch.ptr_add());
         Ok(())
     }
 
@@ -289,8 +420,8 @@ impl Lowerer<'_> {
             memory_index: 0,
         };
         let instruction = match ty {
-            _ if by_address(self.types, ty) => return Ok(()),
-            _ if pointer(self.types, ty) => I::I32Load(m),
+            _ if by_address(self.arch, self.types, ty) => return Ok(()),
+            _ if pointer(self.types, ty) => self.arch.ptr_load(m),
             Type::Bool => I::I32Load8U(m),
             Type::Integer(i) => match (i.bits, i.signed) {
                 (8, true) => I::I32Load8S(m),
@@ -303,7 +434,9 @@ impl Lowerer<'_> {
             },
             Type::Float(f) if f.bits() == 32 => I::F32Load(m),
             Type::Float(_) => I::F64Load(m),
-            _ if super::super::packed_variant(self.types, ty) => return self.load_packed(ty, m),
+            _ if super::super::packed_variant(self.arch, self.types, ty) => {
+                return self.load_packed(ty, m);
+            }
             _ if matches!(
                 self.types.memory_kind(ty),
                 Some(Kind::Slice | Kind::SliceMut | Kind::Text)
@@ -329,16 +462,17 @@ impl Lowerer<'_> {
             memory_index: 0,
         };
         let instruction = match ty {
-            _ if by_address(self.types, ty) => {
-                self.push(I::I32Const(
-                    storage_layout(self.types, ty)?.size.cast_signed(),
-                ));
+            _ if by_address(self.arch, self.types, ty) => {
+                self.push(
+                    self.arch
+                        .ptr_const(storage_layout(self.arch, self.types, ty)?.size),
+                );
                 I::MemoryCopy {
                     src_mem: 0,
                     dst_mem: 0,
                 }
             }
-            _ if pointer(self.types, ty) => I::I32Store(m),
+            _ if pointer(self.types, ty) => self.arch.ptr_store(m),
             Type::Bool => I::I32Store8(m),
             Type::Integer(i) => match i.bits {
                 8 => I::I32Store8(m),
@@ -349,7 +483,7 @@ impl Lowerer<'_> {
             },
             Type::Float(f) if f.bits() == 32 => I::F32Store(m),
             Type::Float(_) => I::F64Store(m),
-            _ if super::super::packed_variant(self.types, ty) => {
+            _ if super::super::packed_variant(self.arch, self.types, ty) => {
                 self.push(I::I64Const(32));
                 self.push(I::I64Rotl);
                 I::I64Store(m)
@@ -442,36 +576,36 @@ impl Lowerer<'_> {
         ty: Type,
         initialized: bool,
     ) -> Result<(), String> {
-        let allocator = self.save(&args[0], ValType::I32)?;
-        let length = self.save(&args[1], ValType::I32)?;
+        let allocator = self.save(&args[0], self.arch.ptr_val_type())?;
+        let length = self.save(&args[1], self.arch.ptr_val_type())?;
         let fill = initialized
             .then(|| self.save(&args[2], ValType::I32))
             .transpose()?;
         let output = self.reserve(ty)?;
         self.push(I::LocalGet(allocator));
-        self.push(I::I32Load8U(memarg(8)));
+        self.push(I::I32Load8U(self.word(2)));
         self.push(I::LocalGet(length));
         self.push(I::LocalGet(allocator));
-        self.push(I::I32Load(memarg(4)));
-        self.push(I::I32GtU);
+        self.push(self.arch.ptr_load(self.word(1)));
+        self.push(self.arch.ptr_gt_u());
         self.push(I::I32Or);
         self.trap_if();
         self.push(I::LocalGet(allocator));
         self.push(I::I32Const(1));
-        self.push(I::I32Store8(memarg(8)));
+        self.push(I::I32Store8(self.word(2)));
         self.frame_address(output)?;
         self.push(I::LocalGet(allocator));
-        self.push(I::I32Store(memarg(0)));
+        self.push(self.arch.ptr_store(self.word(0)));
         self.frame_address(output)?;
         self.push(I::LocalGet(allocator));
-        self.push(I::I32Load(memarg(0)));
-        self.push(I::I32Store(memarg(4)));
+        self.push(self.arch.ptr_load(self.word(0)));
+        self.push(self.arch.ptr_store(self.word(1)));
         self.frame_address(output)?;
         self.push(I::LocalGet(length));
-        self.push(I::I32Store(memarg(8)));
+        self.push(self.arch.ptr_store(self.word(2)));
         if let Some(fill) = fill {
             self.push(I::LocalGet(allocator));
-            self.push(I::I32Load(memarg(0)));
+            self.push(self.arch.ptr_load(self.word(0)));
             self.push(I::LocalGet(fill));
             self.push(I::LocalGet(length));
             self.push(I::MemoryFill(0));
@@ -503,13 +637,16 @@ impl Lowerer<'_> {
                 let output = self.reserve(ty)?;
                 self.frame_address(output)?;
                 self.expr(&args[0])?;
-                self.push(I::I32Store(memarg(0)));
+                self.push(self.arch.ptr_store(self.word(0)));
                 self.frame_address(output)?;
-                self.push(I::I32Const(index(capacity)?.cast_signed()));
-                self.push(I::I32Store(memarg(4)));
+                self.push(
+                    self.arch
+                        .ptr_const(layout_size(self.arch, capacity as u64)?),
+                );
+                self.push(self.arch.ptr_store(self.word(1)));
                 self.frame_address(output)?;
                 self.push(I::I32Const(0));
-                self.push(I::I32Store8(memarg(8)));
+                self.push(I::I32Store8(self.word(2)));
                 self.frame_address(output)?;
             }
             Mem::Allocate {
@@ -518,33 +655,39 @@ impl Lowerer<'_> {
             } => self.fixed_buffer(args, ty, initialized)?,
             Mem::Raw | Mem::ExecPtr => {
                 self.expr(&args[0])?;
-                self.push(I::I32Load(memarg(4)));
+                self.push(self.arch.ptr_load(self.word(1)));
             }
             Mem::Slice { .. } => {
                 self.expr(&args[0])?;
-                self.push(I::I64Load(memarg(4)));
+                if self.arch == Arch::Wasm64 {
+                    let buffer = self.temp(self.arch.ptr_val_type())?;
+                    self.push(I::LocalTee(buffer));
+                    self.push(self.arch.ptr_load(self.word(1)));
+                    self.push(I::LocalGet(buffer));
+                    self.push(self.arch.ptr_load(self.word(2)));
+                    self.make_slice(ty)?;
+                } else {
+                    self.push(I::I64Load(self.word(1)));
+                }
             }
             Mem::SliceFromRaw => {
                 self.expr(&args[0])?;
                 self.push(I::Drop);
-                let data = self.save(&args[1], ValType::I32)?;
-                let len = self.save(&args[2], ValType::I32)?;
+                let data = self.save(&args[1], self.arch.ptr_val_type())?;
+                let len = self.save(&args[2], self.arch.ptr_val_type())?;
                 self.push(I::LocalGet(len));
+                self.push(self.arch.ptr_eqz());
                 self.push(I::If(BlockType::Result(ValType::I64)));
+                self.literal_slice(&[], ty)?;
+                self.push(I::Else);
                 if self.checks {
                     self.push(I::LocalGet(data));
-                    self.push(I::I32Eqz);
+                    self.push(self.arch.ptr_eqz());
                     self.trap_if();
                 }
                 self.push(I::LocalGet(data));
-                self.push(I::I64ExtendI32U);
                 self.push(I::LocalGet(len));
-                self.push(I::I64ExtendI32U);
-                self.push(I::I64Const(32));
-                self.push(I::I64Shl);
-                self.push(I::I64Or);
-                self.push(I::Else);
-                self.literal_slice(&[])?;
+                self.make_slice(ty)?;
                 self.push(I::End);
             }
             Mem::Release => self.release_buffer(&args[0])?,
@@ -552,22 +695,26 @@ impl Lowerer<'_> {
                 self.expr(&args[0])?;
                 self.push(I::Drop);
             }
-            Mem::SizeOf(t) => self.push(I::I32Const(
-                storage_layout(self.types, t)?.size.cast_signed(),
-            )),
-            Mem::AlignOf(t) => self.push(I::I32Const(
-                storage_layout(self.types, t)?.align.cast_signed(),
-            )),
-            Mem::RawPtrNull | Mem::RawNull => self.push(I::I32Const(0)),
+            Mem::SizeOf(t) => self.push(
+                self.arch
+                    .ptr_const(storage_layout(self.arch, self.types, t)?.size),
+            ),
+            Mem::AlignOf(t) => self.push(
+                self.arch
+                    .ptr_const(storage_layout(self.arch, self.types, t)?.align),
+            ),
+            Mem::RawPtrNull | Mem::RawNull => self.push(self.arch.ptr_const(0u32)),
             Mem::RawCopy => {
                 let mut operands = Vec::with_capacity(args.len());
                 for arg in args {
-                    let local = self.temp(ValType::I32)?;
+                    let local = self.temp(self.arch.ptr_val_type())?;
                     self.expr(arg)?;
                     self.push(I::LocalSet(local));
                     operands.push(local);
                 }
                 self.push(I::LocalGet(operands[2]));
+                self.push(self.arch.ptr_const(0u32));
+                self.push(self.arch.ptr_ne());
                 self.push(I::If(BlockType::Empty));
                 for local in operands {
                     self.push(I::LocalGet(local));
@@ -581,31 +728,36 @@ impl Lowerer<'_> {
             Mem::RawRead | Mem::RawReadUsize | Mem::RawReadU64 | Mem::RawReadU32 => {
                 self.expr(&args[0])?;
                 self.expr(&args[1])?;
-                self.push(I::I32Add);
+                self.push(self.arch.ptr_add());
                 self.load_value(ty)?;
             }
             Mem::RawWrite | Mem::RawWriteUsize | Mem::RawWriteU64 | Mem::RawWriteU32 => {
                 self.expr(&args[0])?;
                 self.expr(&args[1])?;
-                self.push(I::I32Add);
+                self.push(self.arch.ptr_add());
                 self.expr(&args[2])?;
                 self.store_value(args[2].ty)?;
             }
             Mem::RawSlice | Mem::SliceAsRawPtr => {
                 self.expr(&args[0])?;
-                self.push(I::I32WrapI64);
+                self.slice_data();
             }
             Mem::RawSliceMut | Mem::SliceMutAsRawPtr => {
                 self.expr(&args[0])?;
-                self.push(I::I32Load(MemArg {
-                    offset: 0,
-                    align: 0,
-                    memory_index: 0,
-                }));
+                if matches!(self.types.memory_kind(args[0].ty), Some(Kind::SliceMut)) {
+                    self.slice_data();
+                } else {
+                    let (slice, _) = self
+                        .types
+                        .reference_parts(args[0].ty)
+                        .ok_or("expected slice reference")?;
+                    self.load_value(slice)?;
+                    self.slice_data();
+                }
             }
             Mem::RawPtrIsNull | Mem::RawIsNull => {
                 self.expr(&args[0])?;
-                self.push(I::I32Eqz);
+                self.push(self.arch.ptr_eqz());
             }
             Mem::RawPtrRead => {
                 self.expr(&args[0])?;
@@ -629,6 +781,7 @@ impl Lowerer<'_> {
             | Mem::RawPtrFromAddr
             | Mem::RawPtrFromRaw
             | Mem::RawPtrToRaw
+            | Mem::RawToCallback
             | Mem::RawFromAddr
             | Mem::RawAddr
             | Mem::RawRef

@@ -154,7 +154,7 @@ node -e "const fs=require('node:fs'); const m=new WebAssembly.Module(fs.readFile
 The command prints `4`, the first offset of the byte `b`. The C backend remains
 the default. Both paths use the same parser, semantic checks and target settings.
 The direct emitter starts from exported functions in the checked program, follows
-direct calls, and writes a module with the Rust `wasm-encoder` library. A fresh
+direct calls and function pointers, and writes a module with the Rust `wasm-encoder` library. A fresh
 module is emitted on each build. The usual frontend cache can still be reused.
 
 The emitter supports standard 8-, 16-, 32- and 64-bit integers, raw pointers,
@@ -164,16 +164,22 @@ range loops, conditionals, enum matches and `try` propagation for `Option`
 and `Result`, including values that carry a buffer. Freestanding heap buffers
 support allocation, resize and release. The allocator grows linear memory in
 pages and reuses released space within each module instance. It requires no
-host allocation import. Exported C entry points can use integer and pointer parameters and
-results. Unsupported reachable operations fail the build before output
-publication. The experiment
-targets freestanding Wasm32 shared libraries. The C path also supports Wasm64,
-WASI components and programs using the full runtime.
+host allocation import. Exported C entry points can use scalar values, pointers
+and callbacks. The direct backend supports freestanding shared-library targets
+on both Wasm32 and Wasm64. Unsupported reachable operations fail before output
+publication.
+
+Add `--emit-object` to produce a relocatable `.o` for an external Wasm linker.
+Object emission runs without a WASI SDK, Clang or `wasm-ld`, and requires a
+target without native sources, native assets or explicit link inputs. Link
+Wasm64 objects using `wasm-ld` 18 with `-mwasm64`. These objects use a 32-bit
+indirect function table. Mixed builds select the table width used by the
+configured SDK.
 
 `VectorStorage<T>` supports caller-owned slots and growable heap storage.
 Pushing to a full vector returns the rejected value, and failed growth preserves
 the existing elements and capacity. The descriptor and element slots use the
-wasm32 C layout, including alignment for the element stored after each slot’s
+target's C layout, including alignment for the element stored after each slot’s
 occupancy flag.
 
 ### Incremental builds with C and C++ dependencies

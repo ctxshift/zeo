@@ -1252,6 +1252,7 @@ dependencies = [
  "url",
  "wasm-encoder",
  "wasmi",
+ "wasmparser 0.259.0",
  "web-time",
  "wit-parser",
  "zeo-build",

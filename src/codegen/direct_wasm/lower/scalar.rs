@@ -150,6 +150,15 @@ impl Lowerer<'_> {
             self.expr(right)?;
             return self.float_binary(op, f.bits());
         }
+        if super::pointer(self.types, ty) {
+            self.expr(right)?;
+            self.push(match op {
+                "==" => self.arch.ptr_eq(),
+                "!=" => self.arch.ptr_ne(),
+                _ => return Err(format!("unsupported direct-wasm pointer operator {op}")),
+            });
+            return Ok(());
+        }
         if ty == Type::Bool {
             match op {
                 "&&" | "||" => {
@@ -193,6 +202,15 @@ impl Lowerer<'_> {
         if !name.starts_with("wrapping_") {
             return self.numeric_intrinsic(name, args, ty);
         }
+        if let ("wrapping_neg", [value]) = (name, args) {
+            let ty = integer(value.ty)?;
+            self.push(I::I64Const(0));
+            self.expr(value)?;
+            self.widen(ty);
+            self.push(I::I64Sub);
+            self.narrow(ty);
+            return Ok(());
+        }
         let [left, right] = args else {
             return Err(format!("unsupported direct-wasm intrinsic {name}"));
         };
@@ -200,6 +218,8 @@ impl Lowerer<'_> {
             "wrapping_add" => "+",
             "wrapping_sub" => "-",
             "wrapping_mul" => "*",
+            "wrapping_div" => "/",
+            "wrapping_rem" => "%",
             "wrapping_shl" => "<<",
             "wrapping_shr" => ">>",
             _ => return Err(format!("unsupported direct-wasm intrinsic {name}")),

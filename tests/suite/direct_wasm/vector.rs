@@ -132,3 +132,34 @@ fn direct_wasm_vectors_preserve_aligned_values_and_ownership() {
         assert!(narrow.call(&mut store, 2).is_err());
     }
 }
+
+#[test]
+fn memory64_vector_growth_moves_and_preserves_slots() {
+    use super::wasm64;
+    let workspace = Workspace::new("wasm64-vector-storage");
+    workspace.write_file("input.zeo", SOURCE);
+    for checks in [true, false] {
+        wasm64::success(wasm64::compile(
+            &workspace,
+            "direct-wasm",
+            checks,
+            &["-o", "module.wasm"],
+        ));
+        let bytes = std::fs::read(workspace.join("module.wasm")).unwrap();
+        let (mut store, instance) = wasm64::instantiate(&bytes);
+        let rows = instance
+            .get_typed_func::<(i64, i64), i32>(&store, "heap_rows")
+            .unwrap();
+        let memory = instance.get_memory(&store, "memory").unwrap();
+        let out = i64::try_from(memory.grow(&mut store, 1).unwrap() * 65_536).unwrap();
+        assert_eq!(rows.call(&mut store, (out, -1)).unwrap(), -2);
+        assert_eq!(rows.call(&mut store, (out, 3000)).unwrap(), 3);
+        let mut bytes = [0; 32];
+        memory
+            .read(&store, usize::try_from(out).unwrap(), &mut bytes)
+            .unwrap();
+        assert_eq!((bytes[0], bytes[16]), (1, 3));
+        assert_eq!(&bytes[8..16], &4_294_967_297_u64.to_le_bytes());
+        assert_eq!(&bytes[24..32], &4_294_967_298_u64.to_le_bytes());
+    }
+}

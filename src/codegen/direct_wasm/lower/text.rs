@@ -1,5 +1,5 @@
-use super::memory::{memarg, variant_payload_offset};
-use super::{Expression, I, Lowerer, Type, ValType, index};
+use super::memory::{layout_size, memarg, variant_payload_offset};
+use super::{Arch, Expression, I, Lowerer, Type, ValType};
 use wasm_encoder::BlockType::Empty;
 
 impl Lowerer<'_> {
@@ -11,24 +11,28 @@ impl Lowerer<'_> {
         array_len: Option<usize>,
         result_ty: Type,
     ) -> Result<(), String> {
+        let text_ty = self
+            .types
+            .result_parts(result_ty)
+            .ok_or("expected text result")?
+            .0;
         self.expr(source)?;
         if let Some(length) = array_len {
-            self.push(I::I64ExtendI32U);
-            self.push(I::I64Const(i64::from(index(length)?) << 32));
-            self.push(I::I64Or);
+            self.push(self.arch.ptr_const(layout_size(self.arch, length as u64)?));
+            self.make_slice(text_ty)?;
         }
         let slice = self.temp(ValType::I64)?;
-        let cursor = self.temp(ValType::I32)?;
-        let left = self.temp(ValType::I32)?;
+        let cursor = self.temp(self.arch.ptr_val_type())?;
+        let left = self.temp(self.arch.ptr_val_type())?;
         let lead = self.temp(ValType::I32)?;
         let tails = self.temp(ValType::I32)?;
         let lo = self.temp(ValType::I32)?;
         let hi = self.temp(ValType::I32)?;
         self.push(I::LocalTee(slice));
-        self.push(I::I32WrapI64);
+        self.slice_data();
         self.push(I::LocalSet(cursor));
         self.push(I::LocalGet(slice));
-        self.high_word();
+        self.slice_length();
         self.push(I::LocalSet(left));
         let result = self.zeroed_frame_value(result_ty)?;
         self.frame_address(result)?;
@@ -39,7 +43,7 @@ impl Lowerer<'_> {
         self.push(I::Block(Empty)); // valid
         self.push(I::Loop(Empty)); // next scalar
         self.push(I::LocalGet(left));
-        self.push(I::I32Eqz);
+        self.push(self.arch.ptr_eqz());
         self.push(I::BrIf(1));
         self.next_utf8_byte(cursor, left);
         self.push(I::LocalTee(lead));
@@ -62,8 +66,11 @@ impl Lowerer<'_> {
             self.push(I::I32Add);
         }
         self.push(I::LocalTee(tails));
+        if self.arch == Arch::Wasm64 {
+            self.push(I::I64ExtendI32U);
+        }
         self.push(I::LocalGet(left));
-        self.push(I::I32GtU);
+        self.push(self.arch.ptr_gt_u());
         self.push(I::BrIf(2));
 
         // Tighten the first continuation range for overlong encodings,
@@ -97,10 +104,13 @@ impl Lowerer<'_> {
         self.push(I::I32Const(0));
         self.push(I::I32Store(memarg(0)));
         self.frame_address(result)?;
+        self.push(
+            self.arch
+                .ptr_const(variant_payload_offset(self.arch, self.types, result_ty)?),
+        );
+        self.push(self.arch.ptr_add());
         self.push(I::LocalGet(slice));
-        self.push(I::I64Store(memarg(u64::from(variant_payload_offset(
-            self.types, result_ty,
-        )?))));
+        self.store_value(text_ty)?;
         self.push(I::End);
         self.frame_address(result)
     }
@@ -109,12 +119,12 @@ impl Lowerer<'_> {
         self.push(I::LocalGet(cursor));
         self.push(I::I32Load8U(memarg(0)));
         self.push(I::LocalGet(cursor));
-        self.push(I::I32Const(1));
-        self.push(I::I32Add);
+        self.push(self.arch.ptr_const(1u32));
+        self.push(self.arch.ptr_add());
         self.push(I::LocalSet(cursor));
         self.push(I::LocalGet(left));
-        self.push(I::I32Const(1));
-        self.push(I::I32Sub);
+        self.push(self.arch.ptr_const(1u32));
+        self.push(self.arch.ptr_sub());
         self.push(I::LocalSet(left));
     }
 

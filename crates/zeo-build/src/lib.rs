@@ -17,8 +17,8 @@ pub mod parallel;
 
 #[cfg(feature = "host")]
 pub use driver::{
-    Compiler, NativeSource, Optimization, WasmBuild, WasmOptimizer, build_wasm,
-    build_wasm_with_options,
+    Compiler, NativeSource, Optimization, WasmBuild, WasmOptimizer, WasmTarget, build_wasm,
+    build_wasm_for_target, build_wasm_with_options,
 };
 #[cfg(feature = "host")]
 pub use inputs::{lexical_key, parse_depfile, source_language};
