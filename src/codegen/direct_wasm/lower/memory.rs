@@ -1,5 +1,7 @@
 //! Freestanding Wasm C ABI storage for addressable places, including nested records and arrays.
-use super::{Arch, E, Expression, I, Lowerer, Mem, MemArg, RelocRef, Type, Types, ValType, index};
+use super::{
+    Arch, E, Expression, I, Lowerer, Mem, MemArg, RelocRef, Type, Types, ValType, index, visit,
+};
 use crate::aggregate::Shape;
 use crate::memory::Kind;
 use crate::memory::objects::Kind as ObjectKind;
@@ -405,20 +407,97 @@ impl Lowerer<'_> {
             self.push(I::I32WrapI64);
         }
         let stride = storage_layout(self.arch, self.types, element)?.size;
-        if stride != 1 {
-            self.push(self.arch.ptr_const(stride));
-            self.push(self.arch.ptr_mul());
-        }
+        self.scale(stride);
         self.push(self.arch.ptr_add());
         Ok(())
     }
 
+    pub(super) fn scale(&mut self, stride: u64) {
+        if stride > 1 && stride.is_power_of_two() {
+            self.push(self.arch.ptr_const(stride.trailing_zeros()));
+            self.push(self.arch.ptr_shl());
+        } else if stride != 1 {
+            self.push(self.arch.ptr_const(stride));
+            self.push(self.arch.ptr_mul());
+        }
+    }
+
+    pub(super) fn read_place(&mut self, place: &Expression) -> Result<(), String> {
+        let access = self.place_access(place)?;
+        self.load_at(place.ty, access)
+    }
+
+    pub(super) fn place_access(&mut self, place: &Expression) -> Result<MemArg, String> {
+        if !by_address(self.arch, self.types, place.ty) {
+            let mut base = visit::without_reference(place);
+            let mut offset = 0u64;
+            let mut align = storage_layout(self.arch, self.types, place.ty)?.align;
+            loop {
+                let (inner, member_offset) = match &base.kind {
+                    E::Field(inner, field) => (
+                        inner,
+                        field_offset(self.arch, self.types, inner.ty, *field)?,
+                    ),
+                    E::Index(inner, index, _) => {
+                        let Type::Aggregate(key) = inner.ty else {
+                            break;
+                        };
+                        let Shape::Array { element, length } = self.types.get(key) else {
+                            break;
+                        };
+                        let Some(index) = self
+                            .integer_constant(index)
+                            .and_then(|literal| literal.parse::<u64>().ok())
+                            .filter(|index| *index < *length as u64)
+                        else {
+                            break;
+                        };
+                        let stride = storage_layout(self.arch, self.types, *element)?.size;
+                        (
+                            inner,
+                            index
+                                .checked_mul(stride)
+                                .ok_or("direct-wasm array offset overflow")?,
+                        )
+                    }
+                    _ => break,
+                };
+                offset = offset
+                    .checked_add(member_offset)
+                    .ok_or("direct-wasm place offset overflow")?;
+                align = align.min(storage_layout(self.arch, self.types, inner.ty)?.align);
+                base = visit::without_reference(inner);
+            }
+            // A checked field offset stays in the enclosing object. An arbitrary
+            // pointer add can wrap, unlike the effective address in a MemArg.
+            if self.arch == Arch::Wasm64 || u32::try_from(offset).is_ok() {
+                let align = align.min(storage_layout(self.arch, self.types, base.ty)?.align);
+                match &base.kind {
+                    E::Deref(ptr) if self.types.reference_parts(ptr.ty).is_some() => {
+                        self.expr(ptr)?;
+                        return Ok(aligned_memarg(offset, align));
+                    }
+                    E::Static(_) => {
+                        self.address(base)?;
+                        return Ok(aligned_memarg(offset, align));
+                    }
+                    E::Local(_) if by_address(self.arch, self.types, base.ty) => {
+                        self.address(base)?;
+                        return Ok(aligned_memarg(offset, align));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.address(place)?;
+        Ok(memarg(0))
+    }
+
     pub(super) fn load_value(&mut self, ty: Type) -> Result<(), String> {
-        let m = MemArg {
-            offset: 0,
-            align: 0,
-            memory_index: 0,
-        };
+        self.load_at(ty, memarg(0))
+    }
+
+    pub(super) fn load_at(&mut self, ty: Type, m: MemArg) -> Result<(), String> {
         let instruction = match ty {
             _ if by_address(self.arch, self.types, ty) => return Ok(()),
             _ if pointer(self.types, ty) => self.arch.ptr_load(m),
@@ -456,11 +535,10 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn store_value(&mut self, ty: Type) -> Result<(), String> {
-        let m = MemArg {
-            offset: 0,
-            align: 0,
-            memory_index: 0,
-        };
+        self.store_at(ty, memarg(0))
+    }
+
+    pub(super) fn store_at(&mut self, ty: Type, m: MemArg) -> Result<(), String> {
         let instruction = match ty {
             _ if by_address(self.arch, self.types, ty) => {
                 self.push(
@@ -797,5 +875,12 @@ pub(super) fn memarg(offset: u64) -> MemArg {
         offset,
         align: 0,
         memory_index: 0,
+    }
+}
+
+pub(super) fn aligned_memarg(offset: u64, align: u64) -> MemArg {
+    MemArg {
+        align: offset.trailing_zeros().min(align.trailing_zeros()),
+        ..memarg(offset)
     }
 }

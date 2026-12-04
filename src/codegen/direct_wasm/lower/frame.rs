@@ -11,6 +11,12 @@ pub(super) struct Frame {
     spills: BTreeMap<u32, (u32, Type)>,
 }
 
+#[derive(Clone, Copy)]
+enum Exit<'a> {
+    Function,
+    Inline(&'a [u32]),
+}
+
 impl Lowerer<'_> {
     pub(super) fn zeroed_frame_value(&mut self, ty: Type) -> Result<u32, String> {
         let offset = self.reserve(ty)?;
@@ -64,6 +70,24 @@ impl Lowerer<'_> {
         self.frame_address(frame_offset(base, offset)?)
     }
 
+    pub(super) fn frame_access(
+        &mut self,
+        offset: u32,
+        ty: Type,
+        align: u64,
+    ) -> Result<super::MemArg, String> {
+        if memory::by_address(self.arch, self.types, ty) {
+            self.frame_address(offset)?;
+            return Ok(memory::memarg(0));
+        }
+        self.frame_address(0)?;
+        let storage = memory::storage_layout(self.arch, self.types, ty)?;
+        Ok(memory::aligned_memarg(
+            u64::from(offset),
+            storage.align.min(align),
+        ))
+    }
+
     pub(super) fn local_address(&mut self, id: usize) -> Result<(), String> {
         let slot = self.slot(id)?;
         let ty = self.slot_types[&slot];
@@ -111,6 +135,9 @@ impl Lowerer<'_> {
         args: &[Expression],
         result: Type,
     ) -> Result<(), String> {
+        if self.inline_call(id, args)? {
+            return Ok(());
+        }
         let output = if memory::by_address(self.arch, self.types, result) {
             let offset = self.reserve(result)?;
             self.frame_address(offset)?;
@@ -148,6 +175,7 @@ impl Lowerer<'_> {
         if fields.is_empty() {
             self.zero_empty_aggregate(base)?;
         }
+        let align = memory::storage_layout(self.arch, self.types, ty)?.align;
         for (field, value) in fields {
             let offset = if let Shape::Array { element, .. } = self.types.get(key) {
                 memory::storage_layout(self.arch, self.types, *element)?
@@ -157,9 +185,9 @@ impl Lowerer<'_> {
             } else {
                 memory::field_offset(self.arch, self.types, ty, *field)?
             };
-            self.frame_address_with_offset(base, offset)?;
+            let access = self.frame_access(frame_offset(base, offset)?, value.ty, align)?;
             self.expr(value)?;
-            self.store_value(value.ty)?;
+            self.store_at(value.ty, access)?;
         }
         self.frame_address(base)
     }
@@ -195,8 +223,7 @@ impl Lowerer<'_> {
             self.push(I::Loop(BlockType::Empty));
             self.frame_address(base)?;
             self.push(I::LocalGet(i));
-            self.push(self.arch.ptr_const(stride));
-            self.push(self.arch.ptr_mul());
+            self.scale(stride);
             self.push(self.arch.ptr_add());
             self.push(I::LocalGet(initial));
             self.store_value(value.ty)?;
@@ -212,12 +239,65 @@ impl Lowerer<'_> {
         self.frame_address(base)
     }
 
+    pub(super) fn finish_frame(&mut self) -> Result<(), String> {
+        self.finish_scope(Exit::Function)
+    }
+
+    pub(super) fn finish_inline_frame(
+        &mut self,
+        start: usize,
+        outer_locals: u32,
+        parameters: &[u32],
+    ) -> Result<(), String> {
+        if self.frame.base.is_none() {
+            return Ok(());
+        }
+        let instructions = self.body.instructions.split_off(start);
+        let relocs = self
+            .body
+            .relocs
+            .split_off(&start)
+            .into_iter()
+            .map(|(position, reloc)| (position - start, reloc))
+            .collect();
+        let outer = std::mem::replace(
+            &mut self.body,
+            super::Body {
+                locals: Vec::new(),
+                instructions,
+                relocs,
+            },
+        );
+        let locals = self.parameters as usize + outer.locals.len();
+        super::super::optimize::optimize(&mut self.body, locals, |slot| {
+            slot < outer_locals || self.frame.spills.contains_key(&slot)
+        });
+        self.finish_scope(Exit::Inline(parameters))?;
+        let inner = std::mem::replace(&mut self.body, outer);
+        self.body.instructions.extend(inner.instructions);
+        self.body.relocs.extend(
+            inner
+                .relocs
+                .into_iter()
+                .map(|(position, reloc)| (position + start, reloc)),
+        );
+        Ok(())
+    }
+
     // Address-taken locals must use their frame slot even before the first borrow
     // or on branches that never evaluate it. Rewrite all accesses after lowering.
-    pub(super) fn finish_frame(&mut self) -> Result<(), String> {
+    fn finish_scope(&mut self, exit: Exit<'_>) -> Result<(), String> {
         let Some(base) = self.frame.base else {
             return Ok(());
         };
+        if !self
+            .body
+            .instructions
+            .iter()
+            .any(|i| matches!(i, I::LocalGet(slot) if *slot == base))
+        {
+            return Ok(());
+        }
         let size = self
             .frame
             .size
@@ -237,13 +317,21 @@ impl Lowerer<'_> {
         self.push(I::GlobalSet(0));
         let spills = std::mem::take(&mut self.frame.spills);
         for (&slot, &(offset, ty)) in &spills {
-            if slot < self.parameters {
-                self.frame_address(offset)?;
+            let parameter = match exit {
+                Exit::Function => slot < self.parameters,
+                Exit::Inline(slots) => slots.contains(&slot),
+            };
+            if parameter {
+                let access = self.frame_access(offset, ty, 16)?;
                 self.push(I::LocalGet(slot));
-                self.store_value(ty)?;
+                self.store_at(ty, access)?;
             }
         }
         let final_end = instructions.len() - 1;
+        let falls_through = !matches!(
+            instructions.get(final_end.wrapping_sub(1)),
+            Some(I::Return | I::Unreachable)
+        );
         for (position, instruction) in instructions.into_iter().enumerate() {
             if let Some(&reference) = relocs.get(&position) {
                 self.body
@@ -253,30 +341,48 @@ impl Lowerer<'_> {
             match instruction {
                 I::LocalGet(slot) if spills.contains_key(&slot) => {
                     let (offset, ty) = spills[&slot];
-                    self.frame_address(offset)?;
-                    self.load_value(ty)?;
+                    let access = self.frame_access(offset, ty, 16)?;
+                    self.load_at(ty, access)?;
                 }
                 I::LocalSet(slot) | I::LocalTee(slot) if spills.contains_key(&slot) => {
                     let (offset, ty) = spills[&slot];
                     self.push(I::LocalSet(slot));
-                    self.frame_address(offset)?;
+                    let access = self.frame_access(offset, ty, 16)?;
                     self.push(I::LocalGet(slot));
-                    self.store_value(ty)?;
+                    self.store_at(ty, access)?;
                     if matches!(instruction, I::LocalTee(_)) {
                         self.push(I::LocalGet(slot));
                     }
                 }
-                I::Return | I::End if matches!(instruction, I::Return) || position == final_end => {
-                    self.push(I::LocalGet(base));
-                    self.push(self.arch.ptr_const(size));
-                    self.push(self.arch.ptr_add());
-                    self.push(I::GlobalSet(0));
+                I::Return | I::End
+                    if matches!(exit, Exit::Function)
+                        && (matches!(instruction, I::Return)
+                            || position == final_end && falls_through) =>
+                {
+                    self.restore_stack(base, size);
                     self.push(instruction);
                 }
                 other => self.push(other),
             }
         }
+        if matches!(exit, Exit::Inline(_)) {
+            self.restore_stack(base, size);
+        }
         Ok(())
+    }
+
+    fn restore_stack(&mut self, base: u32, size: u32) {
+        self.push(I::LocalGet(base));
+        self.push(self.arch.ptr_const(size));
+        self.push(self.arch.ptr_add());
+        self.push(I::GlobalSet(0));
+    }
+
+    pub(super) fn optimize(&mut self) {
+        let locals = self.parameters as usize + self.body.locals.len();
+        super::super::optimize::optimize(&mut self.body, locals, |slot| {
+            self.frame.spills.contains_key(&slot)
+        });
     }
 }
 

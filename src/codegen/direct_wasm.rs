@@ -14,6 +14,7 @@ const HEAP_ALLOC: u32 = u32::MAX;
 const HEAP_FREE: u32 = u32::MAX - 1;
 const HEAP_RESIZE_IN_PLACE: u32 = u32::MAX - 2;
 mod object;
+mod optimize;
 mod statics;
 
 #[derive(Clone, Copy)]
@@ -207,6 +208,7 @@ fn encode(
     let mut table_functions = BTreeSet::new();
     let mut callback_types = BTreeSet::new();
     let mut static_ids = BTreeSet::new();
+    let inlining = lower::Inlining::analyze(&program.functions);
     while let Some(id) = pending.pop() {
         if !reachable.insert(id) {
             continue;
@@ -217,8 +219,9 @@ fn encode(
         }
         if f.boundary != Some(Boundary::Import) {
             let body = Body::lower(
-                f,
+                id,
                 program,
+                &inlining,
                 arch,
                 &mut literals,
                 runtime_checks,

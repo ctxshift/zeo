@@ -2,10 +2,12 @@ mod atomic;
 mod buffer;
 mod control;
 mod frame;
+mod inline;
 mod scalar;
 mod text;
 mod vector_alloc;
 mod vector_ops;
+mod visit;
 use super::{Arch, Literals, RelocRef, index, layout};
 use crate::aggregate::Types;
 use crate::check::{Expression, ExpressionKind as E, Function, Statement as S, Type};
@@ -14,6 +16,7 @@ use crate::memory::objects::{Operation as ObjectOp, VectorOperation as VectorOp}
 use std::collections::BTreeMap;
 use wasm_encoder::{BlockType::Empty, Instruction as I, MemArg, ValType};
 pub(super) mod memory;
+pub(super) use inline::Inlining;
 pub(super) use memory::pointer;
 
 pub(super) struct Body {
@@ -26,14 +29,21 @@ struct Lowerer<'a> {
     arch: Arch,
     types: &'a Types,
     functions: &'a [Function],
+    function: usize,
+    inlining: &'a Inlining,
     literals: &'a mut Literals,
     checks: bool,
     emit_atomics: bool,
     parameters: u32,
     bindings: BTreeMap<usize, u32>,
+    scalar_references: BTreeMap<usize, u32>,
+    constants: BTreeMap<usize, Expression>,
     slot_types: BTreeMap<u32, Type>,
     frame: frame::Frame,
-    sret: bool,
+    sret: Option<u32>,
+    inline_exit: Option<u32>,
+    inline_depth: usize,
+    inline_budget: usize,
     depth: u32,
     loops: Vec<(usize, u32, u32)>,
     body: Body,
@@ -49,19 +59,26 @@ impl Body {
     }
 
     pub fn lower(
-        f: &Function,
+        id: usize,
         program: &super::Program,
+        inlining: &Inlining,
         arch: Arch,
         literals: &mut Literals,
         checks: bool,
         emit_atomics: bool,
     ) -> Result<Self, String> {
         let types = &program.types;
+        let f = &program.functions[id];
         let sret = memory::by_address(arch, types, f.result);
         let mut lower = Lowerer {
             arch,
             functions: &program.functions,
-            sret,
+            function: id,
+            inlining,
+            sret: sret.then_some(0),
+            inline_exit: None,
+            inline_depth: 0,
+            inline_budget: inlining.budget(id),
             depth: 0,
             loops: vec![],
             frame: frame::Frame::default(),
@@ -72,6 +89,8 @@ impl Body {
             emit_atomics,
             parameters: index(f.parameters.len() + usize::from(sret))?,
             bindings: BTreeMap::new(),
+            scalar_references: BTreeMap::new(),
+            constants: BTreeMap::new(),
             body: Self::with_locals(Vec::new()),
         };
         for (i, (id, ty)) in f.parameters.iter().enumerate() {
@@ -99,7 +118,9 @@ impl Body {
             lower.push(I::Unreachable);
         }
         lower.push(I::End);
+        lower.optimize();
         lower.finish_frame()?;
+        super::optimize::compact_locals(&mut lower.body, lower.parameters);
         Ok(lower.body)
     }
 }
@@ -148,12 +169,12 @@ impl Lowerer<'_> {
                     cleanup,
                     tail: false,
                 } => {
-                    if self.sret {
-                        self.push(I::LocalGet(0));
+                    if let Some(sret) = self.sret {
+                        self.push(I::LocalGet(sret));
                     }
                     if let Some(expr) = value {
                         self.expr(expr)?;
-                        if self.sret {
+                        if self.sret.is_some() {
                             self.store_value(expr.ty)?;
                         }
                     }
@@ -161,8 +182,8 @@ impl Lowerer<'_> {
                         let ty = value.as_ref().map_or(Type::Void, |expr| expr.ty);
                         let option = self.types.option_parts(ty).is_some();
                         if option || self.types.result_parts(ty).is_some() {
-                            let result = if self.sret {
-                                self.push(I::LocalGet(0));
+                            let result = if let Some(sret) = self.sret {
+                                self.push(I::LocalGet(sret));
                                 self.push(I::I32Load(memory::memarg(0)));
                                 None
                             } else {
@@ -186,7 +207,7 @@ impl Lowerer<'_> {
                             self.statements(&cleanup.normal)?;
                         }
                     }
-                    self.push(I::Return);
+                    self.return_to_caller();
                 }
                 S::Expression(expr) => {
                     self.expr(expr)?;
@@ -243,9 +264,11 @@ impl Lowerer<'_> {
                 } => {
                     self.push(I::Block(Empty));
                     self.push(I::Loop(Empty));
-                    self.expr(condition)?;
-                    self.push(I::I32Eqz);
-                    self.push(I::BrIf(1));
+                    if !matches!(condition.kind, E::Bool(true)) {
+                        self.expr(condition)?;
+                        self.push(I::I32Eqz);
+                        self.push(I::BrIf(1));
+                    }
                     self.loops.push((*id, self.depth - 1, self.depth));
                     self.statements(body)?;
                     self.loops.pop();
@@ -283,6 +306,18 @@ impl Lowerer<'_> {
         self.push(I::End);
     }
 
+    fn integer_constant<'a>(&'a self, expr: &'a Expression) -> Option<&'a str> {
+        let expr = match expr.kind {
+            E::Local(id) => self.constants.get(&id)?,
+            _ => expr,
+        };
+        if let E::Integer(literal) = &expr.kind {
+            Some(literal)
+        } else {
+            None
+        }
+    }
+
     fn expr(&mut self, expr: &Expression) -> Result<(), String> {
         layout(self.arch, self.types, expr.ty)?;
         match &expr.kind {
@@ -291,18 +326,31 @@ impl Lowerer<'_> {
                 self.relocate(RelocRef::FuncPtr(*id), self.arch.ptr_const(0u32));
             }
             E::CallbackCall { callee, arguments } => self.callback(callee, arguments, expr.ty)?,
-            E::Local(id) => self.push(I::LocalGet(self.slot(*id)?)),
+            E::Local(id) => match self.constants.get(id) {
+                Some(Expression {
+                    kind: E::Integer(literal),
+                    ..
+                }) => {
+                    let literal = literal.clone();
+                    self.integer_literal(expr.ty, &literal)?;
+                }
+                Some(Expression {
+                    kind: E::Bool(value),
+                    ..
+                }) => self.push(I::I32Const(i32::from(*value))),
+                _ => self.push(I::LocalGet(self.slot(*id)?)),
+            },
             E::Integer(n) => self.integer_literal(expr.ty, n)?,
             E::Float(bits) => self.float_literal(expr.ty, *bits)?,
             E::Bool(b) => self.push(I::I32Const(i32::from(*b))),
             E::Call(id, args) => {
                 self.call(*id, args, expr.ty)?;
-                if let Type::Integer(ty) = expr.ty {
-                    self.normalize(ty);
-                } else if expr.ty == Type::Bool
-                    && self.functions[*id].boundary == Some(crate::syntax::Boundary::Import)
-                {
-                    self.normalize_bool();
+                if self.functions[*id].boundary == Some(crate::syntax::Boundary::Import) {
+                    match expr.ty {
+                        Type::Integer(ty) => self.normalize(ty),
+                        Type::Bool => self.normalize_bool(),
+                        _ => {}
+                    }
                 }
             }
             E::Aggregate(fields) => self.aggregate(expr.ty, fields)?,
@@ -322,23 +370,24 @@ impl Lowerer<'_> {
             | E::Deref(_)
             | E::RawPtrIndex(..)
             | E::Index(..) => {
-                self.address(expr)?;
-                self.load_value(expr.ty)?;
+                if let Some(slot) = self.direct_local(expr)? {
+                    self.push(I::LocalGet(slot));
+                } else {
+                    self.read_place(expr)?;
+                }
             }
             E::String(bytes) => {
                 self.literal_slice(bytes, expr.ty)?;
             }
             E::Assign(place, value) => {
-                if let E::Local(id) = place.kind
-                    && !memory::by_address(self.arch, self.types, place.ty)
-                {
+                if let Some(slot) = self.direct_local(place)? {
                     self.expr(value)?;
-                    self.push(I::LocalSet(self.slot(id)?));
+                    self.push(I::LocalSet(slot));
                 } else {
                     let value_slot = self.snapshot(value)?;
-                    self.address(place)?;
+                    let access = self.place_access(place)?;
                     self.push(I::LocalGet(value_slot));
-                    self.store_value(place.ty)?;
+                    self.store_at(place.ty, access)?;
                 }
             }
             E::Binary(op, left, right) => {
@@ -349,18 +398,18 @@ impl Lowerer<'_> {
                 let repr = layout(self.arch, self.types, rhs.ty)?
                     .ok_or("void in direct-wasm assignment")?;
                 let value = self.save(rhs, repr)?;
-                if let E::Local(id) = place.kind {
-                    self.push(I::LocalGet(self.slot(id)?));
+                if let Some(slot) = self.direct_local(place)? {
+                    self.push(I::LocalGet(slot));
                     self.compound_scalar_value(op, place.ty, rhs.ty, value)?;
-                    self.push(I::LocalSet(self.slot(id)?));
+                    self.push(I::LocalSet(slot));
                 } else {
-                    self.address(place)?;
+                    let access = self.place_access(place)?;
                     let dest = self.temp(self.arch.ptr_val_type())?;
                     self.push(I::LocalTee(dest));
                     self.push(I::LocalGet(dest));
-                    self.load_value(place.ty)?;
+                    self.load_at(place.ty, access)?;
                     self.compound_scalar_value(op, place.ty, rhs.ty, value)?;
-                    self.store_value(place.ty)?;
+                    self.store_at(place.ty, access)?;
                 }
             }
             E::Not(value) => {

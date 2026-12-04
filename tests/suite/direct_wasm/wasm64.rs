@@ -54,7 +54,7 @@ pub(super) fn compile(
     compile_platform(ws, "wasm64-freestanding", backend, checks, options)
 }
 
-fn compile_platform(
+pub(super) fn compile_platform(
     ws: &Workspace,
     platform: &str,
     backend: &str,

@@ -123,7 +123,7 @@ impl Lowerer<'_> {
                 let dst = integer(target)?;
                 self.expr(value)?;
                 self.widen(src);
-                if mode != Mode::Truncate && src != dst {
+                if mode != Mode::Truncate && super::needs_range_check(src, dst) {
                     let n = self.temp(ValType::I64)?;
                     self.push(I::LocalTee(n));
                     self.check_range(n, src, dst, fail);

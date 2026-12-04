@@ -37,26 +37,39 @@ impl Operand<'_> {
             }
         }
     }
+
+    fn count_in_range(self, bits: u8) -> bool {
+        matches!(self, Self::Expression(Expression { kind: super::E::Integer(n), .. })
+            if n.parse::<u64>().is_ok_and(|count| count < u64::from(bits)))
+    }
+}
+
+fn needs_range_check(source: Integer, target: Integer) -> bool {
+    source.signed && (!target.signed || source.bits > target.bits) || source.max() > target.max()
 }
 
 impl Lowerer<'_> {
     pub(super) fn integer_literal(&mut self, ty: Type, literal: &str) -> Result<(), String> {
+        self.push(Self::integer_instruction(ty, literal)?);
+        Ok(())
+    }
+
+    pub(super) fn integer_instruction(ty: Type, literal: &str) -> Result<I<'static>, String> {
         if integer(ty)?.bits == 64 {
             let n = literal
                 .parse::<i64>()
                 .or_else(|_| literal.parse::<u64>().map(u64::cast_signed));
-            self.push(I::I64Const(
+            Ok(I::I64Const(
                 n.map_err(|_| "invalid wasm64 integer literal")?,
-            ));
+            ))
         } else {
             let n = literal
                 .parse::<i32>()
                 .or_else(|_| literal.parse::<u32>().map(u32::cast_signed));
-            self.push(I::I32Const(
+            Ok(I::I32Const(
                 n.map_err(|_| "invalid wasm32 integer literal")?,
-            ));
+            ))
         }
-        Ok(())
     }
 
     pub(super) fn normalize(&mut self, ty: Integer) {
@@ -123,10 +136,14 @@ impl Lowerer<'_> {
         match op {
             "~" => {
                 self.expr(value)?;
-                self.widen(ty);
-                self.push(I::I64Const(-1));
-                self.push(I::I64Xor);
-                self.narrow(ty);
+                if ty.bits <= 32 {
+                    self.push(I::I32Const(-1));
+                    self.push(I::I32Xor);
+                    self.normalize(ty);
+                } else {
+                    self.push(I::I64Const(-1));
+                    self.push(I::I64Xor);
+                }
             }
             "-" => {
                 self.push(I::I64Const(0));
@@ -263,6 +280,9 @@ impl Lowerer<'_> {
         check_count: bool,
     ) -> Result<(), String> {
         let rhs = integer(right.ty())?;
+        if matches!(op, "<<" | ">>") {
+            return self.shift(op, ty, right, rhs, overflow, check_count);
+        }
         // Keep common 32-bit wrapping operations and comparisons native-width.
         if ty.bits <= 32 && rhs.bits <= 32 {
             let instruction = match (op, ty.signed) {
@@ -314,7 +334,6 @@ impl Lowerer<'_> {
             return Ok(());
         }
         match op {
-            "<<" | ">>" => self.shift(op, ty, overflow, check_count)?,
             "+" | "-" | "*" | "/" | "%" => self.arithmetic(op, ty, overflow, None)?,
             "&" => self.push(I::I64And),
             "|" => self.push(I::I64Or),
@@ -329,38 +348,94 @@ impl Lowerer<'_> {
         &mut self,
         op: &str,
         ty: Integer,
+        right: Operand<'_>,
+        rhs: Integer,
         overflow: bool,
         check_count: bool,
     ) -> Result<(), String> {
-        let count = self.temp(ValType::I64)?;
-        self.push(I::LocalSet(count));
-        if check_count {
-            self.push(I::LocalGet(count));
-            self.push(I::I64Const(i64::from(ty.bits)));
-            self.push(I::I64GeU);
-            self.trap_if();
-        }
-        let right_shift = if ty.signed { I::I64ShrS } else { I::I64ShrU };
-        if op == "<<" && overflow {
-            let left = self.temp(ValType::I64)?;
+        use super::Arch::{Wasm32, Wasm64};
+        let width = if ty.bits == 64 { Wasm64 } else { Wasm32 };
+        let count_width = if rhs.bits == 64 { Wasm64 } else { Wasm32 };
+        let left = if op == "<<" && overflow {
+            let left = self.temp(width.ptr_val_type())?;
             self.push(I::LocalTee(left));
+            Some(left)
+        } else {
+            None
+        };
+        right.emit(self)?;
+        let in_range = right.count_in_range(ty.bits);
+        if check_count && !in_range {
+            let count = self.temp(count_width.ptr_val_type())?;
+            self.push(I::LocalTee(count));
+            self.push(count_width.ptr_const(u32::from(ty.bits)));
+            self.push(count_width.ptr_ge_u());
+            self.trap_if();
             self.push(I::LocalGet(count));
-            self.push(I::I64Shl);
-            self.narrow(ty);
-            self.widen(ty);
-            let result = self.temp(ValType::I64)?;
+        }
+        match (width, count_width) {
+            (Wasm32, Wasm64) => self.push(I::I32WrapI64),
+            (Wasm64, Wasm32) => self.widen(rhs),
+            _ => {}
+        }
+        let right_shift = match (width, ty.signed) {
+            (Wasm32, true) => I::I32ShrS,
+            (Wasm32, false) => I::I32ShrU,
+            (Wasm64, true) => I::I64ShrS,
+            (Wasm64, false) => I::I64ShrU,
+        };
+        // With checks off the original count wraps modulo 64. For i32
+        // results its upper half produces zero or the sign bits.
+        let unchecked = if width == Wasm32 && !check_count && !in_range {
+            let count = self.temp(ValType::I32)?;
+            self.push(I::LocalTee(count));
+            if op == ">>" && ty.signed {
+                self.push(I::I32Const(31));
+                self.low_shift_half(count);
+                self.push(I::Select);
+                None
+            } else {
+                Some(count)
+            }
+        } else {
+            None
+        };
+        let checked_count = if left.is_some() {
+            let count = self.temp(width.ptr_val_type())?;
+            self.push(I::LocalTee(count));
+            Some(count)
+        } else {
+            None
+        };
+        self.push(if op == "<<" {
+            width.ptr_shl()
+        } else {
+            right_shift.clone()
+        });
+        if let Some(count) = unchecked {
+            self.push(I::I32Const(0));
+            self.low_shift_half(count);
+            self.push(I::Select);
+        }
+        self.normalize(ty);
+        if let Some((left, count)) = left.zip(checked_count) {
+            let result = self.temp(width.ptr_val_type())?;
             self.push(I::LocalTee(result));
             self.push(I::LocalGet(count));
             self.push(right_shift);
             self.push(I::LocalGet(left));
-            self.push(I::I64Ne);
+            self.push(width.ptr_ne());
             self.trap_if();
             self.push(I::LocalGet(result));
-        } else {
-            self.push(I::LocalGet(count));
-            self.push(if op == "<<" { I::I64Shl } else { right_shift });
         }
         Ok(())
+    }
+
+    fn low_shift_half(&mut self, count: u32) {
+        self.push(I::LocalGet(count));
+        self.push(I::I32Const(32));
+        self.push(I::I32And);
+        self.push(I::I32Eqz);
     }
 
     fn arithmetic(

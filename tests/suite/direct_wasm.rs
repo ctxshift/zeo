@@ -4,6 +4,7 @@ mod atomic;
 mod control;
 mod memory;
 mod numeric;
+mod optimize;
 mod vector;
 mod wasm64;
 

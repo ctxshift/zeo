@@ -19,12 +19,22 @@ impl Lowerer<'_> {
         let repr = layout(self.arch, self.types, start.ty)?.ok_or("void loop index")?;
         let wide = repr == ValType::I64;
         let iter = self.save(start, repr)?;
-        let limit = self.save(end, repr)?;
-        let binding = self.bind(var, start.ty)?;
+        let limit = if let Some(literal) = self.integer_constant(end) {
+            Self::integer_instruction(end.ty, literal)?
+        } else {
+            I::LocalGet(self.save(end, repr)?)
+        };
+        let binding = if self.inlining.modified(self.function, var) {
+            Some(self.bind(var, start.ty)?)
+        } else {
+            self.bindings.insert(var, iter);
+            self.slot_types.insert(iter, start.ty);
+            None
+        };
         self.push(I::Block(BlockType::Empty));
         self.push(I::Loop(BlockType::Empty));
         self.push(I::LocalGet(iter));
-        self.push(I::LocalGet(limit));
+        self.push(limit.clone());
         self.push(match (wide, int.signed, inclusive) {
             (true, true, true) => I::I64GtS,
             (true, false, true) => I::I64GtU,
@@ -36,8 +46,10 @@ impl Lowerer<'_> {
             (false, false, false) => I::I32GeU,
         });
         self.push(I::BrIf(1));
-        self.push(I::LocalGet(iter));
-        self.push(I::LocalSet(binding));
+        if let Some(binding) = binding {
+            self.push(I::LocalGet(iter));
+            self.push(I::LocalSet(binding));
+        }
         self.push(I::Block(BlockType::Empty));
         self.loops.push((id, self.depth - 2, self.depth));
         self.statements(body)?;
@@ -45,7 +57,7 @@ impl Lowerer<'_> {
         self.push(I::End);
         if inclusive {
             self.push(I::LocalGet(iter));
-            self.push(I::LocalGet(limit));
+            self.push(limit);
             self.push(if wide { I::I64Eq } else { I::I32Eq });
             self.push(I::BrIf(1));
         }
@@ -207,11 +219,11 @@ impl Lowerer<'_> {
         }
         self.push(I::If(BlockType::Empty));
         let payload = error.filter(|t| *t != Type::Void);
-        if self.sret {
-            self.push(I::LocalGet(0));
+        if let Some(sret) = self.sret {
+            self.push(I::LocalGet(sret));
             self.push(I::I32Const(tag));
             self.push(I::I32Store(memory::memarg(0)));
-            self.push(I::LocalGet(0));
+            self.push(I::LocalGet(sret));
             self.push(self.arch.ptr_const(memory::variant_payload_offset(
                 self.arch, self.types, result,
             )?));
@@ -232,7 +244,7 @@ impl Lowerer<'_> {
             }
         }
         self.statements(cleanup)?;
-        self.push(I::Return);
+        self.return_to_caller();
         self.push(I::End);
         if ty != Type::Void {
             self.single_payload(subject, value.ty, ty)?;
@@ -247,33 +259,74 @@ impl Lowerer<'_> {
         value: &Expression,
         arms: &[Arm],
     ) -> Result<(), String> {
-        let Type::Integer(int) = value.ty else {
-            return self.match_value(value, arms, Type::Void, false);
+        if !self.table_match(value, arms, Type::Void, false, true)? {
+            self.match_value(value, arms, Type::Void, false)?;
+        }
+        Ok(())
+    }
+
+    fn table_match(
+        &mut self,
+        value: &Expression,
+        arms: &[Arm],
+        ty: Type,
+        diverges: bool,
+        dispatch: bool,
+    ) -> Result<bool, String> {
+        let integer = matches!(value.ty, Type::Integer(int) if int.bits <= 32);
+        let enumeration = matches!(value.ty, Type::Aggregate(key) if matches!(self.types.get(key), Shape::Enumeration { .. }));
+        if !(integer || enumeration)
+            || !dispatch && arms.len() < 4
+            || arms.iter().any(|arm| arm.guard.is_some())
+        {
+            return Ok(false);
+        }
+        let Some((keys, min, _, len)) = crate::codegen::dispatch::jump_table_plan(arms) else {
+            return Ok(false);
         };
-        let plan = crate::codegen::dispatch::jump_table_plan(arms);
-        let Some((keys, min, _, len)) = plan.filter(|_| int.bits <= 32) else {
-            return self.match_value(value, arms, Type::Void, false);
-        };
+        if !dispatch && len > arms.len().saturating_mul(2) {
+            return Ok(false);
+        }
+        let target = layout(self.arch, self.types, ty)?
+            .map(|repr| self.temp(repr))
+            .transpose()?;
         let end = index(arms.len())?;
+        let mut trap_default = false;
         let default = keys
             .iter()
             .position(Option::is_none)
             .map(index)
             .transpose()?
-            .unwrap_or(end);
+            .unwrap_or_else(|| {
+                trap_default = target.is_some();
+                end
+            });
         let mut labels = vec![default; len];
-        for (i, key) in keys.into_iter().enumerate() {
-            if let Some(key) = key {
+        // The first matching arm wins, including an earlier wildcard.
+        for (i, key) in keys.into_iter().enumerate().rev() {
+            if let Some(key) = key
+                && index(i)? < default
+            {
                 labels[usize::try_from(key - min).expect("bounded jump table")] = index(i)?;
             }
         }
         self.push(I::Block(BlockType::Empty));
+        if trap_default {
+            self.push(I::Block(BlockType::Empty));
+        }
         for _ in arms {
             self.push(I::Block(BlockType::Empty));
         }
-        self.expr(value)?;
+        let subject = if enumeration {
+            let subject = self.snapshot(value)?;
+            self.variant_tag(subject, value.ty);
+            Some(subject)
+        } else {
+            self.expr(value)?;
+            None
+        };
         if min != 0 {
-            let bits = if int.signed {
+            let bits = if min < 0 {
                 i32::try_from(min).map_err(|_| "dispatch key outside i32")?
             } else {
                 u32::try_from(min)
@@ -286,11 +339,23 @@ impl Lowerer<'_> {
         self.push(I::BrTable(labels.into(), default));
         for (i, arm) in arms.iter().enumerate() {
             self.push(I::End);
-            self.arm_body(&arm.body, arm.tail.as_deref(), &arm.cleanup, None)?;
-            self.push(I::Br(end - index(i + 1)?));
+            if let Some(subject) = subject {
+                self.arm_bindings(arm, subject, value.ty)?;
+            }
+            self.arm_body(&arm.body, arm.tail.as_deref(), &arm.cleanup, target)?;
+            self.push(I::Br(end - index(i + 1)? + u32::from(trap_default)));
+        }
+        if trap_default {
+            self.push(I::End);
+            self.push(I::Unreachable);
         }
         self.push(I::End);
-        Ok(())
+        if diverges {
+            self.push(I::Unreachable);
+        } else if let Some(slot) = target {
+            self.push(I::LocalGet(slot));
+        }
+        Ok(true)
     }
 
     pub(super) fn match_value(
@@ -300,8 +365,10 @@ impl Lowerer<'_> {
         ty: Type,
         diverges: bool,
     ) -> Result<(), String> {
+        if self.table_match(value, arms, ty, diverges, false)? {
+            return Ok(());
+        }
         let repr = layout(self.arch, self.types, value.ty)?.ok_or("void direct-wasm match")?;
-        let packed = super::super::packed_variant(self.arch, self.types, value.ty);
         let subject = self.snapshot(value)?;
         let target = layout(self.arch, self.types, ty)?
             .map(|repr| self.temp(repr))
@@ -329,47 +396,7 @@ impl Lowerer<'_> {
                 self.push(I::I32Const(1));
             }
             self.push(I::If(BlockType::Empty));
-            for (id, field, ty) in &arm.bindings {
-                let slot = self.bind(*id, *ty)?;
-                if packed {
-                    self.push(I::LocalGet(subject));
-                    self.push(I::I32WrapI64);
-                } else {
-                    let Type::Aggregate(key) = value.ty else {
-                        return Err("expected enum binding".into());
-                    };
-                    let Shape::Enumeration { variants, .. } = self.types.get(key) else {
-                        return Err("expected enum binding".into());
-                    };
-                    let payload = arm
-                        .tag
-                        .and_then(|tag| variants.get(tag))
-                        .and_then(|v| v.payload)
-                        .ok_or("expected enum payload")?;
-                    let offset = memory::variant_payload_offset(self.arch, self.types, value.ty)?
-                        .checked_add(memory::field_offset(
-                            self.arch, self.types, payload, *field,
-                        )?)
-                        .ok_or("enum binding offset overflow")?;
-                    let copy = if memory::by_address(self.arch, self.types, *ty) {
-                        Some(self.reserve(*ty)?)
-                    } else {
-                        None
-                    };
-                    if let Some(copy) = copy {
-                        self.frame_address(copy)?;
-                    }
-                    self.push(I::LocalGet(subject));
-                    self.push(self.arch.ptr_const(offset));
-                    self.push(self.arch.ptr_add());
-                    self.load_value(*ty)?;
-                    if let Some(copy) = copy {
-                        self.store_value(*ty)?;
-                        self.frame_address(copy)?;
-                    }
-                }
-                self.push(I::LocalSet(slot));
-            }
+            self.arm_bindings(arm, subject, value.ty)?;
             if let Some(guard) = &arm.guard {
                 self.expr(guard)?;
                 self.push(I::If(BlockType::Empty));
@@ -389,6 +416,51 @@ impl Lowerer<'_> {
             self.push(I::Unreachable);
         } else if let Some(slot) = target {
             self.push(I::LocalGet(slot));
+        }
+        Ok(())
+    }
+
+    fn arm_bindings(&mut self, arm: &Arm, subject: u32, enum_ty: Type) -> Result<(), String> {
+        for (id, field, ty) in &arm.bindings {
+            let slot = self.bind(*id, *ty)?;
+            if super::super::packed_variant(self.arch, self.types, enum_ty) {
+                self.push(I::LocalGet(subject));
+                self.push(I::I32WrapI64);
+            } else {
+                let Type::Aggregate(key) = enum_ty else {
+                    return Err("expected enum binding".into());
+                };
+                let Shape::Enumeration { variants, .. } = self.types.get(key) else {
+                    return Err("expected enum binding".into());
+                };
+                let payload = arm
+                    .tag
+                    .and_then(|tag| variants.get(tag))
+                    .and_then(|v| v.payload)
+                    .ok_or("expected enum payload")?;
+                let offset = memory::variant_payload_offset(self.arch, self.types, enum_ty)?
+                    .checked_add(memory::field_offset(
+                        self.arch, self.types, payload, *field,
+                    )?)
+                    .ok_or("enum binding offset overflow")?;
+                if memory::by_address(self.arch, self.types, *ty) {
+                    let copy = self.reserve(*ty)?;
+                    self.frame_address(copy)?;
+                    self.push(I::LocalGet(subject));
+                    self.push(self.arch.ptr_const(offset));
+                    self.push(self.arch.ptr_add());
+                    self.store_value(*ty)?;
+                    self.frame_address(copy)?;
+                } else {
+                    self.push(I::LocalGet(subject));
+                    let align = memory::storage_layout(self.arch, self.types, *ty)?
+                        .align
+                        .min(memory::storage_layout(self.arch, self.types, payload)?.align)
+                        .min(memory::storage_layout(self.arch, self.types, enum_ty)?.align);
+                    self.load_at(*ty, memory::aligned_memarg(offset, align))?;
+                }
+            }
+            self.push(I::LocalSet(slot));
         }
         Ok(())
     }
