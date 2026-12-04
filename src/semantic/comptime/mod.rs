@@ -251,7 +251,13 @@ fn static_size(value: &Expression) -> u64 {
         E::Aggregate(fields) => fields.iter().fold(0_u64, |sum, (_, value)| {
             sum.saturating_add(static_size(value))
         }),
-        E::Repeat(value, count) => static_size(value).saturating_mul(*count as u64),
+        E::Repeat(value, count) => {
+            if *count == 0 || crate::statics::is_all_zero(value) {
+                0
+            } else {
+                static_size(value).saturating_mul(*count as u64)
+            }
+        }
         E::Variant(_, Some(value)) => static_size(value),
         E::Interior(_, args) => static_size(&args[0]),
         _ => 0,

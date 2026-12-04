@@ -1,5 +1,5 @@
 use crate::aggregate::{Shape, Types};
-use crate::check::{Program, Type};
+use crate::check::{Expression, ExpressionKind as E, Program, Type};
 use crate::diagnostics::Failure;
 use crate::project::Project;
 use crate::syntax::{Diagnostic, Visibility};
@@ -130,5 +130,18 @@ pub fn frozen(types: &Types, ty: Type) -> bool {
             .iter()
             .all(|v| v.payload.is_none_or(|t| frozen(types, t))),
         _ => true,
+    }
+}
+
+/// Reports whether a checked static initializer is all zeros and lowers cleanly in O(1) BSS.
+pub fn is_all_zero(expr: &Expression) -> bool {
+    match &expr.kind {
+        E::Bool(false) | E::Float(0) | E::PointerSentinel(0) => true,
+        E::Integer(value) => value == "0",
+        E::Interior(_, args) => is_all_zero(&args[0]),
+        E::Aggregate(fields) => fields.iter().all(|(_, value)| is_all_zero(value)),
+        E::Repeat(value, count) => *count == 0 || is_all_zero(value),
+        E::Variant(tag, value) => *tag == 0 && value.as_deref().is_none_or(is_all_zero),
+        _ => false,
     }
 }

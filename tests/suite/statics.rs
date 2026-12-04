@@ -448,3 +448,58 @@ fn comptime_eval_rejects_out_of_bounds_array_access() {
         assert!(stderr.contains(expected), "{source}: {stderr}");
     }
 }
+
+#[test]
+fn large_zero_repeat_static_lowers_in_c_and_direct_wasm() {
+    let workspace = Workspace::new("zeo-static");
+    let source = "
+        static mut BIG: [u64; 131072] = [0; 131072];
+        export C fn sum_edge() -> u64 {
+            unsafe {
+                BIG[0] = 20;
+                BIG[131071] = 22;
+                return BIG[0] + BIG[131071];
+            }
+        }
+        fn main() -> i32 {
+            return intrinsic.num.truncate(i32, sum_edge());
+        }
+    ";
+    workspace.run(source);
+
+    let c_out = workspace.command(source, false);
+    assert!(
+        c_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&c_out.stderr)
+    );
+    let emitted = std::fs::read_to_string(workspace.0.join("out.c")).unwrap();
+    assert!(
+        emitted.contains("= {0};"),
+        "expected O(1) {{0}} initializer in emitted C"
+    );
+
+    workspace.write_file("input.zeo", source);
+    let wasm_out = common::zeo_bin()
+        .args(["build"])
+        .arg(workspace.0.join("input.zeo"))
+        .args([
+            "-o",
+            workspace.0.join("out.o").to_str().unwrap(),
+            "--platform",
+            "wasm64-freestanding",
+            "--kind",
+            "shared-library",
+            "--backend",
+            "direct-wasm",
+            "--emit-object",
+            "--no-cache",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        wasm_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&wasm_out.stderr)
+    );
+}

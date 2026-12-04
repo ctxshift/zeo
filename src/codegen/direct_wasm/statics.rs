@@ -60,7 +60,7 @@ impl StaticData {
         let layout = storage_layout(arch, &program.types, item.ty)?;
         let align = u32::try_from(layout.align).map_err(|_| "static alignment overflow")?;
         let size = u32::try_from(layout.size).map_err(|_| "static size overflow")?;
-        let zero = is_all_zero(init);
+        let zero = crate::statics::is_all_zero(init);
         let base = if zero {
             self.bss_len
         } else {
@@ -92,25 +92,13 @@ impl StaticData {
     }
 }
 
-fn is_all_zero(expr: &Expression) -> bool {
-    match &expr.kind {
-        E::Bool(false) | E::Float(0) | E::PointerSentinel(0) => true,
-        E::Integer(value) => value == "0",
-        E::Interior(_, args) => is_all_zero(&args[0]),
-        E::Aggregate(fields) => fields.iter().all(|(_, value)| is_all_zero(value)),
-        E::Repeat(value, count) => *count == 0 || is_all_zero(value),
-        E::Variant(tag, value) => *tag == 0 && value.as_deref().is_none_or(is_all_zero),
-        _ => false,
-    }
-}
-
 fn initialize(
     arch: Arch,
     program: &Program,
     expr: &Expression,
     bytes: &mut [u8],
 ) -> Result<(), String> {
-    if is_all_zero(expr) {
+    if crate::statics::is_all_zero(expr) {
         return Ok(());
     }
     let types = &program.types;

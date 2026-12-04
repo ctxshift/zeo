@@ -84,7 +84,7 @@ impl Emitter<'_> {
                 format!("{{ {} }}", items.join(", "))
             }
             E::Repeat(value, count) => {
-                if *count == 0 {
+                if *count == 0 || crate::statics::is_all_zero(value) {
                     return "{0}".into();
                 }
                 let value = self.static_initial(value);
