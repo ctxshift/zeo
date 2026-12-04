@@ -124,8 +124,12 @@ impl Lowerer<'_> {
         let mut constants = BTreeMap::new();
         let mut parameters = Vec::new();
         for ((param, ty), arg) in f.parameters.iter().zip(args) {
-            if matches!(arg.kind, E::Integer(_) | E::Bool(_)) && !info.modified.contains(param) {
-                constants.insert(*param, arg.clone());
+            if !info.modified.contains(param)
+                && let Some(constant) = self
+                    .evaluated_integer(arg)
+                    .or_else(|| matches!(arg.kind, E::Bool(_)).then(|| arg.clone()))
+            {
+                constants.insert(*param, constant);
                 continue;
             }
             if let Some(local) = borrowed_local(arg)

@@ -269,7 +269,7 @@ impl Lowerer<'_> {
             },
         );
         let locals = self.parameters as usize + outer.locals.len();
-        super::super::optimize::optimize(&mut self.body, locals, |slot| {
+        super::super::optimize::optimize(&mut self.body, locals, self.parameters, |slot| {
             slot < outer_locals || self.frame.spills.contains_key(&slot)
         });
         self.finish_scope(Exit::Inline(parameters))?;
@@ -380,7 +380,7 @@ impl Lowerer<'_> {
 
     pub(super) fn optimize(&mut self) {
         let locals = self.parameters as usize + self.body.locals.len();
-        super::super::optimize::optimize(&mut self.body, locals, |slot| {
+        super::super::optimize::optimize(&mut self.body, locals, self.parameters, |slot| {
             self.frame.spills.contains_key(&slot)
         });
     }

@@ -1,11 +1,16 @@
 use super::{RelocRef, lower::Body};
-use wasm_encoder::Instruction as I;
+use wasm_encoder::{BlockType, Instruction as I, ValType};
 
 type Op = (I<'static>, Option<RelocRef>);
 
 const MAX_PASSES: usize = 3;
 
-pub(super) fn optimize(body: &mut Body, locals: usize, spilled: impl Fn(u32) -> bool) {
+pub(super) fn optimize(
+    body: &mut Body,
+    locals: usize,
+    parameters: u32,
+    spilled: impl Fn(u32) -> bool,
+) {
     let mut relocs = std::mem::take(&mut body.relocs);
     let mut code: Vec<_> = std::mem::take(&mut body.instructions)
         .into_iter()
@@ -13,11 +18,12 @@ pub(super) fn optimize(body: &mut Body, locals: usize, spilled: impl Fn(u32) -> 
         .map(|(pos, i)| (i, relocs.remove(&pos)))
         .collect();
     for _ in 0..MAX_PASSES {
+        let ranged = eliminate_range_checks(&mut code, locals, parameters, &spilled);
         let (mut next, folded) = peepholes(code, locals, &spilled);
         let pruned = prune_control(&mut next);
         let dead_writes = drop_dead_writes(&mut next, locals, &spilled);
         code = next;
-        if !(folded || pruned || dead_writes) {
+        if !(ranged || folded || pruned || dead_writes) {
             break;
         }
     }
@@ -28,6 +34,523 @@ pub(super) fn optimize(body: &mut Body, locals: usize, spilled: impl Fn(u32) -> 
         }
         body.instructions.push(i);
     }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Bound {
+    max_u: Option<u64>,
+    local: Option<LocalVersion>,
+    // A non-wrapping sum is at least the value read from this local version.
+    ge_local: Option<LocalVersion>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LocalVersion {
+    slot: usize,
+    write: usize,
+}
+
+#[derive(Default)]
+struct LocalBound {
+    write: usize,
+    global_max: Option<u64>,
+    scoped: Option<Bound>,
+    single_definition: bool,
+}
+
+#[derive(Default)]
+enum Exits {
+    #[default]
+    Unreachable,
+    Reachable(Option<u64>),
+}
+
+impl Exits {
+    fn join(&mut self, max_u: Option<u64>) {
+        *self = Self::Reachable(match *self {
+            Self::Unreachable => max_u,
+            Self::Reachable(previous) => previous.zip(max_u).map(|(a, b)| a.max(b)),
+        });
+    }
+}
+
+struct RangeBlock {
+    ty: BlockType,
+    is_loop: bool,
+    implicit_else: bool,
+    entered: bool,
+    exits: Exits,
+    guard: Option<(usize, u64)>,
+}
+
+impl RangeBlock {
+    fn exit(&mut self, value: Bound) {
+        let max_u = match self.ty {
+            BlockType::Result(ValType::I32 | ValType::I64) => value.max_u,
+            _ => None,
+        };
+        self.exits.join(max_u);
+    }
+}
+
+struct RangeAnalysis {
+    // Track only the suffix whose stack effects are known. Popping past it
+    // loses information about a value without disturbing later pushes.
+    stack: Vec<Bound>,
+    locals: Vec<LocalBound>,
+    dirty: Vec<usize>,
+    blocks: Vec<RangeBlock>,
+    reachable: bool,
+}
+
+impl RangeAnalysis {
+    fn pop(&mut self) -> Bound {
+        self.stack.pop().unwrap_or_default()
+    }
+
+    fn barrier(&mut self) {
+        self.stack.clear();
+        self.clear_scoped();
+    }
+
+    fn clear_scoped(&mut self) {
+        for slot in self.dirty.drain(..) {
+            self.locals[slot].scoped = None;
+        }
+    }
+
+    fn set_scoped(&mut self, slot: usize, bound: Bound) {
+        let local = &mut self.locals[slot];
+        if local.scoped.is_none() {
+            self.dirty.push(slot);
+        }
+        local.scoped = Some(bound);
+    }
+
+    fn current(&self, local: LocalVersion) -> bool {
+        self.locals[local.slot].write == local.write
+    }
+
+    fn branch(&mut self, depth: u32, value: Bound) {
+        if self.reachable
+            && let Some(index) = self.blocks.len().checked_sub(1)
+            && let Some(index) = index.checked_sub(depth as usize)
+            && !self.blocks[index].is_loop
+        {
+            self.blocks[index].exit(value);
+        }
+    }
+
+    fn guard_limit(&self, guard: &[Op], spilled: &impl Fn(u32) -> bool) -> Option<(usize, u64)> {
+        let [(I::LocalGet(slot), None), (rhs, None), (cmp, None)] = guard else {
+            return None;
+        };
+        if spilled(*slot) {
+            return None;
+        }
+        let slot = *slot as usize;
+        let local = self.locals.get(slot)?;
+        let limit = match (rhs, cmp) {
+            (I::I32Const(c), I::I32GeU) => u64::from(c.cast_unsigned()).checked_sub(1),
+            (I::I64Const(c), I::I64GeU) => c.cast_unsigned().checked_sub(1),
+            (I::I32Const(c), I::I32GtU) => Some(u64::from(c.cast_unsigned())),
+            (I::I64Const(c), I::I64GtU) => Some(c.cast_unsigned()),
+            _ => None,
+        }?;
+        let max = local
+            .scoped
+            .and_then(|bound| bound.max_u)
+            .into_iter()
+            .chain(local.global_max)
+            .fold(limit, u64::min);
+        Some((slot, max))
+    }
+
+    fn narrow(&mut self, guard: Option<(usize, u64)>) {
+        if let Some((slot, max)) = guard {
+            self.set_scoped(
+                slot,
+                Bound {
+                    max_u: Some(max),
+                    ..Bound::default()
+                },
+            );
+        }
+    }
+
+    fn scan(&mut self, code: &[Op], spilled: &impl Fn(u32) -> bool) -> Vec<ComparisonFold> {
+        let mut folds = Vec::new();
+        for (pos, (op, reloc)) in code.iter().enumerate() {
+            if reloc.is_some() {
+                // Constants with relocations are placeholders. A relocated call
+                // has an unknown stack effect, just like any other call.
+                if matches!(op, I::I32Const(_) | I::I64Const(_) | I::GlobalGet(_)) {
+                    self.stack.push(Bound::default());
+                } else {
+                    self.barrier();
+                }
+                continue;
+            }
+            match *op {
+                I::Block(ty) | I::Loop(ty) | I::If(ty) => {
+                    let guard = if self.reachable
+                        && matches!(op, I::If(BlockType::Empty))
+                        && matches!(
+                            code.get(pos + 1..pos + 3),
+                            Some([(I::Unreachable, None), (I::End, None)])
+                        ) {
+                        code.get(pos.wrapping_sub(3)..pos)
+                            .and_then(|guard| self.guard_limit(guard, spilled))
+                    } else {
+                        None
+                    };
+                    self.blocks.push(RangeBlock {
+                        ty,
+                        is_loop: matches!(op, I::Loop(_)),
+                        implicit_else: matches!(op, I::If(_)),
+                        entered: self.reachable,
+                        exits: Exits::Unreachable,
+                        guard,
+                    });
+                    self.barrier();
+                }
+                I::Else => {
+                    let value = self.pop();
+                    if let Some(block) = self.blocks.last_mut() {
+                        if self.reachable {
+                            block.exit(value);
+                        }
+                        block.implicit_else = false;
+                        self.reachable = block.entered;
+                    }
+                    self.barrier();
+                }
+                I::End => {
+                    let value = self.pop();
+                    self.barrier();
+                    if let Some(mut block) = self.blocks.pop() {
+                        if self.reachable {
+                            block.exit(value);
+                        }
+                        if block.implicit_else && block.entered {
+                            block.exits.join(None);
+                        }
+                        self.reachable = matches!(block.exits, Exits::Reachable(_));
+                        if let Exits::Reachable(max_u) = block.exits
+                            && matches!(block.ty, BlockType::Result(_))
+                        {
+                            self.stack.push(Bound {
+                                max_u,
+                                ..Bound::default()
+                            });
+                        }
+                        if self.reachable {
+                            self.narrow(block.guard);
+                        }
+                    }
+                }
+                I::BrIf(depth) => {
+                    self.pop(); // Condition above any branch result.
+                    self.branch(depth, self.stack.last().copied().unwrap_or_default());
+                    let guard = if self.reachable {
+                        code.get(pos.wrapping_sub(3)..pos)
+                            .and_then(|guard| self.guard_limit(guard, spilled))
+                    } else {
+                        None
+                    };
+                    self.clear_scoped();
+                    self.narrow(guard);
+                }
+                I::Br(depth) => {
+                    self.branch(depth, self.stack.last().copied().unwrap_or_default());
+                    self.barrier();
+                    self.reachable = false;
+                }
+                I::BrTable(ref targets, default) => {
+                    for depth in targets.iter().copied().chain([default]) {
+                        self.branch(depth, Bound::default());
+                    }
+                    self.barrier();
+                    self.reachable = false;
+                }
+                I::Return | I::Unreachable => {
+                    self.barrier();
+                    self.reachable = false;
+                }
+                _ if !self.reachable => {}
+                I::LocalGet(slot) if !spilled(slot) && (slot as usize) < self.locals.len() => {
+                    let slot = slot as usize;
+                    let local = &self.locals[slot];
+                    let bound = local.scoped.unwrap_or(Bound {
+                        max_u: local.global_max,
+                        ..Bound::default()
+                    });
+                    self.stack.push(Bound {
+                        local: Some(LocalVersion {
+                            slot,
+                            write: local.write,
+                        }),
+                        ..bound
+                    });
+                }
+                I::LocalSet(slot) | I::LocalTee(slot) => {
+                    let mut bound = self.pop();
+                    if !spilled(slot)
+                        && let Some(local) = self.locals.get_mut(slot as usize)
+                    {
+                        let slot = slot as usize;
+                        local.write = pos + 1;
+                        if local.single_definition
+                            && let Some(max) = bound.max_u
+                        {
+                            local.global_max =
+                                Some(local.global_max.map_or(max, |old| old.min(max)));
+                        }
+                        bound.local = Some(LocalVersion {
+                            slot,
+                            write: local.write,
+                        });
+                        self.set_scoped(slot, bound);
+                    } else {
+                        bound = Bound::default();
+                    }
+                    if matches!(op, I::LocalTee(_)) {
+                        self.stack.push(bound);
+                    }
+                }
+                I::Drop => {
+                    self.pop();
+                }
+                I::Select => {
+                    self.pop();
+                    let b = self.pop();
+                    let a = self.pop();
+                    self.push_max(a.max_u.zip(b.max_u).map(|(a, b)| a.max(b)));
+                }
+                I::I32Const(_) | I::I64Const(_) => self.push_max(unsigned_const(op)),
+                I::LocalGet(_) | I::GlobalGet(_) | I::F32Const(_) | I::F64Const(_) => {
+                    self.push_max(None);
+                }
+                I::I32Load8U(_) | I::I64Load8U(_) => {
+                    self.pop();
+                    self.push_max(Some(u64::from(u8::MAX)));
+                }
+                I::I32Load16U(_) | I::I64Load16U(_) => {
+                    self.pop();
+                    self.push_max(Some(u64::from(u16::MAX)));
+                }
+                I::I64Load32U(_) | I::I64ExtendI32U | I::I32WrapI64 => {
+                    let value = self.pop();
+                    let max32 = u64::from(u32::MAX);
+                    let max = match op {
+                        I::I64Load32U(_) => max32,
+                        _ => value.max_u.filter(|&max| max <= max32).unwrap_or(max32),
+                    };
+                    self.push_max(Some(max));
+                }
+                I::I32Eqz | I::I64Eqz => {
+                    self.pop();
+                    self.push_max(Some(1));
+                }
+                _ if boolean(op) => {
+                    let rhs = self.pop();
+                    let lhs = self.pop();
+                    if let Some(fold) = self.fold_comparison(code, pos, lhs, rhs, spilled) {
+                        self.push_max(Some(u64::from(fold.value.cast_unsigned())));
+                        folds.push(fold);
+                    } else {
+                        self.push_max(Some(1));
+                    }
+                }
+                _ => self.transfer_binary(code, pos),
+            }
+        }
+        folds
+    }
+
+    fn push_max(&mut self, max_u: Option<u64>) {
+        self.stack.push(Bound {
+            max_u,
+            ..Bound::default()
+        });
+    }
+
+    fn transfer_binary(&mut self, code: &[Op], pos: usize) {
+        let op = &code[pos].0;
+        let limit = match op {
+            I::I32And
+            | I::I32Or
+            | I::I32Xor
+            | I::I32Add
+            | I::I32Mul
+            | I::I32ShrU
+            | I::I32RemU
+            | I::I32DivU => u64::from(u32::MAX),
+            I::I64And
+            | I::I64Or
+            | I::I64Xor
+            | I::I64Add
+            | I::I64Mul
+            | I::I64ShrU
+            | I::I64RemU
+            | I::I64DivU => u64::MAX,
+            _ => {
+                self.stack.clear();
+                return;
+            }
+        };
+        let rhs = self.pop().max_u;
+        let lhs = self.pop();
+        let both = lhs.max_u.zip(rhs);
+        let constant = || plain(code, pos.wrapping_sub(1)).and_then(unsigned_const);
+        let max_u = match op {
+            I::I32And | I::I64And => lhs.max_u.into_iter().chain(rhs).min(),
+            I::I32Or | I::I32Xor | I::I64Or | I::I64Xor => {
+                both.map(|(a, b)| u64::MAX.checked_shr((a | b).leading_zeros()).unwrap_or(0))
+            }
+            I::I32Add | I::I64Add => both.and_then(|(a, b)| a.checked_add(b)),
+            I::I32Mul | I::I64Mul => both.and_then(|(a, b)| a.checked_mul(b)),
+            I::I32ShrU | I::I64ShrU => constant()
+                .map(|k| lhs.max_u.unwrap_or(limit) >> (k & u64::from(limit.count_ones() - 1))),
+            I::I32RemU | I::I64RemU => constant().and_then(|c| c.checked_sub(1)),
+            I::I32DivU | I::I64DivU => {
+                constant().and_then(|c| lhs.max_u.unwrap_or(limit).checked_div(c))
+            }
+            _ => None,
+        }
+        .filter(|&max| max <= limit);
+        let ge_local = if max_u.is_some() && matches!(op, I::I32Add | I::I64Add) {
+            lhs.local.filter(|&local| self.current(local))
+        } else {
+            None
+        };
+        self.stack.push(Bound {
+            max_u,
+            ge_local,
+            local: None,
+        });
+    }
+
+    fn fold_comparison(
+        &self,
+        code: &[Op],
+        pos: usize,
+        lhs: Bound,
+        rhs: Bound,
+        spilled: &impl Fn(u32) -> bool,
+    ) -> Option<ComparisonFold> {
+        let op = &code[pos].0;
+        let left = plain(code, pos.wrapping_sub(2));
+        let right = plain(code, pos.wrapping_sub(1))?;
+        let test = if matches!(op, I::I32GtU | I::I64GtU)
+            && let (Some(I::LocalGet(_)), I::LocalGet(_)) = (left, right)
+            && let Some(source) = rhs.ge_local
+            && lhs.local == Some(source)
+            && self.current(source)
+        {
+            false
+        } else {
+            let c = unsigned_const(right)?;
+            let max = lhs.max_u?;
+            match op {
+                I::I32GeU | I::I64GeU | I::I32Eq | I::I64Eq if max < c => false,
+                I::I32GtU | I::I64GtU if max <= c => false,
+                I::I32LtU | I::I64LtU | I::I32Ne | I::I64Ne if max < c => true,
+                I::I32LeU | I::I64LeU if max <= c => true,
+                I::I32LtS if c == 0 && max <= u64::from(i32::MAX.cast_unsigned()) => false,
+                I::I64LtS if c == 0 && max <= i64::MAX.cast_unsigned() => false,
+                _ => return None,
+            }
+        };
+        let pure_lhs = matches!(left, Some(I::LocalGet(slot)) if !spilled(*slot))
+            || left.and_then(unsigned_const).is_some();
+        Some(ComparisonFold {
+            pos,
+            pure_lhs,
+            value: i32::from(test),
+        })
+    }
+}
+
+struct ComparisonFold {
+    pos: usize,
+    pure_lhs: bool,
+    value: i32,
+}
+
+fn plain(code: &[Op], pos: usize) -> Option<&I<'static>> {
+    code.get(pos)
+        .and_then(|(op, reloc)| reloc.is_none().then_some(op))
+}
+
+fn unsigned_const(op: &I<'_>) -> Option<u64> {
+    match op {
+        I::I32Const(n) => Some(u64::from(n.cast_unsigned())),
+        I::I64Const(n) => Some(n.cast_unsigned()),
+        _ => None,
+    }
+}
+
+fn eliminate_range_checks(
+    code: &mut Vec<Op>,
+    locals: usize,
+    parameters: u32,
+    spilled: &impl Fn(u32) -> bool,
+) -> bool {
+    let mut writes = vec![0u8; locals];
+    for (op, _) in code.iter() {
+        if let I::LocalSet(slot) | I::LocalTee(slot) = *op
+            && slot >= parameters
+            && !spilled(slot)
+            && let Some(count) = writes.get_mut(slot as usize)
+        {
+            *count = count.saturating_add(1);
+        }
+    }
+    let mut analysis = RangeAnalysis {
+        stack: Vec::new(),
+        locals: writes
+            .into_iter()
+            .map(|count| LocalBound {
+                single_definition: count == 1,
+                ..LocalBound::default()
+            })
+            .collect(),
+        dirty: Vec::new(),
+        blocks: Vec::new(),
+        reachable: true,
+    };
+    let mut folds = analysis.scan(code, spilled);
+    // A bound at the only definition also holds before the write, where
+    // the local is zero, and at loop entries reached after the write.
+    if analysis
+        .locals
+        .iter()
+        .any(|local| local.global_max.is_some())
+    {
+        analysis.barrier();
+        for local in &mut analysis.locals {
+            local.write = 0;
+        }
+        analysis.reachable = true;
+        analysis.blocks.clear();
+        folds = analysis.scan(code, spilled);
+    }
+    if folds.is_empty() {
+        return false;
+    }
+    let mut removed = vec![false; code.len()];
+    for fold in folds {
+        if fold.pure_lhs {
+            removed[fold.pos - 2..fold.pos].fill(true);
+        } else {
+            code[fold.pos - 1].0 = I::Drop;
+        }
+        code[fold.pos].0 = I::I32Const(fold.value);
+    }
+    let mut removed = removed.into_iter();
+    code.retain(|_| removed.next() == Some(false));
+    true
 }
 
 fn peepholes(code: Vec<Op>, locals: usize, spilled: &impl Fn(u32) -> bool) -> (Vec<Op>, bool) {
@@ -430,8 +953,272 @@ pub(super) fn compact_locals(body: &mut Body, parameters: u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Body, I, RelocRef, compact_locals, optimize, peepholes};
+    use super::{
+        Body, I, Op, RelocRef, compact_locals, eliminate_range_checks, optimize, peepholes,
+    };
     use wasm_encoder::{BlockType, ValType};
+
+    fn range_code(instructions: Vec<I<'static>>, locals: usize, parameters: u32) -> Vec<Op> {
+        let mut code = instructions.into_iter().map(|op| (op, None)).collect();
+        eliminate_range_checks(&mut code, locals, parameters, &|_| false);
+        code
+    }
+
+    #[test]
+    fn bounds_integer_transfers_without_dropping_the_producer() {
+        use I::*;
+        let mem = wasm_encoder::MemArg {
+            offset: 0,
+            align: 0,
+            memory_index: 0,
+        };
+        for (producer, cmp, rhs) in [
+            (vec![LocalGet(0), I32Load8U(mem)], I32GeU, I32Const(256)),
+            (vec![LocalGet(0), I64Load16U(mem)], I64GeU, I64Const(65536)),
+            (
+                vec![LocalGet(0), I64Load32U(mem)],
+                I64GtU,
+                I64Const(i64::from(u32::MAX)),
+            ),
+            (vec![LocalGet(0), I64ExtendI32U], I64LtS, I64Const(0)),
+            (vec![LocalGet(1), I32WrapI64], I32GtU, I32Const(-1)),
+            (
+                vec![LocalGet(0), I32Const(63), I32ShrU],
+                I32GtU,
+                I32Const(1),
+            ),
+            (
+                vec![LocalGet(1), I64Const(127), I64ShrU],
+                I64GtU,
+                I64Const(1),
+            ),
+            (vec![LocalGet(0), I32Const(9), I32RemU], I32GeU, I32Const(9)),
+            (
+                vec![LocalGet(1), I64Const(-1), I64DivU],
+                I64GeU,
+                I64Const(2),
+            ),
+            (
+                vec![LocalGet(0), I32Const(0), I32And, I32Const(0), I32Or],
+                I32GtU,
+                I32Const(0),
+            ),
+            (
+                vec![I64Const(4), LocalGet(1), I64Const(2), I64And, I64Xor],
+                I64GeU,
+                I64Const(8),
+            ),
+            (
+                vec![LocalGet(0), I32Const(7), I32And, I32Const(3), I32Mul],
+                I32GtU,
+                I32Const(21),
+            ),
+            (
+                vec![
+                    I64Const(7),
+                    I64Const(9),
+                    LocalGet(0),
+                    Select,
+                    I64Const(9),
+                    I64Add,
+                ],
+                I64GtU,
+                I64Const(18),
+            ),
+        ] {
+            let prefix = producer.len();
+            let code = range_code(producer.into_iter().chain([rhs, cmp]).collect(), 2, 2);
+            assert!(matches!(
+                &code[prefix..],
+                [(Drop, None), (I32Const(0), None)]
+            ));
+        }
+        for cmp in [I64LtU, I64LeU, I64Ne] {
+            let code = range_code(
+                vec![LocalGet(0), I64Const(1), I64And, I64Const(2), cmp],
+                1,
+                1,
+            );
+            assert!(matches!(&code[3..], [(Drop, None), (I32Const(1), None)]));
+        }
+    }
+
+    #[test]
+    fn joins_all_reachable_block_exits() {
+        use I::*;
+        for (branch, folded) in [
+            (Br(1), true),
+            (BrIf(1), true),
+            (BrTable([1].as_slice().into(), 1), false),
+        ] {
+            let mut code = vec![
+                Block(BlockType::Result(ValType::I64)),
+                LocalGet(0),
+                If(BlockType::Empty),
+                I64Const(6),
+            ];
+            if !matches!(branch, Br(_)) {
+                code.push(LocalGet(0));
+            }
+            let drop_fallthrough = matches!(branch, BrIf(_));
+            code.push(branch);
+            if drop_fallthrough {
+                code.push(Drop);
+            }
+            code.extend([End, I64Const(7), End, I64Const(8), I64GeU]);
+            let code = range_code(code, 1, 1);
+            assert_eq!(matches!(code.last(), Some((I32Const(0), None))), folded);
+        }
+        let code = range_code(
+            vec![
+                LocalGet(0),
+                If(BlockType::Result(ValType::I64)),
+                I64Const(0),
+                Else,
+                LocalGet(1),
+                End,
+                I64Const(1),
+                I64GeU,
+            ],
+            2,
+            2,
+        );
+        assert!(matches!(code.last(), Some((I64GeU, None))));
+    }
+
+    #[test]
+    fn bounds_single_definitions_across_control_flow() {
+        use I::*;
+        for (parameters, multiple, folded) in
+            [(1, false, true), (2, false, false), (1, true, false)]
+        {
+            let mut code = vec![
+                Loop(BlockType::Empty),
+                LocalGet(1),
+                I64Const(8),
+                I64GeU,
+                Drop,
+                LocalGet(0),
+                I64Const(7),
+                I64And,
+                LocalSet(1),
+            ];
+            if multiple {
+                code.extend([I64Const(-1), LocalSet(1)]);
+            }
+            code.extend([Br(0), End]);
+            let code = range_code(code, 2, parameters);
+            assert_eq!(code.iter().all(|(op, _)| !matches!(op, I64GeU)), folded);
+        }
+    }
+
+    #[test]
+    fn narrows_guard_fallthrough_and_invalidates_on_write() {
+        use I::*;
+        for guard in [
+            vec![
+                LocalGet(0),
+                I64Const(8),
+                I64GeU,
+                If(BlockType::Empty),
+                Unreachable,
+                End,
+            ],
+            vec![LocalGet(0), I64Const(7), I64GtU, BrIf(0)],
+        ] {
+            let mut code = vec![Block(BlockType::Empty)];
+            code.extend(guard);
+            let after_guard = code.len();
+            code.extend([
+                LocalGet(0),
+                I64Const(8),
+                I64GeU,
+                Drop,
+                I64Const(8),
+                LocalSet(0),
+                LocalGet(0),
+                I64Const(8),
+                I64GeU,
+                Drop,
+                End,
+                LocalGet(0),
+                I64Const(8),
+                I64GeU,
+            ]);
+            let code = range_code(code, 1, 1);
+            assert!(matches!(code[after_guard], (I32Const(0), None)));
+            assert_eq!(
+                code[after_guard..]
+                    .iter()
+                    .filter(|(op, _)| matches!(op, I64GeU))
+                    .count(),
+                2
+            );
+        }
+    }
+
+    #[test]
+    fn proves_add_order_only_for_the_same_local_version() {
+        use I::*;
+        for (lhs_max, change_source, folded) in
+            [(7, false, true), (7, true, false), (-1, false, false)]
+        {
+            let mut code = vec![
+                LocalGet(0),
+                I64Const(lhs_max),
+                I64And,
+                LocalTee(1),
+                I64Const(1),
+                I64Add,
+                LocalTee(2),
+                Drop,
+            ];
+            if change_source {
+                code.extend([I64Const(-1), LocalSet(1)]);
+            }
+            code.extend([LocalGet(1), LocalGet(2), I64GtU]);
+            let code = range_code(code, 3, 1);
+            assert_eq!(matches!(code.last(), Some((I32Const(0), None))), folded);
+        }
+    }
+
+    #[test]
+    fn relocated_constants_are_unknown_and_survive_range_folding() {
+        use I::*;
+        let mut code = vec![
+            (I64Const(0), Some(RelocRef::Static(1))),
+            (I64Const(1), None),
+            (I64GeU, None),
+            (Drop, None),
+            (I64Const(0), Some(RelocRef::Static(2))),
+            (I64Const(7), None),
+            (I64And, None),
+            (I64Const(8), None),
+            (I64GeU, None),
+        ];
+        assert!(eliminate_range_checks(&mut code, 0, 0, &|_| false));
+        assert!(matches!(code[2], (I64GeU, None)));
+        assert!(matches!(code[4], (I64Const(0), Some(RelocRef::Static(2)))));
+        assert!(matches!(
+            &code[6..],
+            [(I64And, None), (Drop, None), (I32Const(0), None)]
+        ));
+    }
+
+    #[test]
+    fn propagates_bounds_through_many_straight_line_locals() {
+        use I::*;
+        let locals = 16_000;
+        let mut body = Body::with_locals(vec![ValType::I64; locals as usize]);
+        let code = &mut body.instructions;
+        code.extend([LocalGet(0), I64Const(7), I64And, LocalSet(1)]);
+        for slot in 2..=locals {
+            code.extend([LocalGet(slot - 1), I64Const(1), I64Add, LocalSet(slot)]);
+        }
+        code.extend([LocalGet(locals), I64Const(i64::from(locals) + 7), I64GeU]);
+        optimize(&mut body, locals as usize + 1, 1, |_| false);
+        assert!(matches!(body.instructions.last(), Some(I32Const(0))));
+    }
 
     #[test]
     fn keeps_relocated_instructions_through_control_pruning() {
@@ -455,7 +1242,7 @@ mod tests {
         ];
         body.relocs.insert(8, RelocRef::Static(3));
         body.relocs.insert(12, RelocRef::FuncPtr(4));
-        optimize(&mut body, 0, |_| false);
+        optimize(&mut body, 0, 0, |_| false);
         assert_eq!(body.relocs.len(), 2);
         assert!(matches!(body.relocs[&2], RelocRef::Static(3)));
         assert!(matches!(body.relocs[&6], RelocRef::FuncPtr(4)));
@@ -484,7 +1271,7 @@ mod tests {
             I::End,
             I::End,
         ];
-        optimize(&mut body, 4, |_| false);
+        optimize(&mut body, 4, 1, |_| false);
         compact_locals(&mut body, 1);
         assert_eq!(body.locals, [ValType::I64]);
         assert!(matches!(
@@ -537,7 +1324,7 @@ mod tests {
             I::Return,
             I::End,
         ];
-        optimize(&mut body, 1, |_| false);
+        optimize(&mut body, 1, 0, |_| false);
         assert!(matches!(
             &body.instructions[..],
             [I::I32Const(1), I::Return, I::End]

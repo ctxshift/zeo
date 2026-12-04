@@ -1,4 +1,4 @@
-use super::{Expression, I, Lowerer, Mode, Type, ValType, integer};
+use super::{Expression, I, Lowerer, Mode, Operand, Type, ValType, integer};
 use crate::arithmetic::bitops::Operation as BitOp;
 use crate::arithmetic::convert::Rounding;
 use crate::arithmetic::float::Format;
@@ -214,14 +214,12 @@ impl Lowerer<'_> {
                 let failure = self.fresh_failure()?;
                 self.expr(left)?;
                 self.widen(int);
-                self.expr(right)?;
-                self.widen(int);
                 let op = match name {
                     "checked_add" => "+",
                     "checked_mul" => "*",
                     _ => "-",
                 };
-                self.arithmetic(op, int, true, Some(failure))?;
+                self.arithmetic_rhs(op, int, Operand::Expression(right), true, Some(failure))?;
                 self.narrow(int);
                 let slot =
                     self.temp(layout(self.arch, self.types, left.ty)?.ok_or("void integer")?)?;

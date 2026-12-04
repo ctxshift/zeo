@@ -471,21 +471,22 @@ impl Lowerer<'_> {
             // A checked field offset stays in the enclosing object. An arbitrary
             // pointer add can wrap, unlike the effective address in a MemArg.
             if self.arch == Arch::Wasm64 || u32::try_from(offset).is_ok() {
-                let align = align.min(storage_layout(self.arch, self.types, base.ty)?.align);
-                match &base.kind {
-                    E::Deref(ptr) if self.types.reference_parts(ptr.ty).is_some() => {
-                        self.expr(ptr)?;
-                        return Ok(aligned_memarg(offset, align));
+                let mut root = base;
+                let safe = loop {
+                    align = align.min(storage_layout(self.arch, self.types, root.ty)?.align);
+                    match &root.kind {
+                        E::Field(inner, _) | E::Index(inner, ..) | E::Reference(inner, _) => {
+                            root = inner;
+                        }
+                        E::Static(_) | E::SliceIndex(..) => break true,
+                        E::Deref(ptr) => break self.types.reference_parts(ptr.ty).is_some(),
+                        E::Local(_) => break by_address(self.arch, self.types, root.ty),
+                        _ => break false,
                     }
-                    E::Static(_) => {
-                        self.address(base)?;
-                        return Ok(aligned_memarg(offset, align));
-                    }
-                    E::Local(_) if by_address(self.arch, self.types, base.ty) => {
-                        self.address(base)?;
-                        return Ok(aligned_memarg(offset, align));
-                    }
-                    _ => {}
+                };
+                if safe {
+                    self.address(base)?;
+                    return Ok(aligned_memarg(offset, align));
                 }
             }
         }

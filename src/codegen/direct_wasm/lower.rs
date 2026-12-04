@@ -244,7 +244,15 @@ impl Lowerer<'_> {
                     self.initialize(*id, *ty, None)?;
                 }
                 S::Local(id, value) => {
-                    self.initialize(*id, value.ty, Some(value))?;
+                    let constant = if self.inlining.modified(self.function, *id) {
+                        None
+                    } else {
+                        self.evaluated_integer(value)
+                    };
+                    self.initialize(*id, value.ty, Some(constant.as_ref().unwrap_or(value)))?;
+                    if let Some(constant) = constant {
+                        self.constants.insert(*id, constant);
+                    }
                 }
                 S::If(test, yes, no) => {
                     self.expr(test)?;
@@ -395,12 +403,19 @@ impl Lowerer<'_> {
                 self.scalar_binary_value(op, left.ty, right)?;
             }
             E::CompoundAssign(op, place, rhs) => {
+                let constant =
+                    if op == "*" && matches!(place.ty, Type::Integer(ty) if ty.bits == 64) {
+                        self.evaluated_integer(rhs)
+                    } else {
+                        None
+                    };
+                let rhs = constant.as_ref().unwrap_or(rhs);
                 let repr = layout(self.arch, self.types, rhs.ty)?
                     .ok_or("void in direct-wasm assignment")?;
                 let value = self.save(rhs, repr)?;
                 if let Some(slot) = self.direct_local(place)? {
                     self.push(I::LocalGet(slot));
-                    self.compound_scalar_value(op, place.ty, rhs.ty, value)?;
+                    self.compound_scalar_value(op, place.ty, rhs, value)?;
                     self.push(I::LocalSet(slot));
                 } else {
                     let access = self.place_access(place)?;
@@ -408,7 +423,7 @@ impl Lowerer<'_> {
                     self.push(I::LocalTee(dest));
                     self.push(I::LocalGet(dest));
                     self.load_at(place.ty, access)?;
-                    self.compound_scalar_value(op, place.ty, rhs.ty, value)?;
+                    self.compound_scalar_value(op, place.ty, rhs, value)?;
                     self.store_at(place.ty, access)?;
                 }
             }

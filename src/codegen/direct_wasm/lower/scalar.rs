@@ -1,5 +1,5 @@
 mod numeric;
-use super::{Expression, I, Lowerer, Type, ValType};
+use super::{E, Expression, I, Lowerer, Type, ValType};
 use crate::arithmetic::convert::Mode;
 use crate::arithmetic::integer::Integer;
 use wasm_encoder::BlockType;
@@ -17,15 +17,18 @@ fn integer(ty: Type) -> Result<Integer, String> {
 #[derive(Clone, Copy)]
 enum Operand<'a> {
     Expression(&'a Expression),
-    Saved(Type, u32),
+    Saved(&'a Expression, u32),
 }
 
-impl Operand<'_> {
-    fn ty(self) -> Type {
+impl<'a> Operand<'a> {
+    fn expression(self) -> &'a Expression {
         match self {
-            Self::Expression(value) => value.ty,
-            Self::Saved(ty, _) => ty,
+            Self::Expression(value) | Self::Saved(value, _) => value,
         }
+    }
+
+    fn ty(self) -> Type {
+        self.expression().ty
     }
 
     fn emit(self, lower: &mut Lowerer<'_>) -> Result<(), String> {
@@ -255,7 +258,7 @@ impl Lowerer<'_> {
         &mut self,
         op: &str,
         ty: Type,
-        rhs_ty: Type,
+        rhs: &Expression,
         rhs_slot: u32,
     ) -> Result<(), String> {
         if let Type::Float(f) = ty {
@@ -265,7 +268,7 @@ impl Lowerer<'_> {
         self.binary_integer(
             op,
             integer(ty)?,
-            Operand::Saved(rhs_ty, rhs_slot),
+            Operand::Saved(rhs, rhs_slot),
             self.checks,
             self.checks,
         )
@@ -314,6 +317,11 @@ impl Lowerer<'_> {
             }
         }
         self.widen(ty);
+        if matches!(op, "+" | "-" | "*" | "/" | "%") {
+            self.arithmetic_rhs(op, ty, right, overflow, None)?;
+            self.narrow(ty);
+            return Ok(());
+        }
         right.emit(self)?;
         self.widen(rhs);
         let comparison = match (op, ty.signed) {
@@ -334,7 +342,6 @@ impl Lowerer<'_> {
             return Ok(());
         }
         match op {
-            "+" | "-" | "*" | "/" | "%" => self.arithmetic(op, ty, overflow, None)?,
             "&" => self.push(I::I64And),
             "|" => self.push(I::I64Or),
             "^" => self.push(I::I64Xor),
@@ -436,6 +443,160 @@ impl Lowerer<'_> {
         self.push(I::I32Const(32));
         self.push(I::I32And);
         self.push(I::I32Eqz);
+    }
+
+    fn arithmetic_rhs(
+        &mut self,
+        op: &str,
+        ty: Integer,
+        right: Operand<'_>,
+        checked: bool,
+        failure: Option<u32>,
+    ) -> Result<(), String> {
+        if op == "*"
+            && checked
+            && ty.bits == 64
+            && let Some(value) = self.integer_value(right.expression())
+        {
+            return self.multiply_constant(ty, value, failure);
+        }
+        right.emit(self)?;
+        self.widen(integer(right.ty())?);
+        self.arithmetic(op, ty, checked, failure)
+    }
+
+    pub(super) fn evaluated_integer(&self, expr: &Expression) -> Option<Expression> {
+        let ty = integer(expr.ty).ok()?;
+        let value = self.integer_value(expr)?;
+        let literal = if ty.signed {
+            value.to_string()
+        } else {
+            value.cast_unsigned().to_string()
+        };
+        Some(Expression {
+            ty: expr.ty,
+            kind: E::Integer(literal),
+        })
+    }
+
+    // Use checked evaluation in every profile so skipping the expression
+    // preserves both its value and any runtime traps from its evaluation.
+    fn integer_value(&self, expr: &Expression) -> Option<i64> {
+        let ty = integer(expr.ty).ok()?;
+        if let Some(literal) = self.integer_constant(expr) {
+            return match Self::integer_instruction(expr.ty, literal).ok()? {
+                I::I64Const(value) => Some(value),
+                I::I32Const(value) if ty.signed => Some(i64::from(value)),
+                I::I32Const(value) => Some(i64::from(value.cast_unsigned())),
+                _ => None,
+            };
+        }
+        let value = match &expr.kind {
+            E::Unary(op, inner) if op == "-" && ty.signed => {
+                self.integer_value(inner)?.checked_neg()?
+            }
+            E::Unary(op, inner) if op == "-" && self.integer_value(inner)? == 0 => 0,
+            E::Unary(op, inner) if op == "~" => {
+                let bits = !self.integer_value(inner)?;
+                if ty.signed {
+                    bits
+                } else {
+                    (bits.cast_unsigned() & (u64::MAX >> (64 - ty.bits))).cast_signed()
+                }
+            }
+            E::Binary(op, left, right) => {
+                let a = self.integer_value(left)?;
+                let b = self.integer_value(right)?;
+                let shift = || u32::try_from(b).ok().filter(|&n| n < u32::from(ty.bits));
+                match op.as_str() {
+                    "&" => a & b,
+                    "|" => a | b,
+                    "^" => a ^ b,
+                    "<<" if ty.signed => {
+                        let n = shift()?;
+                        a.checked_shl(n).filter(|&value| value >> n == a)?
+                    }
+                    "<<" => {
+                        let n = shift()?;
+                        let a = a.cast_unsigned();
+                        a.checked_shl(n)
+                            .filter(|&value| value >> n == a)?
+                            .cast_signed()
+                    }
+                    ">>" if ty.signed => a.checked_shr(shift()?)?,
+                    ">>" => a.cast_unsigned().checked_shr(shift()?)?.cast_signed(),
+                    op if ty.signed => match op {
+                        "+" => a.checked_add(b)?,
+                        "-" => a.checked_sub(b)?,
+                        "*" => a.checked_mul(b)?,
+                        "/" => a.checked_div(b)?,
+                        "%" => a.checked_rem(b)?,
+                        _ => return None,
+                    },
+                    op => {
+                        let (a, b) = (a.cast_unsigned(), b.cast_unsigned());
+                        match op {
+                            "+" => a.checked_add(b)?,
+                            "-" => a.checked_sub(b)?,
+                            "*" => a.checked_mul(b)?,
+                            "/" => a.checked_div(b)?,
+                            "%" => a.checked_rem(b)?,
+                            _ => return None,
+                        }
+                        .cast_signed()
+                    }
+                }
+            }
+            _ => return None,
+        };
+        let unused = 64 - ty.bits;
+        let fits = if ty.signed {
+            value.wrapping_shl(u32::from(unused)) >> unused == value
+        } else {
+            value.cast_unsigned() <= u64::MAX >> unused
+        };
+        fits.then_some(value)
+    }
+
+    fn multiply_constant(
+        &mut self,
+        ty: Integer,
+        value: i64,
+        failure: Option<u32>,
+    ) -> Result<(), String> {
+        if matches!(value, 0 | 1) {
+            self.push(I::I64Const(value));
+            self.push(I::I64Mul);
+            return Ok(());
+        }
+        let left = self.temp(ValType::I64)?;
+        self.push(I::LocalTee(left));
+        self.push(I::I64Const(value));
+        self.push(I::I64Mul);
+        self.push(I::LocalGet(left));
+        if !ty.signed {
+            self.push(I::I64Const(
+                (u64::MAX / value.cast_unsigned()).cast_signed(),
+            ));
+            self.push(I::I64GtU);
+        } else if value == -1 {
+            self.push(I::I64Const(i64::MIN));
+            self.push(I::I64Eq);
+        } else {
+            let (lo, hi) = if value > 0 {
+                (i64::MIN / value, i64::MAX / value)
+            } else {
+                (i64::MAX / value, i64::MIN / value)
+            };
+            self.push(I::I64Const(hi));
+            self.push(I::I64GtS);
+            self.push(I::LocalGet(left));
+            self.push(I::I64Const(lo));
+            self.push(I::I64LtS);
+            self.push(I::I32Or);
+        }
+        self.overflow_if(failure);
+        Ok(())
     }
 
     fn arithmetic(
