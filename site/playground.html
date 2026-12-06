@@ -28,7 +28,12 @@
 </aside>
 <article class="playground">
 <h1>Playground</h1>
-<p class="lede">Edit and run Zeo in your browser. The compiler turns one source file into WebAssembly and displays the integer returned by <code>run</code>.</p>
+<p class="lede">Edit and run Zeo in your browser with the instant single-file WebAssembly compiler, or boot the Arm64 Linux Desktop with Zeo 0.3.1 and Lite XL.</p>
+<div class="playground-tabs" role="tablist" aria-label="Playground mode">
+<button type="button" role="tab" id="tab-wasm" class="pg-tab is-active" aria-selected="true" aria-controls="wasm-panel">Instant Wasm</button>
+<button type="button" role="tab" id="tab-vm" class="pg-tab" aria-selected="false" aria-controls="vm-panel">Linux Desktop (Lite XL + Zeo 0.3.1)</button>
+</div>
+<div id="wasm-panel" role="tabpanel" aria-labelledby="tab-wasm">
 <form id="playground-form">
 <div class="example-picker"><label for="example">Example</label>
 <select id="example"><option>Functions · rectangle area</option></select></div>
@@ -57,6 +62,22 @@ export C fn run() -> i32 {
 <pre id="output" aria-label="Program output and compiler diagnostics" aria-live="polite" tabindex="0" hidden></pre>
 </section>
 <p id="playground-limits">Use <code>export C fn run() -&gt; i32</code> as the entry point. Source is limited to 16 KiB and runs without packages or host access. The <a href="tour.html">syntax tour</a> has more examples.</p>
+</div>
+<section id="vm-panel" class="vm-panel" role="tabpanel" aria-labelledby="tab-vm" hidden>
+<div class="vm-toolbar">
+<button type="button" class="primary" id="vm-launch">Launch Desktop</button>
+<label class="vm-storage">Storage
+<select id="vm-storage">
+<option value="opfs">OPFS persistent</option>
+<option value="temporary">Safe Mode (tmpfs)</option>
+</select>
+</label>
+<a class="vm-popout" id="vm-popout" target="_blank" rel="noopener" href="/playground/vm/?distro=desktop&amp;open=lite-xl">Open Full Screen ↗</a>
+</div>
+<p id="vm-status" class="vm-status" role="status">Click Launch Desktop to boot the Arm64 Linux VM with Lite XL and Zeo 0.3.1.</p>
+<div class="vm-frame-wrap" id="vm-frame-wrap" hidden></div>
+<p class="vm-note">Runs a prebuilt Arm64 Debian environment inside WebAssembly with offline <code>zeo-std 0.2.8</code> (<code>/root/zeo-hello</code>), GCC, and Lite XL.</p>
+</section>
 </article>
 </main>
 <footer><a class="brand" href="index.html"><img src="zeo-mark.svg" width="32" height="32" alt="">Zeo</a><a href="start.html">Documentation ↗</a></footer>
