@@ -28,10 +28,10 @@
 </aside>
 <article class="playground">
 <h1>Playground</h1>
-<p class="lede">Edit and run Zeo in your browser with the instant single-file WebAssembly compiler, or boot the Arm64 Linux Desktop with Zeo 0.3.1 and Lite XL.</p>
+<p class="lede">Edit and run Zeo in your browser with the instant single-file WebAssembly compiler, or boot the full-screen Zeo OS Arm64 Linux Desktop with Lite XL, PCManFM, and Zeo 0.3.1.</p>
 <div class="playground-tabs" role="tablist" aria-label="Playground mode">
-<button type="button" role="tab" id="tab-wasm" class="pg-tab is-active" aria-selected="true" aria-controls="wasm-panel">Instant Wasm</button>
-<button type="button" role="tab" id="tab-vm" class="pg-tab" aria-selected="false" aria-controls="vm-panel">Linux Desktop (Lite XL + Zeo 0.3.1)</button>
+<button type="button" role="tab" id="tab-wasm" class="pg-tab is-active" aria-selected="true" aria-controls="wasm-panel">Quick Runner (Instant Wasm)</button>
+<button type="button" role="tab" id="tab-vm" class="pg-tab" aria-selected="false" aria-controls="vm-panel">Zeo OS Desktop (Linux + Lite XL)</button>
 </div>
 <div id="wasm-panel" role="tabpanel" aria-labelledby="tab-wasm">
 <form id="playground-form">
@@ -64,19 +64,37 @@ export C fn run() -> i32 {
 <p id="playground-limits">Use <code>export C fn run() -&gt; i32</code> as the entry point. Source is limited to 16 KiB and runs without packages or host access. The <a href="tour.html">syntax tour</a> has more examples.</p>
 </div>
 <section id="vm-panel" class="vm-panel" role="tabpanel" aria-labelledby="tab-vm" hidden>
-<div class="vm-toolbar">
-<button type="button" class="primary" id="vm-launch">Launch Desktop</button>
-<label class="vm-storage">Storage
+<div class="vm-topbar">
+<a class="vm-brand" href="index.html" aria-label="Zeo home"><img src="zeo-mark.svg" width="22" height="22" alt=""><span>Zeo</span></a>
+<div class="vm-mode-switch" role="group" aria-label="Playground mode">
+<button type="button" class="vm-mode-btn" id="vm-back-wasm">Quick Runner</button>
+<button type="button" class="vm-mode-btn is-active" aria-current="page">Zeo OS Desktop</button>
+</div>
+<label class="vm-ctrl">
+<span>Storage</span>
 <select id="vm-storage">
 <option value="opfs">OPFS persistent</option>
 <option value="temporary">Safe Mode (tmpfs)</option>
 </select>
 </label>
-<a class="vm-popout" id="vm-popout" target="_blank" rel="noopener" href="/playground/vm/?distro=desktop&amp;open=lite-xl">Open Full Screen ↗</a>
+<label class="vm-ctrl">
+<span>Open</span>
+<select id="vm-open">
+<option value="">Terminal</option>
+<option value="lite-xl">Lite XL IDE</option>
+<option value="files">Files (PCManFM)</option>
+<option value="workspace">Workspace Examples</option>
+</select>
+</label>
+<span id="vm-status" class="vm-status" role="status">Ready · Zeo OS Linux/aarch64</span>
+<div class="vm-topbar-actions">
+<button type="button" class="vm-btn-primary" id="vm-launch">Reload</button>
+<a class="vm-btn-link" id="vm-popout" target="_blank" rel="noopener" href="/playground/vm/?distro=desktop">Pop Out ↗</a>
+<a class="vm-btn-link" href="start.html">Docs</a>
+<a class="vm-btn-link" href="https://github.com/ctxshift/zeo">GitHub ↗</a>
 </div>
-<p id="vm-status" class="vm-status" role="status">Click Launch Desktop to boot the Arm64 Linux VM with Lite XL and Zeo 0.3.1.</p>
-<div class="vm-frame-wrap" id="vm-frame-wrap" hidden></div>
-<p class="vm-note">Runs a prebuilt Arm64 Debian environment inside WebAssembly with offline <code>zeo-std 0.2.8</code> (<code>/root/zeo-hello</code>), GCC, and Lite XL.</p>
+</div>
+<div class="vm-frame-wrap" id="vm-frame-wrap"></div>
 </section>
 </article>
 </main>

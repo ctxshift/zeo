@@ -121,22 +121,87 @@ setBusy(false);
 
 const tabWasm = document.querySelector("#tab-wasm");
 const tabVm = document.querySelector("#tab-vm");
+const vmBackWasm = document.querySelector("#vm-back-wasm");
 const wasmPanel = document.querySelector("#wasm-panel");
 const vmPanel = document.querySelector("#vm-panel");
 const vmLaunch = document.querySelector("#vm-launch");
 const vmStorage = document.querySelector("#vm-storage");
+const vmOpen = document.querySelector("#vm-open");
 const vmPopout = document.querySelector("#vm-popout");
 const vmStatus = document.querySelector("#vm-status");
 const vmFrameWrap = document.querySelector("#vm-frame-wrap");
 
 let manifestChecked = false;
+const initialSearch = new URLSearchParams(window.location.search);
+
+const safeExample = (() => {
+    const raw = initialSearch.get("example");
+    return raw && /^[a-zA-Z0-9_-]+$/.test(raw) ? raw : null;
+})();
+const customDataDisk = (() => {
+    const d = initialSearch.get("data");
+    return d && /^[a-zA-Z0-9_-]{1,32}$/.test(d) ? d : null;
+})();
+const initialStorageParam = initialSearch.get("storage");
+const initialSafe = initialSearch.get("safe") === "1" || initialSearch.get("safe") === "true";
+const initialJit = initialSearch.get("jit");
+const initialLaunch = initialSearch.get("launch");
+
+if (vmStorage && (initialSafe || initialStorageParam === "tmpfs" || initialStorageParam === "temporary" || customDataDisk === "temporary")) {
+    vmStorage.value = "temporary";
+}
+if (vmOpen) {
+    const openParam = initialSearch.get("open") ?? initialLaunch ?? "";
+    if (["lite-xl", "files", "pcmanfm", "workspace"].includes(openParam)) {
+        vmOpen.value = openParam === "pcmanfm" ? "files" : openParam;
+    }
+}
 
 function buildVmUrl() {
-    const params = new URLSearchParams({ distro: "desktop", open: "lite-xl" });
+    const params = new URLSearchParams({ distro: "desktop" });
     if (vmStorage?.value === "temporary") {
         params.set("data", "temporary");
+    } else if (customDataDisk && customDataDisk !== "temporary") {
+        params.set("data", customDataDisk);
+    }
+    const openVal = vmOpen?.value || "";
+    if (openVal) {
+        params.set("open", openVal);
+    }
+    if (initialJit === "0" || initialJit === "1") {
+        params.set("jit", initialJit);
+    }
+    if (initialLaunch && initialLaunch !== openVal) {
+        params.set("launch", initialLaunch);
+    }
+    if (safeExample) {
+        params.set("example", safeExample);
     }
     return `/playground/vm/?${params.toString()}`;
+}
+
+function syncBrowserUrl(mode) {
+    try {
+        const next = new URL(window.location.href);
+        if (mode === "desktop") {
+            next.searchParams.set("mode", "desktop");
+            if (vmStorage?.value === "temporary") {
+                next.searchParams.set("storage", "tmpfs");
+            } else {
+                next.searchParams.delete("storage");
+            }
+            const openVal = vmOpen?.value || "";
+            if (openVal) next.searchParams.set("open", openVal);
+            else next.searchParams.delete("open");
+        } else {
+            next.searchParams.delete("mode");
+            next.searchParams.delete("storage");
+            next.searchParams.delete("open");
+        }
+        window.history.replaceState(null, "", next.toString());
+    } catch {
+        // Ignore history restrictions in synthetic contexts.
+    }
 }
 
 function syncVmLinks() {
@@ -151,66 +216,96 @@ async function checkVmManifest() {
     try {
         const res = await fetch("/playground/vm/manifest.json", { cache: "no-store" });
         if (!res.ok) {
-            vmStatus.textContent = "Playground VM image is not uploaded yet (manifest unavailable).";
+            vmStatus.textContent = "VM manifest unavailable (not uploaded yet)";
             return;
         }
         const manifest = await res.json();
         const mib = manifest.totalBytes ? (manifest.totalBytes / (1024 * 1024)).toFixed(0) : "?";
         const ver = manifest.zeoVersion || "0.3.1";
-        if (!vmFrameWrap?.firstElementChild) {
-            vmStatus.textContent = `Ready · Zeo ${ver} desktop image (${mib} MiB download on launch).`;
+        if (vmFrameWrap?.dataset.loaded !== "1") {
+            vmStatus.textContent = `Zeo ${ver} · ${mib} MiB · Booting…`;
+        } else {
+            vmStatus.textContent = `Zeo ${ver} · Ready`;
         }
     } catch {
         manifestChecked = false;
     }
 }
 
+function launchDesktopVm(forceReload = false) {
+    if (!vmFrameWrap) return;
+    if (!window.crossOriginIsolated) {
+        vmFrameWrap.innerHTML = `<div class="vm-blocked"><strong>Cross-Origin Isolation required</strong><p>Zeo OS Desktop needs COOP/COEP headers for WebAssembly SharedArrayBuffer. Open over <code>https://zeolang.com/playground?mode=desktop</code>.</p></div>`;
+        if (vmStatus) vmStatus.textContent = "COOP/COEP required";
+        return;
+    }
+    if (!forceReload && vmFrameWrap.querySelector("iframe")) return;
+
+    const url = buildVmUrl();
+    syncVmLinks();
+    vmFrameWrap.dataset.loaded = "0";
+    if (vmStatus) vmStatus.textContent = "Booting Zeo OS (Linux/aarch64)…";
+    const frame = document.createElement("iframe");
+    frame.className = "vm-frame";
+    frame.title = "Zeo OS Linux Desktop Playground";
+    frame.setAttribute("allow", "cross-origin-isolated; clipboard-read; clipboard-write");
+    frame.src = url;
+    frame.addEventListener("load", () => {
+        vmFrameWrap.dataset.loaded = "1";
+        if (vmStatus) vmStatus.textContent = "Zeo OS · Running";
+    });
+    vmFrameWrap.replaceChildren(frame);
+}
+
 function setMode(mode) {
     const desktop = mode === "desktop";
+    document.body.classList.toggle("is-desktop-mode", desktop);
     tabWasm?.classList.toggle("is-active", !desktop);
     tabVm?.classList.toggle("is-active", desktop);
     tabWasm?.setAttribute("aria-selected", String(!desktop));
     tabVm?.setAttribute("aria-selected", String(desktop));
     if (wasmPanel) wasmPanel.hidden = desktop;
     if (vmPanel) vmPanel.hidden = !desktop;
+    syncBrowserUrl(mode);
     if (desktop) {
         syncVmLinks();
         void checkVmManifest();
+        launchDesktopVm(false);
+    } else if (vmFrameWrap) {
+        vmFrameWrap.replaceChildren();
+        vmFrameWrap.dataset.loaded = "0";
     }
 }
 
 tabWasm?.addEventListener("click", () => setMode("wasm"));
+vmBackWasm?.addEventListener("click", () => setMode("wasm"));
 tabVm?.addEventListener("click", () => setMode("desktop"));
-vmStorage?.addEventListener("change", syncVmLinks);
-
-vmLaunch?.addEventListener("click", () => {
-    if (!window.crossOriginIsolated) {
-        if (vmStatus) {
-            vmStatus.textContent =
-                "Browser cross-origin isolation (COOP/COEP) is required for SharedArrayBuffer. Reload over https://zeolang.com/playground.";
-        }
-        return;
-    }
-    const url = buildVmUrl();
+vmStorage?.addEventListener("change", () => {
     syncVmLinks();
-    if (vmLaunch) vmLaunch.textContent = "Reload Desktop";
-    if (vmStatus) vmStatus.textContent = "Booting Zeo Linux Desktop (Lite XL + Zeo 0.3.1)…";
-    const frame = document.createElement("iframe");
-    frame.className = "vm-frame";
-    frame.title = "Zeo Linux Desktop Playground";
-    frame.setAttribute("allow", "cross-origin-isolated; clipboard-read; clipboard-write");
-    frame.src = url;
-    frame.addEventListener("load", () => {
-        if (vmStatus) {
-            vmStatus.textContent = "Desktop VM loaded · open Lite XL or Zeo Terminal inside the desktop.";
-        }
-    });
-    if (vmFrameWrap) {
-        vmFrameWrap.hidden = false;
-        vmFrameWrap.replaceChildren(frame);
+    if (document.body.classList.contains("is-desktop-mode")) {
+        syncBrowserUrl("desktop");
+        launchDesktopVm(true);
+    }
+});
+vmOpen?.addEventListener("change", () => {
+    syncVmLinks();
+    if (document.body.classList.contains("is-desktop-mode")) {
+        syncBrowserUrl("desktop");
+        launchDesktopVm(true);
     }
 });
 
-if (new URLSearchParams(window.location.search).get("mode") === "desktop") {
+vmLaunch?.addEventListener("click", () => launchDesktopVm(true));
+
+const rawMode = initialSearch.get("mode");
+const autoDesktop =
+    rawMode === "desktop" ||
+    (!rawMode &&
+        (initialSearch.has("open") ||
+            initialSearch.has("launch") ||
+            initialSearch.has("storage") ||
+            initialSearch.has("safe") ||
+            initialSearch.has("data")));
+if (autoDesktop) {
     setMode("desktop");
 }
