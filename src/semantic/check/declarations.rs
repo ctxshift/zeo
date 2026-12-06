@@ -484,6 +484,7 @@ pub(super) fn check_expanded_collect(
                             path: Some(Vec::new()),
                             opaque: false,
                             region_slot: None,
+                            split_path: Vec::new(),
                             shared: false,
                         }],
                         mutable,

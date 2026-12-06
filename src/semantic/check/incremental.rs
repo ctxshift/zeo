@@ -1383,6 +1383,7 @@ pub(crate) fn shape_children(shape: &Shape, out: &mut Vec<Type>) {
         }
         Shape::OwnedView(inner)
         | Shape::RawPtr(inner)
+        | Shape::Slice { element: inner, .. }
         | Shape::Array { element: inner, .. }
         | Shape::Reference { inner, .. } => {
             out.push(*inner);

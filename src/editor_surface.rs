@@ -87,33 +87,73 @@ pub fn namespace_description(name: &str) -> Option<&'static str> {
     crate::lsp::std_namespace::namespace_description(name)
 }
 
+fn split_overloads(rest: &str) -> Option<Vec<&str>> {
+    let mut overloads = Vec::new();
+    let mut depth = 1usize;
+    let mut start = 0usize;
+    let mut chars = rest.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.checked_sub(1)?,
+            ' ' if depth == 0 && rest[index..].starts_with(" | (") => {
+                overloads.push(&rest[start..index]);
+                let skip = index + " | (".len();
+                start = skip;
+                depth = 1;
+                while chars.peek().is_some_and(|&(next, _)| next < skip) {
+                    chars.next();
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    overloads.push(&rest[start..]);
+    Some(overloads)
+}
+
 /// Validates the reference signature notation using the compiler's declaration parser.
 ///
-/// The reference documents use alternatives to describe intrinsic overloads.
-/// Each alternative is parsed as a separate argument type.
+/// The reference documents use alternatives to describe parameter overloads and
+/// ` | (` to pair distinct parameter/return-type overloads on one line.
 #[must_use]
 pub fn parse_reference_api(source: &str) -> Option<Vec<String>> {
     use std::fmt::Write as _;
     let mut declarations = String::new();
+    let mut operation_indices = Vec::new();
     let mut count = 0;
     for line in source.lines().map(str::trim) {
         if line.is_empty() || line.starts_with("//") {
             continue;
         }
-        let declaration = line.strip_prefix("unsafe ").unwrap_or(line);
-        let mut parts = declaration.split(" | ");
-        write!(declarations, "extern C {}", parts.next()?).ok()?;
-        for (index, alternative) in parts.enumerate() {
-            write!(declarations, ", alternative{index}: {alternative}").ok()?;
+        let declaration = line
+            .strip_prefix("unsafe ")
+            .unwrap_or(line)
+            .strip_suffix(';')?;
+        let (prefix, rest) = declaration.split_once('(')?;
+        if !prefix.starts_with("fn ") {
+            return None;
         }
-        declarations.push('\n');
-        count += 1;
+        let overloads = split_overloads(rest)?;
+        operation_indices.push(count);
+        for overload in overloads {
+            let mut parts = overload.split(" | ");
+            write!(declarations, "extern C {prefix}({}", parts.next()?).ok()?;
+            for (index, alternative) in parts.enumerate() {
+                write!(declarations, ", alternative{index}: {alternative}").ok()?;
+            }
+            declarations.push_str(";\n");
+            count += 1;
+        }
     }
     let (unit, diagnostics) = crate::syntax::parse_recover(&declarations);
     (diagnostics.is_empty() && unit.functions.len() == count).then(|| {
-        unit.functions
+        operation_indices
             .into_iter()
-            .map(|function| function.name.text)
+            .map(|index| unit.functions[index].name.text.clone())
             .collect()
     })
 }

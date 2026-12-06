@@ -308,15 +308,8 @@ impl Checker<'_> {
                     return Some(element);
                 }
                 let base_ty = self.deref_type(raw_base);
-                if matches!(
-                    self.types.memory_kind(base_ty),
-                    Some(crate::memory::Kind::Slice | crate::memory::Kind::SliceMut)
-                ) {
-                    return Some(Type::Integer(Integer {
-                        signed: false,
-                        bits: 8,
-                        index: false,
-                    }));
+                if let Some((element, _)) = self.types.slice_parts(base_ty) {
+                    return Some(element);
                 }
                 self.array_element(base_ty, &expression.token)
                     .ok()

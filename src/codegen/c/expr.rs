@@ -22,6 +22,101 @@ impl PlaceAccess {
 }
 
 impl Emitter<'_> {
+    fn packed_projection(&self, expression: &Expression) -> bool {
+        match &expression.kind {
+            E::Field(base, _) => {
+                self.program
+                    .types
+                    .representation(base.ty)
+                    .is_some_and(|r| r.packed)
+                    || self.packed_projection(base)
+            }
+            E::Index(base, _, _) | E::Reference(base, _) => self.packed_projection(base),
+            _ => false,
+        }
+    }
+
+    fn packed_byte_address(&mut self, expression: &Expression, access: PlaceAccess) -> String {
+        let (ptr_type, void_ptr) = match access {
+            PlaceAccess::Write => ("uint8_t *", "void *"),
+            PlaceAccess::Read => ("uint8_t const *", "void const *"),
+        };
+        match &expression.kind {
+            E::Reference(inner, _) => self.packed_byte_address(inner, access),
+            E::Field(base, index) => {
+                let base_ptr = if self.packed_projection(base) {
+                    self.packed_byte_address(base, access)
+                } else {
+                    let mut unwrapped = base.as_ref();
+                    while let E::Reference(next, _) = &unwrapped.kind {
+                        unwrapped = next.as_ref();
+                    }
+                    if let E::Deref(inner) = &unwrapped.kind {
+                        let inner_value = self.expression(inner);
+                        let inner_value = self.temporary(inner.ty, &inner_value);
+                        self.temporary_c(
+                            ptr_type,
+                            &format!("({ptr_type})({void_ptr})({inner_value})"),
+                        )
+                    } else {
+                        let base_place = self.place(unwrapped, access);
+                        self.temporary_c(
+                            ptr_type,
+                            &format!("({ptr_type})({void_ptr})&({base_place})"),
+                        )
+                    }
+                };
+                if self.program.types.is_transparent(base.ty) {
+                    base_ptr
+                } else {
+                    let member = self.member(base.ty, *index);
+                    let base_c = c_type(base.ty);
+                    self.temporary_c(
+                        ptr_type,
+                        &format!("{base_ptr} + offsetof({base_c}, {member})"),
+                    )
+                }
+            }
+            E::Index(base, index, length) => {
+                let base_ptr = self.packed_byte_address(base, access);
+                let value = self.expression(index);
+                let value = self.temporary(index.ty, &value);
+                let Type::Integer(integer) = index.ty else {
+                    unreachable!()
+                };
+                if self.runtime_checks {
+                    let invalid = if integer.bits > 64 {
+                        format!("{value}.hi != 0 || {value}.lo >= UINT64_C({length})")
+                    } else {
+                        format!("(uint64_t){value} >= UINT64_C({length})")
+                    };
+                    self.line(&format!("if ({invalid}) zeo_bounds_failure();"));
+                }
+                let value = if integer.bits > 64 {
+                    format!("{value}.lo")
+                } else {
+                    value
+                };
+                let element_c = c_type(expression.ty);
+                if *length == 0 {
+                    self.temporary_c(
+                        ptr_type,
+                        &format!("{base_ptr} + ((uintptr_t){value}) * sizeof({element_c})"),
+                    )
+                } else {
+                    let base_c = c_type(base.ty);
+                    self.temporary_c(
+                        ptr_type,
+                        &format!(
+                            "{base_ptr} + offsetof({base_c}, items) + ((uintptr_t){value}) * sizeof({element_c})"
+                        ),
+                    )
+                }
+            }
+            _ => unreachable!("packed_byte_address requires a packed projection"),
+        }
+    }
+
     pub(super) fn expression(&mut self, expression: &Expression) -> String {
         match &expression.kind {
             E::Static(id) => self.program.statics[*id].symbol.clone(),
@@ -777,10 +872,17 @@ impl Emitter<'_> {
             E::Assign(place, value) => {
                 let value = self.expression(value);
                 let value = self.temporary(place.ty, &value);
-                let target = self.place(place, PlaceAccess::Write);
-                let target =
-                    self.temporary_c(&format!("{} *", c_type(place.ty)), &format!("&({target})"));
-                self.line(&format!("*{target} = {value};"));
+                if self.packed_projection(place) {
+                    let target_ptr = self.packed_byte_address(place, PlaceAccess::Write);
+                    self.line(&format!(
+                        "memcpy({target_ptr}, &({value}), sizeof({value}));"
+                    ));
+                } else {
+                    let target = self.place(place, PlaceAccess::Write);
+                    let target = self
+                        .temporary_c(&format!("{} *", c_type(place.ty)), &format!("&({target})"));
+                    self.line(&format!("*{target} = {value};"));
+                }
                 String::new()
             }
             E::CompoundAssign(op, place, value) => {
@@ -791,10 +893,21 @@ impl Emitter<'_> {
                 };
                 let rhs = self.expression(value);
                 let rhs = self.temporary(right_type, &rhs);
-                let target = self.place(place, PlaceAccess::Write);
-                let target_ptr =
-                    self.temporary_c(&format!("{} *", c_type(place.ty)), &format!("&({target})"));
-                let current = self.temporary(place.ty, &format!("*{target_ptr}"));
+                let packed = self.packed_projection(place);
+                let (packed_ptr, target_ptr, current) = if packed {
+                    let packed_ptr = self.packed_byte_address(place, PlaceAccess::Write);
+                    let current = self.storage(place.ty);
+                    self.line(&format!(
+                        "memcpy(&({current}), {packed_ptr}, sizeof({current}));"
+                    ));
+                    (Some(packed_ptr), None, current)
+                } else {
+                    let target = self.place(place, PlaceAccess::Write);
+                    let target_ptr = self
+                        .temporary_c(&format!("{} *", c_type(place.ty)), &format!("&({target})"));
+                    let current = self.temporary(place.ty, &format!("*{target_ptr}"));
+                    (None, Some(target_ptr), current)
+                };
                 let updated = if let Type::Float(bits) = place.ty {
                     if self.float_mode.is_fast() {
                         let c_op = op.strip_suffix('=').unwrap_or(op);
@@ -817,7 +930,13 @@ impl Emitter<'_> {
                 } else {
                     self.integer_operation(op, place.ty, &current, right_type, &rhs)
                 };
-                self.line(&format!("*{target_ptr} = {updated};"));
+                if let Some(packed_ptr) = packed_ptr {
+                    self.line(&format!(
+                        "memcpy({packed_ptr}, &({updated}), sizeof({updated}));"
+                    ));
+                } else if let Some(target_ptr) = target_ptr {
+                    self.line(&format!("*{target_ptr} = {updated};"));
+                }
                 String::new()
             }
         }
@@ -850,11 +969,18 @@ impl Emitter<'_> {
                 };
                 format!("{ptr}[{index_expr}]")
             }
+            E::Deref(inner) => {
+                let inner_value = self.expression(inner);
+                let inner_value = self.temporary(inner.ty, &inner_value);
+                format!("(*({inner_value}))")
+            }
+            E::Reference(inner, _) => self.place(inner, access),
             E::Field(base, index) => {
                 if self.program.types.is_transparent(base.ty) {
                     if let E::Deref(inner) = &base.kind {
-                        let inner = self.expression(inner);
-                        format!("(*({inner}))")
+                        let inner_value = self.expression(inner);
+                        let inner_value = self.temporary(inner.ty, &inner_value);
+                        format!("(*({inner_value}))")
                     } else {
                         let base = self.place(base, access);
                         format!("({base})")
@@ -862,8 +988,9 @@ impl Emitter<'_> {
                 } else {
                     let member = self.member(base.ty, *index);
                     if let E::Deref(inner) = &base.kind {
-                        let inner = self.expression(inner);
-                        format!("({inner})->{member}")
+                        let inner_value = self.expression(inner);
+                        let inner_value = self.temporary(inner.ty, &inner_value);
+                        format!("({inner_value})->{member}")
                     } else {
                         let base = self.place(base, access);
                         format!("({base}).{member}")
@@ -871,16 +998,13 @@ impl Emitter<'_> {
                 }
             }
             E::Index(base, index, length) => {
+                let packed = self.packed_projection(base);
                 let base_type = base.ty;
                 let base = self.place(base, access);
                 let qualifier = match access {
                     PlaceAccess::Write => "",
                     PlaceAccess::Read => "const ",
                 };
-                let base = self.temporary_c(
-                    &format!("{} {qualifier}*", c_type(base_type)),
-                    &format!("&({base})"),
-                );
                 let value = self.expression(index);
                 let value = self.temporary(index.ty, &value);
                 let Type::Integer(integer) = index.ty else {
@@ -901,13 +1025,28 @@ impl Emitter<'_> {
                 };
                 // No valid element exists here. The guard always exits in checked
                 // builds; unchecked invalid indexing has no defined result.
-                if *length == 0 {
-                    format!(
-                        "(({} {qualifier}*)(void const *){base})[(uintptr_t){value}]",
-                        c_type(expression.ty)
-                    )
+                if packed {
+                    if *length == 0 {
+                        format!(
+                            "(({} {qualifier}*)(void const *)&({base}))[(uintptr_t){value}]",
+                            c_type(expression.ty)
+                        )
+                    } else {
+                        format!("({base}).items[(uintptr_t){value}]")
+                    }
                 } else {
-                    format!("({base})->items[(uintptr_t){value}]")
+                    let base = self.temporary_c(
+                        &format!("{} {qualifier}*", c_type(base_type)),
+                        &format!("&({base})"),
+                    );
+                    if *length == 0 {
+                        format!(
+                            "(({} {qualifier}*)(void const *){base})[(uintptr_t){value}]",
+                            c_type(expression.ty)
+                        )
+                    } else {
+                        format!("({base})->items[(uintptr_t){value}]")
+                    }
                 }
             }
             _ => self.expression(expression),

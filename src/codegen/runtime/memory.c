@@ -19,6 +19,11 @@ typedef struct { uint8_t reserved; } zeo_lease;
 typedef struct { uint8_t const *data; uintptr_t length; } zeo_slice;
 typedef struct { uint8_t *data; uintptr_t length; } zeo_slice_mut;
 
+static inline uint8_t *zeo_empty_byte_ptr(void) {
+    static uint8_t sentinel[1];
+    return sentinel;
+}
+
 static inline void zeo_raw_copy(uint8_t *dst, uint8_t const *src, uintptr_t len) {
     if (len == 0) return;
 #if defined(__wasm__) && !defined(__wasi__)

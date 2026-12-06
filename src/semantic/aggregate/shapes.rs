@@ -80,6 +80,10 @@ pub enum Shape {
         value: Type,
     },
     Memory(crate::memory::Kind),
+    Slice {
+        element: Type,
+        mutable: bool,
+    },
     SmallCString(usize),
     RawPtr(Type),
     Record {
@@ -199,6 +203,11 @@ impl Types {
                     format!("HashMap<{}, {}>", self.name(*key), self.name(*value))
                 }
                 Shape::Memory(kind) => kind.name().into(),
+                Shape::Slice { element, mutable } => format!(
+                    "{}<{}>",
+                    if *mutable { "SliceMut" } else { "Slice" },
+                    self.name(*element)
+                ),
                 Shape::SmallCString(capacity) => format!("SmallCString<{capacity}>"),
                 Shape::RawPtr(element) => format!("RawPtr<{}>", self.name(*element)),
                 Shape::Enumeration {
@@ -293,16 +302,48 @@ impl Types {
     }
 
     pub fn reference(&mut self, inner: Type, mutable: bool, token: &Token) -> Result<Type> {
-        if self.memory_kind(inner) != Some(crate::memory::Kind::SliceMut) {
+        if !self.slice_parts(inner).is_some_and(|(_, is_mut)| is_mut) {
             self.value_type(inner, token)?;
         }
         let shape = Shape::Reference { inner, mutable };
         Ok(self.insert(&serde_json::to_vec(&shape).unwrap(), shape))
     }
 
+    pub fn u8_type() -> Type {
+        Type::Integer(crate::arithmetic::integer::Integer {
+            signed: false,
+            bits: 8,
+            index: false,
+        })
+    }
+
     pub fn memory(&mut self, kind: crate::memory::Kind) -> Type {
         let shape = Shape::Memory(kind);
         self.insert(&serde_json::to_vec(&shape).unwrap(), shape)
+    }
+
+    pub fn slice(&mut self, element: Type, mutable: bool) -> Type {
+        if element == Self::u8_type() {
+            return self.memory(if mutable {
+                crate::memory::Kind::SliceMut
+            } else {
+                crate::memory::Kind::Slice
+            });
+        }
+        let shape = Shape::Slice { element, mutable };
+        self.insert(&serde_json::to_vec(&shape).unwrap(), shape)
+    }
+
+    pub fn slice_parts(&self, ty: Type) -> Option<(Type, bool)> {
+        let Type::Aggregate(key) = ty else {
+            return None;
+        };
+        match self.get(key) {
+            Shape::Memory(crate::memory::Kind::Slice) => Some((Self::u8_type(), false)),
+            Shape::Memory(crate::memory::Kind::SliceMut) => Some((Self::u8_type(), true)),
+            Shape::Slice { element, mutable } => Some((*element, *mutable)),
+            _ => None,
+        }
     }
 
     pub fn raw_ptr(&mut self, element: Type) -> Type {
@@ -612,6 +653,7 @@ impl Types {
                     && task.parameters.iter().any(|t| self.carries_borrow(*t)))
             }
             Shape::Reference { .. }
+            | Shape::Slice { .. }
             | Shape::View(_)
             | Shape::OwnedView(_)
             | Shape::SmallCString(_) => true,
@@ -648,7 +690,7 @@ impl Types {
         };
         match self.get(key) {
             Shape::Closure(c) => c.captures.iter().any(|ty| self.exclusive_reference(*ty)),
-            Shape::Reference { mutable, .. } => *mutable,
+            Shape::Reference { mutable, .. } | Shape::Slice { mutable, .. } => *mutable,
             Shape::View(view) => view.mutable,
             Shape::Memory(kind) => matches!(
                 kind,
@@ -727,6 +769,7 @@ impl Types {
                 Shape::Reference { .. }
                 | Shape::Enumeration { .. }
                 | Shape::Memory(_)
+                | Shape::Slice { .. }
                 | Shape::RawPtr(_)
                 | Shape::Callback { .. }
                 | Shape::View(_)
@@ -762,6 +805,7 @@ impl Types {
             Shape::Array { element, length } => *length > 0 && self.contains_result(*element),
             Shape::Reference { .. }
             | Shape::Memory(_)
+            | Shape::Slice { .. }
             | Shape::RawPtr(_)
             | Shape::Object { .. }
             | Shape::SmallCString(_)
@@ -846,6 +890,7 @@ impl Types {
             | Shape::Cancellation(_)
             | Shape::Callback { .. }
             | Shape::View(_)
+            | Shape::Slice { .. }
             | Shape::RawPtr(_) => false,
             Shape::Sync(_)
             | Shape::HostOs(_)
@@ -908,6 +953,7 @@ impl Types {
             | Shape::Cancellation(_)
             | Shape::Callback { .. }
             | Shape::View(_)
+            | Shape::Slice { .. }
             | Shape::RawPtr(_) => false,
         }
     }
@@ -923,6 +969,7 @@ impl Types {
             Shape::Reference { .. }
             | Shape::Enumeration { .. }
             | Shape::Memory(_)
+            | Shape::Slice { .. }
             | Shape::RawPtr(_)
             | Shape::Callback { .. }
             | Shape::View(_)

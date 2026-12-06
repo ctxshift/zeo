@@ -500,39 +500,43 @@ impl Types {
                     self.owner_element(element, token)?;
                     return Ok(self.object(kind, element));
                 }
+                if matches!(token.text.as_str(), "Slice" | "SliceMut")
+                    && Self::builtin_generic(project, file, &token.text)
+                {
+                    let mutable = token.text == "SliceMut";
+                    return match arguments.as_slice() {
+                        [lt] if lt.token.text.starts_with('\'') => Ok(self.memory(if mutable {
+                            crate::memory::Kind::SliceMut
+                        } else {
+                            crate::memory::Kind::Slice
+                        })),
+                        [elem] if !elem.token.text.starts_with('\'') => {
+                            let element = self.resolve(project, file, elem)?;
+                            self.value_type(element, token)?;
+                            Ok(self.slice(element, mutable))
+                        }
+                        [lt, elem]
+                            if lt.token.text.starts_with('\'')
+                                && !elem.token.text.starts_with('\'') =>
+                        {
+                            let element = self.resolve(project, file, elem)?;
+                            self.value_type(element, token)?;
+                            Ok(self.slice(element, mutable))
+                        }
+                        _ => Err(Diagnostic::new(
+                            token.offset,
+                            format!(
+                                "{} expects an optional lifetime and optional element type",
+                                token.text
+                            ),
+                        )),
+                    };
+                }
                 if let Some(kind) = crate::memory::Kind::parse(&token.text)
                     && kind.borrows()
                     && Self::builtin_generic(project, file, &token.text)
                 {
                     if arguments.len() != 1 || !arguments[0].token.text.starts_with('\'') {
-                        if matches!(
-                            kind,
-                            crate::memory::Kind::Slice | crate::memory::Kind::SliceMut
-                        ) && arguments.len() == 1
-                            && !arguments[0].token.text.starts_with('\'')
-                        {
-                            let argument = &arguments[0].token;
-                            let mut error = Diagnostic::new(
-                                argument.offset,
-                                format!(
-                                    "{} is already a borrowed byte view; use {} or {}<'a> instead of a value type argument",
-                                    token.text, token.text, token.text
-                                ),
-                            )
-                            .end(argument.end);
-                            let source = &project.sources[file].text;
-                            if source.get(token.end..argument.offset) == Some("<")
-                                && source.get(argument.end..argument.end + 1) == Some(">")
-                            {
-                                error = error.suggestion(
-                                    token.offset,
-                                    argument.end + 1,
-                                    &token.text,
-                                    "use the byte slice type without a value type argument",
-                                );
-                            }
-                            return Err(error);
-                        }
                         return Err(Diagnostic::new(
                             token.offset,
                             "memory capability expects one lifetime argument",

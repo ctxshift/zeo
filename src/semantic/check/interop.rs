@@ -7,7 +7,9 @@ impl Checker<'_> {
                 self.types.representation(base.ty).is_some_and(|r| r.packed)
                     || self.packed_projection(base)
             }
-            ExpressionKind::Index(base, _, _) => self.packed_projection(base),
+            ExpressionKind::Index(base, _, _) | ExpressionKind::Reference(base, _) => {
+                self.packed_projection(base)
+            }
             _ => false,
         }
     }

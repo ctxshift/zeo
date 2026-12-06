@@ -512,6 +512,76 @@ impl Expansion {
                 Ok(len == length)
             }
             TypeKind::Applied(pat_args) => {
+                if matches!(pattern.token.text.as_str(), "Slice" | "SliceMut")
+                    && Types::builtin_generic(&self.project, impl_file, &pattern.token.text)
+                {
+                    let mutable = pattern.token.text == "SliceMut";
+                    let Some((target_elem, target_mut)) = self.types.slice_parts(target_ty) else {
+                        return Ok(false);
+                    };
+                    if target_mut != mutable {
+                        return Ok(false);
+                    }
+                    let (pat_lt, pat_elem) = match pat_args.as_slice() {
+                        [lt] if lt.token.text.starts_with('\'') => (Some(lt), None),
+                        [elem] if !elem.token.text.starts_with('\'') => (None, Some(elem)),
+                        [lt, elem]
+                            if lt.token.text.starts_with('\'')
+                                && !elem.token.text.starts_with('\'') =>
+                        {
+                            (Some(lt), Some(elem))
+                        }
+                        _ => return Ok(false),
+                    };
+                    let target_args = target_expr.and_then(|e| {
+                        if let TypeKind::Applied(args) = &e.kind {
+                            Some(args.as_slice())
+                        } else {
+                            None
+                        }
+                    });
+                    let target_has_lt = target_args.is_some_and(|args| {
+                        args.first().is_some_and(|a| a.token.text.starts_with('\''))
+                    });
+                    if let Some(lt) = pat_lt {
+                        if lt.token.text != "'static"
+                            && !impl_lifetimes
+                                .iter()
+                                .any(|decl_lt| decl_lt.text == lt.token.text)
+                        {
+                            return Err(Diagnostic::new(
+                                lt.token.offset,
+                                "undeclared lifetime parameter in implementation target",
+                            ));
+                        }
+                        if lt.token.text == "'static" {
+                            let is_static = target_args.is_some_and(|args| {
+                                target_has_lt && args[0].token.text == "'static"
+                            });
+                            if !is_static {
+                                return Ok(false);
+                            }
+                        }
+                    }
+                    if let Some(elem) = pat_elem {
+                        let target_elem_expr = target_args.and_then(|args| {
+                            if target_has_lt {
+                                args.get(1)
+                            } else {
+                                args.first()
+                            }
+                        });
+                        return self.unify_type_pattern(
+                            impl_file,
+                            impl_lifetimes,
+                            elem,
+                            target_elem,
+                            target_elem_expr,
+                            bindings,
+                        );
+                    }
+                    return Ok(target_elem == Types::u8_type());
+                }
                 if let Some(kind) = crate::memory::Kind::parse(&pattern.token.text)
                     && kind.borrows()
                     && Types::builtin_generic(&self.project, impl_file, &pattern.token.text)

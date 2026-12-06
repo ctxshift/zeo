@@ -133,6 +133,10 @@ pub(super) fn slot_payload_offset(arch: Arch, types: &Types, element: Type) -> R
     Ok(storage_layout(arch, types, element)?.align)
 }
 
+pub(in crate::codegen::direct_wasm) fn is_slice_like(types: &Types, ty: Type) -> bool {
+    types.slice_parts(ty).is_some() || types.memory_kind(ty) == Some(Kind::Text)
+}
+
 pub(in crate::codegen::direct_wasm) fn by_address(arch: Arch, types: &Types, ty: Type) -> bool {
     matches!(ty, Type::Aggregate(k) if matches!(types.get(k),
         Shape::Record { .. } | Shape::Array { .. } | Shape::Tuple(_) | Shape::Enumeration { .. }
@@ -141,11 +145,7 @@ pub(in crate::codegen::direct_wasm) fn by_address(arch: Arch, types: &Types, ty:
         | Shape::Memory(Kind::FixedAllocator | Kind::HeapAllocator | Kind::Lease | Kind::LeaseMut
             | Kind::Buffer | Kind::UninitBuffer | Kind::String | Kind::CString | Kind::Arena)))
         && !super::super::packed_variant(arch, types, ty)
-        || arch == Arch::Wasm64
-            && matches!(
-                types.memory_kind(ty),
-                Some(Kind::Slice | Kind::SliceMut | Kind::Text)
-            )
+        || arch == Arch::Wasm64 && is_slice_like(types, ty)
 }
 
 pub(in crate::codegen::direct_wasm) fn storage_layout(
@@ -221,6 +221,7 @@ pub(in crate::codegen::direct_wasm) fn storage_layout(
                     align: word,
                 }
             }
+            Shape::Slice { .. } => descriptor(2),
             Shape::Memory(kind) => match kind {
                 Kind::Slice | Kind::SliceMut | Kind::Text => descriptor(2),
                 Kind::HeapAllocator | Kind::Lease | Kind::LeaseMut => scalar(1),
@@ -300,8 +301,22 @@ impl Lowerer<'_> {
         self.make_slice(ty)
     }
 
+    fn empty_slice(&mut self, ty: Type) -> Result<(), String> {
+        let (element, _) = self.types.slice_parts(ty).ok_or("expected slice type")?;
+        let align = storage_layout(self.arch, self.types, element)?.align;
+        if align <= 1 {
+            self.literal_slice(&[], ty)
+        } else {
+            self.push(self.arch.ptr_const(align));
+            self.push(self.arch.ptr_const(0u32));
+            self.make_slice(ty)
+        }
+    }
+
     // Explicit subslice bounds apply in every build profile.
     pub(super) fn subslice(&mut self, args: &[Expression], ty: Type) -> Result<(), String> {
+        let (element, _) = self.types.slice_parts(ty).ok_or("expected slice type")?;
+        let stride = storage_layout(self.arch, self.types, element)?.size;
         let base = self.snapshot(&args[0])?;
         let start = self.save(&args[1], self.arch.ptr_val_type())?;
         let len = self.save(&args[2], self.arch.ptr_val_type())?;
@@ -320,6 +335,7 @@ impl Lowerer<'_> {
         self.push(I::LocalGet(base));
         self.slice_data();
         self.push(I::LocalGet(start));
+        self.scale(stride);
         self.push(self.arch.ptr_add());
         self.push(I::LocalGet(len));
         self.make_slice(ty)
@@ -328,6 +344,7 @@ impl Lowerer<'_> {
     pub(super) fn address(&mut self, place: &Expression) -> Result<(), String> {
         match &place.kind {
             E::SliceIndex(slice, offset) => {
+                let stride = storage_layout(self.arch, self.types, place.ty)?.size;
                 let base = self.snapshot(slice)?;
                 let offset = self.save(offset, self.arch.ptr_val_type())?;
                 if self.checks {
@@ -340,6 +357,7 @@ impl Lowerer<'_> {
                 self.push(I::LocalGet(base));
                 self.slice_data();
                 self.push(I::LocalGet(offset));
+                self.scale(stride);
                 self.push(self.arch.ptr_add());
             }
             E::Static(id) => self.relocate(RelocRef::Static(*id), self.arch.ptr_const(0u32)),
@@ -517,13 +535,7 @@ impl Lowerer<'_> {
             _ if super::super::packed_variant(self.arch, self.types, ty) => {
                 return self.load_packed(ty, m);
             }
-            _ if matches!(
-                self.types.memory_kind(ty),
-                Some(Kind::Slice | Kind::SliceMut | Kind::Text)
-            ) =>
-            {
-                I::I64Load(m)
-            }
+            _ if is_slice_like(self.types, ty) => I::I64Load(m),
             _ => {
                 return Err(format!(
                     "unsupported direct-wasm load of {}",
@@ -567,13 +579,7 @@ impl Lowerer<'_> {
                 self.push(I::I64Rotl);
                 I::I64Store(m)
             }
-            _ if matches!(
-                self.types.memory_kind(ty),
-                Some(Kind::Slice | Kind::SliceMut | Kind::Text)
-            ) =>
-            {
-                I::I64Store(m)
-            }
+            _ if is_slice_like(self.types, ty) => I::I64Store(m),
             _ => {
                 return Err(format!(
                     "unsupported direct-wasm store of {}",
@@ -749,19 +755,209 @@ impl Lowerer<'_> {
                     self.push(I::I64Load(self.word(1)));
                 }
             }
-            Mem::SliceFromRaw => {
+            Mem::SliceFromArray { length, .. } => {
+                if length == 0 {
+                    self.expr(&args[0])?;
+                    self.push(I::Drop);
+                    self.empty_slice(ty)?;
+                } else {
+                    self.expr(&args[0])?;
+                    self.push(self.arch.ptr_const(layout_size(self.arch, length as u64)?));
+                    self.make_slice(ty)?;
+                }
+            }
+            Mem::SliceAsConst | Mem::SliceAsMut => {
                 self.expr(&args[0])?;
-                self.push(I::Drop);
-                let data = self.save(&args[1], self.arch.ptr_val_type())?;
-                let len = self.save(&args[2], self.arch.ptr_val_type())?;
+                if self.arch == Arch::Wasm64 {
+                    let src = self.temp(self.arch.ptr_val_type())?;
+                    self.push(I::LocalTee(src));
+                    self.push(self.arch.ptr_load(self.word(0)));
+                    self.push(I::LocalGet(src));
+                    self.push(self.arch.ptr_load(self.word(1)));
+                    self.make_slice(ty)?;
+                } else {
+                    self.push(I::I64Load(self.word(0)));
+                }
+            }
+            Mem::SplitAt | Mem::SplitAtMut => {
+                let slice_ty = self.types.child(ty, 0);
+                let (element, _) = self
+                    .types
+                    .slice_parts(slice_ty)
+                    .ok_or("expected slice type")?;
+                let stride = storage_layout(self.arch, self.types, element)?.size;
+                let base = self.snapshot(&args[0])?;
+                let mid = self.save(&args[1], self.arch.ptr_val_type())?;
+                self.push(I::LocalGet(mid));
+                self.push(I::LocalGet(base));
+                self.slice_length();
+                self.push(self.arch.ptr_gt_u());
+                self.trap_if();
+                let out = self.reserve(ty)?;
+                let f0 = field_offset(self.arch, self.types, ty, 0)?;
+                self.frame_address(out)?;
+                if f0 != 0 {
+                    self.push(self.arch.ptr_const(f0));
+                    self.push(self.arch.ptr_add());
+                }
+                self.push(I::LocalGet(base));
+                self.slice_data();
+                self.push(I::LocalGet(mid));
+                self.make_slice(slice_ty)?;
+                self.store_value(slice_ty)?;
+
+                let f1 = field_offset(self.arch, self.types, ty, 1)?;
+                self.frame_address(out)?;
+                if f1 != 0 {
+                    self.push(self.arch.ptr_const(f1));
+                    self.push(self.arch.ptr_add());
+                }
+                self.push(I::LocalGet(base));
+                self.slice_data();
+                self.push(I::LocalGet(mid));
+                self.scale(stride);
+                self.push(self.arch.ptr_add());
+                self.push(I::LocalGet(base));
+                self.slice_length();
+                self.push(I::LocalGet(mid));
+                self.push(self.arch.ptr_sub());
+                self.make_slice(slice_ty)?;
+                self.store_value(slice_ty)?;
+
+                self.frame_address(out)?;
+            }
+            Mem::Copy => {
+                let dst = self.snapshot(&args[0])?;
+                let src = self.snapshot(&args[1])?;
+                let (element, _) = self
+                    .types
+                    .slice_parts(args[0].ty)
+                    .ok_or("expected slice type")?;
+                let stride = storage_layout(self.arch, self.types, element)?.size;
+                self.push(I::LocalGet(src));
+                self.slice_length();
+                self.push(I::LocalGet(dst));
+                self.slice_length();
+                self.push(self.arch.ptr_gt_u());
+                self.trap_if();
+                self.push(I::LocalGet(src));
+                self.slice_length();
+                self.push(self.arch.ptr_const(0u32));
+                self.push(self.arch.ptr_ne());
+                self.push(I::If(BlockType::Empty));
+                self.push(I::LocalGet(dst));
+                self.slice_data();
+                self.push(I::LocalGet(src));
+                self.slice_data();
+                self.push(I::LocalGet(src));
+                self.slice_length();
+                self.scale(stride);
+                self.push(I::MemoryCopy {
+                    src_mem: 0,
+                    dst_mem: 0,
+                });
+                self.push(I::End);
+            }
+            Mem::Fill => {
+                let dst = self.snapshot(&args[0])?;
+                let (element, _) = self
+                    .types
+                    .slice_parts(args[0].ty)
+                    .ok_or("expected slice type")?;
+                let stride = storage_layout(self.arch, self.types, element)?.size;
+                if element == crate::aggregate::Types::u8_type() {
+                    let val = self.save(&args[1], ValType::I32)?;
+                    self.push(I::LocalGet(dst));
+                    self.slice_length();
+                    self.push(self.arch.ptr_const(0u32));
+                    self.push(self.arch.ptr_ne());
+                    self.push(I::If(BlockType::Empty));
+                    self.push(I::LocalGet(dst));
+                    self.slice_data();
+                    self.push(I::LocalGet(val));
+                    self.push(I::LocalGet(dst));
+                    self.slice_length();
+                    self.push(I::MemoryFill(0));
+                    self.push(I::End);
+                } else {
+                    let val = self.snapshot(&args[1])?;
+                    let ptr = self.temp(self.arch.ptr_val_type())?;
+                    let rem = self.temp(self.arch.ptr_val_type())?;
+                    self.push(I::LocalGet(dst));
+                    self.slice_data();
+                    self.push(I::LocalSet(ptr));
+                    self.push(I::LocalGet(dst));
+                    self.slice_length();
+                    self.push(I::LocalSet(rem));
+                    self.push(I::Block(BlockType::Empty));
+                    self.push(I::Loop(BlockType::Empty));
+                    self.push(I::LocalGet(rem));
+                    self.push(self.arch.ptr_eqz());
+                    self.push(I::BrIf(1));
+                    self.push(I::LocalGet(ptr));
+                    self.push(I::LocalGet(val));
+                    self.store_value(element)?;
+                    self.push(I::LocalGet(ptr));
+                    self.push(self.arch.ptr_const(stride));
+                    self.push(self.arch.ptr_add());
+                    self.push(I::LocalSet(ptr));
+                    self.push(I::LocalGet(rem));
+                    self.push(self.arch.ptr_const(1u32));
+                    self.push(self.arch.ptr_sub());
+                    self.push(I::LocalSet(rem));
+                    self.push(I::Br(0));
+                    self.push(I::End);
+                    self.push(I::End);
+                }
+            }
+            Mem::SliceFromRaw
+            | Mem::SliceMutFromRaw
+            | Mem::BorrowSliceRaw
+            | Mem::BorrowSliceRawMut => {
+                let (data_arg, len_arg) = if matches!(op, Mem::SliceFromRaw | Mem::SliceMutFromRaw)
+                {
+                    self.expr(&args[0])?;
+                    self.push(I::Drop);
+                    (&args[1], &args[2])
+                } else {
+                    (&args[0], &args[1])
+                };
+                let (element, _) = self.types.slice_parts(ty).ok_or("expected slice type")?;
+                let elem_layout = storage_layout(self.arch, self.types, element)?;
+                let data = self.save(data_arg, self.arch.ptr_val_type())?;
+                let len = self.save(len_arg, self.arch.ptr_val_type())?;
                 self.push(I::LocalGet(len));
                 self.push(self.arch.ptr_eqz());
                 self.push(I::If(BlockType::Result(ValType::I64)));
-                self.literal_slice(&[], ty)?;
+                self.empty_slice(ty)?;
                 self.push(I::Else);
                 if self.checks {
                     self.push(I::LocalGet(data));
                     self.push(self.arch.ptr_eqz());
+                    self.trap_if();
+                    if elem_layout.align > 1 {
+                        self.push(I::LocalGet(data));
+                        self.push(self.arch.ptr_const(elem_layout.align - 1));
+                        self.push(self.arch.ptr_and());
+                        self.push(self.arch.ptr_const(0u32));
+                        self.push(self.arch.ptr_ne());
+                        self.trap_if();
+                    }
+                    let max_signed = match self.arch {
+                        Arch::Wasm32 => u64::from(i32::MAX as u32),
+                        Arch::Wasm64 => i64::MAX as u64,
+                    };
+                    let max_len = max_signed / elem_layout.size;
+                    self.push(I::LocalGet(len));
+                    self.push(self.arch.ptr_const(max_len));
+                    self.push(self.arch.ptr_gt_u());
+                    self.trap_if();
+                    self.push(I::LocalGet(data));
+                    self.push(self.arch.ptr_const(u64::MAX));
+                    self.push(I::LocalGet(len));
+                    self.scale(elem_layout.size);
+                    self.push(self.arch.ptr_sub());
+                    self.push(self.arch.ptr_gt_u());
                     self.trap_if();
                 }
                 self.push(I::LocalGet(data));
@@ -854,7 +1050,11 @@ impl Lowerer<'_> {
             }
             Mem::RawSliceMut | Mem::SliceMutAsRawPtr => {
                 self.expr(&args[0])?;
-                if matches!(self.types.memory_kind(args[0].ty), Some(Kind::SliceMut)) {
+                if self
+                    .types
+                    .slice_parts(args[0].ty)
+                    .is_some_and(|(_, mutable)| mutable)
+                {
                     self.slice_data();
                 } else {
                     let (slice, _) = self

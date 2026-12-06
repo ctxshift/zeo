@@ -1,4 +1,5 @@
 //! Type and lifetime contracts for explicit byte-storage operations.
+use super::expressions::ValueOrPlace;
 use super::{
     Checker, Diagnostic, Expression, ExpressionKind, Place, Result, Token, Type, borrow, statics,
     syntax,
@@ -40,6 +41,7 @@ memory_operations! {
         "subslice",
         "subslice_mut",
         "slice_from_raw",
+        "slice_mut_from_raw",
     ],
     2 => [
         "allocate_uninit",
@@ -55,6 +57,8 @@ memory_operations! {
         "raw_ptr_from_raw",
         "ref_from_raw",
         "mut_from_raw",
+        "borrow_slice_raw",
+        "borrow_slice_raw_mut",
         "slice_as_raw_ptr",
         "slice_mut_as_raw_ptr",
         "raw_to_callback",
@@ -64,6 +68,8 @@ memory_operations! {
         "cmp",
         "fill",
         "find_byte",
+        "split_at",
+        "split_at_mut",
     ],
     1 => [
         "fixed",
@@ -71,6 +77,10 @@ memory_operations! {
         "release",
         "slice",
         "slice_mut",
+        "slice_from_array",
+        "slice_mut_from_array",
+        "slice_as_const",
+        "slice_as_mut",
         "len",
         "raw",
         "raw_slice",
@@ -226,6 +236,25 @@ impl Checker<'_> {
         Ok((value, element))
     }
 
+    fn raw_slice_data_arg(
+        &mut self,
+        expr: &syntax::Expression,
+        op_name: &str,
+        token: &Token,
+    ) -> Result<(Expression, Type)> {
+        let ptr = self.expression(expr)?;
+        if self.types.memory_kind(ptr.ty) == Some(Kind::RawPointer) {
+            Ok((ptr, byte()))
+        } else if let Some(element) = self.types.raw_ptr_element(ptr.ty) {
+            Ok((ptr, element))
+        } else {
+            Err(Diagnostic::new(
+                token.offset,
+                format!("mem.{op_name} requires a RawPointer or RawPtr<T>"),
+            ))
+        }
+    }
+
     pub(super) fn require_copy_value(&self, ty: Type, token: &Token) -> Result<()> {
         if self.types.owns_resources(ty) || self.types.carries_borrow(ty) {
             return Err(Diagnostic::new(
@@ -343,6 +372,9 @@ impl Checker<'_> {
                 | "raw_slice"
                 | "raw_slice_mut"
                 | "slice_from_raw"
+                | "slice_mut_from_raw"
+                | "borrow_slice_raw"
+                | "borrow_slice_raw_mut"
                 | "raw_ref"
                 | "raw_ref_mut"
                 | "borrow_raw"
@@ -447,11 +479,82 @@ impl Checker<'_> {
                         .memory(if mutable { Kind::SliceMut } else { Kind::Slice }),
                 )
             }
+            "slice_from_array" | "slice_mut_from_array" => {
+                let mutable = name == "slice_mut_from_array";
+                let value = self.expression(&arguments[0])?;
+                let Some((array, actual_mutable)) = self.types.reference_parts(value.ty) else {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        format!(
+                            "mem.{name} requires {}[T; N]",
+                            if mutable { "&mut " } else { "&" }
+                        ),
+                    ));
+                };
+                if actual_mutable != mutable {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        format!(
+                            "mem.{name} requires {}[T; N]",
+                            if mutable { "&mut " } else { "&" }
+                        ),
+                    ));
+                }
+                let (element, length) = self.array_element(array, token)?;
+                values.push(value);
+                (
+                    Op::SliceFromArray { length, mutable },
+                    self.types.slice(element, mutable),
+                )
+            }
+            "slice_as_const" | "slice_as_mut" => {
+                let mutable = name == "slice_as_mut";
+                let value = self.expression(&arguments[0])?;
+                let Some((inner, actual_mutable)) = self.types.reference_parts(value.ty) else {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        format!(
+                            "mem.{name} requires {}SliceMut<T>",
+                            if mutable { "&mut " } else { "&" }
+                        ),
+                    ));
+                };
+                let Some((element, true)) = self.types.slice_parts(inner) else {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        format!(
+                            "mem.{name} requires {}SliceMut<T>",
+                            if mutable { "&mut " } else { "&" }
+                        ),
+                    ));
+                };
+                if actual_mutable != mutable {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        format!(
+                            "mem.{name} requires {}SliceMut<T>",
+                            if mutable { "&mut " } else { "&" }
+                        ),
+                    ));
+                }
+                values.push(value);
+                (
+                    if mutable {
+                        Op::SliceAsMut
+                    } else {
+                        Op::SliceAsConst
+                    },
+                    self.types.slice(element, mutable),
+                )
+            }
             "subslice" | "subslice_mut" => {
                 let source = self.expression(&arguments[0])?;
                 let mutable = name == "subslice_mut";
-                let expected = if mutable { Kind::SliceMut } else { Kind::Slice };
-                if self.types.memory_kind(source.ty) != Some(expected) {
+                if self
+                    .types
+                    .slice_parts(source.ty)
+                    .is_none_or(|(_, is_mut)| is_mut != mutable)
+                {
                     return Err(Diagnostic::new(
                         token.offset,
                         if mutable {
@@ -461,34 +564,92 @@ impl Checker<'_> {
                         },
                     ));
                 }
+                let slice_ty = source.ty;
                 values.push(source);
                 values.push(self.memory_number(&arguments[1], "usize")?);
                 values.push(self.memory_number(&arguments[2], "usize")?);
-                (Op::Subslice, self.types.memory(expected))
+                (Op::Subslice, slice_ty)
+            }
+            "split_at" | "split_at_mut" => {
+                let source = self.expression(&arguments[0])?;
+                let mutable = name == "split_at_mut";
+                if self
+                    .types
+                    .slice_parts(source.ty)
+                    .is_none_or(|(_, is_mut)| is_mut != mutable)
+                {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        if mutable {
+                            "mem.split_at_mut requires SliceMut"
+                        } else {
+                            "mem.split_at requires an immutable checked Slice"
+                        },
+                    ));
+                }
+                let slice_ty = source.ty;
+                let mid = self.memory_number(&arguments[1], "usize")?;
+                values.push(source);
+                values.push(mid);
+                (
+                    if mutable { Op::SplitAtMut } else { Op::SplitAt },
+                    self.types.tuple(vec![slice_ty, slice_ty], token)?,
+                )
             }
             "len" => {
-                let place = self.read_place(&arguments[0], false)?;
-                if !matches!(
-                    self.types.memory_kind(place.ty),
-                    Some(Kind::Slice | Kind::SliceMut)
-                ) {
+                let source = if matches!(arguments[0].kind, super::E::Name)
+                    && let Some(constant) = self.module_constant(&arguments[0].token)?
+                {
+                    constant
+                } else {
+                    match self.value_or_place(&arguments[0])? {
+                        ValueOrPlace::Place(place) => {
+                            self.finish_place_read(place, &arguments[0].token, false)?
+                        }
+                        ValueOrPlace::Value(expr) => expr,
+                    }
+                };
+                if self.types.slice_parts(source.ty).is_none() {
                     return Err(Diagnostic::new(
                         token.offset,
                         "mem.len requires a checked slice",
                     ));
                 }
-                values.push(place);
+                values.push(source);
                 (Op::Length, index_type(self.project.settings.pointer_bits))
             }
             "copy" => {
                 let destination = self.expression(&arguments[0])?;
                 let source = self.expression(&arguments[1])?;
-                if self.types.memory_kind(destination.ty) != Some(Kind::SliceMut)
-                    || self.types.memory_kind(source.ty) != Some(Kind::Slice)
-                {
+                let Some((dst_element, true)) = self.types.slice_parts(destination.ty) else {
                     return Err(Diagnostic::new(
                         token.offset,
                         "mem.copy requires SliceMut and Slice",
+                    ));
+                };
+                let Some((src_element, false)) = self.types.slice_parts(source.ty) else {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "mem.copy requires SliceMut and Slice",
+                    ));
+                };
+                if dst_element != src_element {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        format!(
+                            "mem.copy requires matching slice element types, found {} and {}",
+                            self.types.name(dst_element),
+                            self.types.name(src_element)
+                        ),
+                    ));
+                }
+                if self.types.noncopy(dst_element)
+                    || self.types.carries_borrow(dst_element)
+                    || self.types.contains_result(dst_element)
+                {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "mem.copy requires a plain copyable element type without resources, borrows, or Result values",
                     ));
                 }
                 values.push(destination);
@@ -505,26 +666,39 @@ impl Checker<'_> {
                     index_type(self.project.settings.pointer_bits),
                 )
             }
-            "find_byte" | "find_any_byte2" | "find_any_byte3" | "find_any_byte4" | "fill" => {
-                let fill = name == "fill";
-                let slice = self
-                    .types
-                    .memory(if fill { Kind::SliceMut } else { Kind::Slice });
+            "find_byte" | "find_any_byte2" | "find_any_byte3" | "find_any_byte4" => {
+                let slice = self.types.memory(Kind::Slice);
                 let input = self.expression(&arguments[0])?;
                 self.require(input.ty, slice, arguments[0].span())?;
                 values.push(input);
                 for byte in &arguments[1..] {
                     values.push(self.memory_number(byte, "u8")?);
                 }
-                if fill {
-                    (Op::Fill, Type::Void)
-                } else {
-                    (
-                        Op::FindBytes,
-                        self.types
-                            .optional(index_type(self.project.settings.pointer_bits), token)?,
-                    )
+                (
+                    Op::FindBytes,
+                    self.types
+                        .optional(index_type(self.project.settings.pointer_bits), token)?,
+                )
+            }
+            "fill" => {
+                let input = self.expression(&arguments[0])?;
+                let Some((element, true)) = self.types.slice_parts(input.ty) else {
+                    return Err(Diagnostic::new(token.offset, "mem.fill requires SliceMut"));
+                };
+                if self.types.noncopy(element)
+                    || self.types.carries_borrow(element)
+                    || self.types.contains_result(element)
+                {
+                    return Err(Diagnostic::new(
+                        token.offset,
+                        "mem.fill requires a plain copyable element type without resources, borrows, or Result values",
+                    ));
                 }
+                let fill = self.expression_with(&arguments[1], Some(element))?;
+                self.require(fill.ty, element, arguments[1].span())?;
+                values.push(input);
+                values.push(fill);
+                (Op::Fill, Type::Void)
             }
             "slices_equal" | "index_of" | "cmp" => {
                 let a = self.expression(&arguments[0])?;
@@ -572,7 +746,11 @@ impl Checker<'_> {
             }
             "raw_slice" => {
                 let value = self.expression(&arguments[0])?;
-                if self.types.memory_kind(value.ty) != Some(Kind::Slice) {
+                if self
+                    .types
+                    .slice_parts(value.ty)
+                    .is_none_or(|(_, mutable)| mutable)
+                {
                     return Err(Diagnostic::new(
                         token.offset,
                         "mem.raw_slice requires Slice",
@@ -582,22 +760,58 @@ impl Checker<'_> {
                 (Op::RawSlice, self.types.memory(Kind::RawPointer))
             }
             "raw_slice_mut" => {
-                values.push(self.memory_reference(&arguments[0], Kind::SliceMut, false)?);
+                let value = self.expression(&arguments[0])?;
+                if !self
+                    .types
+                    .reference_parts(value.ty)
+                    .is_some_and(|(inner, actual_mutable)| {
+                        !actual_mutable
+                            && self
+                                .types
+                                .slice_parts(inner)
+                                .is_some_and(|(_, mutable)| mutable)
+                    })
+                {
+                    return Err(Diagnostic::new(token.offset, "expected &SliceMut"));
+                }
+                values.push(value);
                 (Op::RawSliceMut, self.types.memory(Kind::RawPointer))
             }
-            "slice_from_raw" => {
-                let (lease, (ptr, len)) =
-                    self.with_temporary_lease_loans(&arguments[0], Kind::Lease, |this| {
-                        let expected = this.types.memory(Kind::RawPointer);
-                        let ptr = this.expression_with(&arguments[1], Some(expected))?;
-                        this.require(ptr.ty, expected, arguments[1].span())?;
+            "slice_from_raw" | "slice_mut_from_raw" => {
+                let mutable = name == "slice_mut_from_raw";
+                let lease_kind = if mutable { Kind::LeaseMut } else { Kind::Lease };
+                let (lease, (ptr, element, len)) =
+                    self.with_temporary_lease_loans(&arguments[0], lease_kind, |this| {
+                        let (ptr, element) = this.raw_slice_data_arg(&arguments[1], name, token)?;
                         let len = this.memory_number(&arguments[2], "usize")?;
-                        Ok((ptr, len))
+                        Ok((ptr, element, len))
                     })?;
                 values.push(lease);
                 values.push(ptr);
                 values.push(len);
-                (Op::SliceFromRaw, self.types.memory(Kind::Slice))
+                (
+                    if mutable {
+                        Op::SliceMutFromRaw
+                    } else {
+                        Op::SliceFromRaw
+                    },
+                    self.types.slice(element, mutable),
+                )
+            }
+            "borrow_slice_raw" | "borrow_slice_raw_mut" => {
+                let mutable = name == "borrow_slice_raw_mut";
+                let (ptr, element) = self.raw_slice_data_arg(&arguments[0], name, token)?;
+                let len = self.memory_number(&arguments[1], "usize")?;
+                values.push(ptr);
+                values.push(len);
+                (
+                    if mutable {
+                        Op::BorrowSliceRawMut
+                    } else {
+                        Op::BorrowSliceRaw
+                    },
+                    self.types.slice(element, mutable),
+                )
             }
             "borrow_raw" | "borrow_raw_mut" => {
                 let mutable = name == "borrow_raw_mut";
@@ -679,7 +893,11 @@ impl Checker<'_> {
                     "slice_as_raw_ptr requires a pointee type name",
                 )?;
                 let value = self.expression(&arguments[1])?;
-                if self.types.memory_kind(value.ty) != Some(Kind::Slice) {
+                if self
+                    .types
+                    .slice_parts(value.ty)
+                    .is_none_or(|(_, mutable)| mutable)
+                {
                     return Err(Diagnostic::new(
                         token.offset,
                         "mem.slice_as_raw_ptr requires Slice",
@@ -694,7 +912,21 @@ impl Checker<'_> {
                     token,
                     "slice_mut_as_raw_ptr requires a pointee type name",
                 )?;
-                values.push(self.memory_reference(&arguments[1], Kind::SliceMut, true)?);
+                let value = self.expression(&arguments[1])?;
+                if !self
+                    .types
+                    .reference_parts(value.ty)
+                    .is_some_and(|(inner, actual_mutable)| {
+                        actual_mutable
+                            && self
+                                .types
+                                .slice_parts(inner)
+                                .is_some_and(|(_, mutable)| mutable)
+                    })
+                {
+                    return Err(Diagnostic::new(token.offset, "expected &mut SliceMut"));
+                }
+                values.push(value);
                 (Op::SliceMutAsRawPtr, self.types.raw_ptr(element))
             }
             "raw_from_addr" => {
@@ -925,8 +1157,11 @@ impl Checker<'_> {
             }
             _ => unreachable!(),
         };
-        let loan = if matches!(op, Op::BorrowRaw | Op::BorrowRawMut) {
-            let mutable = matches!(op, Op::BorrowRawMut);
+        let loan = if matches!(
+            op,
+            Op::BorrowRaw | Op::BorrowRawMut | Op::BorrowSliceRaw | Op::BorrowSliceRawMut
+        ) {
+            let mutable = matches!(op, Op::BorrowRawMut | Op::BorrowSliceRawMut);
             let frame_id = self.next_loan;
             Some(self.new_loan(
                 vec![borrow::Origin {
@@ -934,19 +1169,82 @@ impl Checker<'_> {
                     path: Some(Vec::new()),
                     opaque: false,
                     region_slot: None,
+                    split_path: Vec::new(),
                     shared: !mutable,
                 }],
                 mutable,
                 std::collections::BTreeSet::new(),
             ))
+        } else if matches!(op, Op::SplitAt | Op::SplitAtMut) {
+            let source = self
+                .reference_origin(&values[0])
+                .expect("memory source capability");
+            let mut ancestors = source.ancestors.clone();
+            ancestors.insert(source.id);
+            let (left, right, source_for_loops) = if matches!(op, Op::SplitAt) {
+                let mut shared_source = source.clone();
+                shared_source.make_shared();
+                let mut origins = std::collections::BTreeSet::new();
+                origins.extend(shared_source.origins.iter().cloned());
+                let left_origins: Vec<_> = origins.iter().cloned().collect();
+                let right_origins: Vec<_> = origins.into_iter().collect();
+                (
+                    self.new_loan(left_origins, false, ancestors.clone()),
+                    self.new_loan(right_origins, false, ancestors),
+                    shared_source,
+                )
+            } else {
+                let split_id = self.next_loan;
+                let make_origins = |side: bool| -> Vec<borrow::Origin> {
+                    source
+                        .origins
+                        .iter()
+                        .cloned()
+                        .map(|mut origin| {
+                            origin.opaque = true;
+                            origin.shared = false;
+                            origin.split_path.push((split_id, side));
+                            origin
+                        })
+                        .collect()
+                };
+                (
+                    self.new_loan(make_origins(false), true, ancestors.clone()),
+                    self.new_loan(make_origins(true), true, ancestors),
+                    source.clone(),
+                )
+            };
+            let left_id = left.id;
+            let right_id = right.id;
+            let combined = self.combine_loans(
+                vec![left.clone(), right.clone()],
+                matches!(op, Op::SplitAtMut),
+            );
+            self.field_loans
+                .insert(combined.id, vec![Some(left), Some(right)]);
+            self.derived_loans.remove(&combined.id);
+            if !self.loops.is_empty() {
+                self.record_derived_loans(left_id, vec![source_for_loops.clone()]);
+                self.record_derived_loans(right_id, vec![source_for_loops]);
+            }
+            Some(combined)
         } else if !matches!(op, Op::Heap) && self.types.carries_borrow(ty) {
             let mut source = self
                 .reference_origin(&values[0])
                 .expect("memory source capability");
-            if matches!(op, Op::RefFromRaw | Op::MutFromRaw | Op::SliceFromRaw) {
+            if matches!(
+                op,
+                Op::RefFromRaw | Op::MutFromRaw | Op::SliceFromRaw | Op::SliceMutFromRaw
+            ) {
                 for origin in &mut source.origins {
                     origin.opaque = true;
                 }
+            }
+            if matches!(
+                op,
+                Op::SliceAsConst | Op::SliceFromArray { mutable: false, .. }
+            ) {
+                source.make_shared();
             }
             Some(self.combine_loans(
                 vec![source],
@@ -967,16 +1265,6 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn slice_place(
-        &mut self,
-        base: &syntax::Expression,
-        index: &syntax::Expression,
-        token: &Token,
-    ) -> Result<Place> {
-        let place = self.place_base(base, token.offset)?;
-        self.slice_place_from(place, index, token)
-    }
-
     pub(super) fn slice_place_from(
         &mut self,
         place: Place,
@@ -985,16 +1273,39 @@ impl Checker<'_> {
     ) -> Result<Place> {
         let place = self.autoderef_place(place, token.offset)?;
         self.record_place_read(&place, token.offset)?;
-        let slice_kind = self.types.memory_kind(place.expression.ty);
         let fallback_binding = place.binding;
         let prior_mutable = place.borrowed.as_ref().is_none_or(|loan| loan.mutable);
         let value = self.reference_value(place.expression)?;
+        self.slice_index_place(value, prior_mutable, Some(fallback_binding), index, token)
+    }
+
+    pub(super) fn slice_expr_place_from(
+        &mut self,
+        expr: Expression,
+        index: &syntax::Expression,
+        token: &Token,
+    ) -> Result<Place> {
+        let value = self.reference_value(expr)?;
+        self.slice_index_place(value, true, None, index, token)
+    }
+
+    fn slice_index_place(
+        &mut self,
+        value: Expression,
+        prior_mutable: bool,
+        fallback_binding: Option<super::Binding>,
+        index: &syntax::Expression,
+        token: &Token,
+    ) -> Result<Place> {
+        let Some((element, is_mut)) = self.types.slice_parts(value.ty) else {
+            return Err(Diagnostic::new(
+                token.offset,
+                "slice indexing requires a checked slice",
+            ));
+        };
         let mut loan = self.reference_origin(&value).expect("checked slice origin");
-        if slice_kind == Some(Kind::Slice) || !prior_mutable {
-            loan.mutable = false;
-            for origin in &mut loan.origins {
-                origin.shared = true;
-            }
+        if !is_mut || !prior_mutable {
+            loan.make_shared();
         }
         let storage = loan.origins.iter().find_map(|origin| match origin.root {
             borrow::Root::Local(id) | borrow::Root::Parameter(id) => Some(id),
@@ -1005,13 +1316,19 @@ impl Checker<'_> {
             self.binding_by_id(id)
                 .ok_or_else(|| Diagnostic::new(token.offset, "slice outlives its storage"))?
         } else {
-            // Literal-backed slices borrow static source storage, with no local origin.
-            fallback_binding
+            // Literal-backed or raw-frame slices have no local owner binding.
+            fallback_binding.unwrap_or(super::Binding {
+                id: statics::NO_BINDING,
+                ty: value.ty,
+                mutable: is_mut && prior_mutable,
+                offset: token.offset,
+                type_offset: token.offset,
+            })
         };
         let index = self.memory_number(index, "usize")?;
         Ok(Place {
             expression: Expression {
-                ty: byte(),
+                ty: element,
                 kind: ExpressionKind::SliceIndex(Box::new(value), Box::new(index)),
             },
             binding,

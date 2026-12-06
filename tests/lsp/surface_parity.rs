@@ -20,7 +20,16 @@ fn intrinsic_reference_assets_match_the_compiler() {
     let memory = include_str!("../../assets/std-mem.zeo");
     assert!(!memory.contains("AllocationError"));
     assert!(memory.contains(
-        "unsafe fn slice_from_raw(lease: Lease<'a>, data: RawPointer, len: usize) -> Slice<'a>;"
+        "unsafe fn slice_from_raw(lease: Lease<'a>, data: RawPointer, len: usize) -> Slice<'a> | (lease: Lease<'a>, data: RawPtr<T>, len: usize) -> Slice<'a, T>;"
+    ));
+    assert!(memory.contains(
+        "unsafe fn slice_mut_from_raw(lease: LeaseMut<'a>, data: RawPointer, len: usize) -> SliceMut<'a> | (lease: LeaseMut<'a>, data: RawPtr<T>, len: usize) -> SliceMut<'a, T>;"
+    ));
+    assert!(memory.contains(
+        "unsafe fn borrow_slice_raw(data: RawPointer, len: usize) -> Slice | (data: RawPtr<T>, len: usize) -> Slice<T>;"
+    ));
+    assert!(memory.contains(
+        "unsafe fn borrow_slice_raw_mut(data: RawPointer, len: usize) -> SliceMut | (data: RawPtr<T>, len: usize) -> SliceMut<T>;"
     ));
     assert_api(memory, surface::mem_operations());
     assert_api(

@@ -80,15 +80,7 @@ fn layout(
         _ if lower::pointer(types, ty) || lower::memory::by_address(arch, types, ty) => {
             Ok(Some(arch.ptr_val_type()))
         }
-        _ if matches!(
-            types.memory_kind(ty),
-            Some(
-                crate::memory::Kind::Slice
-                    | crate::memory::Kind::SliceMut
-                    | crate::memory::Kind::Text
-            )
-        ) || packed_variant(arch, types, ty) =>
-        {
+        _ if lower::memory::is_slice_like(types, ty) || packed_variant(arch, types, ty) => {
             Ok(Some(ValType::I64))
         }
         _ => Err(format!(

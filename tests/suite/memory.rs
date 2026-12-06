@@ -8,6 +8,7 @@ mod raw_ops;
 mod regions;
 mod slices;
 mod typed_ptr;
+mod typed_slices;
 use common::Workspace;
 use std::process::Command;
 

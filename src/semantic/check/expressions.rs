@@ -4,13 +4,13 @@ use super::{
 };
 use std::collections::BTreeSet;
 
-enum ValueOrPlace {
+pub(super) enum ValueOrPlace {
     Place(Place),
     Value(Expression),
 }
 
 impl Checker<'_> {
-    fn value_or_place(&mut self, value: &syntax::Expression) -> Result<ValueOrPlace> {
+    pub(super) fn value_or_place(&mut self, value: &syntax::Expression) -> Result<ValueOrPlace> {
         if Self::is_place(value) {
             return Ok(ValueOrPlace::Place(self.place(value)?));
         }
@@ -70,19 +70,18 @@ impl Checker<'_> {
                     )?))
                 }
                 ValueOrPlace::Value(base) => {
-                    if let Some(element) = self.types.raw_ptr_element(base.ty) {
-                        if self.unsafe_depth == 0 {
-                            return Err(Diagnostic::new(
-                                value.token.offset,
-                                "raw pointer indexing requires an unsafe block",
-                            ));
-                        }
-                        self.require_copy_value(element, &value.token)?;
-                        let index = self.raw_ptr_index(index)?;
-                        Ok(ValueOrPlace::Value(Expression {
-                            ty: element,
-                            kind: ExpressionKind::RawPtrIndex(Box::new(base), Box::new(index)),
-                        }))
+                    if self.types.slice_parts(base.ty).is_some() {
+                        Ok(ValueOrPlace::Place(self.slice_expr_place_from(
+                            base,
+                            index,
+                            &value.token,
+                        )?))
+                    } else if self.types.raw_ptr_element(base.ty).is_some() {
+                        Ok(ValueOrPlace::Place(self.raw_ptr_index_place_from(
+                            base,
+                            index,
+                            &value.token,
+                        )?))
                     } else {
                         let (ty, length) = self.array_element(base.ty, &value.token)?;
                         if length > 1 && self.types.owns_resources(ty) {

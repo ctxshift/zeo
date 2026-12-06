@@ -24,6 +24,8 @@ pub(super) struct Origin {
     /// A trusted disjoint allocation within a region session. Ordinary
     /// session borrows refer to its metadata; writes invalidate every slot.
     pub region_slot: Option<usize>,
+    /// Disjoint split lineage from `split_at_mut`; siblings with opposite sides never overlap.
+    pub split_path: Vec<(usize, bool)>,
     /// Preserve shared captures when a compound value also owns an exclusive loan.
     pub shared: bool,
 }
@@ -176,19 +178,29 @@ impl Checker<'_> {
         let mut origins: Vec<_> = origins.into_iter().collect();
         if preserve_exclusive {
             origins.sort_unstable_by(|a, b| {
-                (&a.root, &a.path, a.opaque, a.region_slot, a.shared).cmp(&(
-                    &b.root,
-                    &b.path,
-                    b.opaque,
-                    b.region_slot,
-                    b.shared,
-                ))
+                (
+                    &a.root,
+                    &a.path,
+                    a.opaque,
+                    a.region_slot,
+                    &a.split_path,
+                    a.shared,
+                )
+                    .cmp(&(
+                        &b.root,
+                        &b.path,
+                        b.opaque,
+                        b.region_slot,
+                        &b.split_path,
+                        b.shared,
+                    ))
             });
             origins.dedup_by(|right, left| {
                 left.root == right.root
                     && left.path == right.path
                     && left.opaque == right.opaque
                     && left.region_slot == right.region_slot
+                    && left.split_path == right.split_path
             });
             let mutable = origins.iter().any(|origin| !origin.shared);
             self.loan_with_origins(origins, mutable, ancestors)
@@ -283,6 +295,7 @@ impl Checker<'_> {
                         path: Some(Vec::new()),
                         opaque: false,
                         region_slot: None,
+                        split_path: Vec::new(),
                         shared: !future.mutable,
                     }));
                 payload = Some(future);
@@ -467,6 +480,11 @@ impl Checker<'_> {
             ExpressionKind::Deref(inner)
             | ExpressionKind::Index(inner, _, _)
             | ExpressionKind::Repeat(inner, _) => self.reference_origin(inner),
+            ExpressionKind::SliceIndex(inner, _) => self
+                .types
+                .carries_borrow(value.ty)
+                .then(|| self.reference_origin(inner))
+                .flatten(),
             _ => None,
         }
     }
@@ -643,11 +661,12 @@ impl Checker<'_> {
                     Diagnostic::new(0, "memory value has no valid source capability")
                 })?
             }
-            ExpressionKind::Deref(_) | ExpressionKind::Index(..) | ExpressionKind::Repeat(..) => {
-                self.reference_origin(&expression).ok_or_else(|| {
-                    Diagnostic::new(0, "memory value has no valid source capability")
-                })?
-            }
+            ExpressionKind::Deref(_)
+            | ExpressionKind::Index(..)
+            | ExpressionKind::SliceIndex(..)
+            | ExpressionKind::Repeat(..) => self
+                .reference_origin(&expression)
+                .ok_or_else(|| Diagnostic::new(0, "memory value has no valid source capability"))?,
             _ => {
                 return Err(Diagnostic::new(
                     0,
@@ -691,6 +710,7 @@ impl Checker<'_> {
                     path: (!place.dynamic).then(|| place.path.clone()),
                     opaque: false,
                     region_slot: None,
+                    split_path: Vec::new(),
                     shared: false,
                 }]
             },
@@ -852,7 +872,10 @@ impl Checker<'_> {
         token: &Token,
     ) -> Result<Expression> {
         let mut place = self.place(value)?;
-        if self.types.memory_kind(place.expression.ty) == Some(crate::memory::Kind::SliceMut)
+        if self
+            .types
+            .slice_parts(place.expression.ty)
+            .is_some_and(|(_, is_mut)| is_mut)
             && place.borrowed.is_none()
         {
             place.borrowed = self.borrowed.get(&place.binding.id).cloned();

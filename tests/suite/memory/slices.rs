@@ -75,30 +75,60 @@ fn raw_slice_constructor_requires_unsafe_and_preserves_the_lease_origin() {
 }
 
 #[test]
-fn slice_value_type_argument_suggests_a_byte_view() {
-    let workspace = Workspace::new("zeo-memory");
-    for name in ["Slice", "SliceMut"] {
+fn bare_and_u8_slice_types_are_interchangeable_and_malformed_args_fail() {
+    let workspace = Workspace::new("zeo-memory-slice-u8");
+    let valid = workspace.source(
+        r"
+use intrinsic;
+fn accept_const(a: Slice, b: Slice<u8>) -> i32 {
+    if intrinsic.mem.len(a) != intrinsic.mem.len(b) { return 1; }
+    if !intrinsic.mem.slices_equal(a, b) { return 2; }
+    return 0;
+}
+fn accept_mut(a: SliceMut, b: SliceMut<u8>) -> void {
+    a[0] = b[0];
+}
+fn main() -> i32 {
+    var alloc = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move alloc);
+    var b1 = intrinsic.mem.allocate_heap_or_panic(&alloc, 2, 7);
+    defer intrinsic.mem.release(move b1);
+    var b2 = intrinsic.mem.allocate_heap_or_panic(&alloc, 2, 9);
+    defer intrinsic.mem.release(move b2);
+    const s1: Slice<u8> = intrinsic.mem.slice(&b1);
+    const s2: Slice = intrinsic.mem.slice(&b1);
+    if accept_const(s1, s2) != 0 { return 1; }
+    var m1: SliceMut<u8> = intrinsic.mem.slice_mut(&mut b1);
+    var m2: SliceMut = intrinsic.mem.slice_mut(&mut b2);
+    accept_mut(move m1, move m2);
+    return if intrinsic.mem.slice(&b1)[0] == 9 { 42 } else { 2 };
+}
+",
+    );
+    let built = workspace.build_program(&valid);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+
+    for bad_ty in [
+        "Slice<'a, 'b>",
+        "Slice<u32, u64>",
+        "SliceMut<'a, 'b>",
+        "SliceMut<u32, u64>",
+    ] {
         let source = workspace.source(&format!(
-            "fn take(value: {name}<u8>) -> void {{ _ = value; }}\nfn main() -> i32 {{ return 0; }}\n"
+            "fn bad<'a, 'b>(value: {bad_ty}) -> void {{ _ = value; }}\nfn main() -> i32 {{ return 0; }}\n"
         ));
-        let output = common::zeo_bin()
-            .arg("check")
-            .arg(source)
-            .arg("--diagnostic-format=json")
-            .output()
-            .unwrap();
-        assert!(!output.status.success());
-        let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-        let diagnostic = &report["diagnostics"][0];
+        let output = common::zeo_bin().arg("check").arg(source).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            diagnostic["message"]
-                .as_str()
-                .unwrap()
-                .contains("borrowed byte view"),
-            "{report}"
+            !output.status.success()
+                && stderr.contains("optional lifetime and optional element type"),
+            "{bad_ty}: {stderr}"
         );
-        assert_eq!(diagnostic["suggestions"][0]["replacement"], name);
-        assert_eq!(diagnostic["primary"]["line"], 1);
     }
 }
 

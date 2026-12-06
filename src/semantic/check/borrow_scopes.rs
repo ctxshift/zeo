@@ -138,6 +138,7 @@ impl Checker<'_> {
                         opaque: false,
                         shared: false,
                         region_slot: None,
+                        split_path: Vec::new(),
                     },
                     binding: Some((binding, Vec::new())),
                     through: through.cloned(),
@@ -151,6 +152,7 @@ impl Checker<'_> {
                     opaque: false,
                     shared: false,
                     region_slot: None,
+                    split_path: Vec::new(),
                 },
                 binding: None,
                 through: through.cloned(),
@@ -544,6 +546,7 @@ impl Checker<'_> {
                     old.root == origin.root
                         && old.path == origin.path
                         && old.region_slot == origin.region_slot
+                        && old.split_path == origin.split_path
                         && (!old.shared || origin.shared)
                 });
                 if covered {
@@ -619,6 +622,14 @@ pub(super) fn access_conflicts_with_origin(
         (Some(_), None) => return false,
         (None, Some(_)) => return matches!(access, Access::Write),
         _ => {}
+    }
+    if requested.split_path.iter().any(|(id, side)| {
+        borrowed
+            .split_path
+            .iter()
+            .any(|(other_id, other_side)| id == other_id && side != other_side)
+    }) {
+        return false;
     }
     match (&requested.path, &borrowed.path) {
         (Some(left), Some(right)) => left.starts_with(right) || right.starts_with(left),

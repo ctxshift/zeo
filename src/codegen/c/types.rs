@@ -269,6 +269,17 @@ impl Emitter<'_> {
             self.line(&format!("typedef {} *{name};", c_type(element)));
             return;
         }
+        if let Shape::Slice { element, mutable } = definition.shape {
+            let elem_c = c_type(element);
+            let qual = if mutable { "" } else { "const " };
+            self.line(&format!(
+                "typedef struct {{ {qual}{elem_c} *data; uintptr_t length; }} {name};"
+            ));
+            self.line(&format!(
+                "static inline {qual}{elem_c} *{name}_empty(void) {{ static _Alignas(_Alignof({elem_c})) uint8_t sentinel[1]; return ({qual}{elem_c} *)(void *)sentinel; }}"
+            ));
+            return;
+        }
         if let Shape::Reference { inner, mutable } = definition.shape {
             self.line(&format!(
                 "typedef {} {}*{name};",
@@ -325,6 +336,7 @@ impl Emitter<'_> {
             }
             Shape::Reference { .. }
             | Shape::Memory(_)
+            | Shape::Slice { .. }
             | Shape::RawPtr(_)
             | Shape::Object { .. }
             | Shape::SmallCString(_)

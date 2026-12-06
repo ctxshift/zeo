@@ -726,6 +726,8 @@ impl Expansion {
                             | "mem.raw_ptr_null"
                             | "mem.raw_ptr_cast"
                             | "mem.raw_ptr_from_raw"
+                            | "mem.slice_as_raw_ptr"
+                            | "mem.slice_mut_as_raw_ptr"
                     )
                 ) || (intrinsic.as_deref() == Some("storage.heap")
                     && arguments.len() == 3);

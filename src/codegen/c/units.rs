@@ -167,6 +167,11 @@ impl Features {
                     }
                     Vec::new()
                 }
+                crate::aggregate::Shape::Slice { element, .. } => {
+                    self.memory = true;
+                    self.indices = true;
+                    vec![*element]
+                }
                 crate::aggregate::Shape::Record { fields, .. } => {
                     fields.iter().map(|f| f.ty).collect()
                 }

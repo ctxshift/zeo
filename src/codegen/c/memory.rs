@@ -3,6 +3,17 @@ use super::{Emitter, Expression, Type, c_type};
 use crate::memory::Operation as Op;
 
 impl Emitter<'_> {
+    fn empty_slice_ptr(&self, ty: Type) -> String {
+        if matches!(
+            self.program.types.memory_kind(ty),
+            Some(crate::memory::Kind::Slice | crate::memory::Kind::SliceMut)
+        ) {
+            "zeo_empty_byte_ptr()".into()
+        } else {
+            format!("{}_empty()", c_type(ty))
+        }
+    }
+
     pub(super) fn search_result(&mut self, ty: Type, call: &str, miss: &str) -> String {
         let offset = self.temporary_c("uintptr_t", call);
         let result = self.temporary(ty, "{0}");
@@ -138,16 +149,52 @@ impl Emitter<'_> {
                 self.line(&format!("zeo_release({first});"));
                 String::new()
             }
-            Op::Slice { .. } => self.temporary(ty, &format!("{{{first}->data, {first}->length}}")),
-            Op::SliceFromRaw => {
-                let data = &values[1];
-                let len = &values[2];
+            Op::Slice { .. } | Op::SliceAsConst => {
+                self.temporary(ty, &format!("{{{first}->data, {first}->length}}"))
+            }
+            Op::SliceAsMut => self.temporary(ty, &format!("(*({first}))")),
+            Op::SliceFromArray { length, .. } => {
+                if length == 0 {
+                    self.line(&format!("(void){first};"));
+                    self.temporary(ty, &format!("{{{}, 0}}", self.empty_slice_ptr(ty)))
+                } else {
+                    self.temporary(ty, &format!("{{{first}->items, {length}}}"))
+                }
+            }
+            Op::SliceFromRaw | Op::SliceMutFromRaw | Op::BorrowSliceRaw | Op::BorrowSliceRawMut => {
+                let (data, len) = if matches!(op, Op::SliceFromRaw | Op::SliceMutFromRaw) {
+                    self.line(&format!("(void){first};"));
+                    (&values[1], &values[2])
+                } else {
+                    (first, &values[1])
+                };
+                let (element, mutable) = self
+                    .program
+                    .types
+                    .slice_parts(ty)
+                    .expect("checked slice result");
+                let elem_c = c_type(element);
+                let qual = if mutable { "" } else { "const " };
+                let empty_ptr = self.empty_slice_ptr(ty);
                 if self.runtime_checks {
-                    self.line(&format!("if ({len} && !{data}) zeo_memory_panic(\"Zeo panic: null data for non-empty slice\\n\");"));
+                    self.line(&format!("if ({len}) {{"));
+                    self.line(&format!(
+                        "if (!{data}) zeo_memory_panic(\"Zeo panic: null data for non-empty slice\\n\");"
+                    ));
+                    self.line(&format!(
+                        "if (((uintptr_t){data} % _Alignof({elem_c})) != 0) zeo_memory_panic(\"Zeo panic: misaligned data for non-empty slice\\n\");"
+                    ));
+                    self.line(&format!(
+                        "if ({len} > ((uintptr_t)PTRDIFF_MAX / sizeof({elem_c}))) zeo_memory_panic(\"Zeo panic: slice length overflows address space\\n\");"
+                    ));
+                    self.line(&format!(
+                        "if ((uintptr_t){data} > (UINTPTR_MAX - ({len} * sizeof({elem_c})))) zeo_memory_panic(\"Zeo panic: slice range overflows address space\\n\");"
+                    ));
+                    self.line("}");
                 }
                 self.temporary(
                     ty,
-                    &format!("{{{len} ? {data} : (const uint8_t *)\"\", {len}}}"),
+                    &format!("{{{len} ? ({qual}{elem_c} *)(void *){data} : {empty_ptr}, {len}}}"),
                 )
             }
             Op::BorrowRaw | Op::BorrowRawMut | Op::RefFromRaw | Op::MutFromRaw => {
@@ -177,14 +224,39 @@ impl Emitter<'_> {
                 self.line(&format!("if ({} > {first}.length || {} > {first}.length - {}) zeo_memory_panic(\"Zeo panic: subslice out of bounds\\n\");", values[1], values[2], values[1]));
                 self.temporary(
                     ty,
-                    &format!("{{{first}.data + {}, {}}}", values[1], values[2]),
+                    &format!(
+                        "{{{} ? ({first}.data + {}) : {first}.data, {}}}",
+                        values[1], values[1], values[2]
+                    ),
                 )
+            }
+            Op::SplitAt | Op::SplitAtMut => {
+                let slice_ty = self.program.types.child(ty, 0);
+                let slice_c = c_type(slice_ty);
+                let mid = &values[1];
+                self.line(&format!(
+                    "if ({mid} > {first}.length) zeo_memory_panic(\"Zeo panic: split_at index out of bounds\\n\");"
+                ));
+                let result = self.storage(ty);
+                self.line(&format!(
+                    "{result}.f0 = ({slice_c}){{{first}.data, {mid}}};"
+                ));
+                self.line(&format!(
+                    "{result}.f1 = ({slice_c}){{{mid} ? ({first}.data + {mid}) : {first}.data, {first}.length - {mid}}};"
+                ));
+                result
             }
             Op::Length => self.temporary(ty, &format!("{first}.length")),
             Op::Copy => {
+                let (element, _) = self
+                    .program
+                    .types
+                    .slice_parts(arguments[0].ty)
+                    .expect("checked slice copy");
+                let elem_c = c_type(element);
                 self.line(&format!("if ({}.length > {first}.length) zeo_memory_panic(\"Zeo panic: copy destination too small\\n\");", values[1]));
                 self.line(&format!(
-                    "if ({}.length) memmove({first}.data, {}.data, {}.length);",
+                    "if ({}.length) memmove({first}.data, {}.data, {}.length * sizeof({elem_c}));",
                     values[1], values[1], values[1]
                 ));
                 String::new()
@@ -208,7 +280,16 @@ impl Emitter<'_> {
                 &format!("((int32_t)zeo_slices_cmp({first}, {}) - 1)", values[1]),
             ),
             Op::Fill => {
-                self.line(&format!("zeo_fill_range({first}, 0, {});", values[1]));
+                if self.program.types.memory_kind(arguments[0].ty)
+                    == Some(crate::memory::Kind::SliceMut)
+                {
+                    self.line(&format!("zeo_fill_range({first}, 0, {});", values[1]));
+                } else {
+                    self.line(&format!(
+                        "for (uintptr_t zeo_i = 0; zeo_i < {first}.length; ++zeo_i) {first}.data[zeo_i] = {};",
+                        values[1]
+                    ));
+                }
                 String::new()
             }
             Op::SlicesEqual => {

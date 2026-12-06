@@ -58,14 +58,25 @@ produces an exclusive, non-copy `SliceMut`. Index with `usize`; `std.mem.len(sli
 returns `usize`. Bounds checks follow `--runtime-checks`. An unchecked out-of-range
 access violates the programmer's preconditions. A slice keeps its buffer live,
 and a buffer keeps its allocator live even after its last ordinary read.
-Valid `Slice`, `SliceMut`, and `Text` values have non-null data pointers,
-including when their length is zero. Empty views allow zero-byte reads or
-writes at their raw pointers.
+Valid `Slice<T>`, `SliceMut<T>`, and `Text` values have non-null,
+element-aligned data pointers, including when their length is zero. Bare
+`Slice` and `SliceMut` are shorthand for `Slice<u8>` and `SliceMut<u8>`. Empty
+views allow zero-element reads or writes at their raw pointers.
 
-An exclusive slice can be passed to helpers through sequential `&mut SliceMut`
-reborrows, including from a `const` slice binding. The checker rejects
-overlapping mutable reborrows and mutation through a shared `&SliceMut`.
-Helpers can express these relationships as `Buffer<'a>` and `Slice<'a>`:
+An exclusive slice can be passed to helpers through sequential `&mut SliceMut<T>`
+reborrows (or `std.mem.slice_as_mut(&mut slice)` /
+`std.mem.slice_as_const(&slice)`), including from a `const` slice binding.
+Arrays can be viewed directly as slices via `std.mem.slice_from_array(&array)`
+and `std.mem.slice_mut_from_array(&mut array)`, and `std.mem.split_at` /
+`std.mem.split_at_mut` split a slice at an element index into `(left, right)`
+disjoint halves that can be mutated or borrowed simultaneously. Both
+`split_at`, `split_at_mut`, `subslice`, and `subslice_mut` enforce bounds in
+every build profile. `std.mem.copy` and `std.mem.fill` operate on typed slices
+for plain copyable elements, while `ascii_prefix_len`, `find_byte`,
+`find_any_byte*`, `index_of`, `cmp`, and `slices_equal` operate on byte slices.
+The checker rejects overlapping mutable reborrows and mutation through a shared
+`&SliceMut<T>`. Helpers can express these relationships as `Buffer<'a>` and
+`Slice<'a, T>`:
 
 ```zeo
 fn allocate<'a>(allocator: &'a mut FixedAllocator)
@@ -84,7 +95,7 @@ and returns a `Buffer`. The assertion performs no initialization or validation.
 Raw pointers carry no checked lifetime; auditing raw accesses remains the
 caller's responsibility. These unsafe requirements remain with checks off.
 
-Current limits: byte storage only, initialized bindings for memory capabilities, and no raw `&T`/`&mut T` fields inside aggregates. Local `var` rebinding of `Slice`, `SliceMut`, and `Text` views is supported, and `Option`, `struct`, `enum`, and tuples can store `Slice`, `SliceMut`, and `Text` values. Compound memory types at function boundaries use one common lifetime. Buffers contain
+Current limits: initialized bindings for memory capabilities and no raw `&T`/`&mut T` fields inside aggregates. `Allocator`, `Buffer`, `UninitBuffer`, `Arena`, and `Region` remain byte-oriented; `Slice<T>`, `SliceMut<T>`, `slice_from_array`, and `slice_mut_from_array` support any typed element value. Local `var` rebinding of `Slice<T>`, `SliceMut<T>`, and `Text` views is supported, and `Option`, `struct`, `enum`, and tuples can store `Slice<T>`, `SliceMut<T>`, and `Text` values. Compound memory types at function boundaries use one common lifetime. Buffers contain
 allocator/data pointers and a length; slices
 contain a data pointer and length, without per-allocation headers. On MSVC the
 allocation helper remains out of line to avoid an observed MSVC 19.44 `/O2`
@@ -101,12 +112,24 @@ while a lease is live. A foreign wrapper must still enforce the foreign API's
 retention and aliasing contract.
 
 `unsafe intrinsic.mem.slice_from_raw(lease, data, len)` constructs a
-read-only `Slice<'a>` whose lifetime comes from the shared `Lease<'a>`.
-The caller must ensure that `data` addresses `len` initialized, readable
-bytes for the entire borrow and that foreign code respects shared access.
-A zero length produces a non-null empty slice even when the pointer is null.
-With runtime checks enabled, a null pointer with a positive length traps at
-construction.
+read-only `Slice<'a, T>` (`Slice<'a>` when `data` is `RawPointer`, or
+`Slice<'a, T>` when `data` is `RawPtr<T>`) whose lifetime comes from the shared
+`Lease<'a>`. Similarly, `unsafe intrinsic.mem.slice_mut_from_raw(lease_mut,
+data, len)` constructs an exclusive `SliceMut<'a, T>` tied to a `LeaseMut<'a>`.
+`unsafe intrinsic.mem.borrow_slice_raw(data, len)` and
+`unsafe intrinsic.mem.borrow_slice_raw_mut(data, len)` construct frame-pinned
+`Slice<T>` and `SliceMut<T>` views for synchronous foreign buffers without an
+owner lease; they cannot be returned or stored into a caller-supplied lifetime
+parameter.
+
+For all four raw slice constructors, the caller must ensure that `data`
+addresses `len` valid elements (initialized for reads, writable and
+non-aliasing for `SliceMut<T>`) for the entire borrow and that foreign code
+respects the shared or exclusive contract. A zero length produces a non-null,
+element-aligned empty slice even when `data` is null. With runtime checks
+enabled, a positive length with a null pointer, unaligned address, element
+count exceeding the target's signed offset space (`PTRDIFF_MAX / sizeof(T)`),
+or address-space wraparound traps at construction.
 
 For typed `RawPtr<T>` values, four checked-reference promotion operations keep
 borrow checking active on the resulting references:

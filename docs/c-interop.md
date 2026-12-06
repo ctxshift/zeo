@@ -75,15 +75,19 @@ test "sums borrowed bytes" {
 }
 ```
 
-`Slice` is already a borrowed byte view; write `Slice`, not `Slice<u8>`.
-`std.text.bytes` creates the view here. The wrapper passes its address with
-`intrinsic.mem.raw_slice(input)` and its length with `intrinsic.mem.len(input)`, keeping the
-borrow live through the synchronous C call. For a C function that writes bytes,
-use `SliceMut` and `intrinsic.mem.raw_slice_mut(&input)` under a reviewed write contract.
+Bare `Slice` is shorthand for `Slice<u8>` and bare `SliceMut` is shorthand for
+`SliceMut<u8>`; `Slice<T>` and `SliceMut<T>` form typed borrowed slices over any
+element value type `T`. `std.text.bytes` creates a byte view here. The wrapper
+passes its address with `intrinsic.mem.raw_slice(input)` and its length with
+`intrinsic.mem.len(input)`, keeping the borrow live through the synchronous C
+call. For a C function that writes elements or bytes, use `SliceMut` (or
+`SliceMut<T>`) and `intrinsic.mem.raw_slice_mut(&input)` under a reviewed write
+contract.
 
-Valid `Slice`, `SliceMut`, and `Text` values always carry a non-null data
-pointer, even at length zero. Pass that pointer and length directly to APIs
-that accept empty inputs. A zero-length view grants access to zero bytes.
+Valid `Slice<T>`, `SliceMut<T>`, and `Text` values always carry a non-null,
+element-aligned data pointer, even at length zero. Pass that pointer and length
+directly to APIs that accept empty inputs. A zero-length view grants access to
+zero elements.
 
 Use `intrinsic.mem.raw_null()` and `intrinsic.mem.raw_is_null(pointer)` to
 construct and test nullable `RawPointer` values in safe code. Inside an

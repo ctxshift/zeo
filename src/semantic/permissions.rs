@@ -77,6 +77,7 @@ pub fn permitted(program: &Program, tasks: &[bool], ty: Type, shared: bool) -> b
         // These primitives have local or unknown foreign synchronization contracts.
         Shape::Cancellation(crate::cancellation::Kind::Token)
         | Shape::Object { .. }
+        | Shape::Slice { .. }
         | Shape::SmallCString(_)
         | Shape::RawPtr(_)
         | Shape::Map { .. }

@@ -462,3 +462,242 @@ export C fn trap_misaligned(kind: i32) -> i32 {
         }
     }
 }
+
+#[test]
+fn direct_wasm_supports_typed_slices_and_split_at_mut() {
+    let source = r"
+use intrinsic;
+
+repr(C) struct Vec2 { pub x: u32, pub y: u64 }
+repr(C, align(16)) struct Aligned16 { pub a: u32, pub b: u64 }
+repr(C, packed) struct PackedU32 { pub tag: u8, pub value: u32 }
+
+fn id_vec2_ptr(p: RawPtr<Vec2>) -> RawPtr<Vec2> {
+    return p;
+}
+
+fn id_packed_ptr(p: RawPtr<PackedU32>) -> RawPtr<PackedU32> {
+    return p;
+}
+
+export C fn valid_typed_slices() -> i32 {
+    var src: [u32; 5] = [10, 20, 30, 40, 50];
+    const s = intrinsic.mem.slice_from_array(&src);
+    const sp = intrinsic.mem.split_at(s, 2);
+    if sp.0[0] + sp.0[1] + sp.1[0] + sp.1[1] + sp.1[2] != 150 { return 1; }
+    if intrinsic.mem.subslice(s, 1, 3)[0] != 20 { return 2; }
+
+    var dst: [u32; 5] = [0; 5];
+    var ms = intrinsic.mem.slice_mut_from_array(&mut dst);
+    intrinsic.mem.fill(intrinsic.mem.slice_as_mut(&mut ms), 5);
+    intrinsic.mem.copy(
+        intrinsic.mem.subslice_mut(intrinsic.mem.slice_as_mut(&mut ms), 1, 3),
+        intrinsic.mem.subslice(s, 1, 3),
+    );
+    const ro = intrinsic.mem.slice_as_const(&ms);
+    if ro[0] != 5 || ro[1] != 20 || ro[3] != 40 || ro[4] != 5 { return 3; }
+
+    const parts = intrinsic.mem.split_at_mut(move ms, 2);
+    parts.0[0] += parts.1[2];
+    parts.1[0] = parts.0[1];
+    if parts.0[0] != 10 || parts.1[0] != 20 { return 4; }
+    const nested = intrinsic.mem.split_at_mut(move parts.1, 1);
+    nested.0[0] += 3;
+    nested.1[1] += 2;
+    if dst[2] != 23 || dst[4] != 7 { return 5; }
+
+    var bytes: [u8; 4] = [0; 4];
+    var mb = intrinsic.mem.slice_mut_from_array(&mut bytes);
+    intrinsic.mem.fill(move mb, 9);
+    if bytes[0] != 9 || bytes[3] != 9 { return 6; }
+
+    var vecs = [Vec2 { x: 1, y: 2 }, Vec2 { x: 3, y: 4 }];
+    var mvec = intrinsic.mem.slice_mut_from_array(&mut vecs);
+    mvec[0].x += 5;
+    mvec[1].y += 6;
+    intrinsic.mem.fill(intrinsic.mem.subslice_mut(move mvec, 0, 1), Vec2 { x: 8, y: 9 });
+    if vecs[0].x != 8 || vecs[0].y != 9 || vecs[1].y != 10 { return 7; }
+
+    var empty_al: [Aligned16; 0] = [Aligned16 { a: 0, b: 0 }; 0];
+    const es_al = intrinsic.mem.slice_from_array(&empty_al);
+    unsafe {
+        const rp = intrinsic.mem.raw_slice(es_al);
+        if intrinsic.mem.raw_is_null(rp) || (intrinsic.mem.raw_addr(rp) % intrinsic.mem.align_of(Aligned16)) != 0 {
+            return 8;
+        }
+        const np = intrinsic.mem.raw_ptr_null(Aligned16);
+        const er = intrinsic.mem.borrow_slice_raw(np, 0);
+        const em = intrinsic.mem.borrow_slice_raw_mut(np, 0);
+        const raddr = intrinsic.mem.raw_addr(intrinsic.mem.raw_slice(er));
+        const maddr = intrinsic.mem.raw_addr(intrinsic.mem.raw_slice_mut(&em));
+        if raddr == 0 || (raddr % intrinsic.mem.align_of(Aligned16)) != 0 { return 9; }
+        if maddr == 0 || (maddr % intrinsic.mem.align_of(Aligned16)) != 0 { return 10; }
+    }
+
+    var raw64: [u64; 2] = [100, 200];
+    unsafe {
+        const p = intrinsic.mem.raw_ptr_from_raw(u64, intrinsic.mem.raw_ref_mut(&mut raw64[0]));
+        const br = intrinsic.mem.borrow_slice_raw(p, 2);
+        if br[0] + br[1] != 300 { return 11; }
+        const bm = intrinsic.mem.borrow_slice_raw_mut(p, 2);
+        bm[0] += 11;
+        const lr = intrinsic.mem.slice_from_raw(intrinsic.mem.lease(&raw64), p, 2);
+        if lr[0] != 111 { return 12; }
+        const lm = intrinsic.mem.slice_mut_from_raw(intrinsic.mem.lease_mut(&mut raw64), p, 2);
+        lm[1] += 22;
+    }
+    if raw64[0] != 111 || raw64[1] != 222 { return 13; }
+
+    var tmp_split: [u32; 4] = [1, 2, 3, 4];
+    intrinsic.mem.split_at_mut(intrinsic.mem.slice_mut_from_array(&mut tmp_split), 2).0[0] = 7;
+    intrinsic.mem.split_at_mut(intrinsic.mem.slice_mut_from_array(&mut tmp_split), 2).1[1] += 5;
+    if tmp_split[0] != 7 || tmp_split[3] != 9 { return 14; }
+    var tmp_vecs = [Vec2 { x: 1, y: 2 }, Vec2 { x: 3, y: 4 }];
+    intrinsic.mem.split_at_mut(intrinsic.mem.slice_mut_from_array(&mut tmp_vecs), 1).0[0].x = 77;
+    if tmp_vecs[0].x != 77 { return 15; }
+    if intrinsic.mem.len(intrinsic.mem.slice_from_array(&tmp_split)) != 4 { return 16; }
+    if intrinsic.mem.len(intrinsic.mem.split_at_mut(intrinsic.mem.slice_mut_from_array(&mut tmp_split), 1).0) != 1 {
+        return 17;
+    }
+    unsafe {
+        const vp = intrinsic.mem.raw_ptr_from_raw(Vec2, intrinsic.mem.raw_ref_mut(&mut tmp_vecs[0]));
+        id_vec2_ptr(vp)[0].x = 91;
+    }
+    if tmp_vecs[0].x != 91 { return 18; }
+    var tmp_pk: [PackedU32; 2] = [
+        PackedU32 { tag: 1, value: 1 },
+        PackedU32 { tag: 2, value: 2 },
+    ];
+    unsafe {
+        const pp = intrinsic.mem.raw_ptr_from_raw(PackedU32, intrinsic.mem.raw_ref_mut(&mut tmp_pk[0]));
+        id_packed_ptr(pp)[0].value = 7;
+        id_packed_ptr(pp)[0].value += 5;
+    }
+    if tmp_pk[0].value != 12 { return 19; }
+    return 42;
+}
+
+export C fn trap_slice_null(kind: i32) -> i32 {
+    var owner: [u64; 2] = [1, 2];
+    unsafe {
+        const p = intrinsic.mem.raw_ptr_null(u64);
+        if kind == 0 { return intrinsic.num.assert_exact(i32, intrinsic.mem.slice_from_raw(intrinsic.mem.lease(&owner), p, 1)[0]); }
+        if kind == 1 { return intrinsic.num.assert_exact(i32, intrinsic.mem.slice_mut_from_raw(intrinsic.mem.lease_mut(&mut owner), p, 1)[0]); }
+        if kind == 2 { return intrinsic.num.assert_exact(i32, intrinsic.mem.borrow_slice_raw(p, 1)[0]); }
+        return intrinsic.num.assert_exact(i32, intrinsic.mem.borrow_slice_raw_mut(p, 1)[0]);
+    }
+}
+
+export C fn trap_slice_misaligned(kind: i32) -> i32 {
+    var buf: [u64; 2] = [0; 2];
+    unsafe {
+        const base = intrinsic.mem.raw_addr(intrinsic.mem.raw_ref_mut(&mut buf[0]));
+        const bad = intrinsic.mem.raw_ptr_from_addr(u64, base + 1);
+        if kind == 0 { return intrinsic.num.assert_exact(i32, intrinsic.mem.slice_from_raw(intrinsic.mem.lease(&buf), bad, 1)[0]); }
+        if kind == 1 { return intrinsic.num.assert_exact(i32, intrinsic.mem.slice_mut_from_raw(intrinsic.mem.lease_mut(&mut buf), bad, 1)[0]); }
+        if kind == 2 { return intrinsic.num.assert_exact(i32, intrinsic.mem.borrow_slice_raw(bad, 1)[0]); }
+        return intrinsic.num.assert_exact(i32, intrinsic.mem.borrow_slice_raw_mut(bad, 1)[0]);
+    }
+}
+
+export C fn trap_slice_overflow(kind: i32) -> i32 {
+    var buf: [u64; 2] = [0; 2];
+    unsafe {
+        const zero: usize = 0;
+        const one: usize = 1;
+        const two: usize = 2;
+        const eight: usize = 8;
+        const max_u = intrinsic.num.wrapping_sub(zero, one);
+        const over_len = (max_u / two) / eight + one;
+        const p = intrinsic.mem.raw_ptr_from_raw(u64, intrinsic.mem.raw_ref_mut(&mut buf[0]));
+        const aligned_top = (max_u / eight) * eight;
+        const high_p = intrinsic.mem.raw_ptr_from_addr(u64, aligned_top - eight);
+        if kind == 0 { return intrinsic.num.assert_exact(i32, intrinsic.mem.borrow_slice_raw(p, over_len)[0]); }
+        if kind == 1 { return intrinsic.num.assert_exact(i32, intrinsic.mem.slice_mut_from_raw(intrinsic.mem.lease_mut(&mut buf), p, over_len)[0]); }
+        if kind == 2 { return intrinsic.num.assert_exact(i32, intrinsic.mem.borrow_slice_raw(high_p, 3)[0]); }
+        return intrinsic.num.assert_exact(i32, intrinsic.mem.borrow_slice_raw_mut(high_p, 3)[0]);
+    }
+}
+
+export C fn trap_slice_bounds(kind: i32) -> i32 {
+    var src: [u32; 3] = [1, 2, 3];
+    var dst: [u32; 2] = [0; 2];
+    if kind == 0 {
+        return intrinsic.num.assert_exact(i32, intrinsic.mem.slice_from_array(&src)[3]);
+    }
+    if kind == 1 {
+        return intrinsic.num.assert_exact(i32, intrinsic.mem.split_at(intrinsic.mem.slice_from_array(&src), 4).0[0]);
+    }
+    if kind == 2 {
+        return intrinsic.num.assert_exact(i32, intrinsic.mem.split_at_mut(intrinsic.mem.slice_mut_from_array(&mut src), 4).0[0]);
+    }
+    intrinsic.mem.copy(intrinsic.mem.slice_mut_from_array(&mut dst), intrinsic.mem.slice_from_array(&src));
+    return 0;
+}
+";
+    let verify_instance =
+        |store: &mut wasmi::Store<()>, instance: &wasmi::Instance, label: &str, checks: bool| {
+            let valid = instance
+                .get_typed_func::<(), i32>(&*store, "valid_typed_slices")
+                .unwrap();
+            assert_eq!(valid.call(&mut *store, ()).unwrap(), 42, "{label}");
+            let bounds = instance
+                .get_typed_func::<i32, i32>(&*store, "trap_slice_bounds")
+                .unwrap();
+            for kind in [1, 2, 3] {
+                assert!(
+                    bounds.call(&mut *store, kind).is_err(),
+                    "{label} bounds kind={kind}"
+                );
+            }
+            if checks {
+                assert!(bounds.call(&mut *store, 0).is_err(), "{label} oob index");
+                let null = instance
+                    .get_typed_func::<i32, i32>(&*store, "trap_slice_null")
+                    .unwrap();
+                let mis = instance
+                    .get_typed_func::<i32, i32>(&*store, "trap_slice_misaligned")
+                    .unwrap();
+                let ovf = instance
+                    .get_typed_func::<i32, i32>(&*store, "trap_slice_overflow")
+                    .unwrap();
+                for kind in 0..4 {
+                    assert!(null.call(&mut *store, kind).is_err(), "{label} null {kind}");
+                    assert!(mis.call(&mut *store, kind).is_err(), "{label} mis {kind}");
+                    assert!(ovf.call(&mut *store, kind).is_err(), "{label} ovf {kind}");
+                }
+            }
+        };
+    for backend in ["direct-wasm", "c"] {
+        if backend == "c" && crate::common::wasi::installed_tools().is_none() {
+            continue;
+        }
+        for checks in [true, false] {
+            let ws32 = Workspace::new("wasm32-typed-slices");
+            let (mut store32, _, instance32) = instantiate(&ws32, source, backend, checks);
+            verify_instance(
+                &mut store32,
+                &instance32,
+                &format!("wasm32 {backend} checks={checks}"),
+                checks,
+            );
+
+            let ws64 = Workspace::new("wasm64-typed-slices");
+            ws64.write_file("input.zeo", source);
+            super::wasm64::success(super::wasm64::compile(
+                &ws64,
+                backend,
+                checks,
+                &["-o", "module.wasm"],
+            ));
+            let bytes64 = std::fs::read(ws64.join("module.wasm")).unwrap();
+            let (mut store64, instance64) = super::wasm64::instantiate(&bytes64);
+            verify_instance(
+                &mut store64,
+                &instance64,
+                &format!("wasm64 {backend} checks={checks}"),
+                checks,
+            );
+        }
+    }
+}

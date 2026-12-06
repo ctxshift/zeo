@@ -265,7 +265,7 @@ fn std_namespace_completion_and_intrinsic_navigation() {
         .unwrap();
     assert_eq!(
         raw["detail"],
-        "unsafe fn raw_slice(source: Slice) -> RawPointer"
+        "unsafe fn raw_slice(source: Slice<T>) -> RawPointer"
     );
     let request = |client: &mut Client, method, offset| {
         client.request(
@@ -304,7 +304,7 @@ fn std_namespace_completion_and_intrinsic_navigation() {
     assert!(
         std::fs::read_to_string(reference)
             .unwrap()
-            .contains("fn raw_slice(source: Slice)")
+            .contains("fn raw_slice(source: Slice<T>)")
     );
     let hover = request(
         &mut client,
@@ -313,7 +313,7 @@ fn std_namespace_completion_and_intrinsic_navigation() {
     );
     assert_eq!(
         hover["result"]["contents"]["value"],
-        "unsafe fn raw_slice(source: Slice) -> RawPointer"
+        "unsafe fn raw_slice(source: Slice<T>) -> RawPointer"
     );
     let module_source = "use std; fn main() -> i32 { return std.testing.expect(); }";
     client.notify(
@@ -527,7 +527,18 @@ fn intrinsic_operations_have_editor_signatures() {
         "        _ = intrinsic.mem.borrow_raw_mut(mut_ptr);\n",
         "        const mut_lease = intrinsic.mem.lease_mut(&mut value);\n",
         "        _ = intrinsic.mem.mut_from_raw(move mut_lease, mut_ptr);\n",
+        "        _ = intrinsic.mem.borrow_slice_raw(mut_ptr, 1);\n",
+        "        _ = intrinsic.mem.borrow_slice_raw_mut(mut_ptr, 1);\n",
+        "        const mut_lease_slice = intrinsic.mem.lease_mut(&mut value);\n",
+        "        _ = intrinsic.mem.slice_mut_from_raw(move mut_lease_slice, mut_ptr, 1);\n",
         "    }\n",
+        "    var arr: [i32; 2] = [1, 2];\n",
+        "    const s_arr = intrinsic.mem.slice_from_array(&arr);\n",
+        "    _ = intrinsic.mem.split_at(s_arr, 1);\n",
+        "    var m_arr = intrinsic.mem.slice_mut_from_array(&mut arr);\n",
+        "    _ = intrinsic.mem.slice_as_const(&m_arr);\n",
+        "    _ = intrinsic.mem.slice_as_mut(&mut m_arr);\n",
+        "    _ = intrinsic.mem.split_at_mut(move m_arr, 1);\n",
         "    const exclusive_lease = intrinsic.mem.lease_mut(&mut value);\n",
         "    _ = move exclusive_lease;\n",
         "    const missing = intrinsic.ffi.callback_null(Callback<i32>);\n",
@@ -557,7 +568,36 @@ fn intrinsic_operations_have_editor_signatures() {
         ("raw_ref_mut", "std-mem.zeo", "&mut T"),
         ("lease", "std-mem.zeo", "Lease<\'a>"),
         ("lease_mut", "std-mem.zeo", "LeaseMut<\'a>"),
-        ("slice_from_raw", "std-mem.zeo", "-> Slice<'a>"),
+        (
+            "slice_from_raw",
+            "std-mem.zeo",
+            "-> Slice<'a> | (lease: Lease<'a>, data: RawPtr<T>, len: usize) -> Slice<'a, T>",
+        ),
+        (
+            "slice_mut_from_raw",
+            "std-mem.zeo",
+            "-> SliceMut<'a> | (lease: LeaseMut<'a>, data: RawPtr<T>, len: usize) -> SliceMut<'a, T>",
+        ),
+        (
+            "borrow_slice_raw",
+            "std-mem.zeo",
+            "-> Slice | (data: RawPtr<T>, len: usize) -> Slice<T>",
+        ),
+        (
+            "borrow_slice_raw_mut",
+            "std-mem.zeo",
+            "-> SliceMut | (data: RawPtr<T>, len: usize) -> SliceMut<T>",
+        ),
+        ("slice_from_array", "std-mem.zeo", "-> Slice<T>"),
+        ("slice_mut_from_array", "std-mem.zeo", "-> SliceMut<T>"),
+        ("slice_as_const", "std-mem.zeo", "-> Slice<T>"),
+        ("slice_as_mut", "std-mem.zeo", "-> SliceMut<T>"),
+        ("split_at", "std-mem.zeo", "-> (Slice<T>, Slice<T>)"),
+        (
+            "split_at_mut",
+            "std-mem.zeo",
+            "-> (SliceMut<T>, SliceMut<T>)",
+        ),
         ("borrow_raw", "std-mem.zeo", "-> &T"),
         ("borrow_raw_mut", "std-mem.zeo", "-> &mut T"),
         ("ref_from_raw", "std-mem.zeo", "-> &'a T"),

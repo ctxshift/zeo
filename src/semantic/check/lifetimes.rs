@@ -90,6 +90,31 @@ pub(super) fn lifetime<'a>(
                 .map_or(LifetimeUse::Elided, LifetimeUse::Named),
         ));
     }
+    if matches!(ty.token.text.as_str(), "Slice" | "SliceMut")
+        && Types::builtin_generic(project, file, &ty.token.text)
+    {
+        let (outer, element) = if let TypeKind::Applied(arguments) = &ty.kind {
+            if let Some(first) = arguments.first()
+                && first.token.text.starts_with('\'')
+            {
+                (LifetimeUse::Named(&first.token), arguments.get(1))
+            } else {
+                (LifetimeUse::Elided, arguments.first())
+            }
+        } else {
+            (LifetimeUse::Elided, None)
+        };
+        if let Some(element) = element
+            && let Some(found) = lifetime(project, file, types, element)?
+            && found.name() != outer.name()
+        {
+            return Err(Diagnostic::new(
+                ty.token.offset,
+                "compound memory values currently require one common lifetime",
+            ));
+        }
+        return Ok(Some(outer));
+    }
     if crate::memory::Kind::parse(&ty.token.text).is_some_and(super::super::memory::Kind::borrows)
         && Types::builtin_generic(project, file, &ty.token.text)
     {

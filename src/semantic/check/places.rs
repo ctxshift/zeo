@@ -1,3 +1,4 @@
+use super::expressions::ValueOrPlace;
 use super::{
     Binding, Checker, Diagnostic, E, Expression, ExpressionKind, Integer, Place, Result, Token,
     Type, borrow, statics, syntax,
@@ -89,39 +90,25 @@ impl Checker<'_> {
                 let base = self.place_base(base, value.token.offset)?;
                 self.project_field_place(base, token, value.token.offset)
             }
-            E::Index(base, index) => {
-                if self.hint(base).is_some_and(|ty| {
-                    matches!(
-                        self.types.memory_kind(self.deref_type(ty)),
-                        Some(crate::memory::Kind::Slice | crate::memory::Kind::SliceMut)
-                    )
-                }) {
-                    return self.slice_place(base, index, &value.token);
-                }
-                if self
-                    .hint(base)
-                    .and_then(|ty| self.types.raw_ptr_element(ty))
-                    .is_some()
-                {
-                    return self.raw_ptr_index_place(base, index, &value.token);
-                }
-                if !Self::is_place(base) && !matches!(base.kind, E::Field(..) | E::Index(..)) {
-                    let expr = self.expression(base)?;
+            E::Index(base, index) => match self.value_or_place(base)? {
+                ValueOrPlace::Place(place) => self.project_index_place(place, index, &value.token),
+                ValueOrPlace::Value(expr) => {
                     if self.types.raw_ptr_element(expr.ty).is_some() {
                         return self.raw_ptr_index_place_from(expr, index, &value.token);
+                    }
+                    if self.types.slice_parts(expr.ty).is_some() {
+                        return self.slice_expr_place_from(expr, index, &value.token);
                     }
                     if self.types.reference_parts(expr.ty).is_some() {
                         let place = self.deref_checked_expr(expr, value.token.offset)?;
                         return self.project_index_place(place, index, &value.token);
                     }
-                    return Err(Diagnostic::new(
+                    Err(Diagnostic::new(
                         value.token.offset,
                         "assignment or borrow requires a local place",
-                    ));
+                    ))
                 }
-                let base = self.place_base(base, value.token.offset)?;
-                self.project_index_place(base, index, &value.token)
-            }
+            },
             E::Deref(inner) => {
                 let inner = if Self::is_place(inner) {
                     let inner = self.read_place(inner, false)?;
@@ -144,6 +131,7 @@ impl Checker<'_> {
                             path: Some(Vec::new()),
                             opaque: false,
                             region_slot: None,
+                            split_path: Vec::new(),
                             shared: false,
                         }],
                         true,
@@ -237,17 +225,17 @@ impl Checker<'_> {
     }
 
     pub(super) fn place_base(&mut self, base: &syntax::Expression, offset: usize) -> Result<Place> {
-        let place = if Self::is_place(base) || matches!(base.kind, E::Field(..) | E::Index(..)) {
-            self.place(base)?
-        } else {
-            let expr = self.expression(base)?;
-            if self.types.reference_parts(expr.ty).is_none() {
+        let place = match self.value_or_place(base)? {
+            ValueOrPlace::Place(place) => place,
+            ValueOrPlace::Value(expr) if self.types.reference_parts(expr.ty).is_some() => {
+                self.deref_checked_expr(expr, offset)?
+            }
+            ValueOrPlace::Value(_) => {
                 return Err(Diagnostic::new(
                     offset,
                     "assignment or borrow requires a local place",
                 ));
             }
-            self.deref_checked_expr(expr, offset)?
         };
         self.autoderef_place(place, offset)
     }
@@ -329,10 +317,7 @@ impl Checker<'_> {
         token: &Token,
     ) -> Result<Place> {
         let place = self.autoderef_place(base, token.offset)?;
-        if matches!(
-            self.types.memory_kind(place.expression.ty),
-            Some(crate::memory::Kind::Slice | crate::memory::Kind::SliceMut)
-        ) {
+        if self.types.slice_parts(place.expression.ty).is_some() {
             return self.slice_place_from(place, index, token);
         }
         if self.types.raw_ptr_element(place.expression.ty).is_some() {
@@ -542,20 +527,6 @@ impl Checker<'_> {
         Ok(checked)
     }
 
-    pub(super) fn raw_ptr_index_place(
-        &mut self,
-        base: &syntax::Expression,
-        index: &syntax::Expression,
-        token: &Token,
-    ) -> Result<Place> {
-        let base_expr = if Self::is_place(base) {
-            self.read_place(base, false)?
-        } else {
-            self.expression(base)?
-        };
-        self.raw_ptr_index_place_from(base_expr, index, token)
-    }
-
     pub(super) fn raw_ptr_index_place_from(
         &mut self,
         base_expr: Expression,
@@ -583,6 +554,7 @@ impl Checker<'_> {
                 path: Some(Vec::new()),
                 opaque: false,
                 region_slot: None,
+                split_path: Vec::new(),
                 shared: false,
             }],
             true,
