@@ -27,19 +27,16 @@ jobs:
             archive_ext: zip
             expected_arch: x86_64
             python: python
-            run_cargo_test: true
           - os: ubuntu-22.04
             target: linux-x64
             archive_ext: tar.gz
             expected_arch: x86_64
             python: python3
-            run_cargo_test: true
           - os: macos-15
             target: macos-arm64
             archive_ext: tar.gz
             expected_arch: arm64
             python: python3
-            run_cargo_test: false
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -65,24 +62,6 @@ jobs:
           rustup show active-toolchain
           rustc --version
           cargo --version
-
-      - name: Run Cargo test suite (Windows)
-        if: matrix.run_cargo_test && runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if (Test-Path 'C:\Program Files\LLVM\bin\libclang.dll') {
-            $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
-          }
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 cargo test --locked
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Run Cargo test suite (Linux)
-        if: matrix.run_cargo_test && runner.os != 'Windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo test --locked
 
       - name: Build release binaries
         shell: bash

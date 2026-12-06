@@ -1,6 +1,7 @@
 """Resolve release metadata, package archives, and verify release binaries."""
 
 import argparse
+import json
 import os
 from pathlib import Path, PurePosixPath
 import platform
@@ -212,6 +213,107 @@ def extract_tar_gz_verified(archive: Path, dest_dir: Path) -> tuple[Path, Path]:
     return zeo_bin, lsp_bin
 
 
+def send_lsp_message(stream, payload: dict) -> None:
+    body = json.dumps(payload).encode("utf-8")
+    header = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
+    stream.write(header)
+    stream.write(body)
+    stream.flush()
+
+
+def read_lsp_message(stream) -> dict:
+    content_length = None
+    while True:
+        line = stream.readline()
+        if not line:
+            raise SystemExit("Unexpected EOF reading zeo-lsp headers")
+        if line == b"\r\n":
+            break
+        text = line.decode("ascii", errors="replace").strip()
+        if ":" in text:
+            key, value = text.split(":", 1)
+            if key.lower() == "content-length":
+                content_length = int(value.strip())
+    if content_length is None or content_length < 0:
+        raise SystemExit("Missing valid Content-Length header from zeo-lsp")
+    buf = bytearray()
+    while len(buf) < content_length:
+        chunk = stream.read(content_length - len(buf))
+        if not chunk:
+            raise SystemExit("Unexpected EOF reading zeo-lsp body")
+        buf.extend(chunk)
+    return json.loads(bytes(buf).decode("utf-8"))
+
+
+def verify_lsp_handshake(lsp_bin: Path, expected_version: str, cwd: Path) -> None:
+    proc = subprocess.Popen(
+        [str(lsp_bin)],
+        cwd=cwd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+    try:
+        send_lsp_message(
+            proc.stdin,
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"capabilities": {}},
+            },
+        )
+        while True:
+            msg = read_lsp_message(proc.stdout)
+            if msg.get("id") == 1:
+                if "error" in msg:
+                    raise SystemExit(f"zeo-lsp initialize failed: {msg['error']}")
+                server_info = msg.get("result", {}).get("serverInfo", {})
+                if server_info.get("name") != "zeo-lsp":
+                    raise SystemExit(f"Unexpected zeo-lsp serverInfo.name: {server_info!r}")
+                if server_info.get("version") != expected_version:
+                    raise SystemExit(
+                        f"Unexpected zeo-lsp serverInfo.version: {server_info.get('version')!r} "
+                        f"(expected {expected_version!r})"
+                    )
+                break
+
+        send_lsp_message(
+            proc.stdin,
+            {"jsonrpc": "2.0", "method": "initialized", "params": {}},
+        )
+        send_lsp_message(
+            proc.stdin,
+            {"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": None},
+        )
+        while True:
+            msg = read_lsp_message(proc.stdout)
+            if msg.get("id") == 2:
+                if "error" in msg:
+                    raise SystemExit(f"zeo-lsp shutdown failed: {msg['error']}")
+                break
+
+        send_lsp_message(
+            proc.stdin,
+            {"jsonrpc": "2.0", "method": "exit", "params": None},
+        )
+        proc.stdin.close()
+        returncode = proc.wait(timeout=15)
+        if returncode != 0:
+            stderr_text = proc.stderr.read().decode("utf-8", errors="replace")
+            raise SystemExit(f"zeo-lsp exited {returncode}\n{stderr_text}")
+    finally:
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                stream.close()
+            except OSError:
+                pass
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
 def cmd_verify(args: argparse.Namespace) -> None:
     archive = args.archive.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="zeo-release-verify-") as tmp_dir:
@@ -236,6 +338,8 @@ def cmd_verify(args: argparse.Namespace) -> None:
             raise SystemExit(
                 f"Unexpected zeo-lsp version output: {lsp_version!r} (expected 'zeo-lsp {args.expected_version}')"
             )
+
+        verify_lsp_handshake(lsp_bin, args.expected_version, tmp)
 
         run_checked(
             [sys.executable, str(ROOT / "scripts/verify-hosted-init.py"), "--zeo", str(zeo_bin)],
@@ -273,7 +377,9 @@ def cmd_verify(args: argparse.Namespace) -> None:
             if app_out.splitlines() != ["Hello from Zeo!"]:
                 raise SystemExit(f"Unexpected shipping executable output: {app_out!r}")
 
-        print(f"Verified {archive.name}: {zeo_version}, {lsp_version}, hosted quickstart + shipping build")
+        print(
+            f"Verified {archive.name}: {zeo_version}, {lsp_version}, zeo-lsp handshake, hosted quickstart + shipping build"
+        )
 
 
 def parse_args() -> argparse.Namespace:
