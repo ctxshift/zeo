@@ -1,0 +1,181 @@
+name: Release Zeo
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zeo-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x64
+            archive_ext: zip
+            expected_arch: x86_64
+            python: python
+            run_cargo_test: true
+          - os: ubuntu-22.04
+            target: linux-x64
+            archive_ext: tar.gz
+            expected_arch: x86_64
+            python: python3
+            run_cargo_test: true
+          - os: macos-15
+            target: macos-arm64
+            archive_ext: tar.gz
+            expected_arch: arm64
+            python: python3
+            run_cargo_test: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Resolve version and host architecture
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          ${{ matrix.python }} scripts/release_archive.py meta \
+            --manifest Cargo.toml \
+            --target "${{ matrix.target }}" \
+            --archive-ext "${{ matrix.archive_ext }}" \
+            --expected-arch "${{ matrix.expected_arch }}" \
+            --ref "${{ github.ref }}" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Set up Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup show active-toolchain
+          rustc --version
+          cargo --version
+
+      - name: Run Cargo test suite (Windows)
+        if: matrix.run_cargo_test && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path 'C:\Program Files\LLVM\bin\libclang.dll') {
+            $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
+          }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 cargo test --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Cargo test suite (Linux)
+        if: matrix.run_cargo_test && runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked
+
+      - name: Build release binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --bins
+
+      - name: Package release archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          ${{ matrix.python }} scripts/release_archive.py package \
+            --bin-dir target/release \
+            --output "dist/${{ steps.meta.outputs.archive }}"
+
+      - name: Verify release archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 python scripts/release_archive.py verify --archive "dist/${{ steps.meta.outputs.archive }}" --expected-version "${{ steps.meta.outputs.version }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify release archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ${{ matrix.python }} scripts/release_archive.py verify \
+            --archive "dist/${{ steps.meta.outputs.archive }}" \
+            --expected-version "${{ steps.meta.outputs.version }}"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/${{ steps.meta.outputs.archive }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF#refs/tags/}"
+          cd dist
+          expected=(
+            "zeo-${tag}-linux-x64.tar.gz"
+            "zeo-${tag}-macos-arm64.tar.gz"
+            "zeo-${tag}-windows-x64.zip"
+          )
+          for file in "${expected[@]}"; do
+            test -f "$file" || { echo "Missing release archive: $file" >&2; exit 1; }
+          done
+          LC_ALL=C sha256sum "${expected[@]}" > SHA256SUMS
+          cat SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF#refs/tags/}"
+          version="${tag#v}"
+          notes_file="docs/releases/${tag}.md"
+          if [[ -f "$notes_file" ]]; then
+            notes_args=(--notes-file "$notes_file")
+          else
+            notes_args=(--generate-notes)
+          fi
+          gh release create "$tag" \
+            "dist/zeo-${tag}-linux-x64.tar.gz" \
+            "dist/zeo-${tag}-macos-arm64.tar.gz" \
+            "dist/zeo-${tag}-windows-x64.zip" \
+            "dist/SHA256SUMS" \
+            --title "Zeo ${version}" \
+            "${notes_args[@]}"
