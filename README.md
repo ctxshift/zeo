@@ -35,20 +35,20 @@ from the Actions tab.
 
 ## Quickstart
 
-Install Zeo 0.2.1 and its language server with [mise](https://mise.jdx.dev/getting-started.html):
+Install Zeo 0.3.0 and its language server with [mise](https://mise.jdx.dev/getting-started.html):
 
 ```sh
-mise use -g github:ctxshift/zeo@0.2.1
+mise use -g github:ctxshift/zeo@0.3.0
 mise which zeo
 mise exec -- zeo --version
 ```
 
 Run these commands outside the Zeo source checkout to avoid loading its contributor mise configuration. Activate mise in your shell to run `zeo` directly.
 
-For a manual installation, download the [Windows x64 ZIP](https://github.com/ctxshift/zeo/releases/download/v0.2.1/zeo-v0.2.1-windows-x64.zip),
-[Linux x64 archive](https://github.com/ctxshift/zeo/releases/download/v0.2.1/zeo-v0.2.1-linux-x64.tar.gz) (Ubuntu 22.04 or compatible), or
-[Apple Silicon macOS archive](https://github.com/ctxshift/zeo/releases/download/v0.2.1/zeo-v0.2.1-macos-arm64.tar.gz).
-Compare the archive's SHA-256 hash with [SHA256SUMS](https://github.com/ctxshift/zeo/releases/download/v0.2.1/SHA256SUMS), extract it,
+For a manual installation, download the [Windows x64 ZIP](https://github.com/ctxshift/zeo/releases/download/v0.3.0/zeo-v0.3.0-windows-x64.zip),
+[Linux x64 archive](https://github.com/ctxshift/zeo/releases/download/v0.3.0/zeo-v0.3.0-linux-x64.tar.gz) (Ubuntu 22.04 or compatible), or
+[Apple Silicon macOS archive](https://github.com/ctxshift/zeo/releases/download/v0.3.0/zeo-v0.3.0-macos-arm64.tar.gz).
+Compare the archive's SHA-256 hash with [SHA256SUMS](https://github.com/ctxshift/zeo/releases/download/v0.3.0/SHA256SUMS), extract it,
 and add the extracted `bin` directory to your PATH.
 
 Native programs need a C toolchain:
