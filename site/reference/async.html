@@ -139,7 +139,7 @@ address space; committed stack pages still grow on demand. Large scopes still
 consume stack, so applications should bound their worker count deliberately.</p>
 <p><a href="scoped_tasks.html">The scoped-task example</a> preserves an owning child
 success despite a body error and reuses the borrowed buffer after completion.</p>
-<p><span>Thread-transfer permissions — <code>docs/thread-permissions.md</code></span> describes local-only values,
+<p><a href="thread-permissions.html">Thread-transfer permissions</a> describes local-only values,
 inferred task portability, and explicit <code>portable async fn</code> promises.
 The <span>hosted CPU executor — <code>docs/cpu-executor.md</code></span> adds explicitly selected parallel workers.</p>
 <h2 id="frame-dependencies-and-current-scope">Frame dependencies and current scope</h2>

@@ -283,7 +283,7 @@ The bootstrap provides `Option<T>` with `Option.Some(value)` and `Option.None()`
 `Some` can infer `T` from its argument; `None` requires context. Nested options,
 record/array payloads, and copies through function boundaries are supported.
 A visible declaration or module alias named `Option` shadows the bootstrap
-name. `Option`, `struct`, `enum`, and tuples can hold borrow-bearing `Slice`, `SliceMut`, and `Text` values (raw `&T`/`&mut T` fields remain restricted);
+name. `Option`, `struct`, `enum`, and tuples can hold borrow-bearing `Slice<T>`, `SliceMut<T>`, and `Text` values (with bare `Slice` and `SliceMut` as shorthand for `u8` slices; raw `&T`/`&mut T` fields remain restricted);
 resource payloads follow the explicit ownership rules below.
 
 Lowering uses a tag and a C union with naturally aligned payloads. No native tag
@@ -437,14 +437,15 @@ are rejected. Static fields and array indices can be borrowed independently;
 dynamic indices conservatively overlap the entire indexed storage. A parent
 exclusive reference remains unavailable while a conflicting child is live.
 
-Zeo supports references in parameters, returns, and `const` or `var` locals (including rebinding `var` references and `Slice`/`SliceMut`/`Text` views across branches and loops with escape and conflict checks). `Option`, `struct`, `enum`, and tuples can store `Slice`, `SliceMut`, and `Text` borrows. `Option`, `Result`, and tuple enum variants also accept `&T` and `&mut T` payloads. Direct storage of references in other aggregates and nested reference types remain unsupported. Assignment through a reference currently accepts plain values; replacing resource owners or pending Results requires a future explicit replacement operation.
+Zeo supports references in parameters, returns, and `const` or `var` locals (including rebinding `var` references and `Slice<T>`/`SliceMut<T>`/`Text` views across branches and loops with escape and conflict checks). `Option`, `struct`, `enum`, and tuples can store `Slice<T>`, `SliceMut<T>`, and `Text` borrows. `Option`, `Result`, and tuple enum variants also accept `&T` and `&mut T` payloads. Unsafe boundaries can promote typed raw pointers via scoped (`borrow_raw`, `borrow_raw_mut`) and lease-bound (`ref_from_raw`, `mut_from_raw`) checked borrows while preserving ownership tracking. Direct storage of references in other aggregates and nested reference types remain unsupported. Assignment through a reference currently accepts plain values; replacing resource owners or pending Results requires a future explicit replacement operation.
 
 ## Memory and typed regions
 
 For explicit byte allocators (`FixedAllocator` and hosted heap allocation),
-`VectorStorage<T>`, `Slice`/`SliceMut`, `UninitBuffer`/`RawPointer`, scoped
-byte arenas (`Arena`/`Region`), and typed resource region slots (`OwnerArena`,
-`OwnerRegion`, `RegionOwner`), see
+`VectorStorage<T>`, generic typed slices `Slice<T>`/`SliceMut<T>` with
+`split_at`/`split_at_mut`, `UninitBuffer`/`RawPointer`, scoped/lease-bound raw
+borrows, scoped byte arenas (`Arena`/`Region`), and typed resource region slots
+(`OwnerArena`, `OwnerRegion`, `RegionOwner`), see
 [Memory, Byte Buffers, and Typed Regions](memory-and-regions.md).
 
 ## UTF-8 text and owned strings
@@ -479,6 +480,12 @@ thread handles, checked by Zeo's `Send`/`Sync` rules in
   captures; stores cleanly in containers for persistent worker pools) and
   `std.sync.spawn_scoped(closure) -> ScopedThread<R>` (borrows stack storage until
   `std.sync.join(move handle)`).
+- Freestanding spinlocks and atomics: `SpinLock<T>` (`std.sync.spinlock(value)`,
+  lowering all-zero initializers in `O(1)` `.bss` static storage without OS or
+  heap dependencies) and lock-free scalar cells (`AtomicBool`, `AtomicI32`,
+  `AtomicU32`, `AtomicUsize`, `AtomicI64`, `AtomicU64`). See
+  [Atomics and interior mutability](interior-mutability.md) and
+  [Static storage](static-storage.md).
 
 ## Future self-hosting
 

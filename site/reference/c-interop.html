@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reviewed C boundaries · Zeo</title><link rel="icon" type="image/svg+xml" href="../zeo-mark.svg"><link rel="stylesheet" href="../style.css"></head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><div class="bar"><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a>
+<nav aria-label="Main navigation"><a href="../index.html#features">Features</a><a href="../start.html">Documentation</a><a href="../values.html">Core values</a></nav></div></header>
+<main class="docs" id="main"><aside><p class="mono">Documentation</p>
+<a href="../start.html">Getting started</a>
+<a href="../tour.html">Syntax tour</a>
+<a href="../features.html">Language features</a>
+<a href="../values.html">Core values</a></aside><article class="reference">
+<h1 id="reviewed-c-boundaries">Reviewed C boundaries</h1>
+<h2 id="build-a-c-backed-package">Build a C-backed package</h2>
+<p>This host project imports one function from a C header, compiles its C source,
+and tests a reviewed Zeo wrapper:</p>
+<pre><code class="language-text">package.toml
+src/app/main.zeo
+src/native/bytes.h
+src/native/bytes.c
+</code></pre>
+<p><code>package.toml</code>:</p>
+<pre><code class="language-toml"><span class="tok-property">manifest-version</span> = <span class="tok-constant">1</span>
+
+<span class="tok-namespace">[</span><span class="tok-namespace">package</span><span class="tok-namespace">]</span>
+<span class="tok-property">name</span> = <span class="tok-string">"</span><span class="tok-string">c-bytes-example</span><span class="tok-string">"</span>
+<span class="tok-property">version</span> = <span class="tok-string">"</span><span class="tok-string">0.1.0</span><span class="tok-string">"</span>
+<span class="tok-property">source-root</span> = <span class="tok-string">"</span><span class="tok-string">src</span><span class="tok-string">"</span>
+
+<span class="tok-namespace">[</span><span class="tok-namespace">dependencies</span><span class="tok-namespace">]</span>
+<span class="tok-property">std</span> = <span class="tok-namespace">{</span><span class="tok-namespace"> </span><span class="tok-namespace">registry</span><span class="tok-namespace"> </span><span class="tok-namespace">=</span><span class="tok-namespace"> </span><span class="tok-string">"</span><span class="tok-string">zeo</span><span class="tok-string">"</span><span class="tok-namespace">,</span><span class="tok-namespace"> </span><span class="tok-namespace">package</span><span class="tok-namespace"> </span><span class="tok-namespace">=</span><span class="tok-namespace"> </span><span class="tok-string">"</span><span class="tok-string">zeo-std</span><span class="tok-string">"</span><span class="tok-namespace">,</span><span class="tok-namespace"> </span><span class="tok-namespace">version</span><span class="tok-namespace"> </span><span class="tok-namespace">=</span><span class="tok-namespace"> </span><span class="tok-string">"</span><span class="tok-string">0.2.4</span><span class="tok-string">"</span><span class="tok-namespace"> </span><span class="tok-namespace">}</span>
+
+<span class="tok-namespace">[</span><span class="tok-namespace">c</span><span class="tok-namespace">]</span>
+<span class="tok-property">include-dirs</span> = [<span class="tok-string">"</span><span class="tok-string">src/native</span><span class="tok-string">"</span>]
+<span class="tok-property">sources</span> = [<span class="tok-string">"</span><span class="tok-string">src/native/bytes.c</span><span class="tok-string">"</span>]
+
+<span class="tok-namespace">[</span><span class="tok-namespace">targets</span>.<span class="tok-namespace">app</span><span class="tok-namespace">]</span>
+<span class="tok-property">kind</span> = <span class="tok-string">"</span><span class="tok-string">executable</span><span class="tok-string">"</span>
+<span class="tok-property">root-module</span> = <span class="tok-string">"</span><span class="tok-string">app</span><span class="tok-string">"</span>
+</code></pre>
+<p><code>src/native/bytes.h</code>:</p>
+<pre><code class="language-c">#include &lt;stddef.h&gt;
+#include &lt;stdint.h&gt;
+uint32_t sum_bytes(const unsigned char *data, size_t length);
+</code></pre>
+<p><code>src/native/bytes.c</code>:</p>
+<pre><code class="language-c">#include &quot;bytes.h&quot;
+
+uint32_t sum_bytes(const unsigned char *data, size_t length) {
+    uint32_t total = 0;
+    for (size_t i = 0; i &lt; length; ++i) total += data[i];
+    return total;
+}
+</code></pre>
+<p><code>src/app/main.zeo</code>:</p>
+<pre><code class="language-zeo"><span class="tok-keyword">use</span> <span class="tok-namespace">intrinsic</span>;
+<span class="tok-keyword">c</span> <span class="tok-keyword">import</span> <span class="tok-namespace">bytes</span> <span class="tok-keyword">from</span> <span class="tok-string">"</span><span class="tok-string">bytes.h</span><span class="tok-string">"</span> { sum_bytes; }
+
+<span class="tok-keyword">pub</span> <span class="tok-keyword">fn</span> <span class="tok-function">sum</span>(input: <span class="tok-type">Slice</span>) -&gt; <span class="tok-type">u32</span> {
+    <span class="tok-comment">//</span><span class="tok-comment"> C reads only during the call and keeps no pointer after it returns.</span>
+    <span class="tok-keyword">unsafe</span> { <span class="tok-keyword">return</span> bytes.<span class="tok-function">sum_bytes</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">raw_slice</span>(input), <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">len</span>(input)); }
+}
+
+<span class="tok-keyword">fn</span> <span class="tok-function">main</span>() -&gt; <span class="tok-type">i32</span> {
+    <span class="tok-keyword">if</span> <span class="tok-function">sum</span>(<span class="tok-namespace">std</span>.<span class="tok-namespace">text</span>.<span class="tok-function">bytes</span>(<span class="tok-string">"</span><span class="tok-string">ABC</span><span class="tok-string">"</span>)) == <span class="tok-constant">198</span> { <span class="tok-keyword">return</span> <span class="tok-constant">0</span>; }
+    <span class="tok-keyword">return</span> <span class="tok-constant">1</span>;
+}
+
+<span class="tok-keyword">test</span> <span class="tok-function">"sums borrowed bytes"</span> {
+    <span class="tok-keyword">try</span> <span class="tok-namespace">std</span>.testing.<span class="tok-function">expect</span>(<span class="tok-function">sum</span>(<span class="tok-namespace">std</span>.<span class="tok-namespace">text</span>.<span class="tok-function">bytes</span>(<span class="tok-string">"</span><span class="tok-string">ABC</span><span class="tok-string">"</span>)) == <span class="tok-constant">198</span>);
+}
+</code></pre>
+<p>Bare <code>Slice</code> is shorthand for <code>Slice&lt;u8&gt;</code> and bare <code>SliceMut</code> is shorthand for
+<code>SliceMut&lt;u8&gt;</code>; <code>Slice&lt;T&gt;</code> and <code>SliceMut&lt;T&gt;</code> form typed borrowed slices over any
+element value type <code>T</code>. <code>std.text.bytes</code> creates a byte view here. The wrapper
+passes its address with <code>intrinsic.mem.raw_slice(input)</code> and its length with
+<code>intrinsic.mem.len(input)</code>, keeping the borrow live through the synchronous C
+call. For a C function that writes elements or bytes, use <code>SliceMut</code> (or
+<code>SliceMut&lt;T&gt;</code>) and <code>intrinsic.mem.raw_slice_mut(&amp;input)</code> under a reviewed write
+contract.</p>
+<p>Valid <code>Slice&lt;T&gt;</code>, <code>SliceMut&lt;T&gt;</code>, and <code>Text</code> values always carry a non-null,
+element-aligned data pointer, even at length zero. Pass that pointer and length
+directly to APIs that accept empty inputs. A zero-length view grants access to
+zero elements.</p>
+<p>Use <code>intrinsic.mem.raw_null()</code> and <code>intrinsic.mem.raw_is_null(pointer)</code> to
+construct and test nullable <code>RawPointer</code> values in safe code. Inside an
+<code>unsafe</code> block, <code>intrinsic.mem.raw_copy(destination, source, length)</code> copies
+bytes between valid writable and readable ranges. The ranges may overlap.
+Zero length performs no access and permits null pointers.</p>
+<p>Inside an <code>unsafe</code> block, <code>intrinsic.mem.raw_ref(&amp;value)</code> exposes the address of
+an initialized, plain copyable value as a <code>RawPointer</code> for reads.
+<code>intrinsic.mem.raw_ref_mut(&amp;mut value)</code> permits reads and writes through that
+address, including a synchronous C call with a <code>repr(C)</code> out-parameter. The
+caller keeps the value alive and in place throughout foreign use, respects the
+reference's mutability and aliasing rules, and ensures C writes valid values of
+the Zeo type. The pointer carries no checked lifetime.</p>
+<p>From the package directory, run <code>zeo fetch</code>, <code>zeo check --target app</code>,
+<code>zeo test --target app</code>, and <code>zeo run --target app</code>. <code>zeo build --target app</code>
+writes the executable under <code>build/</code>; <code>zeo test</code> writes test artifacts under
+<code>build/tests/</code>. Use <code>zeo test --list --target app</code> to see the discovered test.
+The same commands work on Windows x64 and WSL Ubuntu x64 with their native C
+toolchains. See <a href="toolchain-internals.html#host-toolchains">Host toolchains</a> for compiler setup.
+For a larger runnable C-library package with <code>c import</code>, integer macros, nested
+<code>Database</code> / <code>Statement&lt;'db&gt;</code> linear resources, and a progress callback, see the
+<span>SQLite C binding example — <code>examples/c-sqlite/README.md</code></span>. For zero-copy
+<code>Slice</code> / <code>SliceMut</code> buffers and checked integer conversions at C length
+boundaries, see the <span>LZ4 C binding example — <code>examples/c-lz4/README.md</code></span>. For
+bidirectional C interop with <code>export C fn</code> callbacks and a thread-affine VM
+resource, see the <span>Lua 5.4 C binding example — <code>examples/c-lua/README.md</code></span>. For
+single-header C macro instantiation and C-allocated pixel buffers wrapped in a
+linear <code>Image</code> resource and borrowed <code>PixelView&lt;'img&gt;</code>, see the
+<span>stb_image C binding example — <code>examples/c-stb-image/README.md</code></span>. For by-value
+<code>repr(C)</code> C structs (<code>TSNode</code>, <code>TSPoint</code>) and lifetime-bound <code>Node&lt;'tree&gt;</code> syntax
+tree views, see the
+<span>Tree-sitter C binding example — <code>examples/c-tree-sitter/README.md</code></span>.</p>
+<p>In VS Code, completion after <code>bytes.</code> lists the selected declarations. Hover
+shows the header's parameter names, and Ctrl+click on <code>sum_bytes</code> opens
+<code>bytes.h</code>. C imports need libclang at check/build time; set <code>LIBCLANG_PATH</code>
+to its installed library or directory when discovery fails. The extension's
+user-level <code>zeo.libclangPath</code> setting applies to its language server.
+Packages without <code>c import</code> do not load libclang.</p>
+<p><code>[c].sources</code> lists host C translation units in build order. Each entry is a
+package-relative <code>.c</code> path under <code>source-root</code>. The native compiler and
+libclang both use <code>include-dirs</code> in manifest order and apply <code>defines</code> as
+macro replacements. Define names must be C identifiers and values must be
+single-line strings. An empty string defines a macro with an empty replacement.</p>
+<p><code>language-standard</code> defaults to <code>"c11"</code> and also accepts <code>"c99"</code> and <code>"c17"</code>.
+GCC and Clang compile these sources with the selected standard and without
+<code>-pedantic-errors</code>. MSVC uses <code>/TC</code> with <code>/std:c11</code> for C99 and C11 or
+<code>/std:c17</code> for C17.</p>
+<p>Use <code>[c.windows-x64]</code> or <code>[c.linux-x64]</code> for host-specific <code>include-dirs</code>,
+<code>defines</code>, and <code>sources</code>. For the active host, Zeo appends directories and
+sources after the base lists, skips repeated include directories, and gives
+host defines precedence over the base definitions. Source entries must be
+unique across the base list, the active host list, <code>common-sources</code>, and
+<code>native-sources</code>. For example, a library that needs POSIX declarations on Linux
+can add this table:</p>
+<pre><code class="language-toml"><span class="tok-namespace">[</span><span class="tok-namespace">c</span>.<span class="tok-namespace">linux-x64</span><span class="tok-namespace">]</span>
+<span class="tok-property">defines</span> = <span class="tok-namespace">{</span><span class="tok-namespace"> </span><span class="tok-namespace">_DEFAULT_SOURCE</span><span class="tok-namespace"> </span><span class="tok-namespace">=</span><span class="tok-namespace"> </span><span class="tok-string">"</span><span class="tok-string">1</span><span class="tok-string">"</span><span class="tok-namespace">,</span><span class="tok-namespace"> </span><span class="tok-namespace">_POSIX_C_SOURCE</span><span class="tok-namespace"> </span><span class="tok-namespace">=</span><span class="tok-namespace"> </span><span class="tok-string">"</span><span class="tok-string">200809L</span><span class="tok-string">"</span><span class="tok-namespace"> </span><span class="tok-namespace">}</span>
+</code></pre>
+<p><code>zeo check</code> checks Zeo types and header declarations but does not link native
+objects. <code>zeo build</code> reports a missing C symbol at its Zeo declaration or
+import selection; set <code>ZEO_NATIVE_LINK_VERBOSE=1</code> for full linker output.
+Select object-like integer macros and typed pointer sentinels with
+<code>macro NAME;</code> or <code>macro NAME as Alias;</code>. A numeric C object pointer becomes
+<code>RawPointer</code>. A numeric C function pointer with a supported prototype becomes
+the corresponding <code>Callback</code>. For example, you can pass <code>raw.SQLITE_TRANSIENT</code>
+directly to SQLite's bind functions after selecting <code>macro SQLITE_TRANSIENT;</code>.
+The C API defines where a sentinel may be passed. Macros that evaluate to a
+symbolic object or function address, or require runtime evaluation, are rejected.
+Accessing a nonzero callback sentinel requires <code>unsafe</code>. Only pass it to C
+APIs that document its meaning.
+Select enum constants by name. C enums map to integers with the underlying type's width and signedness
+in both signatures and constants. Global <code>size_t</code> and <code>ptrdiff_t</code> typedefs map
+to <code>usize</code> and <code>isize</code> when their width matches a target pointer and their
+signedness matches the standard typedef. Other typedefs use their underlying
+type. Variadic functions require a C wrapper.</p>
+<p>Use <code>value StructName;</code> or <code>value StructName as Alias;</code> to import a complete
+C struct by tag or typedef. A function that takes or returns a struct by value
+requires an explicit selection in the same block. The generated <code>repr(C)</code>
+struct has public fields in header order. Fields may contain ABI scalars,
+pointers, typed callbacks, enums, nested value structs, and positive-length
+fixed arrays of supported field types. Nested structs resolve from the field's
+C type and use a selected alias when available. Zeo checks the size, alignment,
+and field offsets reported by libclang against natural C layout, including
+alignment on typedefs and array elements. Zeo rejects packed or aligned
+struct attributes that libclang exposes, and any packing or alignment that
+changes the layout. A layout-neutral <code>#pragma pack</code> can be
+imported when libclang does not expose its packing attribute. Unions, bitfields,
+unnamed fields, and flexible array members are unsupported.
+Imported function parameters are positional. Zeo replaces C parameter names
+that are Zeo keywords with valid names in the generated signature.</p>
+<p>The wrapper is still a safety contract: the header cannot prove the C code
+reads only the supplied bytes, retains no pointer, or uses the declared ABI.
+Pointer validity, size, initialization, alignment, aliasing, retention, and
+thread access are the wrapper author's responsibility. Checked borrowing
+governs the Zeo side; the compiler cannot inspect arbitrary foreign code.
+<code>unsafe</code> does not disable arithmetic or bounds checks. Foreign calls are
+unavailable during compile-time evaluation.</p>
+<p>For a C function that reads a NUL-terminated string synchronously, use
+<code>intrinsic.text.c_string_into(&amp;mut buffer, value)</code> with a byte array or a
+<code>SliceMut</code> and pass <code>intrinsic.mem.raw_slice(bytes)</code> inside the unsafe call
+site. Size the buffer for the UTF-8 bytes plus one terminator. When the input
+may exceed a practical stack buffer, use
+<code>intrinsic.text.c_string_small(N, &amp;heap, value)</code>. The resulting
+<code>SmallCString&lt;N&gt;</code> spills to the heap as needed. Pass its address with
+<code>intrinsic.text.c_ptr(&amp;owner)</code> and defer <code>intrinsic.text.release(move owner)</code>
+until C has finished reading. See <span>Text and owned strings — <code>docs/text.md</code></span>.</p>
+<h2 id="declarations-and-representation">Declarations and representation</h2>
+<p>For declarations outside <code>c import</code>'s supported subset, write <code>extern C fn</code>
+with the exact C ABI signature and review it against the header. Zeo cannot
+verify a handwritten signature against C; a wrong but linkable signature can
+cause undefined behavior. <code>zeo check</code> does not link it.</p>
+<pre><code class="language-zeo"><span class="tok-keyword">repr</span>(<span class="tok-keyword">C</span>) <span class="tok-keyword">struct</span> <span class="tok-struct">Pair</span> { <span class="tok-keyword">pub</span> <span class="tok-property">first</span>: <span class="tok-type">u8</span>, <span class="tok-keyword">pub</span> <span class="tok-property">second</span>: <span class="tok-type">i32</span> }
+<span class="tok-keyword">repr</span>(<span class="tok-keyword">C</span>, <span class="tok-keyword">packed</span>) <span class="tok-keyword">struct</span> <span class="tok-struct">Packet</span> { <span class="tok-keyword">pub</span> <span class="tok-property">tag</span>: <span class="tok-type">u8</span>, <span class="tok-keyword">pub</span> <span class="tok-property">value</span>: <span class="tok-type">i32</span> }
+<span class="tok-keyword">repr</span>(<span class="tok-keyword">C</span>, <span class="tok-keyword">align</span>(16)) <span class="tok-keyword">struct</span> <span class="tok-struct">Aligned</span> { <span class="tok-keyword">pub</span> <span class="tok-property">value</span>: <span class="tok-type">i32</span> }
+<span class="tok-keyword">repr</span>(<span class="tok-keyword">transparent</span>) <span class="tok-keyword">struct</span> <span class="tok-struct">Port</span>(<span class="tok-keyword">pub</span> <span class="tok-type">u16</span>);
+
+<span class="tok-keyword">extern</span> C <span class="tok-keyword">fn</span> <span class="tok-function">transform</span>(value: <span class="tok-struct">Pair</span>) -&gt; <span class="tok-struct">Pair</span>;
+<span class="tok-keyword">extern</span> C <span class="tok-keyword">fn</span> <span class="tok-function">open_port</span>(port: <span class="tok-struct">Port</span>) -&gt; <span class="tok-type">void</span>;
+<span class="tok-keyword">export</span> C <span class="tok-keyword">fn</span> <span class="tok-function">increment</span>(value: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">i32</span> { <span class="tok-keyword">return</span> value + <span class="tok-constant">1</span>; }
+</code></pre>
+<p>The C symbol is the declared function name. Foreign declarations end in a
+semicolon; exports have a checked Zeo body. Generic and file-private boundary
+functions, duplicate C symbols across modules, <code>main</code>, compiler-prefixed names,
+and reserved C identifiers are rejected. Native Zeo function names remain
+compiler-controlled.</p>
+<p>Supported ABI values are <code>bool</code>, <code>f32</code>, <code>f64</code>, signed/unsigned integers of
+8/16/32/64 bits, <code>usize</code>/<code>isize</code>, <code>RawPointer</code>, <code>Callback</code> types (taking ABI
+scalars, <code>RawPointer</code>, or <code>repr(transparent)</code> wrappers around them), <code>repr(transparent)</code>
+single-field value records wrapping an ABI value, and nonempty <code>repr(C)</code> records
+recursively containing these values or positive-length fixed arrays of
+compatible field types. <code>void</code> is a result only. Native records without
+<code>repr(C)</code> or <code>repr(transparent)</code>, checked references/slices, resource owners,
+Zeo enums, standalone arrays, arbitrary-width integers, and variadic calls
+are outside this boundary. Use C wrapper functions for unsupported
+representations. <code>repr(transparent)</code> lowers in C directly to a <code>typedef</code> of its
+single inner field type (<code>typedef uint16_t ...</code>), matching the inner C ABI layout
+across function boundaries and <code>RawPtr&lt;T&gt;</code>.</p>
+<p>For a C function that returns a byte pointer and length, use
+<code>intrinsic.mem.slice_from_raw(intrinsic.mem.lease(owner), data, len)</code> inside an
+<code>unsafe</code> block to borrow the bytes in Zeo. The owner must keep that range
+initialized and readable for the borrow. An empty range may have a null input
+pointer. For typed <code>RawPtr&lt;T&gt;</code> handles, promote at the boundary with
+<code>intrinsic.mem.borrow_raw</code> / <code>intrinsic.mem.borrow_raw_mut</code> (pinned to the
+current call frame for <code>export C fn</code> entry points) or <code>intrinsic.mem.ref_from_raw</code> /
+<code>intrinsic.mem.mut_from_raw</code> (anchored to a <code>Lease&lt;'a&gt;</code> or <code>LeaseMut&lt;'a&gt;</code>) so
+internal helpers work with ordinary checked <code>&amp;T</code> and <code>&amp;mut T</code> references. See
+<a href="memory-and-regions.html#borrow-leases">Borrow leases</a>.</p>
+<p>Record fields retain their declared C names and order. Ordinary C records use
+the selected C compiler's layout. <code>align(N)</code> requests at least that alignment
+without reducing natural alignment; N must be a decimal power of two up to
+8192, and the selected C toolchain must support it. Packing and explicit
+alignment cannot be combined. Packing applies to the annotated record, not
+recursively to nested records. Packed fields support value reads/writes but
+cannot produce aligned checked references, including through nested projections.</p>
+<p>Packing uses the selected compiler's <code>#pragma pack</code> facility; explicit alignment
+uses C11 <code>_Alignas</code> on the first member. These are validated on the pinned x64
+MSVC and GCC hosts, not yet on microcontrollers or every C compiler. See the
+<a href="https://learn.microsoft.com/en-us/cpp/preprocessor/pack?view=msvc-170">MSVC packing reference</a>
+and <a href="https://learn.microsoft.com/en-us/cpp/c-language/alignment-c?view=msvc-170">C11 alignment reference</a>.</p>
+<h2 id="callbacks">Callbacks</h2>
+<pre><code class="language-zeo"><span class="tok-keyword">use</span> <span class="tok-namespace">intrinsic</span>;
+<span class="tok-keyword">extern</span> C <span class="tok-keyword">fn</span> <span class="tok-function">invoke</span>(callback: <span class="tok-type">Callback</span>&lt;<span class="tok-type">i32</span>, <span class="tok-type">i32</span>&gt;, value: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">i32</span>;
+<span class="tok-keyword">export</span> C <span class="tok-keyword">fn</span> <span class="tok-function">increment</span>(value: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">i32</span> { <span class="tok-keyword">return</span> value + <span class="tok-constant">1</span>; }
+
+<span class="tok-keyword">fn</span> <span class="tok-function">answer</span>() -&gt; <span class="tok-type">i32</span> {
+    <span class="tok-comment">//</span><span class="tok-comment"> Contract: invoke calls this scalar callback synchronously on this thread.</span>
+    <span class="tok-keyword">unsafe</span> { <span class="tok-keyword">return</span> <span class="tok-function">invoke</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">ffi</span>.<span class="tok-function">callback</span>(increment), <span class="tok-constant">41</span>); }
+}
+</code></pre>
+<p><code>Callback&lt;ParameterTypes..., ResultType&gt;</code> is a concrete C function pointer.
+<code>Callback&lt;i32&gt;</code> takes no parameters and returns <code>i32</code>.
+<code>intrinsic.ffi.callback</code> accepts an <code>export C</code> function with scalar or <code>RawPointer</code>
+parameters and a scalar, <code>RawPointer</code>, or void result. It allocates nothing and
+captures no local state. A <code>RawPointer</code> passed to a callback is only valid while
+the pointed-to storage remains live; an asynchronously retained callback must
+not outlive its function image or any state passed through its pointers.
+<code>c import</code> maps non-variadic C function pointers with compatible prototypes
+to <code>Callback</code> types, including typedefs. Variadic, unprototyped, or otherwise
+unsupported function pointers remain <code>RawPointer</code>, including callbacks whose
+own parameters or result are function pointers. Use
+<code>intrinsic.ffi.callback_null(Callback&lt;RawPointer, i32&gt;)</code> to construct a null
+callback in safe code. The result has the exact callback type supplied and can
+also initialize a static or be returned from <code>intrinsic.comptime.eval</code>. Import
+named C sentinel macros to pass other documented values. Invoking a null
+callback in Zeo panics. Callback environments are unsupported.</p>
+<p>The reviewed contract specifies callback retention, invocation thread,
+reentrancy, and the lifetime of the containing executable/shared library. C must
+not call into an unloaded image. C++ exceptions must be translated before
+crossing into Zeo; Zeo panic terminates without unwinding through C.</p>
+<h3 id="retained-callbacks">Retained callbacks</h3>
+<p>A binding can encode a native retention interval in a non-copy resource.
+The <a href="api.html">retained-callback fixture</a>
+returns a <code>Pending&lt;'a&gt;</code> containing an opaque request handle and the
+<code>SliceMut&lt;'a&gt;</code> loaned to C. The native request has a stable heap address.
+Both callback turns receive that address, so moving the Zeo ticket does
+not move the native context. An empty buffer or failed registration returns
+<code>None</code> without retaining storage.</p>
+<p><code>cancel(&amp;mut pending)</code> requests cancellation. <code>finish(move pending)</code> drives
+the fixture's event loop through the close callback, releases the native
+context, and ends the borrow. The compiler rejects releasing the buffer
+while a ticket still needs it, including after cancellation or the first
+completion callback. The native contract guarantees serialization on one
+thread, eventual close, and no access after close. A binding for a real
+event loop must establish those guarantees with that library's API.</p>
+<h2 id="abi-evidence">ABI evidence</h2>
+<p><code>tests/interop.rs</code> compiles Zeo-generated C and an independently written C
+translation unit. It checks record sizes, alignment, field offsets, record
+arguments/results, packed array field access, a borrowed raw-byte wrapper, and
+a round trip from Zeo through C into a Zeo callback. The fixture exits with 42
+with optimization enabled and disabled. Linux sanitizer runs also check
+unaligned packed access. Negative fixtures reject unsupported representations,
+safe foreign calls, packed field references, and foreign compile-time calls.</p>
+<p>Handwritten declaration compatibility with the actual foreign header remains a
+reviewed contract.</p>
+<h2 id="static-and-shared-libraries">Static and shared libraries</h2>
+<p>An executable requires <code>fn main() -&gt; i32</code>. A library requires at least one
+<code>export C</code> function and emits no process entry point. Select the artifact kind
+on the CLI or through a manifest target:</p>
+<pre><code class="language-sh"><span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">api.zeo</span> <span class="tok-string">-</span><span class="tok-string">o</span> <span class="tok-string">api.lib</span> <span class="tok-string">-</span><span class="tok-string">-kind</span> <span class="tok-string">static-library</span>
+<span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">api.zeo</span> <span class="tok-string">-</span><span class="tok-string">o</span> <span class="tok-string">api.dll</span> <span class="tok-string">-</span><span class="tok-string">-kind</span> <span class="tok-string">shared-library</span>
+<span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">app.zeo</span> <span class="tok-string">-</span><span class="tok-string">o</span> <span class="tok-string">app.exe</span> <span class="tok-string">-</span><span class="tok-string">-link-input</span> <span class="tok-string">api.lib</span>
+</code></pre>
+<p>These filenames suit Windows; use <code>.a</code>, <code>.so</code>, and an executable filename on
+Linux. A Windows shared build publishes both the DLL and a sibling <code>.lib</code> import
+library. Keep the DLL beside its consumer or in an explicitly configured loader
+location. Its basename is part of the link cache key because the import library
+records that name. Debug information remains in the build cache.</p>
+<pre><code class="language-toml"><span class="tok-namespace">[</span><span class="tok-namespace">targets</span>.<span class="tok-namespace">api</span><span class="tok-namespace">]</span>
+<span class="tok-property">kind</span> = <span class="tok-string">"</span><span class="tok-string">static-library</span><span class="tok-string">"</span> <span class="tok-comment">#</span><span class="tok-comment"> or "shared-library"</span>
+<span class="tok-property">root-module</span> = <span class="tok-string">"</span><span class="tok-string">api</span><span class="tok-string">"</span>
+</code></pre>
+<p>Manifest builds use <code>--target api</code>; a contradictory <code>--kind</code> is rejected. All
+three optimization profiles and the independent runtime-check setting apply.
+<code>emit-c --kind static-library</code> or <code>shared-library</code> produces C for manual builds.
+For a complete runnable reverse-interop package building static and shared Zeo
+library targets consumed by C11 and C++17 host executables, see the
+<span>C/C++ host embedding example — <code>examples/zeo-lib-from-c/README.md</code></span>.</p>
+<p><code>--link-input PATH</code> is repeatable and ordered. It accepts existing object files
+(<code>.obj</code>/<code>.o</code>) and static/import libraries (<code>.lib</code>/<code>.a</code>); static-library creation
+accepts objects only, leaving dependent archives to the final consumer. Inputs
+are validated and SHA-256 hashed in a streaming pass directly at their paths
+(and held read-shared on Windows when permitted across linking, or rechecked
+before publishing if unlocked) without copying archives into scratch. Changing
+an archive's bytes invalidates the consuming executable even when its filename
+is unchanged. Failed native builds publish no successful cache entry.
+On macOS arm64, Apple Clang's thin Mach-O relocatable objects and regular
+static archives can be supplied when linking a native executable. Universal
+Mach-O files, Mach-O executables and dynamic libraries, thin archives, and
+linker scripts are outside the explicit-input contract.
+Final executable/shared links with supplied native inputs rerun conservatively:
+object files can name additional linker dependencies, whose full closure is not
+yet modeled. Checked code and generated object reuse remain available.</p>
+<p>MSVC uses <code>lib.exe</code> and its DLL linker; Linux uses <code>AR</code> (default <code>ar</code>) for archives
+and the C driver for shared objects. Windows exports only explicit C functions.
+Linux compilation hides native symbols and marks C exports with default
+visibility. Supplied native objects retain their own visibility settings.
+Windows x64 MSVC and Linux x64 GCC are the validated library output targets.
+Automatic runtime search-path setup, generated public headers, and a stable
+native Zeo ABI are outside this slice. See
+<a href="https://learn.microsoft.com/en-us/cpp/build/reference/implib-name-import-library?view=msvc-170">MSVC import libraries</a>.</p>
+<p>Generic specializations are shared within one checked program and emitted into
+separate reusable objects. The fixture calls one specialization from two exports,
+observes one specialization artifact per build, rebuilds each library, and runs
+C and Zeo consumers. This does not promise one physical specialization, native
+symbol identity, or shared generic state across separately linked images.</p>
+<h2 id="c-wrappers">C++ wrappers</h2>
+<p>Compile wrappers with a C++ compiler and expose <code>extern "C"</code> functions using the
+same reviewed C values. Catch exceptions inside the wrapper and translate them
+to a fully initialized status/value record. Zeo can then expose the result as
+<code>Result&lt;T, E&gt;</code>. <code>noexcept</code> alone is not translation: the wrapper must catch and
+handle failures before returning through the C ABI.</p>
+<p><code>tests/interop.rs</code> compiles such a wrapper with <code>CXX</code> (default <code>cl</code> on Windows,
+<code>c++</code> on Linux), adds its object to a Zeo static library using <code>--link-input</code>, and
+links a C++ executable against it. Both success and a real thrown exception pass
+through the Zeo result wrapper; the executable exits with 42. The final C++
+linker supplies the C++ runtime. Zeo also supports selected direct C++ header
+imports and package-owned C++ sources; see the <a href="cpp-interop.html">C++ interop guide</a>.
+Neither route lets C++ exceptions unwind through Zeo.</p>
+</article></main><footer><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

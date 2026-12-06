@@ -22,6 +22,8 @@ OUTPUT = SITE / "reference"
 GUIDES = [
     "language-tour", "cli-and-packages", "memory-and-regions", "async",
     "generics-and-comptime", "cpp-interop", "core-values",
+    "interior-mutability", "static-storage", "thread-permissions",
+    "c-interop", "toolchain-internals",
 ]
 examples = {ROOT / "examples/transfer.zeo"}
 

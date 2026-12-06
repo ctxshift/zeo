@@ -152,7 +152,7 @@ associated functions (<code>Type.new(...)</code>, <code>Type::&lt;T&gt;.new(...)
 <code>Self.new(...)</code> inside <code>impl</code>):</p>
 <pre><code class="language-zeo"><span class="tok-keyword">struct</span> <span class="tok-struct">Counter</span> { <span class="tok-property">count</span>: <span class="tok-type">i32</span> }
 <span class="tok-keyword">impl</span> <span class="tok-struct">Counter</span> {
-    <span class="tok-keyword">pub</span> <span class="tok-keyword">fn</span> <span class="tok-function">new</span>(initial: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">Self</span> { <span class="tok-keyword">return</span> Counter { count: initial }; }
+    <span class="tok-keyword">pub</span> <span class="tok-keyword">fn</span> <span class="tok-function">new</span>(initial: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">Self</span> { <span class="tok-keyword">return</span> <span class="tok-struct">Counter</span> { count: initial }; }
     <span class="tok-keyword">pub</span> <span class="tok-keyword">fn</span> <span class="tok-function">value</span>(self: &amp;<span class="tok-type">Self</span>) -&gt; <span class="tok-type">i32</span> { <span class="tok-keyword">return</span> self.count; }
 }
 </code></pre>
@@ -193,8 +193,8 @@ default methods. Implementations supply required items and can override defaults
     <span class="tok-keyword">const</span> <span class="tok-variable">OFFSET</span>: <span class="tok-type">i32</span> = <span class="tok-constant">1</span>;
     <span class="tok-keyword">fn</span> <span class="tok-function">get</span>(value: &amp;<span class="tok-type">Self</span>) -&gt; <span class="tok-type">Self</span>.<span class="tok-type">Item</span>;
     <span class="tok-keyword">fn</span> <span class="tok-function">consume</span>(value: <span class="tok-type">Self</span>.<span class="tok-type">Item</span>) -&gt; <span class="tok-type">i32</span>;
-    <span class="tok-keyword">fn</span> <span class="tok-function">score</span>(value: &amp;<span class="tok-type">Self</span>) -&gt; <span class="tok-type">i32</span> {
-        <span class="tok-keyword">return</span> <span class="tok-type">Self</span>.<span class="tok-function">consume</span>(<span class="tok-type">Self</span>.<span class="tok-function">get</span>(value)) + <span class="tok-type">Self</span>.OFFSET;
+    <span class="tok-keyword">fn</span> <span class="tok-function">score</span>(<span class="tok-variable">value</span>: &amp;<span class="tok-type">Self</span>) -&gt; <span class="tok-type">i32</span> {
+        <span class="tok-keyword">return</span> <span class="tok-type">Self</span>.<span class="tok-function">consume</span>(<span class="tok-type">Self</span>.<span class="tok-function">get</span>(<span class="tok-variable">value</span>)) + <span class="tok-type">Self</span>.<span class="tok-variable">OFFSET</span>;
     }
 }
 </code></pre>

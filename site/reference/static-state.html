@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>static-state.zeo · Zeo</title><link rel="icon" type="image/svg+xml" href="../zeo-mark.svg"><link rel="stylesheet" href="../style.css"></head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><div class="bar"><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a>
+<nav aria-label="Main navigation"><a href="../index.html#features">Features</a><a href="../start.html">Documentation</a><a href="../values.html">Core values</a></nav></div></header>
+<main class="docs" id="main"><aside><p class="mono">Documentation</p>
+<a href="../start.html">Getting started</a>
+<a href="../tour.html">Syntax tour</a>
+<a href="../features.html">Language features</a>
+<a href="../values.html">Core values</a></aside><article class="reference">
+<h1>static-state.zeo</h1>
+<pre><code class="language-zeo"><span class="tok-keyword">use</span> <span class="tok-namespace">intrinsic</span>;
+
+<span class="tok-keyword">static</span> <span class="tok-variable">TABLE</span>: [<span class="tok-type">i32</span>; <span class="tok-constant">3</span>] = [<span class="tok-constant">20</span>, <span class="tok-constant">21</span>, <span class="tok-function">answer</span>()];
+
+<span class="tok-keyword">static</span> <span class="tok-variable">TOTAL</span>: <span class="tok-type">AtomicI32</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">atomic</span>.<span class="tok-type">i32</span>(<span class="tok-constant">0</span>);
+
+<span class="tok-keyword">fn</span> <span class="tok-function">answer</span>() -&gt; <span class="tok-type">i32</span> {
+    <span class="tok-keyword">return</span> <span class="tok-constant">6</span> * <span class="tok-constant">7</span>;
+}
+
+<span class="tok-keyword">resource</span> <span class="tok-keyword">struct</span> <span class="tok-struct">Application</span> {
+    <span class="tok-property">seed</span>: <span class="tok-type">i32</span>,
+}
+
+<span class="tok-keyword">fn</span> <span class="tok-function">initialize</span>() -&gt; <span class="tok-struct">Application</span> {
+    <span class="tok-keyword">return</span> <span class="tok-struct">Application</span> { <span class="tok-property">seed</span>: <span class="tok-variable">TABLE</span>[<span class="tok-constant">0</span>] };
+}
+
+<span class="tok-keyword">fn</span> <span class="tok-function">use_application</span>(<span class="tok-variable">app</span>: &amp;<span class="tok-struct">Application</span>) -&gt; <span class="tok-type">i32</span> {
+    <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">atomic</span>.<span class="tok-function">store</span>(&amp;<span class="tok-variable">TOTAL</span>,(*<span class="tok-variable">app</span>).<span class="tok-property">seed</span>);
+    _ = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">atomic</span>.<span class="tok-function">wrapping_fetch_add</span>(&amp;<span class="tok-variable">TOTAL</span>, <span class="tok-constant">22</span>);
+    <span class="tok-keyword">return</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">atomic</span>.<span class="tok-function">load</span>(&amp;<span class="tok-variable">TOTAL</span>);
+}
+
+<span class="tok-keyword">fn</span> <span class="tok-function">release</span>(<span class="tok-variable">app</span>: <span class="tok-struct">Application</span>) -&gt; <span class="tok-type">void</span> {
+    <span class="tok-keyword">unsafe</span> {
+        <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">ownership</span>.<span class="tok-function">assume_released</span>(<span class="tok-keyword">move</span> <span class="tok-variable">app</span>);
+    }
+}
+
+<span class="tok-keyword">fn</span> <span class="tok-function">main</span>() -&gt; <span class="tok-type">i32</span> {
+    <span class="tok-keyword">const</span> <span class="tok-variable">app</span> = <span class="tok-function">initialize</span>();
+    <span class="tok-keyword">const</span> <span class="tok-variable">result</span> = <span class="tok-function">use_application</span>(&amp;<span class="tok-variable">app</span>);
+    <span class="tok-function">release</span>(<span class="tok-keyword">move</span> <span class="tok-variable">app</span>);
+    <span class="tok-keyword">if</span> <span class="tok-variable">TABLE</span>[<span class="tok-constant">2</span>] != <span class="tok-constant">42</span> {
+        <span class="tok-keyword">return</span> <span class="tok-constant">1</span>;
+    }
+    <span class="tok-keyword">return</span> <span class="tok-variable">result</span>;
+}
+</code></pre>
+</article></main><footer><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

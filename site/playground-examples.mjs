@@ -71,4 +71,33 @@ export C fn run() -> i32 {
     return gcd(48, 18);
 }`,
     },
+    {
+        title: "Typed slices · split_at_mut",
+        result: 110,
+        source: `use intrinsic;
+
+export C fn run() -> i32 {
+    var nums: [i32; 4] = [10, 20, 30, 40];
+    var slice = intrinsic.mem.slice_mut_from_array(&mut nums);
+    const halves = intrinsic.mem.split_at_mut(move slice, 2);
+    halves.0[0] += 5;
+    halves.1[1] += 5;
+    return nums[0] + nums[1] + nums[2] + nums[3];
+}`,
+    },
+    {
+        title: "Static SpinLock · guarded state",
+        result: 42,
+        source: `use intrinsic;
+
+static TOTAL: SpinLock<i32> = intrinsic.sync.spinlock(40);
+
+export C fn run() -> i32 {
+    var guard = intrinsic.sync.lock(&TOTAL);
+    defer intrinsic.sync.unlock(move guard);
+    const value = intrinsic.sync.guard_get_mut(&mut guard);
+    *value += 2;
+    return *value;
+}`,
+    },
 ];

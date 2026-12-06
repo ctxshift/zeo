@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>atomics.zeo · Zeo</title><link rel="icon" type="image/svg+xml" href="../zeo-mark.svg"><link rel="stylesheet" href="../style.css"></head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><div class="bar"><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a>
+<nav aria-label="Main navigation"><a href="../index.html#features">Features</a><a href="../start.html">Documentation</a><a href="../values.html">Core values</a></nav></div></header>
+<main class="docs" id="main"><aside><p class="mono">Documentation</p>
+<a href="../start.html">Getting started</a>
+<a href="../tour.html">Syntax tour</a>
+<a href="../features.html">Language features</a>
+<a href="../values.html">Core values</a></aside><article class="reference">
+<h1>atomics.zeo</h1>
+<pre><code class="language-zeo"><span class="tok-keyword">use</span> <span class="tok-namespace">intrinsic</span>;
+
+<span class="tok-keyword">fn</span> <span class="tok-function">main</span>()-&gt;<span class="tok-type">i32</span> {
+    <span class="tok-keyword">const</span> <span class="tok-variable">counter</span>=<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">atomic</span>.<span class="tok-type">i32</span>(<span class="tok-constant">40</span>);
+    <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">thread</span>.<span class="tok-function">require_sync</span>(&amp;<span class="tok-variable">counter</span>);
+    <span class="tok-keyword">const</span> <span class="tok-variable">shared</span>=&amp;<span class="tok-variable">counter</span>;
+    <span class="tok-keyword">const</span> <span class="tok-variable">previous</span>=<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">atomic</span>.<span class="tok-function">wrapping_fetch_add</span>(<span class="tok-variable">shared</span>, <span class="tok-constant">2</span>);
+    <span class="tok-keyword">if</span> <span class="tok-variable">previous</span>!=<span class="tok-constant">40</span> {
+        <span class="tok-keyword">return</span> <span class="tok-constant">1</span>;
+    }
+    <span class="tok-keyword">const</span> <span class="tok-variable">local</span>=<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">cell</span>.<span class="tok-type">i32</span>(<span class="tok-constant">0</span>);
+    <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">thread</span>.<span class="tok-function">require_send</span>(&amp;<span class="tok-variable">local</span>);
+    <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">cell</span>.<span class="tok-function">set</span>(&amp;<span class="tok-variable">local</span>, <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">atomic</span>.<span class="tok-function">load</span>(<span class="tok-variable">shared</span>));
+    <span class="tok-keyword">return</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">cell</span>.<span class="tok-function">get</span>(&amp;<span class="tok-variable">local</span>);
+}
+</code></pre>
+</article></main><footer><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

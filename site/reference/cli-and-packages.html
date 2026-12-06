@@ -54,9 +54,10 @@ successful C compilation. A failed build leaves an existing output untouched, so
 callers must check the compiler's exit status before running it. Neither command
 can overwrite its source file. CLI and compilation failures return status <code>1</code> and
 diagnostics on stderr; source diagnostics use <code>path:line:column: error: message</code>.</p>
-<p>The default build backend emits C. To try the experimental core Wasm emitter on
-a freestanding Wasm32 shared-library target, pass <code>--backend direct-wasm</code>.
-See the <span>supported subset and runnable example — <code>docs/toolchain-internals.md</code></span>.</p>
+<p>The default build backend emits C. To use the experimental core Wasm emitter on
+a <code>wasm32-freestanding</code> or <code>wasm64-freestanding</code> target, pass <code>--backend
+direct-wasm</code> (add <code>--emit-object</code> to emit a relocatable Wasm <code>.o</code> object). See
+the <a href="toolchain-internals.html#experimental-direct-wasm-backend">supported subset and runnable example</a>.</p>
 <h2 id="command-overview">Command overview</h2>
 <table>
 <thead>
@@ -70,17 +71,17 @@ See the <span>supported subset and runnable example — <code>docs/toolchain-int
 <tr>
 <td><code>zeo init [DIRECTORY]</code></td>
 <td>Scaffold a default executable project or WASI component (<code>--template wasi-command\|wasi-http-command</code>)</td>
-<td>—</td>
+<td>â€”</td>
 </tr>
 <tr>
 <td><code>zeo check</code></td>
 <td>Typecheck, check ownership/lifetimes, and validate modules</td>
-<td>—</td>
+<td>â€”</td>
 </tr>
 <tr>
 <td><code>zeo lint</code> / <code>zeo fmt</code></td>
 <td>Run lint checks or format <code>.zeo</code> source files</td>
-<td>—</td>
+<td>â€”</td>
 </tr>
 <tr>
 <td><code>zeo test</code></td>
@@ -105,22 +106,22 @@ See the <span>supported subset and runnable example — <code>docs/toolchain-int
 <tr>
 <td><code>zeo lock</code> / <code>zeo fetch</code></td>
 <td>Resolve and cache locked source package dependencies</td>
-<td>—</td>
+<td>â€”</td>
 </tr>
 <tr>
 <td><code>zeo setup wasm</code> / <code>zeo doctor wasm</code></td>
 <td>Install or inspect WASI 0.3 component tooling</td>
-<td>—</td>
+<td>â€”</td>
 </tr>
 <tr>
 <td><code>zeo component inspect</code></td>
 <td>Inspect a built WASI component's imports, exports, and worlds</td>
-<td>—</td>
+<td>â€”</td>
 </tr>
 <tr>
 <td><code>zeo env powershell</code></td>
 <td>Print PowerShell environment commands for the MSVC x64 toolchain</td>
-<td>—</td>
+<td>â€”</td>
 </tr>
 </tbody>
 </table>
@@ -133,6 +134,11 @@ with an imported <code>app.math</code> module and console output, a compatible v
 <code>package.lock</code>; commit that lockfile and use <code>--locked</code> for reproducible builds.
 The destination must be new or empty; initialization never overwrites existing
 files. A C11 toolchain is still required for <code>zeo build</code>.</p>
+<p>On Apple Silicon macOS, install the Xcode Command Line Tools to provide
+Apple Clang. The native template pins <code>zeo-std</code> 0.2.7 for its macOS arm64
+libuv archive. Fetch it with <code>zeo fetch</code>. Windows and Linux continue to use the
+published 0.2.6 pin. This macOS workflow covers native executables. The strict
+floating-point backend remains limited to x86-64 and Wasm.</p>
 <ul>
 <li><code>zeo check package.toml</code> typechecks every manifest target without a C compiler
   or an executable output (<code>--target NAME</code> checks one target).</li>
@@ -415,11 +421,11 @@ before loading imports.</p>
 It adds <code>native-sources</code> for hosts or <code>wasi-sources</code> for Wasm targets.
 <code>[c].sources</code> also selects host C files and supports package include directories,
 macro definitions, a C language standard, and host-specific settings.
-See <span>Build a C-backed package — <code>docs/c-interop.md</code></span>.
+See <a href="c-interop.html#build-a-c-backed-package">Build a C-backed package</a>.
 <code>common-sources</code> and <code>native-sources</code> continue to use Zeo's strict C11 settings.
 <code>wasi-sources</code> also accepts C++20 files with a <code>.cc</code>, <code>.cpp</code>, or <code>.cxx</code> extension.
 For a freestanding mixed build, see
-<span>incremental builds with C and C++ dependencies — <code>docs/toolchain-internals.md</code></span>.
+<a href="toolchain-internals.html#incremental-builds-with-c-and-c-dependencies">incremental builds with C and C++ dependencies</a>.
 Sources cannot appear in both the common
 and target-specific lists. A package with host native code must declare a WASI
 backend before a component can depend on it. Each source retains its original
@@ -459,11 +465,16 @@ inputs in dependency order:</p>
 <span class="tok-property">link-inputs</span> = [<span class="tok-string">"</span><span class="tok-string">src/native/windows/shim.lib</span><span class="tok-string">"</span>]
 <span class="tok-namespace">[</span><span class="tok-namespace">native-assets</span>.<span class="tok-namespace">linux-x64</span><span class="tok-namespace">]</span>
 <span class="tok-property">link-inputs</span> = [<span class="tok-string">"</span><span class="tok-string">src/native/linux/libshim.a</span><span class="tok-string">"</span>]
+<span class="tok-namespace">[</span><span class="tok-namespace">native-assets</span>.<span class="tok-namespace">macos-arm64</span><span class="tok-namespace">]</span>
+<span class="tok-property">link-inputs</span> = [<span class="tok-string">"</span><span class="tok-string">src/native/macos-arm64/libshim.a</span><span class="tok-string">"</span>]
 </code></pre>
 <p>The selected inputs propagate through dependencies into ordinary <code>build</code>, <code>run</code>,
 and <code>test</code> commands. Published package locks cover their exact bytes; missing
 host entries and changed assets fail before linking. The source archive can
-include the recipes used to produce these assets.</p>
+include the recipes used to produce these assets.
+Use <code>.obj</code> or <code>.lib</code> for Windows x64 and <code>.o</code> or <code>.a</code> for Linux x64 and
+macOS arm64. Apple Clang produces thin Mach-O relocatable objects for
+<code>macos-arm64</code> link inputs.</p>
 <p>Logical identities include the published source/name/version or the editable
 package's name and relative source relationship. Content hashes remain separate:
 ordinary editable source changes require no lock update and preserve declaration
@@ -482,8 +493,8 @@ Duplicate and visibility errors retain their earlier declarations.</p>
 <code>diagnostics</code> array. Human-readable output is the default; both formats use the
 same diagnostic records. With JSON diagnostics, <code>--explain</code> writes build reasons
 to stdout so stderr remains valid JSON. Successful commands produce no diagnostic
-object. Source syntax, resolution, and type errors use <code>E0001</code>, <code>E0201</code>–<code>E0203</code>,
-and <code>E0301</code>–<code>E0302</code>; setup, filesystem, configuration, and foreign compiler errors
+object. Source syntax, resolution, and type errors use <code>E0001</code>, <code>E0201</code>â€“<code>E0203</code>,
+and <code>E0301</code>â€“<code>E0302</code>; setup, filesystem, configuration, and foreign compiler errors
 use <code>E9000</code> and retain their original details.</p>
 <p>Each source range has a path, zero-based UTF-8 <code>byte_start</code>/<code>byte_end</code> (end
 exclusive), one-based Unicode-scalar line/column positions, and rendered snippet

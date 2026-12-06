@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thread-transfer permissions · Zeo</title><link rel="icon" type="image/svg+xml" href="../zeo-mark.svg"><link rel="stylesheet" href="../style.css"></head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><div class="bar"><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a>
+<nav aria-label="Main navigation"><a href="../index.html#features">Features</a><a href="../start.html">Documentation</a><a href="../values.html">Core values</a></nav></div></header>
+<main class="docs" id="main"><aside><p class="mono">Documentation</p>
+<a href="../start.html">Getting started</a>
+<a href="../tour.html">Syntax tour</a>
+<a href="../features.html">Language features</a>
+<a href="../values.html">Core values</a></aside><article class="reference">
+<h1 id="thread-transfer-permissions">Thread-transfer permissions</h1>
+<p>Zeo derives two built-in properties. Transfer permission (<code>Send</code>) allows moving
+a value to another thread. Shared-access permission (<code>Sync</code>) allows concurrent
+access through shared references. They are compiler safety properties, not
+ordinary interfaces that application code can implement to bypass checking.</p>
+<p><code>std.thread.require_send(&amp;value)</code> and <code>std.thread.require_sync(&amp;value)</code> assert these
+properties during checking. They evaluate their argument once and produce no
+runtime synchronization. They do not schedule work or make a value thread-safe.
+Unsafe blocks do not disable these checks or ordinary aliasing checks.</p>
+<table>
+<thead>
+<tr>
+<th>Value</th>
+<th>Derivation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Scalars</td>
+<td>Transfer and shared access</td>
+</tr>
+<tr>
+<td>Records, tuples, arrays, enums</td>
+<td>Every stored member must permit the operation</td>
+</tr>
+<tr>
+<td>Shared reference <code>&amp;T</code></td>
+<td>Requires shared-access permission for <code>T</code></td>
+</tr>
+<tr>
+<td>Exclusive reference <code>&amp;mut T</code></td>
+<td>Transfer requires transfer permission for <code>T</code>; shared access requires shared-access permission for <code>T</code></td>
+</tr>
+<tr>
+<td>Closure</td>
+<td>Capture permissions and a transferable result</td>
+</tr>
+<tr>
+<td>Unstarted async task</td>
+<td>Capture permissions plus transferable results and frame values</td>
+</tr>
+</tbody>
+</table>
+<p>Declare <code>local struct Handle { ... }</code> or <code>local resource struct Handle { ... }</code>
+to prohibit transfer and concurrent sharing even when fields are plain scalars.
+This is useful for thread-affine foreign handles. The restriction propagates
+through containing values. Local-only construction, calls, and async execution
+remain available. Resource cleanup obligations are independent of these traits.</p>
+<p>Cancellation sources permit ownership transfer, but cannot be shared concurrently.
+Their borrowed tokens are local because signaling is non-atomic.
+<code>AtomicI32</code> permits transfer and concurrent sharing; <code>CellI32</code> permits transfer
+but not sharing. See <a href="interior-mutability.html">the primitive contracts</a>.
+The <code>std.sync</code> primitives enforce thread permissions and explicit cleanup:</p>
+<ul>
+<li><code>Mutex&lt;T&gt;</code>, <code>RwLock&lt;T&gt;</code>, and <code>Arc&lt;T&gt;</code> own their inner value and require explicit cleanup via <code>std.sync.into_inner</code> / <code>std.sync.destroy</code> (locks) or <code>std.sync.arc_release</code> / <code>std.sync.arc_drop</code> (<code>Arc&lt;T&gt;</code>).</li>
+<li><code>SpinLock&lt;T&gt;</code> (<code>std.sync.spinlock(value)</code>) is a freestanding-compatible, atomic-backed spinlock with <code>O(1)</code> <code>.bss</code> static zero-initialization and no OS or heap dependency (requiring lock-free 32-bit atomics or <code>--single-threaded</code>). It requires explicit <code>std.sync.into_inner</code> only when <code>T</code> owns resources, and traps on recursive lock acquisition in single-threaded targets.</li>
+<li><code>Mutex&lt;T&gt;</code> and <code>SpinLock&lt;T&gt;</code> permit <code>Send</code> and <code>Sync</code> whenever <code>T</code> is <code>Send</code>; <code>RwLock&lt;T&gt;</code> requires <code>T</code> to be both <code>Send</code> and <code>Sync</code> when shared; <code>Arc&lt;T&gt;</code> always requires <code>T</code> to be both <code>Send</code> and <code>Sync</code>.</li>
+<li>Locking returns borrow-tracked guards (<code>MutexGuard&lt;T&gt;</code>, <code>RwReadGuard&lt;T&gt;</code>, <code>RwWriteGuard&lt;T&gt;</code>, <code>SpinGuard&lt;T&gt;</code>) with <code>guard_get</code> (<code>&amp;T</code>), <code>guard_get_mut</code> (<code>&amp;mut T</code>), <code>try_lock</code> / <code>try_read_lock</code> / <code>try_write_lock</code> (<code>Option&lt;Guard&gt;</code>), <code>unlock(move guard)</code>, and <code>cond_wait</code> / <code>cond_wait_timeout(&amp;cv, &amp;mut guard, timeout_ms)</code>. Guards are linear, thread-affine (<code>!Send</code>, <code>!Sync</code>), and cannot be leaked.</li>
+<li><code>std.sync.spawn(closure)</code> spawns a zero-argument transferable closure returning <code>JoinHandle&lt;R&gt;</code> (no borrowed captures); <code>std.sync.spawn_scoped(closure)</code> returns a borrow-bearing <code>ScopedThread&lt;R&gt;</code> that may capture stack references (<code>!Sync</code> borrows such as <code>&amp;CellI32</code> or <code>&amp;Local</code> remain rejected) and must be joined via <code>std.sync.join(move handle)</code> before its borrowed storage ends or is destroyed.</li>
+</ul>
+<p>The other initial primitive contracts conservatively keep cancellation tokens,
+raw pointers, C callbacks, byte allocators/regions/slices, region owners, erased
+views, and started task handles local. A raw pointer alone proves neither the
+pointed-to storage's lifetime nor its synchronization contract. Reviewed atomic
+and executor primitives can add specific contracts; there is no arbitrary user
+annotation for asserting an unsafe transfer promise in this slice.</p>
+<h2 id="async-promises-and-dependencies">Async promises and dependencies</h2>
+<p><code>pub portable async fn work(...) -&gt; ...</code> promises that the resulting task permits
+thread transfer. The compiler checks the function's captures, result, all retained
+frame locals and temporaries, and nested tasks. A body edit introducing an affine
+value fails at this declaration even if no current caller schedules the task.
+The modifier also works on module-visible or private async functions. Ordinary
+async functions publish their inferred permission without making a promise.</p>
+<p>The initial frame lowering retains all locals and temporaries, so inference is
+conservative: it does not prove that an affine temporary dies before suspension.
+Permission does not permit moving an active frame's address; stable storage and
+executor ownership rules still apply. The current public started handle remains
+local even if its unstarted task is portable.</p>
+<p>The checked artifact records inferred task permissions. Any source change
+currently rechecks the project; changed inferred permissions therefore recheck
+dependent uses across compiler restarts. <code>--explain</code> reports observed permission
+changes. C generation and object reuse remain separate: adding <code>local</code> to a
+record changes its permission metadata without changing its C layout or name.
+An unaffected local execution can reuse identical C and native objects after the
+safety recheck. Fine-grained per-caller checking remains an optimization target.</p>
+<p><a href="transfer.html">The transfer example</a> checks ordinary data and a
+portable task before executing it in caller storage.</p>
+</article></main><footer><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

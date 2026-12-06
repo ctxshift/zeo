@@ -151,7 +151,7 @@ magnitudes, avoiding double rounding through <code>f64</code> and invalid C nume
 <p>Logical integer width controls the value range, overflow and shift checks,
 independently of storage size. Widths through 64 use a suitable native C carrier;
 65–128-bit values use two 64-bit limbs with portable helpers, including long
-division. No C <code>__int128</code> extension is required. An <code>i7</code> is not implicitly packed into seven storage bits; layout attributes like <code>repr(C, packed)</code> and <code>repr(C, align(N))</code> control C ABI struct packing and alignment (see the <span>C interoperability guide — <code>docs/c-interop.md</code></span>), while arbitrary packed bitfields remain later work.</p>
+division. No C <code>__int128</code> extension is required. An <code>i7</code> is not implicitly packed into seven storage bits; layout attributes like <code>repr(C, packed)</code> and <code>repr(C, align(N))</code> control C ABI struct packing and alignment (see the <a href="c-interop.html">C interoperability guide</a>), while arbitrary packed bitfields remain later work.</p>
 <p><code>isize</code> and <code>usize</code> are distinct from fixed-width types. The current host build
 supports the host's index width and validates it against C <code>uintptr_t</code> with a
 static assertion. A different C target pointer width fails explicitly; selecting
@@ -270,7 +270,7 @@ fallback. Initialization after a match uses only arms that continue there.
 <code>Some</code> can infer <code>T</code> from its argument; <code>None</code> requires context. Nested options,
 record/array payloads, and copies through function boundaries are supported.
 A visible declaration or module alias named <code>Option</code> shadows the bootstrap
-name. <code>Option</code>, <code>struct</code>, <code>enum</code>, and tuples can hold borrow-bearing <code>Slice</code>, <code>SliceMut</code>, and <code>Text</code> values (raw <code>&amp;T</code>/<code>&amp;mut T</code> fields remain restricted);
+name. <code>Option</code>, <code>struct</code>, <code>enum</code>, and tuples can hold borrow-bearing <code>Slice&lt;T&gt;</code>, <code>SliceMut&lt;T&gt;</code>, and <code>Text</code> values (with bare <code>Slice</code> and <code>SliceMut</code> as shorthand for <code>u8</code> slices; raw <code>&amp;T</code>/<code>&amp;mut T</code> fields remain restricted);
 resource payloads follow the explicit ownership rules below.</p>
 <p>Lowering uses a tag and a C union with naturally aligned payloads. No native tag
 encoding or C ABI is promised. Match selection remains ordinary program control
@@ -400,12 +400,13 @@ later loop iterations. Until then, conflicting reads, writes, and owner releases
 are rejected. Static fields and array indices can be borrowed independently;
 dynamic indices conservatively overlap the entire indexed storage. A parent
 exclusive reference remains unavailable while a conflicting child is live.</p>
-<p>Zeo supports references in parameters, returns, and <code>const</code> or <code>var</code> locals (including rebinding <code>var</code> references and <code>Slice</code>/<code>SliceMut</code>/<code>Text</code> views across branches and loops with escape and conflict checks). <code>Option</code>, <code>struct</code>, <code>enum</code>, and tuples can store <code>Slice</code>, <code>SliceMut</code>, and <code>Text</code> borrows. <code>Option</code>, <code>Result</code>, and tuple enum variants also accept <code>&amp;T</code> and <code>&amp;mut T</code> payloads. Direct storage of references in other aggregates and nested reference types remain unsupported. Assignment through a reference currently accepts plain values; replacing resource owners or pending Results requires a future explicit replacement operation.</p>
+<p>Zeo supports references in parameters, returns, and <code>const</code> or <code>var</code> locals (including rebinding <code>var</code> references and <code>Slice&lt;T&gt;</code>/<code>SliceMut&lt;T&gt;</code>/<code>Text</code> views across branches and loops with escape and conflict checks). <code>Option</code>, <code>struct</code>, <code>enum</code>, and tuples can store <code>Slice&lt;T&gt;</code>, <code>SliceMut&lt;T&gt;</code>, and <code>Text</code> borrows. <code>Option</code>, <code>Result</code>, and tuple enum variants also accept <code>&amp;T</code> and <code>&amp;mut T</code> payloads. Unsafe boundaries can promote typed raw pointers via scoped (<code>borrow_raw</code>, <code>borrow_raw_mut</code>) and lease-bound (<code>ref_from_raw</code>, <code>mut_from_raw</code>) checked borrows while preserving ownership tracking. Direct storage of references in other aggregates and nested reference types remain unsupported. Assignment through a reference currently accepts plain values; replacing resource owners or pending Results requires a future explicit replacement operation.</p>
 <h2 id="memory-and-typed-regions">Memory and typed regions</h2>
 <p>For explicit byte allocators (<code>FixedAllocator</code> and hosted heap allocation),
-<code>VectorStorage&lt;T&gt;</code>, <code>Slice</code>/<code>SliceMut</code>, <code>UninitBuffer</code>/<code>RawPointer</code>, scoped
-byte arenas (<code>Arena</code>/<code>Region</code>), and typed resource region slots (<code>OwnerArena</code>,
-<code>OwnerRegion</code>, <code>RegionOwner</code>), see
+<code>VectorStorage&lt;T&gt;</code>, generic typed slices <code>Slice&lt;T&gt;</code>/<code>SliceMut&lt;T&gt;</code> with
+<code>split_at</code>/<code>split_at_mut</code>, <code>UninitBuffer</code>/<code>RawPointer</code>, scoped/lease-bound raw
+borrows, scoped byte arenas (<code>Arena</code>/<code>Region</code>), and typed resource region slots
+(<code>OwnerArena</code>, <code>OwnerRegion</code>, <code>RegionOwner</code>), see
 <a href="memory-and-regions.html">Memory, Byte Buffers, and Typed Regions</a>.</p>
 <h2 id="utf-8-text-and-owned-strings">UTF-8 text and owned strings</h2>
 <p><code>std.text.validate</code> creates a borrowed <code>Text</code> view from bytes with a typed validation
@@ -418,7 +419,7 @@ allocation failures remain active with runtime checks off.</p>
 <h2 id="concurrency-and-synchronization">Concurrency and synchronization</h2>
 <p><code>std.sync</code> provides explicit-cleanup OS/single-threaded synchronization and typed
 thread handles, checked by Zeo's <code>Send</code>/<code>Sync</code> rules in
-<span>Thread-transfer permissions — <code>docs/thread-permissions.md</code></span>:</p>
+<a href="thread-permissions.html">Thread-transfer permissions</a>:</p>
 <ul>
 <li>Typed locks and guards: <code>std.sync.mutex(value)</code> (<code>Mutex&lt;T&gt;</code>) and
   <code>std.sync.rwlock(value)</code> (<code>RwLock&lt;T&gt;</code>) alongside bare <code>Mutex</code>/<code>RwLock</code>, with
@@ -435,6 +436,12 @@ thread handles, checked by Zeo's <code>Send</code>/<code>Sync</code> rules in
   captures; stores cleanly in containers for persistent worker pools) and
   <code>std.sync.spawn_scoped(closure) -&gt; ScopedThread&lt;R&gt;</code> (borrows stack storage until
   <code>std.sync.join(move handle)</code>).</li>
+<li>Freestanding spinlocks and atomics: <code>SpinLock&lt;T&gt;</code> (<code>std.sync.spinlock(value)</code>,
+  lowering all-zero initializers in <code>O(1)</code> <code>.bss</code> static storage without OS or
+  heap dependencies) and lock-free scalar cells (<code>AtomicBool</code>, <code>AtomicI32</code>,
+  <code>AtomicU32</code>, <code>AtomicUsize</code>, <code>AtomicI64</code>, <code>AtomicU64</code>). See
+  <a href="interior-mutability.html">Atomics and interior mutability</a> and
+  <a href="static-storage.html">Static storage</a>.</li>
 </ul>
 <h2 id="future-self-hosting">Future self-hosting</h2>
 <p>Zeo is intended eventually to compile a compiler written in Zeo; the Rust

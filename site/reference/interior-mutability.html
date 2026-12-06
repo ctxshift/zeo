@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Atomics and interior mutability · Zeo</title><link rel="icon" type="image/svg+xml" href="../zeo-mark.svg"><link rel="stylesheet" href="../style.css"></head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><div class="bar"><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a>
+<nav aria-label="Main navigation"><a href="../index.html#features">Features</a><a href="../start.html">Documentation</a><a href="../values.html">Core values</a></nav></div></header>
+<main class="docs" id="main"><aside><p class="mono">Documentation</p>
+<a href="../start.html">Getting started</a>
+<a href="../tour.html">Syntax tour</a>
+<a href="../features.html">Language features</a>
+<a href="../values.html">Core values</a></aside><article class="reference">
+<h1 id="atomics-and-interior-mutability">Atomics and interior mutability</h1>
+<p>The bootstrap APIs expose two opaque, move-only scalar cells. Both permit moving
+their owned storage when no borrow is live, require no heap or cleanup, and hide
+their fields. Containing records, tuples, arrays, enums, and closures also require
+explicit moves. This prevents an ordinary struct copy from reading atomic storage
+while another thread updates it. Read the contained integer through the API.</p>
+<table>
+<thead>
+<tr>
+<th>API</th>
+<th>Operations</th>
+<th>Permissions</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>std.atomic.bool(value)</code> → <code>AtomicBool</code></td>
+<td><code>load</code>, <code>store</code>, <code>compare_exchange</code>, <code>compare_exchange_weak</code> (optional <code>Ordering</code> arguments)</td>
+<td>Transfer and concurrent shared access</td>
+</tr>
+<tr>
+<td><code>std.atomic.i32(value)</code> → <code>AtomicI32</code></td>
+<td><code>load</code>, <code>store</code>, <code>wrapping_fetch_add</code>, <code>compare_exchange</code>, <code>compare_exchange_weak</code></td>
+<td>Transfer and concurrent shared access</td>
+</tr>
+<tr>
+<td><code>std.atomic.u32(value)</code> → <code>AtomicU32</code></td>
+<td><code>load</code>, <code>store</code>, <code>wrapping_fetch_add</code>, <code>compare_exchange</code>, <code>compare_exchange_weak</code></td>
+<td>Transfer and concurrent shared access</td>
+</tr>
+<tr>
+<td><code>std.atomic.usize(value)</code> → <code>AtomicUsize</code></td>
+<td><code>load</code>, <code>store</code>, <code>wrapping_fetch_add</code>, <code>compare_exchange</code>, <code>compare_exchange_weak</code></td>
+<td>Transfer and concurrent shared access</td>
+</tr>
+<tr>
+<td><code>std.atomic.i64(value)</code> → <code>AtomicI64</code></td>
+<td><code>load</code>, <code>store</code>, <code>wrapping_fetch_add</code>, <code>compare_exchange</code>, <code>compare_exchange_weak</code></td>
+<td>Transfer and concurrent shared access</td>
+</tr>
+<tr>
+<td><code>std.atomic.u64(value)</code> → <code>AtomicU64</code></td>
+<td><code>load</code>, <code>store</code>, <code>wrapping_fetch_add</code>, <code>compare_exchange</code>, <code>compare_exchange_weak</code></td>
+<td>Transfer and concurrent shared access</td>
+</tr>
+<tr>
+<td><code>std.cell.i32(value)</code> → <code>CellI32</code></td>
+<td><code>std.cell.get(&amp;cell)</code>, <code>std.cell.set(&amp;cell, value)</code></td>
+<td>Transfer ownership; no concurrent sharing</td>
+</tr>
+</tbody>
+</table>
+<p><code>wrapping_fetch_add</code> returns the previous value and explicitly wraps modulo 2ʷ for
+integer atomics (not supported on <code>AtomicBool</code>). Atomic operations accept optional
+<code>Ordering</code> arguments (defaulting to <code>Ordering.SeqCst</code>). A cell's shared reference
+permits these audited operations only. It does not permit ordinary field mutation,
+conflicting exclusive borrows, or moving storage that is still borrowed. Unsafe blocks
+retain those unrelated checks.</p>
+<p><code>CellI32</code> uses ordinary local integer access and must not be shared across threads.
+Its copied integer results carry no borrow. Atomic primitives use native atomic
+operations when multithreaded (or plain non-atomic operations under <code>--single-threaded</code>);
+disabling implicit runtime checks does not remove synchronization or change explicit
+wrapping semantics.</p>
+<h2 id="target-capabilities-and-runtime-contracts">Target capabilities and runtime contracts</h2>
+<p><code>--target-atomics none|32</code> declares whether lock-free 32-bit atomics are available.
+The default is <code>32</code> on x86, x86-64, and AArch64 compiler hosts, and <code>none</code> elsewhere.
+This is separate from <code>--target-pointer-bits</code>. Cross-target emission must supply
+the correct declaration; it does not select or validate an entire target ABI.
+Missing capabilities and unsupported widths produce Zeo diagnostics. Programs
+using only local cells emit no atomic runtime. No OS, scheduler, or heap is added.</p>
+<p>The C backend additionally rejects a target without its required native support:</p>
+<ul>
+<li>MSVC x86/x64/ARM64 uses aligned 32-bit <code>long</code> storage and fenced Interlocked
+  intrinsics. Load uses compare-exchange without changing the value; store uses
+  exchange. <a href="https://learn.microsoft.com/en-us/cpp/intrinsics/interlockedcompareexchange-intrinsic-functions?view=msvc-170">Microsoft intrinsic contracts</a></li>
+<li>GCC/Clang uses unsigned 32-bit storage with <code>__ATOMIC_SEQ_CST</code> operations and a
+  compile-time <code>__atomic_always_lock_free</code> assertion. Signed results preserve the
+  bits with <code>memcpy</code>. <a href="https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html">GCC atomic contracts</a></li>
+</ul>
+<p>There is no runtime mutex, global lock table, <code>libatomic</code> fallback, or emulation
+claim for unsupported microcontrollers. Ordinary creation/movement is legal only
+under exclusive storage ownership. Every concurrent access must use the atomic
+API. The internal casts remove a C reference's const qualification because the
+underlying Zeo cell storage is physically mutable; they do not make arbitrary
+immutable C objects mutable. Foreign code remains responsible for its unsafe
+contracts and cannot use plain loads or stores concurrently with these atomics.</p>
+<p><a href="atomics.html">The example</a> shares an atomic counter locally and copies
+its loaded integer into a local cell. Actual worker execution is a separate API.</p>
+</article></main><footer><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

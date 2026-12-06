@@ -58,13 +58,24 @@ produces an exclusive, non-copy <code>SliceMut</code>. Index with <code>usize</c
 returns <code>usize</code>. Bounds checks follow <code>--runtime-checks</code>. An unchecked out-of-range
 access violates the programmer's preconditions. A slice keeps its buffer live,
 and a buffer keeps its allocator live even after its last ordinary read.
-Valid <code>Slice</code>, <code>SliceMut</code>, and <code>Text</code> values have non-null data pointers,
-including when their length is zero. Empty views allow zero-byte reads or
-writes at their raw pointers.</p>
-<p>An exclusive slice can be passed to helpers through sequential <code>&amp;mut SliceMut</code>
-reborrows, including from a <code>const</code> slice binding. The checker rejects
-overlapping mutable reborrows and mutation through a shared <code>&amp;SliceMut</code>.
-Helpers can express these relationships as <code>Buffer&lt;'a&gt;</code> and <code>Slice&lt;'a&gt;</code>:</p>
+Valid <code>Slice&lt;T&gt;</code>, <code>SliceMut&lt;T&gt;</code>, and <code>Text</code> values have non-null,
+element-aligned data pointers, including when their length is zero. Bare
+<code>Slice</code> and <code>SliceMut</code> are shorthand for <code>Slice&lt;u8&gt;</code> and <code>SliceMut&lt;u8&gt;</code>. Empty
+views allow zero-element reads or writes at their raw pointers.</p>
+<p>An exclusive slice can be passed to helpers through sequential <code>&amp;mut SliceMut&lt;T&gt;</code>
+reborrows (or <code>std.mem.slice_as_mut(&amp;mut slice)</code> /
+<code>std.mem.slice_as_const(&amp;slice)</code>), including from a <code>const</code> slice binding.
+Arrays can be viewed directly as slices via <code>std.mem.slice_from_array(&amp;array)</code>
+and <code>std.mem.slice_mut_from_array(&amp;mut array)</code>, and <code>std.mem.split_at</code> /
+<code>std.mem.split_at_mut</code> split a slice at an element index into <code>(left, right)</code>
+disjoint halves that can be mutated or borrowed simultaneously. Both
+<code>split_at</code>, <code>split_at_mut</code>, <code>subslice</code>, and <code>subslice_mut</code> enforce bounds in
+every build profile. <code>std.mem.copy</code> and <code>std.mem.fill</code> operate on typed slices
+for plain copyable elements, while <code>ascii_prefix_len</code>, <code>find_byte</code>,
+<code>find_any_byte*</code>, <code>index_of</code>, <code>cmp</code>, and <code>slices_equal</code> operate on byte slices.
+The checker rejects overlapping mutable reborrows and mutation through a shared
+<code>&amp;SliceMut&lt;T&gt;</code>. Helpers can express these relationships as <code>Buffer&lt;'a&gt;</code> and
+<code>Slice&lt;'a, T&gt;</code>:</p>
 <pre><code class="language-zeo"><span class="tok-keyword">fn</span> <span class="tok-function">allocate</span>&lt;'a&gt;(allocator: &amp;'a <span class="tok-keyword">mut</span> <span class="tok-type">FixedAllocator</span>)
     -&gt; <span class="tok-type">Result</span>&lt;<span class="tok-type">Buffer</span>&lt;'a&gt;, <span class="tok-type">AllocError</span>&gt; {
     <span class="tok-keyword">return</span> <span class="tok-namespace">std</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">allocate</span>(&amp;<span class="tok-keyword">mut</span> *allocator, <span class="tok-constant">16</span>, <span class="tok-constant">0</span>);
@@ -79,7 +90,7 @@ an in-range address. Reads additionally require initialized bytes.
 and returns a <code>Buffer</code>. The assertion performs no initialization or validation.
 Raw pointers carry no checked lifetime; auditing raw accesses remains the
 caller's responsibility. These unsafe requirements remain with checks off.</p>
-<p>Current limits: byte storage only, initialized bindings for memory capabilities, and no raw <code>&amp;T</code>/<code>&amp;mut T</code> fields inside aggregates. Local <code>var</code> rebinding of <code>Slice</code>, <code>SliceMut</code>, and <code>Text</code> views is supported, and <code>Option</code>, <code>struct</code>, <code>enum</code>, and tuples can store <code>Slice</code>, <code>SliceMut</code>, and <code>Text</code> values. Compound memory types at function boundaries use one common lifetime. Buffers contain
+<p>Current limits: initialized bindings for memory capabilities and no raw <code>&amp;T</code>/<code>&amp;mut T</code> fields inside aggregates. <code>Allocator</code>, <code>Buffer</code>, <code>UninitBuffer</code>, <code>Arena</code>, and <code>Region</code> remain byte-oriented; <code>Slice&lt;T&gt;</code>, <code>SliceMut&lt;T&gt;</code>, <code>slice_from_array</code>, and <code>slice_mut_from_array</code> support any typed element value. Local <code>var</code> rebinding of <code>Slice&lt;T&gt;</code>, <code>SliceMut&lt;T&gt;</code>, and <code>Text</code> views is supported, and <code>Option</code>, <code>struct</code>, <code>enum</code>, and tuples can store <code>Slice&lt;T&gt;</code>, <code>SliceMut&lt;T&gt;</code>, and <code>Text</code> values. Compound memory types at function boundaries use one common lifetime. Buffers contain
 allocator/data pointers and a length; slices
 contain a data pointer and length, without per-allocation headers. On MSVC the
 allocation helper remains out of line to avoid an observed MSVC 19.44 <code>/O2</code>
@@ -93,12 +104,42 @@ The normal borrow rules keep the owner live and prevent conflicting access
 while a lease is live. A foreign wrapper must still enforce the foreign API's
 retention and aliasing contract.</p>
 <p><code>unsafe intrinsic.mem.slice_from_raw(lease, data, len)</code> constructs a
-read-only <code>Slice&lt;'a&gt;</code> whose lifetime comes from the shared <code>Lease&lt;'a&gt;</code>.
-The caller must ensure that <code>data</code> addresses <code>len</code> initialized, readable
-bytes for the entire borrow and that foreign code respects shared access.
-A zero length produces a non-null empty slice even when the pointer is null.
-With runtime checks enabled, a null pointer with a positive length traps at
-construction.</p>
+read-only <code>Slice&lt;'a, T&gt;</code> (<code>Slice&lt;'a&gt;</code> when <code>data</code> is <code>RawPointer</code>, or
+<code>Slice&lt;'a, T&gt;</code> when <code>data</code> is <code>RawPtr&lt;T&gt;</code>) whose lifetime comes from the shared
+<code>Lease&lt;'a&gt;</code>. Similarly, <code>unsafe intrinsic.mem.slice_mut_from_raw(lease_mut,
+data, len)</code> constructs an exclusive <code>SliceMut&lt;'a, T&gt;</code> tied to a <code>LeaseMut&lt;'a&gt;</code>.
+<code>unsafe intrinsic.mem.borrow_slice_raw(data, len)</code> and
+<code>unsafe intrinsic.mem.borrow_slice_raw_mut(data, len)</code> construct frame-pinned
+<code>Slice&lt;T&gt;</code> and <code>SliceMut&lt;T&gt;</code> views for synchronous foreign buffers without an
+owner lease; they cannot be returned or stored into a caller-supplied lifetime
+parameter.</p>
+<p>For all four raw slice constructors, the caller must ensure that <code>data</code>
+addresses <code>len</code> valid elements (initialized for reads, writable and
+non-aliasing for <code>SliceMut&lt;T&gt;</code>) for the entire borrow and that foreign code
+respects the shared or exclusive contract. A zero length produces a non-null,
+element-aligned empty slice even when <code>data</code> is null. With runtime checks
+enabled, a positive length with a null pointer, unaligned address, element
+count exceeding the target's signed offset space (<code>PTRDIFF_MAX / sizeof(T)</code>),
+or address-space wraparound traps at construction.</p>
+<p>For typed <code>RawPtr&lt;T&gt;</code> values, four checked-reference promotion operations keep
+borrow checking active on the resulting references:</p>
+<ul>
+<li><code>unsafe intrinsic.mem.ref_from_raw(lease, pointer)</code> returns <code>&amp;'a T</code> tied to a
+  shared <code>Lease&lt;'a&gt;</code>, and <code>unsafe intrinsic.mem.mut_from_raw(lease_mut, pointer)</code>
+  returns <code>&amp;'a mut T</code> tied to an exclusive <code>LeaseMut&lt;'a&gt;</code>. Both preserve
+  conservative opaque owner origin tracking so projecting fields from the
+  returned reference still prevents aliasing the leased owner.</li>
+<li><code>unsafe intrinsic.mem.borrow_raw(pointer)</code> and
+  <code>unsafe intrinsic.mem.borrow_raw_mut(pointer)</code> return <code>&amp;T</code> and <code>&amp;mut T</code>
+  pinned to the current function frame (for example at an <code>export C fn</code> boundary
+  where the foreign caller guarantees pointee validity and non-aliasing for the
+  duration of the call). Frame-pinned references can be passed down to checked
+  helpers and reborrowed, but cannot be returned or stored into a caller-supplied
+  lifetime parameter.</li>
+</ul>
+<p>All four reference promotions require the pointee storage to remain live,
+initialized, and free of conflicting aliases for the borrow's lifetime; with
+runtime checks enabled, null or misaligned pointers trap at promotion.</p>
 <h2 id="scoped-byte-arenas">Scoped byte arenas</h2>
 <p><code>std.arena.init(&amp;mut backing)</code> borrows a caller-owned <code>[u8; N]</code> array. Start one
 session with <code>std.arena.begin(&amp;mut arena)</code>, then allocate multiple disjoint views:</p>

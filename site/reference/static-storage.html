@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Static storage · Zeo</title><link rel="icon" type="image/svg+xml" href="../zeo-mark.svg"><link rel="stylesheet" href="../style.css"></head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><div class="bar"><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a>
+<nav aria-label="Main navigation"><a href="../index.html#features">Features</a><a href="../start.html">Documentation</a><a href="../values.html">Core values</a></nav></div></header>
+<main class="docs" id="main"><aside><p class="mono">Documentation</p>
+<a href="../start.html">Getting started</a>
+<a href="../tour.html">Syntax tour</a>
+<a href="../features.html">Language features</a>
+<a href="../values.html">Core values</a></aside><article class="reference">
+<h1 id="static-storage">Static storage</h1>
+<p>Static declarations reserve program-lifetime storage with a compile-time
+initializer. They follow the ordinary module, <code>pub</code>, and <code>private</code> visibility
+rules. Local bindings can shadow their names.</p>
+<pre><code class="language-zeo"><span class="tok-keyword">use</span> <span class="tok-namespace">intrinsic</span>;
+
+<span class="tok-keyword">static</span> <span class="tok-variable">TABLE</span>: [<span class="tok-type">i32</span>; <span class="tok-constant">3</span>] = [<span class="tok-constant">20</span>, <span class="tok-constant">21</span>, <span class="tok-constant">42</span>];
+<span class="tok-keyword">pub</span> <span class="tok-keyword">static</span> <span class="tok-variable">TOTAL</span>: <span class="tok-type">AtomicI32</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">atomic</span>.<span class="tok-type">i32</span>(<span class="tok-constant">0</span>);
+<span class="tok-keyword">pub</span> <span class="tok-keyword">static</span> <span class="tok-variable">GUARDED</span>: <span class="tok-type">SpinLock</span>&lt;<span class="tok-type">u32</span>&gt; = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">sync</span>.<span class="tok-function">spinlock</span>(<span class="tok-constant">0</span>);
+<span class="tok-keyword">static</span> <span class="tok-keyword">mut</span> <span class="tok-variable">DEVICE_FLAGS</span>: <span class="tok-type">u32</span> = <span class="tok-constant">0</span>;
+</code></pre>
+<p>The compiler evaluates integer, boolean, and <code>f32</code>/<code>f64</code> float expressions,
+deterministic <code>intrinsic.num.*</code> primitives, and eligible scalar function calls using
+its bounded comptime evaluator. Structured literals, array repeats, enum
+payloads, floating literals, and atomic, cell, or <code>intrinsic.sync.spinlock</code>
+constructors can contain compile-time values. Array repeats are limited to one
+million elements; their expanded data also counts against the comptime memory limit. Reading other statics, references in initializers, native calls, allocation and execution storage are not supported in static initializers.
+All-zero initializers (including <code>SpinLock&lt;T&gt;</code> wrapping zeroed data) lower cleanly
+to <code>O(1)</code> <code>.bss</code> storage in emitted C, standalone direct-Wasm modules, and
+normal <code>wasm-ld</code>-linked Wasm binaries (where linear memory is defined or
+<code>bulk-memory</code> initialization is enabled, as in Zeo's direct-Wasm objects).
+Relocatable WebAssembly <code>.o</code> objects materialize the <code>.bss</code> segment length in
+their Data section as required by the WebAssembly linking v2 format; <code>wasm-ld</code>
+strips <code>.bss.*</code> bytes on link unless a custom link imports memory without
+<code>bulk-memory</code>.
+The emitted C uses data initializers, including brace initialization for wide
+integers. No language startup constructors or shutdown destructors run.</p>
+<p>Ordinary statics must permit concurrent shared access. Immutable plain data can
+be read or borrowed; checked shared mutation uses primitives such as
+<code>intrinsic.atomic.*</code> operations or <code>SpinLock&lt;T&gt;</code> guards (<code>lock</code>, <code>try_lock</code>, <code>guard_get</code>, <code>guard_get_mut</code>, <code>unlock</code>). A shared <code>CellI32</code>, <code>SpinLock</code> over a <code>!Send</code> type, or thread-affine record is rejected. An aggregate containing atomics or <code>SpinLock&lt;T&gt;</code> retains writable physical storage for their implementation while checked code cannot replace the aggregate or move a non-copy primitive out of it.</p>
+<p>Every direct access to <code>static mut</code> requires an <code>unsafe</code> block. Its author must
+provide synchronization and uphold aliasing across calls and threads. The checker
+still rejects conflicts with visible live borrows inside the function. Disabling
+runtime checks does not relax these compile-time rules or remove synchronization.</p>
+<p>Static resource owners and unhandled results are rejected. The entry point must
+initialize resource-bearing application state, lend or transfer it explicitly,
+and release it before returning. See <a href="static-state.html">the static-state example</a>.</p>
+<p>Borrow origins distinguish static storage from local storage. Static borrows can
+be lent to ordinary functions or caller-stored tasks without tying them to a
+local binding's scope. Function return signatures still use the existing input
+lifetime relationships; standalone <code>'static</code> return signatures and references
+stored in statics are not implemented yet.</p>
+</article></main><footer><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

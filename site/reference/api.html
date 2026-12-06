@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>api.zeo · Zeo</title><link rel="icon" type="image/svg+xml" href="../zeo-mark.svg"><link rel="stylesheet" href="../style.css"></head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><div class="bar"><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a>
+<nav aria-label="Main navigation"><a href="../index.html#features">Features</a><a href="../start.html">Documentation</a><a href="../values.html">Core values</a></nav></div></header>
+<main class="docs" id="main"><aside><p class="mono">Documentation</p>
+<a href="../start.html">Getting started</a>
+<a href="../tour.html">Syntax tour</a>
+<a href="../features.html">Language features</a>
+<a href="../values.html">Core values</a></aside><article class="reference">
+<h1>api.zeo</h1>
+<pre><code class="language-zeo"><span class="tok-keyword">use</span> <span class="tok-namespace">intrinsic</span>;
+
+<span class="tok-keyword">pub</span> <span class="tok-keyword">resource</span> <span class="tok-keyword">struct</span> <span class="tok-struct">Pending</span>&lt;'a&gt; {
+    <span class="tok-property">context</span>: <span class="tok-type">RawPointer</span>,
+    <span class="tok-property">bytes</span>: <span class="tok-type">SliceMut</span>&lt;'a&gt;,
+}
+
+<span class="tok-keyword">extern</span> C <span class="tok-keyword">fn</span> <span class="tok-function">queue_start</span>(bytes: <span class="tok-type">RawPointer</span>, complete: <span class="tok-type">Callback</span>&lt;<span class="tok-type">RawPointer</span>, <span class="tok-type">i32</span>, <span class="tok-type">void</span>&gt;, closed: <span class="tok-type">Callback</span>&lt;<span class="tok-type">RawPointer</span>, <span class="tok-type">void</span>&gt;) -&gt; <span class="tok-type">RawPointer</span>;
+<span class="tok-keyword">extern</span> C <span class="tok-keyword">fn</span> <span class="tok-function">queue_bytes</span>(context: <span class="tok-type">RawPointer</span>) -&gt; <span class="tok-type">RawPointer</span>;
+<span class="tok-keyword">extern</span> C <span class="tok-keyword">fn</span> <span class="tok-function">queue_cancel</span>(context: <span class="tok-type">RawPointer</span>) -&gt; <span class="tok-type">void</span>;
+<span class="tok-keyword">extern</span> C <span class="tok-keyword">fn</span> <span class="tok-function">queue_turn</span>(context: <span class="tok-type">RawPointer</span>) -&gt; <span class="tok-type">bool</span>;
+<span class="tok-keyword">extern</span> C <span class="tok-keyword">fn</span> <span class="tok-function">queue_destroy</span>(context: <span class="tok-type">RawPointer</span>) -&gt; <span class="tok-type">void</span>;
+
+<span class="tok-comment">//</span><span class="tok-comment"> C retains exactly one writable byte through the close callback on this thread.</span>
+<span class="tok-keyword">export</span> C <span class="tok-keyword">fn</span> <span class="tok-function">request_complete</span>(context: <span class="tok-type">RawPointer</span>, cancelled: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">void</span> {
+    <span class="tok-keyword">unsafe</span> {
+        <span class="tok-keyword">const</span> bytes = <span class="tok-function">queue_bytes</span>(context);
+        <span class="tok-keyword">if</span> cancelled == <span class="tok-constant">0</span> { <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">raw_write</span>(bytes, <span class="tok-constant">0</span>, <span class="tok-constant">40</span>); }
+        <span class="tok-keyword">else</span> { <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">raw_write</span>(bytes, <span class="tok-constant">0</span>, <span class="tok-constant">5</span>); }
+    }
+}
+
+<span class="tok-keyword">export</span> C <span class="tok-keyword">fn</span> <span class="tok-function">request_closed</span>(context: <span class="tok-type">RawPointer</span>) -&gt; <span class="tok-type">void</span> {
+    <span class="tok-keyword">unsafe</span> {
+        <span class="tok-keyword">const</span> bytes = <span class="tok-function">queue_bytes</span>(context);
+        <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">raw_write</span>(bytes, <span class="tok-constant">0</span>, <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">raw_read</span>(bytes, <span class="tok-constant">0</span>) + <span class="tok-constant">2</span>);
+    }
+}
+
+<span class="tok-keyword">pub</span> <span class="tok-keyword">fn</span> <span class="tok-function">start</span>&lt;'a&gt;(bytes: <span class="tok-type">SliceMut</span>&lt;'a&gt;) -&gt; <span class="tok-type">Option</span>&lt;<span class="tok-struct">Pending</span>&lt;'a&gt;&gt; {
+    <span class="tok-keyword">if</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">len</span>(bytes) == <span class="tok-constant">0</span> { <span class="tok-keyword">return</span> <span class="tok-type">Option</span>.<span class="tok-constant">None</span>; }
+    <span class="tok-keyword">unsafe</span> {
+        <span class="tok-keyword">const</span> ctx = <span class="tok-function">queue_start</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">raw_slice_mut</span>(&amp;bytes),
+            <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">ffi</span>.<span class="tok-function">callback</span>(request_complete), <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">ffi</span>.<span class="tok-function">callback</span>(request_closed));
+        <span class="tok-keyword">if</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">raw_addr</span>(ctx) == <span class="tok-constant">0</span> { <span class="tok-keyword">return</span> <span class="tok-type">Option</span>.<span class="tok-constant">None</span>; }
+        <span class="tok-keyword">return</span> <span class="tok-type">Option</span>.<span class="tok-constant">Some</span>(<span class="tok-struct">Pending</span>::&lt;'a&gt; { context: ctx, bytes: <span class="tok-keyword">move</span> bytes });
+    }
+}
+
+<span class="tok-keyword">pub</span> <span class="tok-keyword">fn</span> <span class="tok-function">cancel</span>(request: &amp;<span class="tok-keyword">mut</span> <span class="tok-struct">Pending</span>) -&gt; <span class="tok-type">void</span> {
+    <span class="tok-keyword">unsafe</span> { <span class="tok-function">queue_cancel</span>((*request).context); }
+}
+
+<span class="tok-keyword">pub</span> <span class="tok-keyword">fn</span> <span class="tok-function">turn</span>(request: &amp;<span class="tok-keyword">mut</span> <span class="tok-struct">Pending</span>) -&gt; <span class="tok-type">bool</span> {
+    <span class="tok-keyword">unsafe</span> { <span class="tok-keyword">return</span> <span class="tok-function">queue_turn</span>((*request).context); }
+}
+
+<span class="tok-keyword">pub</span> <span class="tok-keyword">fn</span> <span class="tok-function">finish</span>(request: <span class="tok-struct">Pending</span>) -&gt; <span class="tok-type">void</span> {
+    <span class="tok-keyword">unsafe</span> {
+        <span class="tok-keyword">while</span> !<span class="tok-function">queue_turn</span>(request.context) {}
+        <span class="tok-function">queue_destroy</span>(request.context);
+        <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">ownership</span>.<span class="tok-function">assume_released</span>(<span class="tok-keyword">move</span> request);
+    }
+}
+</code></pre>
+</article></main><footer><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

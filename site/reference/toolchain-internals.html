@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Toolchain internals and bootstrap notes · Zeo</title><link rel="icon" type="image/svg+xml" href="../zeo-mark.svg"><link rel="stylesheet" href="../style.css"></head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><div class="bar"><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a>
+<nav aria-label="Main navigation"><a href="../index.html#features">Features</a><a href="../start.html">Documentation</a><a href="../values.html">Core values</a></nav></div></header>
+<main class="docs" id="main"><aside><p class="mono">Documentation</p>
+<a href="../start.html">Getting started</a>
+<a href="../tour.html">Syntax tour</a>
+<a href="../features.html">Language features</a>
+<a href="../values.html">Core values</a></aside><article class="reference">
+<h1 id="toolchain-internals-and-bootstrap-notes">Toolchain internals and bootstrap notes</h1>
+<p>Host compiler discovery, pinned WASI component tooling, and runtime bootstrap notes.</p>
+<h2 id="host-toolchains">Host toolchains</h2>
+<p>The repository pins Rust and helper tools in <code>.mise.toml</code> and
+<code>rust-toolchain.toml</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Component</th>
+<th>Version / Baseline</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Rust toolchain</td>
+<td><code>1.91.1</code> (edition 2024)</td>
+<td>Pinned via <code>rust-toolchain.toml</code></td>
+</tr>
+<tr>
+<td>Windows C toolchain</td>
+<td>x64 MSVC (<code>19.44.35222</code> baseline)</td>
+<td>Auto-discovered via <code>vswhere</code></td>
+</tr>
+<tr>
+<td>Linux / WSL C toolchain</td>
+<td>GCC (<code>11.4.0</code> baseline) or Clang</td>
+<td>Uses <code>CC</code> or system <code>cc</code></td>
+</tr>
+<tr>
+<td>WASI target tools</td>
+<td><code>wasi-sdk</code>, <code>wasm-tools</code>, <code>wac</code>, <code>wasmtime</code></td>
+<td>Installed/checked via <code>zeo setup wasm</code> / <code>zeo doctor wasm</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="c-compiler-discovery-and-selection">C compiler discovery and selection</h3>
+<p>On Windows, <code>zeo</code> and the repository <code>mise</code> tasks discover the installed x64
+MSVC <code>cl.exe</code> and SDK paths automatically without requiring a pre-initialized
+Developer Command Prompt. Discovered paths are cached under
+<code>%LOCALAPPDATA%\Zeo\toolchains\msvc-x64.json</code> (override the directory with
+<code>ZEO_TOOLCHAIN_CACHE_DIR</code>).</p>
+<p>To export that environment into an interactive PowerShell session:</p>
+<pre><code class="language-powershell">zeo env powershell <span class="tok-keyword">|</span> <span class="tok-function">Invoke-Expression</span>
+</code></pre>
+<p>To override the C compiler explicitly, set <code>CC</code>:</p>
+<pre><code class="language-powershell"><span class="tok-comment">#</span><span class="tok-comment"> PowerShell</span>
+<span class="tok-property">$</span><span class="tok-property">env:</span><span class="tok-property">CC</span> <span class="tok-keyword">=</span> <span class="tok-string">"</span><span class="tok-string">clang</span><span class="tok-string">"</span>
+</code></pre>
+<pre><code class="language-bash"><span class="tok-comment">#</span><span class="tok-comment"> POSIX / WSL</span>
+<span class="tok-property">CC</span><span class="tok-keyword">=</span><span class="tok-string">c</span><span class="tok-string">l</span><span class="tok-string">a</span><span class="tok-string">n</span><span class="tok-string">g</span> <span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">app.zeo</span>
+</code></pre>
+<p>Multi-unit MSVC builds batch compilation units with <code>/MP</code> (up to 8 workers) and
+response files to stay under Windows command-line length limits.</p>
+<h2 id="component-map-composition-tool">Component map composition tool</h2>
+<p>The pinned WAC release rejects Component Model <code>map&lt;K,V&gt;</code> during composition.
+Until upstream ships map support, build a patched WAC from upstream commit
+<code>700ef6a32dddf6834ad4e6817010905fb3409be6</code> (2026-09-11) and
+<span>the local patch — <code>scripts/wac-map.patch</code></span>. The patch SHA-256 is
+<code>11ff6f0c98c45eb2b1f4b9c2b85b55a5481e51d3ffd5c0e08dc239c9aec032af</code>.
+It adds map parsing, type matching, remapping, and encoding; it changes no Zeo
+compiler output.</p>
+<p>From a normal Windows shell:</p>
+<pre><code class="language-powershell">git clone https:<span class="tok-keyword">/</span><span class="tok-keyword">/</span><span class="tok-function">github.com</span><span class="tok-keyword">/</span>bytecodealliance<span class="tok-keyword">/</span>wac.git ..<span class="tok-keyword">/</span>wac<span class="tok-keyword">-</span>map
+git <span class="tok-keyword">-</span>C ..<span class="tok-keyword">/</span>wac<span class="tok-keyword">-</span>map checkout 700ef6a32dddf6834ad4e6817010905fb3409be6
+git <span class="tok-keyword">-</span>C ..<span class="tok-keyword">/</span>wac<span class="tok-keyword">-</span>map apply ..<span class="tok-keyword">/</span>zeo<span class="tok-keyword">/</span>scripts<span class="tok-keyword">/</span>wac<span class="tok-keyword">-</span>map.patch
+cargo build <span class="tok-keyword">-</span><span class="tok-keyword">-</span>manifest<span class="tok-keyword">-</span>path ..<span class="tok-keyword">/</span>wac<span class="tok-keyword">-</span>map<span class="tok-keyword">/</span>Cargo.toml <span class="tok-keyword">-</span><span class="tok-keyword">-</span>locked <span class="tok-keyword">-</span><span class="tok-keyword">-</span>release <span class="tok-keyword">-</span>p wac<span class="tok-keyword">-</span>cli
+<span class="tok-property">$</span><span class="tok-property">env:</span><span class="tok-property">ZEO_WAC</span> <span class="tok-keyword">=</span> <span class="tok-namespace">(</span><span class="tok-function">Resolve-Path</span> ..<span class="tok-keyword">/</span>wac<span class="tok-keyword">-</span>map<span class="tok-keyword">/</span>target<span class="tok-keyword">/</span>release<span class="tok-keyword">/</span><span class="tok-function">wac.exe</span><span class="tok-namespace">)</span>.Path
+mise run test <span class="tok-keyword">-</span><span class="tok-keyword">-</span> <span class="tok-keyword">-</span><span class="tok-keyword">-</span>test wasi_wit_async zeo_and_c_components_interoperate_wit_scalar_maps
+</code></pre>
+<p>On WSL, use the same Git and Cargo commands with Unix paths and export
+<code>ZEO_WAC=/path/to/wac-map/target/release/wac</code>. Use a stable Rust toolchain; a
+newer nightly rejects a transitive dependency of this pinned WAC revision.
+The test composes Zeo with independent C producer and consumer components,
+then runs the composition under Wasmtime with its <code>component-model-map</code> feature
+enabled. Other WASI 0.3.0 composition fixtures use the same WAC binary.</p>
+<h2 id="wasi-031-command-startup-with-wasi-sdk-34">WASI 0.3.1 command startup with wasi-sdk 34</h2>
+<p>wasi-sdk 34 supplies a WASI 0.3.0 command startup object. Its exported function
+and component type metadata carry <code>0.3.0</code>, even when a Zeo target selects the
+official 0.3.1 WIT world. The SDK release is pinned, so a 0.3.1 command build
+would otherwise produce the wrong world.</p>
+<p>For a 0.3.1 command, Zeo reads the SDK's <code>crt1-command.o</code>, checks its exact
+SHA-256, changes the equal-length <code>0.3.0</code> version strings to <code>0.3.1</code>, checks
+the resulting SHA-256, and writes the patched object into that build's scratch
+directory. The linker uses <code>-nostartfiles</code> and that object. The installed SDK
+and its receipt stay untouched. A 0.3.0 command uses the original SDK path.</p>
+<table>
+<thead>
+<tr>
+<th>Host</th>
+<th>SDK 34 input SHA-256</th>
+<th>Patched SHA-256</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Windows x64</td>
+<td><code>8a19f6bf568481e2d7a91caa3b80da7d912a36649db870176f12881f1dd5f420</code></td>
+<td><code>bec7be94f51e1a72cb3932ccb708c5eaeb4b2a1f9a1bf0043b3dacefed5e4011</code></td>
+</tr>
+<tr>
+<td>Linux x64 and macOS arm64</td>
+<td><code>c04481eba27a3401d63e9d1bdbaeb00c08860ae01899688e148e6ce993501454</code></td>
+<td><code>e9ed6a43ad9653368c61afce18ebf3904cf785cc37cbe073a16283a4e0f904a4</code></td>
+</tr>
+</tbody>
+</table>
+<p>The inputs are from the pinned <a href="https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi-sdk-34">wasi-sdk 34 release</a>. The <a href="https://github.com/WebAssembly/wasi-libc/blob/main/libc-bottom-half/crt/crt1-command.c">upstream startup source</a> names <code>wasi:cli/run@0.3.0</code>. This is a version-only patch; it does not adapt changed interface shapes. Zeo validates the linked component against the selected exact world and runs both versions with the pinned Wasmtime host. If an SDK file differs, the build fails rather than patching an unknown object.</p>
+<p>Remove this patch when a pinned SDK provides a tested 0.3.1 startup object.
+Replace the object hashes, run the command and std consumer
+tests, and retain 0.3.0 as an explicit compatibility world.</p>
+<h2 id="zeo-runtime-bootstrap-boundary">Zeo runtime bootstrap boundary</h2>
+<p>The compiler emits C and includes runtime helpers only for features used by a
+translation unit. Portable helpers can instead live in Zeo source packages:
+the package loader adds their source files to the checked program and to the
+source-manifest cache identity. A generated-C directory for a package includes
+those helpers as ordinary functions. The two-host bootstrap fixture compiles
+an ASCII byte validator from a separate Zeo module, checks that the C UTF-8
+validator is absent, and confirms that editing the Zeo helper changes the next
+build's result. It uses integer operations and array indexing, so it does not
+call the helper it is meant to stand in for.</p>
+<table>
+<thead>
+<tr>
+<th>Runtime sources</th>
+<th>Needed by</th>
+<th>Boundary</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>integer.c</code>, <code>wide_integer.c</code></td>
+<td>checked and wide integer operators</td>
+<td>Primitive arithmetic and traps; Zeo algorithms may call them.</td>
+</tr>
+<tr>
+<td><code>float.c</code>, <code>float_env.c</code>, <code>conversion.c</code>, <code>float_conversion.c</code></td>
+<td>boundary FP setup, strict/fast float arithmetic, bit conversions, numeric casts</td>
+<td>Boundary FP setup, strict/fast IEEE modes, and exact primitive conversion remain compiler-owned. Higher-level decimal conversion belongs in Core.</td>
+</tr>
+<tr>
+<td><code>memory.c</code>, <code>heap.c</code>, <code>buffer.c</code></td>
+<td>storage layout, allocation, resize, release</td>
+<td>Allocator and pointer ABI stay native; policy and loops can use Zeo resources.</td>
+</tr>
+<tr>
+<td><code>utf8.zeo</code>, <code>decimal.zeo</code>, <code>text.c</code></td>
+<td>text validation, decimal parsing and owned copy</td>
+<td>Zeo handles scalar validation and digit accumulation. Owned copies still call the allocator.</td>
+</tr>
+<tr>
+<td><code>atomic.c</code>, <code>cpu.c</code></td>
+<td>atomic operations and worker threads</td>
+<td>Atomic instructions and OS thread entry/join stay native; lifecycle policy is a Zeo candidate.</td>
+</tr>
+</tbody>
+</table>
+<p>The compiler bundles the UTF-8 validator from <code>src/codegen/runtime/utf8.zeo</code>.
+For units using <code>std.text.validate</code>, it checks the bundled module for the
+selected target and emits its function with the caller's runtime-check setting.
+The module is independent of the project's imports. Its source digest contributes
+to generated-C cache identity. Standalone WIT boundary adapters use the native
+validator when marshalling C strings across the component boundary.</p>
+<p>Signed and unsigned decimal parsing share <code>decimal.zeo</code>. It validates digits
+and checks overflow before multiplication. A C adapter selects the magnitude
+limit and applies the sign, including the minimum signed value. The compiler
+emits this helper only in units that parse integers.</p>
+<p>Fixed allocation, arena reservation and fixed-buffer resize use the same
+<code>capacity.zeo</code> predicate. It checks the offset before subtracting, so even a
+maximum-width length cannot wrap the end address. On failure the allocator
+publishes no pointer and advances no offset. Bulk byte initialization stays
+in the native fill primitive. Resize passes the old length to preserve the
+existing prefix. WIT adapters include only the release primitive they call.</p>
+<p>The atomic runtime keeps target-specific memory ordering and instruction
+selection. The CPU worker trampoline retains its C ABI function pointer and
+opaque frame from thread creation through join. Publishing completion, waiting
+for the native thread and closing its handle remain in the same primitive as
+the platform call. Higher-level cancellation and cleanup still use the checked
+task frame and the existing worker lifetime rules.</p>
+<h2 id="experimental-direct-wasm-backend">Experimental direct Wasm backend</h2>
+<p>Build the byte-scan fixture from the repository root with a Zeo executable on
+your path. This produces a core WebAssembly module using Zeo alone.</p>
+<pre><code class="language-sh"><span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">tests/fixtures/direct_wasm_scan.zeo</span> <span class="tok-string">-</span><span class="tok-string">o</span> <span class="tok-string">build/scan.wasm</span> <span class="tok-string">-</span><span class="tok-string">-platform</span> <span class="tok-string">wasm32-freestanding</span> <span class="tok-string">-</span><span class="tok-string">-kind</span> <span class="tok-string">shared-library</span> <span class="tok-string">-</span><span class="tok-string">-backend</span> <span class="tok-string">direct-wasm</span>
+<span class="tok-function">node</span> <span class="tok-string">-</span><span class="tok-string">e</span> <span class="tok-string">"</span><span class="tok-string">const fs=require('node:fs'); const m=new WebAssembly.Module(fs.readFileSync('build/scan.wasm')); console.log(new WebAssembly.Instance(m).exports.search(0,6,3))</span><span class="tok-string">"</span>
+</code></pre>
+<p>The command prints <code>4</code>, the first offset of the byte <code>b</code>. The C backend remains
+the default. Both paths use the same parser, semantic checks and target settings.
+The direct emitter starts from exported functions in the checked program, follows
+direct calls and function pointers, and writes a module with the Rust <code>wasm-encoder</code> library. A fresh
+module is emitted on each build. The usual frontend cache can still be reused.</p>
+<p>The emitter supports standard 8-, 16-, 32- and 64-bit integers, raw pointers,
+addressable locals, record fields, arrays, byte literals and slices. Internal
+functions can pass and return records by value. Control flow includes integer
+range loops, conditionals, enum matches and <code>try</code> propagation for <code>Option</code>
+and <code>Result</code>, including values that carry a buffer. Freestanding heap buffers
+support allocation, resize and release. The allocator grows linear memory in
+pages and reuses released space within each module instance. It requires no
+host allocation import. Exported C entry points can use scalar values, pointers
+and callbacks. The direct backend supports freestanding shared-library targets
+on both Wasm32 and Wasm64. Unsupported reachable operations fail before output
+publication.</p>
+<p>Add <code>--emit-object</code> to produce a relocatable <code>.o</code> for an external Wasm linker.
+Object emission runs without a WASI SDK, Clang or <code>wasm-ld</code>, and requires a
+target without native sources, native assets or explicit link inputs. Link
+Wasm64 objects using <code>wasm-ld</code> 18 with <code>-mwasm64</code>. These objects use a 32-bit
+indirect function table. Mixed builds select the table width used by the
+configured SDK.</p>
+<p><code>VectorStorage&lt;T&gt;</code> supports caller-owned slots and growable heap storage.
+Pushing to a full vector returns the rejected value, and failed growth preserves
+the existing elements and capacity. The descriptor and element slots use the
+target's C layout, including alignment for the element stored after each slot’s
+occupancy flag.</p>
+<h3 id="incremental-builds-with-c-and-c-dependencies">Incremental builds with C and C++ dependencies</h3>
+<p>Declare target files in the manifest, for example
+<code>wasi-sources = ["src/shim.c", "src/algorithm.cpp"]</code>. Expose C++ entry points
+with <code>extern "C"</code> and declare matching scalar signatures in Zeo. With the Wasm
+SDK selected by <code>zeo setup wasm</code>, build the manifest target:</p>
+<pre><code class="language-sh"><span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">-</span><span class="tok-string">-target</span> <span class="tok-string">wasm32</span> <span class="tok-string">-</span><span class="tok-string">-backend</span> <span class="tok-string">direct-wasm</span> <span class="tok-string">-</span><span class="tok-string">-explain</span>
+</code></pre>
+<p>On the first build, Clang compiles the foreign files individually. Zeo emits a
+relocatable Wasm object directly from the checked program, and <code>wasm-ld</code> links
+the objects into one module. Editing an existing Zeo function repeats Zeo code
+generation and linking. If every foreign object passes its cache checks, the
+build can succeed even with the selected Clang executable unavailable. Keep the
+toolchain receipt, linker, foreign sources, headers and build cache in place.
+Changes to a source or one of its tracked headers require Clang again.
+Adding or removing a package file also invalidates the package's foreign
+objects because a new local header can change include resolution.
+The spike assumes a stable SDK and package-local include search paths. If a new
+header outside the package changes a conditional include or shadows a previously
+selected header, use a fresh cache directory.</p>
+<p>The mixed backend supports freestanding C17 and C++20 through the scalar C ABI.
+The linker resolves references to Zeo byte literals in a read-only data segment.
+Reachable integer and boolean statics with literal initializers occupy a separate
+writable segment. Each Wasm instance starts with its own copy.
+A reachable Zeo <code>extern C</code> declaration without an object definition becomes
+a host function import. Undefined dependencies introduced solely by a C or C++
+translation unit fail the link unless explicitly marked for host import there.</p>
+<p>Internally, a slice packs its address and length into a private 64-bit value.
+An optional index uses the low word for the payload and the high word for the
+tag. Exported functions expose scalar values, and imported functions use the
+<code>env</code> module. Both backends export linear memory. The SDK linker also exports
+<code>__stack_pointer</code>. Programs that need direct Zeo stack frames reserve an 8 MiB
+downward-growing stack before static data. Mixed builds share the linker's
+stack pointer with C/C++. The scalar-only fixtures use Wasm locals.
+Explicit subslice checks apply to every profile. Indexed byte loads also check
+the slice length when runtime checks are enabled.</p>
+<p>The integration tests validate and instantiate real modules using the Wasmi
+interpreter. They exercise the direct builder with an empty tool search path and
+a missing SDK directory, then check the C reference when its SDK is available.
+The scan covers every subslice of a six-byte input, including empty slices, a
+zero byte, a high-bit byte, and a missing key.</p>
+<h3 id="verify-the-typhon-embedding-target">Verify the Typhon embedding target</h3>
+<p>With a sibling <code>typhon-zeo</code> checkout, its locked packages installed, the Wasm
+SDK configured, and Node on the path, run these commands from the Zeo root.
+Use the Zeo executable built from the checkout under test for both builds.</p>
+<pre><code class="language-sh"><span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">../typhon-zeo/package.toml</span> <span class="tok-string">-</span><span class="tok-string">-locked</span> <span class="tok-string">-</span><span class="tok-string">-target</span> <span class="tok-string">wasm32</span> <span class="tok-string">-</span><span class="tok-string">-profile</span> <span class="tok-string">shipping</span> <span class="tok-string">-</span><span class="tok-string">-backend</span> <span class="tok-string">c</span> <span class="tok-string">-</span><span class="tok-string">o</span> <span class="tok-string">build/typhon-c.wasm</span>
+<span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">../typhon-zeo/package.toml</span> <span class="tok-string">-</span><span class="tok-string">-locked</span> <span class="tok-string">-</span><span class="tok-string">-target</span> <span class="tok-string">wasm32</span> <span class="tok-string">-</span><span class="tok-string">-profile</span> <span class="tok-string">shipping</span> <span class="tok-string">-</span><span class="tok-string">-backend</span> <span class="tok-string">direct-wasm</span> <span class="tok-string">-</span><span class="tok-string">o</span> <span class="tok-string">build/typhon-direct.wasm</span>
+<span class="tok-function">node</span> <span class="tok-string">scripts/check-typhon-wasm.mjs</span> <span class="tok-string">build/typhon-c.wasm</span> <span class="tok-string">build/typhon-direct.wasm</span>
+</code></pre>
+<p>The check compares the Typhon exports and host imports and calls the public term, scheduler,
+messaging, trust and garbage collection functions. The collector must update a
+live root, copy the referenced cons cell and report the dead words. The target
+supplies its clock through <code>env.typhon_host_monotonic_ns</code>. These calls exercise
+the embedding ABI. Measuring bytecode execution requires a Typhon workload
+entry point and a separate timing harness.</p>
+<p>Typhon revision <code>56cc511</code> also exposes a <code>wasm32-fib</code> target. Its direct module
+executed the original <code>bench_fib.beam</code> under Wasmtime 51 with Cranelift,
+returning 46368 for Fibonacci(24) and −1 for truncated input. A local workload
+target using the same VM loaded the original <code>estone_lists.beam</code>, dispatched
+<code>estone_lists:run/0</code> and returned 0. The harness rejected invalid BEAM magic
+and checked the result after every VM reset. A host that also runs Clang-built
+modules should set <code>__stack_pointer</code> only when the module exports it.</p>
+<h3 id="typhon-http-reactor-spike">Typhon HTTP reactor spike</h3>
+<p>The canonical Elixir HTTP benchmark opens Typhon's TCP reactor port. The
+reactor owns the listener, delivers incoming bytes to a BEAM process and
+sends that process's response. To run this workload on freestanding Wasm,
+the spike connected the reactor to core-module imports for open, bind,
+listen, accept, receive, send, poll, close and idle wait. The wait covers
+the VM's socket interests and the next guest timer deadline. The host
+supplied module bytes separately when the VM requested an Elixir dependency.
+The HTTP parser, route selection, response generation and scheduler ran in
+the direct Wasm guest under Cranelift.</p>
+<p>With a loopback socket adapter, the guest passed the benchmark's response
+checks for 80,000 timed requests. This run used one scheduler, four client
+connections and both serial and depth-16 pipelined requests. The host mapped
+the guest's wildcard bind to loopback and checked the requested port.
+These imports are an experimental interface. The compiler and build SDK
+have no dependency on the host implementation.</p>
+<p>An independent <span>WASI TCP control — <code>benchmarks/fixtures/wasi-tcp/README.md</code></span>
+exercises the standard socket and poll interfaces on Wasmtime.
+The <span>Typhon benchmark and replay instructions — <code>benchmarks/typhon-http/README.md</code></span>
+exercise the full guest through either an in-process WASI component or a
+separate WASI adapter process. In-process hosting uses a single Cranelift
+engine and independent stores for Typhon and the trusted component. The
+benchmark compares both transports using the same component binary and
+offers a separate process-tree idle CPU measurement.</p>
+<h3 id="spike-measurements">Spike measurements</h3>
+<p>Run the comparison with the pinned SDK installed for the C reference.</p>
+<pre><code class="language-sh"><span class="tok-function">mise</span> <span class="tok-string">run</span> <span class="tok-string">bench</span> <span class="tok-string">-</span><span class="tok-string">-</span> <span class="tok-string">-</span><span class="tok-string">-direct-wasm</span> <span class="tok-string">-</span><span class="tok-string">-output</span> <span class="tok-string">build/direct-wasm-report</span> <span class="tok-string">-</span><span class="tok-string">-notes</span> <span class="tok-string">"</span><span class="tok-string">Describe host load</span><span class="tok-string">"</span>
+</code></pre>
+<p>On Windows x64, five fresh-cache shipping builds per fixture gave the medians
+below. Both backends used the same release Zeo executable with runtime checks
+enabled. Each Node process instantiated its module, warmed it for one million
+calls, then timed one million calls and checked the result. Build time includes
+compiler process startup. Runtime includes the JavaScript-to-Wasm call and,
+for the scalar fixture, the return call to the host.</p>
+<table>
+<thead>
+<tr>
+<th>Fixture</th>
+<th>Backend</th>
+<th style="text-align: right;">Clean build</th>
+<th style="text-align: right;">Module bytes</th>
+<th style="text-align: right;">Time per call</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Scalar host import</td>
+<td>C via WASI SDK</td>
+<td style="text-align: right;">306.44 ms</td>
+<td style="text-align: right;">376</td>
+<td style="text-align: right;">6.82 ns</td>
+</tr>
+<tr>
+<td>Scalar host import</td>
+<td>Direct</td>
+<td style="text-align: right;">40.69 ms</td>
+<td style="text-align: right;">80</td>
+<td style="text-align: right;">6.52 ns</td>
+</tr>
+<tr>
+<td>Borrowed byte scan</td>
+<td>C via WASI SDK</td>
+<td style="text-align: right;">310.97 ms</td>
+<td style="text-align: right;">476</td>
+<td style="text-align: right;">4.80 ns</td>
+</tr>
+<tr>
+<td>Borrowed byte scan</td>
+<td>Direct</td>
+<td style="text-align: right;">39.50 ms</td>
+<td style="text-align: right;">320</td>
+<td style="text-align: right;">5.48 ns</td>
+</tr>
+</tbody>
+</table>
+<p>The two tiny fixtures establish SDK-independent compilation and execution.
+They measure primarily fixed build costs. A broader backend decision would
+need a representative multi-module program with realistic memory traffic
+and independently checked arithmetic behavior.</p>
+</article></main><footer><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a><a href="../features.html">Language features</a></footer></body></html>
