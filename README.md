@@ -2,7 +2,7 @@
 
 Zeo is a systems programming language with checked references, explicit resource ownership, and errors you handle as values. Its Rust compiler translates Zeo to C11 and uses a C toolchain to build native programs and libraries. It also supports freestanding C output and WASI 0.3 components.
 
-Open [the language website](site/index.html) locally to browse the feature guide, getting-started instructions, and core values. The documentation pages are static files in `site/`.
+Visit [zeolang.com](https://zeolang.com) to browse the feature guide, getting-started instructions, and core values, or try the [browser playground](https://zeolang.com/playground). The site's static source files live in `site/`.
 
 To refresh the site after editing a guide or example, install the editor's
 locked dependencies with `npm ci --prefix editors/vscode`, then run
@@ -11,7 +11,7 @@ Mark Zeo examples with a `zeo` Markdown fence or a `language-zeo` class on
 the HTML code block. The generator uses the editor grammar and the local
 `zeo-lsp` to embed highlighted code in the static pages.
 
-Build the [playground](site/playground.html) compiler from the repository root
+Build the [playground](https://zeolang.com/playground) compiler locally from the repository root
 with Python 3.11 or newer, Rust from `rust-toolchain.toml`, and Node 22 or newer.
 
 ```sh
