@@ -36,6 +36,36 @@ fn validates_macos_arm64_native_asset_paths() {
 }
 
 #[test]
+fn validates_linux_arm64_native_asset_paths() {
+    for (host, asset, expected_error) in [
+        ("linux-arm64", "src/native/libuv.a", None),
+        ("linux-arm64", "src/native/shim.o", None),
+        (
+            "linux-arm64",
+            "src/native/libuv.so",
+            Some("unsupported extension"),
+        ),
+        (
+            "linux-arm64",
+            "src/native/shim.obj",
+            Some("unsupported extension"),
+        ),
+        ("linux-arm64", "native/libuv.a", Some("within source-root")),
+    ] {
+        let manifest: Manifest = toml::from_str(&format!(
+            "manifest-version = 1\n[package]\nname = 'example'\nversion = '0.1.0'\nsource-root = 'src'\n[native-assets.{host}]\nlink-inputs = ['{asset}']\n"
+        ))
+        .unwrap();
+        let result = manifest.validate(None);
+        if let Some(expected_error) = expected_error {
+            assert!(result.unwrap_err().contains(expected_error));
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
+#[test]
 fn validates_and_merges_host_c_inputs() {
     let base = "manifest-version = 1\n[package]\nname = 'example'\nversion = '0.1.0'\nsource-root = 'src'\n";
     let c = r"

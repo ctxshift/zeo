@@ -190,12 +190,15 @@ the implementation is supplied as a **prebuilt static** library instead, omit
 link-inputs = ["src/native/windows/vendor.lib"]
 [native-assets.linux-x64]
 link-inputs = ["src/native/linux/libvendor.a"]
+[native-assets.linux-arm64]
+link-inputs = ["src/native/linux-arm64/libvendor.a"]
 [native-assets.macos-arm64]
 link-inputs = ["src/native/macos-arm64/libvendor.a"]
 ```
 
 These inputs must match the target host and C++ ABI. The manifest accepts
-Windows x64 `.obj`/`.lib` and Linux x64 or macOS arm64 `.o`/`.a` inputs.
+Windows x64 `.obj`/`.lib` and Linux x64, Linux arm64, or macOS arm64 `.o`/`.a`
+inputs.
 Distribute runtime libraries separately and keep the upstream license and
 binary provenance with vendored assets.
 

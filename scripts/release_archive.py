@@ -341,6 +341,55 @@ def cmd_verify(args: argparse.Namespace) -> None:
 
         verify_lsp_handshake(lsp_bin, args.expected_version, tmp)
 
+        if args.skip_hosted_std:
+            with tempfile.TemporaryDirectory(prefix="zeo-release-standalone-") as smoke_dir:
+                project = Path(smoke_dir) / "smoke"
+                src_app = project / "src" / "app"
+                src_app.mkdir(parents=True, exist_ok=True)
+                (project / "package.toml").write_text(
+                    'manifest-version = 1\n\n[package]\nname = "smoke"\nversion = "0.1.0"\n'
+                    'source-root = "src"\n\n[targets.app]\nkind = "executable"\nroot-module = "app"\n',
+                    encoding="utf-8",
+                    newline="\n",
+                )
+                (src_app / "main.zeo").write_text(
+                    "fn answer() -> i32 {\n"
+                    "    return 42;\n"
+                    "}\n\n"
+                    "fn main() -> i32 {\n"
+                    "    if answer() == 42 {\n"
+                    "        return 0;\n"
+                    "    }\n"
+                    "    return 1;\n"
+                    "}\n\n"
+                    'test "answer is 42" {\n'
+                    "    if answer() != 42 {\n"
+                    "        return Result.Err(1);\n"
+                    "    }\n"
+                    "}\n",
+                    encoding="utf-8",
+                    newline="\n",
+                )
+                run_checked([str(zeo_bin), "fmt", "--check"], cwd=project)
+                run_checked([str(zeo_bin), "check"], cwd=project)
+                run_checked([str(zeo_bin), "lint", "--deny-warnings"], cwd=project)
+                test_out = run_checked([str(zeo_bin), "test"], cwd=project)
+                if "1 passed; 0 failed" not in test_out.splitlines():
+                    raise SystemExit(f"Unexpected standalone test output:\n{test_out}")
+                exe_suffix = ".exe" if os.name == "nt" else ""
+                shipping_rel = Path("build") / f"app-shipping{exe_suffix}"
+                run_checked(
+                    [str(zeo_bin), "build", "-o", str(shipping_rel), "--profile", "shipping"],
+                    cwd=project,
+                )
+                shipping_bin = (project / shipping_rel).resolve(strict=True)
+                run_checked([str(shipping_bin)], cwd=project)
+
+            print(
+                f"Verified {archive.name}: {zeo_version}, {lsp_version}, zeo-lsp handshake, standalone smoke + shipping build"
+            )
+            return
+
         run_checked(
             [sys.executable, str(ROOT / "scripts/verify-hosted-init.py"), "--zeo", str(zeo_bin)],
             cwd=ROOT,
@@ -388,7 +437,11 @@ def parse_args() -> argparse.Namespace:
 
     meta = subparsers.add_parser("meta", help="Resolve Cargo version and validate runner metadata.")
     meta.add_argument("--manifest", type=Path, required=True)
-    meta.add_argument("--target", choices=("windows-x64", "linux-x64", "macos-arm64"), required=True)
+    meta.add_argument(
+        "--target",
+        choices=("windows-x64", "linux-x64", "linux-arm64", "macos-arm64"),
+        required=True,
+    )
     meta.add_argument("--archive-ext", choices=("zip", "tar.gz"), required=True)
     meta.add_argument("--expected-arch", choices=("x86_64", "arm64"), required=True)
     meta.add_argument("--ref", default="")
@@ -403,6 +456,7 @@ def parse_args() -> argparse.Namespace:
     verify = subparsers.add_parser("verify", help="Verify archive layout, versions, and hosted workflow.")
     verify.add_argument("--archive", type=Path, required=True)
     verify.add_argument("--expected-version", required=True)
+    verify.add_argument("--skip-hosted-std", action="store_true")
     verify.set_defaults(handler=cmd_verify)
 
     return parser.parse_args()

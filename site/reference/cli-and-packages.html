@@ -465,6 +465,8 @@ inputs in dependency order:</p>
 <span class="tok-property">link-inputs</span> = [<span class="tok-string">"</span><span class="tok-string">src/native/windows/shim.lib</span><span class="tok-string">"</span>]
 <span class="tok-namespace">[</span><span class="tok-namespace">native-assets</span>.<span class="tok-namespace">linux-x64</span><span class="tok-namespace">]</span>
 <span class="tok-property">link-inputs</span> = [<span class="tok-string">"</span><span class="tok-string">src/native/linux/libshim.a</span><span class="tok-string">"</span>]
+<span class="tok-namespace">[</span><span class="tok-namespace">native-assets</span>.<span class="tok-namespace">linux-arm64</span><span class="tok-namespace">]</span>
+<span class="tok-property">link-inputs</span> = [<span class="tok-string">"</span><span class="tok-string">src/native/linux-arm64/libshim.a</span><span class="tok-string">"</span>]
 <span class="tok-namespace">[</span><span class="tok-namespace">native-assets</span>.<span class="tok-namespace">macos-arm64</span><span class="tok-namespace">]</span>
 <span class="tok-property">link-inputs</span> = [<span class="tok-string">"</span><span class="tok-string">src/native/macos-arm64/libshim.a</span><span class="tok-string">"</span>]
 </code></pre>
@@ -472,8 +474,8 @@ inputs in dependency order:</p>
 and <code>test</code> commands. Published package locks cover their exact bytes; missing
 host entries and changed assets fail before linking. The source archive can
 include the recipes used to produce these assets.
-Use <code>.obj</code> or <code>.lib</code> for Windows x64 and <code>.o</code> or <code>.a</code> for Linux x64 and
-macOS arm64. Apple Clang produces thin Mach-O relocatable objects for
+Use <code>.obj</code> or <code>.lib</code> for Windows x64 and <code>.o</code> or <code>.a</code> for Linux x64, Linux
+arm64, and macOS arm64. Apple Clang produces thin Mach-O relocatable objects for
 <code>macos-arm64</code> link inputs.</p>
 <p>Logical identities include the published source/name/version or the editable
 package's name and relative source relationship. Content hashes remain separate:

@@ -451,6 +451,8 @@ inputs in dependency order:
 link-inputs = ["src/native/windows/shim.lib"]
 [native-assets.linux-x64]
 link-inputs = ["src/native/linux/libshim.a"]
+[native-assets.linux-arm64]
+link-inputs = ["src/native/linux-arm64/libshim.a"]
 [native-assets.macos-arm64]
 link-inputs = ["src/native/macos-arm64/libshim.a"]
 ```
@@ -459,8 +461,8 @@ The selected inputs propagate through dependencies into ordinary `build`, `run`,
 and `test` commands. Published package locks cover their exact bytes; missing
 host entries and changed assets fail before linking. The source archive can
 include the recipes used to produce these assets.
-Use `.obj` or `.lib` for Windows x64 and `.o` or `.a` for Linux x64 and
-macOS arm64. Apple Clang produces thin Mach-O relocatable objects for
+Use `.obj` or `.lib` for Windows x64 and `.o` or `.a` for Linux x64, Linux
+arm64, and macOS arm64. Apple Clang produces thin Mach-O relocatable objects for
 `macos-arm64` link inputs.
 
 Logical identities include the published source/name/version or the editable

@@ -156,7 +156,7 @@ impl Manifest {
         for (host, assets) in &self.native_assets {
             let extensions = match host.as_str() {
                 "windows-x64" => ["obj", "lib"],
-                "linux-x64" | "macos-arm64" => ["o", "a"],
+                "linux-x64" | "linux-arm64" | "macos-arm64" => ["o", "a"],
                 _ => return Err(format!("unsupported native asset host '{host}'")),
             };
             if assets.link_inputs.is_empty() {

@@ -166,11 +166,14 @@ the implementation is supplied as a <strong>prebuilt static</strong> library ins
 <span class="tok-property">link-inputs</span> = [<span class="tok-string">"</span><span class="tok-string">src/native/windows/vendor.lib</span><span class="tok-string">"</span>]
 <span class="tok-namespace">[</span><span class="tok-namespace">native-assets</span>.<span class="tok-namespace">linux-x64</span><span class="tok-namespace">]</span>
 <span class="tok-property">link-inputs</span> = [<span class="tok-string">"</span><span class="tok-string">src/native/linux/libvendor.a</span><span class="tok-string">"</span>]
+<span class="tok-namespace">[</span><span class="tok-namespace">native-assets</span>.<span class="tok-namespace">linux-arm64</span><span class="tok-namespace">]</span>
+<span class="tok-property">link-inputs</span> = [<span class="tok-string">"</span><span class="tok-string">src/native/linux-arm64/libvendor.a</span><span class="tok-string">"</span>]
 <span class="tok-namespace">[</span><span class="tok-namespace">native-assets</span>.<span class="tok-namespace">macos-arm64</span><span class="tok-namespace">]</span>
 <span class="tok-property">link-inputs</span> = [<span class="tok-string">"</span><span class="tok-string">src/native/macos-arm64/libvendor.a</span><span class="tok-string">"</span>]
 </code></pre>
 <p>These inputs must match the target host and C++ ABI. The manifest accepts
-Windows x64 <code>.obj</code>/<code>.lib</code> and Linux x64 or macOS arm64 <code>.o</code>/<code>.a</code> inputs.
+Windows x64 <code>.obj</code>/<code>.lib</code> and Linux x64, Linux arm64, or macOS arm64 <code>.o</code>/<code>.a</code>
+inputs.
 Distribute runtime libraries separately and keep the upstream license and
 binary provenance with vendored assets.</p>
 <p>Selected names are fully qualified, and a concrete template specialization

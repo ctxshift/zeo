@@ -27,16 +27,25 @@ jobs:
             archive_ext: zip
             expected_arch: x86_64
             python: python
+            verify_extra: ''
           - os: ubuntu-22.04
             target: linux-x64
             archive_ext: tar.gz
             expected_arch: x86_64
             python: python3
+            verify_extra: ''
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+            archive_ext: tar.gz
+            expected_arch: arm64
+            python: python3
+            verify_extra: --skip-hosted-std
           - os: macos-15
             target: macos-arm64
             archive_ext: tar.gz
             expected_arch: arm64
             python: python3
+            verify_extra: ''
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -92,7 +101,8 @@ jobs:
           set -euo pipefail
           ${{ matrix.python }} scripts/release_archive.py verify \
             --archive "dist/${{ steps.meta.outputs.archive }}" \
-            --expected-version "${{ steps.meta.outputs.version }}"
+            --expected-version "${{ steps.meta.outputs.version }}" \
+            ${{ matrix.verify_extra }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -126,6 +136,7 @@ jobs:
           tag="${GITHUB_REF#refs/tags/}"
           cd dist
           expected=(
+            "zeo-${tag}-linux-arm64.tar.gz"
             "zeo-${tag}-linux-x64.tar.gz"
             "zeo-${tag}-macos-arm64.tar.gz"
             "zeo-${tag}-windows-x64.zip"
@@ -152,6 +163,7 @@ jobs:
             notes_args=(--generate-notes)
           fi
           gh release create "$tag" \
+            "dist/zeo-${tag}-linux-arm64.tar.gz" \
             "dist/zeo-${tag}-linux-x64.tar.gz" \
             "dist/zeo-${tag}-macos-arm64.tar.gz" \
             "dist/zeo-${tag}-windows-x64.zip" \
