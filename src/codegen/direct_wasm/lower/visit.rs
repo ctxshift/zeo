@@ -72,6 +72,13 @@ fn expression(e: &Expression, usage: Use, visit: &mut impl FnMut(&Expression, Us
     visit(e, usage);
     let mut value = |e: &Expression| expression(e, Use::Value, visit);
     1 + match &e.kind {
+        E::Sync(crate::sync::Operation::GuardGet | crate::sync::Operation::GuardGetMut, args)
+            if usage != Use::Address
+                && args.len() == 1
+                && matches!(without_reference(&args[0]).kind, E::Local(_)) =>
+        {
+            expression(&args[0], Use::Dereference, visit)
+        }
         E::Call(_, args)
         | E::Numeric(_, args)
         | E::Memory(_, args)

@@ -27,6 +27,16 @@ impl Checker<'_> {
         Some((kind, mutable))
     }
 
+    fn require_atomic32(&self, offset: usize) -> Result<()> {
+        if !self.project.settings.atomic32 && !self.project.settings.single_threaded {
+            return Err(Diagnostic::new(
+                offset,
+                "target does not provide declared lock-free 32-bit atomics",
+            ));
+        }
+        Ok(())
+    }
+
     fn attach_sync_loan(
         &mut self,
         expr: Expression,
@@ -123,9 +133,30 @@ impl Checker<'_> {
                         };
                         Ok(self.attach_sync_loan(expr, src_loan, false, false))
                     }
+                    Some((Kind::SpinLock(inner), false)) => {
+                        self.require_atomic32(token.offset)?;
+                        let guard_ty = self.types.sync(Kind::SpinGuard(inner));
+                        let out_ty = if is_try {
+                            self.types.optional(guard_ty, token)?
+                        } else {
+                            guard_ty
+                        };
+                        let expr = Expression {
+                            ty: out_ty,
+                            kind: ExpressionKind::Sync(
+                                if is_try {
+                                    Op::TryLockSpin
+                                } else {
+                                    Op::LockSpin
+                                },
+                                vec![target],
+                            ),
+                        };
+                        Ok(self.attach_sync_loan(expr, src_loan, false, false))
+                    }
                     _ => Err(Diagnostic::new(
                         token.offset,
-                        "sync operation requires a shared reference to a Mutex",
+                        "sync operation requires a shared reference to a Mutex or SpinLock",
                     )),
                 }
             }
@@ -177,11 +208,12 @@ impl Checker<'_> {
             "guard_get" | "guard_get_mut" => {
                 let want_mut = name == "guard_get_mut";
                 let inner = match self.sync_ref_kind(target.ty) {
-                    Some((Kind::MutexGuard(inner) | Kind::RwWriteGuard(inner), m))
-                        if m == want_mut =>
-                    {
-                        inner
-                    }
+                    Some((
+                        Kind::MutexGuard(inner)
+                        | Kind::RwWriteGuard(inner)
+                        | Kind::SpinGuard(inner),
+                        m,
+                    )) if m == want_mut => inner,
                     Some((Kind::RwReadGuard(inner), false)) if !want_mut => inner,
                     Some((Kind::RwReadGuard(_), true)) if want_mut => {
                         return Err(Diagnostic::new(
@@ -193,9 +225,9 @@ impl Checker<'_> {
                         return Err(Diagnostic::new(
                             token.offset,
                             if want_mut {
-                                "intrinsic.sync.guard_get_mut requires &mut MutexGuard<T> or &mut RwWriteGuard<T>"
+                                "intrinsic.sync.guard_get_mut requires &mut MutexGuard<T>, &mut RwWriteGuard<T>, or &mut SpinGuard<T>"
                             } else {
-                                "intrinsic.sync.guard_get requires &MutexGuard<T>, &RwReadGuard<T>, or &RwWriteGuard<T>"
+                                "intrinsic.sync.guard_get requires &MutexGuard<T>, &RwReadGuard<T>, &RwWriteGuard<T>, or &SpinGuard<T>"
                             },
                         ));
                     }
@@ -220,6 +252,7 @@ impl Checker<'_> {
                         Some(Kind::MutexGuard(_)) => Op::UnlockMutexGuard,
                         Some(Kind::RwReadGuard(_)) => Op::UnlockRwReadGuard,
                         Some(Kind::RwWriteGuard(_)) => Op::UnlockRwWriteGuard,
+                        Some(Kind::SpinGuard(_)) => Op::UnlockSpinGuard,
                         _ => {
                             return Err(Diagnostic::new(
                                 token.offset,
@@ -237,10 +270,11 @@ impl Checker<'_> {
                 let (op, out_ty) = match self.types.sync_kind(target.ty) {
                     Some(Kind::MutexValue(inner)) => (Op::IntoInnerMutex, inner),
                     Some(Kind::RwLockValue(inner)) => (Op::IntoInnerRwLock, inner),
+                    Some(Kind::SpinLock(inner)) => (Op::IntoInnerSpinLock, inner),
                     _ => {
                         return Err(Diagnostic::new(
                             args[0].span().start,
-                            "intrinsic.sync.into_inner requires a moved Mutex<T> or RwLock<T>",
+                            "intrinsic.sync.into_inner requires a moved Mutex<T>, RwLock<T>, or SpinLock<T>",
                         ));
                     }
                 };
@@ -408,10 +442,10 @@ impl Checker<'_> {
             "cond_wait_timeout" => args.len() == 3,
             "lock" | "try_lock" | "read_lock" | "try_read_lock" | "write_lock"
             | "try_write_lock" | "read_unlock" | "write_unlock" | "unlock" | "guard_get"
-            | "guard_get_mut" | "into_inner" | "cond_signal" | "cond_broadcast" | "destroy"
-            | "destroy_rwlock" | "destroy_condvar" | "arc" | "try_arc" | "arc_clone"
-            | "arc_get" | "arc_count" | "arc_release" | "arc_drop" | "spawn" | "spawn_scoped"
-            | "join_thread" | "join" => args.len() == 1,
+            | "guard_get_mut" | "into_inner" | "spinlock" | "cond_signal" | "cond_broadcast"
+            | "destroy" | "destroy_rwlock" | "destroy_condvar" | "arc" | "try_arc"
+            | "arc_clone" | "arc_get" | "arc_count" | "arc_release" | "arc_drop" | "spawn"
+            | "spawn_scoped" | "join_thread" | "join" => args.len() == 1,
             _ => return Err(Diagnostic::new(token.offset, "unknown sync operation")),
         };
         if !valid_arity {
@@ -465,6 +499,23 @@ impl Checker<'_> {
                 ty: self.types.sync(Kind::Condvar),
                 kind: ExpressionKind::Sync(Op::Condvar, vec![]),
             }),
+            "spinlock" => {
+                self.require_atomic32(token.offset)?;
+                let val = self.check_typed_sync_value(
+                    &args[0],
+                    expected,
+                    false,
+                    |k| match k {
+                        Kind::SpinLock(inner) => Some(inner),
+                        _ => None,
+                    },
+                    token,
+                )?;
+                Ok(Expression {
+                    ty: self.types.sync(Kind::SpinLock(val.ty)),
+                    kind: ExpressionKind::Sync(Op::SpinLock, vec![val]),
+                })
+            }
             "lock" | "try_lock" | "read_lock" | "try_read_lock" | "write_lock"
             | "try_write_lock" | "guard_get" | "guard_get_mut" | "unlock" | "into_inner" => {
                 self.sync_lock_op(name, args, token)

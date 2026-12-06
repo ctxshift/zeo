@@ -108,6 +108,34 @@ impl Emitter<'_> {
                 self.line(&format!("zeo_mutex_destroy({}.lock);", values[0]));
                 res
             }
+            Op::SpinLock => {
+                let res = self.temporary(ty, "{0}");
+                self.line(&format!("{res}.value = {};", values[0]));
+                res
+            }
+            Op::LockSpin => {
+                let res = self.temporary(ty, "{0}");
+                let inner_c = self.typed_lock_inner_c(args[0].ty);
+                let ptr = &values[0];
+                self.line(&format!(
+                    "zeo_spinlock_lock(&({ptr}->state)); {res}.lock = (zeo_atomic_u32 *)&({ptr}->state); {res}.value = ({inner_c} *)&({ptr}->value);"
+                ));
+                res
+            }
+            Op::TryLockSpin => {
+                let res = self.temporary(ty, "{0}");
+                let inner_c = self.typed_lock_inner_c(args[0].ty);
+                let ptr = &values[0];
+                self.line(&format!(
+                    "if (zeo_spinlock_try_lock(&({ptr}->state))) {{ {res}.tag = 1; {res}.payload.v1.f0.lock = (zeo_atomic_u32 *)&({ptr}->state); {res}.payload.v1.f0.value = ({inner_c} *)&({ptr}->value); }} else {{ {res}.tag = 0; }}"
+                ));
+                res
+            }
+            Op::UnlockSpinGuard => {
+                self.line(&format!("zeo_spinlock_unlock({}.lock);", values[0]));
+                String::new()
+            }
+            Op::IntoInnerSpinLock => self.temporary(ty, &format!("{}.value", values[0])),
             Op::Destroy => {
                 self.line(&format!("zeo_mutex_destroy({});", values[0]));
                 String::new()

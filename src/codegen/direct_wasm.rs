@@ -48,7 +48,8 @@ fn index(n: usize) -> Result<u32, String> {
 
 fn packed_variant(arch: Arch, types: &crate::aggregate::Types, ty: Type) -> bool {
     let word = |t| {
-        (arch == Arch::Wasm32 && lower::pointer(types, t))
+        (arch == Arch::Wasm32
+            && (lower::pointer(types, t) || lower::memory::is_spin_guard(types, t)))
             || matches!(
                 t,
                 Type::Void
@@ -77,7 +78,10 @@ fn layout(
         Type::Integer(i) if matches!(i.bits, 8 | 16 | 32) => Ok(Some(ValType::I32)),
         Type::Integer(i) if i.bits == 64 => Ok(Some(ValType::I64)),
         Type::Void => Ok(None),
-        _ if lower::pointer(types, ty) || lower::memory::by_address(arch, types, ty) => {
+        _ if lower::pointer(types, ty)
+            || lower::memory::is_spin_guard(types, ty)
+            || lower::memory::by_address(arch, types, ty) =>
+        {
             Ok(Some(arch.ptr_val_type()))
         }
         _ if lower::memory::is_slice_like(types, ty) || packed_variant(arch, types, ty) => {

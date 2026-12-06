@@ -662,6 +662,7 @@ impl Types {
                 crate::sync::Kind::MutexGuard(_)
                     | crate::sync::Kind::RwReadGuard(_)
                     | crate::sync::Kind::RwWriteGuard(_)
+                    | crate::sync::Kind::SpinGuard(_)
                     | crate::sync::Kind::ScopedThread(_)
             ),
             Shape::Interior(_)
@@ -869,7 +870,10 @@ impl Types {
             || self.small_c_string_capacity(ty).is_some()
             || self.object_parts(ty).is_some_and(|(kind, _)| kind.owns())
             || self.map_parts(ty).is_some()
-            || self.sync_kind(ty).is_some()
+            || self.sync_kind(ty).is_some_and(|kind| match kind {
+                crate::sync::Kind::SpinLock(inner) => self.owns_resources(inner),
+                _ => true,
+            })
     }
 
     pub fn owns_resources(&self, ty: Type) -> bool {
@@ -892,6 +896,7 @@ impl Types {
             | Shape::View(_)
             | Shape::Slice { .. }
             | Shape::RawPtr(_) => false,
+            Shape::Sync(crate::sync::Kind::SpinLock(inner)) => self.owns_resources(*inner),
             Shape::Sync(_)
             | Shape::HostOs(_)
             | Shape::Net(_)
@@ -941,6 +946,7 @@ impl Types {
                 crate::sync::Kind::MutexGuard(_)
                     | crate::sync::Kind::RwReadGuard(_)
                     | crate::sync::Kind::RwWriteGuard(_)
+                    | crate::sync::Kind::SpinGuard(_)
                     | crate::sync::Kind::ScopedThread(_)
             ),
             Shape::OwnedView(_) | Shape::SmallCString(_) => true,

@@ -76,6 +76,12 @@ impl Features {
                     self.atomic |= kind.is_atomic();
                     vec![]
                 }
+                crate::aggregate::Shape::Sync(
+                    crate::sync::Kind::SpinLock(inner) | crate::sync::Kind::SpinGuard(inner),
+                ) => {
+                    self.atomic = true;
+                    vec![*inner]
+                }
                 crate::aggregate::Shape::Sync(kind) => {
                     self.sync = true;
                     match kind {
@@ -87,7 +93,9 @@ impl Features {
                         | crate::sync::Kind::MutexGuard(inner)
                         | crate::sync::Kind::RwLockValue(inner)
                         | crate::sync::Kind::RwReadGuard(inner)
-                        | crate::sync::Kind::RwWriteGuard(inner) => vec![*inner],
+                        | crate::sync::Kind::RwWriteGuard(inner)
+                        | crate::sync::Kind::SpinLock(inner)
+                        | crate::sync::Kind::SpinGuard(inner) => vec![*inner],
                         crate::sync::Kind::Arc(inner) => {
                             self.atomic = true;
                             self.indices = true;
@@ -595,10 +603,10 @@ pub fn emit(
         let mut emitter = Emitter { output: String::from("#if !defined(_WIN32) && !defined(__wasm__)\n#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n#ifndef _DEFAULT_SOURCE\n#define _DEFAULT_SOURCE\n#endif\n#endif\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n#if defined(__wasm__) && !defined(__wasi__)\n#define memmove __builtin_memmove\n#define memcpy __builtin_memcpy\n#define memset __builtin_memset\n#define memcmp __builtin_memcmp\n#define strlen __builtin_strlen\n#else\n#include <string.h>\n#endif\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks, float_mode, strict_float_boundaries, program_uses_heap_text, inlined_callees: std::collections::BTreeSet::new(), task_state: None, threaded_dispatch: Vec::new(), inner_loop_depth: 0 };
         emitter.output.push_str(&crate::arithmetic::integer::helpers(runtime_checks));
         if features.pointer_sentinel {
-            emitter.line("static inline void zeo_callback_from_address(void *out, uintptr_t address) { void *raw = (void *)address; memcpy(out, &raw, sizeof(raw)); }");
+            emitter.line("ZEO_MAYBE_UNUSED static inline void zeo_callback_from_address(void *out, uintptr_t address) { void *raw = (void *)address; memcpy(out, &raw, sizeof(raw)); }");
         }
         if features.callback_call {
-            emitter.line("#if defined(__wasm__) && !defined(__wasi__)\nstatic inline void zeo_null_callback_failure(void) { __builtin_trap(); }\n#else\n#include <stdio.h>\n#include <stdlib.h>\nstatic inline void zeo_null_callback_failure(void) { fputs(\"Zeo panic: null callback invocation\\n\", stderr); fflush(stderr); _Exit(101); }\n#endif");
+            emitter.line("#if defined(__wasm__) && !defined(__wasi__)\nZEO_MAYBE_UNUSED static inline void zeo_null_callback_failure(void) { __builtin_trap(); }\n#else\n#include <stdio.h>\n#include <stdlib.h>\nZEO_MAYBE_UNUSED static inline void zeo_null_callback_failure(void) { fputs(\"Zeo panic: null callback invocation\\n\", stderr); fflush(stderr); _Exit(101); }\n#endif");
         }
         if features.bitops { emitter.output.push_str(include_str!("../runtime/bitops.c")); }
         if features.indices {
@@ -608,7 +616,7 @@ pub fn emit(
         if features.floating { emitter.output.push_str(&crate::arithmetic::float::helpers(float_mode)); }
         if features.conversions || features.decimal { emitter.output.push_str(crate::arithmetic::convert::helpers()); if features.floating { emitter.output.push_str(crate::arithmetic::convert::float_helpers()); } }
         if features.assertions { emitter.line("#if !(defined(__wasm__) && !defined(__wasi__))\n#include <stdio.h>\n#include <stdlib.h>\n#endif"); }
-        if features.bounds && runtime_checks { emitter.line("#if defined(__wasm__) && !defined(__wasi__)\nstatic inline void zeo_bounds_failure(void) { __builtin_trap(); }\n#else\nstatic inline void zeo_bounds_failure(void) { fputs(\"Zeo panic: array index out of bounds\\n\", stderr); fflush(stderr); _Exit(101); }\n#endif"); }
+        if features.bounds && runtime_checks { emitter.line("#if defined(__wasm__) && !defined(__wasi__)\nZEO_MAYBE_UNUSED static inline void zeo_bounds_failure(void) { __builtin_trap(); }\n#else\nZEO_MAYBE_UNUSED static inline void zeo_bounds_failure(void) { fputs(\"Zeo panic: array index out of bounds\\n\", stderr); fflush(stderr); _Exit(101); }\n#endif"); }
         let single_threaded = project.settings.single_threaded || !project.settings.atomic32;
         if (features.atomic || features.sync) && single_threaded {
             emitter.line("#define ZEO_SINGLE_THREADED 1");
@@ -1200,14 +1208,27 @@ fn collect_expression(
             }
         }
         E::Sync(op, args) => {
-            features.sync = true;
-            if let crate::sync::Operation::SpawnClosure { function, .. } = op {
-                calls.insert(*function);
-                features.heap = true;
-                features.memory = true;
-                let entry = (*function, args[0].ty, expression.ty);
-                if !features.thread_entries.contains(&entry) {
-                    features.thread_entries.push(entry);
+            match op {
+                crate::sync::Operation::SpinLock
+                | crate::sync::Operation::LockSpin
+                | crate::sync::Operation::TryLockSpin
+                | crate::sync::Operation::UnlockSpinGuard
+                | crate::sync::Operation::IntoInnerSpinLock => {
+                    features.atomic = true;
+                }
+                crate::sync::Operation::GuardGet | crate::sync::Operation::GuardGetMut => {}
+                crate::sync::Operation::SpawnClosure { function, .. } => {
+                    features.sync = true;
+                    calls.insert(*function);
+                    features.heap = true;
+                    features.memory = true;
+                    let entry = (*function, args[0].ty, expression.ty);
+                    if !features.thread_entries.contains(&entry) {
+                        features.thread_entries.push(entry);
+                    }
+                }
+                _ => {
+                    features.sync = true;
                 }
             }
             for arg in args {

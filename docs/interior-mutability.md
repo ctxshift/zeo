@@ -8,20 +8,26 @@ while another thread updates it. Read the contained integer through the API.
 
 | API | Operations | Permissions |
 | --- | --- | --- |
-| `std.atomic.i32(value)` → `AtomicI32` | `std.atomic.load(&cell)`, `std.atomic.store(&cell, value)`, `std.atomic.wrapping_fetch_add(&cell, delta)` | Transfer and concurrent shared access |
+| `std.atomic.bool(value)` → `AtomicBool` | `load`, `store`, `compare_exchange`, `compare_exchange_weak` (optional `Ordering` arguments) | Transfer and concurrent shared access |
+| `std.atomic.i32(value)` → `AtomicI32` | `load`, `store`, `wrapping_fetch_add`, `compare_exchange`, `compare_exchange_weak` | Transfer and concurrent shared access |
+| `std.atomic.u32(value)` → `AtomicU32` | `load`, `store`, `wrapping_fetch_add`, `compare_exchange`, `compare_exchange_weak` | Transfer and concurrent shared access |
+| `std.atomic.usize(value)` → `AtomicUsize` | `load`, `store`, `wrapping_fetch_add`, `compare_exchange`, `compare_exchange_weak` | Transfer and concurrent shared access |
+| `std.atomic.i64(value)` → `AtomicI64` | `load`, `store`, `wrapping_fetch_add`, `compare_exchange`, `compare_exchange_weak` | Transfer and concurrent shared access |
+| `std.atomic.u64(value)` → `AtomicU64` | `load`, `store`, `wrapping_fetch_add`, `compare_exchange`, `compare_exchange_weak` | Transfer and concurrent shared access |
 | `std.cell.i32(value)` → `CellI32` | `std.cell.get(&cell)`, `std.cell.set(&cell, value)` | Transfer ownership; no concurrent sharing |
 
-All values and deltas are `i32`. Atomic operations are sequentially consistent.
-`wrapping_fetch_add` returns the previous value and explicitly wraps modulo 2³².
-Other widths, compare-exchange, and weaker memory-order options are not exposed
-yet. A cell's shared reference permits these audited operations only. It does not
-permit ordinary field mutation, conflicting exclusive borrows, or moving storage
-that is still borrowed. Unsafe blocks retain those unrelated checks.
+`wrapping_fetch_add` returns the previous value and explicitly wraps modulo 2ʷ for
+integer atomics (not supported on `AtomicBool`). Atomic operations accept optional
+`Ordering` arguments (defaulting to `Ordering.SeqCst`). A cell's shared reference
+permits these audited operations only. It does not permit ordinary field mutation,
+conflicting exclusive borrows, or moving storage that is still borrowed. Unsafe blocks
+retain those unrelated checks.
 
 `CellI32` uses ordinary local integer access and must not be shared across threads.
-Its copied integer results carry no borrow. `AtomicI32` uses native atomic
-operations; disabling implicit runtime checks does not remove synchronization or
-change explicit wrapping semantics.
+Its copied integer results carry no borrow. Atomic primitives use native atomic
+operations when multithreaded (or plain non-atomic operations under `--single-threaded`);
+disabling implicit runtime checks does not remove synchronization or change explicit
+wrapping semantics.
 
 ## Target capabilities and runtime contracts
 

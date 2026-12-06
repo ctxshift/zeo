@@ -138,7 +138,8 @@ impl Lowerer<'_> {
                     .is_some_and(|&(count, mutable)| count == 1 || !mutable)
                 && info.dereference_only.contains(param)
                 && let Some((inner, _)) = self.types.reference_parts(*ty)
-                && matches!(inner, Type::Bool | Type::Integer(_) | Type::Float(_))
+                && (matches!(inner, Type::Bool | Type::Integer(_) | Type::Float(_))
+                    || memory::is_spin_guard(self.types, inner))
             {
                 references.insert(*param, self.slot(local)?);
                 continue;

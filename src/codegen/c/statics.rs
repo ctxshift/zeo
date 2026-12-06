@@ -53,6 +53,16 @@ impl Emitter<'_> {
             }
             E::FunctionPointer(id) => format!("&{}", self.program.functions[*id].symbol),
             E::Interior(_, args) => format!("{{ {} }}", self.static_initial(&args[0])),
+            E::Sync(crate::sync::Operation::SpinLock, args) => {
+                if crate::statics::is_all_zero(&args[0]) {
+                    "{0}".into()
+                } else {
+                    format!(
+                        "{{ .state = {{ 0 }}, .value = {} }}",
+                        self.static_initial(&args[0])
+                    )
+                }
+            }
             E::Aggregate(fields) => {
                 if self.program.types.is_transparent(expression.ty) {
                     return self.static_initial(&fields[0].1);

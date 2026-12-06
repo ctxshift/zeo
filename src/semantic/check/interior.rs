@@ -25,11 +25,13 @@ impl Checker<'_> {
         }
 
         if let Some(create_kind) = match name {
+            "bool" if is_atomic => Some(Kind::Atomic(AtomicKind::Bool)),
             "i32" => Some(if is_atomic {
                 Kind::Atomic(AtomicKind::I32)
             } else {
                 Kind::Cell
             }),
+            "u32" if is_atomic => Some(Kind::Atomic(AtomicKind::U32)),
             "usize" if is_atomic => Some(Kind::Atomic(AtomicKind::Usize)),
             "i64" if is_atomic => Some(Kind::Atomic(AtomicKind::I64)),
             "u64" if is_atomic => Some(Kind::Atomic(AtomicKind::U64)),
@@ -155,7 +157,9 @@ impl Checker<'_> {
                     kind: ExpressionKind::Interior(Op::Store(actual_kind), values),
                 })
             }
-            ("wrapping_fetch_add", Kind::Atomic(atomic_kind)) => {
+            ("wrapping_fetch_add", Kind::Atomic(atomic_kind))
+                if atomic_kind != AtomicKind::Bool =>
+            {
                 if !matches!(args.len(), 2 | 3) {
                     return Err(Diagnostic::new(
                         token.offset,

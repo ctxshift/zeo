@@ -921,3 +921,245 @@ fn scoped_threads_borrow_stack_and_enforce_join_before_destroy() {
         );
     }
 }
+
+#[test]
+fn static_spinlock_coordinates_threads_and_enforces_guard_contracts() {
+    Workspace::new("zeo-sync-spinlock").run_program(
+        r"
+        struct SharedCounter {
+            total: u32,
+            steps: i32,
+        }
+        static COUNTER: SpinLock<SharedCounter> = intrinsic.sync.spinlock(SharedCounter {
+            total: 0,
+            steps: 0,
+        });
+        static INIT_VALUE: SpinLock<u32> = intrinsic.sync.spinlock(10);
+
+        fn worker(delta: u32) -> i32 {
+            var i: i32 = 0;
+            while i < 200 {
+                var g: SpinGuard<SharedCounter> = intrinsic.sync.lock(&COUNTER);
+                const state = intrinsic.sync.guard_get_mut(&mut g);
+                (*state).total = (*state).total + delta;
+                (*state).steps = (*state).steps + 1;
+                intrinsic.sync.unlock(move g);
+                i = i + 1;
+            }
+            return 1;
+        }
+
+        resource struct Token { value: i32 }
+        fn take_token(t: Token) -> i32 {
+            const v = t.value;
+            unsafe { intrinsic.ownership.assume_released(move t); }
+            return v;
+        }
+
+        fn main() -> i32 {
+            intrinsic.thread.require_send(&COUNTER);
+            intrinsic.thread.require_sync(&COUNTER);
+
+            const d1: u32 = 1;
+            const d2: u32 = 2;
+            const t1: ScopedThread<i32> = intrinsic.sync.spawn_scoped(closure [move d1] worker);
+            const t2: ScopedThread<i32> = intrinsic.sync.spawn_scoped(closure [move d2] worker);
+            const a = intrinsic.sync.join(move t1);
+            const b = intrinsic.sync.join(move t2);
+            if a + b != 2 { return 1; }
+
+            {
+                var g = intrinsic.sync.lock(&COUNTER);
+                defer intrinsic.sync.unlock(move g);
+                match intrinsic.sync.try_lock(&COUNTER) {
+                    Option.Some(extra) => {
+                        intrinsic.sync.unlock(move extra);
+                        return 2;
+                    }
+                    Option.None => {}
+                }
+                const snap = intrinsic.sync.guard_get(&g);
+                if (*snap).steps != 400 || (*snap).total != 600 { return 3; }
+            }
+
+            match intrinsic.sync.try_lock(&INIT_VALUE) {
+                Option.Some(g2) => {
+                    const p = intrinsic.sync.guard_get(&g2);
+                    const v = *p;
+                    intrinsic.sync.unlock(move g2);
+                    if v != 10 { return 4; }
+                }
+                Option.None => { return 5; }
+            }
+
+            // Plain SpinLock<T> needs no explicit cleanup, while resource-owning T uses into_inner.
+            const local_plain = intrinsic.sync.spinlock(5);
+            const g_local = intrinsic.sync.lock(&local_plain);
+            const lv = *intrinsic.sync.guard_get(&g_local);
+            intrinsic.sync.unlock(move g_local);
+            if lv != 5 { return 6; }
+
+            const local_res = intrinsic.sync.spinlock(Token { value: 42 });
+            return take_token(intrinsic.sync.into_inner(move local_res));
+        }
+        ",
+    );
+
+    for (source, expected) in [
+        (
+            "fn main() -> i32 { const s = intrinsic.sync.spinlock(1); const g = intrinsic.sync.lock(&s); return *intrinsic.sync.guard_get(&g); }",
+            "return",
+        ),
+        (
+            "fn main() -> i32 { const s = intrinsic.sync.spinlock(1); const g = intrinsic.sync.lock(&s); intrinsic.ownership.leak(move g); return 0; }",
+            "complete",
+        ),
+        (
+            "fn main() -> i32 { const s = intrinsic.sync.spinlock(1); const g = intrinsic.sync.lock(&s); defer intrinsic.sync.unlock(move g); intrinsic.thread.require_send(&g); return 0; }",
+            "thread-affine",
+        ),
+        (
+            "fn main() -> i32 { const s = intrinsic.sync.spinlock(1); const g = intrinsic.sync.lock(&s); defer intrinsic.sync.unlock(move g); intrinsic.thread.require_sync(&g); return 0; }",
+            "shared access",
+        ),
+        (
+            "local struct Local { x: i32 } static BAD: SpinLock<Local> = intrinsic.sync.spinlock(Local { x: 1 }); fn main() -> i32 { return 0; }",
+            "concurrent shared access",
+        ),
+        (
+            "local struct Local { x: i32 } fn main() -> i32 { const s = intrinsic.sync.spinlock(Local { x: 1 }); intrinsic.thread.require_send(&s); return 0; }",
+            "thread-affine",
+        ),
+        (
+            "fn main() -> i32 { const s = intrinsic.sync.spinlock(1); const copy = s; return 0; }",
+            "explicit move",
+        ),
+        (
+            "static LOCK: SpinLock<i32> = intrinsic.sync.spinlock(1); fn main() -> i32 { const v = intrinsic.sync.into_inner(move LOCK); return v; }",
+            "static",
+        ),
+        (
+            "fn main() -> i32 { const s = intrinsic.sync.spinlock(1); const g = intrinsic.sync.lock(&s); const r = intrinsic.sync.guard_get(&g); intrinsic.sync.unlock(move g); return *r; }",
+            "borrow",
+        ),
+        (
+            "resource struct Token { id: i32 } fn main() -> i32 { const s = intrinsic.sync.spinlock(Token { id: 1 }); return 0; }",
+            "release",
+        ),
+        (
+            "static LOCK: SpinLock<u32> = intrinsic.sync.spinlock(0); fn main() -> i32 { unsafe { _ = intrinsic.mem.raw_ref(&LOCK); } return 0; }",
+            "plain copyable pointee",
+        ),
+        (
+            "static LOCK: SpinLock<u32> = intrinsic.sync.spinlock(0); fn bad() -> &u32 { var g = intrinsic.sync.lock(&LOCK); defer intrinsic.sync.unlock(move g); return intrinsic.sync.guard_get(&g); } fn main() -> i32 { return 0; }",
+            "borrow",
+        ),
+    ] {
+        let output = Workspace::new("zeo-sync-spinlock-reject").program_command(source, false);
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && err.contains(expected),
+            "expected `{expected}` for `{source}`, got: {err}"
+        );
+    }
+}
+
+#[test]
+fn static_spinlock_is_freestanding_and_traps_on_recursive_single_threaded_lock() {
+    let work = Workspace::new("zeo-sync-spinlock-freestanding");
+    let input = work.0.join("input.zeo");
+    common::write_source(
+        &input,
+        r"
+        static LARGE: SpinLock<[u8; 65536]> = intrinsic.sync.spinlock([0; 65536]);
+        static FLAG: AtomicBool = intrinsic.atomic.bool(false);
+        static COUNT: AtomicU32 = intrinsic.atomic.u32(0);
+
+        export C fn step() -> i32 {
+            var g = intrinsic.sync.lock(&LARGE);
+            defer intrinsic.sync.unlock(move g);
+            const buf = intrinsic.sync.guard_get_mut(&mut g);
+            (*buf)[0] = 42;
+            intrinsic.atomic.store(&FLAG, true, Ordering.Relaxed);
+            _ = intrinsic.atomic.wrapping_fetch_add(&COUNT, 1, Ordering.Relaxed);
+            return intrinsic.num.assert_exact(i32, (*buf)[0]);
+        }
+
+        fn main() -> i32 { return step(); }
+    ",
+    )
+    .unwrap();
+
+    let out_c = work.0.join("out.c");
+    let emit = common::zeo_bin()
+        .arg("emit-c")
+        .arg(&input)
+        .arg("-o")
+        .arg(&out_c)
+        .args(["--target-atomics", "none", "--single-threaded"])
+        .output()
+        .unwrap();
+    assert!(
+        emit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    let c = std::fs::read_to_string(&out_c).unwrap();
+    assert!(!c.contains("pthread.h") && !c.contains("windows.h") && !c.contains("zeo_mutex"));
+    assert!(c.contains("= {0};"), "{c}");
+
+    // Without atomics or --single-threaded, SpinLock must be rejected cleanly.
+    let no_atomics = common::zeo_bin()
+        .arg("emit-c")
+        .arg(&input)
+        .arg("-o")
+        .arg(work.0.join("bad.c"))
+        .args(["--target-atomics", "none"])
+        .output()
+        .unwrap();
+    assert!(
+        !no_atomics.status.success()
+            && String::from_utf8_lossy(&no_atomics.stderr).contains("lock-free 32-bit")
+    );
+
+    // Recursive single-threaded SpinLock lock must trap rather than alias.
+    common::write_source(
+        &input,
+        r"
+        static LOCK: SpinLock<i32> = intrinsic.sync.spinlock(0);
+        fn main() -> i32 {
+            const g1 = intrinsic.sync.lock(&LOCK);
+            const g2 = intrinsic.sync.lock(&LOCK);
+            intrinsic.sync.unlock(move g2);
+            intrinsic.sync.unlock(move g1);
+            return 0;
+        }
+    ",
+    )
+    .unwrap();
+    let exe = work.0.join(if cfg!(windows) {
+        "reenter.exe"
+    } else {
+        "reenter"
+    });
+    let build = common::zeo_bin()
+        .arg("build")
+        .arg(&input)
+        .arg("-o")
+        .arg(&exe)
+        .arg("--single-threaded")
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = std::process::Command::new(&exe).output().unwrap();
+    assert_eq!(run.status.code(), Some(101));
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("recursive single-threaded SpinLock"),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}

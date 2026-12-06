@@ -275,7 +275,10 @@ impl Checker<'_> {
         value: Option<&Expression>,
     ) -> Result<ExitCleanup> {
         let protected_depth = self.protected_loans.len();
-        if let Some(loan) = value.and_then(|value| self.reference_origin(value)) {
+        if let Some(loan) = value
+            .filter(|value| self.types.carries_borrow(value.ty))
+            .and_then(|value| self.reference_origin(value))
+        {
             self.protected_loans.push(loan);
         }
         let state = self.flow.clone();

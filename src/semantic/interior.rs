@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AtomicKind {
+    Bool,
     I32,
+    U32,
     Usize,
     I64,
     U64,
@@ -15,7 +17,9 @@ pub enum AtomicKind {
 impl AtomicKind {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Bool => "AtomicBool",
             Self::I32 => "AtomicI32",
+            Self::U32 => "AtomicU32",
             Self::Usize => "AtomicUsize",
             Self::I64 => "AtomicI64",
             Self::U64 => "AtomicU64",
@@ -24,7 +28,9 @@ impl AtomicKind {
 
     pub fn c_type(self) -> &'static str {
         match self {
+            Self::Bool => "zeo_atomic_bool",
             Self::I32 => "zeo_atomic_i32",
+            Self::U32 => "zeo_atomic_u32",
             Self::Usize => "zeo_atomic_usize",
             Self::I64 => "zeo_atomic_i64",
             Self::U64 => "zeo_atomic_u64",
@@ -33,7 +39,9 @@ impl AtomicKind {
 
     pub fn c_prefix(self) -> &'static str {
         match self {
+            Self::Bool => "zeo_atomic_bool",
             Self::I32 => "zeo_atomic_i32",
+            Self::U32 => "zeo_atomic_u32",
             Self::Usize => "zeo_atomic_usize",
             Self::I64 => "zeo_atomic_i64",
             Self::U64 => "zeo_atomic_u64",
@@ -42,7 +50,13 @@ impl AtomicKind {
 
     pub fn value_type(self, pointer_bits: u8) -> Type {
         match self {
+            Self::Bool => Type::Bool,
             Self::I32 => Type::I32,
+            Self::U32 => Type::Integer(Integer {
+                signed: false,
+                bits: 32,
+                index: false,
+            }),
             Self::Usize => Type::Integer(Integer {
                 signed: false,
                 bits: pointer_bits,
@@ -71,7 +85,9 @@ pub enum Kind {
 impl Kind {
     pub fn parse(name: &str) -> Option<Self> {
         match name {
+            "AtomicBool" => Some(Self::Atomic(AtomicKind::Bool)),
             "AtomicI32" => Some(Self::Atomic(AtomicKind::I32)),
+            "AtomicU32" => Some(Self::Atomic(AtomicKind::U32)),
             "AtomicUsize" => Some(Self::Atomic(AtomicKind::Usize)),
             "AtomicI64" => Some(Self::Atomic(AtomicKind::I64)),
             "AtomicU64" => Some(Self::Atomic(AtomicKind::U64)),
@@ -132,7 +148,7 @@ impl Types {
             return false;
         };
         match self.get(key) {
-            Shape::Interior(_) => true,
+            Shape::Interior(_) | Shape::Sync(crate::sync::Kind::SpinLock(_)) => true,
             Shape::Record { fields, .. } => fields.iter().any(|f| self.noncopy(f.ty)),
             Shape::Tuple(fields) => fields.iter().any(|t| self.noncopy(*t)),
             Shape::Array { element, length } => *length > 0 && self.noncopy(*element),

@@ -167,7 +167,8 @@ impl Checker<'_> {
             return Ok(());
         }
         let popped_ids: std::collections::BTreeSet<usize> = popped.iter().map(|b| b.id).collect();
-        if let Some(loan) = self.reference_origin(expr)
+        if self.types.carries_borrow(expr.ty)
+            && let Some(loan) = self.reference_origin(expr)
             && loan.origins.iter().any(
                 |origin| matches!(origin.root, borrow::Root::Local(id) if popped_ids.contains(&id)),
             )

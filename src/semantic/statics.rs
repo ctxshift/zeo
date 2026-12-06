@@ -107,6 +107,7 @@ fn storage_type(types: &Types, ty: Type) -> bool {
         Shape::Interior(_)
         | Shape::Callback { .. }
         | Shape::Memory(crate::memory::Kind::RawPointer) => true,
+        Shape::Sync(crate::sync::Kind::SpinLock(inner)) => storage_type(types, *inner),
         Shape::Record { fields, .. } => fields.iter().all(|f| storage_type(types, f.ty)),
         Shape::Tuple(fields) => fields.iter().all(|t| storage_type(types, *t)),
         Shape::Array { element, .. } => storage_type(types, *element),
@@ -122,7 +123,7 @@ pub fn frozen(types: &Types, ty: Type) -> bool {
         return true;
     };
     match types.get(key) {
-        Shape::Interior(_) => false,
+        Shape::Interior(_) | Shape::Sync(crate::sync::Kind::SpinLock(_)) => false,
         Shape::Record { fields, .. } => fields.iter().all(|f| frozen(types, f.ty)),
         Shape::Tuple(fields) => fields.iter().all(|t| frozen(types, *t)),
         Shape::Array { element, .. } => frozen(types, *element),
@@ -138,7 +139,9 @@ pub fn is_all_zero(expr: &Expression) -> bool {
     match &expr.kind {
         E::Bool(false) | E::Float(0) | E::PointerSentinel(0) => true,
         E::Integer(value) => value == "0",
-        E::Interior(_, args) => is_all_zero(&args[0]),
+        E::Interior(_, args) | E::Sync(crate::sync::Operation::SpinLock, args) => {
+            is_all_zero(&args[0])
+        }
         E::Aggregate(fields) => fields.iter().all(|(_, value)| is_all_zero(value)),
         E::Repeat(value, count) => *count == 0 || is_all_zero(value),
         E::Variant(tag, value) => *tag == 0 && value.as_deref().is_none_or(is_all_zero),

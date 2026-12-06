@@ -5,66 +5,66 @@
 typedef struct { uint64_t lo, hi; } zeo_wide;
 typedef struct { zeo_wide bits; int error; } zeo_wide_number;
 
-static zeo_wide zeo_wide_make(uint64_t lo, uint64_t hi) {
+ZEO_MAYBE_UNUSED static zeo_wide zeo_wide_make(uint64_t lo, uint64_t hi) {
     zeo_wide value = {lo, hi}; return value;
 }
-static zeo_wide zeo_wide_from_narrow(uint64_t value, bool negative) {
+ZEO_MAYBE_UNUSED static zeo_wide zeo_wide_from_narrow(uint64_t value, bool negative) {
     return zeo_wide_make(value, negative ? UINT64_MAX : 0);
 }
-static uint64_t zeo_wide_count(zeo_wide value) {
+ZEO_MAYBE_UNUSED static uint64_t zeo_wide_count(zeo_wide value) {
     return value.hi == 0 ? value.lo : UINT64_MAX;
 }
-static zeo_wide zeo_wide_mask(unsigned width) {
+ZEO_MAYBE_UNUSED static zeo_wide zeo_wide_mask(unsigned width) {
     return zeo_wide_make(UINT64_MAX, zeo_mask(width - 64));
 }
-static zeo_wide zeo_wide_and(zeo_wide a, zeo_wide b) {
+ZEO_MAYBE_UNUSED static zeo_wide zeo_wide_and(zeo_wide a, zeo_wide b) {
     return zeo_wide_make(a.lo & b.lo, a.hi & b.hi);
 }
-static zeo_wide zeo_wide_or(zeo_wide a, zeo_wide b) {
+ZEO_MAYBE_UNUSED static zeo_wide zeo_wide_or(zeo_wide a, zeo_wide b) {
     return zeo_wide_make(a.lo | b.lo, a.hi | b.hi);
 }
-static zeo_wide zeo_wide_xor(zeo_wide a, zeo_wide b) {
+ZEO_MAYBE_UNUSED static zeo_wide zeo_wide_xor(zeo_wide a, zeo_wide b) {
     return zeo_wide_make(a.lo ^ b.lo, a.hi ^ b.hi);
 }
-static bool zeo_wide_zero(zeo_wide a) { return a.lo == 0 && a.hi == 0; }
-static int zeo_wide_unsigned_compare(zeo_wide a, zeo_wide b) {
+ZEO_MAYBE_UNUSED static bool zeo_wide_zero(zeo_wide a) { return a.lo == 0 && a.hi == 0; }
+ZEO_MAYBE_UNUSED static int zeo_wide_unsigned_compare(zeo_wide a, zeo_wide b) {
     if (a.hi != b.hi) return a.hi < b.hi ? -1 : 1;
     return a.lo == b.lo ? 0 : a.lo < b.lo ? -1 : 1;
 }
-static bool zeo_wide_negative(zeo_wide a, unsigned width, bool is_signed) {
+ZEO_MAYBE_UNUSED static bool zeo_wide_negative(zeo_wide a, unsigned width, bool is_signed) {
     return is_signed && (a.hi & (UINT64_C(1) << (width - 65))) != 0;
 }
-static int zeo_wide_compare(zeo_wide a, zeo_wide b, unsigned width, bool is_signed) {
+ZEO_MAYBE_UNUSED static int zeo_wide_compare(zeo_wide a, zeo_wide b, unsigned width, bool is_signed) {
     bool negative_a = zeo_wide_negative(a, width, is_signed);
     bool negative_b = zeo_wide_negative(b, width, is_signed);
     if (negative_a != negative_b) return negative_a ? -1 : 1;
     return zeo_wide_unsigned_compare(a, b);
 }
-static zeo_wide zeo_wide_add(zeo_wide a, zeo_wide b) {
+ZEO_MAYBE_UNUSED static zeo_wide zeo_wide_add(zeo_wide a, zeo_wide b) {
     uint64_t lo = a.lo + b.lo;
     return zeo_wide_make(lo, a.hi + b.hi + (lo < a.lo));
 }
-static zeo_wide zeo_wide_sub(zeo_wide a, zeo_wide b) {
+ZEO_MAYBE_UNUSED static zeo_wide zeo_wide_sub(zeo_wide a, zeo_wide b) {
     return zeo_wide_make(a.lo - b.lo, a.hi - b.hi - (a.lo < b.lo));
 }
-static zeo_wide zeo_wide_negate(zeo_wide a) {
+ZEO_MAYBE_UNUSED static zeo_wide zeo_wide_negate(zeo_wide a) {
     return zeo_wide_sub(zeo_wide_make(0, 0), a);
 }
 /* Internal counts are proven to be in 0..127. */
-static zeo_wide zeo_wide_left(zeo_wide a, unsigned count) {
+ZEO_MAYBE_UNUSED static zeo_wide zeo_wide_left(zeo_wide a, unsigned count) {
     if (count == 0) return a;
     if (count >= 64) return zeo_wide_make(0, a.lo << (count - 64));
     return zeo_wide_make(a.lo << count, (a.hi << count) | (a.lo >> (64 - count)));
 }
-static zeo_wide zeo_wide_right(zeo_wide a, unsigned count) {
+ZEO_MAYBE_UNUSED static zeo_wide zeo_wide_right(zeo_wide a, unsigned count) {
     if (count == 0) return a;
     if (count >= 64) return zeo_wide_make(a.hi >> (count - 64), 0);
     return zeo_wide_make((a.lo >> count) | (a.hi << (64 - count)), a.hi >> count);
 }
-static bool zeo_wide_bit(zeo_wide a, unsigned bit) {
+ZEO_MAYBE_UNUSED static bool zeo_wide_bit(zeo_wide a, unsigned bit) {
     return bit < 64 ? ((a.lo >> bit) & 1) != 0 : ((a.hi >> (bit - 64)) & 1) != 0;
 }
-static zeo_wide zeo_wide_multiply(zeo_wide a, zeo_wide b) {
+ZEO_MAYBE_UNUSED static zeo_wide zeo_wide_multiply(zeo_wide a, zeo_wide b) {
     zeo_wide product = {0, 0};
     for (unsigned bit = 0; bit < 128; ++bit) {
         if (zeo_wide_bit(b, bit)) product = zeo_wide_add(product, zeo_wide_left(a, bit));
@@ -72,7 +72,7 @@ static zeo_wide zeo_wide_multiply(zeo_wide a, zeo_wide b) {
     return product;
 }
 /* Restoring division carries the extra remainder bit explicitly. */
-static zeo_wide zeo_wide_divide(zeo_wide a, zeo_wide b, zeo_wide *remainder) {
+ZEO_MAYBE_UNUSED static zeo_wide zeo_wide_divide(zeo_wide a, zeo_wide b, zeo_wide *remainder) {
     zeo_wide quotient = {0, 0};
     *remainder = zeo_wide_make(0, 0);
     for (unsigned bit = 128; bit-- > 0;) {
@@ -90,7 +90,7 @@ static zeo_wide zeo_wide_divide(zeo_wide a, zeo_wide b, zeo_wide *remainder) {
 
 #endif
 
-static zeo_wide_number ZEO_WIDE_CALCULATE(unsigned op, zeo_wide a, zeo_wide b,
+ZEO_MAYBE_UNUSED static zeo_wide_number ZEO_WIDE_CALCULATE(unsigned op, zeo_wide a, zeo_wide b,
                                                unsigned width, bool is_signed) {
     zeo_wide mask = zeo_wide_mask(width);
     zeo_wide sign = zeo_wide_make(0, UINT64_C(1) << (width - 65));
@@ -120,7 +120,9 @@ static zeo_wide_number ZEO_WIDE_CALCULATE(unsigned op, zeo_wide a, zeo_wide b,
             bool negative = negative_a != negative_b;
             zeo_wide limit = negative ? sign : maximum;
             zeo_wide product = zeo_wide_multiply(magnitude_a, magnitude_b);
-            zeo_wide unused;
+            zeo_wide unused = {0, 0};
+            (void)limit;
+            (void)unused;
             result = negative ? zeo_wide_negate(product) : product;
             if (ZEO_CHECK(!zeo_wide_zero(magnitude_b))) error = ZEO_CHECK(zeo_wide_unsigned_compare(magnitude_a, zeo_wide_divide(limit, magnitude_b, &unused)) > 0);
             break;
@@ -158,7 +160,7 @@ static zeo_wide_number ZEO_WIDE_CALCULATE(unsigned op, zeo_wide a, zeo_wide b,
 }
 
 #if ZEO_CHECKED
-static zeo_wide_number zeo_wide_number_mode(unsigned op, zeo_wide a, zeo_wide b,
+ZEO_MAYBE_UNUSED static zeo_wide_number zeo_wide_number_mode(unsigned op, zeo_wide a, zeo_wide b,
                                                 unsigned width, bool is_signed, unsigned mode) {
     zeo_wide_number value = zeo_wide_calculate(op, a, b, width, is_signed);
     if (mode != 0 && value.error == 1) {
@@ -175,7 +177,7 @@ static zeo_wide_number zeo_wide_number_mode(unsigned op, zeo_wide a, zeo_wide b,
     }
     return value;
 }
-static zeo_wide zeo_wide_require_number(zeo_wide_number value) {
+ZEO_MAYBE_UNUSED static zeo_wide zeo_wide_require_number(zeo_wide_number value) {
     zeo_number status = {0, value.error};
     zeo_require_number(status);
     return value.bits;

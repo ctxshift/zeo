@@ -136,6 +136,18 @@ impl Emitter<'_> {
                         c_type(*inner)
                     ));
                 }
+                crate::sync::Kind::SpinLock(inner) => {
+                    self.line(&format!(
+                        "typedef struct {{ zeo_atomic_u32 state; {} value; }} {name};",
+                        c_type(*inner)
+                    ));
+                }
+                crate::sync::Kind::SpinGuard(inner) => {
+                    self.line(&format!(
+                        "typedef struct {{ zeo_atomic_u32 *lock; {} *value; }} {name};",
+                        c_type(*inner)
+                    ));
+                }
                 crate::sync::Kind::Arc(inner) => {
                     self.line(&format!(
                         "typedef struct {{ zeo_atomic_usize count; {} value; }} {name}_block;",

@@ -185,6 +185,9 @@ impl Metadata {
                     index(bytes.len())?
                 }
                 SegmentBytes::Zero(size) => {
+                    // WebAssembly linking v2 has no SHT_NOBITS segment form: objects materialize
+                    // the .bss.* byte length here (like LLVM), and wasm-ld strips it to O(1)
+                    // when memory is defined or bulk-memory is enabled.
                     data.active(0, &address, std::iter::repeat_n(0, size as usize));
                     size
                 }

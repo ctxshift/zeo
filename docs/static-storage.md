@@ -9,26 +9,30 @@ use intrinsic;
 
 static TABLE: [i32; 3] = [20, 21, 42];
 pub static TOTAL: AtomicI32 = intrinsic.atomic.i32(0);
+pub static GUARDED: SpinLock<u32> = intrinsic.sync.spinlock(0);
 static mut DEVICE_FLAGS: u32 = 0;
 ```
 
 The compiler evaluates integer, boolean, and `f32`/`f64` float expressions,
 deterministic `intrinsic.num.*` primitives, and eligible scalar function calls using
 its bounded comptime evaluator. Structured literals, array repeats, enum
-payloads, floating literals, and atomic/cell constructors can contain
-compile-time values. Array repeats are limited to one million elements; their
-expanded data also counts against the comptime memory limit. Reading other
-statics, references in initializers, native calls, allocation and execution
-storage are not supported in static initializers.
+payloads, floating literals, and atomic, cell, or `intrinsic.sync.spinlock`
+constructors can contain compile-time values. Array repeats are limited to one
+million elements; their expanded data also counts against the comptime memory limit. Reading other statics, references in initializers, native calls, allocation and execution storage are not supported in static initializers.
+All-zero initializers (including `SpinLock<T>` wrapping zeroed data) lower cleanly
+to `O(1)` `.bss` storage in emitted C, standalone direct-Wasm modules, and
+normal `wasm-ld`-linked Wasm binaries (where linear memory is defined or
+`bulk-memory` initialization is enabled, as in Zeo's direct-Wasm objects).
+Relocatable WebAssembly `.o` objects materialize the `.bss` segment length in
+their Data section as required by the WebAssembly linking v2 format; `wasm-ld`
+strips `.bss.*` bytes on link unless a custom link imports memory without
+`bulk-memory`.
 The emitted C uses data initializers, including brace initialization for wide
 integers. No language startup constructors or shutdown destructors run.
 
 Ordinary statics must permit concurrent shared access. Immutable plain data can
 be read or borrowed; checked shared mutation uses primitives such as
-`intrinsic.atomic.load`, `intrinsic.atomic.store` and `intrinsic.atomic.wrapping_fetch_add`. A shared `CellI32`
-or thread-affine record is rejected. An aggregate containing atomics retains
-writable physical storage for their implementation while checked code cannot
-replace the aggregate or move a non-copy primitive out of it.
+`intrinsic.atomic.*` operations or `SpinLock<T>` guards (`lock`, `try_lock`, `guard_get`, `guard_get_mut`, `unlock`). A shared `CellI32`, `SpinLock` over a `!Send` type, or thread-affine record is rejected. An aggregate containing atomics or `SpinLock<T>` retains writable physical storage for their implementation while checked code cannot replace the aggregate or move a non-copy primitive out of it.
 
 Every direct access to `static mut` requires an `unsafe` block. Its author must
 provide synchronization and uphold aliasing across calls and threads. The checker

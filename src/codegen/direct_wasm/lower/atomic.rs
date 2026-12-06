@@ -39,26 +39,42 @@ impl Lowerer<'_> {
         }
         self.push(I::LocalGet(address));
         let wide = repr == ValType::I64;
+        let byte = scalar == Type::Bool;
         let atomic = self.emit_atomics && kind.is_atomic();
         if atomic {
             for &value in &values {
                 self.push(I::LocalGet(value));
             }
             let arg = MemArg {
-                align: if wide { 3 } else { 2 },
+                align: if wide {
+                    3
+                } else if byte {
+                    0
+                } else {
+                    2
+                },
                 ..memory::memarg(0)
             };
-            self.push(match (op, wide) {
-                (Op::Load(_), false) => I::I32AtomicLoad(arg),
-                (Op::Load(_), true) => I::I64AtomicLoad(arg),
-                (Op::Store(_), false) => I::I32AtomicStore(arg),
-                (Op::Store(_), true) => I::I64AtomicStore(arg),
-                (Op::WrappingFetchAdd(_), false) => I::I32AtomicRmwAdd(arg),
-                (Op::WrappingFetchAdd(_), true) => I::I64AtomicRmwAdd(arg),
-                (Op::CompareExchange { .. }, false) => I::I32AtomicRmwCmpxchg(arg),
-                (Op::CompareExchange { .. }, true) => I::I64AtomicRmwCmpxchg(arg),
-                (Op::Create(_), _) => unreachable!(),
+            self.push(match (op, wide, byte) {
+                (Op::Load(_), false, true) => I::I32AtomicLoad8U(arg),
+                (Op::Load(_), false, false) => I::I32AtomicLoad(arg),
+                (Op::Load(_), true, false) => I::I64AtomicLoad(arg),
+                (Op::Store(_), false, true) => I::I32AtomicStore8(arg),
+                (Op::Store(_), false, false) => I::I32AtomicStore(arg),
+                (Op::Store(_), true, false) => I::I64AtomicStore(arg),
+                (Op::WrappingFetchAdd(_), false, false) => I::I32AtomicRmwAdd(arg),
+                (Op::WrappingFetchAdd(_), true, false) => I::I64AtomicRmwAdd(arg),
+                (Op::CompareExchange { .. }, false, true) => I::I32AtomicRmw8CmpxchgU(arg),
+                (Op::CompareExchange { .. }, false, false) => I::I32AtomicRmwCmpxchg(arg),
+                (Op::CompareExchange { .. }, true, false) => I::I64AtomicRmwCmpxchg(arg),
+                _ => return Err("unsupported direct-wasm atomic operation width".into()),
             });
+            if matches!(op, Op::Load(_)) {
+                if byte {
+                    self.normalize_bool();
+                }
+                return Ok(());
+            }
             if !matches!(op, Op::CompareExchange { .. }) {
                 return Ok(());
             }
@@ -75,6 +91,9 @@ impl Lowerer<'_> {
         let old = self.temp(repr)?;
         self.push(I::LocalSet(old));
         if matches!(op, Op::WrappingFetchAdd(_)) {
+            if byte {
+                return Err("unsupported wrapping_fetch_add on AtomicBool".into());
+            }
             self.push(I::LocalGet(address));
             self.push(I::LocalGet(old));
             self.push(I::LocalGet(values[0]));
@@ -96,6 +115,11 @@ impl Lowerer<'_> {
             self.push(I::LocalGet(values[1]));
             self.store_value(scalar)?;
             self.push(I::End);
+        }
+        if byte {
+            self.push(I::LocalGet(old));
+            self.normalize_bool();
+            self.push(I::LocalSet(old));
         }
         if super::super::packed_variant(self.arch, self.types, ty) {
             self.push(I::LocalGet(tag));

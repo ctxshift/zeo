@@ -1,5 +1,7 @@
 //! Allocate referenced global initializers in writable data or zero-fill storage.
-use super::lower::memory::{field_offset, storage_layout, variant_payload_offset};
+use super::lower::memory::{
+    field_offset, spinlock_value_offset, storage_layout, variant_payload_offset,
+};
 use super::{Arch, Program, index};
 use crate::aggregate::Shape;
 use crate::check::{Expression, ExpressionKind as E, Statement, Type};
@@ -114,6 +116,11 @@ fn initialize(
             usize::from(integer.bits / 8),
         ),
         (E::Interior(_, args), _) => return initialize(arch, program, &args[0], bytes),
+        (E::Sync(crate::sync::Operation::SpinLock, args), _) => {
+            let offset = usize::try_from(spinlock_value_offset(arch, types, args[0].ty)?)
+                .map_err(|_| "static spinlock offset overflow")?;
+            return initialize(arch, program, &args[0], &mut bytes[offset..]);
+        }
         (E::Aggregate(fields), Type::Aggregate(key)) => {
             for (field, value) in fields {
                 let offset = if let Shape::Array { element, .. } = types.get(key) {

@@ -17,7 +17,9 @@ pub fn permitted(program: &Program, tasks: &[bool], ty: Type, shared: bool) -> b
                 true
             }
             crate::sync::Kind::Thread => !shared,
-            crate::sync::Kind::MutexValue(inner) => permitted(program, tasks, inner, false),
+            crate::sync::Kind::MutexValue(inner) | crate::sync::Kind::SpinLock(inner) => {
+                permitted(program, tasks, inner, false)
+            }
             crate::sync::Kind::RwLockValue(inner) => {
                 permitted(program, tasks, inner, false)
                     && (!shared || permitted(program, tasks, inner, true))
@@ -31,6 +33,7 @@ pub fn permitted(program: &Program, tasks: &[bool], ty: Type, shared: bool) -> b
             crate::sync::Kind::MutexGuard(_)
             | crate::sync::Kind::RwReadGuard(_)
             | crate::sync::Kind::RwWriteGuard(_)
+            | crate::sync::Kind::SpinGuard(_)
             | crate::sync::Kind::ScopedThread(_) => false,
         },
         Shape::HostOs(kind) => match *kind {

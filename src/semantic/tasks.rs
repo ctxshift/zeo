@@ -170,6 +170,7 @@ impl Types {
                 crate::sync::Kind::MutexGuard(_)
                     | crate::sync::Kind::RwReadGuard(_)
                     | crate::sync::Kind::RwWriteGuard(_)
+                    | crate::sync::Kind::SpinGuard(_)
                     | crate::sync::Kind::ScopedThread(_)
             ),
             Shape::Task {

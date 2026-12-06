@@ -4,6 +4,7 @@ mod control;
 mod frame;
 mod inline;
 mod scalar;
+mod sync;
 mod text;
 mod vector_alloc;
 mod vector_ops;
@@ -447,6 +448,7 @@ impl Lowerer<'_> {
                 self.expr(value)?;
             }
             E::Interior(op, args) => self.interior(*op, args, expr.ty)?,
+            E::Sync(op, args) => self.sync(*op, args, expr.ty)?,
             E::Memory(Mem::Length | Mem::Text(crate::text::Operation::Length), args) => {
                 self.expr(&args[0])?;
                 self.slice_length();

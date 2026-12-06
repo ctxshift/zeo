@@ -14,6 +14,8 @@ pub enum Kind {
     RwLockValue(Type),
     RwReadGuard(Type),
     RwWriteGuard(Type),
+    SpinLock(Type),
+    SpinGuard(Type),
     Arc(Type),
     JoinHandle(Type),
     ScopedThread(Type),
@@ -37,6 +39,8 @@ impl Kind {
             | Self::RwLockValue(ty)
             | Self::RwReadGuard(ty)
             | Self::RwWriteGuard(ty)
+            | Self::SpinLock(ty)
+            | Self::SpinGuard(ty)
             | Self::Arc(ty)
             | Self::JoinHandle(ty)
             | Self::ScopedThread(ty) => Some(ty),
@@ -55,6 +59,8 @@ impl Kind {
             Self::RwLockValue(ty) => format!("RwLock<{}>", types.name(ty)),
             Self::RwReadGuard(ty) => format!("RwReadGuard<{}>", types.name(ty)),
             Self::RwWriteGuard(ty) => format!("RwWriteGuard<{}>", types.name(ty)),
+            Self::SpinLock(ty) => format!("SpinLock<{}>", types.name(ty)),
+            Self::SpinGuard(ty) => format!("SpinGuard<{}>", types.name(ty)),
             Self::Arc(ty) => format!("Arc<{}>", types.name(ty)),
             Self::JoinHandle(ty) => format!("JoinHandle<{}>", types.name(ty)),
             Self::ScopedThread(ty) => format!("ScopedThread<{}>", types.name(ty)),
@@ -73,6 +79,11 @@ pub enum Operation {
     Unlock,
     UnlockMutexGuard,
     IntoInnerMutex,
+    SpinLock,
+    LockSpin,
+    TryLockSpin,
+    UnlockSpinGuard,
+    IntoInnerSpinLock,
     Destroy,
     DestroyMutexValue,
     RwLock,

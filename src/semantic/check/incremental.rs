@@ -1361,6 +1361,8 @@ pub(crate) fn shape_children(shape: &Shape, out: &mut Vec<Type>) {
             | crate::sync::Kind::RwLockValue(inner)
             | crate::sync::Kind::RwReadGuard(inner)
             | crate::sync::Kind::RwWriteGuard(inner)
+            | crate::sync::Kind::SpinLock(inner)
+            | crate::sync::Kind::SpinGuard(inner)
             | crate::sync::Kind::Arc(inner)
             | crate::sync::Kind::JoinHandle(inner)
             | crate::sync::Kind::ScopedThread(inner) => out.push(*inner),

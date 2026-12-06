@@ -63,7 +63,12 @@ impl Emitter<'_> {
                 let fail = values
                     .get(4)
                     .map_or_else(|| String::from("4"), |v| format!("(int)({v}).tag"));
-                let prev = self.temporary_c(&c_type(kind.value_type(64)), "0");
+                let prev_init = if kind == crate::interior::AtomicKind::Bool {
+                    "false"
+                } else {
+                    "0"
+                };
+                let prev = self.temporary_c(&c_type(kind.value_type(64)), prev_init);
                 let weak_c = if weak { "true" } else { "false" };
                 self.line(&format!(
                     "if ({}_compare_exchange({}, {}, {}, &{prev}, {weak_c}, {succ}, {fail})) {{ {result}.tag = 0; {result}.payload.v0.f0 = {prev}; }} else {{ {result}.tag = 1; {result}.payload.v1.f0 = {prev}; }}",

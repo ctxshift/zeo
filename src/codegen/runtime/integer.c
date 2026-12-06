@@ -5,10 +5,16 @@
 #include <stdlib.h>
 #endif
 
+#if defined(__GNUC__) || defined(__clang__)
+#define ZEO_MAYBE_UNUSED __attribute__((unused))
+#else
+#define ZEO_MAYBE_UNUSED
+#endif
+
 #if defined(_MSC_VER) && !defined(__clang__)
 #define ZEO_ALWAYS_INLINE static __forceinline
 #elif defined(__GNUC__) || defined(__clang__)
-#define ZEO_ALWAYS_INLINE static inline __attribute__((always_inline))
+#define ZEO_ALWAYS_INLINE static inline __attribute__((always_inline, unused))
 #else
 #define ZEO_ALWAYS_INLINE static inline
 #endif
@@ -79,6 +85,7 @@ ZEO_ALWAYS_INLINE zeo_number ZEO_CALCULATE(unsigned op, uint64_t a, uint64_t b,
             bool negative = negative_a != negative_b;
             uint64_t limit = negative ? sign : maximum;
             uint64_t product = magnitude_a * magnitude_b;
+            (void)limit;
             result = (negative ? UINT64_C(0) - product : product) & mask;
             error = ZEO_CHECK(magnitude_b != 0 && magnitude_a > limit / magnitude_b);
             break;
@@ -139,7 +146,7 @@ ZEO_ALWAYS_INLINE zeo_number zeo_number_mode(unsigned op, uint64_t a, uint64_t b
     return value;
 }
 
-static void zeo_panic_number(int error) {
+ZEO_MAYBE_UNUSED static void zeo_panic_number(int error) {
 #if defined(__wasm__) && !defined(__wasi__)
     (void)error;
     __builtin_trap();

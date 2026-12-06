@@ -247,7 +247,9 @@ pub(crate) const BUILTIN_TYPE_NAMES: &[&str] = &[
     "VacantSlot",
     "RegionOwner",
     "VectorStorage",
+    "AtomicBool",
     "AtomicI32",
+    "AtomicU32",
     "AtomicUsize",
     "AtomicI64",
     "AtomicU64",
@@ -272,6 +274,8 @@ pub(crate) const BUILTIN_TYPE_NAMES: &[&str] = &[
     "MutexGuard",
     "RwReadGuard",
     "RwWriteGuard",
+    "SpinLock",
+    "SpinGuard",
     "Arc",
     "JoinHandle",
     "ScopedThread",
@@ -424,13 +428,29 @@ impl Types {
                 }
                 if matches!(
                     token.text.as_str(),
-                    "Mutex" | "MutexGuard" | "RwLock" | "RwReadGuard" | "RwWriteGuard" | "Arc"
+                    "Mutex"
+                        | "MutexGuard"
+                        | "RwLock"
+                        | "RwReadGuard"
+                        | "RwWriteGuard"
+                        | "SpinLock"
+                        | "SpinGuard"
+                        | "Arc"
                 ) && Self::builtin_generic(project, file, &token.text)
                 {
                     if arguments.len() != 1 {
                         return Err(Diagnostic::new(
                             token.offset,
                             format!("{} expects one type argument", token.text),
+                        ));
+                    }
+                    if matches!(token.text.as_str(), "SpinLock" | "SpinGuard")
+                        && !project.settings.atomic32
+                        && !project.settings.single_threaded
+                    {
+                        return Err(Diagnostic::new(
+                            token.offset,
+                            "target does not provide declared lock-free 32-bit atomics",
                         ));
                     }
                     let inner = self.resolve(project, file, &arguments[0])?;
@@ -442,6 +462,8 @@ impl Types {
                         "RwLock" => crate::sync::Kind::RwLockValue(inner),
                         "RwReadGuard" => crate::sync::Kind::RwReadGuard(inner),
                         "RwWriteGuard" => crate::sync::Kind::RwWriteGuard(inner),
+                        "SpinLock" => crate::sync::Kind::SpinLock(inner),
+                        "SpinGuard" => crate::sync::Kind::SpinGuard(inner),
                         "Arc" => crate::sync::Kind::Arc(inner),
                         _ => unreachable!(),
                     };
@@ -853,14 +875,18 @@ mod catalog_tests {
         {
             use interior::Kind;
             for kind in [
+                Kind::Atomic(interior::AtomicKind::Bool),
                 Kind::Atomic(interior::AtomicKind::I32),
+                Kind::Atomic(interior::AtomicKind::U32),
                 Kind::Atomic(interior::AtomicKind::Usize),
                 Kind::Atomic(interior::AtomicKind::I64),
                 Kind::Atomic(interior::AtomicKind::U64),
                 Kind::Cell,
             ] {
                 let name = match kind {
+                    Kind::Atomic(interior::AtomicKind::Bool) => "AtomicBool",
                     Kind::Atomic(interior::AtomicKind::I32) => "AtomicI32",
+                    Kind::Atomic(interior::AtomicKind::U32) => "AtomicU32",
                     Kind::Atomic(interior::AtomicKind::Usize) => "AtomicUsize",
                     Kind::Atomic(interior::AtomicKind::I64) => "AtomicI64",
                     Kind::Atomic(interior::AtomicKind::U64) => "AtomicU64",
@@ -882,6 +908,8 @@ mod catalog_tests {
                 Kind::MutexGuard(Type::Bool),
                 Kind::RwReadGuard(Type::Bool),
                 Kind::RwWriteGuard(Type::Bool),
+                Kind::SpinLock(Type::Bool),
+                Kind::SpinGuard(Type::Bool),
                 Kind::Arc(Type::Bool),
                 Kind::JoinHandle(Type::Bool),
                 Kind::ScopedThread(Type::Bool),
@@ -896,6 +924,8 @@ mod catalog_tests {
                     Kind::MutexGuard(_) => "MutexGuard<bool>",
                     Kind::RwReadGuard(_) => "RwReadGuard<bool>",
                     Kind::RwWriteGuard(_) => "RwWriteGuard<bool>",
+                    Kind::SpinLock(_) => "SpinLock<bool>",
+                    Kind::SpinGuard(_) => "SpinGuard<bool>",
                     Kind::Arc(_) => "Arc<bool>",
                     Kind::JoinHandle(_) => "JoinHandle<bool>",
                     Kind::ScopedThread(_) => "ScopedThread<bool>",

@@ -118,6 +118,29 @@ fn atomic_widths_cas_and_orderings() {
             intrinsic.thread.require_send(&c);
             intrinsic.thread.require_sync(&c);
 
+            const flag = intrinsic.atomic.bool(false);
+            const u32v = intrinsic.atomic.u32(4294967294);
+            intrinsic.thread.require_send(&flag);
+            intrinsic.thread.require_sync(&flag);
+            intrinsic.thread.require_send(&u32v);
+            intrinsic.thread.require_sync(&u32v);
+            if intrinsic.atomic.load(&flag, Ordering.Acquire) { return 10; }
+            intrinsic.atomic.store(&flag, true, Ordering.Release);
+            match intrinsic.atomic.compare_exchange(&flag, true, false, Ordering.AcqRel, Ordering.Acquire) {
+                Result.Ok(prev) => { if !prev { return 11; } }
+                Result.Err(_) => { return 12; }
+            }
+            match intrinsic.atomic.compare_exchange_weak(&flag, true, true) {
+                Result.Ok(_) => { return 13; }
+                Result.Err(actual) => { if actual { return 14; } }
+            }
+            if intrinsic.atomic.wrapping_fetch_add(&u32v, 5, Ordering.AcqRel) != 4294967294 { return 15; }
+            if intrinsic.atomic.load(&u32v, Ordering.Acquire) != 3 { return 16; }
+            match intrinsic.atomic.compare_exchange(&u32v, 3, 9, Ordering.SeqCst, Ordering.Relaxed) {
+                Result.Ok(prev) => { if prev != 3 { return 17; } }
+                Result.Err(_) => { return 18; }
+            }
+
             const old_u = intrinsic.atomic.wrapping_fetch_add(&c.u, 5, Ordering.AcqRel);
             if old_u != 10 || intrinsic.atomic.load(&c.u, Ordering.Acquire) != 15 { return 1; }
             intrinsic.atomic.store(&c.u, 20, Ordering.Release);
@@ -152,18 +175,31 @@ fn single_threaded_elides_atomics_to_plain_c_and_runs() {
     let input = work.0.join("input.zeo");
     let source = r"
         struct Counters {
+            flag: AtomicBool,
             i32v: AtomicI32,
+            u32v: AtomicU32,
             u: AtomicUsize,
             s64: AtomicI64,
             u64v: AtomicU64,
         }
         fn main() -> i32 {
             const c = Counters {
+                flag: intrinsic.atomic.bool(true),
                 i32v: intrinsic.atomic.i32(10),
+                u32v: intrinsic.atomic.u32(4294967295),
                 u: intrinsic.atomic.usize(10),
                 s64: intrinsic.atomic.i64(-5),
                 u64v: intrinsic.atomic.u64(100),
             };
+            if !intrinsic.atomic.load(&c.flag, Ordering.Acquire) { return 20; }
+            match intrinsic.atomic.compare_exchange(&c.flag, true, false) {
+                Result.Ok(prev) => { if !prev { return 21; } }
+                Result.Err(_) => { return 22; }
+            }
+            if intrinsic.atomic.load(&c.flag) { return 23; }
+            if intrinsic.atomic.wrapping_fetch_add(&c.u32v, 2, Ordering.SeqCst) != 4294967295 { return 24; }
+            if intrinsic.atomic.load(&c.u32v, Ordering.Relaxed) != 1 { return 25; }
+
             if intrinsic.atomic.wrapping_fetch_add(&c.i32v, 5, Ordering.SeqCst) != 10 { return 1; }
             intrinsic.atomic.store(&c.i32v, 20, Ordering.Release);
             if intrinsic.atomic.load(&c.i32v, Ordering.Acquire) != 20 { return 2; }
@@ -261,4 +297,61 @@ fn single_threaded_elides_atomics_to_plain_c_and_runs() {
         "{}",
         String::from_utf8_lossy(&check.stderr)
     );
+}
+
+#[test]
+fn atomic_bool_and_u32_statics_and_rejections() {
+    Workspace::new("zeo-interior-bool-u32").run_program(
+        r"
+        static FLAG: AtomicBool = intrinsic.atomic.bool(true);
+        static COUNTER: AtomicU32 = intrinsic.atomic.u32(4294967295);
+        fn main() -> i32 {
+            if !intrinsic.atomic.load(&FLAG) { return 1; }
+            match intrinsic.atomic.compare_exchange(&FLAG, true, false, Ordering.AcqRel, Ordering.Acquire) {
+                Result.Ok(prev) => { if !prev { return 2; } }
+                Result.Err(_) => { return 3; }
+            }
+            if intrinsic.atomic.load(&FLAG) { return 4; }
+            if intrinsic.atomic.wrapping_fetch_add(&COUNTER, 3) != 4294967295 { return 5; }
+            if intrinsic.atomic.load(&COUNTER) != 2 { return 6; }
+            intrinsic.atomic.store(&COUNTER, 42, Ordering.Release);
+            if intrinsic.atomic.load(&COUNTER, Ordering.Acquire) != 42 { return 7; }
+            return 42;
+        }
+    ",
+    );
+
+    for source in [
+        "fn main() -> i32 { const b = intrinsic.atomic.bool(false); _ = intrinsic.atomic.wrapping_fetch_add(&b, true); return 0; }",
+        "fn main() -> i32 { const b = intrinsic.atomic.bool(false); return intrinsic.atomic.load(&b, Ordering.Release); }",
+        "fn main() -> i32 { const u = intrinsic.atomic.u32(0); intrinsic.atomic.store(&u, 1, Ordering.AcqRel); return 0; }",
+        "fn main() -> i32 { const b = intrinsic.atomic.bool(false); _ = intrinsic.atomic.compare_exchange(&b, false, true, Ordering.SeqCst, Ordering.Release); return 0; }",
+        "fn main() -> i32 { const u = intrinsic.atomic.u32(0); _ = intrinsic.atomic.compare_exchange(&u, 0, 1, Ordering.SeqCst, Ordering.AcqRel); return 0; }",
+    ] {
+        let output = Workspace::new("zeo-interior-reject").program_command(source, false);
+        assert!(!output.status.success(), "accepted {source}");
+    }
+
+    let work = Workspace::new("zeo-interior-no-atomics");
+    let input = work.0.join("input.zeo");
+    for source in [
+        "static B: AtomicBool = intrinsic.atomic.bool(false); fn main() -> i32 { return 0; }",
+        "fn main() -> i32 { const u = intrinsic.atomic.u32(1); return intrinsic.num.saturating(i32, intrinsic.atomic.load(&u)); }",
+    ] {
+        common::write_source(&input, source).unwrap();
+        let output = common::zeo_bin()
+            .arg("emit-c")
+            .arg(&input)
+            .arg("-o")
+            .arg(work.0.join("out.c"))
+            .args(["--target-atomics", "none"])
+            .output()
+            .unwrap();
+        assert!(
+            !output.status.success()
+                && String::from_utf8_lossy(&output.stderr).contains("lock-free 32-bit"),
+            "unexpected result for `{source}`: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }

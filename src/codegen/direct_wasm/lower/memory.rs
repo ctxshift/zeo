@@ -137,10 +137,36 @@ pub(in crate::codegen::direct_wasm) fn is_slice_like(types: &Types, ty: Type) ->
     types.slice_parts(ty).is_some() || types.memory_kind(ty) == Some(Kind::Text)
 }
 
+pub(in crate::codegen::direct_wasm) fn is_spin_guard(types: &Types, ty: Type) -> bool {
+    matches!(types.sync_kind(ty), Some(crate::sync::Kind::SpinGuard(_)))
+}
+
+pub(in crate::codegen::direct_wasm) fn spinlock_value_offset(
+    arch: Arch,
+    types: &Types,
+    inner: Type,
+) -> Result<u64, String> {
+    let state_ty = Type::Integer(crate::arithmetic::integer::Integer {
+        signed: false,
+        bits: 32,
+        index: false,
+    });
+    Ok(fields_layout(
+        arch,
+        types,
+        [state_ty, inner].into_iter(),
+        Some(1),
+        false,
+        1,
+    )?
+    .size)
+}
+
 pub(in crate::codegen::direct_wasm) fn by_address(arch: Arch, types: &Types, ty: Type) -> bool {
     matches!(ty, Type::Aggregate(k) if matches!(types.get(k),
         Shape::Record { .. } | Shape::Array { .. } | Shape::Tuple(_) | Shape::Enumeration { .. }
         | Shape::Interior(_) | Shape::SmallCString(_)
+        | Shape::Sync(crate::sync::Kind::SpinLock(_))
         | Shape::Object {kind: ObjectKind::Vector | ObjectKind::Storage, ..}
         | Shape::Memory(Kind::FixedAllocator | Kind::HeapAllocator | Kind::Lease | Kind::LeaseMut
             | Kind::Buffer | Kind::UninitBuffer | Kind::String | Kind::CString | Kind::Arena)))
@@ -222,6 +248,15 @@ pub(in crate::codegen::direct_wasm) fn storage_layout(
                 }
             }
             Shape::Slice { .. } => descriptor(2),
+            Shape::Sync(crate::sync::Kind::SpinLock(inner)) => {
+                let state_ty = Type::Integer(crate::arithmetic::integer::Integer {
+                    signed: false,
+                    bits: 32,
+                    index: false,
+                });
+                fields_layout(arch, types, [state_ty, *inner].into_iter(), None, false, 1)?
+            }
+            Shape::Sync(crate::sync::Kind::SpinGuard(_)) => scalar(word),
             Shape::Memory(kind) => match kind {
                 Kind::Slice | Kind::SliceMut | Kind::Text => descriptor(2),
                 Kind::HeapAllocator | Kind::Lease | Kind::LeaseMut => scalar(1),
@@ -519,7 +554,7 @@ impl Lowerer<'_> {
     pub(super) fn load_at(&mut self, ty: Type, m: MemArg) -> Result<(), String> {
         let instruction = match ty {
             _ if by_address(self.arch, self.types, ty) => return Ok(()),
-            _ if pointer(self.types, ty) => self.arch.ptr_load(m),
+            _ if pointer(self.types, ty) || is_spin_guard(self.types, ty) => self.arch.ptr_load(m),
             Type::Bool => I::I32Load8U(m),
             Type::Integer(i) => match (i.bits, i.signed) {
                 (8, true) => I::I32Load8S(m),
@@ -563,7 +598,7 @@ impl Lowerer<'_> {
                     dst_mem: 0,
                 }
             }
-            _ if pointer(self.types, ty) => self.arch.ptr_store(m),
+            _ if pointer(self.types, ty) || is_spin_guard(self.types, ty) => self.arch.ptr_store(m),
             Type::Bool => I::I32Store8(m),
             Type::Integer(i) => match i.bits {
                 8 => I::I32Store8(m),

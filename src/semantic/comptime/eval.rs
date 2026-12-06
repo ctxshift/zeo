@@ -31,6 +31,10 @@ impl Evaluator<'_> {
                 crate::interior::Operation::Create(*kind),
                 vec![self.static_value(&args[0])?],
             ),
+            E::Sync(crate::sync::Operation::SpinLock, args) => E::Sync(
+                crate::sync::Operation::SpinLock,
+                vec![self.static_value(&args[0])?],
+            ),
             E::Float(bits) => E::Float(*bits),
             E::FunctionPointer(id) => E::FunctionPointer(*id),
             _ => {

@@ -537,9 +537,12 @@ export C fn size() -> usize { return intrinsic.mem.size_of(LargeByteArray); }
 #[test]
 fn objects_use_naturally_aligned_atomics_and_shared_memory_features() {
     let workspace = Workspace::new("zeo-direct-object-atomics");
-    let mut source = String::from("use intrinsic;\n");
+    let mut source = String::from(
+        "use intrinsic;\nstatic A_BOOL: AtomicBool = intrinsic.atomic.bool(true);\nstatic SPIN: SpinLock<u32> = intrinsic.sync.spinlock(40);\n",
+    );
     let atomic_types = [
         ("i32", "AtomicI32"),
+        ("u32", "AtomicU32"),
         ("usize", "AtomicUsize"),
         ("i64", "AtomicI64"),
         ("u64", "AtomicU64"),
@@ -551,7 +554,27 @@ fn objects_use_naturally_aligned_atomics_and_shared_memory_features() {
         )
         .unwrap();
     }
-    source.push_str("export C fn exercise() -> i32 {\n");
+    source.push_str(
+        "export C fn exercise() -> i32 {
+    if !intrinsic.atomic.load(&A_BOOL) { return 12; }
+    intrinsic.atomic.store(&A_BOOL, false);
+    match intrinsic.atomic.compare_exchange(&A_BOOL, false, true, Ordering.SeqCst, Ordering.Acquire) {
+        Result.Ok(prev) => { if prev { return 13; } }
+        Result.Err(_) => return 14,
+    }
+    var sg = intrinsic.sync.lock(&SPIN);
+    const sp = intrinsic.sync.guard_get_mut(&mut sg);
+    *sp = *sp + 2;
+    intrinsic.sync.unlock(move sg);
+    match intrinsic.sync.try_lock(&SPIN) {
+        Option.Some(sg2) => {
+            const val = *intrinsic.sync.guard_get(&sg2);
+            intrinsic.sync.unlock(move sg2);
+            if val != 42 { return 15; }
+        }
+        Option.None => return 16,
+    }\n",
+    );
     for (name, _) in atomic_types {
         writeln!(source, "
     const v_{name} = intrinsic.atomic.load(&a_{name});
@@ -603,8 +626,17 @@ fn objects_use_naturally_aligned_atomics_and_shared_memory_features() {
         }
         assert_eq!(features, expected_features);
 
-        let mut expected = Vec::new();
-        for wide in [false, wide, true, true] {
+        let mut expected = vec![
+            ("load8", false, 0),
+            ("store8", false, 0),
+            ("compare_exchange8", false, 0),
+            ("compare_exchange", false, 2),
+            ("load", false, 2),
+            ("store", false, 2),
+            ("compare_exchange", false, 2),
+            ("store", false, 2),
+        ];
+        for wide in [false, false, wide, true, true] {
             let alignment = if wide { 3 } else { 2 };
             for op in ["load", "store", "add", "compare_exchange"] {
                 expected.push((op, wide, alignment));
@@ -635,6 +667,11 @@ fn atomic_instructions(bytes: &[u8]) -> Vec<(&'static str, bool, u8)> {
         if let Payload::CodeSectionEntry(body) = payload.unwrap() {
             for instruction in body.get_operators_reader().unwrap() {
                 let (op, wide, arg) = match instruction.unwrap() {
+                    Operator::I32AtomicLoad8U { memarg } => ("load8", false, memarg),
+                    Operator::I32AtomicStore8 { memarg } => ("store8", false, memarg),
+                    Operator::I32AtomicRmw8CmpxchgU { memarg } => {
+                        ("compare_exchange8", false, memarg)
+                    }
                     Operator::I32AtomicLoad { memarg } => ("load", false, memarg),
                     Operator::I64AtomicLoad { memarg } => ("load", true, memarg),
                     Operator::I32AtomicStore { memarg } => ("store", false, memarg),
