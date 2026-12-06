@@ -78,8 +78,8 @@ jobs:
           done
           for attempt in {1..12}; do
             if curl --fail --silent --show-error --dump-header "$RUNNER_TEMP/pg-headers" -o /dev/null "https://zeolang.com/playground?revision=$GITHUB_SHA" &&
-               grep -qiE '^cross-origin-opener-policy:\s*same-origin\r?$' "$RUNNER_TEMP/pg-headers" &&
-               grep -qiE '^cross-origin-embedder-policy:\s*require-corp\r?$' "$RUNNER_TEMP/pg-headers"; then break; fi
+               tr -d '\r' < "$RUNNER_TEMP/pg-headers" | grep -qiE '^cross-origin-opener-policy:[[:space:]]*same-origin$' &&
+               tr -d '\r' < "$RUNNER_TEMP/pg-headers" | grep -qiE '^cross-origin-embedder-policy:[[:space:]]*require-corp$'; then break; fi
             if [[ "$attempt" == 12 ]]; then
               echo "Missing COOP/COEP headers on https://zeolang.com/playground"
               cat "$RUNNER_TEMP/pg-headers" || true
