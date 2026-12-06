@@ -63,7 +63,9 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), String> {
         println!("Created Zeo package {}", directory.display());
         return Ok(());
     }
-    let native_std_version = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    let native_std_version = if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        "0.2.8"
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         "0.2.7"
     } else {
         "0.2.6"

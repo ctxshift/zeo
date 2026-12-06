@@ -28,7 +28,9 @@ fn initializes_standalone_project_with_compatible_std() {
 
     let manifest = std::fs::read_to_string(package.join("package.toml")).unwrap();
     assert!(manifest.contains("name = \"fresh-project\""));
-    let version = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    let version = if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        "0.2.8"
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         "0.2.7"
     } else {
         "0.2.6"

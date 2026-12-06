@@ -134,11 +134,13 @@ with an imported <code>app.math</code> module and console output, a compatible v
 <code>package.lock</code>; commit that lockfile and use <code>--locked</code> for reproducible builds.
 The destination must be new or empty; initialization never overwrites existing
 files. A C11 toolchain is still required for <code>zeo build</code>.</p>
-<p>On Apple Silicon macOS, install the Xcode Command Line Tools to provide
-Apple Clang. The native template pins <code>zeo-std</code> 0.2.7 for its macOS arm64
-libuv archive. Fetch it with <code>zeo fetch</code>. Windows and Linux continue to use the
-published 0.2.6 pin. This macOS workflow covers native executables. The strict
-floating-point backend remains limited to x86-64 and Wasm.</p>
+<p>On Linux arm64 (<code>ubuntu-24.04-arm</code> / <code>aarch64</code>), install a C11 toolchain such as
+GCC or Clang. The native template pins <code>zeo-std</code> 0.2.8 for its Linux arm64
+libuv archive. On Apple Silicon macOS, install the Xcode Command Line Tools to
+provide Apple Clang; the native template pins <code>zeo-std</code> 0.2.7 for its macOS
+arm64 libuv archive. Fetch dependencies with <code>zeo fetch</code>. Windows and Linux x64
+continue to use the published 0.2.6 pin. These arm64 workflows cover native
+executables; the strict floating-point backend remains limited to x86-64 and Wasm.</p>
 <ul>
 <li><code>zeo check package.toml</code> typechecks every manifest target without a C compiler
   or an executable output (<code>--target NAME</code> checks one target).</li>

@@ -90,11 +90,13 @@ with an imported `app.math` module and console output, a compatible versioned
 The destination must be new or empty; initialization never overwrites existing
 files. A C11 toolchain is still required for `zeo build`.
 
-On Apple Silicon macOS, install the Xcode Command Line Tools to provide
-Apple Clang. The native template pins `zeo-std` 0.2.7 for its macOS arm64
-libuv archive. Fetch it with `zeo fetch`. Windows and Linux continue to use the
-published 0.2.6 pin. This macOS workflow covers native executables. The strict
-floating-point backend remains limited to x86-64 and Wasm.
+On Linux arm64 (`ubuntu-24.04-arm` / `aarch64`), install a C11 toolchain such as
+GCC or Clang. The native template pins `zeo-std` 0.2.8 for its Linux arm64
+libuv archive. On Apple Silicon macOS, install the Xcode Command Line Tools to
+provide Apple Clang; the native template pins `zeo-std` 0.2.7 for its macOS
+arm64 libuv archive. Fetch dependencies with `zeo fetch`. Windows and Linux x64
+continue to use the published 0.2.6 pin. These arm64 workflows cover native
+executables; the strict floating-point backend remains limited to x86-64 and Wasm.
 
 - `zeo check package.toml` typechecks every manifest target without a C compiler
   or an executable output (`--target NAME` checks one target).
