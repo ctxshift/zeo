@@ -769,6 +769,37 @@ impl Lowerer<'_> {
                 self.make_slice(ty)?;
                 self.push(I::End);
             }
+            Mem::BorrowRaw | Mem::BorrowRawMut | Mem::RefFromRaw | Mem::MutFromRaw => {
+                let ptr_arg = if matches!(op, Mem::RefFromRaw | Mem::MutFromRaw) {
+                    self.expr(&args[0])?;
+                    self.push(I::Drop);
+                    &args[1]
+                } else {
+                    &args[0]
+                };
+                let (element, _) = self
+                    .types
+                    .reference_parts(ty)
+                    .ok_or("expected checked reference result")?;
+                if self.checks {
+                    let ptr = self.save(ptr_arg, self.arch.ptr_val_type())?;
+                    self.push(I::LocalGet(ptr));
+                    self.push(self.arch.ptr_eqz());
+                    self.trap_if();
+                    let align = storage_layout(self.arch, self.types, element)?.align;
+                    if align > 1 {
+                        self.push(I::LocalGet(ptr));
+                        self.push(self.arch.ptr_const(align - 1));
+                        self.push(self.arch.ptr_and());
+                        self.push(self.arch.ptr_const(0u32));
+                        self.push(self.arch.ptr_ne());
+                        self.trap_if();
+                    }
+                    self.push(I::LocalGet(ptr));
+                } else {
+                    self.expr(ptr_arg)?;
+                }
+            }
             Mem::Release => self.release_buffer(&args[0])?,
             Mem::End => {
                 self.expr(&args[0])?;

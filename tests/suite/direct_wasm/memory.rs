@@ -303,3 +303,162 @@ export C fn change(index: usize) -> u8 {
         assert!(change.call(&mut store, 4).is_err());
     }
 }
+
+#[test]
+fn direct_wasm_checks_raw_pointer_borrows() {
+    let source = r"
+use intrinsic;
+
+repr(C) struct Pair { pub a: u64, pub b: u32 }
+repr(C, packed) struct Packed { pub tag: u8, pub value: u32 }
+
+fn add_pair(pair: &mut Pair, delta: u64) -> u64 {
+    (*pair).a += delta;
+    return (*pair).a + intrinsic.num.assert_exact(u64, (*pair).b);
+}
+
+fn read_leased<'a>(owner: &'a [u8; 8], ptr: RawPtr<u8>) -> &'a u8 {
+    unsafe { return intrinsic.mem.ref_from_raw(intrinsic.mem.lease(owner), ptr); }
+}
+
+fn write_leased<'a>(owner: &'a mut u64, ptr: RawPtr<u64>, val: u64) -> &'a mut u64 {
+    unsafe {
+        const r = intrinsic.mem.mut_from_raw(intrinsic.mem.lease_mut(&mut *owner), ptr);
+        *r = val;
+        return &mut *r;
+    }
+}
+
+export C fn valid_borrows() -> i32 {
+    var pair = Pair { a: 10, b: 12 };
+    unsafe {
+        const pair_ptr = intrinsic.mem.raw_ptr_from_raw(Pair, intrinsic.mem.raw_ref_mut(&mut pair));
+        const p_ref = intrinsic.mem.borrow_raw_mut(pair_ptr);
+        if add_pair(p_ref, 2) != 24 { return 1; }
+
+        const p_shared = intrinsic.mem.borrow_raw(pair_ptr);
+        if (*p_shared).a != 12 { return 2; }
+    }
+
+    var packed_arr: [Packed; 2] = [
+        Packed { tag: 3, value: 40 },
+        Packed { tag: 3, value: 40 },
+    ];
+    unsafe {
+        const p0 = intrinsic.mem.raw_ref(&packed_arr[0]);
+        const p1 = intrinsic.mem.raw_ref(&packed_arr[1]);
+        const odd_raw = if (intrinsic.mem.raw_addr(p0) & 1) == 1 {
+            p0
+        } else {
+            p1
+        };
+        const pk_ptr = intrinsic.mem.raw_ptr_from_raw(Packed, odd_raw);
+        const pk_ref = intrinsic.mem.borrow_raw(pk_ptr);
+        if (*pk_ref).tag != 3 || (*pk_ref).value != 40 { return 3; }
+    }
+
+    var bytes: [u8; 8] = [0; 8];
+    var odd_ptr: RawPtr<u8>;
+    unsafe {
+        const base = intrinsic.mem.raw_addr(intrinsic.mem.raw_ref_mut(&mut bytes[0]));
+        const odd_addr = if (base & 1) == 1 { base } else { base + 1 };
+        intrinsic.mem.raw_write(intrinsic.mem.raw_from_addr(odd_addr), 0, 7);
+        odd_ptr = intrinsic.mem.raw_ptr_from_addr(u8, odd_addr);
+    }
+    if *read_leased(&bytes, odd_ptr) != 7 { return 4; }
+
+    var val64: u64 = 0;
+    var u64_ptr: RawPtr<u64>;
+    unsafe {
+        u64_ptr = intrinsic.mem.raw_ptr_from_raw(u64, intrinsic.mem.raw_ref_mut(&mut val64));
+    }
+    const r64 = write_leased(&mut val64, u64_ptr, 18);
+    if *r64 != 18 { return 5; }
+    if val64 != 18 { return 6; }
+
+    return 42;
+}
+
+export C fn trap_null(kind: i32) -> i32 {
+    var owner: u64 = 1;
+    unsafe {
+        const p = intrinsic.mem.raw_ptr_null(u64);
+        if kind == 0 {
+            const r = intrinsic.mem.borrow_raw(p);
+            return intrinsic.num.assert_exact(i32, *r);
+        }
+        if kind == 1 {
+            const r = intrinsic.mem.borrow_raw_mut(p);
+            *r = 2;
+            return 0;
+        }
+        if kind == 2 {
+            const r = intrinsic.mem.ref_from_raw(intrinsic.mem.lease(&owner), p);
+            return intrinsic.num.assert_exact(i32, *r);
+        }
+        const r = intrinsic.mem.mut_from_raw(intrinsic.mem.lease_mut(&mut owner), p);
+        *r = 3;
+        return 0;
+    }
+}
+
+export C fn trap_misaligned(kind: i32) -> i32 {
+    var buf: [u64; 2] = [0; 2];
+    unsafe {
+        const base = intrinsic.mem.raw_addr(intrinsic.mem.raw_ref_mut(&mut buf[0]));
+        const bad = intrinsic.mem.raw_ptr_from_addr(u64, base + 1);
+        if kind == 0 {
+            const r = intrinsic.mem.borrow_raw(bad);
+            return intrinsic.num.assert_exact(i32, *r);
+        }
+        if kind == 1 {
+            const r = intrinsic.mem.borrow_raw_mut(bad);
+            *r = 2;
+            return 0;
+        }
+        if kind == 2 {
+            const r = intrinsic.mem.ref_from_raw(intrinsic.mem.lease(&buf), bad);
+            return intrinsic.num.assert_exact(i32, *r);
+        }
+        const r = intrinsic.mem.mut_from_raw(intrinsic.mem.lease_mut(&mut buf), bad);
+        *r = 3;
+        return 0;
+    }
+}
+";
+    for backend in ["direct-wasm", "c"] {
+        if backend == "c" && crate::common::wasi::installed_tools().is_none() {
+            continue;
+        }
+        for checks in [true, false] {
+            let ws = Workspace::new("wasm-raw-borrow");
+            let (mut store, _, instance) = instantiate(&ws, source, backend, checks);
+            let valid = instance
+                .get_typed_func::<(), i32>(&store, "valid_borrows")
+                .unwrap();
+            assert_eq!(
+                valid.call(&mut store, ()).unwrap(),
+                42,
+                "{backend} {checks}"
+            );
+            if checks {
+                let trap_null = instance
+                    .get_typed_func::<i32, i32>(&store, "trap_null")
+                    .unwrap();
+                let trap_misaligned = instance
+                    .get_typed_func::<i32, i32>(&store, "trap_misaligned")
+                    .unwrap();
+                for kind in 0..4 {
+                    assert!(
+                        trap_null.call(&mut store, kind).is_err(),
+                        "{backend} null kind={kind}"
+                    );
+                    assert!(
+                        trap_misaligned.call(&mut store, kind).is_err(),
+                        "{backend} misaligned kind={kind}"
+                    );
+                }
+            }
+        }
+    }
+}

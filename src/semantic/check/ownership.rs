@@ -46,16 +46,16 @@ impl Checker<'_> {
                 value.token.offset,
             )?;
         }
-        if self.static_index(place.binding.id).is_some() {
-            return Err(Diagnostic::new(
-                value.token.offset,
-                "cannot move a non-copy value out of static storage",
-            ));
-        }
         if place.borrowed.is_some() {
             return Err(Diagnostic::new(
                 value.token.offset,
                 "cannot move a non-copy value out of borrowed storage",
+            ));
+        }
+        if self.static_index(place.binding.id).is_some() {
+            return Err(Diagnostic::new(
+                value.token.offset,
+                "cannot move a non-copy value out of static storage",
             ));
         }
         let origins = self.place_origins(&place);

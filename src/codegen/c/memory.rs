@@ -150,6 +150,29 @@ impl Emitter<'_> {
                     &format!("{{{len} ? {data} : (const uint8_t *)\"\", {len}}}"),
                 )
             }
+            Op::BorrowRaw | Op::BorrowRawMut | Op::RefFromRaw | Op::MutFromRaw => {
+                let ptr = if matches!(op, Op::RefFromRaw | Op::MutFromRaw) {
+                    self.line(&format!("(void){first};"));
+                    &values[1]
+                } else {
+                    first
+                };
+                if self.runtime_checks {
+                    let (element, _) = self
+                        .program
+                        .types
+                        .reference_parts(ty)
+                        .expect("checked reference result");
+                    let elem_c = c_type(element);
+                    self.line(&format!(
+                        "if (!{ptr}) zeo_memory_panic(\"Zeo panic: null pointer for checked reference\\n\");"
+                    ));
+                    self.line(&format!(
+                        "if (((uintptr_t){ptr} % _Alignof({elem_c})) != 0) zeo_memory_panic(\"Zeo panic: misaligned pointer for checked reference\\n\");"
+                    ));
+                }
+                self.temporary(ty, &format!("(({}){ptr})", c_type(ty)))
+            }
             Op::Subslice => {
                 self.line(&format!("if ({} > {first}.length || {} > {first}.length - {}) zeo_memory_panic(\"Zeo panic: subslice out of bounds\\n\");", values[1], values[2], values[1]));
                 self.temporary(

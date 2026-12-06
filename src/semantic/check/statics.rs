@@ -5,13 +5,18 @@ use super::{
 
 // Local IDs grow from zero; static bindings occupy the opposite end of
 // the ID space and never participate in local initialization or cleanup.
+pub(super) const NO_BINDING: usize = usize::MAX;
+
 pub(super) fn binding_id(index: usize) -> usize {
-    usize::MAX - index
+    NO_BINDING - 1 - index
 }
 
 impl Checker<'_> {
     pub(super) fn static_index(&self, binding: usize) -> Option<usize> {
-        let index = usize::MAX - binding;
+        if binding == NO_BINDING {
+            return None;
+        }
+        let index = NO_BINDING - 1 - binding;
         (index < self.statics.len()).then_some(index)
     }
     pub(super) fn static_binding(&self, id: usize) -> Option<Binding> {

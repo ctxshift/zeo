@@ -243,7 +243,12 @@ For a C function that returns a byte pointer and length, use
 `intrinsic.mem.slice_from_raw(intrinsic.mem.lease(owner), data, len)` inside an
 `unsafe` block to borrow the bytes in Zeo. The owner must keep that range
 initialized and readable for the borrow. An empty range may have a null input
-pointer. See [Borrow leases](memory-and-regions.md#borrow-leases).
+pointer. For typed `RawPtr<T>` handles, promote at the boundary with
+`intrinsic.mem.borrow_raw` / `intrinsic.mem.borrow_raw_mut` (pinned to the
+current call frame for `export C fn` entry points) or `intrinsic.mem.ref_from_raw` /
+`intrinsic.mem.mut_from_raw` (anchored to a `Lease<'a>` or `LeaseMut<'a>`) so
+internal helpers work with ordinary checked `&T` and `&mut T` references. See
+[Borrow leases](memory-and-regions.md#borrow-leases).
 
 Record fields retain their declared C names and order. Ordinary C records use
 the selected C compiler's layout. `align(N)` requests at least that alignment

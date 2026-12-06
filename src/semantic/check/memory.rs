@@ -53,6 +53,8 @@ memory_operations! {
         "raw_ptr_offset",
         "raw_ptr_cast",
         "raw_ptr_from_raw",
+        "ref_from_raw",
+        "mut_from_raw",
         "slice_as_raw_ptr",
         "slice_mut_as_raw_ptr",
         "raw_to_callback",
@@ -85,6 +87,8 @@ memory_operations! {
         "raw_ptr_is_null",
         "raw_ptr_read",
         "raw_ptr_to_raw",
+        "borrow_raw",
+        "borrow_raw_mut",
         "assume_init",
         "alloc_exec",
         "exec_ptr",
@@ -184,6 +188,27 @@ impl Checker<'_> {
         };
         self.types.value_type(ty, &expr.token)?;
         Ok(ty)
+    }
+
+    fn with_temporary_lease_loans<T>(
+        &mut self,
+        lease_arg: &syntax::Expression,
+        lease_kind: Kind,
+        f: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<(Expression, T)> {
+        let expected = self.types.memory(lease_kind);
+        let loan_depth = self.temporary_loans.len();
+        let result = (|| -> Result<(Expression, T)> {
+            let lease = self.expression_with(lease_arg, Some(expected))?;
+            self.require(lease.ty, expected, lease_arg.span())?;
+            if let Some(loan) = self.reference_origin(&lease) {
+                self.temporary_loans.push(loan);
+            }
+            let rest = f(self)?;
+            Ok((lease, rest))
+        })();
+        self.temporary_loans.truncate(loan_depth);
+        result
     }
 
     pub(super) fn raw_ptr_arg(
@@ -320,6 +345,10 @@ impl Checker<'_> {
                 | "slice_from_raw"
                 | "raw_ref"
                 | "raw_ref_mut"
+                | "borrow_raw"
+                | "borrow_raw_mut"
+                | "ref_from_raw"
+                | "mut_from_raw"
                 | "slice_as_raw_ptr"
                 | "slice_mut_as_raw_ptr"
                 | "assume_init"
@@ -557,14 +586,49 @@ impl Checker<'_> {
                 (Op::RawSliceMut, self.types.memory(Kind::RawPointer))
             }
             "slice_from_raw" => {
-                for (argument, kind) in arguments.iter().zip([Kind::Lease, Kind::RawPointer]) {
-                    let expected = self.types.memory(kind);
-                    let value = self.expression_with(argument, Some(expected))?;
-                    self.require(value.ty, expected, argument.span())?;
-                    values.push(value);
-                }
-                values.push(self.memory_number(&arguments[2], "usize")?);
+                let (lease, (ptr, len)) =
+                    self.with_temporary_lease_loans(&arguments[0], Kind::Lease, |this| {
+                        let expected = this.types.memory(Kind::RawPointer);
+                        let ptr = this.expression_with(&arguments[1], Some(expected))?;
+                        this.require(ptr.ty, expected, arguments[1].span())?;
+                        let len = this.memory_number(&arguments[2], "usize")?;
+                        Ok((ptr, len))
+                    })?;
+                values.push(lease);
+                values.push(ptr);
+                values.push(len);
                 (Op::SliceFromRaw, self.types.memory(Kind::Slice))
+            }
+            "borrow_raw" | "borrow_raw_mut" => {
+                let mutable = name == "borrow_raw_mut";
+                let (ptr, element) = self.raw_ptr_arg(&arguments[0], token)?;
+                values.push(ptr);
+                (
+                    if mutable {
+                        Op::BorrowRawMut
+                    } else {
+                        Op::BorrowRaw
+                    },
+                    self.types.reference(element, mutable, token)?,
+                )
+            }
+            "ref_from_raw" | "mut_from_raw" => {
+                let mutable = name == "mut_from_raw";
+                let lease_kind = if mutable { Kind::LeaseMut } else { Kind::Lease };
+                let (lease, (ptr, element)) =
+                    self.with_temporary_lease_loans(&arguments[0], lease_kind, |this| {
+                        this.raw_ptr_arg(&arguments[1], token)
+                    })?;
+                values.push(lease);
+                values.push(ptr);
+                (
+                    if mutable {
+                        Op::MutFromRaw
+                    } else {
+                        Op::RefFromRaw
+                    },
+                    self.types.reference(element, mutable, token)?,
+                )
             }
             "lease" | "lease_mut" | "raw_ref" | "raw_ref_mut" => {
                 let value = self.expression(&arguments[0])?;
@@ -861,10 +925,29 @@ impl Checker<'_> {
             }
             _ => unreachable!(),
         };
-        let loan = if !matches!(op, Op::Heap) && self.types.carries_borrow(ty) {
-            let source = self
+        let loan = if matches!(op, Op::BorrowRaw | Op::BorrowRawMut) {
+            let mutable = matches!(op, Op::BorrowRawMut);
+            let frame_id = self.next_loan;
+            Some(self.new_loan(
+                vec![borrow::Origin {
+                    root: borrow::Root::Frame(frame_id),
+                    path: Some(Vec::new()),
+                    opaque: false,
+                    region_slot: None,
+                    shared: !mutable,
+                }],
+                mutable,
+                std::collections::BTreeSet::new(),
+            ))
+        } else if !matches!(op, Op::Heap) && self.types.carries_borrow(ty) {
+            let mut source = self
                 .reference_origin(&values[0])
                 .expect("memory source capability");
+            if matches!(op, Op::RefFromRaw | Op::MutFromRaw | Op::SliceFromRaw) {
+                for origin in &mut source.origins {
+                    origin.opaque = true;
+                }
+            }
             Some(self.combine_loans(
                 vec![source],
                 !matches!(op, Op::HeapAllocate { .. })
@@ -916,7 +999,7 @@ impl Checker<'_> {
         let storage = loan.origins.iter().find_map(|origin| match origin.root {
             borrow::Root::Local(id) | borrow::Root::Parameter(id) => Some(id),
             borrow::Root::Static(id) => Some(statics::binding_id(id)),
-            borrow::Root::LoopPayload { .. } => None,
+            borrow::Root::LoopPayload { .. } | borrow::Root::Frame(_) => None,
         });
         let binding = if let Some(id) = storage {
             self.binding_by_id(id)

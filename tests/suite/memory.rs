@@ -3,6 +3,7 @@ use crate::common;
 mod buffers_allocators;
 mod jit_exec;
 mod nested_leases;
+mod raw_borrow;
 mod raw_ops;
 mod regions;
 mod slices;

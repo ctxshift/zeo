@@ -12,6 +12,7 @@ pub(super) enum Root {
     Local(usize),
     Parameter(usize),
     Static(usize),
+    Frame(usize),
     LoopPayload { loan: usize, scope: usize },
 }
 

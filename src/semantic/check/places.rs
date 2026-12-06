@@ -137,14 +137,25 @@ impl Checker<'_> {
                         ));
                     }
                     self.require_copy_value(element, &value.token)?;
-                    let loan = self.new_loan(Vec::new(), true, std::collections::BTreeSet::new());
+                    let frame_id = self.next_loan;
+                    let loan = self.new_loan(
+                        vec![borrow::Origin {
+                            root: borrow::Root::Frame(frame_id),
+                            path: Some(Vec::new()),
+                            opaque: false,
+                            region_slot: None,
+                            shared: false,
+                        }],
+                        true,
+                        std::collections::BTreeSet::new(),
+                    );
                     return Ok(Place {
                         expression: Expression {
                             ty: element,
                             kind: ExpressionKind::Deref(Box::new(inner)),
                         },
                         binding: Binding {
-                            id: usize::MAX,
+                            id: statics::NO_BINDING,
                             ty: element,
                             mutable: true,
                             offset: value.token.offset,
@@ -180,7 +191,7 @@ impl Checker<'_> {
                 borrow::Root::Local(id) => (id, false),
                 borrow::Root::Parameter(id) => (id, true),
                 borrow::Root::Static(id) => (statics::binding_id(id), false),
-                borrow::Root::LoopPayload { .. } => return None,
+                borrow::Root::LoopPayload { .. } | borrow::Root::Frame(_) => return None,
             };
             Some((id, parameter, origin))
         });
@@ -203,7 +214,7 @@ impl Checker<'_> {
         } else {
             (
                 Binding {
-                    id: usize::MAX,
+                    id: statics::NO_BINDING,
                     ty,
                     mutable: loan.mutable,
                     offset,
@@ -565,14 +576,25 @@ impl Checker<'_> {
         }
         self.require_copy_value(element, token)?;
         let index = self.raw_ptr_index(index)?;
-        let loan = self.new_loan(Vec::new(), true, std::collections::BTreeSet::new());
+        let frame_id = self.next_loan;
+        let loan = self.new_loan(
+            vec![borrow::Origin {
+                root: borrow::Root::Frame(frame_id),
+                path: Some(Vec::new()),
+                opaque: false,
+                region_slot: None,
+                shared: false,
+            }],
+            true,
+            std::collections::BTreeSet::new(),
+        );
         Ok(Place {
             expression: Expression {
                 ty: element,
                 kind: ExpressionKind::RawPtrIndex(Box::new(base_expr), Box::new(index)),
             },
             binding: Binding {
-                id: usize::MAX,
+                id: statics::NO_BINDING,
                 ty: element,
                 mutable: true,
                 offset: token.offset,

@@ -108,6 +108,26 @@ A zero length produces a non-null empty slice even when the pointer is null.
 With runtime checks enabled, a null pointer with a positive length traps at
 construction.
 
+For typed `RawPtr<T>` values, four checked-reference promotion operations keep
+borrow checking active on the resulting references:
+
+- `unsafe intrinsic.mem.ref_from_raw(lease, pointer)` returns `&'a T` tied to a
+  shared `Lease<'a>`, and `unsafe intrinsic.mem.mut_from_raw(lease_mut, pointer)`
+  returns `&'a mut T` tied to an exclusive `LeaseMut<'a>`. Both preserve
+  conservative opaque owner origin tracking so projecting fields from the
+  returned reference still prevents aliasing the leased owner.
+- `unsafe intrinsic.mem.borrow_raw(pointer)` and
+  `unsafe intrinsic.mem.borrow_raw_mut(pointer)` return `&T` and `&mut T`
+  pinned to the current function frame (for example at an `export C fn` boundary
+  where the foreign caller guarantees pointee validity and non-aliasing for the
+  duration of the call). Frame-pinned references can be passed down to checked
+  helpers and reborrowed, but cannot be returned or stored into a caller-supplied
+  lifetime parameter.
+
+All four reference promotions require the pointee storage to remain live,
+initialized, and free of conflicting aliases for the borrow's lifetime; with
+runtime checks enabled, null or misaligned pointers trap at promotion.
+
 ## Scoped byte arenas
 
 `std.arena.init(&mut backing)` borrows a caller-owned `[u8; N]` array. Start one

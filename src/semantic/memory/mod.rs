@@ -157,4 +157,8 @@ pub enum Operation {
     RawRef,
     RawRefMut,
     SliceFromRaw,
+    BorrowRaw,
+    BorrowRawMut,
+    RefFromRaw,
+    MutFromRaw,
 }
