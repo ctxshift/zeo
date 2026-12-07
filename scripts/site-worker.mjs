@@ -87,9 +87,10 @@ async function handlePlaygroundVm(request, env, url) {
 
     const key = `playground/vm/${rel}`;
     const isBrotli = rel.endsWith(".br");
+    const isZblk = rel.endsWith(".zblk");
     const cacheControl = rel.startsWith("assets/")
         ? "public, max-age=31536000, immutable"
-        : isBrotli
+        : isBrotli || isZblk
             ? "public, max-age=300, no-transform"
             : "public, max-age=300";
 
@@ -153,8 +154,15 @@ async function handlePlaygroundVm(request, env, url) {
 
     let status = 200;
     if (request.headers.has("range") && object.range) {
-        const offset = object.range.offset ?? 0;
-        const length = object.range.length ?? (object.size - offset);
+        let offset;
+        let length;
+        if (typeof object.range.suffix === "number") {
+            length = Math.min(object.range.suffix, object.size);
+            offset = object.size - length;
+        } else {
+            offset = object.range.offset ?? 0;
+            length = object.range.length ?? (object.size - offset);
+        }
         const end = offset + length - 1;
         headers.set("Content-Range", `bytes ${offset}-${end}/${object.size}`);
         headers.set("Content-Length", String(length));

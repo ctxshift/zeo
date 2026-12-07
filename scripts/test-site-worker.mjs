@@ -230,3 +230,50 @@ test("/playground/vm/ serves .br assets with Content-Encoding: br, Vary, and no-
     assert.equal(getRes.headers.get("Cross-Origin-Resource-Policy"), "same-origin");
     assert.deepEqual(new Uint8Array(await getRes.arrayBuffer()), rawBr);
 });
+
+test("/playground/vm/ serves .zblk assets with Range 206, no Content-Encoding, and no-transform", async () => {
+    const rawZblk = new Uint8Array([0x5a, 0x42, 0x4c, 0x4b, 0x01, 0x00, 0x00, 0x00]);
+    const env = makeMockEnv({
+        "playground/vm/desktop.ext4.zblk": { body: rawZblk, etag: '"zblk-etag"' },
+    });
+
+    const headRes = await handleRequest(
+        new Request("https://zeolang.com/playground/vm/desktop.ext4.zblk", { method: "HEAD" }),
+        env,
+    );
+    assert.equal(headRes.status, 200);
+    assert.equal(headRes.headers.get("Content-Encoding"), null);
+    assert.equal(headRes.headers.get("Content-Type"), "application/octet-stream");
+    assert.equal(headRes.headers.get("Accept-Ranges"), "bytes");
+    assert.equal(headRes.headers.get("Content-Length"), "8");
+    assert.equal(headRes.headers.get("Cache-Control"), "public, max-age=300, no-transform");
+    assert.equal(headRes.headers.get("Cross-Origin-Opener-Policy"), "same-origin");
+    assert.equal(headRes.headers.get("Cross-Origin-Embedder-Policy"), "require-corp");
+    assert.equal(headRes.headers.get("Cross-Origin-Resource-Policy"), "same-origin");
+
+    const getRes = await handleRequest(new Request("https://zeolang.com/playground/vm/desktop.ext4.zblk"), env);
+    assert.equal(getRes.status, 200);
+    assert.equal(getRes.headers.get("Content-Encoding"), null);
+    assert.equal(getRes.headers.get("Content-Type"), "application/octet-stream");
+    assert.equal(getRes.headers.get("Accept-Ranges"), "bytes");
+    assert.equal(getRes.headers.get("Cache-Control"), "public, max-age=300, no-transform");
+    assert.deepEqual(new Uint8Array(await getRes.arrayBuffer()), rawZblk);
+
+    const rangeRes = await handleRequest(
+        new Request("https://zeolang.com/playground/vm/desktop.ext4.zblk", {
+            headers: { Range: "bytes=0-3" },
+        }),
+        env,
+    );
+    assert.equal(rangeRes.status, 206);
+    assert.equal(rangeRes.headers.get("Content-Encoding"), null);
+    assert.equal(rangeRes.headers.get("Content-Type"), "application/octet-stream");
+    assert.equal(rangeRes.headers.get("Accept-Ranges"), "bytes");
+    assert.equal(rangeRes.headers.get("Content-Range"), "bytes 0-3/8");
+    assert.equal(rangeRes.headers.get("Content-Length"), "4");
+    assert.equal(rangeRes.headers.get("Cache-Control"), "public, max-age=300, no-transform");
+    assert.equal(rangeRes.headers.get("Cross-Origin-Opener-Policy"), "same-origin");
+    assert.equal(rangeRes.headers.get("Cross-Origin-Embedder-Policy"), "require-corp");
+    assert.equal(rangeRes.headers.get("Cross-Origin-Resource-Policy"), "same-origin");
+    assert.deepEqual(new Uint8Array(await rangeRes.arrayBuffer()), rawZblk.subarray(0, 4));
+});
