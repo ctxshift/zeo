@@ -678,7 +678,7 @@ ZEO_MAYBE_UNUSED static inline void zeo_spin_pause(void) {
 #if defined(__i386__) || defined(__x86_64__)
     __builtin_ia32_pause();
 #elif defined(__aarch64__) || defined(__arm__)
-    __extension__ __asm__ __volatile__("yield" ::: "memory");
+    __asm__ __volatile__("yield" ::: "memory");
 #endif
 #elif defined(_MSC_VER)
 #if defined(_M_IX86) || defined(_M_X64)

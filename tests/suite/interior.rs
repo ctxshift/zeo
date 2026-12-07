@@ -355,3 +355,27 @@ fn atomic_bool_and_u32_statics_and_rejections() {
         );
     }
 }
+
+#[test]
+fn aarch64_spin_pause_avoids_gcc_extension_before_asm() {
+    let work = Workspace::new("zeo-interior-spin-pause");
+    let input = work.0.join("input.zeo");
+    common::write_source(&input, include_str!("../../examples/atomics.zeo")).unwrap();
+    let out_c = work.0.join("out.c");
+    let output = common::zeo_bin()
+        .arg("emit-c")
+        .arg(&input)
+        .arg("-o")
+        .arg(&out_c)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let c = std::fs::read_to_string(&out_c).unwrap();
+    assert!(c.contains("zeo_spin_pause"), "{c}");
+    assert!(c.contains("__asm__ __volatile__(\"yield\" ::: \"memory\");"), "{c}");
+    assert!(!c.contains("__extension__ __asm__"), "{c}");
+}
