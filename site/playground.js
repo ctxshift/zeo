@@ -221,7 +221,7 @@ async function checkVmManifest() {
         }
         const manifest = await res.json();
         const mib = manifest.totalBytes ? (manifest.totalBytes / (1024 * 1024)).toFixed(0) : "?";
-        const ver = manifest.zeoVersion || "0.3.1";
+        const ver = manifest.zeoVersion || "0.3.2";
         if (vmFrameWrap?.dataset.loaded !== "1") {
             vmStatus.textContent = `Zeo ${ver} · ${mib} MiB · Booting…`;
         } else {

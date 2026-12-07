@@ -1233,7 +1233,7 @@ dependencies = [
 
 [[package]]
 name = "zeo"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "clang",
  "clang-sys",
