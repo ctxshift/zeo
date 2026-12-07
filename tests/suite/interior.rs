@@ -376,6 +376,9 @@ fn aarch64_spin_pause_avoids_gcc_extension_before_asm() {
     );
     let c = std::fs::read_to_string(&out_c).unwrap();
     assert!(c.contains("zeo_spin_pause"), "{c}");
-    assert!(c.contains("__asm__ __volatile__(\"yield\" ::: \"memory\");"), "{c}");
+    assert!(
+        c.contains("__asm__ __volatile__(\"yield\" ::: \"memory\");"),
+        "{c}"
+    );
     assert!(!c.contains("__extension__ __asm__"), "{c}");
 }
