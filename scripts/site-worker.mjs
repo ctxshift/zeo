@@ -24,6 +24,7 @@ function fallbackContentType(rel) {
     if (rel.endsWith(".html")) return "text/html; charset=utf-8";
     if (rel.endsWith(".css")) return "text/css; charset=utf-8";
     if (rel.endsWith(".gz")) return "application/gzip";
+    if (rel.endsWith(".br")) return "application/octet-stream";
     if (rel.endsWith(".json")) return "application/json; charset=utf-8";
     return "application/octet-stream";
 }
@@ -85,9 +86,12 @@ async function handlePlaygroundVm(request, env, url) {
     }
 
     const key = `playground/vm/${rel}`;
+    const isBrotli = rel.endsWith(".br");
     const cacheControl = rel.startsWith("assets/")
         ? "public, max-age=31536000, immutable"
-        : "public, max-age=300";
+        : isBrotli
+            ? "public, max-age=300, no-transform"
+            : "public, max-age=300";
 
     if (request.method === "HEAD") {
         const object = await env.PLAYGROUND_VM.head(key);
@@ -100,6 +104,10 @@ async function handlePlaygroundVm(request, env, url) {
         }
         if (!headers.has("Content-Type")) {
             headers.set("Content-Type", fallbackContentType(rel));
+        }
+        if (isBrotli) {
+            headers.set("Content-Encoding", "br");
+            headers.set("Vary", "Accept-Encoding");
         }
         if (object.httpEtag) {
             headers.set("ETag", object.httpEtag);
@@ -137,6 +145,10 @@ async function handlePlaygroundVm(request, env, url) {
         headers.set("ETag", object.httpEtag);
     }
     headers.set("Accept-Ranges", "bytes");
+    if (isBrotli) {
+        headers.set("Content-Encoding", "br");
+        headers.set("Vary", "Accept-Encoding");
+    }
     applyVmHeaders(headers, cacheControl);
 
     let status = 200;
@@ -151,7 +163,11 @@ async function handlePlaygroundVm(request, env, url) {
         headers.set("Content-Length", String(object.size));
     }
 
-    return new Response(object.body, { status, headers });
+    const init = { status, headers };
+    if (isBrotli) {
+        init.encodeBody = "manual";
+    }
+    return new Response(object.body, init);
 }
 
 export async function handleRequest(request, env) {

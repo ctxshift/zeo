@@ -199,3 +199,34 @@ test("/playground/vm/ handles HEAD, Range 206, and If-None-Match 304", async () 
     assert.equal(notModified.headers.get("ETag"), '"disk-etag"');
     assert.equal(notModified.headers.get("Cross-Origin-Opener-Policy"), "same-origin");
 });
+
+test("/playground/vm/ serves .br assets with Content-Encoding: br, Vary, and no-transform", async () => {
+    const rawBr = new Uint8Array([0x06, 0x7a, 0x65, 0x6f]);
+    const env = makeMockEnv({
+        "playground/vm/desktop.ext4.br": { body: rawBr, etag: '"br-etag"' },
+    });
+
+    const headRes = await handleRequest(
+        new Request("https://zeolang.com/playground/vm/desktop.ext4.br", { method: "HEAD" }),
+        env,
+    );
+    assert.equal(headRes.status, 200);
+    assert.equal(headRes.headers.get("Content-Encoding"), "br");
+    assert.equal(headRes.headers.get("Content-Type"), "application/octet-stream");
+    assert.equal(headRes.headers.get("Vary"), "Accept-Encoding");
+    assert.equal(headRes.headers.get("Cache-Control"), "public, max-age=300, no-transform");
+    assert.equal(headRes.headers.get("Cross-Origin-Opener-Policy"), "same-origin");
+    assert.equal(headRes.headers.get("Cross-Origin-Embedder-Policy"), "require-corp");
+    assert.equal(headRes.headers.get("Cross-Origin-Resource-Policy"), "same-origin");
+
+    const getRes = await handleRequest(new Request("https://zeolang.com/playground/vm/desktop.ext4.br"), env);
+    assert.equal(getRes.status, 200);
+    assert.equal(getRes.headers.get("Content-Encoding"), "br");
+    assert.equal(getRes.headers.get("Content-Type"), "application/octet-stream");
+    assert.equal(getRes.headers.get("Vary"), "Accept-Encoding");
+    assert.equal(getRes.headers.get("Cache-Control"), "public, max-age=300, no-transform");
+    assert.equal(getRes.headers.get("Cross-Origin-Opener-Policy"), "same-origin");
+    assert.equal(getRes.headers.get("Cross-Origin-Embedder-Policy"), "require-corp");
+    assert.equal(getRes.headers.get("Cross-Origin-Resource-Policy"), "same-origin");
+    assert.deepEqual(new Uint8Array(await getRes.arrayBuffer()), rawBr);
+});
