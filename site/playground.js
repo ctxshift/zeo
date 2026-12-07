@@ -232,29 +232,65 @@ async function checkVmManifest() {
     }
 }
 
+let vmLaunchSeq = 0;
+
+function teardownDesktopVm(noticeHtml = "") {
+    if (!vmFrameWrap) return false;
+    const existing = vmFrameWrap.querySelector("iframe");
+    if (existing) {
+        try {
+            existing.src = "about:blank";
+        } catch {
+            // Ignore cross-frame navigation errors.
+        }
+    }
+    if (noticeHtml) {
+        vmFrameWrap.innerHTML = noticeHtml;
+    } else {
+        vmFrameWrap.replaceChildren();
+    }
+    vmFrameWrap.dataset.loaded = "0";
+    return Boolean(existing);
+}
+
 function launchDesktopVm(forceReload = false) {
     if (!vmFrameWrap) return;
     if (!window.crossOriginIsolated) {
+        vmLaunchSeq++;
         vmFrameWrap.innerHTML = `<div class="vm-blocked"><strong>Cross-Origin Isolation required</strong><p>Zeo OS Desktop needs COOP/COEP headers for WebAssembly SharedArrayBuffer. Open over <code>https://zeolang.com/playground?mode=desktop</code>.</p></div>`;
         if (vmStatus) vmStatus.textContent = "COOP/COEP required";
         return;
     }
-    if (!forceReload && vmFrameWrap.querySelector("iframe")) return;
+    const existing = vmFrameWrap.querySelector("iframe");
+    if (!forceReload && existing) return;
 
+    const seq = ++vmLaunchSeq;
+    const hadExisting = existing ? teardownDesktopVm() : false;
     const url = buildVmUrl();
     syncVmLinks();
     vmFrameWrap.dataset.loaded = "0";
     if (vmStatus) vmStatus.textContent = "Booting Zeo OS (Linux/aarch64)…";
-    const frame = document.createElement("iframe");
-    frame.className = "vm-frame";
-    frame.title = "Zeo OS Linux Desktop Playground";
-    frame.setAttribute("allow", "cross-origin-isolated; clipboard-read; clipboard-write");
-    frame.src = url;
-    frame.addEventListener("load", () => {
-        vmFrameWrap.dataset.loaded = "1";
-        if (vmStatus) vmStatus.textContent = "Zeo OS · Running";
-    });
-    vmFrameWrap.replaceChildren(frame);
+
+    const mountFrame = () => {
+        if (seq !== vmLaunchSeq || !document.body.classList.contains("is-desktop-mode")) return;
+        const frame = document.createElement("iframe");
+        frame.className = "vm-frame";
+        frame.title = "Zeo OS Linux Desktop Playground";
+        frame.setAttribute("allow", "cross-origin-isolated; clipboard-read; clipboard-write");
+        frame.src = url;
+        frame.addEventListener("load", () => {
+            if (seq !== vmLaunchSeq) return;
+            vmFrameWrap.dataset.loaded = "1";
+            if (vmStatus) vmStatus.textContent = "Zeo OS · Running";
+        });
+        vmFrameWrap.replaceChildren(frame);
+    };
+
+    if (hadExisting) {
+        setTimeout(mountFrame, 150);
+    } else {
+        mountFrame();
+    }
 }
 
 function setMode(mode) {
@@ -272,8 +308,8 @@ function setMode(mode) {
         void checkVmManifest();
         launchDesktopVm(false);
     } else if (vmFrameWrap) {
-        vmFrameWrap.replaceChildren();
-        vmFrameWrap.dataset.loaded = "0";
+        vmLaunchSeq++;
+        teardownDesktopVm();
     }
 }
 
@@ -296,6 +332,12 @@ vmOpen?.addEventListener("change", () => {
 });
 
 vmLaunch?.addEventListener("click", () => launchDesktopVm(true));
+vmPopout?.addEventListener("click", () => {
+    vmLaunchSeq++;
+    if (teardownDesktopVm(`<div class="vm-blocked"><strong>Opened Zeo OS in a new tab</strong><p>The embedded desktop paused so the popped-out tab can own persistent OPFS storage. Click <strong>Reload</strong> to run it here again.</p></div>`)) {
+        if (vmStatus) vmStatus.textContent = "Opened in new tab";
+    }
+});
 
 const rawMode = initialSearch.get("mode");
 const autoDesktop =
