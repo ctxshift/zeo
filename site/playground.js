@@ -14,6 +14,13 @@ const encoder = new TextEncoder();
 let worker;
 let timer;
 let ready = false;
+let highlightStarted = false;
+
+function ensureHighlight() {
+    if (highlightStarted || !source) return;
+    highlightStarted = true;
+    enableHighlighting(source, document.querySelector("#highlight")).catch(console.error);
+}
 
 const picker = document.querySelector("#example");
 const drafts = new Map();
@@ -27,7 +34,6 @@ picker.addEventListener("change", () => {
     source.dispatchEvent(new Event("input"));
     finish("Ready to run.");
 });
-enableHighlighting(source, document.querySelector("#highlight")).catch(console.error);
 
 function setBusy(busy) {
     picker.disabled = busy;
@@ -132,6 +138,7 @@ const vmStatus = document.querySelector("#vm-status");
 const vmFrameWrap = document.querySelector("#vm-frame-wrap");
 
 let manifestChecked = false;
+let manifestVersion = "0.3.2";
 const initialSearch = new URLSearchParams(window.location.search);
 
 const safeExample = (() => {
@@ -142,18 +149,60 @@ const customDataDisk = (() => {
     const d = initialSearch.get("data");
     return d && /^[a-zA-Z0-9_-]{1,32}$/.test(d) ? d : null;
 })();
+const savedDataDisk = customDataDisk && customDataDisk !== "temporary" ? customDataDisk : null;
 const initialStorageParam = initialSearch.get("storage");
 const initialSafe = initialSearch.get("safe") === "1" || initialSearch.get("safe") === "true";
 const initialJit = initialSearch.get("jit");
-const initialLaunch = initialSearch.get("launch");
+
+function normalizeOpenTarget(raw) {
+    if (!raw) return "";
+    if (raw === "pcmanfm") return "files";
+    if (["terminal", "lite-xl", "files", "workspace", "settings", "wayland-demo"].includes(raw)) {
+        return raw;
+    }
+    return "";
+}
+
+let effectiveOpen = normalizeOpenTarget(initialSearch.get("open") ?? initialSearch.get("launch"));
 
 if (vmStorage && (initialSafe || initialStorageParam === "tmpfs" || initialStorageParam === "temporary" || customDataDisk === "temporary")) {
     vmStorage.value = "temporary";
 }
 if (vmOpen) {
-    const openParam = initialSearch.get("open") ?? initialLaunch ?? "";
-    if (["lite-xl", "files", "pcmanfm", "workspace"].includes(openParam)) {
-        vmOpen.value = openParam === "pcmanfm" ? "files" : openParam;
+    vmOpen.value = ["lite-xl", "files", "workspace"].includes(effectiveOpen) ? effectiveOpen : "";
+}
+
+let activeFrame = null;
+let runningStorage = vmStorage?.value || "opfs";
+let vmPhase = "idle";
+let vmLaunchSeq = 0;
+let pendingOpenTarget = null;
+let lastLiveStatus = { text: "Waiting to boot", state: "normal" };
+
+function setVmStatus(text, state = "normal", record = true) {
+    if (record) {
+        lastLiveStatus = { text, state };
+    }
+    if (!vmStatus) return;
+    vmStatus.textContent = text;
+    vmStatus.classList.toggle("is-warning", state === "warning");
+    vmStatus.classList.toggle("is-error", state === "error");
+}
+
+function hasPendingStorageChange() {
+    return Boolean(activeFrame && vmStorage && vmStorage.value !== runningStorage);
+}
+
+function updateRestartCue() {
+    const pending = hasPendingStorageChange();
+    if (vmLaunch) {
+        vmLaunch.textContent = pending ? "Apply & Restart" : "Reload";
+        vmLaunch.classList.toggle("is-pending", pending);
+    }
+    if (pending) {
+        setVmStatus("Storage changed — click Apply & Restart", "warning", false);
+    } else if (activeFrame) {
+        setVmStatus(lastLiveStatus.text, lastLiveStatus.state, false);
     }
 }
 
@@ -161,18 +210,14 @@ function buildVmUrl() {
     const params = new URLSearchParams({ distro: "desktop" });
     if (vmStorage?.value === "temporary") {
         params.set("data", "temporary");
-    } else if (customDataDisk && customDataDisk !== "temporary") {
-        params.set("data", customDataDisk);
+    } else if (savedDataDisk) {
+        params.set("data", savedDataDisk);
     }
-    const openVal = vmOpen?.value || "";
-    if (openVal) {
-        params.set("open", openVal);
+    if (effectiveOpen) {
+        params.set("open", effectiveOpen);
     }
     if (initialJit === "0" || initialJit === "1") {
         params.set("jit", initialJit);
-    }
-    if (initialLaunch && initialLaunch !== openVal) {
-        params.set("launch", initialLaunch);
     }
     if (safeExample) {
         params.set("example", safeExample);
@@ -183,20 +228,30 @@ function buildVmUrl() {
 function syncBrowserUrl(mode) {
     try {
         const next = new URL(window.location.href);
+        next.searchParams.delete("launch");
+        next.searchParams.delete("safe");
         if (mode === "desktop") {
             next.searchParams.set("mode", "desktop");
             if (vmStorage?.value === "temporary") {
                 next.searchParams.set("storage", "tmpfs");
             } else {
                 next.searchParams.delete("storage");
+                if (next.searchParams.get("data") === "temporary") {
+                    next.searchParams.delete("data");
+                }
             }
-            const openVal = vmOpen?.value || "";
-            if (openVal) next.searchParams.set("open", openVal);
+            if (effectiveOpen) next.searchParams.set("open", effectiveOpen);
             else next.searchParams.delete("open");
+            if (safeExample) next.searchParams.set("example", safeExample);
+            if (savedDataDisk) next.searchParams.set("data", savedDataDisk);
+            if (initialJit === "0" || initialJit === "1") next.searchParams.set("jit", initialJit);
         } else {
             next.searchParams.delete("mode");
             next.searchParams.delete("storage");
             next.searchParams.delete("open");
+            next.searchParams.delete("data");
+            next.searchParams.delete("example");
+            next.searchParams.delete("jit");
         }
         window.history.replaceState(null, "", next.toString());
     } catch {
@@ -210,66 +265,132 @@ function syncVmLinks() {
     }
 }
 
+function sendGuestOpen(target) {
+    if (!activeFrame?.contentWindow) return false;
+    activeFrame.contentWindow.postMessage(
+        {
+            type: "zeo-desktop:action",
+            action: "open",
+            target,
+            example: safeExample || undefined,
+        },
+        window.location.origin,
+    );
+    return true;
+}
+
 async function checkVmManifest() {
     if (manifestChecked || !vmStatus) return;
     manifestChecked = true;
     try {
         const res = await fetch("/playground/vm/manifest.json", { cache: "no-store" });
         if (!res.ok) {
-            vmStatus.textContent = "VM manifest unavailable (not uploaded yet)";
+            vmStatus.title = "VM manifest unavailable";
+            if (!activeFrame) {
+                setVmStatus("VM manifest unavailable (not uploaded yet)", "error");
+            }
             return;
         }
         const manifest = await res.json();
         const mib = manifest.totalBytes ? (manifest.totalBytes / (1024 * 1024)).toFixed(0) : "?";
-        const ver = manifest.zeoVersion || "0.3.2";
-        if (vmFrameWrap?.dataset.loaded !== "1") {
-            vmStatus.textContent = `Zeo ${ver} · ${mib} MiB · Booting…`;
-        } else {
-            vmStatus.textContent = `Zeo ${ver} · Ready`;
+        manifestVersion = manifest.zeoVersion || manifestVersion;
+        vmStatus.title = `Zeo ${manifestVersion} image (${mib} MiB logical · demand-paged via HTTP Range)`;
+        if (vmPhase === "booting" && lastLiveStatus.text.startsWith("Loading VM")) {
+            setVmStatus(`Zeo ${manifestVersion} · Booting…`);
         }
     } catch {
         manifestChecked = false;
     }
 }
 
-let vmLaunchSeq = 0;
+function renderNotice(title, content, actions = []) {
+    if (!vmFrameWrap) return;
+    const card = document.createElement("div");
+    card.className = "vm-blocked";
 
-function teardownDesktopVm(noticeHtml = "") {
+    const strong = document.createElement("strong");
+    strong.textContent = title;
+    const p = document.createElement("p");
+    if (typeof content === "string") {
+        p.textContent = content;
+    } else if (Array.isArray(content)) {
+        p.append(...content);
+    }
+    card.append(strong, p);
+
+    if (actions.length > 0) {
+        const row = document.createElement("div");
+        row.className = "vm-blocked-actions";
+        for (const item of actions) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = item.primary ? "vm-btn-primary" : "vm-mode-btn";
+            btn.textContent = item.label;
+            btn.addEventListener("click", item.onClick);
+            row.appendChild(btn);
+        }
+        card.appendChild(row);
+    }
+    vmFrameWrap.replaceChildren(card);
+}
+
+function teardownDesktopVm() {
     if (!vmFrameWrap) return false;
-    const existing = vmFrameWrap.querySelector("iframe");
-    if (existing) {
+    const hadFrame = Boolean(activeFrame);
+    if (activeFrame) {
         try {
-            existing.src = "about:blank";
+            activeFrame.src = "about:blank";
         } catch {
             // Ignore cross-frame navigation errors.
         }
+        activeFrame = null;
     }
-    if (noticeHtml) {
-        vmFrameWrap.innerHTML = noticeHtml;
-    } else {
-        vmFrameWrap.replaceChildren();
-    }
+    vmFrameWrap.replaceChildren();
     vmFrameWrap.dataset.loaded = "0";
-    return Boolean(existing);
+    return hadFrame;
+}
+
+function buildIsolationNoticeNodes() {
+    const code = document.createElement("code");
+    code.textContent = "SharedArrayBuffer";
+    const link = document.createElement("a");
+    link.href = "https://zeolang.com/playground?mode=desktop";
+    link.textContent = "https://zeolang.com/playground?mode=desktop";
+    return [
+        document.createTextNode("Zeo OS Desktop needs COOP/COEP headers for WebAssembly "),
+        code,
+        document.createTextNode(". Open "),
+        link,
+        document.createTextNode("."),
+    ];
 }
 
 function launchDesktopVm(forceReload = false) {
     if (!vmFrameWrap) return;
     if (!window.crossOriginIsolated) {
         vmLaunchSeq++;
-        vmFrameWrap.innerHTML = `<div class="vm-blocked"><strong>Cross-Origin Isolation required</strong><p>Zeo OS Desktop needs COOP/COEP headers for WebAssembly SharedArrayBuffer. Open over <code>https://zeolang.com/playground?mode=desktop</code>.</p></div>`;
-        if (vmStatus) vmStatus.textContent = "COOP/COEP required";
+        activeFrame = null;
+        vmPhase = "blocked";
+        renderNotice(
+            "Cross-Origin Isolation required",
+            buildIsolationNoticeNodes(),
+            [{ label: "Switch to Quick Runner", primary: true, onClick: () => setMode("wasm", true) }],
+        );
+        setVmStatus("COOP/COEP required", "error");
         return;
     }
-    const existing = vmFrameWrap.querySelector("iframe");
-    if (!forceReload && existing) return;
+    if (!forceReload && activeFrame) return;
 
     const seq = ++vmLaunchSeq;
-    const hadExisting = existing ? teardownDesktopVm() : false;
+    const hadExisting = activeFrame ? teardownDesktopVm() : false;
+    pendingOpenTarget = null;
+    runningStorage = vmStorage?.value || "opfs";
     const url = buildVmUrl();
     syncVmLinks();
     vmFrameWrap.dataset.loaded = "0";
-    if (vmStatus) vmStatus.textContent = "Booting Zeo OS (Linux/aarch64)…";
+    vmPhase = "booting";
+    setVmStatus(`Zeo ${manifestVersion} · Loading VM runtime…`);
+    updateRestartCue();
 
     const mountFrame = () => {
         if (seq !== vmLaunchSeq || !document.body.classList.contains("is-desktop-mode")) return;
@@ -278,10 +399,12 @@ function launchDesktopVm(forceReload = false) {
         frame.title = "Zeo OS Linux Desktop Playground";
         frame.setAttribute("allow", "cross-origin-isolated; clipboard-read; clipboard-write");
         frame.src = url;
+        activeFrame = frame;
         frame.addEventListener("load", () => {
-            if (seq !== vmLaunchSeq) return;
-            vmFrameWrap.dataset.loaded = "1";
-            if (vmStatus) vmStatus.textContent = "Zeo OS · Running";
+            if (seq !== vmLaunchSeq || frame !== activeFrame) return;
+            if (vmPhase === "booting") {
+                setVmStatus(`Zeo ${manifestVersion} · Booting Linux…`);
+            }
         });
         vmFrameWrap.replaceChildren(frame);
     };
@@ -293,7 +416,52 @@ function launchDesktopVm(forceReload = false) {
     }
 }
 
-function setMode(mode) {
+window.addEventListener("message", (event) => {
+    if (event.origin !== window.location.origin) return;
+    if (!activeFrame || event.source !== activeFrame.contentWindow) return;
+    const data = event.data;
+    if (!data || data.type !== "zeo-desktop:state") return;
+
+    if (data.status === "booting") {
+        vmPhase = "booting";
+        const detail = typeof data.detail === "string" && data.detail ? data.detail : "Booting…";
+        setVmStatus(`Zeo ${manifestVersion} · ${detail}`);
+        updateRestartCue();
+        return;
+    }
+
+    if (data.status === "ready") {
+        vmPhase = "ready";
+        if (vmFrameWrap) vmFrameWrap.dataset.loaded = "1";
+        if (data.opfsLockedFallback) {
+            setVmStatus(`Zeo ${manifestVersion} · Temporary RAM (another tab owns saved disk)`, "warning");
+        } else if (data.effectiveStorage === "tmpfs") {
+            setVmStatus(`Zeo ${manifestVersion} · Safe Mode (tmpfs)`);
+        } else {
+            setVmStatus(`Zeo ${manifestVersion} · Ready`);
+        }
+        updateRestartCue();
+        if (pendingOpenTarget !== null) {
+            sendGuestOpen(pendingOpenTarget);
+            pendingOpenTarget = null;
+        }
+        return;
+    }
+
+    if (data.status === "error") {
+        const msg = typeof data.detail === "string" && data.detail ? data.detail : "Unexpected boot error.";
+        teardownDesktopVm();
+        vmPhase = "error";
+        pendingOpenTarget = null;
+        setVmStatus("Boot failed", "error");
+        renderNotice("Zeo OS Desktop failed to boot", msg, [
+            { label: "Retry", primary: true, onClick: () => launchDesktopVm(true) },
+            { label: "Switch to Quick Runner", primary: false, onClick: () => setMode("wasm", true) },
+        ]);
+    }
+});
+
+function setMode(mode, moveFocus = false) {
     const desktop = mode === "desktop";
     document.body.classList.toggle("is-desktop-mode", desktop);
     tabWasm?.classList.toggle("is-active", !desktop);
@@ -306,36 +474,64 @@ function setMode(mode) {
     if (desktop) {
         syncVmLinks();
         void checkVmManifest();
-        launchDesktopVm(false);
-    } else if (vmFrameWrap) {
-        vmLaunchSeq++;
-        teardownDesktopVm();
+        if (!activeFrame && vmPhase !== "popped" && vmPhase !== "blocked" && vmPhase !== "error") {
+            launchDesktopVm(false);
+        }
+        if (moveFocus) {
+            vmBackWasm?.focus();
+        }
+    } else {
+        ensureHighlight();
+        if (moveFocus) {
+            tabWasm?.focus();
+        }
     }
 }
 
-tabWasm?.addEventListener("click", () => setMode("wasm"));
-vmBackWasm?.addEventListener("click", () => setMode("wasm"));
-tabVm?.addEventListener("click", () => setMode("desktop"));
+tabWasm?.addEventListener("click", () => setMode("wasm", true));
+vmBackWasm?.addEventListener("click", () => setMode("wasm", true));
+tabVm?.addEventListener("click", () => setMode("desktop", true));
 vmStorage?.addEventListener("change", () => {
     syncVmLinks();
-    if (document.body.classList.contains("is-desktop-mode")) {
-        syncBrowserUrl("desktop");
+    if (!document.body.classList.contains("is-desktop-mode")) return;
+    syncBrowserUrl("desktop");
+    if (activeFrame) {
+        updateRestartCue();
+    } else if (vmPhase !== "popped" && vmPhase !== "blocked" && vmPhase !== "error") {
         launchDesktopVm(true);
     }
 });
 vmOpen?.addEventListener("change", () => {
+    effectiveOpen = vmOpen.value || "terminal";
     syncVmLinks();
-    if (document.body.classList.contains("is-desktop-mode")) {
-        syncBrowserUrl("desktop");
-        launchDesktopVm(true);
+    if (!document.body.classList.contains("is-desktop-mode")) return;
+    syncBrowserUrl("desktop");
+    if (vmPhase === "ready" && sendGuestOpen(effectiveOpen)) {
+        return;
+    }
+    if (activeFrame && vmPhase === "booting") {
+        pendingOpenTarget = effectiveOpen;
+        return;
+    }
+    if (!activeFrame && vmPhase !== "popped" && vmPhase !== "blocked" && vmPhase !== "error") {
+        launchDesktopVm(false);
     }
 });
 
 vmLaunch?.addEventListener("click", () => launchDesktopVm(true));
 vmPopout?.addEventListener("click", () => {
     vmLaunchSeq++;
-    if (teardownDesktopVm(`<div class="vm-blocked"><strong>Opened Zeo OS in a new tab</strong><p>The embedded desktop paused so the popped-out tab can own persistent OPFS storage. Click <strong>Reload</strong> to run it here again.</p></div>`)) {
-        if (vmStatus) vmStatus.textContent = "Opened in new tab";
+    const hadSession = teardownDesktopVm();
+    vmPhase = "popped";
+    pendingOpenTarget = null;
+    updateRestartCue();
+    if (hadSession || vmFrameWrap) {
+        renderNotice(
+            "Opening a new session in a separate tab",
+            "The embedded desktop was stopped so the new tab can own persistent OPFS storage. Any unsaved state in this embedded frame is discarded.",
+            [{ label: "Reload Here", primary: true, onClick: () => launchDesktopVm(true) }],
+        );
+        setVmStatus("Opened in new tab");
     }
 });
 
@@ -347,7 +543,10 @@ const autoDesktop =
             initialSearch.has("launch") ||
             initialSearch.has("storage") ||
             initialSearch.has("safe") ||
-            initialSearch.has("data")));
+            initialSearch.has("data") ||
+            Boolean(safeExample)));
 if (autoDesktop) {
     setMode("desktop");
+} else {
+    ensureHighlight();
 }

@@ -131,13 +131,19 @@ pre { background:#1c2424; color:#ebece1; padding:20px; border-radius:6px; overfl
 .vm-mode-switch { display:inline-flex; background:#111317; border:1px solid #2b3038; border-radius:6px; padding:2px; gap:2px }
 .vm-mode-btn { border:0; background:transparent; color:#9fa8b5; padding:4px 10px !important; border-radius:4px !important; font-size:12px !important; font-weight:600; cursor:pointer }
 .vm-mode-btn:hover { color:#eef1f5 }
-.vm-mode-btn.is-active { background:rgba(231,110,54,0.18); color:#ff995d; box-shadow:inset 0 0 0 1px rgba(231,110,54,0.45) }
+.vm-mode-btn.is-active { background:rgba(231,110,54,0.18); color:#ff995d; box-shadow:inset 0 0 0 1px rgba(231,110,54,0.45); cursor:default }
 .vm-ctrl { display:inline-flex; align-items:center; gap:6px; margin:0 !important; font-size:12px; color:#9fa8b5 !important }
 .vm-ctrl select { font:12px var(--sans); color:#eef1f5; background:#111317; border:1px solid #2b3038; border-radius:5px; padding:4px 8px }
 .vm-status { font:11.5px/1.3 var(--mono); color:#adb5c2; padding:3px 9px; border-radius:999px; background:#111317; border:1px solid #2b3038 }
+.vm-status.is-warning { color:#ffd29d; border-color:rgba(231,110,54,0.55); background:rgba(231,110,54,0.14) }
+.vm-status.is-error { color:#ffb4a8; border-color:rgba(229,83,75,0.6); background:rgba(229,83,75,0.14) }
 .vm-topbar-actions { margin-left:auto; display:inline-flex; align-items:center; gap:8px }
-.vm-btn-primary { border:1px solid rgba(231,110,54,0.55); background:rgba(231,110,54,0.18); color:#ff995d; padding:4px 11px !important; border-radius:5px !important; font-size:12px !important }
+.vm-btn-primary { border:1px solid rgba(231,110,54,0.55); background:rgba(231,110,54,0.18); color:#ff995d; padding:4px 11px !important; border-radius:5px !important; font-size:12px !important; font-weight:600; cursor:pointer }
 .vm-btn-primary:hover { background:rgba(231,110,54,0.28) }
+.vm-btn-primary.is-pending { background:#e76e36; border-color:#ff995d; color:#111317 }
+.vm-btn-primary.is-pending:hover { background:#ff854d }
+.vm-blocked-actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:14px }
+.vm-blocked a { color:#ff995d }
 .vm-btn-link { font-size:12px; font-weight:600; color:#c8d0da !important; text-decoration:none !important; padding:4px 9px; border:1px solid #2b3038; border-radius:5px; background:#1d2026 }
 .vm-btn-link:hover { border-color:#e76e36; color:#ff995d !important }
 .vm-frame-wrap { flex:1 1 auto; min-height:0; background:#111317; position:relative }

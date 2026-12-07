@@ -41,10 +41,13 @@
 <div class="code-editor">
 <pre id="highlight" aria-hidden="true"></pre>
 <textarea id="source" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" maxlength="16384" aria-describedby="playground-limits">
+// Functions declare explicit parameter types and return types.
+// Quick Runner compiles and runs `export C fn run() -> i32` in WebAssembly.
 fn area(width: i32, height: i32) -> i32 {
     return width * height;
 }
 
+// Try: change 6 to 8 below and click Run to see 56.
 export C fn run() -> i32 {
     return area(6, 7);
 }
@@ -57,18 +60,18 @@ export C fn run() -> i32 {
 </form>
 <noscript><p>Enable JavaScript to compile and run Zeo.</p></noscript>
 <section class="terminal" aria-labelledby="terminal-title">
-<h2 id="terminal-title">Terminal</h2>
+<h2 id="terminal-title">Result</h2>
 <p id="status" role="status">Ready to run.</p>
-<pre id="output" aria-label="Program output and compiler diagnostics" aria-live="polite" tabindex="0" hidden></pre>
+<pre id="output" aria-label="Program return value and compiler diagnostics" aria-live="polite" tabindex="0" hidden></pre>
 </section>
-<p id="playground-limits">Use <code>export C fn run() -&gt; i32</code> as the entry point. Source is limited to 16 KiB and runs without packages or host access. The <a href="tour.html">syntax tour</a> has more examples.</p>
+<p id="playground-limits">Use <code>export C fn run() -&gt; i32</code> as the entry point; each Run starts a fresh WebAssembly instance and prints its integer return value. Source is limited to 16 KiB without packages or host access. See the <a href="tour.html">syntax tour</a> for more examples.</p>
 </div>
 <section id="vm-panel" class="vm-panel" role="tabpanel" aria-labelledby="tab-vm" hidden>
 <div class="vm-topbar">
 <a class="vm-brand" href="index.html" aria-label="Zeo home"><img src="zeo-mark.svg" width="22" height="22" alt=""><span>Zeo</span></a>
 <div class="vm-mode-switch" role="group" aria-label="Playground mode">
 <button type="button" class="vm-mode-btn" id="vm-back-wasm">Quick Runner</button>
-<button type="button" class="vm-mode-btn is-active" aria-current="page">Zeo OS Desktop</button>
+<span class="vm-mode-btn is-active" aria-current="page">Zeo OS Desktop</span>
 </div>
 <label class="vm-ctrl">
 <span>Storage</span>

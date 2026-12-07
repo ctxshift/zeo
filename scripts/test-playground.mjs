@@ -20,6 +20,12 @@ function hasDiagnostic(pattern) {
     return (error) => typeof error === "string" && pattern.test(error);
 }
 
+function lineOf(src, needle) {
+    const idx = src.indexOf(needle);
+    assert.ok(idx >= 0, `Expected ${needle} in page example`);
+    return src.slice(0, idx).split("\n").length;
+}
+
 test("compiles and runs the page example and an edit", () => {
     const program = instantiate(example);
     assert.equal(program.run(), 42);
@@ -28,10 +34,12 @@ test("compiles and runs the page example and an edit", () => {
 });
 
 test("reports parser and checker diagnostics and accepts corrected source", () => {
+    const mulLine = lineOf(example, "return width * height;");
+    const callLine = lineOf(example, "area(6, 7)");
     assert.throws(() => compile(example.replace("return width * height;", "return width *;")),
-        hasDiagnostic(/playground\.zeo:2:\d+: error:/));
+        hasDiagnostic(new RegExp(`playground\\.zeo:${mulLine}:\\d+: error:`)));
     assert.throws(() => compile(example.replace("area(6, 7)", "area(true, 7)")),
-        hasDiagnostic(/playground\.zeo:6:\d+: error:.*i32/));
+        hasDiagnostic(new RegExp(`playground\\.zeo:${callLine}:\\d+: error:.*i32`)));
     assert.equal(instantiate(example).run(), 42);
 });
 
