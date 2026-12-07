@@ -155,9 +155,10 @@ const initialSafe = initialSearch.get("safe") === "1" || initialSearch.get("safe
 const initialJit = initialSearch.get("jit");
 
 function normalizeOpenTarget(raw) {
-    if (!raw) return "";
+    if (!raw || raw === "ide") return "";
     if (raw === "pcmanfm") return "files";
-    if (["terminal", "lite-xl", "files", "workspace", "settings", "wayland-demo"].includes(raw)) {
+    if (raw === "workspace") return safeExample ? "workspace" : "guide";
+    if (["terminal", "lite-xl", "files", "guide", "settings", "wayland-demo"].includes(raw)) {
         return raw;
     }
     return "";
@@ -169,7 +170,11 @@ if (vmStorage && (initialSafe || initialStorageParam === "tmpfs" || initialStora
     vmStorage.value = "temporary";
 }
 if (vmOpen) {
-    vmOpen.value = ["lite-xl", "files", "workspace"].includes(effectiveOpen) ? effectiveOpen : "";
+    vmOpen.value = ["terminal", "lite-xl", "files", "guide"].includes(effectiveOpen)
+        ? effectiveOpen
+        : effectiveOpen === "workspace"
+          ? "guide"
+          : "";
 }
 
 let activeFrame = null;
@@ -177,6 +182,7 @@ let runningStorage = vmStorage?.value || "opfs";
 let vmPhase = "idle";
 let vmLaunchSeq = 0;
 let pendingOpenTarget = null;
+let guestBridgeLive = false;
 let lastLiveStatus = { text: "Waiting to boot", state: "normal" };
 
 function setVmStatus(text, state = "normal", record = true) {
@@ -272,11 +278,18 @@ function sendGuestOpen(target) {
             type: "zeo-desktop:action",
             action: "open",
             target,
-            example: safeExample || undefined,
+            example: target === "guide" ? undefined : safeExample || undefined,
         },
         window.location.origin,
     );
     return true;
+}
+
+function flushPendingOpenToLiveGuest() {
+    if (pendingOpenTarget === null) return;
+    if (sendGuestOpen(pendingOpenTarget)) {
+        pendingOpenTarget = null;
+    }
 }
 
 async function checkVmManifest() {
@@ -384,6 +397,7 @@ function launchDesktopVm(forceReload = false) {
     const seq = ++vmLaunchSeq;
     const hadExisting = activeFrame ? teardownDesktopVm() : false;
     pendingOpenTarget = null;
+    guestBridgeLive = false;
     runningStorage = vmStorage?.value || "opfs";
     const url = buildVmUrl();
     syncVmLinks();
@@ -424,6 +438,8 @@ window.addEventListener("message", (event) => {
 
     if (data.status === "booting") {
         vmPhase = "booting";
+        guestBridgeLive = true;
+        flushPendingOpenToLiveGuest();
         const detail = typeof data.detail === "string" && data.detail ? data.detail : "Booting…";
         setVmStatus(`Zeo ${manifestVersion} · ${detail}`);
         updateRestartCue();
@@ -432,6 +448,7 @@ window.addEventListener("message", (event) => {
 
     if (data.status === "ready") {
         vmPhase = "ready";
+        guestBridgeLive = true;
         if (vmFrameWrap) vmFrameWrap.dataset.loaded = "1";
         if (data.opfsLockedFallback) {
             setVmStatus(`Zeo ${manifestVersion} · Temporary RAM (another tab owns saved disk)`, "warning");
@@ -441,10 +458,7 @@ window.addEventListener("message", (event) => {
             setVmStatus(`Zeo ${manifestVersion} · Ready`);
         }
         updateRestartCue();
-        if (pendingOpenTarget !== null) {
-            sendGuestOpen(pendingOpenTarget);
-            pendingOpenTarget = null;
-        }
+        flushPendingOpenToLiveGuest();
         return;
     }
 
@@ -453,6 +467,7 @@ window.addEventListener("message", (event) => {
         teardownDesktopVm();
         vmPhase = "error";
         pendingOpenTarget = null;
+        guestBridgeLive = false;
         setVmStatus("Boot failed", "error");
         renderNotice("Zeo OS Desktop failed to boot", msg, [
             { label: "Retry", primary: true, onClick: () => launchDesktopVm(true) },
@@ -502,15 +517,21 @@ vmStorage?.addEventListener("change", () => {
     }
 });
 vmOpen?.addEventListener("change", () => {
-    effectiveOpen = vmOpen.value || "terminal";
+    effectiveOpen = vmOpen.value;
     syncVmLinks();
     if (!document.body.classList.contains("is-desktop-mode")) return;
     syncBrowserUrl("desktop");
-    if (vmPhase === "ready" && sendGuestOpen(effectiveOpen)) {
+    const guestTarget = effectiveOpen || "ide";
+    if (vmPhase === "ready" && sendGuestOpen(guestTarget)) {
+        pendingOpenTarget = null;
         return;
     }
     if (activeFrame && vmPhase === "booting") {
-        pendingOpenTarget = effectiveOpen;
+        if (guestBridgeLive && sendGuestOpen(guestTarget)) {
+            pendingOpenTarget = null;
+        } else {
+            pendingOpenTarget = guestTarget;
+        }
         return;
     }
     if (!activeFrame && vmPhase !== "popped" && vmPhase !== "blocked" && vmPhase !== "error") {
