@@ -28,15 +28,22 @@ Meanwhile, `zeo-stdlib` ADR-0021 proposes pure-Zeo `core.fmt`, `std.fmt`, and bu
 
 Deliver compiler support in three decoupled phases so Stage 1 stdlib work ships immediately without waiting on macro or syntax features:
 
-### Phase A — Allowlist `FMT_OPERATIONS` for `core.fmt` / `std.fmt` coexistence (immediate)
+### Phase A — Move formatting into library modules
 
-1. In [src/frontend/intrinsics.rs](../../src/frontend/intrinsics.rs), add `FMT_OPERATIONS` containing only the 8 existing primitives (`format_i64`, `format_u64`, `format_usize`, `format_hex_u64`, `format_f64`, `format_bool`, `write_text`, `parse_i64_slice`) matching [src/semantic/check/fmt.rs](../../src/semantic/check/fmt.rs).
-2. Update `is_builtin_path` so `"fmt" => FMT_OPERATIONS.contains(&operation)`, matching the existing pattern for `"text"` and `"ffi"`.
-3. Add positive/negative resolution tests verifying:
-   - Legacy `std.fmt.format_i64(...)`, `std.fmt.write_text(...)`, and `intrinsic.fmt.*` continue compiling identically.
-   - `core.fmt.BufWriter`, `core.fmt.Writer`, `core.fmt.write_i32`, etc. resolve to library modules in `zeo-core` and `zeo-std`.
-   - An exact legacy name can still select the intrinsic under root-qualified lookup. Use a distinct module alias such as `use core.fmt as core_fmt;` to call the library function and keep explicit `intrinsic.fmt` calls available in the same file. Resolving overlaps at the package root requires coordinated changes to module discovery, call resolution, and cached source-graph validation.
-4. **Deprecation path:** Once `zeo-core` / `zeo-std` formatting stabilizes and workspace examples migrate away from `intrinsic.fmt.*`, emit an opt-in deprecation warning on `std.fmt.<legacy_intrinsic>` paths that duplicate pure-Zeo replacements while retaining `intrinsic.fmt.*` for backwards compatibility during 0.x.
+The initial [allowlist](../../src/frontend/intrinsics.rs) lets new `core.fmt`
+and `std.fmt` symbols resolve while the eight existing formatting intrinsics
+still occupy the same names. An exact match can select the intrinsic, and a
+generic call can resolve differently depending on whether another reference
+loaded the library module.
+
+Formatting APIs can change during development. Migrate maintained examples,
+fixtures, and downstream workspace consumers to the library APIs as their
+required operations become available. Remove the package-root intrinsic
+fallback and retire `intrinsic.fmt` and its C implementation as part of that
+migration. Root-qualified names and explicit imports then follow ordinary
+package resolution. Verify that lookup resolves consistently whether or not
+another reference loads the module, with both cold and cached builds, and
+that compiler diagnostics and language-server lookup agree.
 
 ### Phase B — Streaming `Formatter` and method ergonomics (Stage 1b prerequisites)
 
@@ -81,7 +88,7 @@ Add a narrow, **sink-first** compiler-checked formatting expression rather than 
 
 ## Consequences
 
-- **Phase A** is small, localized to [src/frontend/intrinsics.rs](../../src/frontend/intrinsics.rs) plus tests, and immediately unlocks all of `zeo-stdlib` Stage 1 (`core.fmt`, `std.fmt`, `std.console.Writer`) without breaking any existing example or test.
+- **Phase A** gives formatting one package-level API. Maintained consumers migrate to that API and use its hosted or freestanding implementation.
 - **Phase B** cleanly lifts two pre-existing generics/view limitations that also benefit non-formatting libraries (`Iterator`/`Sink`-style adapters).
 - **Phase C** gives Zeo Rust-grade compile-time format safety with Zig-grade explicit destination/allocation transparency and zero runtime format-string overhead.
 
