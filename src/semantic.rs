@@ -6,7 +6,6 @@ pub(crate) mod closures;
 pub(crate) mod comptime;
 pub(crate) mod cpu;
 pub(crate) mod dynamic;
-pub(crate) mod fmt;
 pub(crate) mod host_os;
 pub(crate) mod interior;
 pub(crate) mod memory;

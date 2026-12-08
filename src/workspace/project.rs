@@ -4,6 +4,8 @@ mod interop;
 #[cfg(feature = "host")]
 mod loader;
 #[cfg(feature = "host")]
+mod local_value_paths;
+#[cfg(feature = "host")]
 mod snapshot;
 mod source;
 mod standalone;

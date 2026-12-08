@@ -35,7 +35,7 @@ pub(crate) use foreign::interop;
 pub(crate) use foreign::{component_inspect, wasm_backend, wasm_toolchain, wit, wit_bindings};
 pub(crate) use frontend::{constants, generics, intrinsics, reflection, syntax};
 pub(crate) use semantic::{
-    aggregate, arithmetic, cancellation, check, closures, comptime, cpu, dynamic, fmt, host_os,
+    aggregate, arithmetic, cancellation, check, closures, comptime, cpu, dynamic, host_os,
     interior, memory, net, permissions, statics, sync, tasks, text,
 };
 #[cfg(feature = "host")]

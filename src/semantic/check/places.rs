@@ -387,7 +387,7 @@ impl Checker<'_> {
         consume: bool,
     ) -> Result<Expression> {
         if matches!(value.kind, E::Name)
-            && let Some(constant) = self.module_constant(&value.token)?
+            && let Some(constant) = self.value_constant(&value.token)?
         {
             return Ok(constant);
         }
@@ -576,6 +576,13 @@ impl Checker<'_> {
             dynamic: true,
             borrowed: Some(loan),
         })
+    }
+
+    pub(super) fn value_constant(&mut self, token: &Token) -> Result<Option<Expression>> {
+        if crate::constants::static_field_path(self.project, self.file, token) {
+            return Ok(None);
+        }
+        self.module_constant(token)
     }
 
     pub(super) fn module_constant(&mut self, token: &Token) -> Result<Option<Expression>> {

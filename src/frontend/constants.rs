@@ -106,6 +106,25 @@ pub fn lookup(project: &Project, file: usize, token: &Token) -> syntax::Result<O
     resolve(project, file, token, &mut Vec::new())
 }
 
+pub(crate) fn static_field_path(project: &Project, file: usize, token: &Token) -> bool {
+    token
+        .text
+        .split_once('.')
+        .is_some_and(|(root, _)| project.has_visible_static(file, root))
+}
+
+fn expression_constant(
+    project: &Project,
+    file: usize,
+    token: &Token,
+    stack: &mut Vec<(usize, usize)>,
+) -> syntax::Result<Option<Value>> {
+    if static_field_path(project, file, token) {
+        return Ok(None);
+    }
+    resolve(project, file, token, stack)
+}
+
 fn resolve(
     project: &Project,
     file: usize,
@@ -429,9 +448,16 @@ impl<L: Fn(&str) -> ScalarBinding> ScalarEvaluator<'_, L> {
             E::Name => {
                 if let Some(value) = (self.local)(&expression.token.text) {
                     value
+                } else if expression
+                    .token
+                    .text
+                    .split_once('.')
+                    .is_some_and(|(root, _)| (self.local)(root).is_some())
+                {
+                    None
                 } else {
-                    resolve(self.project, self.file, &expression.token, self.stack)?.and_then(
-                        |value| {
+                    expression_constant(self.project, self.file, &expression.token, self.stack)?
+                        .and_then(|value| {
                             let Kind::Scalar(ty) = value.ty else {
                                 return None;
                             };
@@ -439,8 +465,7 @@ impl<L: Fn(&str) -> ScalarBinding> ScalarEvaluator<'_, L> {
                                 ty: Some(ty),
                                 data: value.data,
                             })
-                        },
-                    )
+                        })
                 }
             }
             E::Not(inner) => match self.eval(inner, Some(Type::Bool))? {
@@ -658,9 +683,10 @@ fn text_expression(
             Ok(Data::Text(syntax::decode_string(&value.token)?))
         }
         E::Name => {
-            let other = resolve(project, file, &value.token, stack)?.ok_or_else(|| {
-                Diagnostic::new(value.token.offset, "unknown compile-time constant")
-            })?;
+            let other =
+                expression_constant(project, file, &value.token, stack)?.ok_or_else(|| {
+                    Diagnostic::new(value.token.offset, "unknown compile-time constant")
+                })?;
             if other.ty != Kind::Text {
                 return Err(Diagnostic::new(
                     value.token.offset,
@@ -714,7 +740,7 @@ fn expression(
     let data = match &value.kind {
         E::Literal => literal(ty, &value.token)?,
         E::Name => {
-            let other = resolve(project, file, &value.token, stack)
+            let other = expression_constant(project, file, &value.token, stack)
                 .map_err(|error| {
                     Diagnostic::new(
                         value.token.offset,
@@ -882,7 +908,7 @@ pub fn length(project: &Project, file: usize, token: &Token) -> syntax::Result<u
     if token.text.starts_with(|ch: char| ch.is_ascii_digit()) {
         return crate::aggregate::literal_length(token, project.settings.pointer_bits);
     }
-    let value = lookup(project, file, token)?.ok_or_else(|| {
+    let value = expression_constant(project, file, token, &mut Vec::new())?.ok_or_else(|| {
         Diagnostic::new(
             token.offset,
             "array length requires a compile-time constant",

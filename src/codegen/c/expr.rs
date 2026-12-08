@@ -127,7 +127,6 @@ impl Emitter<'_> {
             E::Interior(op, args) => self.interior_operation(*op, args, expression.ty),
             E::Sync(op, args) => self.sync_operation(*op, args, expression.ty),
             E::HostOs(op, args) => self.host_os_operation(*op, args, expression.ty),
-            E::Fmt(op, args) => self.fmt_operation(*op, args, expression.ty),
             E::Net(op, args) => self.net_operation(*op, args, expression.ty),
             E::Cpu(op, args, _) => self.cpu_operation(*op, args, expression.ty),
             E::TaskCreate(id, args) => self.create_task(*id, args, expression.ty),

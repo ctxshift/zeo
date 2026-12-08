@@ -309,8 +309,14 @@ codec_v2 = { registry = "team", package = "codec", version = "2.0.0" }
 `support.testing.expect(...)` resolves the public `expect` function in its
 `testing` module. If the dependency has `.zeo` files directly in its source
 root, the same import also exposes their public declarations as
-`support.answer()`. `use codec_v1.read as reader;` imports only the `read`
-submodule. The leading dependency alias selects the package and takes
+`support.answer()`. A qualified reference can discover an existing submodule.
+Unresolved references are diagnosed during checking. Use an explicit import
+such as `use codec_v1.read as reader;` to require the `read` submodule.
+In a value expression, a visible local binding or static at the start of a
+dotted path takes precedence over a package constant. Use a distinct import
+alias to access the constant. The package alias remains available in type
+positions.
+The leading dependency alias selects the package and takes
 precedence over a same-named local module. Only declared dependencies are
 available, and imported declarations must be public. Package imports are
 explicit in each source file; hosted `std` is not imported automatically.
@@ -331,6 +337,11 @@ core = { registry = "zeo", package = "zeo-core", version = "0.2.3" }
 Run `zeo fetch` and import the modules you need, for example
 `use core.ascii as ascii;` for `ascii.is_digit(...)`. Both first-party packages expose compiler
 operations such as `core.mem.len(...)` and `std.mem.len(...)`.
+
+Formatting uses package modules. With a dependency version that provides
+`fmt`, call its functions through the package root (for example,
+`core.fmt.write_text`) or import the module explicitly with
+`use core.fmt as fmt;`. The former `intrinsic.fmt` family has been removed.
 
 Standalone programs and compiler fixtures can access primitives directly with
 `use intrinsic;` and `intrinsic.mem.len(...)`. A family can also be imported

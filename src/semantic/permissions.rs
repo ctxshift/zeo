@@ -289,7 +289,6 @@ fn expression<'a>(value: &'a Expression, visit: &mut impl FnMut(Event<'a>)) {
         | E::TaskCreate(_, args)
         | E::Cancellation(_, args)
         | E::Sync(_, args)
-        | E::Fmt(_, args)
         | E::HostOs(_, args)
         | E::Net(_, args)
         | E::Task(_, args)

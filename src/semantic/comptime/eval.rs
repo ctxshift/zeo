@@ -233,7 +233,6 @@ impl Evaluator<'_> {
             E::Cpu(_, args, _)
             | E::Interior(_, args)
             | E::Sync(_, args)
-            | E::Fmt(_, args)
             | E::HostOs(_, args)
             | E::ScopedTasks(args)
             | E::TaskCreate(_, args)

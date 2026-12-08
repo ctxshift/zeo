@@ -2,6 +2,7 @@ use super::{
     positions,
     workspace::{Buffer, Workspace},
 };
+use crate::analysis::{Analysis, SymbolKind};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -38,7 +39,7 @@ fn is_namespace_segment(text: &str) -> bool {
     crate::syntax::is_identifier(text) || crate::intrinsics::is_namespace(text)
 }
 
-fn before_cursor(text: &str, start: usize) -> Option<String> {
+fn before_cursor(text: &str, start: usize) -> Option<(usize, String)> {
     let tokens = crate::syntax::lex(text.get(..start)?).ok()?;
     let mut cursor = tokens.len().checked_sub(2)?;
     if tokens[cursor].text != "." {
@@ -57,10 +58,10 @@ fn before_cursor(text: &str, start: usize) -> Option<String> {
         cursor -= 1;
     }
     parts.reverse();
-    Some(parts.join("."))
+    Some((tokens[cursor].offset, parts.join(".")))
 }
 
-fn at_cursor(text: &str, offset: usize) -> Option<String> {
+fn at_cursor(text: &str, offset: usize) -> Option<(usize, String)> {
     let tokens = crate::syntax::lex(text).ok()?;
     let mut index = tokens
         .iter()
@@ -75,14 +76,22 @@ fn at_cursor(text: &str, offset: usize) -> Option<String> {
     {
         index -= 2;
     }
-    Some(
+    Some((
+        tokens[index].offset,
         tokens[index..=last]
             .iter()
             .step_by(2)
             .map(|token| token.text.as_str())
             .collect::<Vec<_>>()
             .join("."),
-    )
+    ))
+}
+
+fn value_root(analysis: &Analysis, buffer: &Buffer, offset: usize) -> bool {
+    analysis
+        .symbols_at(&buffer.path, offset)
+        .iter()
+        .any(|symbol| matches!(symbol.kind, SymbolKind::Variable | SymbolKind::Static))
 }
 
 pub(crate) fn api_entries(api: &str) -> impl Iterator<Item = (&str, &str, usize)> {
@@ -149,7 +158,6 @@ pub(crate) fn namespace_description(name: &str) -> Option<&'static str> {
         "storage" => "storage capabilities",
         "map" => "hash map capabilities",
         "text" => "text operations",
-        "fmt" => "freestanding-safe formatting primitives",
         "atomic" => "atomic operations",
         "cell" => "interior mutability",
         "sync" => "synchronization primitives",
@@ -219,11 +227,15 @@ impl Workspace {
     pub(super) fn std_completion(
         &self,
         buffer: &Buffer,
+        analysis: Option<&Analysis>,
         start: usize,
         prefix: &str,
         range: &Value,
     ) -> Option<Vec<Value>> {
-        let path = before_cursor(&buffer.text, start)?;
+        let (root, path) = before_cursor(&buffer.text, start)?;
+        if analysis.is_some_and(|analysis| value_root(analysis, buffer, root)) {
+            return None;
+        }
         let (alias, module) = path.split_once('.').unwrap_or((&path, ""));
         let package = self.imported_namespace(buffer, alias)?.package;
         let mut items = BTreeMap::new();
@@ -291,13 +303,17 @@ impl Workspace {
     pub(super) fn std_feature(
         &self,
         buffer: &Buffer,
+        analysis: &Analysis,
         method: &str,
         offset: usize,
     ) -> Option<Value> {
         if !matches!(method, "textDocument/hover" | "textDocument/definition") {
             return None;
         }
-        let path = at_cursor(&buffer.text, offset)?;
+        let (root, path) = at_cursor(&buffer.text, offset)?;
+        if value_root(analysis, buffer, root) {
+            return None;
+        }
         let (alias, module) = path.split_once('.').unwrap_or((&path, ""));
         let Namespace {
             name: root_name,

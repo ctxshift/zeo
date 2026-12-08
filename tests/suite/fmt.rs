@@ -1,602 +1,505 @@
-use crate::common;
-use common::Workspace;
-use common::wasi::installed_tools;
-use std::process::Command;
+use crate::common::{Workspace, fmt_package};
+use std::process::Output;
+
+fn success(output: &Output) -> std::borrow::Cow<'_, str> {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    stderr
+}
 
 #[test]
-fn fmt_package_modules_coexist_with_legacy_intrinsics() {
-    let workspace = Workspace::new("zeo-fmt-packages");
-    let manifest = workspace.write_file(
-        "app/package.toml",
-        "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[dependencies]\ncore = { path = '../core' }\nstd = { path = '../std' }\n",
-    );
-    for namespace in ["core", "std"] {
-        workspace.write_file(
-            format!("{namespace}/package.toml"),
-            &format!(
-                "manifest-version = 1\n[package]\nname = 'zeo-{namespace}'\nversion = '0.1.0'\nsource-root = 'src'\nnamespace = '{namespace}'\n",
-            ),
+fn local_field_paths_do_not_require_the_colliding_module() {
+    let workspace = fmt_package::cycle_fixture();
+    let manifest = workspace.join("app/package.toml");
+    let main = "app/src/main.zeo";
+    for entry in [
+        fmt_package::CYCLE_ENTRY_FMT,
+        fmt_package::CYCLE_ENTRY_READER,
+    ] {
+        workspace.write_file(main, entry);
+        success(&workspace.build_program(&manifest));
+        assert!(workspace.run_exe().success());
+    }
+
+    for invalid in ["fn (", "pub fn answer() -> i32 { return unknown; }"] {
+        workspace.write_file("core/src/fmt/fmt.zeo", invalid);
+        workspace.write_file(main, fmt_package::CYCLE_ENTRY_READER);
+        success(&workspace.build_program(&manifest));
+        assert!(workspace.run_exe().success());
+        workspace.write_file(main, fmt_package::CYCLE_ENTRY_FMT);
+        let check = workspace.zeo(&["check", "app/package.toml"]);
+        let stderr = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            !check.status.success() && stderr.contains("fmt.zeo"),
+            "{stderr}"
         );
     }
     workspace.write_file(
         "core/src/fmt/fmt.zeo",
-        r#"
-        pub struct BufWriter { pub value: i32 }
-        pub interface Writer { fn write(dst: &mut Self, value: i32) -> void; }
-        impl Writer for BufWriter {
-            fn write(dst: &mut Self, value: i32) -> void { write_i32(dst, value); }
-        }
-        pub fn write_i32(dst: &mut BufWriter, value: i32) -> void { (*dst).value = value; }
-        pub fn write_text<W: Writer>(dst: &mut W, value: Text) -> void {
-            if intrinsic.text.equals(value, "42") { W.write(dst, 42); }
-        }
-        "#,
+        &format!(
+            "{} pub struct Marker {{ pub n: i32 }}",
+            fmt_package::CYCLE_FMT
+        ),
     );
     workspace.write_file(
-        "std/src/fmt/fmt.zeo",
-        "pub fn write_i32(value: i32) -> i32 { return value + 2; }",
+        "core/src/reader/reader.zeo",
+        &format!(
+            "use core; {} pub fn value() -> i32 {{ return core.fmt.format_i64; }}",
+            fmt_package::STATIC_FIELDS
+        ),
     );
-    let main = "app/src/main.zeo";
     workspace.write_file(
         main,
-        r#"
-        use core;
-        use core.fmt as core_fmt;
-        use std;
-        use std.fmt as hosted_fmt;
-        use intrinsic;
-
-        fn set<W: core.fmt.Writer>(dst: &mut W, value: Text) -> void {
-            core_fmt.write_text::<W>(dst, value);
-        }
-
-        fn length_is(result: Option<usize>, expected: usize) -> bool {
-            match result {
-                Option.Some(length) => { return length == expected; }
-                Option.None => { return false; }
-            }
-        }
-
-        fn main() -> i32 {
-            var writer = core.fmt.BufWriter { value: 0 };
-            core.fmt.write_i32(&mut writer, 40);
-            if std.fmt.write_i32(writer.value) != 42 || hosted_fmt.write_i32(writer.value) != 42 {
-                return 1;
-            }
-            set::<core.fmt.BufWriter>(&mut writer, "42");
-            if writer.value != 42 { return 2; }
-
-            var storage: [u8; 16] = [0; 16];
-            var alloc = intrinsic.mem.fixed(&mut storage);
-            defer intrinsic.mem.end(move alloc);
-            var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 16, 0);
-            defer intrinsic.mem.release(move buf);
-
-            if !length_is(std.fmt.format_i64(-42, intrinsic.mem.slice_mut(&mut buf)), 3) { return 3; }
-            if !length_is(std.fmt.format_u64(42, intrinsic.mem.slice_mut(&mut buf)), 2) { return 4; }
-            if !length_is(std.fmt.format_usize(123, intrinsic.mem.slice_mut(&mut buf)), 3) { return 5; }
-            if !length_is(std.fmt.format_hex_u64(255, intrinsic.mem.slice_mut(&mut buf)), 2) { return 6; }
-            if !length_is(std.fmt.format_f64(1.5, 2, intrinsic.mem.slice_mut(&mut buf)), 4) { return 7; }
-            if !length_is(std.fmt.format_bool(false, intrinsic.mem.slice_mut(&mut buf)), 5) { return 8; }
-            if !length_is(std.fmt.write_text(intrinsic.mem.slice_mut(&mut buf), 0, "42"), 2) { return 9; }
-            match std.fmt.parse_i64_slice(intrinsic.mem.subslice(intrinsic.mem.slice(&buf), 0, 2)) {
-                Option.Some(value) => { if value != 42 { return 10; } }
-                Option.None => { return 11; }
-            }
-            return 0;
-        }
-        "#,
+        "use core.reader as reader; fn main() -> i32 { return reader.value(); }",
     );
-    let lock = workspace.zeo(&["lock", "app/package.toml"]);
-    assert!(
-        lock.status.success(),
-        "{}",
-        String::from_utf8_lossy(&lock.stderr)
-    );
-    let build = workspace.build_program(&manifest);
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-    assert_eq!(workspace.run_exe().code(), Some(0));
+    success(&workspace.build_program(&manifest));
+    assert_eq!(workspace.run_exe().code(), Some(7));
 
-    workspace.write_file(
-        main,
-        "use std; fn main() -> i32 { return std.fmt.missing(); }",
-    );
-    let check = workspace.zeo(&["check", "app/package.toml"]);
-    let diagnostic = String::from_utf8_lossy(&check.stderr);
-    assert!(
-        !check.status.success() && diagnostic.contains("unknown function 'std.fmt.missing'"),
-        "{diagnostic}"
-    );
-}
-
-#[test]
-fn fmt_integers_and_hex() {
-    let ws = Workspace::new("zeo-fmt-ints");
-    let source = r#"
-        fn eq_bytes(buf: Slice, len: usize, expected: Text) -> bool {
-            const exp = intrinsic.text.bytes(expected);
-            if len != intrinsic.mem.len(exp) {
-                return false;
-            }
-            var i: usize = 0;
-            while i < len {
-                if buf[i] != exp[i] {
-                    return false;
-                }
-                i = i + 1;
-            }
-            return true;
-        }
-
-        fn main() -> i32 {
-            var storage: [u8; 64] = [0; 64];
-            var alloc = intrinsic.mem.fixed(&mut storage);
-            defer intrinsic.mem.end(move alloc);
-            var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 64, 0);
-            defer intrinsic.mem.release(move buf);
-
-            match intrinsic.fmt.format_i64(0, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "0") { return 1; } }
-                Option.None => { return 2; }
-            }
-            match intrinsic.fmt.format_i64(-42, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "-42") { return 3; } }
-                Option.None => { return 4; }
-            }
-            const min_i64: i64 = -9223372036854775807 - 1;
-            match intrinsic.fmt.format_i64(min_i64, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "-9223372036854775808") { return 5; } }
-                Option.None => { return 6; }
-            }
-            const max_i64: i64 = 9223372036854775807;
-            match intrinsic.fmt.format_i64(max_i64, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "9223372036854775807") { return 7; } }
-                Option.None => { return 8; }
-            }
-
-            match intrinsic.fmt.format_u64(0, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "0") { return 9; } }
-                Option.None => { return 10; }
-            }
-            const max_u64: u64 = 18446744073709551615;
-            match intrinsic.fmt.format_u64(max_u64, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "18446744073709551615") { return 11; } }
-                Option.None => { return 12; }
-            }
-
-            match intrinsic.fmt.format_usize(12345, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "12345") { return 13; } }
-                Option.None => { return 14; }
-            }
-
-            match intrinsic.fmt.format_hex_u64(0, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "0") { return 15; } }
-                Option.None => { return 16; }
-            }
-            match intrinsic.fmt.format_hex_u64(255, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "ff") { return 17; } }
-                Option.None => { return 18; }
-            }
-            match intrinsic.fmt.format_hex_u64(0xdeadbeef, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "deadbeef") { return 19; } }
-                Option.None => { return 20; }
-            }
-            match intrinsic.fmt.format_hex_u64(max_u64, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "ffffffffffffffff") { return 21; } }
-                Option.None => { return 22; }
-            }
-
-            return 0;
-        }
-    "#;
-    let build = ws.program_command(source, true);
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-    let run = Command::new(ws.executable()).output().unwrap();
-    assert_eq!(run.status.code(), Some(0));
-}
-
-#[test]
-fn fmt_f64_values_and_edge_cases() {
-    let ws = Workspace::new("zeo-fmt-f64");
-    let source = r#"
-        fn eq_bytes(buf: Slice, len: usize, expected: Text) -> bool {
-            const exp = intrinsic.text.bytes(expected);
-            if len != intrinsic.mem.len(exp) {
-                return false;
-            }
-            var i: usize = 0;
-            while i < len {
-                if buf[i] != exp[i] {
-                    return false;
-                }
-                i = i + 1;
-            }
-            return true;
-        }
-
-        fn main() -> i32 {
-            var storage: [u8; 64] = [0; 64];
-            var alloc = intrinsic.mem.fixed(&mut storage);
-            defer intrinsic.mem.end(move alloc);
-            var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 64, 0);
-            defer intrinsic.mem.release(move buf);
-
-            match intrinsic.fmt.format_f64(0.0, 2, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "0.00") { return 1; } }
-                Option.None => { return 2; }
-            }
-            match intrinsic.fmt.format_f64(-0.0, 2, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "-0.00") { return 3; } }
-                Option.None => { return 4; }
-            }
-            match intrinsic.fmt.format_f64(3.14159, 2, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "3.14") { return 5; } }
-                Option.None => { return 6; }
-            }
-            match intrinsic.fmt.format_f64(-12.345, 2, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "-12.35") { return 7; } }
-                Option.None => { return 8; }
-            }
-            match intrinsic.fmt.format_f64(1.999, 2, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "2.00") { return 9; } }
-                Option.None => { return 10; }
-            }
-            match intrinsic.fmt.format_f64(0.05, 2, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "0.05") { return 11; } }
-                Option.None => { return 12; }
-            }
-            match intrinsic.fmt.format_f64(42.7, 0, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "43") { return 13; } }
-                Option.None => { return 14; }
-            }
-
-            const zero: f64 = 0.0;
-            const nan_val: f64 = zero / zero;
-            const inf_val: f64 = 1.0 / zero;
-            const neg_inf_val: f64 = -1.0 / zero;
-
-            match intrinsic.fmt.format_f64(nan_val, 2, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "NaN") { return 15; } }
-                Option.None => { return 16; }
-            }
-            match intrinsic.fmt.format_f64(inf_val, 2, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "Inf") { return 17; } }
-                Option.None => { return 18; }
-            }
-            match intrinsic.fmt.format_f64(neg_inf_val, 2, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "-Inf") { return 19; } }
-                Option.None => { return 20; }
-            }
-
-            return 0;
-        }
-    "#;
-    let build = ws.program_command(source, true);
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-    let run = Command::new(ws.executable()).output().unwrap();
-    assert_eq!(run.status.code(), Some(0));
-}
-
-#[test]
-fn fmt_bool_and_write_text() {
-    let ws = Workspace::new("zeo-fmt-bool-text");
-    let source = r#"
-        fn eq_bytes(buf: Slice, len: usize, expected: Text) -> bool {
-            const exp = intrinsic.text.bytes(expected);
-            if len != intrinsic.mem.len(exp) {
-                return false;
-            }
-            var i: usize = 0;
-            while i < len {
-                if buf[i] != exp[i] {
-                    return false;
-                }
-                i = i + 1;
-            }
-            return true;
-        }
-
-        fn main() -> i32 {
-            var storage: [u8; 64] = [0; 64];
-            var alloc = intrinsic.mem.fixed(&mut storage);
-            defer intrinsic.mem.end(move alloc);
-            var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 64, 0);
-            defer intrinsic.mem.release(move buf);
-
-            match intrinsic.fmt.format_bool(true, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "true") { return 1; } }
-                Option.None => { return 2; }
-            }
-            match intrinsic.fmt.format_bool(false, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(n) => { if !eq_bytes(intrinsic.mem.slice(&buf), n, "false") { return 3; } }
-                Option.None => { return 4; }
-            }
-
-            var off: usize = 0;
-            match intrinsic.fmt.write_text(intrinsic.mem.slice_mut(&mut buf), off, "hello") {
-                Option.Some(next) => { off = next; }
-                Option.None => { return 5; }
-            }
-            if off != 5 { return 6; }
-            match intrinsic.fmt.write_text(intrinsic.mem.slice_mut(&mut buf), off, ", world") {
-                Option.Some(next) => { off = next; }
-                Option.None => { return 7; }
-            }
-            if off != 12 { return 8; }
-            match intrinsic.fmt.write_text(intrinsic.mem.slice_mut(&mut buf), off, "") {
-                Option.Some(next) => { off = next; }
-                Option.None => { return 9; }
-            }
-            if off != 12 { return 10; }
-            if !eq_bytes(intrinsic.mem.slice(&buf), off, "hello, world") { return 11; }
-
-            return 0;
-        }
-    "#;
-    let build = ws.program_command(source, true);
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-    let run = Command::new(ws.executable()).output().unwrap();
-    assert_eq!(run.status.code(), Some(0));
-}
-
-#[test]
-fn fmt_buffer_too_small_returns_none() {
-    let ws = Workspace::new("zeo-fmt-small");
-    let source = r#"
-        fn main() -> i32 {
-            var storage: [u8; 3] = [0; 3];
-            var alloc = intrinsic.mem.fixed(&mut storage);
-            defer intrinsic.mem.end(move alloc);
-            var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 3, 0);
-            defer intrinsic.mem.release(move buf);
-
-            match intrinsic.fmt.format_i64(-100, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(_) => { return 1; }
-                Option.None => {}
-            }
-            match intrinsic.fmt.format_u64(1000, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(_) => { return 2; }
-                Option.None => {}
-            }
-            match intrinsic.fmt.format_usize(1000, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(_) => { return 3; }
-                Option.None => {}
-            }
-            match intrinsic.fmt.format_hex_u64(0x1000, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(_) => { return 4; }
-                Option.None => {}
-            }
-            match intrinsic.fmt.format_f64(1.25, 2, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(_) => { return 5; }
-                Option.None => {}
-            }
-            const zero: f64 = 0.0;
-            match intrinsic.fmt.format_f64(-1.0 / zero, 2, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(_) => { return 6; }
-                Option.None => {}
-            }
-            match intrinsic.fmt.format_bool(true, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(_) => { return 7; }
-                Option.None => {}
-            }
-            match intrinsic.fmt.format_bool(false, intrinsic.mem.slice_mut(&mut buf)) {
-                Option.Some(_) => { return 8; }
-                Option.None => {}
-            }
-            match intrinsic.fmt.write_text(intrinsic.mem.slice_mut(&mut buf), 0, "abcd") {
-                Option.Some(_) => { return 9; }
-                Option.None => {}
-            }
-            match intrinsic.fmt.write_text(intrinsic.mem.slice_mut(&mut buf), 2, "ab") {
-                Option.Some(_) => { return 10; }
-                Option.None => {}
-            }
-            match intrinsic.fmt.write_text(intrinsic.mem.slice_mut(&mut buf), 4, "") {
-                Option.Some(_) => { return 11; }
-                Option.None => {}
-            }
-
-            var storage2: [u8; 2] = [0; 2];
-            var alloc2 = intrinsic.mem.fixed(&mut storage2);
-            defer intrinsic.mem.end(move alloc2);
-            var buf2 = intrinsic.mem.allocate_or_panic(&mut alloc2, 2, 0);
-            defer intrinsic.mem.release(move buf2);
-
-            match intrinsic.fmt.format_f64(zero / zero, 2, intrinsic.mem.slice_mut(&mut buf2)) {
-                Option.Some(_) => { return 12; }
-                Option.None => {}
-            }
-            match intrinsic.fmt.format_f64(1.0 / zero, 2, intrinsic.mem.slice_mut(&mut buf2)) {
-                Option.Some(_) => { return 13; }
-                Option.None => {}
-            }
-
-            return 0;
-        }
-    "#;
-    let build = ws.program_command(source, true);
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-    let run = Command::new(ws.executable()).output().unwrap();
-    assert_eq!(run.status.code(), Some(0));
-}
-
-#[test]
-fn fmt_freestanding_wasm_emit_c_and_build() {
-    let directory = common::next_temp_dir("zeo-fmt-wasm-freestanding");
-    let source = directory.join("fmt_freestanding.zeo");
-    std::fs::write(
-        &source,
-        r#"
-        use intrinsic;
-        export C fn format_summary(val: i64, ratio: f64, ok: bool) -> usize {
-            var storage: [u8; 128] = [0; 128];
-            var alloc = intrinsic.mem.fixed(&mut storage);
-            defer intrinsic.mem.end(move alloc);
-            var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 128, 0);
-            defer intrinsic.mem.release(move buf);
-
-            var total: usize = 0;
-            match intrinsic.fmt.write_text(intrinsic.mem.slice_mut(&mut buf), 0, "val=") {
-                Option.Some(n) => { total = n; }
-                Option.None => { return 0; }
-            }
-            match intrinsic.fmt.format_i64(val, intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut buf), total, 128 - total)) {
-                Option.Some(n) => { total = total + n; }
-                Option.None => { return 0; }
-            }
-            match intrinsic.fmt.format_u64(42, intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut buf), total, 128 - total)) {
-                Option.Some(n) => { total = total + n; }
-                Option.None => { return 0; }
-            }
-            match intrinsic.fmt.format_usize(total, intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut buf), total, 128 - total)) {
-                Option.Some(n) => { total = total + n; }
-                Option.None => { return 0; }
-            }
-            match intrinsic.fmt.format_hex_u64(0xbeef, intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut buf), total, 128 - total)) {
-                Option.Some(n) => { total = total + n; }
-                Option.None => { return 0; }
-            }
-            match intrinsic.fmt.format_f64(ratio, 2, intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut buf), total, 128 - total)) {
-                Option.Some(n) => { total = total + n; }
-                Option.None => { return 0; }
-            }
-            match intrinsic.fmt.format_bool(ok, intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut buf), total, 128 - total)) {
-                Option.Some(n) => { total = total + n; }
-                Option.None => { return 0; }
-            }
-            return total;
-        }
-        "#,
-    )
-    .unwrap();
-
-    for (platform, c_name, wasm_name) in [
-        ("wasm32-freestanding", "fmt32.c", "fmt32.wasm"),
-        ("wasm64-freestanding", "fmt64.c", "fmt64.wasm"),
+    for reader in [
+        "use core; pub fn value() -> i32 { { const core = 0; _ = core; } return core.fmt.answer(); }",
+        "use core.fmt as formatting; pub fn value() -> i32 { return formatting.answer(); }",
+        "use core; static core: i32 = 7; pub fn value() -> i32 { const m: core.fmt.Marker = core.fmt.Marker { n: 0 }; return core + m.n; }",
     ] {
-        let out_c = directory.join(c_name);
-        let emit = common::zeo_bin()
-            .args(["emit-c", source.to_str().unwrap(), "-o"])
-            .arg(&out_c)
-            .args(["--platform", platform, "--kind", "shared-library"])
-            .output()
-            .unwrap();
-        assert!(
-            emit.status.success(),
-            "{platform}: {}",
-            String::from_utf8_lossy(&emit.stderr)
-        );
-        let c_code = std::fs::read_to_string(&out_c).unwrap();
-        assert!(c_code.contains("zeo_fmt_i64("), "{c_code}");
-        assert!(c_code.contains("zeo_fmt_u64("), "{c_code}");
-        assert!(c_code.contains("zeo_fmt_usize("), "{c_code}");
-        assert!(c_code.contains("zeo_fmt_hex_u64("), "{c_code}");
-        assert!(c_code.contains("zeo_fmt_f64("), "{c_code}");
-        assert!(c_code.contains("zeo_fmt_bool("), "{c_code}");
-        assert!(c_code.contains("zeo_fmt_write_text("), "{c_code}");
-        assert!(!c_code.contains("snprintf"), "{c_code}");
-        let fmt_section = c_code
-            .split("/* Freestanding-safe formatting primitives")
-            .nth(1)
-            .expect("fmt.c runtime section should be emitted");
-        assert!(!fmt_section.contains("<stdio.h>"), "{fmt_section}");
-        assert!(!fmt_section.contains("<stdlib.h>"), "{fmt_section}");
-        assert!(!fmt_section.contains("<string.h>"), "{fmt_section}");
-
-        if installed_tools().is_some() {
-            let out_wasm = directory.join(wasm_name);
-            let build = common::zeo_bin()
-                .args(["build", source.to_str().unwrap(), "-o"])
-                .arg(&out_wasm)
-                .args(["--platform", platform, "--kind", "shared-library"])
-                .output()
-                .unwrap();
+        workspace.write_file("core/src/reader/reader.zeo", reader);
+        for entry in [
+            fmt_package::CYCLE_ENTRY_FMT,
+            fmt_package::CYCLE_ENTRY_READER,
+        ] {
+            workspace.write_file(main, entry);
+            let cycle = workspace.zeo(&["check", "app/package.toml"]);
+            let stderr = String::from_utf8_lossy(&cycle.stderr);
             assert!(
-                build.status.success(),
-                "{platform} wasm build failed: {}",
-                String::from_utf8_lossy(&build.stderr)
+                !cycle.status.success() && stderr.contains("module import cycle"),
+                "{stderr}"
             );
-            let bytes = std::fs::read(&out_wasm).unwrap();
-            assert!(bytes.starts_with(b"\0asm\x01\0\0\0"));
         }
     }
-
-    let _ = std::fs::remove_dir_all(&directory);
 }
 
 #[test]
-fn fmt_parse_i64_slice() {
-    let ws = Workspace::new("zeo-fmt-parse-i64-slice");
-    let source = r#"
-        fn main() -> i32 {
-            match intrinsic.fmt.parse_i64_slice(b"0") {
-                Option.Some(v) => { if v != 0 { return 1; } }
-                Option.None => { return 2; }
-            }
-            match intrinsic.fmt.parse_i64_slice(b"-123456") {
-                Option.Some(v) => { if v != -123456 { return 3; } }
-                Option.None => { return 4; }
-            }
-            const min_i64: i64 = -9223372036854775807 - 1;
-            match intrinsic.fmt.parse_i64_slice(b"-9223372036854775808") {
-                Option.Some(v) => { if v != min_i64 { return 5; } }
-                Option.None => { return 6; }
-            }
-            const max_i64: i64 = 9223372036854775807;
-            match intrinsic.fmt.parse_i64_slice(b"9223372036854775807") {
-                Option.Some(v) => { if v != max_i64 { return 7; } }
-                Option.None => { return 8; }
-            }
-            match intrinsic.fmt.parse_i64_slice(b"9223372036854775808") {
-                Option.Some(_) => { return 9; }
-                Option.None => {}
-            }
-            match intrinsic.fmt.parse_i64_slice(b"") {
-                Option.Some(_) => { return 10; }
-                Option.None => {}
-            }
-            match intrinsic.fmt.parse_i64_slice(b"-") {
-                Option.Some(_) => { return 11; }
-                Option.None => {}
-            }
-            match intrinsic.fmt.parse_i64_slice(b"42x") {
-                Option.Some(_) => { return 12; }
-                Option.None => {}
-            }
-            return 42;
-        }
-    "#;
-    ws.write_file("input.zeo", source);
-    let exe = ws.0.join("app.exe");
-    let build = common::zeo_bin()
-        .args(["build", ws.0.join("input.zeo").to_str().unwrap(), "-o"])
-        .arg(&exe)
-        .output()
-        .unwrap();
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
+fn package_discovery_defers_value_and_type_resolution() {
+    let workspace = fmt_package::without_core_fmt();
+    let manifest = workspace.join("app/package.toml");
+    workspace.write_file("app/src/main.zeo", fmt_package::STATIC_PATH);
+    success(&workspace.build_program(&manifest));
+    assert!(workspace.run_exe().success());
+    workspace.write_file("core/src/fmt/fmt.zeo", "fn (");
+    for source in [fmt_package::ORDINARY_MEM_PATH, fmt_package::FIELD_METHOD] {
+        workspace.write_file("app/src/main.zeo", source);
+        success(&workspace.build_program(&manifest));
+        assert!(workspace.run_exe().success());
+    }
+    std::fs::copy(
+        workspace.join("core/fmt/fmt.zeo"),
+        workspace.join("core/src/fmt/fmt.zeo"),
+    )
+    .unwrap();
+    for model in ["private static core: i32 = 0;", "const core: i32 = 0;"] {
+        workspace.write_file("app/src/z_model.zeo", model);
+        workspace.write_file(
+            "app/src/main.zeo",
+            "use core; fn main() -> i32 { return core.fmt.write_i32(42) - 42; }",
+        );
+        success(&workspace.build_program(&manifest));
+        assert!(workspace.run_exe().success());
+    }
+    for source in [
+        fmt_package::TYPE_OPERAND_PATH.to_owned(),
+        fmt_package::TYPE_OPERAND_PATH
+            .replace("use core;", "use core; use helper as mem;")
+            .replace("return core;", "return mem.size_of(core);"),
+        fmt_package::TYPE_OPERAND_PATH
+            .replace("use core;", "use core; use intrinsic.mem as layout;")
+            .replace("core.mem.size_of", "layout.size_of"),
+    ] {
+        workspace.write_file("app/src/main.zeo", &source);
+        success(&workspace.build_program(&manifest));
+        assert!(workspace.run_exe().success());
+    }
+}
+
+#[test]
+fn static_fields_shadow_module_constants_in_values_and_receivers() {
+    let workspace = fmt_package::fixture();
+    let main = "app/src/main.zeo";
+    let model = "app/src/model.zeo";
+    let module = "core/src/fmt/fmt.zeo";
+    let output = workspace.executable();
+    let build = || {
+        workspace.zeo(&[
+            "build",
+            "app/package.toml",
+            "-o",
+            output.to_str().unwrap(),
+            "--explain",
+        ])
+    };
+    let verify = |expected| {
+        success(&build());
+        assert_eq!(workspace.run_exe().code(), Some(expected));
+        assert!(success(&build()).contains("load: reused checked source manifest;"));
+        assert_eq!(workspace.run_exe().code(), Some(expected));
+    };
+    let fields = r"
+        const field = &core.fmt.format_i64;
+        if *field != 7 { return 1; }
+        if core.fmt.format_i64.borrowed() != 7 { return 2; }
+        if core.fmt.format_i64.copied() != 7 { return 3; }
+        return core.fmt.format_i64;
+    ";
+    let caller = |imports: &str, prefix: &str| {
+        format!(
+            "use core; {imports} {} fn main() -> i32 {{ {prefix} {fields} }}",
+            fmt_package::FIELD_RECEIVERS
+        )
+    };
+    workspace.write_file(model, fmt_package::STATIC_FIELDS);
+    workspace.write_file(main, &caller("", ""));
+    workspace.write_file(module, "pub const format_i64: i32 = 42; fn (");
+    verify(7);
+    workspace.write_file(module, fmt_package::CONSTANT_AND_TYPE);
+    verify(7);
+    workspace.write_file(
+        main,
+        &caller(
+            "",
+            "if core.mem.size_of(core.fmt.Marker) != 4 { return 4; }",
+        ),
     );
-    assert_eq!(Command::new(&exe).status().unwrap().code(), Some(42));
+    verify(7);
+    workspace.write_file(
+        main,
+        &caller(
+            "use core.fmt as formatting;",
+            "if formatting.format_i64 != 42 { return 5; }",
+        ),
+    );
+    verify(7);
+    workspace.write_file(
+        main,
+        "use core; use core.fmt as formatting; fn main() -> i32 { return formatting.format_i64; }",
+    );
+    verify(42);
+    workspace.write_file(
+        main,
+        "use core; fn main() -> i32 { const m = core.fmt.Marker { n: 0 }; return core.fmt.format_i64 + m.n; }",
+    );
+    workspace.write_file(
+        model,
+        &fmt_package::STATIC_FIELDS.replace("static core", "private static core"),
+    );
+    verify(42);
+    workspace.write_file(model, fmt_package::STATIC_FIELDS);
+    verify(7);
+}
+
+#[test]
+fn static_and_local_field_reads_do_not_fold_an_imported_constant() {
+    let workspace = fmt_package::fixture();
+    workspace.write_file("core/src/fmt/fmt.zeo", fmt_package::CONSTANT_AND_TYPE);
+    workspace.write_file("app/src/model.zeo", fmt_package::STATIC_FIELDS);
+    for (source, message) in [
+        (
+            "const n: i32 = core.fmt.format_i64; fn main() -> i32 { return n; }",
+            "unknown compile-time constant",
+        ),
+        (
+            "fn main() -> i32 { comptime if core.fmt.format_i64 == 42 { return 1; } return 0; }",
+            "comptime if requires a compile-time boolean condition",
+        ),
+        (
+            "fn main() -> i32 { const items = [42; core.fmt.format_i64]; return items[41]; }",
+            "array length requires a compile-time constant",
+        ),
+        (
+            "fn main() -> i32 { var other = Format { format_i64: 7 }; comptime if other.format_i64 == 42 { return 1; } return 0; }",
+            "comptime if requires a compile-time boolean condition",
+        ),
+    ] {
+        workspace.write_file("app/src/main.zeo", &format!("use core; use core.fmt as other; {source} fn marker(value: core.fmt.Marker) -> i32 {{ return other.format_i64 + value.n; }}"));
+        let check = workspace.zeo(&["check", "app/package.toml"]);
+        let stderr = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            !check.status.success() && stderr.contains(message),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn warm_discovery_reclassifies_an_imported_intrinsic_family() {
+    let workspace = fmt_package::fixture();
+    workspace.write_file(
+        "app/src/main.zeo",
+        r"
+        use core;
+        use core.mem as layout;
+        struct Fields { BufWriter: i32 }
+        struct Layer { fmt: Fields }
+        fn main() -> i32 {
+            const core = Layer { fmt: Fields { BufWriter: 42 } };
+            if layout.size_of(core.fmt.BufWriter) == 4 { return 0; }
+            return 1;
+        }
+    ",
+    );
+    let manifest = workspace.join("app/package.toml");
+    let run = || {
+        success(&workspace.build_program(&manifest));
+        workspace.run_exe().code()
+    };
+    assert_eq!(run(), Some(0));
+    assert_eq!(run(), Some(0));
+    let library = workspace.write_file(
+        "core/src/mem/layout.zeo",
+        "pub fn size_of(value: i32) -> i32 { return value; }",
+    );
+    assert_eq!(run(), Some(1));
+    assert_eq!(run(), Some(1));
+    std::fs::remove_file(library).unwrap();
+    assert_eq!(run(), Some(0));
+}
+
+#[test]
+fn warm_discovery_revalidates_added_and_removed_modules() {
+    let workspace = fmt_package::fixture();
+    workspace.write_file(
+        "app/src/main.zeo",
+        "use core; fn main() -> i32 { return core.fmt.Existing.answer() - 42; }",
+    );
+    workspace.write_file(
+        "core/src/fmt/fmt.zeo",
+        "pub struct Existing { pub unused: i32 } impl Existing { pub fn answer() -> i32 { return 42; } }",
+    );
+    let candidate = "core/src/fmt/Existing";
+    let executable = workspace.executable();
+    let output = executable.file_name().unwrap().to_str().unwrap();
+    let build = || workspace.zeo(&["build", "app/package.toml", "-o", output, "--explain"]);
+
+    assert!(success(&build()).contains("check: checked;"));
+    assert_eq!(workspace.run_exe().code(), Some(0));
+    assert!(success(&build()).contains("load: reused checked source manifest;"));
+    workspace.write_file(format!("{candidate}/unused_test.zeo"), "test \"unused\" {}");
+    assert!(success(&build()).contains("load: reused checked source manifest;"));
+    let module = workspace.write_file(
+        format!("{candidate}/answer.zeo"),
+        "pub fn answer() -> i32 { return 43; }",
+    );
+    let added = build();
+    let stderr = success(&added);
+    assert!(
+        stderr.contains("load: source manifest missing, invalid, or source graph changed")
+            && stderr.contains("check: checked;"),
+        "{stderr}"
+    );
+    assert_eq!(workspace.run_exe().code(), Some(1));
+    assert!(success(&build()).contains("load: reused checked source manifest;"));
+    std::fs::remove_file(&module).unwrap();
+    let removed = build();
+    let stderr = success(&removed);
+    assert!(
+        stderr.contains("load: source manifest missing, invalid, or source graph changed")
+            && stderr.contains("check: checked;"),
+        "{stderr}"
+    );
+    assert_eq!(workspace.run_exe().code(), Some(0));
+    assert!(success(&build()).contains("load: reused checked source manifest;"));
+}
+
+#[test]
+fn package_discovery_respects_value_paths_and_lexical_scopes() {
+    let workspace = fmt_package::without_core_fmt();
+    let manifest = "app/package.toml";
+    let main = "app/src/main.zeo";
+    let executable = workspace.executable();
+    let output = executable.file_name().unwrap().to_str().unwrap();
+    let build = || workspace.zeo(&["build", manifest, "-o", output, "--explain"]);
+    let scoped_paths = r"
+        use core;
+        struct Format { format_i64: i32 }
+        struct Layer { fmt: Format }
+        enum Arms { Tuple(Layer), Record { value: Layer } }
+
+        fn from_param(core: Layer) -> i32 {
+            return core.fmt.format_i64;
+        }
+
+        fn main() -> i32 {
+            const layer = Layer { fmt: Format { format_i64: 42 } };
+            const arm = Arms.Record { value: layer };
+            const value = match arm {
+                Arms.Tuple(core) if core.fmt.format_i64 == 42 => core.fmt.format_i64,
+                Arms.Record { value: core } => {
+                    const selected = if true { core.fmt.format_i64 } else { 0 };
+                    selected
+                },
+                _ => 0,
+            };
+            return value + from_param(layer) - 84;
+        }
+    ";
+    for source in [
+        fmt_package::MEMBER_PATH,
+        fmt_package::LOCAL_PATH,
+        scoped_paths,
+    ] {
+        workspace.write_file(main, source);
+        success(&workspace.zeo(&["check", manifest]));
+        success(&build());
+        assert!(workspace.run_exe().success());
+        assert!(success(&build()).contains("check: reused;"));
+    }
+
+    workspace.write_file(main, fmt_package::SIBLING_PACKAGE_PATH);
+    let check = workspace.zeo(&["check", manifest]);
+    let stderr = String::from_utf8_lossy(&check.stderr);
+    assert!(
+        !check.status.success() && stderr.contains("unknown function 'core.fmt.write_i32'"),
+        "{stderr}"
+    );
+    std::fs::rename(workspace.join("core/fmt"), workspace.join("core/src/fmt")).unwrap();
+    success(&build());
+    assert!(workspace.run_exe().success());
+    assert!(success(&build()).contains("check: reused;"));
+    std::fs::rename(workspace.join("core/src/fmt"), workspace.join("core/fmt")).unwrap();
+    let removed = build();
+    let stderr = String::from_utf8_lossy(&removed.stderr);
+    assert!(
+        !removed.status.success() && stderr.contains("unknown function 'core.fmt.write_i32'"),
+        "{stderr}"
+    );
+    std::fs::rename(workspace.join("core/fmt"), workspace.join("core/src/fmt")).unwrap();
+
+    for body in [
+        "const core = 0; const writer: core.fmt.BufWriter = core.fmt.BufWriter { value: core }; return writer.value;",
+        "const core = 0; if memory.size_of(core.fmt.BufWriter) != 4 { return 1; } return core;",
+        "const std = std.fmt.format_i64(40); if std != 42 { return 1; } return 0;",
+    ] {
+        workspace.write_file(
+            main,
+            &format!(
+                "use core; use std; use intrinsic.mem as memory; fn main() -> i32 {{ {body} }}"
+            ),
+        );
+        success(&build());
+        assert!(workspace.run_exe().success());
+    }
+}
+
+#[test]
+fn package_fmt_resolves_without_another_reference_and_on_warm_builds() {
+    let workspace = fmt_package::fixture();
+    let manifest = "app/package.toml";
+    let main = "app/src/main.zeo";
+    let executable = workspace.executable();
+    let output = executable.file_name().unwrap().to_str().unwrap();
+
+    for (imports, core, std, touching_fmt) in [
+        ("use core; use std;", "core.fmt", "std.fmt", ""),
+        (
+            "use core.fmt as portable; use std.fmt as hosted;",
+            "portable",
+            "hosted",
+            "",
+        ),
+        (
+            "use core; use std; use core.fmt as portable; use std.fmt as hosted;",
+            "core.fmt",
+            "std.fmt",
+            "fn discover() -> core.fmt.BufWriter { return portable.BufWriter { value: 0 }; }",
+        ),
+    ] {
+        workspace.write_file(
+            main,
+            &format!(
+                r#"
+                {imports}
+                {touching_fmt}
+                fn main() -> i32 {{
+                    var writer: i32 = 0;
+                    {core}.write_text::<i32>(&mut writer, "42");
+                    if writer != 42 || {std}.format_i64(40) != 42 {{ return 1; }}
+                    return 0;
+                }}
+                "#,
+            ),
+        );
+        let build = || workspace.zeo(&["build", manifest, "-o", output, "--explain"]);
+        assert!(success(&build()).contains("check: checked;"));
+        assert!(success(&build()).contains("check: reused;"));
+        assert!(workspace.run_exe().success());
+    }
+
+    success(&workspace.zeo(&["check", manifest]));
+    success(&workspace.zeo(&["emit-c", manifest, "-o", "generated"]));
+    let units = std::fs::read_dir(workspace.join("generated")).unwrap();
+    let mut c_units = 0;
+    for unit in units {
+        let path = unit.unwrap().path();
+        if path.extension().is_some_and(|extension| extension == "c") {
+            c_units += 1;
+            let code = std::fs::read_to_string(&path).unwrap();
+            assert!(!code.contains("zeo_fmt_"), "{}", path.display());
+        }
+    }
+    assert!(c_units > 0);
+}
+
+#[test]
+fn formatting_has_no_intrinsic_or_package_fallback() {
+    let workspace = fmt_package::fixture();
+    for (source, diagnostic) in [
+        (
+            "use std; fn main() -> i32 { _ = std.fmt.parse_i64_slice(b\"42\"); return 0; }",
+            "unknown function 'std.fmt.parse_i64_slice'",
+        ),
+        (
+            "use core.fmt as format; fn main() -> i32 { _ = format.parse_i64_slice(b\"42\"); return 0; }",
+            "unknown function 'format.parse_i64_slice'",
+        ),
+    ] {
+        workspace.write_file("app/src/main.zeo", source);
+        let check = workspace.zeo(&["check", "app/package.toml"]);
+        let stderr = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            !check.status.success() && stderr.contains(diagnostic),
+            "{stderr}"
+        );
+    }
+
+    std::fs::rename(
+        workspace.join("std/src/fmt/fmt.zeo"),
+        workspace.join("std/src/fmt.zeo"),
+    )
+    .unwrap();
+    workspace.write_file(
+        "app/src/main.zeo",
+        "use std.fmt as format; fn main() -> i32 { _ = format.parse_i64_slice(b\"42\"); return 0; }",
+    );
+    let check = workspace.zeo(&["check", "app/package.toml"]);
+    let stderr = String::from_utf8_lossy(&check.stderr);
+    assert!(
+        !check.status.success() && stderr.contains("module 'std.fmt' has no .zeo files"),
+        "{stderr}"
+    );
+
+    let standalone = Workspace::new("zeo-removed-fmt");
+    for (source, diagnostic) in [
+        (
+            "use intrinsic; fn main() -> i32 { _ = intrinsic.fmt.parse_i64_slice(b\"42\"); return 0; }",
+            "unknown function 'intrinsic.fmt.parse_i64_slice'",
+        ),
+        (
+            "use intrinsic.fmt as format; fn main() -> i32 { return 0; }",
+            "unknown compiler intrinsic family 'fmt'",
+        ),
+    ] {
+        standalone.source(source);
+        let check = standalone.zeo(&["check", "input.zeo"]);
+        let stderr = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            !check.status.success() && stderr.contains(diagnostic),
+            "{stderr}"
+        );
+    }
 }

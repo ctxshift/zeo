@@ -43,6 +43,7 @@ pub(crate) struct Snapshot {
     sources: Vec<SnapshotSource>,
     modules: BTreeMap<String, Vec<usize>>,
     proofs: Vec<ModuleProof>,
+    missing_modules: BTreeSet<MissingModule>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -68,6 +69,31 @@ pub(super) struct ModuleProof {
     pub(super) members: Vec<PathBuf>,
     pub(super) enumerate: bool,
     pub(super) include_sidecars: bool,
+}
+
+// A candidate can become available without any edit to the loaded sources.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MissingModule {
+    pub(super) directory: PathBuf,
+    pub(super) include_sidecars: bool,
+}
+
+impl MissingModule {
+    pub(super) fn is_missing(&self, provider: &dyn SourceProvider) -> std::io::Result<bool> {
+        use std::io::ErrorKind;
+        match provider.files(&self.directory) {
+            Ok(files) => Ok(!files
+                .iter()
+                .any(|path| self.include_sidecars || !is_sidecar(path))),
+            Err(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+            {
+                Ok(true)
+            }
+            Err(error) => Err(error),
+        }
+    }
 }
 
 impl Project {
@@ -136,6 +162,16 @@ impl Project {
                     })
                 })
                 .collect::<Result<_, String>>()?,
+            missing_modules: self
+                .missing_modules
+                .iter()
+                .map(|probe| {
+                    Ok(MissingModule {
+                        directory: stable_path(&probe.directory)?,
+                        include_sidecars: probe.include_sidecars,
+                    })
+                })
+                .collect::<Result<_, String>>()?,
         })
     }
 
@@ -145,6 +181,11 @@ impl Project {
         settings: crate::comptime::config::Settings,
         kind: crate::config::ArtifactKind,
     ) -> Option<Self> {
+        for probe in &snapshot.missing_modules {
+            if !probe.is_missing(&Disk).ok()? {
+                return None;
+            }
+        }
         let mut seen = vec![false; snapshot.sources.len()];
         let mut covered = BTreeSet::new();
         for proof in &snapshot.proofs {
@@ -213,6 +254,7 @@ impl Project {
             cpp_exception_origins: BTreeMap::new(),
             cpp_origins: BTreeMap::new(),
             proofs: snapshot.proofs.clone(),
+            missing_modules: snapshot.missing_modules.clone(),
         })
     }
 }

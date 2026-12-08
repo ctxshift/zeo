@@ -789,9 +789,27 @@ impl Snapshot {
                 }
             }
         }
+        let mut index = std::mem::take(&mut *index.lock().expect("symbol index lock poisoned"));
+        // Dotted references can suggest an import alias before checking binds
+        // the same source token to the receiver of a method call.
+        let value_roots: std::collections::BTreeSet<_> = index
+            .references
+            .iter()
+            .filter(|reference| {
+                matches!(
+                    index.symbols[reference.symbol].kind,
+                    SymbolKind::Static | SymbolKind::Variable
+                )
+            })
+            .map(|reference| reference.location.clone())
+            .collect();
+        index.references.retain(|reference| {
+            index.symbols[reference.symbol].kind != SymbolKind::Module
+                || !value_roots.contains(&reference.location)
+        });
         Analysis {
             writable,
-            index: std::mem::take(&mut *index.lock().expect("symbol index lock poisoned")),
+            index,
             diagnostics,
             declarations,
             program,

@@ -1,5 +1,17 @@
 #include "imgui_host.hpp"
 
+namespace imgui_host {
+
+void text_frame_rate(float fps) {
+    ImGui::Text("Frame rate: %.1f FPS", static_cast<double>(fps));
+}
+
+void text_steps_run(int steps) {
+    ImGui::Text("Steps run: %d", steps);
+}
+
+}  // namespace imgui_host
+
 #ifdef _WIN32
 
 #ifndef NOMINMAX

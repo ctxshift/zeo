@@ -239,7 +239,6 @@ pub enum ExpressionKind {
     Discard(Box<Expression>),
     Reference(Box<Expression>, #[serde(skip)] usize),
     Memory(crate::memory::Operation, Vec<Expression>),
-    Fmt(crate::fmt::Operation, Vec<Expression>),
     HostOs(crate::host_os::Operation, Vec<Expression>),
     SliceIndex(Box<Expression>, Box<Expression>),
     RawPtrIndex(Box<Expression>, Box<Expression>),

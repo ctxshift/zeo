@@ -1,6 +1,17 @@
 use super::{Checker, E, Token, Type, syntax};
 use crate::symbols::{Completion, SymbolKind};
 
+fn receiver_prefix<'a>(token: &'a Token, source: &str, cursor: usize) -> Option<&'a str> {
+    let before_cursor = source.get(token.offset..cursor)?;
+    let dots = syntax::lex(before_cursor)
+        .ok()?
+        .iter()
+        .filter(|part| part.text == ".")
+        .count();
+    let (end, _) = token.text.match_indices('.').nth(dots.checked_sub(1)?)?;
+    Some(&token.text[..end])
+}
+
 impl Checker<'_> {
     pub(super) fn complete_expression(&mut self, value: &syntax::Expression) {
         let Some(index) = &self.project.symbols else {
@@ -15,21 +26,20 @@ impl Checker<'_> {
             E::Field(base, token) => (token, Some(base.as_ref())),
             _ => return,
         };
-        let requested = index
+        let source = &self.project.sources[self.file];
+        let cursor = index
             .lock()
             .unwrap()
             .completion
             .as_ref()
-            .is_some_and(|(path, offset)| {
-                path == &self.project.sources[self.file].path
-                    && token.offset <= *offset
-                    && *offset < token.end
-            });
-        if !requested {
+            .filter(|(path, offset)| {
+                path == &source.path && token.offset <= *offset && *offset < token.end
+            })
+            .map(|(_, offset)| *offset);
+        let Some(cursor) = cursor else {
             return;
-        }
+        };
         let index = index.clone();
-        let prefix = token.text.rsplit_once('.').map(|(prefix, _)| prefix);
         let mut items = std::collections::BTreeMap::new();
         let mut add = |label: String, detail: String, kind| {
             if !label.contains('$') {
@@ -51,13 +61,20 @@ impl Checker<'_> {
             }
             return;
         }
+        let prefix = receiver_prefix(token, &source.text, cursor);
         if let Some(prefix) = prefix {
+            let value_root = self
+                .lookup(&Token {
+                    text: prefix.split('.').next().unwrap_or(prefix).into(),
+                    ..token.clone()
+                })
+                .is_some();
             let enum_name = Token {
                 text: prefix.into(),
                 offset: token.offset,
                 end: token.offset + prefix.len(),
             };
-            if let Ok(ty) = self.types.named(self.project, self.file, &enum_name) {
+            if !value_root && let Ok(ty) = self.types.named(self.project, self.file, &enum_name) {
                 let mut found = false;
                 if let Ok(variants) = self.types.variants(ty, &enum_name) {
                     for variant in variants {
@@ -105,12 +122,7 @@ impl Checker<'_> {
                     .extend(items);
                 return;
             }
-            // A local receiver shadows a namespace even if its type is incomplete.
-            if self
-                .scopes
-                .iter()
-                .any(|scope| scope.contains_key(prefix.split('.').next().unwrap_or(prefix)))
-            {
+            if value_root {
                 return;
             }
         } else {

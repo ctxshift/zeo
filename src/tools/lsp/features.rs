@@ -113,7 +113,7 @@ impl Workspace {
             ));
         }
         if let Some(buffer) = self.buffers.get(uri)
-            && let Some(result) = self.std_feature(buffer, method, offset)
+            && let Some(result) = self.std_feature(buffer, analysis, method, offset)
         {
             return Ok(result);
         }

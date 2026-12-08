@@ -1,5 +1,7 @@
 use super::snapshot::{Input, ModuleProof};
-use super::source::{Disk, SourceProvider, is_sidecar, module_key};
+use super::source::{
+    Disk, SourceProvider, is_sidecar, library_intrinsic_namespace, module_key, namespace_package,
+};
 use super::{CBackends, Project, Source};
 use crate::diagnostics::Failure;
 use crate::syntax::{self, Diagnostic};
@@ -292,6 +294,7 @@ impl Project {
             cpp_exception_origins: BTreeMap::new(),
             cpp_origins: BTreeMap::new(),
             proofs: Vec::new(),
+            missing_modules: BTreeSet::new(),
         };
         let root = &graph.packages[&graph.root].directory;
         let result = project.load_module(
@@ -462,16 +465,10 @@ impl Project {
                     .into());
                 }
             }
-            let (mut unit, errors) = parse_unit(&text, loader.parse_cache);
+            let (unit, errors) = parse_unit(&text, loader.parse_cache);
             let invalid_syntax = !errors.is_empty();
             for error in errors {
                 failures.append(Failure::source(error, &path, &text));
-            }
-            if !invalid_syntax {
-                unit.imports
-                    .extend(super::source::package_namespace_imports(
-                        &unit, &text, graph, package, provider,
-                    ));
             }
             if !invalid_syntax && !skip_foreign_imports {
                 let package_root =
@@ -571,6 +568,12 @@ impl Project {
         if !failures.diagnostics.is_empty() {
             return Err(failures);
         }
+        let module_statics = members
+            .iter()
+            .flat_map(|&file| &self.sources[file].unit.statics)
+            .filter(|s| s.visibility != syntax::Visibility::Private)
+            .map(|s| s.name.text.clone())
+            .collect();
         for &file in &members {
             if !skip_foreign_imports {
                 for import in self.sources[file].unit.cpp_imports.clone() {
@@ -580,108 +583,124 @@ impl Project {
                     self.load_c_import(root, graph, package, file, &import)?;
                 }
             }
-            let imports: Vec<_> = self.sources[file]
-                .unit
-                .imports
-                .iter()
-                .map(|i| (i.path.text.clone(), i.path.offset, i.alias.text.clone()))
-                .collect();
-            for (name, offset, alias) in imports {
-                if self.sources[file].imports.contains_key(&alias) {
-                    continue;
+            let explicit = self.sources[file].unit.imports.clone();
+            self.load_imports(loader, package, module, file, &explicit, visiting)?;
+            let inferred = super::source::package_namespace_imports(
+                &self.sources[file],
+                graph,
+                package,
+                provider,
+                include_sidecars,
+                &module_statics,
+                &mut self.missing_modules,
+            );
+            self.sources[file].unit.imports.extend_from_slice(&inferred);
+            if !inferred.is_empty() {
+                let source = &self.sources[file];
+                for error in super::source::duplicate_import_aliases(&source.unit) {
+                    failures.append(source.diagnostic(error));
                 }
-                let (first, rest) = name.split_once('.').unwrap_or((&name, ""));
-                let dependency =
-                    graph.and_then(|graph| graph.packages[package].dependencies.get(first));
-                let self_namespace = graph.is_some_and(|graph| {
-                    graph.packages[package]
-                        .manifest
-                        .package
-                        .namespace
-                        .as_deref()
-                        == Some(first)
-                });
-                let (import_package, import_module) = if let Some(dependency) = dependency {
-                    (dependency.as_str(), rest)
-                } else if self_namespace {
-                    (package, rest)
-                } else if first == "intrinsic" {
-                    let namespace = if rest.is_empty() {
-                        "intrinsic"
-                    } else if crate::intrinsics::is_namespace(rest) {
-                        rest
-                    } else {
-                        return Err(self.sources[file].diagnostic(
-                            Diagnostic::new(
-                                offset,
-                                format!("unknown compiler intrinsic family '{rest}'"),
-                            )
-                            .code("E0204"),
-                        ));
-                    };
-                    self.sources[file]
-                        .imports
-                        .insert(alias, format!("builtin:{namespace}"));
-                    continue;
-                } else if first == "std" {
-                    return Err(self.sources[file].diagnostic(
-                        Diagnostic::new(offset, "missing 'std' dependency: declare 'zeo-std' as 'std' in package.toml and run 'zeo fetch'; for portable APIs, declare 'zeo-core' as 'core' and import 'core'")
-                            .code("E0204"),
-                    ));
-                } else {
-                    (package, name.as_str())
-                };
-                if (dependency.is_some() || self_namespace)
-                    && crate::intrinsics::is_namespace(import_module)
-                    && graph.is_some_and(|graph| {
-                        let imported = &graph.packages[import_package];
-                        let directory = imported
-                            .directory
-                            .join(&imported.manifest.package.source_root)
-                            .join(import_module);
-                        crate::intrinsics::is_library(&imported.manifest.package.name)
-                            && !loader
-                                .provider
-                                .files(&directory)
-                                .is_ok_and(|files| !files.is_empty())
-                    })
-                {
-                    self.sources[file]
-                        .imports
-                        .insert(alias, format!("builtin:{import_module}"));
-                    continue;
+                if !failures.diagnostics.is_empty() {
+                    return Err(failures);
                 }
-                self.sources[file]
-                    .imports
-                    .insert(alias, module_key(import_package, import_module));
-                if import_package == package && import_module == module {
-                    continue;
-                }
-                self.load_module(
-                    loader,
-                    import_package,
-                    import_module,
-                    None,
-                    Some((file, offset, &name)),
-                    visiting,
-                )
-                .map_err(|mut failure| {
-                    for diagnostic in &mut failure.diagnostics {
-                        if !diagnostic.primary.as_ref().is_some_and(|primary| {
-                            primary.path == self.sources[file].path.to_string_lossy()
-                                && primary.byte_start == offset
-                        }) {
-                            diagnostic
-                                .related
-                                .push(self.sources[file].label(offset, "imported here"));
-                        }
-                    }
-                    failure
-                })?;
+                self.load_imports(loader, package, module, file, &inferred, visiting)?;
             }
         }
         visiting.remove(&key);
         self.modules.insert(key, members);
+        Ok(())
+    }
+
+    fn load_imports(
+        &mut self,
+        loader: &Loader<'_>,
+        package: &str,
+        module: &str,
+        file: usize,
+        imports: &[syntax::Import],
+        visiting: &mut BTreeSet<String>,
+    ) -> Result<(), Failure> {
+        let graph = loader.graph;
+        for import in imports {
+            let name = import.path.text.as_str();
+            let offset = import.path.offset;
+            let alias = &import.alias.text;
+            if self.sources[file].imports.contains_key(alias) {
+                continue;
+            }
+            let (first, rest) = name.split_once('.').unwrap_or((name, ""));
+            let dependency = graph.and_then(|graph| namespace_package(graph, package, first));
+            let (import_package, import_module) = if let Some(dependency) = dependency {
+                (dependency, rest)
+            } else if first == "intrinsic" {
+                let namespace = if rest.is_empty() {
+                    "intrinsic"
+                } else if crate::intrinsics::is_namespace(rest) {
+                    rest
+                } else {
+                    return Err(self.sources[file].diagnostic(
+                        Diagnostic::new(
+                            offset,
+                            format!("unknown compiler intrinsic family '{rest}'"),
+                        )
+                        .code("E0204"),
+                    ));
+                };
+                self.sources[file]
+                    .imports
+                    .insert(alias.clone(), format!("builtin:{namespace}"));
+                continue;
+            } else if first == "std" {
+                return Err(self.sources[file].diagnostic(
+                        Diagnostic::new(offset, "missing 'std' dependency: declare 'zeo-std' as 'std' in package.toml and run 'zeo fetch'; for portable APIs, declare 'zeo-core' as 'core' and import 'core'")
+                            .code("E0204"),
+                    ));
+            } else {
+                (package, name)
+            };
+            if dependency.is_some()
+                && graph.is_some_and(|graph| {
+                    library_intrinsic_namespace(
+                        &graph.packages[import_package],
+                        import_module,
+                        loader.provider,
+                        &mut self.missing_modules,
+                    )
+                })
+            {
+                self.sources[file]
+                    .imports
+                    .insert(alias.clone(), format!("builtin:{import_module}"));
+                continue;
+            }
+            self.sources[file]
+                .imports
+                .insert(alias.clone(), module_key(import_package, import_module));
+            if import_package == package && import_module == module {
+                continue;
+            }
+            self.load_module(
+                loader,
+                import_package,
+                import_module,
+                None,
+                Some((file, offset, name)),
+                visiting,
+            )
+            .map_err(|mut failure| {
+                for diagnostic in &mut failure.diagnostics {
+                    if !diagnostic.primary.as_ref().is_some_and(|primary| {
+                        primary.path == self.sources[file].path.to_string_lossy()
+                            && primary.byte_start == offset
+                    }) {
+                        diagnostic
+                            .related
+                            .push(self.sources[file].label(offset, "imported here"));
+                    }
+                }
+                failure
+            })?;
+        }
         Ok(())
     }
 }

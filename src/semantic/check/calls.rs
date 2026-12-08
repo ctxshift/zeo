@@ -55,7 +55,11 @@ impl Checker<'_> {
         expected: Option<Type>,
     ) -> Result<Option<Expression>> {
         let offset = value_token.offset;
-        let intrinsic = self.intrinsic_name(&callee.token.text);
+        let imported = crate::intrinsics::imported_operation(
+            &callee.token.text,
+            &self.project.sources[self.file].imports,
+        );
+        let intrinsic = imported.as_deref().unwrap_or(&callee.token.text);
         if let Some(operation) = intrinsic.strip_prefix("text.")
             && crate::aggregate::Types::builtin_generic(self.project, self.file, "text")
             && !self.intrinsic_shadowed("text", &callee.token)
@@ -78,16 +82,6 @@ impl Checker<'_> {
                 } else {
                     crate::interior::Kind::Cell
                 },
-                operation,
-                arguments,
-                &callee.token,
-            )?));
-        }
-        if let Some(operation) = intrinsic.strip_prefix("fmt.")
-            && crate::aggregate::Types::builtin_generic(self.project, self.file, "fmt")
-            && !self.intrinsic_shadowed("fmt", &callee.token)
-        {
-            return Ok(Some(self.fmt_operation(
                 operation,
                 arguments,
                 &callee.token,
@@ -219,7 +213,7 @@ impl Checker<'_> {
             )?));
         }
         if let Some(text) =
-            crate::constants::comptime_property_literal(self.project, &intrinsic, offset)?
+            crate::constants::comptime_property_literal(self.project, intrinsic, offset)?
         {
             if !arguments.is_empty() {
                 return Err(Diagnostic::new(
@@ -283,19 +277,12 @@ impl Checker<'_> {
                 value_token,
             )?));
         }
-        if let Some(name) = intrinsic.strip_prefix("mem.")
-            && self.project.sources[self.file]
-                .imports
-                .get("mem")
-                .is_none_or(|module| module.starts_with("builtin:"))
-        {
+        if let Some(name) = imported.as_deref().and_then(|op| op.strip_prefix("mem.")) {
             return Ok(Some(self.memory_operation(name, arguments, value_token)?));
         }
-        if let Some(name) = intrinsic.strip_prefix("storage.")
-            && self.project.sources[self.file]
-                .imports
-                .get("storage")
-                .is_none_or(|module| module.starts_with("builtin:"))
+        if let Some(name) = imported
+            .as_deref()
+            .and_then(|op| op.strip_prefix("storage."))
         {
             return Ok(Some(self.vector_operation(
                 name,
@@ -356,7 +343,11 @@ impl Checker<'_> {
         offset: usize,
         expected: Option<Type>,
     ) -> Result<Expression> {
-        let intrinsic = self.intrinsic_name(&callee.token.text);
+        let imported = crate::intrinsics::imported_operation(
+            &callee.token.text,
+            &self.project.sources[self.file].imports,
+        );
+        let intrinsic = imported.as_deref().unwrap_or(&callee.token.text);
         if !matches!(callee.kind, E::Name)
             || self
                 .lookup(&Token {
@@ -411,12 +402,10 @@ impl Checker<'_> {
         {
             return self.numeric(name, arguments, expected, &callee.token);
         }
-        if crate::aggregate::Types::builtin_generic(self.project, self.file, "ffi") {
-            match intrinsic.as_ref() {
-                "ffi.callback" => return self.callback(arguments, &callee.token),
-                "ffi.callback_null" => return self.callback_null(arguments, &callee.token),
-                _ => {}
-            }
+        match imported.as_deref() {
+            Some("ffi.callback") => return self.callback(arguments, &callee.token),
+            Some("ffi.callback_null") => return self.callback_null(arguments, &callee.token),
+            _ => {}
         }
         if crate::aggregate::Types::builtin_generic(self.project, self.file, "ownership")
             && let Some(name) = intrinsic.strip_prefix("ownership.")

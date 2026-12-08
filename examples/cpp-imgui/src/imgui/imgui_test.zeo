@@ -27,6 +27,8 @@ private fn build_inspector_frame<'ctx>(
     try testing.expect(Window.is_visible(&win));
     try expect_ok(Window.text(&mut win, "Zeo + Dear ImGui"), 7);
     try expect_ok(Window.text(&mut win, ""), 12);
+    try expect_ok(Window.text_frame_rate(&mut win, 62.5), 17);
+    try expect_ok(Window.text_steps_run(&mut win, 42), 18);
     try expect_ok(Window.separator(&mut win), 8);
     match Window.checkbox(&mut win, "Show Metrics", show_metrics) {
         Result.Ok(_) => {

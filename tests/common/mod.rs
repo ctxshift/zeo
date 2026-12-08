@@ -3,6 +3,7 @@
     reason = "shared helpers are selectively used across integration test targets"
 )]
 
+pub mod fmt_package;
 pub mod wasi;
 
 use std::ffi::{OsStr, OsString};

@@ -1,72 +1,4 @@
 use imgui;
-use intrinsic;
-
-fn invalid_text_error(_err: TextError) -> imgui.ImGuiError {
-    return imgui.ImGuiError.InvalidArgument;
-}
-
-fn render_i32_line<'frame>(
-    win: &mut imgui.Window<'frame>,
-    prefix: Text,
-    value: i32,
-) -> Result<void, imgui.ImGuiError> {
-    var scratch: [u8; 96] = [0; 96];
-    var alloc = intrinsic.mem.fixed(&mut scratch);
-    defer intrinsic.mem.end(move alloc);
-    var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 96, 0);
-    defer intrinsic.mem.release(move buf);
-
-    const head_end = match intrinsic.fmt.write_text(intrinsic.mem.slice_mut(&mut buf), 0, prefix) {
-        Option.Some(n) => n,
-        Option.None => { return Result.Err(imgui.ImGuiError.InvalidArgument); }
-    };
-    const wide = intrinsic.num.assert_exact(i64, value);
-    const tail = intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut buf), head_end, 96 - head_end);
-    const num_len = match intrinsic.fmt.format_i64(wide, move tail) {
-        Option.Some(n) => n,
-        Option.None => { return Result.Err(imgui.ImGuiError.InvalidArgument); }
-    };
-    const total = head_end + num_len;
-    const view = intrinsic.mem.subslice(intrinsic.mem.slice(&buf), 0, total);
-    const text = try intrinsic.text.validate(view).map_err(invalid_text_error);
-    return imgui.Window.text(win, text);
-}
-
-fn render_f32_line<'frame>(
-    win: &mut imgui.Window<'frame>,
-    prefix: Text,
-    value: f32,
-    suffix: Text,
-) -> Result<void, imgui.ImGuiError> {
-    var scratch: [u8; 96] = [0; 96];
-    var alloc = intrinsic.mem.fixed(&mut scratch);
-    defer intrinsic.mem.end(move alloc);
-    var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 96, 0);
-    defer intrinsic.mem.release(move buf);
-
-    const head_end = match intrinsic.fmt.write_text(intrinsic.mem.slice_mut(&mut buf), 0, prefix) {
-        Option.Some(n) => n,
-        Option.None => { return Result.Err(imgui.ImGuiError.InvalidArgument); }
-    };
-    const wide = intrinsic.num.value_or(intrinsic.num.exact(f64, value), 0.0);
-    const mid = intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut buf), head_end, 96 - head_end);
-    const num_len = match intrinsic.fmt.format_f64(wide, 1, move mid) {
-        Option.Some(n) => n,
-        Option.None => { return Result.Err(imgui.ImGuiError.InvalidArgument); }
-    };
-    const tail_pos = head_end + num_len;
-    const end_pos = match intrinsic.fmt.write_text(
-        intrinsic.mem.slice_mut(&mut buf),
-        tail_pos,
-        suffix,
-    ) {
-        Option.Some(n) => n,
-        Option.None => { return Result.Err(imgui.ImGuiError.InvalidArgument); }
-    };
-    const view = intrinsic.mem.subslice(intrinsic.mem.slice(&buf), 0, end_pos);
-    const text = try intrinsic.text.validate(view).map_err(invalid_text_error);
-    return imgui.Window.text(win, text);
-}
 
 struct PanelState {
     enabled: bool,
@@ -96,7 +28,7 @@ fn draw_panel<'app>(
 
     if imgui.Window.is_visible(&win) {
         try imgui.Window.text(&mut win, "Direct C++ Dear ImGui + DX11 from Zeo");
-        try render_f32_line(&mut win, "Frame rate: ", fps, " FPS");
+        try imgui.Window.text_frame_rate(&mut win, fps);
         try imgui.Window.separator(&mut win);
 
         const dark_clicked = try imgui.Window.button(
@@ -143,7 +75,7 @@ fn draw_panel<'app>(
             (*state).quit = true;
         }
 
-        try render_i32_line(&mut win, "Steps run: ", (*state).steps);
+        try imgui.Window.text_steps_run(&mut win, (*state).steps);
         _ = try imgui.Window.color_edit3(&mut win, "Background", &mut (*state).clear_color);
         _ = try imgui.Window.checkbox(
             &mut win,

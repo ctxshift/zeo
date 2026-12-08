@@ -425,6 +425,7 @@ impl Checker<'_> {
                 };
             }
             E::Borrow { inner, mutable } => {
+                self.complete_expression(inner);
                 return self.borrow_place(inner, *mutable, &value.token);
             }
             E::Deref(_) => unreachable!(),

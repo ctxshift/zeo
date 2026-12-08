@@ -3,6 +3,8 @@ use crate::syntax::{self, Diagnostic};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 #[cfg(feature = "host")]
+use std::collections::BTreeSet;
+#[cfg(feature = "host")]
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -104,6 +106,8 @@ pub struct Project {
     pub(crate) cpp_origins: BTreeMap<(usize, String), crate::foreign::Location>,
     #[cfg(feature = "host")]
     pub(super) proofs: Vec<super::snapshot::ModuleProof>,
+    #[cfg(feature = "host")]
+    pub(super) missing_modules: BTreeSet<super::snapshot::MissingModule>,
 }
 
 impl Source {
@@ -145,6 +149,16 @@ impl Source {
 }
 
 impl Project {
+    pub(crate) fn has_visible_static(&self, file: usize, name: &str) -> bool {
+        self.sources.iter().enumerate().any(|(owner, source)| {
+            source.module == self.sources[file].module
+                && source.unit.statics.iter().any(|s| {
+                    s.name.text == name
+                        && (owner == file || s.visibility != syntax::Visibility::Private)
+                })
+        })
+    }
+
     fn resolve_test(&self, name: &str) -> Result<(usize, syntax::Function), Failure> {
         let qualified = name.split_once("::").filter(|(filename, _)| {
             std::path::Path::new(filename)
@@ -339,52 +353,84 @@ pub(crate) fn paired_unit_test(project: &Project, caller: usize, owner: usize) -
 }
 
 #[cfg(feature = "host")]
+pub(super) fn namespace_package<'a>(
+    graph: &'a crate::packages::Graph,
+    owner: &'a str,
+    name: &str,
+) -> Option<&'a str> {
+    let package = &graph.packages[owner];
+    package
+        .dependencies
+        .get(name)
+        .map(String::as_str)
+        .or_else(|| (package.manifest.package.namespace.as_deref() == Some(name)).then_some(owner))
+}
+
+#[cfg(feature = "host")]
+pub(super) fn library_intrinsic_namespace(
+    package: &crate::packages::Package,
+    module: &str,
+    provider: &dyn SourceProvider,
+    missing_modules: &mut BTreeSet<super::snapshot::MissingModule>,
+) -> bool {
+    if !crate::intrinsics::is_namespace(module)
+        || !crate::intrinsics::is_library(&package.manifest.package.name)
+    {
+        return false;
+    }
+    let probe = super::snapshot::MissingModule {
+        directory: package
+            .directory
+            .join(&package.manifest.package.source_root)
+            .join(module),
+        include_sidecars: true,
+    };
+    if probe.is_missing(provider).unwrap_or(false) {
+        missing_modules.insert(probe);
+        return true;
+    }
+    false
+}
+
+#[cfg(feature = "host")]
 pub(super) fn package_namespace_imports(
-    unit: &syntax::Unit,
-    source: &str,
+    source: &Source,
     graph: Option<&crate::packages::Graph>,
     package: &str,
     provider: &dyn SourceProvider,
+    include_sidecars: bool,
+    module_statics: &BTreeSet<String>,
+    missing_modules: &mut BTreeSet<super::snapshot::MissingModule>,
 ) -> Vec<syntax::Import> {
     let Some(graph) = graph else {
         return Vec::new();
     };
-    let namespaces: Vec<_> = unit
+    let namespaces: Vec<_> = source
+        .unit
         .imports
         .iter()
-        .filter(|import| {
-            graph.packages[package]
-                .dependencies
-                .contains_key(&import.path.text)
-                || graph.packages[package]
-                    .manifest
-                    .package
-                    .namespace
-                    .as_deref()
-                    == Some(import.path.text.as_str())
+        .filter_map(|import| {
+            namespace_package(graph, package, &import.path.text).map(|id| (import, id))
         })
         .collect();
     if namespaces.is_empty() {
         return Vec::new();
     }
-    let Ok(tokens) = syntax::lex(source) else {
+    let Ok(tokens) = syntax::lex(&source.text) else {
         return Vec::new();
     };
+    let local_values = super::local_value_paths::local_value_offsets(source, module_statics);
     let mut imports = BTreeMap::new();
-    for namespace in namespaces {
-        let dependency_id = graph.packages[package]
-            .dependencies
-            .get(&namespace.path.text)
-            .map_or(package, String::as_str);
+    for (namespace, dependency_id) in namespaces {
         let dependency = &graph.packages[dependency_id];
         let source_root = dependency
             .directory
             .join(&dependency.manifest.package.source_root);
-        let root_has_files = provider
-            .files(&source_root)
-            .is_ok_and(|files| !files.is_empty());
         for (index, token) in tokens.iter().enumerate() {
-            if token.text != namespace.alias.text {
+            if token.text != namespace.alias.text
+                || (index > 0 && matches!(tokens[index - 1].text.as_str(), "." | "use"))
+                || local_values.contains(&token.offset)
+            {
                 continue;
             }
             let mut components = Vec::new();
@@ -408,31 +454,30 @@ pub(super) fn package_namespace_imports(
             {
                 continue;
             }
-            let Some(module_length) = (1..components.len())
-                .rev()
-                .find(|&length| {
-                    let module = components[..length]
-                        .iter()
-                        .map(|part| part.text.as_str())
-                        .collect::<Vec<_>>()
-                        .join(".");
-                    if dependency.generated.contains_key(&module) {
-                        return true;
-                    }
-                    let directory = source_root.join(module.replace('.', "/"));
-                    provider
-                        .files(&directory)
-                        .is_ok_and(|files| !files.is_empty())
-                })
-                .or_else(|| (!root_has_files).then_some(components.len() - 1))
-            else {
+            // A dotted spelling can also be a value path. Discover available
+            // modules here and let semantic resolution decide what the path denotes.
+            let Some((module, module_length)) = (1..components.len()).rev().find_map(|length| {
+                let module = components[..length]
+                    .iter()
+                    .map(|part| part.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(".");
+                if dependency.generated.contains_key(&module) {
+                    return Some((module, length));
+                }
+                let probe = super::snapshot::MissingModule {
+                    directory: source_root.join(module.replace('.', "/")),
+                    include_sidecars: include_sidecars && dependency_id == graph.root,
+                };
+                if matches!(probe.is_missing(provider), Ok(false)) {
+                    Some((module, length))
+                } else {
+                    missing_modules.insert(probe);
+                    None
+                }
+            }) else {
                 continue;
             };
-            let module = components[..module_length]
-                .iter()
-                .map(|part| part.text.as_str())
-                .collect::<Vec<_>>()
-                .join(".");
             let alias = format!("{}.{}", namespace.alias.text, module);
             imports
                 .entry(alias.clone())

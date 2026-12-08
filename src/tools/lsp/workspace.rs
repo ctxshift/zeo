@@ -401,9 +401,6 @@ impl Workspace {
         if let Some(items) = self.c_import_completion(buffer, start, offset, end, prefix, &range) {
             return Ok(json!({"isIncomplete":false,"items":items}));
         }
-        if let Some(items) = self.std_completion(buffer, start, prefix, &range) {
-            return Ok(json!({"isIncomplete":false,"items":items}));
-        }
         let original = if buffer.text.contains("cpp import") || buffer.text.contains("c import") {
             self.analyze_at(cancel, Some((&buffer.path, start))).0
         } else {
@@ -430,6 +427,18 @@ impl Workspace {
         } else {
             probe.analyze_at(cancel, Some((&buffer.path, start))).0
         };
+        let active = results
+            .iter()
+            .find(|(owner, _)| owner == uri)
+            .or_else(|| {
+                results
+                    .iter()
+                    .find(|(_, analysis)| analysis.document(&buffer.path).is_some())
+            })
+            .map(|(_, analysis)| analysis);
+        if let Some(items) = self.std_completion(buffer, active, start, prefix, &range) {
+            return Ok(json!({"isIncomplete":false,"items":items}));
+        }
         if line_end_member
             && !results.iter().any(|(_, analysis)| {
                 analysis

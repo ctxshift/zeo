@@ -16,6 +16,9 @@ struct UnsupportedPlatformError : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+void text_frame_rate(float fps);
+void text_steps_run(int steps);
+
 class Win32Dx11Host;
 struct HostImpl;
 

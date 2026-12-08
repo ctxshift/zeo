@@ -2,9 +2,9 @@
 status: proposed
 ---
 
-# Compile-time checked formatting lowering and `fmt` namespace coexistence
+# Compile-time checked formatting lowering
 
-Unblock pure-Zeo formatting libraries (`core.fmt`, `std.fmt`) immediately by allowlisting legacy `intrinsic.fmt.*` paths, identify the interface/view extensions needed for streaming formatters, and specify a sink-first, compile-time checked formatting lowering targeting `core.fmt.Writer` and `Display`.
+Move formatting into pure-Zeo library modules (`core.fmt`, `std.fmt`), identify the interface and view extensions needed for streaming formatters, and specify a sink-first, compile-time checked formatting lowering targeting `core.fmt.Writer` and `Display`.
 
 ## Context
 
@@ -19,9 +19,9 @@ Zeo [core values](../core-values.md) prioritize soundness (#1), explicitness ove
 
 Meanwhile, `zeo-stdlib` ADR-0021 proposes pure-Zeo `core.fmt`, `std.fmt`, and buffered `std.console.Writer` APIs ("Stage 1"). Inspecting the Zeo 0.3.2 compiler reveals four concrete compiler interactions with that design:
 
-1. **`intrinsic.fmt` wildcard capture:** In [src/frontend/intrinsics.rs](../../src/frontend/intrinsics.rs), `"fmt"` is listed in `NAMESPACES`, and `is_builtin_path` matches `"text"` against `TEXT_OPERATIONS` and `"ffi"` against `FFI_OPERATIONS`, but forwards **every** `"fmt.*"` path unconditionally. As a result, `use core; core.fmt.*` and `use std; std.fmt.*` resolve to compiler intrinsics instead of library modules, whereas [src/semantic/check/fmt.rs](../../src/semantic/check/fmt.rs) only implements 8 operations (`format_i64`, `format_u64`, `format_usize`, `format_hex_u64`, `format_f64`, `format_bool`, `write_text`, `parse_i64_slice`). Moreover, `ExpressionKind::Fmt` is lowered only in the C backend ([src/codegen/c/fmt.rs](../../src/codegen/c/fmt.rs), [src/codegen/runtime/fmt.c](../../src/codegen/runtime/fmt.c)), not as a freestanding operation in `direct_wasm` ([src/codegen/direct_wasm/lower/visit.rs](../../src/codegen/direct_wasm/lower/visit.rs)).
-2. **Inherent generic method restriction:** [src/frontend/generics/interfaces/mod.rs](../../src/frontend/generics/interfaces/mod.rs) rejects generic methods inside `impl` blocks (and generic interface methods), requiring Stage 1 `write_display<T: Display>` helpers to be free functions rather than writer methods.
-3. **Borrowed runtime view restrictions:** [src/semantic/dynamic.rs](../../src/semantic/dynamic.rs) filters out `View`/`ViewMut` methods whose parameters borrow (`Text`) or whose result contains a `Result`, and [src/semantic/aggregate/shapes.rs](../../src/semantic/aggregate/shapes.rs) forbids storing `View`/`ViewMut` inside structs. Consequently, `core.fmt.Formatter<'a>` starts on a fixed `BufWriter<'a>` (Stage 1a) until borrowed streaming sinks are expressible (Stage 1b).
+1. **Compiler namespace capture:** The original `intrinsic.fmt` family intercepted `core.fmt` and `std.fmt` calls and exposed eight C-only operations. Narrowing it to an allowlist still intercepted those eight names. A generic call could resolve differently depending on whether another reference loaded the library module.
+2. **Inherent generic method restriction:** [src/frontend/generics/interfaces/mod.rs](../../src/frontend/generics/interfaces/mod.rs) rejects generic methods in `impl` blocks. Stage 1 exposes generic formatting as module functions.
+3. **Borrowed runtime view restrictions:** [src/semantic/dynamic.rs](../../src/semantic/dynamic.rs) restricts borrowed parameters and `Result` returns for runtime view methods, and [src/semantic/aggregate/shapes.rs](../../src/semantic/aggregate/shapes.rs) restricts stored views. Stage 1 uses `BufWriter` for `Display` and forwards the finished text to a sink.
 4. **Ergonomics gap for multi-argument formatting:** Without compile-time checked format-string lowering (Stage 2), callers still write sequential `try out.write_text(...)` / `try out.write_i32(...)` calls.
 
 ## Decision
@@ -30,34 +30,38 @@ Deliver compiler support in three decoupled phases so Stage 1 stdlib work ships 
 
 ### Phase A — Move formatting into library modules
 
-The initial [allowlist](../../src/frontend/intrinsics.rs) lets new `core.fmt`
-and `std.fmt` symbols resolve while the eight existing formatting intrinsics
-still occupy the same names. An exact match can select the intrinsic, and a
-generic call can resolve differently depending on whether another reference
-loaded the library module.
+Formatting now uses ordinary package modules. Root-qualified names and explicit
+imports follow the same package resolution rules. Phase A removes the reserved
+`fmt` namespace and its C formatting implementation. Maintained callers use
+library APIs as their required operations become available. Standalone native
+interop examples can format at their existing foreign boundary.
 
-Formatting APIs can change during development. Migrate maintained examples,
-fixtures, and downstream workspace consumers to the library APIs as their
-required operations become available. Remove the package-root intrinsic
-fallback and retire `intrinsic.fmt` and its C implementation as part of that
-migration. Root-qualified names and explicit imports then follow ordinary
-package resolution. Verify that lookup resolves consistently whether or not
-another reference loads the module, with both cold and cached builds, and
-that compiler diagnostics and language-server lookup agree.
+Discovery loads existing modules at inferred package paths. Unresolved
+implicit paths reach semantic checking, and missing explicit imports report
+the missing module at the import site.
+
+Value expressions resolve a visible binding or static before a package
+constant. Method receiver borrowing preserves that choice. A distinct module
+alias reaches a shadowed constant, and qualified types still resolve in type
+positions.
+
+Verify that lookup resolves consistently whether or not another reference
+loads the module, with both cold and cached builds, and that compiler
+diagnostics and language-server lookup agree.
 
 ### Phase B — Streaming `Formatter` and method ergonomics (Stage 1b prerequisites)
 
 Enable two targeted compiler improvements already anticipated in the generics/views roadmap:
 
-1. **Generic inherent methods in `impl` blocks:** allow type parameters on inherent `impl` methods while keeping interface methods non-generic (preserving `View`/`ViewMut` vtable simplicity). This lets `BufWriter`, `StringBuilder`, and `std.console.Writer` expose `out.write::<T>(&value)` instead of `core.fmt.write_display::<W, T>(&mut out, ...)`.
-2. **Checked sink-drain views for `Formatter<'a>`:** permit a constrained `ViewMut` (or explicit scoped sink adapter) whose method accepts `Text` (shared input borrow with no return capture) and returns `Result<void, E>`, and permit storing that view inside a lifetime-parameterized wrapper `Formatter<'a>`. `Formatter<'a>` then upgrades internally to a caller-buffer-backed streaming drain across `BufWriter`, `StringBuilder`, `std.console.Writer`, and `std.file.Writer` without changing any `impl Display` signature.
+1. **Generic inherent methods in `impl` blocks:** allow type parameters on inherent methods so writers can expose `out.write::<T>(&value)`.
+2. **Checked sink-drain views:** a future streaming formatter can hold a scoped sink with a `Text` input and a `Result<void, E>` return. The formatter's lifetime governs access to the sink and its caller-owned buffer.
 
 ### Phase C — Compile-time checked formatting lowering (Stage 2)
 
 Add a narrow, **sink-first** compiler-checked formatting expression rather than a general syntactic macro system or Zig-style `anytype` duck typing:
 
 1. **Design principles:**
-   - **No hidden allocation, no hidden panics:** Formatting targets an explicit `&mut W` (where `W: core.fmt.Writer` or `&mut core.fmt.Formatter`) and evaluates to `Result<void, core.fmt.FormatError>`.
+   - Formatting targets an explicit `&mut W` where `W: core.fmt.Writer` and evaluates to `Result<void, core.fmt.FormatError`. Allocation stays with the caller.
    - **Checked at compile time, zero runtime format parsing:** The format pattern must be a compile-time string literal. Parsing, placeholder indexing, specifier validation, and interface bound checks happen during semantic checking, emitting byte-accurate spans inside the literal.
    - **Incremental compilation safety (`Core Value #3`):** Desugaring occurs purely inside the caller function's typechecking/lowering pass (`semantic/check`), introducing no whole-program macro registry or cross-module invalidation beyond the referenced `Writer`/`Display` signatures.
    - **Dual-backend parity (`ADR-0009`, `ADR-0012`):** Because Stage 2 desugars into ordinary typed calls on `core.fmt` interfaces/primitives rather than C-only `ExpressionKind::Fmt`, formatted code compiles identically on C11 and `direct-wasm` freestanding targets.
@@ -83,7 +87,7 @@ Add a narrow, **sink-first** compiler-checked formatting expression rather than 
 
 - **General hygienic / procedural macro system (`macro_rules!` / token proc macros):** Rejected for this goal. A general macro system creates large parser, hygiene, IDE (`zeo-lsp`), and incremental caching complexity disproportionate to checked string formatting.
 - **Zig-style `comptime fmt: Text` + `args: anytype` tuple:** Rejected. Requires unconstrained generic parameters, heterogeneous anonymous tuples, and general `comptime` string/type-reflection execution, all of which conflict with [ADR-0007](0007-check-generics-against-constraints.md), [ADR-0027](0027-target-aware-controlled-comptime.md), and `Core Value #5`.
-- **Expanding C-only `intrinsic.fmt.*` into a compiler `printf` intrinsic:** Rejected. Couples formatting to C11 codegen (`src/codegen/runtime/fmt.c`), cannot support user-defined types cleanly, and leaves `direct-wasm` behind.
+- **Expanding C-only `intrinsic.fmt.*` into a compiler `printf` intrinsic:** Rejected. Couples formatting to C11 codegen, cannot support user-defined types cleanly, and leaves `direct-wasm` behind.
 - **Panicking `println!(...)` built into the compiler:** Rejected. Violates `Core Value #2` (no hidden panics/syscalls) and `Core Value #4` (freestanding core). Hosted convenience wrappers over buffered `std.console.Writer` belong in `zeo-std` and still return `Result`.
 
 ## Consequences

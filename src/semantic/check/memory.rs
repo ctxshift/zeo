@@ -598,7 +598,7 @@ impl Checker<'_> {
             }
             "len" => {
                 let source = if matches!(arguments[0].kind, super::E::Name)
-                    && let Some(constant) = self.module_constant(&arguments[0].token)?
+                    && let Some(constant) = self.value_constant(&arguments[0].token)?
                 {
                     constant
                 } else {

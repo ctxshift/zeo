@@ -29,6 +29,8 @@ Zeo imports unmodified `imgui.h` and `imgui_impl_null.h` directly in
   exposes `Win32Dx11Host` (with mapped `HostError` / `UnsupportedPlatformError`
   and `capture what;`) wrapped inside `GuiApp` -> `GuiFrame<'app>` ->
   `Window<'frame>`, enforcing frame/window scoping at compile time.
+  The same C++ bridge formats the control panel's frame rate and step count
+  with Dear ImGui's text API.
 - **Cross-platform `[cpp].sources`:** [imgui_host.cpp](src/native/imgui_host.cpp)
   compiles Dear ImGui's Win32 and DirectX 11 backends under `#ifdef _WIN32` and
   provides a clean stub on non-Windows hosts that throws

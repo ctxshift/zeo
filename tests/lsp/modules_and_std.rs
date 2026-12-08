@@ -3,6 +3,229 @@ use crate::{Client, LspWorkspaceExt};
 use serde_json::json;
 
 #[test]
+fn formatting_field_paths_resolve_without_a_speculative_cycle() {
+    let project = common::fmt_package::cycle_fixture();
+    let main = "app/src/main.zeo";
+    let uri = project.uri(main);
+    let back = common::fmt_package::CYCLE_ENTRY_FMT;
+    let forward = common::fmt_package::CYCLE_ENTRY_READER;
+    project.write(main, back);
+    let mut client = Client::initialize(json!({"capabilities":{},"rootUri":project.uri("app/")}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":back}}),
+    );
+    assert_eq!(client.diagnostics(&uri, 1), json!([]));
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":forward}]}),
+    );
+    assert_eq!(client.diagnostics(&uri, 2), json!([]));
+    client.shutdown();
+}
+
+#[test]
+fn formatting_value_roots_and_explicit_aliases_navigate_to_their_declarations() {
+    use common::fmt_package::{CONSTANT_AND_TYPE, FIELD_RECEIVERS, STATIC_FIELDS};
+    let project = common::fmt_package::fixture();
+    project.write("app/src/model.zeo", STATIC_FIELDS);
+    let module = "core/src/fmt/fmt.zeo";
+    project.write(module, "pub const format_i64: i32 = 42; fn (");
+    project.write("app/src/methods.zeo", FIELD_RECEIVERS);
+    let main = "app/src/main.zeo";
+    let uri = project.uri(main);
+    let source = "use core; fn main() -> i32 { const field = &core.fmt.format_i64; return *field + core.fmt.format_i64.copied() + core.fmt.format_i64.borrowed(); }";
+    project.write(main, source);
+    let mut client = Client::initialize(json!({"capabilities":{},"rootUri":project.uri("app/")}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":source}}),
+    );
+    assert_eq!(client.diagnostics(&uri, 1), json!([]));
+    let definition = |client: &mut Client, text: &str, name: &str, file: &str| {
+        let offset = text.rfind(name).unwrap() + 1;
+        let result = client.request(
+            "textDocument/definition",
+            json!({"textDocument":{"uri":uri},"position":{"line":0,"character":offset}}),
+        );
+        assert_eq!(result["result"]["uri"], project.uri(file), "{result}");
+    };
+    for method in ["copied", "borrowed"] {
+        definition(&mut client, source, method, "app/src/methods.zeo");
+    }
+    definition(&mut client, source, "core.fmt", "app/src/model.zeo");
+    let borrowed = source.find("&core.fmt").unwrap() + 1;
+    let receiver = source.rfind("core.fmt").unwrap();
+    for start in [borrowed, receiver] {
+        for (prefix, label) in [("core.", "fmt"), ("core.fmt.", "format_i64")] {
+            let completion = client.request(
+                "textDocument/completion",
+                json!({"textDocument":{"uri":uri},"position":{"line":0,"character":start + prefix.len()}}),
+            );
+            let items = completion["result"]["items"].as_array().unwrap();
+            assert!(
+                items
+                    .iter()
+                    .any(|item| item["label"] == label && item["kind"] == 5),
+                "{completion}"
+            );
+            assert!(
+                !items.iter().any(|item| item["label"] == "mem"),
+                "{completion}"
+            );
+        }
+    }
+    project.write(module, CONSTANT_AND_TYPE);
+    let alias = "use core; use core.fmt as formatting; fn main() -> i32 { return core.fmt.format_i64 + formatting.format_i64; }";
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":alias}]}),
+    );
+    assert_eq!(client.diagnostics(&uri, 2), json!([]));
+    definition(
+        &mut client,
+        alias,
+        "core.fmt.format_i64",
+        "app/src/model.zeo",
+    );
+    definition(&mut client, alias, "format_i64", module);
+    client.shutdown();
+}
+
+#[test]
+fn formatting_discovery_uses_semantic_resolution_in_editor_overlays() {
+    let project = common::fmt_package::without_core_fmt();
+    let main = "app/src/main.zeo";
+    let uri = project.uri(main);
+    project.write(main, common::fmt_package::MEMBER_PATH);
+    let mut client = Client::initialize(json!({"capabilities":{},"rootUri":project.uri("app/")}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":common::fmt_package::MEMBER_PATH}}),
+    );
+    assert_eq!(client.diagnostics(&uri, 1), json!([]));
+
+    let update = |client: &mut Client, version, text| {
+        client.notify(
+            "textDocument/didChange",
+            json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":text}]}),
+        );
+        client.diagnostics(&uri, version)
+    };
+    for (version, source) in [
+        (2, common::fmt_package::LOCAL_PATH),
+        (3, common::fmt_package::STATIC_PATH),
+        (4, common::fmt_package::ORDINARY_MEM_PATH),
+    ] {
+        assert_eq!(update(&mut client, version, source), json!([]));
+    }
+    let diagnostics = update(&mut client, 5, common::fmt_package::SIBLING_PACKAGE_PATH);
+    assert_eq!(diagnostics[0]["code"], "E0201", "{diagnostics}");
+    assert!(
+        diagnostics[0]["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("unknown function 'core.fmt.write_i32'")),
+        "{diagnostics}"
+    );
+    let explicit = "use core.fmt as formatting; fn main() -> i32 { return 0; }";
+    let diagnostics = update(&mut client, 6, explicit);
+    assert_eq!(diagnostics[0]["code"], "E0204", "{diagnostics}");
+    assert_eq!(
+        diagnostics[0]["message"], "module 'core.fmt' not found",
+        "{diagnostics}"
+    );
+    assert_eq!(
+        update(&mut client, 7, common::fmt_package::LOCAL_PATH),
+        json!([])
+    );
+    std::fs::rename(project.join("core/fmt"), project.join("core/src/fmt")).unwrap();
+    assert_eq!(
+        update(&mut client, 8, common::fmt_package::TYPE_OPERAND_PATH),
+        json!([])
+    );
+    project.write("core/src/fmt/fmt.zeo", "fn (");
+    for (version, source) in [
+        (9, common::fmt_package::ORDINARY_MEM_PATH),
+        (10, common::fmt_package::FIELD_METHOD),
+    ] {
+        assert_eq!(update(&mut client, version, source), json!([]));
+    }
+    assert_eq!(
+        std::fs::read_to_string(project.join(main)).unwrap(),
+        common::fmt_package::MEMBER_PATH
+    );
+    client.shutdown();
+}
+
+#[test]
+fn formatting_navigation_uses_package_modules() {
+    let project = common::fmt_package::fixture();
+    let main = "app/src/main.zeo";
+    let uri = project.uri(main);
+    let root =
+        "use std; fn main() -> i32 { if std.fmt.format_i64(40) == 42 { return 0; } return 1; }";
+    project.write(main, root);
+    let mut client = Client::initialize(json!({"capabilities":{},"rootUri":project.uri("app/")}));
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument":{"uri":uri,"version":1,"text":root}}),
+    );
+    let explicit = root
+        .replace("use std;", "use std.fmt as hosted;")
+        .replace("std.fmt.format_i64", "hosted.format_i64");
+    for (version, source) in [(1, root), (2, explicit.as_str())] {
+        if version == 2 {
+            client.notify(
+                "textDocument/didChange",
+                json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":source}]}),
+            );
+        }
+        assert_eq!(client.diagnostics(&uri, version), json!([]));
+        let offset = source.find("format_i64").unwrap();
+        let params = json!({"textDocument":{"uri":uri},"position":{"line":0,"character":offset+2}});
+        let definition = client.request("textDocument/definition", &params);
+        assert_eq!(
+            definition["result"]["uri"],
+            project.uri("std/src/fmt/fmt.zeo"),
+            "{definition}"
+        );
+        let hover = client.request("textDocument/hover", &params);
+        assert!(
+            hover["result"]["contents"]["value"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("format_i64(value: i64) -> i64"),
+            "{hover}"
+        );
+    }
+
+    let legacy =
+        "use intrinsic; fn main() -> i32 { _ = intrinsic.fmt.parse_i64_slice(b\"42\"); return 0; }";
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument":{"uri":uri,"version":3},"contentChanges":[{"text":legacy}]}),
+    );
+    let diagnostics = client.diagnostics(&uri, 3);
+    assert!(
+        diagnostics
+            .to_string()
+            .contains("unknown function 'intrinsic.fmt.parse_i64_slice'"),
+        "{diagnostics}"
+    );
+    let params = json!({"textDocument":{"uri":uri},"position":{"line":0,"character":legacy.find("fmt.").unwrap()}});
+    let completion = client.request("textDocument/completion", &params);
+    assert!(
+        completion["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["label"] != "fmt"),
+        "{completion}"
+    );
+    client.shutdown();
+}
+
+#[test]
 fn core_module_same_file_navigation_and_call_help() {
     let project = Workspace::new("zeo lsp ü");
     project.write("package.toml", &format!("manifest-version = 1\n[package]\nname = 'zeo-core'\nversion = '0.1.0'\nsource-root = 'src'\nnamespace = 'core'\nminimum-compiler-version = '{}'\n[targets.test_core]\nkind = 'executable'\nroot-module = 'tests.core'\nintegration-test = true\n", env!("CARGO_PKG_VERSION")));

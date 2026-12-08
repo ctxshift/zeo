@@ -24,17 +24,6 @@ pub(crate) const TEXT_OPERATIONS: &[&str] = &[
     "parse_u64",
 ];
 
-const FMT_OPERATIONS: &[&str] = &[
-    "format_i64",
-    "format_u64",
-    "format_usize",
-    "format_hex_u64",
-    "format_f64",
-    "format_bool",
-    "write_text",
-    "parse_i64_slice",
-];
-
 pub(crate) const NAMESPACES: &[&str] = &[
     "mem",
     "num",
@@ -43,7 +32,6 @@ pub(crate) const NAMESPACES: &[&str] = &[
     "storage",
     "map",
     "text",
-    "fmt",
     "atomic",
     "cell",
     "sync",
@@ -80,7 +68,6 @@ pub(crate) fn is_builtin_path(path: &str) -> bool {
     };
     match namespace {
         "text" => TEXT_OPERATIONS.contains(&operation),
-        "fmt" => FMT_OPERATIONS.contains(&operation),
         "ffi" => FFI_OPERATIONS.contains(&operation),
         _ => is_namespace(namespace),
     }
@@ -90,26 +77,53 @@ pub(crate) fn qualified<'a>(
     name: &'a str,
     imports: &std::collections::BTreeMap<String, String>,
 ) -> std::borrow::Cow<'a, str> {
-    let Some((prefix, operation)) = name.split_once('.') else {
-        return name.into();
-    };
-    let Some(module) = imports.get(prefix) else {
-        return name.into();
-    };
+    imported_operation(name, imports).unwrap_or_else(|| name.into())
+}
+
+pub(crate) fn imported_operation<'a>(
+    name: &'a str,
+    imports: &std::collections::BTreeMap<String, String>,
+) -> Option<std::borrow::Cow<'a, str>> {
+    let (prefix, operation) = name.split_once('.')?;
+    let module = imports.get(prefix)?;
     if module == "builtin:intrinsic"
         || (module.ends_with(':')
             && module
                 .split_once('@')
                 .is_some_and(|(package, _)| is_library(package)))
     {
-        return if is_builtin_path(operation) {
-            operation.into()
-        } else {
-            name.into()
-        };
+        return is_builtin_path(operation).then(|| operation.into());
     }
-    if let Some(namespace) = module.strip_prefix("builtin:") {
-        return format!("{namespace}.{operation}").into();
+    let namespace = module.strip_prefix("builtin:")?;
+    Some(format!("{namespace}.{operation}").into())
+}
+
+pub(crate) fn first_argument_is_type(
+    callee: &crate::syntax::Expression,
+    arity: usize,
+    imports: &std::collections::BTreeMap<String, String>,
+    value_receiver: impl FnOnce(&str) -> bool,
+) -> bool {
+    if !matches!(callee.kind, crate::syntax::ExpressionKind::Name) {
+        return false;
     }
-    name.into()
+    let operation = imported_operation(&callee.token.text, imports);
+    // FFI constructors go through ordinary function lookup after receiver methods.
+    if operation.as_deref() == Some("ffi.callback_null") {
+        return !value_receiver(callee.token.text.split('.').next().unwrap());
+    }
+    matches!(
+        operation.as_deref(),
+        Some(
+            "mem.raw_to_callback"
+                | "mem.size_of"
+                | "mem.align_of"
+                | "mem.raw_ptr_from_addr"
+                | "mem.raw_ptr_null"
+                | "mem.raw_ptr_cast"
+                | "mem.raw_ptr_from_raw"
+                | "mem.slice_as_raw_ptr"
+                | "mem.slice_mut_as_raw_ptr"
+        )
+    ) || (operation.as_deref() == Some("storage.heap") && arity == 3)
 }

@@ -96,7 +96,7 @@ fn resolves_locked_package_namespaces_without_root_sources() {
         ("dep.tools.math.hidden()", "not visible"),
         (
             "dep.tools.missing.make()",
-            "module 'dep.tools.missing' has no .zeo files",
+            "unknown function 'dep.tools.missing.make'",
         ),
         ("dep.tools.math.absent()", "unknown function"),
     ] {

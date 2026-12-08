@@ -1698,7 +1698,6 @@ fn expression(
         }
         E::Cpu(_, values, _)
         | E::Interior(_, values)
-        | E::Fmt(_, values)
         | E::HostOs(_, values)
         | E::Net(_, values)
         | E::ScopedTasks(values)
@@ -2177,7 +2176,6 @@ fn remap_and_rebase_expression(
                 })
         }
         E::Interior(_, values)
-        | E::Fmt(_, values)
         | E::HostOs(_, values)
         | E::Net(_, values)
         | E::ScopedTasks(values)

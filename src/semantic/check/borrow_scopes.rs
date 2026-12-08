@@ -284,7 +284,6 @@ impl Checker<'_> {
             | ExpressionKind::Cpu(_, arguments, _)
             | ExpressionKind::Interior(_, arguments)
             | ExpressionKind::Sync(_, arguments)
-            | ExpressionKind::Fmt(_, arguments)
             | ExpressionKind::HostOs(_, arguments)
             | ExpressionKind::Net(_, arguments)
             | ExpressionKind::TaskCreate(_, arguments)

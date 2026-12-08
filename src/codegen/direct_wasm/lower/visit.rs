@@ -91,7 +91,6 @@ fn expression(e: &Expression, usage: Use, visit: &mut impl FnMut(&Expression, Us
         | E::Cancellation(_, args)
         | E::ScopedTasks(args)
         | E::Closure(args)
-        | E::Fmt(_, args)
         | E::HostOs(_, args) => args.iter().map(value).sum(),
         E::CallbackCall { callee, arguments }
         | E::ClosureCall {

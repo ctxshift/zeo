@@ -185,6 +185,11 @@ struct Locals {
 }
 
 impl Locals {
+    fn has_receiver(&self, project: &Project, file: usize, root: &str) -> bool {
+        self.scopes.iter().any(|scope| scope.contains_key(root))
+            || project.has_visible_static(file, root)
+    }
+
     fn with_deferred_calls<T>(
         &mut self,
         defer: bool,
@@ -709,28 +714,12 @@ impl Expansion {
                     ));
                 }
                 self.expression(file, callee, env, locals)?;
-                let intrinsic = matches!(callee.kind, E::Name).then(|| {
-                    crate::intrinsics::qualified(
-                        &callee.token.text,
-                        &self.project.sources[file].imports,
-                    )
-                });
-                let type_arg_zero = matches!(
-                    intrinsic.as_deref(),
-                    Some(
-                        "mem.raw_to_callback"
-                            | "ffi.callback_null"
-                            | "mem.size_of"
-                            | "mem.align_of"
-                            | "mem.raw_ptr_from_addr"
-                            | "mem.raw_ptr_null"
-                            | "mem.raw_ptr_cast"
-                            | "mem.raw_ptr_from_raw"
-                            | "mem.slice_as_raw_ptr"
-                            | "mem.slice_mut_as_raw_ptr"
-                    )
-                ) || (intrinsic.as_deref() == Some("storage.heap")
-                    && arguments.len() == 3);
+                let type_arg_zero = crate::intrinsics::first_argument_is_type(
+                    callee,
+                    arguments.len(),
+                    &self.project.sources[file].imports,
+                    |root| locals.has_receiver(&self.project, file, root),
+                );
                 for (index, argument) in arguments.iter_mut().enumerate() {
                     if index == 0 && type_arg_zero {
                         match &mut argument.kind {

@@ -46,7 +46,6 @@ pub(super) struct Features {
     pub(super) search: bool,
     pub(super) bitops: bool,
     pub(super) decimal: bool,
-    pub(super) fmt: bool,
     pub(super) indices: bool,
     pub(super) floating: bool,
     pub(super) conversions: bool,
@@ -667,7 +666,6 @@ pub fn emit(
         }
         if features.text { emitter.output.push_str(include_str!("../runtime/text.c")); }
         if features.text_heap { emitter.output.push_str(include_str!("../runtime/text_heap.c")); }
-        if features.fmt { emitter.output.push_str(include_str!("../runtime/fmt.c")); }
         if features.musttail {
             emitter.line("#if defined(__has_attribute)\n#if __has_attribute(musttail)\n#define ZEO_MUSTTAIL __attribute__((musttail))\n#else\n#define ZEO_MUSTTAIL\n#endif\n#else\n#define ZEO_MUSTTAIL\n#endif");
         }
@@ -1162,15 +1160,6 @@ fn collect_expression(
                 collect_expression(arg, calls, features);
             }
         }
-        E::Fmt(op, args) => {
-            features.decimal |= matches!(op, crate::fmt::Operation::ParseI64Slice);
-            features.fmt = true;
-            features.memory = true;
-            features.indices = true;
-            for arg in args {
-                collect_expression(arg, calls, features);
-            }
-        }
         E::HostOs(op, args) => {
             features.host_os = true;
             features.dl |= matches!(
@@ -1421,7 +1410,6 @@ fn collect_direct_inline_expression(
         | E::ScopedTasks(arguments)
         | E::Numeric(_, arguments)
         | E::Memory(_, arguments)
-        | E::Fmt(_, arguments)
         | E::HostOs(_, arguments) => {
             for argument in arguments {
                 collect_direct_inline_expression(argument, calls);
@@ -2097,13 +2085,6 @@ fn hash_expression(
             {
                 hash_type_digest(hasher, type_digests, *target);
             }
-            for value in values {
-                hash_expression(hasher, program, type_digests, value);
-            }
-        }
-        E::Fmt(op, values) => {
-            hasher.update(&[51]);
-            let _ = hasher.feed(&(op, values.len()));
             for value in values {
                 hash_expression(hasher, program, type_digests, value);
             }

@@ -73,6 +73,8 @@ cpp import host from "imgui_host.hpp" {
     catch imgui_host::UnsupportedPlatformError as UnsupportedPlatform;
     catch imgui_host::HostError as Host;
     capture what;
+    imgui_host::text_frame_rate as text_frame_rate;
+    imgui_host::text_steps_run as text_steps_run;
     imgui_host::HostSession as HostSession {
         begin_frame;
         render_present;
@@ -456,6 +458,24 @@ impl<'frame> Window<'frame> {
                 intrinsic.mem.raw_slice(bytes),
                 intrinsic.mem.raw_slice(end),
             ).map_err(map_raw_error);
+        }
+    }
+
+    pub fn text_frame_rate(win: &mut Window<'frame>, fps: f32) -> Result<void,
+    ImGuiError> {
+        // SAFETY: `(*win).handle` is inside an active `Begin`/`End` window scope.
+        unsafe {
+            try raw.set_current_context((*win).handle).map_err(map_raw_error);
+            return host.text_frame_rate(fps).map_err(map_host_error);
+        }
+    }
+
+    pub fn text_steps_run(win: &mut Window<'frame>, steps: i32) -> Result<void,
+    ImGuiError> {
+        // SAFETY: `(*win).handle` is inside an active `Begin`/`End` window scope.
+        unsafe {
+            try raw.set_current_context((*win).handle).map_err(map_raw_error);
+            return host.text_steps_run(steps).map_err(map_host_error);
         }
     }
 

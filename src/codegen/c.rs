@@ -5,7 +5,6 @@ mod cancellation;
 mod cpu;
 mod dynamic;
 mod expr;
-mod fmt;
 mod host_os;
 mod interior;
 mod map;

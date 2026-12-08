@@ -177,7 +177,6 @@ fn expression_contains_comptime(value: &Expression) -> bool {
         E::Cpu(_, values, _)
         | E::Interior(_, values)
         | E::Sync(_, values)
-        | E::Fmt(_, values)
         | E::HostOs(_, values)
         | E::Net(_, values)
         | E::ScopedTasks(values)

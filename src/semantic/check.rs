@@ -19,7 +19,6 @@ mod dynamic;
 mod expression_hints;
 mod expressions;
 mod flow;
-mod fmt;
 mod host_os;
 mod incremental;
 mod interior;
