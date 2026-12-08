@@ -30,11 +30,12 @@ Deliver compiler support in three decoupled phases so Stage 1 stdlib work ships 
 
 ### Phase A — Allowlist `FMT_OPERATIONS` for `core.fmt` / `std.fmt` coexistence (immediate)
 
-1. In [src/frontend/intrinsics.rs](../../src/frontend/intrinsics.rs), add `FMT_OPERATIONS` containing only the 8 existing primitives (`format_i64`, `format_u64`, `format_usize`, `format_hex_u64`, `format_f64`, `format_bool`, `write_text`, `parse_i64_slice`) matching [src/semantic/fmt.rs](../../src/semantic/fmt.rs).
+1. In [src/frontend/intrinsics.rs](../../src/frontend/intrinsics.rs), add `FMT_OPERATIONS` containing only the 8 existing primitives (`format_i64`, `format_u64`, `format_usize`, `format_hex_u64`, `format_f64`, `format_bool`, `write_text`, `parse_i64_slice`) matching [src/semantic/check/fmt.rs](../../src/semantic/check/fmt.rs).
 2. Update `is_builtin_path` so `"fmt" => FMT_OPERATIONS.contains(&operation)`, matching the existing pattern for `"text"` and `"ffi"`.
 3. Add positive/negative resolution tests verifying:
    - Legacy `std.fmt.format_i64(...)`, `std.fmt.write_text(...)`, and `intrinsic.fmt.*` continue compiling identically.
    - `core.fmt.BufWriter`, `core.fmt.Writer`, `core.fmt.write_i32`, etc. resolve to library modules in `zeo-core` and `zeo-std`.
+   - An exact legacy name can still select the intrinsic under root-qualified lookup. Use a distinct module alias such as `use core.fmt as core_fmt;` to call the library function and keep explicit `intrinsic.fmt` calls available in the same file. Resolving overlaps at the package root requires coordinated changes to module discovery, call resolution, and cached source-graph validation.
 4. **Deprecation path:** Once `zeo-core` / `zeo-std` formatting stabilizes and workspace examples migrate away from `intrinsic.fmt.*`, emit an opt-in deprecation warning on `std.fmt.<legacy_intrinsic>` paths that duplicate pure-Zeo replacements while retaining `intrinsic.fmt.*` for backwards compatibility during 0.x.
 
 ### Phase B — Streaming `Formatter` and method ergonomics (Stage 1b prerequisites)

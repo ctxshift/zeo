@@ -24,6 +24,17 @@ pub(crate) const TEXT_OPERATIONS: &[&str] = &[
     "parse_u64",
 ];
 
+const FMT_OPERATIONS: &[&str] = &[
+    "format_i64",
+    "format_u64",
+    "format_usize",
+    "format_hex_u64",
+    "format_f64",
+    "format_bool",
+    "write_text",
+    "parse_i64_slice",
+];
+
 pub(crate) const NAMESPACES: &[&str] = &[
     "mem",
     "num",
@@ -69,6 +80,7 @@ pub(crate) fn is_builtin_path(path: &str) -> bool {
     };
     match namespace {
         "text" => TEXT_OPERATIONS.contains(&operation),
+        "fmt" => FMT_OPERATIONS.contains(&operation),
         "ffi" => FFI_OPERATIONS.contains(&operation),
         _ => is_namespace(namespace),
     }

@@ -4,6 +4,116 @@ use common::wasi::installed_tools;
 use std::process::Command;
 
 #[test]
+fn fmt_package_modules_coexist_with_legacy_intrinsics() {
+    let workspace = Workspace::new("zeo-fmt-packages");
+    let manifest = workspace.write_file(
+        "app/package.toml",
+        "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\nroot-module = ''\n[dependencies]\ncore = { path = '../core' }\nstd = { path = '../std' }\n",
+    );
+    for namespace in ["core", "std"] {
+        workspace.write_file(
+            format!("{namespace}/package.toml"),
+            &format!(
+                "manifest-version = 1\n[package]\nname = 'zeo-{namespace}'\nversion = '0.1.0'\nsource-root = 'src'\nnamespace = '{namespace}'\n",
+            ),
+        );
+    }
+    workspace.write_file(
+        "core/src/fmt/fmt.zeo",
+        r#"
+        pub struct BufWriter { pub value: i32 }
+        pub interface Writer { fn write(dst: &mut Self, value: i32) -> void; }
+        impl Writer for BufWriter {
+            fn write(dst: &mut Self, value: i32) -> void { write_i32(dst, value); }
+        }
+        pub fn write_i32(dst: &mut BufWriter, value: i32) -> void { (*dst).value = value; }
+        pub fn write_text<W: Writer>(dst: &mut W, value: Text) -> void {
+            if intrinsic.text.equals(value, "42") { W.write(dst, 42); }
+        }
+        "#,
+    );
+    workspace.write_file(
+        "std/src/fmt/fmt.zeo",
+        "pub fn write_i32(value: i32) -> i32 { return value + 2; }",
+    );
+    let main = "app/src/main.zeo";
+    workspace.write_file(
+        main,
+        r#"
+        use core;
+        use core.fmt as core_fmt;
+        use std;
+        use std.fmt as hosted_fmt;
+        use intrinsic;
+
+        fn set<W: core.fmt.Writer>(dst: &mut W, value: Text) -> void {
+            core_fmt.write_text::<W>(dst, value);
+        }
+
+        fn length_is(result: Option<usize>, expected: usize) -> bool {
+            match result {
+                Option.Some(length) => { return length == expected; }
+                Option.None => { return false; }
+            }
+        }
+
+        fn main() -> i32 {
+            var writer = core.fmt.BufWriter { value: 0 };
+            core.fmt.write_i32(&mut writer, 40);
+            if std.fmt.write_i32(writer.value) != 42 || hosted_fmt.write_i32(writer.value) != 42 {
+                return 1;
+            }
+            set::<core.fmt.BufWriter>(&mut writer, "42");
+            if writer.value != 42 { return 2; }
+
+            var storage: [u8; 16] = [0; 16];
+            var alloc = intrinsic.mem.fixed(&mut storage);
+            defer intrinsic.mem.end(move alloc);
+            var buf = intrinsic.mem.allocate_or_panic(&mut alloc, 16, 0);
+            defer intrinsic.mem.release(move buf);
+
+            if !length_is(std.fmt.format_i64(-42, intrinsic.mem.slice_mut(&mut buf)), 3) { return 3; }
+            if !length_is(std.fmt.format_u64(42, intrinsic.mem.slice_mut(&mut buf)), 2) { return 4; }
+            if !length_is(std.fmt.format_usize(123, intrinsic.mem.slice_mut(&mut buf)), 3) { return 5; }
+            if !length_is(std.fmt.format_hex_u64(255, intrinsic.mem.slice_mut(&mut buf)), 2) { return 6; }
+            if !length_is(std.fmt.format_f64(1.5, 2, intrinsic.mem.slice_mut(&mut buf)), 4) { return 7; }
+            if !length_is(std.fmt.format_bool(false, intrinsic.mem.slice_mut(&mut buf)), 5) { return 8; }
+            if !length_is(std.fmt.write_text(intrinsic.mem.slice_mut(&mut buf), 0, "42"), 2) { return 9; }
+            match std.fmt.parse_i64_slice(intrinsic.mem.subslice(intrinsic.mem.slice(&buf), 0, 2)) {
+                Option.Some(value) => { if value != 42 { return 10; } }
+                Option.None => { return 11; }
+            }
+            return 0;
+        }
+        "#,
+    );
+    let lock = workspace.zeo(&["lock", "app/package.toml"]);
+    assert!(
+        lock.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lock.stderr)
+    );
+    let build = workspace.build_program(&manifest);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(0));
+
+    workspace.write_file(
+        main,
+        "use std; fn main() -> i32 { return std.fmt.missing(); }",
+    );
+    let check = workspace.zeo(&["check", "app/package.toml"]);
+    let diagnostic = String::from_utf8_lossy(&check.stderr);
+    assert!(
+        !check.status.success() && diagnostic.contains("unknown function 'std.fmt.missing'"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
 fn fmt_integers_and_hex() {
     let ws = Workspace::new("zeo-fmt-ints");
     let source = r#"
