@@ -1,6 +1,30 @@
 use crate::common::{self, Workspace};
 use std::process::Command;
 
+const POISON_FP: &str = r#"
+#include <fenv.h>
+#include <stdint.h>
+#include <stdlib.h>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <xmmintrin.h>
+#endif
+static void poison_fp(void) {
+    if (fesetround(FE_UPWARD) != 0) abort();
+#if defined(__x86_64__) || defined(_M_X64)
+    _mm_setcsr(_mm_getcsr() | 0x8040);
+#elif defined(__aarch64__)
+    const uint64_t flush_to_zero = UINT64_C(1) << 24;
+    const uint64_t divide_by_zero_trap = UINT64_C(1) << 9;
+    uint64_t fpcr;
+    __asm__ __volatile__("mrs %0, fpcr" : "=r" (fpcr));
+    fpcr |= flush_to_zero | divide_by_zero_trap;
+    __asm__ __volatile__("msr fpcr, %0\n\tisb" : : "r" (fpcr) : "memory");
+    __asm__ __volatile__("mrs %0, fpcr" : "=r" (fpcr));
+    if ((fpcr & flush_to_zero) == 0) abort();
+#endif
+}
+"#;
+
 #[test]
 fn executes_strict_floating_arithmetic_across_profiles() {
     let workspace = Workspace::new("zeo-programs");
@@ -57,13 +81,24 @@ fn preserves_float_rounding_special_values_and_explicit_fma() {
         if single(16777216.0, 1.401298464324817e-45, 340282346638528859811704183484516925440.0, 1.00000011920928955078125, 0.99999988079071044921875)
             && double(9007199254740992.0, 4.9406564584124654e-324, 1.7976931348623157e308, 1.0000000000000002220446049250313080847263336181640625, 0.9999999999999997779553950749686919152736663818359375) { return 42; } return 1;
     }");
-    for profile in ["debug", "iteration", "shipping"] {
+    for (profile, checks) in [
+        ("debug", "on"),
+        ("iteration", "on"),
+        ("shipping", "on"),
+        ("shipping", "off"),
+    ] {
         let build = common::zeo_bin()
             .arg("build")
             .arg(&source)
             .arg("-o")
             .arg(workspace.executable())
-            .args(["--profile", profile, "--no-cache"])
+            .args([
+                "--profile",
+                profile,
+                "--runtime-checks",
+                checks,
+                "--no-cache",
+            ])
             .output()
             .unwrap();
         assert!(
@@ -71,7 +106,7 @@ fn preserves_float_rounding_special_values_and_explicit_fma() {
             "{}",
             String::from_utf8_lossy(&build.stderr)
         );
-        assert_eq!(workspace.run_exe().code(), Some(42), "{profile}");
+        assert_eq!(workspace.run_exe().code(), Some(42), "{profile}/{checks}");
     }
 }
 
@@ -247,11 +282,11 @@ fn establishes_float_state_at_function_entry_for_runtime_inputs() {
         #include "generated.c"
         #undef main
         #include <inttypes.h>
+        {POISON_FP}
         int main(int argc, char **argv) {{
             if (argc != 4) return 2;
             uint64_t a = strtoull(argv[2], NULL, 10), b = strtoull(argv[3], NULL, 10), bits;
-            fesetround(FE_UPWARD);
-            _mm_setcsr(_mm_getcsr() | 0x8040);
+            poison_fp();
             if (argv[1][0] == 's') {{
                 uint32_t aa = (uint32_t)a, bb = (uint32_t)b, result;
                 float x, y, z; memcpy(&x, &aa, 4); memcpy(&y, &bb, 4);
@@ -273,6 +308,7 @@ fn establishes_float_state_at_function_entry_for_runtime_inputs() {
         for (ty, a, b, expected) in [
             ("s", 0x4b80_0000_u64, 0x3f80_0000_u64, 0x4b80_0000_u64),
             ("s", 1, 0, 1),
+            ("s", 0x0080_0001, 0x8080_0000, 1),
             ("s", 0x8000_0000, 0x8000_0000, 0x8000_0000),
             (
                 "d",
@@ -281,6 +317,7 @@ fn establishes_float_state_at_function_entry_for_runtime_inputs() {
                 0x4340_0000_0000_0000,
             ),
             ("d", 1, 0, 1),
+            ("d", 0x0010_0000_0000_0001, 0x8010_0000_0000_0000, 1),
             (
                 "d",
                 0x8000_0000_0000_0000,
@@ -321,8 +358,8 @@ fn rejects_c_targets_and_modes_without_strict_float_support() {
     assert!(output.status.success(), "{output:?}");
     for (prefix, expected) in [
         (
-            "#include <stdio.h>\n#include <stdlib.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <limits.h>\n#include <float.h>\n#include <fenv.h>\n#include <string.h>\n#include <math.h>\n#include <xmmintrin.h>\n#undef __x86_64__\n#undef _M_X64\n",
-            "validated x86-64 or wasm target",
+            "#include <stdio.h>\n#include <stdlib.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <limits.h>\n#include <float.h>\n#include <fenv.h>\n#include <string.h>\n#include <math.h>\n#undef __x86_64__\n#undef _M_X64\n#undef __aarch64__\n#undef __wasm__\n#undef __wasm32__\n",
+            "strict floating-point support requires a validated target",
         ),
         ("#define __FAST_MATH__ 1\n", "requires fast-math"),
         ("#define _M_FP_FAST 1\n", "requires fast-math"),
@@ -734,32 +771,25 @@ fn restores_strict_float_environment_after_extern_c_and_threads() {
     );
     workspace.write_file(
         "src/native/poison.c",
-        r#"
+        &format!(
+            r#"
 #include "poison.h"
-#include <fenv.h>
-#if defined(__x86_64__) || defined(_M_X64)
-#include <xmmintrin.h>
-#endif
-static void poison_fp(void) {
-    fesetround(FE_UPWARD);
-#if defined(__x86_64__) || defined(_M_X64)
-    _mm_setcsr(_mm_getcsr() | 0x8040);
-#endif
-}
-float c_poison_and_call(float (*cb)(float), float x) {
+{POISON_FP}
+float c_poison_and_call(float (*cb)(float), float x) {{
     poison_fp();
     float out = cb(x);
     poison_fp();
     return out;
-}
-int c_poison_and_return(int x) {
+}}
+int c_poison_and_return(int x) {{
     poison_fp();
     return x;
-}
-void c_poison_void(void) {
+}}
+void c_poison_void(void) {{
     poison_fp();
-}
+}}
 "#,
+        ),
     );
     workspace.write_file(
         "src/math/math.zeo",
@@ -767,7 +797,9 @@ void c_poison_void(void) {
         pub fn strict_check() -> bool {
             const n: f32 = 16777216.0;
             const tiny: f32 = 1.401298464324817e-45;
-            return n + 1.0 == n && tiny * 1.5 == tiny + tiny;
+            const zero: f32 = 0.0;
+            return n + 1.0 == n && intrinsic.num.to_bits(tiny * 1.5) == 2
+                && intrinsic.num.is_inf(1.0 / zero);
         }
         pub fn add_one(x: f32) -> f32 { return x + 1.0; }
         ",

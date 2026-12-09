@@ -25,6 +25,20 @@ static inline void zeo_float_environment(void) {
 #ifdef _MSC_VER
 #pragma float_control(pop)
 #endif
+#elif defined(__aarch64__) && ((defined(__linux__) && (defined(__GNUC__) || defined(__clang__))) || \
+                              (defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) && defined(__clang__)))
+static inline void zeo_float_environment(void) {
+    const uint64_t rounding_mode = UINT64_C(3) << 22;
+    const uint64_t flush_to_zero = UINT64_C(1) << 24;
+    const uint64_t exception_traps = (UINT64_C(1) << 15) | (UINT64_C(0x1f) << 8);
+    const uint64_t alternate_handling = UINT64_C(3); /* FEAT_AFP: AH and FIZ */
+    uint64_t fpcr;
+    __asm__ __volatile__("mrs %0, fpcr" : "=r" (fpcr));
+    /* Select nearest/even and gradual underflow, and mask traps. Preserve
+       controls unrelated to Zeo's binary32 and binary64 arithmetic. */
+    fpcr &= ~(rounding_mode | flush_to_zero | exception_traps | alternate_handling);
+    __asm__ __volatile__("msr fpcr, %0\n\tmsr fpsr, xzr\n\tisb" : : "r" (fpcr) : "memory");
+}
 #else
-#error "strict floating-point support requires a validated x86-64 or wasm target"
+#error "strict floating-point support requires a validated target (x86-64, Linux AArch64 GCC/Clang, macOS arm64 Clang, or wasm)"
 #endif

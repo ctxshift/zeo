@@ -77,13 +77,15 @@ NaN payload identity is not promised. `std.num.fma(a, b, c)` explicitly requests
 single-rounding fused multiply-add. `std.num.is_nan`, `std.num.is_inf`, and `std.num.signbit`
 classify values. Ordinary multiplication/addition does not implicitly fuse.
 
-The current float backend validates hosted x86-64 and `wasm32-wasip3` with IEEE binary32/binary64, hardware subnormals, and no excess evaluation precision. Other targets fail explicitly; software floating point and embedded ports remain future work.
+The float backend supports hosted x86-64, Linux AArch64 with GCC or Clang,
+Apple Silicon macOS with Clang, freestanding Wasm, and `wasm32-wasip3`.
+Strict mode requires IEEE binary32/binary64, gradual underflow, and no excess
+evaluation precision. Unsupported targets fail at C compilation.
 
 Strict floating-point execution (`float-mode = "strict"`, the default) establishes
-nearest/even rounding and disables flush-to-zero/denormals-are-zero once at
-program entry, thread startup, exported C entries, callback entries, and on return
-from foreign calls and callbacks—rather than inside every internal Zeo function.
-There are no forced `volatile` arithmetic temporaries.
+nearest/even rounding, gradual underflow, and masked floating-point exceptions
+at program entry, thread startup, exported C entries, callback entries, and on
+return from foreign calls and callbacks.
 
 Default strict `build` uses MSVC `/fp:strict`, or GCC-compatible
 `-ffp-contract=off -frounding-math -fexcess-precision=standard` and links `-lm`.
