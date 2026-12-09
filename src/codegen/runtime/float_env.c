@@ -28,11 +28,15 @@ static inline void zeo_float_environment(void) {
 #elif (defined(_M_ARM64) && !defined(_M_ARM64EC)) || \
       (defined(__aarch64__) && ((defined(__linux__) && (defined(__GNUC__) || defined(__clang__))) || \
                               (defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) && defined(__clang__))))
+/* Keep the reset out of line so the compiler schedules it as a call. AArch64
+   Clang can move register-only FP arithmetic across inline asm memory clobbers. */
 #if defined(_M_ARM64)
 #include <arm64intr.h>
 #include <intrin.h>
+static __declspec(noinline) void zeo_float_environment(void) {
+#else
+static __attribute__((noinline)) void zeo_float_environment(void) {
 #endif
-static inline void zeo_float_environment(void) {
     const uint64_t rounding_mode = UINT64_C(3) << 22;
     const uint64_t flush_to_zero = UINT64_C(1) << 24;
     const uint64_t exception_traps = (UINT64_C(1) << 15) | (UINT64_C(0x1f) << 8);

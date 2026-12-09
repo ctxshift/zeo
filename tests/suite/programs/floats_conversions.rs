@@ -11,8 +11,8 @@ const POISON_FP: &str = r#"
 #include <arm64intr.h>
 #include <intrin.h>
 #endif
-static void poison_fp(void) {
-    if (fesetround(FE_UPWARD) != 0) abort();
+static void poison_fp(int rounding) {
+    if (fesetround(rounding) != 0) abort();
 #if defined(__x86_64__) || defined(_M_X64)
     _mm_setcsr(_mm_getcsr() | 0x8040);
 #elif defined(__aarch64__) || defined(_M_ARM64)
@@ -261,7 +261,12 @@ fn rejects_invalid_floating_literals_and_implicit_conversions() {
 #[test]
 fn establishes_float_state_at_function_entry_for_runtime_inputs() {
     let workspace = Workspace::new("zeo-programs");
-    let source = workspace.source("fn inner_add_f32(a: f32, b: f32) -> f32 { return a + b; } fn inner_add_f64(a: f64, b: f64) -> f64 { return a + b; } export C fn add_single(a: f32, b: f32) -> f32 { return inner_add_f32(a, b); } export C fn add_double(a: f64, b: f64) -> f64 { return inner_add_f64(a, b); } fn main() -> i32 { return 0; }");
+    let source = workspace.source(
+        r"fn inner_add(a: f32, b: f32) -> f32 { return a + b; }
+        export C fn add_single(a: f32, b: f32) -> f32 { return inner_add(a, b); }
+        export C fn add_double(a: f64, b: f64) -> f64 { return a + b; }
+        fn main() -> i32 { return 0; }",
+    );
     let generated = workspace.0.join("generated.c");
     let output = common::zeo_bin()
         .arg("emit-c")
@@ -272,48 +277,40 @@ fn establishes_float_state_at_function_entry_for_runtime_inputs() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     let code = std::fs::read_to_string(&generated).unwrap();
-    let function = |ty: &str| {
-        code.lines()
-            .find_map(|line| {
-                line.strip_prefix("ZEO_EXPORT ")
-                    .and_then(|rest| rest.strip_prefix(ty))
-                    .filter(|rest| rest.contains('('))
-            })
-            .unwrap()
-            .split('(')
-            .next()
-            .unwrap()
-    };
+    let exported = workspace.write_file(
+        "exported.c",
+        "#define main zeo_test_entry\n#include \"generated.c\"\n",
+    );
     let driver = workspace.write_file(
         "driver.c",
         &format!(
             r#"
-        #define main zeo_test_entry
-        #include "generated.c"
-        #undef main
         #include <inttypes.h>
+        #include <stdio.h>
+        #include <string.h>
         {POISON_FP}
+        float add_single(float, float);
+        double add_double(double, double);
         int main(int argc, char **argv) {{
-            if (argc != 4) return 2;
+            if (argc != 5) return 2;
             uint64_t a = strtoull(argv[2], NULL, 10), b = strtoull(argv[3], NULL, 10), bits;
-            poison_fp();
+            poison_fp(strcmp(argv[4], "toward-zero") == 0 ? FE_TOWARDZERO : FE_UPWARD);
             if (argv[1][0] == 's') {{
                 uint32_t aa = (uint32_t)a, bb = (uint32_t)b, result;
                 float x, y, z; memcpy(&x, &aa, 4); memcpy(&y, &bb, 4);
-                z = {single}(x, y); memcpy(&result, &z, 4); bits = result;
+                z = add_single(x, y); memcpy(&result, &z, 4); bits = result;
             }} else {{
                 double x, y, z; memcpy(&x, &a, 8); memcpy(&y, &b, 8);
-                z = {double}(x, y); memcpy(&bits, &z, 8);
+                z = add_double(x, y); memcpy(&bits, &z, 8);
             }}
             printf("%" PRIu64 "\n", bits); return 0;
         }}
     "#,
-            single = function("float "),
-            double = function("double ")
         ),
     );
     for optimized in [false, true] {
-        let build = super::compile_float_driver(&workspace, &driver, optimized);
+        let build =
+            super::compile_float_driver_sources(&workspace, &[&driver, &exported], optimized);
         assert!(build.status.success(), "{build:?}");
         for (ty, a, b, expected) in [
             ("s", 0x4b80_0000_u64, 0x3f80_0000_u64, 0x4b80_0000_u64),
@@ -326,6 +323,12 @@ fn establishes_float_state_at_function_entry_for_runtime_inputs() {
                 0x3ff0_0000_0000_0000,
                 0x4340_0000_0000_0000,
             ),
+            (
+                "d",
+                0x4340_0000_0000_0000,
+                0x4008_0000_0000_0000,
+                0x4340_0000_0000_0002,
+            ),
             ("d", 1, 0, 1),
             ("d", 0x0010_0000_0000_0001, 0x8010_0000_0000_0000, 1),
             (
@@ -335,15 +338,18 @@ fn establishes_float_state_at_function_entry_for_runtime_inputs() {
                 0x8000_0000_0000_0000,
             ),
         ] {
-            let result = Command::new(workspace.executable())
-                .args([ty, &a.to_string(), &b.to_string()])
-                .output()
-                .unwrap();
-            assert!(result.status.success(), "{result:?}");
-            assert_eq!(
-                String::from_utf8_lossy(&result.stdout).trim(),
-                expected.to_string()
-            );
+            for rounding in ["upward", "toward-zero"] {
+                let result = Command::new(workspace.executable())
+                    .args([ty, &a.to_string(), &b.to_string(), rounding])
+                    .output()
+                    .unwrap();
+                assert!(result.status.success(), "{result:?}");
+                assert_eq!(
+                    String::from_utf8_lossy(&result.stdout).trim(),
+                    expected.to_string(),
+                    "optimized={optimized}, rounding={rounding}, {ty} {a:#x} + {b:#x}"
+                );
+            }
         }
     }
     // State setup belongs at boundary entries (export C fn / main), not internal helpers.
@@ -786,17 +792,17 @@ fn restores_strict_float_environment_after_extern_c_and_threads() {
 #include "poison.h"
 {POISON_FP}
 float c_poison_and_call(float (*cb)(float), float x) {{
-    poison_fp();
+    poison_fp(FE_UPWARD);
     float out = cb(x);
-    poison_fp();
+    poison_fp(FE_UPWARD);
     return out;
 }}
 int c_poison_and_return(int x) {{
-    poison_fp();
+    poison_fp(FE_UPWARD);
     return x;
 }}
 void c_poison_void(void) {{
-    poison_fp();
+    poison_fp(FE_UPWARD);
 }}
 "#,
         ),

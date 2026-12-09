@@ -21,6 +21,14 @@ pub(crate) fn compile_float_driver(
     source: &Path,
     optimized: bool,
 ) -> Output {
+    compile_float_driver_sources(workspace, &[source], optimized)
+}
+
+fn compile_float_driver_sources(
+    workspace: &Workspace,
+    sources: &[&Path],
+    optimized: bool,
+) -> Output {
     let compiler = common::c_compiler();
     let stem = Path::new(&compiler)
         .file_stem()
@@ -37,9 +45,9 @@ pub(crate) fn compile_float_driver(
                 "/fp:strict",
                 if optimized { "/O2" } else { "/Od" },
             ])
-            .arg(format!("/Fo{}", workspace.0.join("driver.obj").display()))
+            .arg(format!("/Fo{}\\", workspace.0.display()))
             .arg(format!("/Fe{}", workspace.executable().display()))
-            .arg(source);
+            .args(sources);
     } else {
         command
             .args([
@@ -52,7 +60,7 @@ pub(crate) fn compile_float_driver(
             ])
             .arg("-o")
             .arg(workspace.executable())
-            .arg(source)
+            .args(sources)
             .arg("-lm");
     }
     command.output().unwrap()
