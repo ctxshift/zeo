@@ -273,7 +273,7 @@ fn preserves_failed_collection_insertions_and_partial_owner_construction() {
         let symbol = prototype
             .trim_start_matches("int32_t ")
             .trim_end_matches("(bool zeo_v0);");
-        common::write_source(&driver, format!("#define main zeo_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 2) return 1; return {symbol}(argv[1][0] == '1'); }}")).unwrap();
+        common::write_source(&driver, format!("#define main zeo_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 2) return 1; return {symbol}(argv[1][0] == '1'); }}\n")).unwrap();
         for optimized in [false, true] {
             workspace.compile_driver(&driver, &executable, optimized);
             for fail in ["0", "1"] {
@@ -353,7 +353,7 @@ fn main() -> i32 { return 0; }
         let symbol = prototype
             .trim_start_matches("int32_t ")
             .trim_end_matches("(uintptr_t zeo_v0);");
-        common::write_source(&driver, format!("#define main zeo_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 2) return 1; return {symbol}((uintptr_t)strtoul(argv[1], 0, 10)); }}")).unwrap();
+        common::write_source(&driver, format!("#define main zeo_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 2) return 1; return {symbol}((uintptr_t)strtoul(argv[1], 0, 10)); }}\n")).unwrap();
         for optimized in [false, true] {
             workspace.compile_driver(&driver, &executable, optimized);
             for (length, expected) in [("2", 42), ("3", 20), ("5", 42)] {

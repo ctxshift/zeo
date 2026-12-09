@@ -39,16 +39,16 @@ fn package_store(ws: &Workspace, header: &str) {
         "store/zeo/zeo-std/0.2.4/package.toml",
         "manifest-version = 1\ncommon-sources = ['src/native/shim.c']\n[package]\nname = 'zeo-std'\nnamespace = 'std'\nversion = '0.2.4'\nsource-root = 'src'\n[dependencies]\ncore = { registry = 'zeo', package = 'zeo-core', version = '0.2.3' }",
     );
-    ws.write_file("store/zeo/zeo-std/0.2.4/src/native/shim.c", "extern unsigned core_step(unsigned); unsigned std_step(unsigned x) { return core_step(x); }");
+    ws.write_file("store/zeo/zeo-std/0.2.4/src/native/shim.c", "extern unsigned core_step(unsigned); unsigned std_step(unsigned x) { return core_step(x); }\n");
     ws.write_file(
         "store/zeo/zeo-core/0.2.3/package.toml",
         "manifest-version = 1\ncommon-sources = ['src/native/core.c']\n[package]\nname = 'zeo-core'\nnamespace = 'core'\nversion = '0.2.3'\nsource-root = 'src'\n[dependencies]\nhelper = { registry = 'zeo', package = 'helper', version = '1.0.0' }",
     );
-    ws.write_file("store/zeo/zeo-core/0.2.3/src/native/core.c", &format!("{header}\nextern unsigned leaf(unsigned); unsigned core_step(unsigned x) {{ return leaf(x); }}"));
+    ws.write_file("store/zeo/zeo-core/0.2.3/src/native/core.c", &format!("{header}\nextern unsigned leaf(unsigned); unsigned core_step(unsigned x) {{ return leaf(x); }}\n"));
     ws.write_file("store/zeo/helper/1.0.0/package.toml", "manifest-version = 1\ncommon-sources = ['src/leaf.c']\n[package]\nname = 'helper'\nversion = '1.0.0'\nsource-root = 'src'");
     ws.write_file(
         "store/zeo/helper/1.0.0/src/leaf.c",
-        &format!("{header}\nunsigned leaf(unsigned x) {{ return x+1; }}"),
+        &format!("{header}\nunsigned leaf(unsigned x) {{ return x+1; }}\n"),
     );
 }
 

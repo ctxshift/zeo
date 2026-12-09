@@ -275,7 +275,7 @@ fn executes_emitted_integer_code_with_runtime_inputs() {
             printf("%" PRId64 "\n", {function}(operation, a, b));
             return 0;
         }}
-    "#
+"#
             ),
         );
         let compiler = common::c_compiler();

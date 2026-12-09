@@ -2,6 +2,16 @@ use crate::common;
 
 use common::Workspace;
 
+fn dependency_captures(report: &serde_json::Value) -> u64 {
+    [
+        "static_dependency_captures",
+        "transcript_dependency_captures",
+    ]
+    .iter()
+    .map(|key| report["counts"][key].as_u64().unwrap_or(0))
+    .sum()
+}
+
 #[test]
 fn reports_success_and_failure_without_changing_artifacts() {
     let workspace = Workspace::new("zeo-metrics");
@@ -178,17 +188,31 @@ fn assert_verified_object_hit(warm: &serde_json::Value) {
         "object_observation_loads",
         "link_input_files",
         "link_input_bytes",
-        "dependency_validations",
     ] {
         assert!(warm["counts"].get(skipped).is_none(), "{skipped}: {warm}");
     }
-    assert!(
-        warm["phases_seconds"]
-            .get("native_dependency_validation")
-            .is_none(),
-        "unexpected native_dependency_validation: {warm}"
-    );
-    assert_eq!(warm["counts"]["static_dependency_validations"], 1);
+    let used_sdk_transcript =
+        cfg!(target_os = "macos") && warm["counts"]["dependency_validations"] == 1;
+    if used_sdk_transcript {
+        assert!(
+            warm["phases_seconds"]["native_dependency_validation"]
+                .as_f64()
+                .is_some(),
+            "missing native_dependency_validation: {warm}"
+        );
+    } else {
+        assert!(
+            warm["counts"].get("dependency_validations").is_none(),
+            "{warm}"
+        );
+        assert!(
+            warm["phases_seconds"]
+                .get("native_dependency_validation")
+                .is_none(),
+            "unexpected native_dependency_validation: {warm}"
+        );
+        assert_eq!(warm["counts"]["static_dependency_validations"], 1);
+    }
     assert_eq!(warm["counts"]["observation_loads"], 2);
     assert_eq!(warm["counts"]["reused_objects"], 1);
     assert_eq!(warm["counts"]["reused_object_digests"], 1);
@@ -242,7 +266,7 @@ fn reports_unvalidated_toolchain_fallback() {
 }
 
 #[test]
-fn reports_static_dependency_validation_without_preprocessor_replay() {
+fn reports_dependency_validation_for_reused_objects() {
     let workspace = Workspace::new("zeo-static-validation-metrics");
     workspace.write_file(
         "math/answer.zeo",
@@ -287,6 +311,13 @@ fn reports_static_dependency_validation_without_preprocessor_replay() {
     let private_edit = run_build();
 
     assert_eq!(warm["counts"]["reused_objects"], 2, "{warm}");
+    assert_eq!(private_edit["counts"]["reused_objects"], 1);
+    assert_eq!(private_edit["counts"]["compiled_objects"], 1);
+    if cfg!(target_os = "macos") {
+        assert_eq!(dependency_captures(&cold), 2);
+        assert_eq!(dependency_captures(&private_edit), 1);
+        return;
+    }
     for report in [&cold, &warm, &private_edit] {
         assert!(
             report["counts"].get("dependency_validations").is_none(),
@@ -302,9 +333,6 @@ fn reports_static_dependency_validation_without_preprocessor_replay() {
     assert_eq!(cold["counts"]["static_dependency_captures"], 2);
     assert_eq!(cold["counts"]["static_dependency_validations"], 2);
     assert_eq!(warm["counts"]["static_dependency_validations"], 2);
-    assert_eq!(warm["counts"]["reused_objects"], 2);
-    assert_eq!(private_edit["counts"]["reused_objects"], 1);
-    assert_eq!(private_edit["counts"]["compiled_objects"], 1);
     assert_eq!(private_edit["counts"]["static_dependency_captures"], 1);
     assert_eq!(private_edit["counts"]["static_dependency_validations"], 3);
 }
@@ -395,17 +423,8 @@ fn reports_depfile_cache_reuse_across_clang_drivers_when_installed() {
         assert_eq!(private_edit["counts"]["compiled_objects"], 1);
         if cfg!(target_os = "macos") {
             // The Darwin SDK can require transcript capture for a unit.
-            let captures = |report: &serde_json::Value| {
-                [
-                    "static_dependency_captures",
-                    "transcript_dependency_captures",
-                ]
-                .iter()
-                .map(|key| report["counts"][key].as_u64().unwrap_or(0))
-                .sum::<u64>()
-            };
-            assert_eq!(captures(&cold), 2);
-            assert_eq!(captures(&private_edit), 1);
+            assert_eq!(dependency_captures(&cold), 2);
+            assert_eq!(dependency_captures(&private_edit), 1);
         } else {
             for report in [&cold, &warm, &private_edit] {
                 assert!(

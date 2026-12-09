@@ -432,7 +432,7 @@ fn main() -> i32 { return 0; }
         let symbol = prototype
             .trim_start_matches("int32_t ")
             .trim_end_matches("(uintptr_t zeo_v0, bool zeo_v1);");
-        common::write_source(&driver, format!("#define main zeo_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 3) return 1; return {symbol}((uintptr_t)strtoul(argv[1], 0, 10), argv[2][0] == '1'); }}")).unwrap();
+        common::write_source(&driver, format!("#define main zeo_generated_main\n#include \"generated.c\"\n#undef main\nint main(int argc, char **argv) {{ if (argc != 3) return 1; return {symbol}((uintptr_t)strtoul(argv[1], 0, 10), argv[2][0] == '1'); }}\n")).unwrap();
         for optimized in [false, true] {
             workspace.compile_driver(&driver, &executable, optimized);
             for (index, fail, expected) in [("0", "0", 42), ("0", "1", 101), ("2", "0", 101)] {
