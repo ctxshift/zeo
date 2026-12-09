@@ -28,6 +28,7 @@ const COMPILE: u8 = 1;
 const LINK: u8 = 2;
 const ARCHIVE: u8 = 4;
 const ALL_ROLES: u8 = COMPILE | LINK | ARCHIVE;
+const MSVC_UNWIND_RUNTIME: &str = "vcruntime140_1.dll";
 
 const DEPFILE_ENV_VARS: &[&str] = &[
     "AR",
@@ -162,7 +163,7 @@ const COMPONENT_SPECS: &[ComponentSpec] = &[
         roles: ALL_ROLES,
     },
     ComponentSpec {
-        name: "vcruntime140_1.dll",
+        name: MSVC_UNWIND_RUNTIME,
         root: ComponentRoot::ToolBin,
         roles: ALL_ROLES,
     },
@@ -267,6 +268,7 @@ pub(crate) struct ToolchainContext {
     link_recipe: String,
     archive_recipe: String,
     components: Vec<FileDependency>,
+    absent_components: Vec<PathBuf>,
     include_roots: Vec<PathIdentity>,
     command_line_defines: bool,
     library_roots: Vec<PathIdentity>,
@@ -547,6 +549,7 @@ pub(super) fn depfile_context(
         link_recipe,
         archive_recipe,
         components,
+        absent_components: Vec::new(),
         include_roots,
         command_line_defines: false,
         library_roots: Vec::new(),
@@ -555,6 +558,14 @@ pub(super) fn depfile_context(
 }
 
 pub(super) fn context(toolchain: &Toolchain, bin: &Path) -> Result<ToolchainContext, String> {
+    msvc_context(toolchain, bin, std::env::consts::ARCH)
+}
+
+fn msvc_context(
+    toolchain: &Toolchain,
+    bin: &Path,
+    host_arch: &str,
+) -> Result<ToolchainContext, String> {
     let include_roots = roots(toolchain, "INCLUDE")?;
     let library_roots = roots(toolchain, "LIB")?;
     let environment = ["INCLUDE", "LIB", "PATH", "TMP", "TEMP", "SystemRoot"]
@@ -563,7 +574,7 @@ pub(super) fn context(toolchain: &Toolchain, bin: &Path) -> Result<ToolchainCont
         .collect::<BTreeMap<_, _>>();
 
     // This is an explicit description of the components used by the supported
-    // x64 MSVC C pipeline. PDB/runtime components are part of the supported
+    // MSVC C pipeline. PDB/runtime components are part of the supported
     // layout because link.exe loads them for /DEBUG:FULL and the tools import
     // their adjacent runtimes. Other layouts conservatively disable reuse.
     let system_root = std::env::var_os("SystemRoot")
@@ -571,12 +582,23 @@ pub(super) fn context(toolchain: &Toolchain, bin: &Path) -> Result<ToolchainCont
         .ok_or("SystemRoot is required for validated MSVC reuse")?;
     let system = PathBuf::from(system_root).join("System32");
     let mut component_paths = Vec::new();
+    let mut absent_components = Vec::new();
     for spec in COMPONENT_SPECS {
         let path = match spec.root {
             ComponentRoot::ToolBin => bin.join(spec.name),
             ComponentRoot::System32 => system.join(spec.name),
         };
         if !path.is_file() {
+            // Native Arm64 MSVC ships without the x64 unwind runtime. If the
+            // DLL is installed alongside the tools, fingerprint it as usual.
+            if spec.name == MSVC_UNWIND_RUNTIME
+                && host_arch == "aarch64"
+                && is_native_arm64_bin(bin)
+                && validate_existence(std::slice::from_ref(&path), false) == Ok(true)
+            {
+                absent_components.push(path);
+                continue;
+            }
             return Err(format!(
                 "supported MSVC layout is incomplete: {} is missing",
                 path.display()
@@ -700,10 +722,21 @@ pub(super) fn context(toolchain: &Toolchain, bin: &Path) -> Result<ToolchainCont
         link_recipe,
         archive_recipe,
         components,
+        absent_components,
         include_roots,
         command_line_defines: false,
         library_roots,
         environment,
+    })
+}
+
+fn is_native_arm64_bin(bin: &Path) -> bool {
+    let mut directories = bin.ancestors();
+    ["arm64", "Hostarm64", "bin"].into_iter().all(|expected| {
+        directories
+            .next()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name.eq_ignore_ascii_case(expected))
     })
 }
 
@@ -744,6 +777,7 @@ pub(super) fn validate_context(toolchain: &Toolchain, context: &ToolchainContext
     }
     validate_paths(&context.include_roots)
         && validate_paths(&context.library_roots)
+        && validate_existence(&context.absent_components, false) == Ok(true)
         && validate_files(&context.components)
 }
 

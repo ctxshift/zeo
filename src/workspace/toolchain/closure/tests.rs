@@ -22,6 +22,7 @@ pub(super) fn fake_context(component: &Path, include_roots: Vec<PathBuf>) -> Too
         link_recipe: "link".into(),
         archive_recipe: "archive".into(),
         components: snapshot_files([component.to_owned()]).unwrap(),
+        absent_components: Vec::new(),
         include_roots: include_roots
             .into_iter()
             .map(|root| identity(&root).unwrap())
@@ -477,6 +478,62 @@ fn supported_context_includes_system_and_allocator_runtime_components() {
         .collect::<BTreeSet<_>>();
     assert!(names.contains("ucrtbase.dll"));
     assert!(names.contains("tbbmalloc.dll"));
+}
+
+#[cfg(windows)]
+#[test]
+fn native_arm64_context_tracks_the_adjacent_unwind_runtime() {
+    use super::{COMPONENT_SPECS, ComponentRoot, msvc_context, validate_context};
+
+    let tree = tree("native arm64 compiler components");
+    let bin = tree.0.join("bin/HostArm64/arm64");
+    std::fs::create_dir_all(&bin).unwrap();
+    let unwind_runtime = "vcruntime140_1.dll";
+    let unwind_path = bin.join(unwind_runtime);
+    for spec in COMPONENT_SPECS {
+        if matches!(spec.root, ComponentRoot::ToolBin) && spec.name != unwind_runtime {
+            std::fs::write(bin.join(spec.name), spec.name).unwrap();
+        }
+    }
+    let toolchain = Toolchain::new(
+        &crate::config::Profile::named("iteration").unwrap(),
+        false,
+        false,
+        crate::config::ArtifactKind::Executable,
+    )
+    .unwrap();
+    let missing_runtime = format!(
+        "supported MSVC layout is incomplete: {} is missing",
+        unwind_path.display()
+    );
+    assert_eq!(
+        msvc_context(&toolchain, &bin, "x86_64").unwrap_err(),
+        missing_runtime
+    );
+
+    let absent = msvc_context(&toolchain, &bin, "aarch64").unwrap();
+    assert!(validate_context(&toolchain, &absent));
+    std::fs::write(&unwind_path, "unwind runtime").unwrap();
+    assert!(!validate_context(&toolchain, &absent));
+
+    let present = msvc_context(&toolchain, &bin, "aarch64").unwrap();
+    assert!(validate_context(&toolchain, &present));
+    assert_ne!(absent.compile_identity(), present.compile_identity());
+    assert_ne!(absent.link_identity(false), present.link_identity(false));
+    assert_ne!(absent.link_identity(true), present.link_identity(true));
+    std::fs::write(&unwind_path, "altered runtime").unwrap();
+    assert!(!validate_context(&toolchain, &present));
+
+    std::fs::remove_file(&unwind_path).unwrap();
+    let other_bin = tree.0.join("bin/Hostx64/arm64");
+    std::fs::rename(bin.parent().unwrap(), other_bin.parent().unwrap()).unwrap();
+    assert_eq!(
+        msvc_context(&toolchain, &other_bin, "aarch64").unwrap_err(),
+        format!(
+            "supported MSVC layout is incomplete: {} is missing",
+            other_bin.join(unwind_runtime).display()
+        )
+    );
 }
 
 #[test]
