@@ -1993,6 +1993,17 @@ fn incremental_slot_staging_clang_lto_static_archives_and_cpp_linker_matching() 
             );
 
             let custom_cc = work.0.join("custom-cc");
+            #[cfg(target_os = "macos")]
+            {
+                let clang = Command::new("xcrun")
+                    .args(["--find", "clang"])
+                    .output()
+                    .unwrap();
+                success(&clang);
+                let path = String::from_utf8(clang.stdout).unwrap();
+                std::os::unix::fs::symlink(path.trim(), &custom_cc).unwrap();
+            }
+            #[cfg(not(target_os = "macos"))]
             std::fs::copy(clang_driver, &custom_cc).unwrap();
             let custom_exe = work.0.join("custom_cc_app");
             let custom_res = common::zeo_bin()
@@ -2044,7 +2055,10 @@ fn incremental_slot_staging_clang_lto_static_archives_and_cpp_linker_matching() 
         success(&ok_res);
         assert_eq!(Command::new(&cpp_exe).status().unwrap().code(), Some(42));
 
-        if Path::new("/usr/bin/g++").is_file() {
+        let gxx = Path::new("/usr/bin/g++");
+        if zeo_build::native::probe_driver_kind(gxx, false, &[])
+            == Some(zeo_build::native::DriverKind::Gcc)
+        {
             let mismatch_res = common::zeo_bin()
                 .arg("build")
                 .arg(cpp_pkg.join("package.toml"))
@@ -2053,7 +2067,7 @@ fn incremental_slot_staging_clang_lto_static_archives_and_cpp_linker_matching() 
                 .args(["--target", "app", "--profile", "shipping", "--cache-dir"])
                 .arg(&cpp_cache)
                 .env("CC", clang_driver)
-                .env("CXX", "/usr/bin/g++")
+                .env("CXX", gxx)
                 .output()
                 .unwrap();
             assert!(!mismatch_res.status.success());

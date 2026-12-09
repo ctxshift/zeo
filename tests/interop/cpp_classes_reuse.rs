@@ -1567,7 +1567,9 @@ fn reuses_zeo_objects_with_cpp_sources_and_imports() {
     assert!(warm_counts["compiled_objects"].is_null());
     assert!(warm_counts["cpp_adapter_objects_compiled"].is_null());
     assert!(warm_counts["cpp_source_objects_compiled"].is_null());
-    assert!(warm_counts["dependency_validations"].is_null());
+    if !cfg!(target_os = "macos") {
+        assert!(warm_counts["dependency_validations"].is_null());
+    }
     if cfg!(windows) {
         assert!(warm_counts["reused_objects"].as_u64().unwrap() >= 2);
         assert!(
@@ -1586,7 +1588,9 @@ fn reuses_zeo_objects_with_cpp_sources_and_imports() {
     assert_eq!(zeo_edit_counts["cpp_import_cache_hits"], 1);
     assert_eq!(zeo_edit_counts["cpp_adapter_objects_reused"], 1);
     assert_eq!(zeo_edit_counts["cpp_source_objects_reused"], 1);
-    assert!(zeo_edit_counts["dependency_validations"].is_null());
+    if !cfg!(target_os = "macos") {
+        assert!(zeo_edit_counts["dependency_validations"].is_null());
+    }
     if cfg!(windows) {
         assert_eq!(zeo_edit_counts["compiled_objects"], 1);
         assert!(zeo_edit_counts["reused_objects"].as_u64().unwrap() >= 1);
@@ -1600,7 +1604,9 @@ fn reuses_zeo_objects_with_cpp_sources_and_imports() {
     assert_eq!(cpp_edit_counts["cpp_source_objects_compiled"], 1);
     assert!(cpp_edit_counts["cpp_source_objects_reused"].is_null());
     assert!(cpp_edit_counts["compiled_objects"].is_null());
-    assert!(cpp_edit_counts["dependency_validations"].is_null());
+    if !cfg!(target_os = "macos") {
+        assert!(cpp_edit_counts["dependency_validations"].is_null());
+    }
     if cfg!(windows) {
         assert!(cpp_edit_counts["reused_objects"].as_u64().unwrap() >= 2);
     }

@@ -454,7 +454,7 @@ root-module = 'app'
     .unwrap();
     std::fs::create_dir_all(work.0.join("src/app")).unwrap();
     std::fs::create_dir_all(work.0.join("src/native")).unwrap();
-    let header = r"
+    let header = r#"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -469,9 +469,16 @@ typedef struct { Node node; Point point; bool live; Adjust adjust; size_t length
 enum Signed { NEGATIVE = -7 };
 Envelope transform(Envelope input, uint32_t (*seed)(void), Adjust adjust);
 enum Signed signed_identity(enum Signed input);
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wstrict-prototypes"
+#endif
 int fallback(int (*variadic)(const char *, ...), int (*unprototyped)(), Point (*unsupported)(void));
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
 int layout(size_t size, size_t alignment, size_t context, size_t id, size_t tree);
-";
+"#;
     common::write_source(work.0.join("src/native/api.h"), header).unwrap();
     let native = work.0.join("src/native/native.c");
     common::write_source(&native, r#"
@@ -485,9 +492,16 @@ Envelope transform(Envelope input, uint32_t (*seed)(void), Adjust adjust) {
     return input;
 }
 enum Signed signed_identity(enum Signed input) { return input; }
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wstrict-prototypes"
+#endif
 int fallback(int (*variadic)(const char *, ...), int (*unprototyped)(), Point (*unsupported)(void)) {
     return variadic == NULL && unprototyped == NULL && unsupported == NULL;
 }
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
 int layout(size_t size, size_t alignment, size_t context, size_t id, size_t tree) {
     return size == sizeof(Node) && alignment == _Alignof(Node) && context == offsetof(Node, context)
         && id == offsetof(Node, id) && tree == offsetof(Node, tree);
