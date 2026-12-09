@@ -439,7 +439,7 @@ def parse_args() -> argparse.Namespace:
     meta.add_argument("--manifest", type=Path, required=True)
     meta.add_argument(
         "--target",
-        choices=("windows-x64", "linux-x64", "linux-arm64", "macos-arm64"),
+        choices=("windows-x64", "windows-arm64", "linux-x64", "linux-arm64", "macos-arm64"),
         required=True,
     )
     meta.add_argument("--archive-ext", choices=("zip", "tar.gz"), required=True)

@@ -78,7 +78,8 @@ single-rounding fused multiply-add. `std.num.is_nan`, `std.num.is_inf`, and `std
 classify values. Ordinary multiplication/addition does not implicitly fuse.
 
 The float backend supports hosted x86-64, Linux AArch64 with GCC or Clang,
-Apple Silicon macOS with Clang, freestanding Wasm, and `wasm32-wasip3`.
+Apple Silicon macOS with Clang, Windows Arm64 with MSVC, freestanding Wasm,
+and `wasm32-wasip3`.
 Strict mode requires IEEE binary32/binary64, gradual underflow, and no excess
 evaluation precision. Unsupported targets fail at C compilation.
 

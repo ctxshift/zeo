@@ -4,6 +4,20 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
+const MSVC_ARCH: &str = if cfg!(target_arch = "aarch64") {
+    "arm64"
+} else {
+    "amd64"
+};
+
+#[cfg(windows)]
+const MSVC_COMPONENT: &str = if cfg!(target_arch = "aarch64") {
+    "Microsoft.VisualStudio.Component.VC.Tools.ARM64"
+} else {
+    "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
+};
+
+#[cfg(windows)]
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct MsvcEnvironment {
     schema: u32,
@@ -87,7 +101,7 @@ pub(crate) fn msvc() -> Result<MsvcEnvironment, String> {
             launch.display()
         ));
     }
-    let script = r"$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); & $env:ZEO_VS_LAUNCH -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null; [pscustomobject]@{ path=$env:PATH; include=$env:INCLUDE; lib=$env:LIB; libpath=$env:LIBPATH } | ConvertTo-Json -Compress";
+    let script = r"$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); & $env:ZEO_VS_LAUNCH -Arch $env:ZEO_VS_ARCH -HostArch $env:ZEO_VS_ARCH -SkipAutomaticLocation | Out-Null; [pscustomobject]@{ path=$env:PATH; include=$env:INCLUDE; lib=$env:LIB; libpath=$env:LIBPATH } | ConvertTo-Json -Compress";
     let output = std::process::Command::new("powershell.exe")
         .args([
             "-NoProfile",
@@ -98,6 +112,7 @@ pub(crate) fn msvc() -> Result<MsvcEnvironment, String> {
             script,
         ])
         .env("ZEO_VS_LAUNCH", &launch)
+        .env("ZEO_VS_ARCH", MSVC_ARCH)
         .output()
         .map_err(|error| format!("cannot start Visual Studio environment: {error}"))?;
     if !output.status.success() {
@@ -149,11 +164,17 @@ fn cache_path() -> Result<PathBuf, String> {
         .or_else(|| std::env::var_os("LOCALAPPDATA"))
         .ok_or("LOCALAPPDATA is unavailable; set ZEO_TOOLCHAIN_CACHE_DIR")?;
     let root = Path::new(&root);
-    Ok(if std::env::var_os("ZEO_TOOLCHAIN_CACHE_DIR").is_some() {
-        root.join("msvc-x64.json")
+    let directory = if std::env::var_os("ZEO_TOOLCHAIN_CACHE_DIR").is_some() {
+        root.to_path_buf()
     } else {
-        root.join("Zeo/toolchains/msvc-x64.json")
-    })
+        root.join("Zeo/toolchains")
+    };
+    let filename = if cfg!(target_arch = "aarch64") {
+        "msvc-arm64.json"
+    } else {
+        "msvc-x64.json"
+    };
+    Ok(directory.join(filename))
 }
 
 #[cfg(windows)]
@@ -164,7 +185,9 @@ fn visual_studio_installation() -> Result<PathBuf, String> {
     let vswhere =
         PathBuf::from(program_files).join("Microsoft Visual Studio/Installer/vswhere.exe");
     if !vswhere.is_file() {
-        return Err("Visual Studio installer discovery is unavailable; install Visual Studio C++ Build Tools with the x64 C++ toolchain".into());
+        return Err(format!(
+            "Visual Studio installer discovery is unavailable; install Visual Studio C++ Build Tools with the {MSVC_ARCH} C++ toolchain"
+        ));
     }
     let output = Command::new(&vswhere)
         .args([
@@ -172,7 +195,7 @@ fn visual_studio_installation() -> Result<PathBuf, String> {
             "-products",
             "*",
             "-requires",
-            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+            MSVC_COMPONENT,
             "-property",
             "installationPath",
         ])
@@ -180,7 +203,9 @@ fn visual_studio_installation() -> Result<PathBuf, String> {
         .map_err(|error| format!("cannot run {}: {error}", vswhere.display()))?;
     let installation = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     if !output.status.success() || installation.is_empty() {
-        return Err("No installed x64 MSVC toolchain found; install Visual Studio C++ Build Tools with the Desktop development with C++ workload and Windows SDK".into());
+        return Err(format!(
+            "No installed {MSVC_ARCH} MSVC toolchain found; install Visual Studio C++ Build Tools with the Desktop development with C++ workload and Windows SDK"
+        ));
     }
     Ok(PathBuf::from(installation))
 }
@@ -209,6 +234,8 @@ fn powershell() -> Result<(), String> {
         ));
     }
     let quoted = launch.to_string_lossy().replace('\'', "''");
-    println!("& '{quoted}' -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null");
+    println!(
+        "& '{quoted}' -Arch {MSVC_ARCH} -HostArch {MSVC_ARCH} -SkipAutomaticLocation | Out-Null"
+    );
     Ok(())
 }

@@ -46,10 +46,15 @@ impl Toolchain {
             );
         }
         #[cfg(windows)]
-        let environment = if explicit_compiler.is_none() && resolve(&compiler).is_none() {
-            Some(crate::toolchain_env::msvc()?)
-        } else {
-            None
+        let environment = {
+            let wrong_arch = cfg!(target_arch = "aarch64")
+                && std::env::var("VSCMD_ARG_TGT_ARCH")
+                    .is_ok_and(|arch| !arch.eq_ignore_ascii_case("arm64"));
+            if explicit_compiler.is_none() && (wrong_arch || resolve(&compiler).is_none()) {
+                Some(crate::toolchain_env::msvc()?)
+            } else {
+                None
+            }
         };
         #[cfg(windows)]
         let compiler = environment

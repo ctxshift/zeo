@@ -143,7 +143,7 @@ static inline double zeo_freestanding_fma(double x, double y, double z) {
 #include <string.h>
 #include <math.h>
 #define ZEO_WASI_FLOAT 1
-#elif defined(__x86_64__) || defined(_M_X64) || \
+#elif defined(__x86_64__) || defined(_M_X64) || (defined(_M_ARM64) && !defined(_M_ARM64EC)) || \
       (defined(__aarch64__) && ((defined(__linux__) && (defined(__GNUC__) || defined(__clang__))) || \
                               (defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) && defined(__clang__))))
 #include <string.h>
@@ -154,7 +154,7 @@ static inline double zeo_freestanding_fma(double x, double y, double z) {
 #include <xmmintrin.h>
 #endif
 #else
-#error "strict floating-point support requires a validated target (x86-64, Linux AArch64 GCC/Clang, macOS arm64 Clang, or wasm)"
+#error "strict floating-point support requires a validated target (x86-64, Arm64 Linux/macOS/Windows, or wasm)"
 #endif
 #if !defined(ZEO_FLOAT_FAST)
 #if defined(__FAST_MATH__) || defined(_M_FP_FAST) || defined(_M_FP_CONTRACT) || (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__ > 0)

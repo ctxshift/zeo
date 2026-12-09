@@ -27,6 +27,11 @@ jobs:
             archive_ext: zip
             expected_arch: x86_64
             python: python
+          - os: windows-11-arm
+            target: windows-arm64
+            archive_ext: zip
+            expected_arch: arm64
+            python: python
           - os: ubuntu-22.04
             target: linux-x64
             archive_ext: tar.gz
@@ -87,7 +92,10 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 python scripts/release_archive.py verify --archive "dist/${{ steps.meta.outputs.archive }}" --expected-version "${{ steps.meta.outputs.version }}"
+          $options = @()
+          # The first native Windows Arm64 compiler must ship before its hosted Std preview.
+          if ('${{ matrix.target }}' -eq 'windows-arm64') { $options += '--skip-hosted-std' }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 python scripts/release_archive.py verify --archive "dist/${{ steps.meta.outputs.archive }}" --expected-version "${{ steps.meta.outputs.version }}" @options
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify release archive (Unix)
@@ -134,6 +142,7 @@ jobs:
             "zeo-${tag}-linux-arm64.tar.gz"
             "zeo-${tag}-linux-x64.tar.gz"
             "zeo-${tag}-macos-arm64.tar.gz"
+            "zeo-${tag}-windows-arm64.zip"
             "zeo-${tag}-windows-x64.zip"
           )
           for file in "${expected[@]}"; do
@@ -161,6 +170,7 @@ jobs:
             "dist/zeo-${tag}-linux-arm64.tar.gz" \
             "dist/zeo-${tag}-linux-x64.tar.gz" \
             "dist/zeo-${tag}-macos-arm64.tar.gz" \
+            "dist/zeo-${tag}-windows-arm64.zip" \
             "dist/zeo-${tag}-windows-x64.zip" \
             "dist/SHA256SUMS" \
             --title "Zeo ${version}" \

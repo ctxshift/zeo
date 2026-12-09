@@ -99,6 +99,9 @@ continue to use the published 0.2.6 pin. Native arm64 builds on these Linux and
 macOS toolchains use [strict floating-point semantics](language-tour.md#floating-point-arithmetic)
 by default.
 
+On Windows Arm64, install the Arm64 MSVC C++ toolset and Windows SDK. The
+compiler configures the native tools from an ordinary PowerShell session.
+
 - `zeo check package.toml` typechecks every manifest target without a C compiler
   or an executable output (`--target NAME` checks one target).
 - `zeo lint package.toml` adds warnings for trailing whitespace (`W0001`) and
@@ -475,8 +478,8 @@ The selected inputs propagate through dependencies into ordinary `build`, `run`,
 and `test` commands. Published package locks cover their exact bytes; missing
 host entries and changed assets fail before linking. The source archive can
 include the recipes used to produce these assets.
-Use `.obj` or `.lib` for Windows x64 and `.o` or `.a` for Linux x64, Linux
-arm64, and macOS arm64. Apple Clang produces thin Mach-O relocatable objects for
+Use `.obj` or `.lib` for Windows x64 and Arm64 and `.o` or `.a` for Linux x64,
+Linux arm64, and macOS arm64. Apple Clang produces thin Mach-O relocatable objects for
 `macos-arm64` link inputs.
 
 Logical identities include the published source/name/version or the editable

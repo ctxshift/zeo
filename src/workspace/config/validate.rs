@@ -36,6 +36,7 @@ impl Manifest {
             let inherited = self.common_sources.iter().chain(&self.native_sources);
             let overrides = [
                 ("c.windows-x64", c.windows_x64.as_ref(), true),
+                ("c.windows-arm64", c.windows_arm64.as_ref(), true),
                 ("c.linux-x64", c.linux_x64.as_ref(), cfg!(windows)),
             ];
             validate_source_duplicates(
@@ -155,7 +156,7 @@ impl Manifest {
         }
         for (host, assets) in &self.native_assets {
             let extensions = match host.as_str() {
-                "windows-x64" => ["obj", "lib"],
+                "windows-x64" | "windows-arm64" => ["obj", "lib"],
                 "linux-x64" | "linux-arm64" | "macos-arm64" => ["o", "a"],
                 _ => return Err(format!("unsupported native asset host '{host}'")),
             };

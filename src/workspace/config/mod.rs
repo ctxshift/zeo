@@ -45,6 +45,7 @@ pub struct C {
     #[serde(default = "default_c_standard")]
     language_standard: String,
     windows_x64: Option<CInputs>,
+    windows_arm64: Option<CInputs>,
     linux_x64: Option<CInputs>,
 }
 
@@ -87,6 +88,7 @@ impl C {
     fn host(&self) -> Option<&CInputs> {
         match native_host()? {
             "windows-x64" => self.windows_x64.as_ref(),
+            "windows-arm64" => self.windows_arm64.as_ref(),
             "linux-x64" => self.linux_x64.as_ref(),
             _ => None,
         }
@@ -128,6 +130,7 @@ fn default_c_standard() -> String {
 pub(super) fn native_host() -> Option<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => Some("windows-x64"),
+        ("windows", "aarch64") => Some("windows-arm64"),
         ("linux", "x86_64") => Some("linux-x64"),
         ("linux", "aarch64") => Some("linux-arm64"),
         ("macos", "aarch64") => Some("macos-arm64"),

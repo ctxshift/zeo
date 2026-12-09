@@ -7,19 +7,29 @@ const POISON_FP: &str = r#"
 #include <stdlib.h>
 #if defined(__x86_64__) || defined(_M_X64)
 #include <xmmintrin.h>
+#elif defined(_M_ARM64)
+#include <arm64intr.h>
+#include <intrin.h>
 #endif
 static void poison_fp(void) {
     if (fesetround(FE_UPWARD) != 0) abort();
 #if defined(__x86_64__) || defined(_M_X64)
     _mm_setcsr(_mm_getcsr() | 0x8040);
-#elif defined(__aarch64__)
+#elif defined(__aarch64__) || defined(_M_ARM64)
     const uint64_t flush_to_zero = UINT64_C(1) << 24;
     const uint64_t divide_by_zero_trap = UINT64_C(1) << 9;
+#if defined(_M_ARM64)
+    uint64_t fpcr = (uint64_t)_ReadStatusReg(ARM64_FPCR);
+    _WriteStatusReg(ARM64_FPCR, (__int64)(fpcr | flush_to_zero | divide_by_zero_trap));
+    __isb(_ARM64_BARRIER_SY);
+    fpcr = (uint64_t)_ReadStatusReg(ARM64_FPCR);
+#else
     uint64_t fpcr;
     __asm__ __volatile__("mrs %0, fpcr" : "=r" (fpcr));
     fpcr |= flush_to_zero | divide_by_zero_trap;
     __asm__ __volatile__("msr fpcr, %0\n\tisb" : : "r" (fpcr) : "memory");
     __asm__ __volatile__("mrs %0, fpcr" : "=r" (fpcr));
+#endif
     if ((fpcr & flush_to_zero) == 0) abort();
 #endif
 }
@@ -358,7 +368,7 @@ fn rejects_c_targets_and_modes_without_strict_float_support() {
     assert!(output.status.success(), "{output:?}");
     for (prefix, expected) in [
         (
-            "#include <stdio.h>\n#include <stdlib.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <limits.h>\n#include <float.h>\n#include <fenv.h>\n#include <string.h>\n#include <math.h>\n#undef __x86_64__\n#undef _M_X64\n#undef __aarch64__\n#undef __wasm__\n#undef __wasm32__\n",
+            "#include <stdio.h>\n#include <stdlib.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <limits.h>\n#include <float.h>\n#include <fenv.h>\n#include <string.h>\n#include <math.h>\n#undef __x86_64__\n#undef _M_X64\n#undef __aarch64__\n#undef _M_ARM64\n#undef __wasm__\n#undef __wasm32__\n",
             "strict floating-point support requires a validated target",
         ),
         ("#define __FAST_MATH__ 1\n", "requires fast-math"),

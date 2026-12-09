@@ -55,6 +55,38 @@ const ASSETS: &[Asset] = &[
     },
 ];
 
+#[cfg(all(target_arch = "aarch64", windows))]
+const ASSETS: &[Asset] = &[
+    Asset {
+        name: "wasi-sdk-34.0",
+        url: "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-arm64-windows.tar.gz",
+        sha256: "45e1c71f3e965621e7b98ebe1d37b0e4b1f77f3e8072113ffb4534e67b1a4b7c",
+        bytes: 620_307_231,
+        executable: "clang.exe",
+    },
+    Asset {
+        name: "wasmtime-49.0.1",
+        url: "https://github.com/bytecodealliance/wasmtime/releases/download/v49.0.1/wasmtime-v49.0.1-aarch64-windows.zip",
+        sha256: "98c4b6efc086198df195564573904ef0b0bcd435ab15a5469094c953b4b981bc",
+        bytes: 12_189_774,
+        executable: "wasmtime.exe",
+    },
+    Asset {
+        name: "wasm-tools-1.259.0",
+        url: "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.259.0/wasm-tools-1.259.0-aarch64-windows.zip",
+        sha256: "32f90b70a645a239171bc9e2f84e6605b5a83723e042c2da477cc83d17263502",
+        bytes: 4_304_680,
+        executable: "wasm-tools.exe",
+    },
+    Asset {
+        name: "wit-bindgen-0.62.0",
+        url: "https://github.com/bytecodealliance/wit-bindgen/releases/download/v0.62.0/wit-bindgen-0.62.0-aarch64-windows.zip",
+        sha256: "c9cccf5ecbf51f0e7dd12d38654c9dbe8aef433711d3c52ffdbb82c22e8a1209",
+        bytes: 4_389_045,
+        executable: "wit-bindgen.exe",
+    },
+];
+
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 const ASSETS: &[Asset] = &[
     Asset {
@@ -121,7 +153,7 @@ const ASSETS: &[Asset] = &[
 
 #[cfg(not(any(
     all(target_arch = "x86_64", any(windows, target_os = "linux")),
-    all(target_arch = "aarch64", target_os = "macos")
+    all(target_arch = "aarch64", any(windows, target_os = "macos"))
 )))]
 const ASSETS: &[Asset] = &[];
 
@@ -202,12 +234,14 @@ impl Selection {
 fn platform() -> Result<&'static str, String> {
     if cfg!(all(target_arch = "x86_64", windows)) {
         Ok("x86_64-windows")
+    } else if cfg!(all(target_arch = "aarch64", windows)) {
+        Ok("aarch64-windows")
     } else if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
         Ok("x86_64-linux")
     } else if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
         Ok("aarch64-macos")
     } else {
-        Err("WASI setup supports Windows x64, Linux x64, and macOS arm64".into())
+        Err("WASI setup supports Windows x64 and arm64, Linux x64, and macOS arm64".into())
     }
 }
 

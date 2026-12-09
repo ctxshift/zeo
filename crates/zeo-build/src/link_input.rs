@@ -75,13 +75,14 @@ pub fn validate_and_hash(path: &Path, objects_only: bool) -> Result<ValidatedLin
     if matches!(extension.as_str(), "obj" | "o")
         && !(head.starts_with(b"\x7fELF")
             || head.starts_with(&[0x64, 0x86])
+            || head.starts_with(&[0x64, 0xaa])
             || head.starts_with(&[0, 0, 0xff, 0xff])
             || head.starts_with(b"BC\xc0\xde")
             || head.starts_with(&[0xde, 0xc0, 0x17, 0x0b])
             || is_mach_object(head, bytes))
     {
         return Err(
-            "native objects must be ELF, x64 COFF, LLVM bitcode, or thin Mach-O relocatable objects; linker scripts are unsupported"
+            "native objects must be ELF, x64 or Arm64 COFF, LLVM bitcode, or thin Mach-O relocatable objects; linker scripts are unsupported"
                 .into(),
         );
     }
@@ -208,6 +209,7 @@ mod tests {
         for (name, magic) in [
             ("elf.o", b"\x7fELF\x02\x01\x01\x00".as_slice()),
             ("coff.obj", &[0x64, 0x86, 0x00, 0x00]),
+            ("coff-arm.obj", &[0x64, 0xaa, 0x00, 0x00]),
             ("anon.obj", &[0x00, 0x00, 0xff, 0xff, 0x01, 0x02]),
             ("thinlto.o", b"BC\xc0\xde\x01\x02".as_slice()),
             ("wrapped.o", &[0xde, 0xc0, 0x17, 0x0b, 0x00, 0x00]),
