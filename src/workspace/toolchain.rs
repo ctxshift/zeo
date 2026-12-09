@@ -1373,7 +1373,7 @@ impl Toolchain {
                     .any(|object| object.as_os_str().as_encoded_bytes().contains(&b'\n'))
                 {
                     command.args(objects);
-                    return self.run(command).map(|_| None);
+                    return self.run(command).map(|()| None);
                 }
                 let filelist = executable.with_extension("filelist");
                 let mut contents = Vec::new();
@@ -1387,7 +1387,7 @@ impl Toolchain {
                 command.arg("-filelist").arg(&filelist);
                 let result = self.run(command);
                 let _ = std::fs::remove_file(filelist);
-                return result.map(|_| None);
+                return result.map(|()| None);
             }
             let mut command = Command::new(self.resolve_archiver());
             if self.msvc {
@@ -1397,7 +1397,7 @@ impl Toolchain {
             }
             command.args(objects);
             if cfg!(target_os = "macos") {
-                return self.run(command).map(|_| None);
+                return self.run(command).map(|()| None);
             }
             self.run(response::prepare(
                 command,

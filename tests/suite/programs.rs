@@ -29,6 +29,13 @@ fn compile_float_driver_sources(
     sources: &[&Path],
     optimized: bool,
 ) -> Output {
+    for source in sources {
+        let mut contents = std::fs::read(source).unwrap();
+        if !contents.ends_with(b"\n") {
+            contents.push(b'\n');
+            std::fs::write(source, contents).unwrap();
+        }
+    }
     let compiler = common::c_compiler();
     let stem = Path::new(&compiler)
         .file_stem()
