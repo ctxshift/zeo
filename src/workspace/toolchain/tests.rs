@@ -761,12 +761,11 @@ fn depfile_toolchains_compile_parallel_and_reuse_validated_objects() {
     let mut compilers: Vec<PathBuf> = Vec::new();
     #[cfg(windows)]
     {
-        for candidate in [
-            r"C:\Program Files\LLVM\bin\clang.exe",
-            r"C:\Program Files\LLVM\bin\clang-cl.exe",
-        ] {
-            let path = PathBuf::from(candidate);
-            if path.is_file() {
+        for name in ["clang.exe", "clang-cl.exe"] {
+            let bundled = Path::new(r"C:\Program Files\LLVM\bin").join(name);
+            if let Some(path) =
+                super::resolve(OsStr::new(name)).or_else(|| bundled.is_file().then_some(bundled))
+            {
                 compilers.push(path);
             }
         }
@@ -777,8 +776,9 @@ fn depfile_toolchains_compile_parallel_and_reuse_validated_objects() {
         if let Some(resolved) = super::resolve(default_cc.as_os_str()) {
             compilers.push(resolved);
         }
-        let clang = PathBuf::from("/usr/bin/clang");
-        if clang.is_file() && !compilers.contains(&clang) {
+        if let Some(clang) = super::resolve(OsStr::new("clang"))
+            && !compilers.contains(&clang)
+        {
             compilers.push(clang);
         }
     }
@@ -1019,12 +1019,14 @@ fn probed_driver_kind_and_static_library_effective_lto() {
     use crate::config::LtoMode;
     use zeo_build::native::DriverKind;
 
-    let clang = if cfg!(windows) {
+    let default_clang = if cfg!(windows) {
         PathBuf::from(r"C:\Program Files\LLVM\bin\clang.exe")
     } else {
         PathBuf::from("/usr/bin/clang")
     };
-    if clang.is_file() {
+    if let Some(clang) = super::resolve(OsStr::new("clang"))
+        .or_else(|| default_clang.is_file().then_some(default_clang))
+    {
         let root = std::env::temp_dir().join(format!(
             "zeo probe driver {} {:?}",
             std::process::id(),
@@ -1033,6 +1035,9 @@ fn probed_driver_kind_and_static_library_effective_lto() {
         std::fs::create_dir(&root).unwrap();
         let _cleanup = crate::Scratch(root.clone());
         let renamed = root.join(format!("custom-cc{}", std::env::consts::EXE_SUFFIX));
+        #[cfg(target_os = "macos")]
+        std::os::unix::fs::symlink(&clang, &renamed).unwrap();
+        #[cfg(not(target_os = "macos"))]
         std::fs::copy(&clang, &renamed).unwrap();
 
         let mut thin_profile = Profile::named("iteration").unwrap();

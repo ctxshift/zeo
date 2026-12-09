@@ -44,11 +44,14 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 25.6.1
+          architecture: ${{ matrix.rust_arch == 'aarch64' && 'arm64' || 'x64' }}
           package-manager-cache: false
 
       - name: Set WASI tools directory
         shell: bash
-        run: printf 'ZEO_WASM_TOOLCHAIN_DIR=%s/zeo-wasi\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+        run: |
+          printf 'ZEO_WASM_TOOLCHAIN_DIR=%s/zeo-wasi\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'TMPDIR=%s\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       - name: Set up C and libclang (Linux)
         if: runner.os == 'Linux'
@@ -67,17 +70,37 @@ jobs:
           clang="$(xcrun --find clang)"
           libdir="${clang%/bin/clang}/lib"
           test -f "$libdir/libclang.dylib"
-          printf 'LIBCLANG_PATH=%s\n' "$libdir" >> "$GITHUB_ENV"
+          sdk="$(xcrun --sdk macosx --show-sdk-path)"
+          printf 'LIBCLANG_PATH=%s\nSDKROOT=%s\n' "$libdir" "$sdk" >> "$GITHUB_ENV"
+          printf '%s\n' "${clang%/clang}" >> "$GITHUB_PATH"
 
-      - name: Locate libclang (Windows)
+      - name: Install LLVM for the Windows C++ headers
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $llvm = Join-Path $env:ProgramFiles 'LLVM/bin'
+          $arch = '${{ matrix.rust_arch }}'
+          $sha256 = @{
+            aarch64 = '5a1b014065e0828786d503de408bff6c0ee57d4e7ad70086e57fa729e14bb76c'
+            x86_64 = 'ceaee048142fece144752c6f6431cb0905a7a6160f78ab8cf5cf0b6216f99418'
+          }
+          $version = '23.1.2'
+          $name = "clang+llvm-$version-$arch-pc-windows-msvc"
+          $archive = Join-Path $env:RUNNER_TEMP "$name.tar.zst"
+          curl.exe --fail --location --retry 3 --output $archive "https://github.com/llvm/llvm-project/releases/download/llvmorg-$version/$name.tar.zst"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $sha256[$arch]) {
+            throw 'LLVM archive SHA-256 mismatch'
+          }
+          tar.exe -xf $archive -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $llvm = Join-Path $env:RUNNER_TEMP "$name/bin"
           if (!(Test-Path (Join-Path $llvm 'libclang.dll'))) {
             throw 'Native LLVM libclang is required for the interop tests'
           }
+          $llvm >> $env:GITHUB_PATH
           "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
 
       - name: Prepare the pinned LZ4 editor fixture
         shell: pwsh
@@ -94,11 +117,13 @@ jobs:
           if [[ "${{ runner.os }}" == "Windows" ]]; then python=python; fi
           "$python" -c 'import json, os; from pathlib import Path; receipt = Path(os.environ["ZEO_WASM_TOOLCHAIN_DIR"]) / "selection.json"; print("WASM_CLANG=" + json.loads(receipt.read_text(encoding="utf-8"))["sdk"]["path"])' >> "$GITHUB_ENV"
 
-      - name: Validate explicit WASI setup (Linux Arm64)
-        if: matrix.host == 'linux-arm64'
+      - name: Validate explicit WASI Preview 3.1 setup (Linux and Windows Arm64)
+        if: matrix.host == 'linux-arm64' || matrix.host == 'windows-arm64'
         shell: bash
         run: |
-          python3 - <<'PY'
+          python=python3
+          if [[ "${{ runner.os }}" == "Windows" ]]; then python=python; fi
+          "$python" - <<'PY'
           import json
           import os
           from pathlib import Path
@@ -107,7 +132,7 @@ jobs:
           managed = Path(os.environ["ZEO_WASM_TOOLCHAIN_DIR"])
           receipt = json.loads((managed / "selection.json").read_text(encoding="utf-8"))
           os.environ["ZEO_WASM_TOOLCHAIN_DIR"] = str(managed.with_name("zeo-wasi-explicit"))
-          zeo = "target/debug/zeo"
+          zeo = "target/debug/zeo.exe" if os.name == "nt" else "target/debug/zeo"
           sdk = Path(receipt["sdk"]["path"]).parent.parent
           subprocess.run([
               zeo, "setup", "wasm", "--sdk-dir", str(sdk),
@@ -118,7 +143,7 @@ jobs:
           subprocess.run([zeo, "doctor", "wasm"], check=True)
           subprocess.run([
               "cargo", "test", "--locked", "--test", "integration",
-              "wasi_cli::named_wasi_tests_run_in_separate_components_with_source_diagnostics",
+              "wasi_cli::wasi_031_command_builds_with_patched_startup",
           ], check=True)
           PY
 
