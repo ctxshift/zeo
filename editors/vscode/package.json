@@ -2,7 +2,7 @@
   "name": "zeo",
   "displayName": "Zeo",
   "description": "Syntax highlighting and editing support for the Zeo language.",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "publisher": "ctxshift",
   "license": "UNLICENSED",
   "engines": {
@@ -215,10 +215,13 @@
   "activationEvents": [
     "onLanguage:zeo"
   ],
-  "zeoServerVersion": "0.3.3",
+  "zeoServerVersion": "0.3.4",
   "zeoServerPlatforms": [
     "win32-x64",
-    "linux-x64"
+    "win32-arm64",
+    "linux-x64",
+    "linux-arm64",
+    "darwin-arm64"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
