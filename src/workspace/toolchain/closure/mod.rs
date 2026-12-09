@@ -135,7 +135,7 @@ const COMPONENT_SPECS: &[ComponentSpec] = &[
     ComponentSpec {
         name: "msvcdis140.dll",
         root: ComponentRoot::ToolBin,
-        roles: LINK | ARCHIVE,
+        roles: ALL_ROLES,
     },
     ComponentSpec {
         name: "msvcp140.dll",
@@ -599,10 +599,7 @@ fn msvc_context(
                 absent_components.push(path);
                 continue;
             }
-            return Err(format!(
-                "supported MSVC layout is incomplete: {} is missing",
-                path.display()
-            ));
+            return Err(missing_msvc_component(&path));
         }
         component_paths.push(path);
     }
@@ -613,6 +610,11 @@ fn msvc_context(
     }
     component_paths.sort();
     let components = snapshot_files(component_paths)?;
+    if let Some(path) = absent_components.first()
+        && !msvc_host_executables_are_arm64(bin, &components)
+    {
+        return Err(missing_msvc_component(path));
+    }
     let component = |role: u8| {
         components
             .iter()
@@ -738,6 +740,73 @@ fn is_native_arm64_bin(bin: &Path) -> bool {
             .and_then(Path::file_name)
             .is_some_and(|name| name.eq_ignore_ascii_case(expected))
     })
+}
+
+fn missing_msvc_component(path: &Path) -> String {
+    format!(
+        "supported MSVC layout is incomplete: {} is missing",
+        path.display()
+    )
+}
+
+fn msvc_host_executables_are_arm64(bin: &Path, components: &[FileDependency]) -> bool {
+    let Ok(bin) = std::path::absolute(bin) else {
+        return false;
+    };
+    // A junction can put an x64 toolset under the native directory name.
+    // Check the PE machine against the bytes already fingerprinted for each
+    // MSVC process so a file change cannot decouple the two observations.
+    ["cl.exe", "link.exe", "lib.exe", "mspdbsrv.exe"]
+        .into_iter()
+        .all(|name| {
+            let path = bin.join(name);
+            components
+                .iter()
+                .find(|file| file.path == path)
+                .is_some_and(|file| {
+                    std::fs::read(&path).is_ok_and(|bytes| {
+                        is_arm64_pe_executable(&bytes)
+                            && crate::fingerprint::bytes(&bytes) == file.digest
+                    })
+                })
+        })
+}
+
+fn is_arm64_pe_executable(bytes: &[u8]) -> bool {
+    const DOS_HEADER_SIZE: usize = 0x40;
+    const COFF_HEADER_SIZE: usize = 20;
+    const PE32_PLUS_FIXED_HEADER_SIZE: usize = 112;
+    const ARM64_MACHINE: u16 = 0xaa64;
+    const PE32_PLUS_MAGIC: [u8; 2] = 0x20bu16.to_le_bytes();
+    const EXECUTABLE_IMAGE: u16 = 0x0002;
+    const DLL_IMAGE: u16 = 0x2000;
+
+    let Some(dos) = bytes
+        .get(..DOS_HEADER_SIZE)
+        .filter(|header| header.starts_with(b"MZ"))
+    else {
+        return false;
+    };
+    let pe_offset = u32::from_le_bytes(dos[0x3c..].try_into().unwrap()) as usize;
+    if pe_offset < DOS_HEADER_SIZE {
+        return false;
+    }
+    let Some((coff, optional)) = bytes
+        .get(pe_offset..)
+        .and_then(|pe| pe.strip_prefix(b"PE\0\0"))
+        .and_then(|pe| pe.split_at_checked(COFF_HEADER_SIZE))
+    else {
+        return false;
+    };
+    let machine = u16::from_le_bytes(coff[..2].try_into().unwrap());
+    let optional_size = usize::from(u16::from_le_bytes(coff[16..18].try_into().unwrap()));
+    let characteristics = u16::from_le_bytes(coff[18..20].try_into().unwrap());
+    machine == ARM64_MACHINE
+        && characteristics & (EXECUTABLE_IMAGE | DLL_IMAGE) == EXECUTABLE_IMAGE
+        && optional_size >= PE32_PLUS_FIXED_HEADER_SIZE
+        && optional
+            .get(..optional_size)
+            .is_some_and(|header| header.starts_with(&PE32_PLUS_MAGIC))
 }
 
 fn recipe(

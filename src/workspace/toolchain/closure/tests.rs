@@ -481,20 +481,45 @@ fn supported_context_includes_system_and_allocator_runtime_components() {
 }
 
 #[cfg(windows)]
+fn write_msvc_tool_bin(bin: &Path, machine: u16) {
+    use super::{COMPONENT_SPECS, ComponentRoot, MSVC_UNWIND_RUNTIME};
+
+    // DOS header, PE signature, COFF header, and the PE32+ fixed header.
+    let mut image = [0; 0x40 + 4 + 20 + 112];
+    image[..2].copy_from_slice(b"MZ");
+    image[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+    image[0x40..0x44].copy_from_slice(b"PE\0\0");
+    image[0x44..0x46].copy_from_slice(&machine.to_le_bytes());
+    image[0x54..0x56].copy_from_slice(&112u16.to_le_bytes());
+    image[0x56..0x58].copy_from_slice(&2u16.to_le_bytes());
+    image[0x58..0x5a].copy_from_slice(&0x20bu16.to_le_bytes());
+
+    std::fs::create_dir_all(bin).unwrap();
+    for spec in COMPONENT_SPECS {
+        if matches!(spec.root, ComponentRoot::ToolBin) && spec.name != MSVC_UNWIND_RUNTIME {
+            let path = bin.join(spec.name);
+            let bytes = if path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+            {
+                image.as_slice()
+            } else {
+                spec.name.as_bytes()
+            };
+            std::fs::write(path, bytes).unwrap();
+        }
+    }
+}
+
+#[cfg(windows)]
 #[test]
 fn native_arm64_context_tracks_the_adjacent_unwind_runtime() {
-    use super::{COMPONENT_SPECS, ComponentRoot, msvc_context, validate_context};
+    use super::{MSVC_UNWIND_RUNTIME, msvc_context, validate_context};
 
     let tree = tree("native arm64 compiler components");
     let bin = tree.0.join("bin/HostArm64/arm64");
-    std::fs::create_dir_all(&bin).unwrap();
-    let unwind_runtime = "vcruntime140_1.dll";
-    let unwind_path = bin.join(unwind_runtime);
-    for spec in COMPONENT_SPECS {
-        if matches!(spec.root, ComponentRoot::ToolBin) && spec.name != unwind_runtime {
-            std::fs::write(bin.join(spec.name), spec.name).unwrap();
-        }
-    }
+    write_msvc_tool_bin(&bin, 0xaa64);
+    let unwind_path = bin.join(MSVC_UNWIND_RUNTIME);
     let toolchain = Toolchain::new(
         &crate::config::Profile::named("iteration").unwrap(),
         false,
@@ -531,9 +556,64 @@ fn native_arm64_context_tracks_the_adjacent_unwind_runtime() {
         msvc_context(&toolchain, &other_bin, "aarch64").unwrap_err(),
         format!(
             "supported MSVC layout is incomplete: {} is missing",
-            other_bin.join(unwind_runtime).display()
+            other_bin.join(MSVC_UNWIND_RUNTIME).display()
         )
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn native_arm64_context_rejects_x64_host_tools_through_junction() {
+    use super::{MSVC_UNWIND_RUNTIME, msvc_context};
+
+    let tree = tree("native arm64 compiler junction");
+    let bin = tree.0.join("bin/HostArm64/arm64");
+    let physical_bin = tree.0.join("bin/Hostx64/x64");
+    write_msvc_tool_bin(&physical_bin, 0x8664);
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    junction(&physical_bin, &bin);
+    let toolchain = Toolchain::new(
+        &crate::config::Profile::named("iteration").unwrap(),
+        false,
+        false,
+        crate::config::ArtifactKind::Executable,
+    )
+    .unwrap();
+    let x64_context = msvc_context(&toolchain, &bin, "aarch64");
+    let native_bin = tree.0.join("native");
+    write_msvc_tool_bin(&native_bin, 0xaa64);
+    std::fs::copy(native_bin.join("cl.exe"), physical_bin.join("cl.exe")).unwrap();
+    let mixed_context = msvc_context(&toolchain, &bin, "aarch64");
+    std::fs::remove_dir(&bin).unwrap();
+    let missing_runtime = format!(
+        "supported MSVC layout is incomplete: {} is missing",
+        bin.join(MSVC_UNWIND_RUNTIME).display()
+    );
+    assert_eq!(x64_context.unwrap_err(), missing_runtime);
+    assert_eq!(mixed_context.unwrap_err(), missing_runtime);
+}
+
+#[cfg(windows)]
+#[test]
+fn disassembler_changes_compile_link_and_archive_identities() {
+    use super::msvc_context;
+
+    let tree = tree("native arm64 disassembler");
+    let bin = tree.0.join("bin/HostArm64/arm64");
+    write_msvc_tool_bin(&bin, 0xaa64);
+    let toolchain = Toolchain::new(
+        &crate::config::Profile::named("iteration").unwrap(),
+        false,
+        false,
+        crate::config::ArtifactKind::Executable,
+    )
+    .unwrap();
+    let before = msvc_context(&toolchain, &bin, "aarch64").unwrap();
+    std::fs::write(bin.join("msvcdis140.dll"), "new disassembler").unwrap();
+    let after = msvc_context(&toolchain, &bin, "aarch64").unwrap();
+    assert_ne!(before.compile_identity(), after.compile_identity());
+    assert_ne!(before.link_identity(false), after.link_identity(false));
+    assert_ne!(before.link_identity(true), after.link_identity(true));
 }
 
 #[test]
@@ -576,22 +656,23 @@ fn archive_recipe_includes_linker_component_content() {
 }
 
 #[cfg(windows)]
+fn junction(target: &Path, link: &Path) {
+    let output = std::process::Command::new("cmd")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(windows)]
 #[test]
 fn dependency_alias_retarget_invalidates_resolution() {
-    fn junction(target: &Path, link: &Path) {
-        let output = std::process::Command::new("cmd")
-            .args(["/d", "/c", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
     let tree = tree("dependency alias");
     let component = tree.write("cl.exe", "compiler");
     let first = tree.0.join("first");
