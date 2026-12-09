@@ -1664,7 +1664,7 @@ impl Toolchain {
                 })
         {
             return self.run(response::force(
-                command,
+                &command,
                 &sidecar_path(output, "rsp"),
                 false,
             )?);

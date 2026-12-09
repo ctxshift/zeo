@@ -8,10 +8,10 @@ pub(super) fn prepare(command: Command, path: &Path, msvc: bool) -> Result<Comma
     if length < 8_000 {
         return Ok(command);
     }
-    force(command, path, msvc)
+    force(&command, path, msvc)
 }
 
-pub(super) fn force(command: Command, path: &Path, msvc: bool) -> Result<Command, String> {
+pub(super) fn force(command: &Command, path: &Path, msvc: bool) -> Result<Command, String> {
     let arguments: Vec<_> = command.get_args().collect();
     let contents = if msvc {
         msvc_arguments(&arguments)?
@@ -106,7 +106,7 @@ mod tests {
         let file = root.join("archive.rsp");
         let mut command = Command::new("ar");
         command.args(["rcs", "answer.a", "member.o"]);
-        let response = force(command, &file, false).unwrap();
+        let response = force(&command, &file, false).unwrap();
         let mut expected = OsString::from("@");
         expected.push(&file);
         assert!(response.get_args().eq([expected.as_os_str()]));
