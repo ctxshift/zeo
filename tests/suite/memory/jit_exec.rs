@@ -1,8 +1,17 @@
 use super::{MemoryExt, Workspace, common};
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[test]
-fn jit_exec_alloc_write_protect_and_invoke_x86_64_stub() {
+fn jit_exec_alloc_write_protect_and_invoke_native_stub() {
+    #[cfg(target_arch = "x86_64")]
+    let stub = [0xb8, 0x2a, 0x00, 0x00, 0x00, 0xc3]; // mov eax, 42; ret
+    #[cfg(target_arch = "aarch64")]
+    let stub = [0x40, 0x05, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6]; // mov w0, #42; ret
+    let writes: Vec<_> = stub
+        .iter()
+        .enumerate()
+        .map(|(offset, byte)| format!("intrinsic.mem.raw_write(raw, {offset}, {byte});"))
+        .collect();
     let source = r"
     fn main() -> i32 {
         match intrinsic.mem.alloc_exec(4096) {
@@ -17,12 +26,7 @@ fn jit_exec_alloc_write_protect_and_invoke_x86_64_stub() {
                     }
                     const slice = intrinsic.mem.exec_slice_mut(&mut buf);
                     const raw = intrinsic.mem.raw_slice_mut(&slice);
-                    intrinsic.mem.raw_write(raw, 0, 0xB8);
-                    intrinsic.mem.raw_write(raw, 1, 0x2A);
-                    intrinsic.mem.raw_write(raw, 2, 0x00);
-                    intrinsic.mem.raw_write(raw, 3, 0x00);
-                    intrinsic.mem.raw_write(raw, 4, 0x00);
-                    intrinsic.mem.raw_write(raw, 5, 0xC3);
+                    STUB_WRITES
                 }
                 match intrinsic.mem.protect_exec(&mut buf) {
                     Result.Ok => {}
@@ -45,10 +49,11 @@ fn jit_exec_alloc_write_protect_and_invoke_x86_64_stub() {
             }
         }
     }
-    ";
+    "
+    .replace("STUB_WRITES", &writes.join("\n"));
 
     let workspace = Workspace::new("zeo-jit-exec");
-    let emitted = workspace.emit(source);
+    let emitted = workspace.emit(&source);
     assert!(
         emitted.status.success(),
         "{}",
@@ -59,7 +64,7 @@ fn jit_exec_alloc_write_protect_and_invoke_x86_64_stub() {
         c_output.contains("(void *)"),
         "expected raw_to_callback to emit (cb_type)(void *)ptr cast:\n{c_output}"
     );
-    workspace.run_program(source);
+    workspace.run_program(&source);
 }
 
 #[test]

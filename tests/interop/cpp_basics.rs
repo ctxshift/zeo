@@ -114,6 +114,11 @@ fn infers_cpp_declarations_used_through_import_alias() {
         .output()
         .unwrap();
     if String::from_utf8_lossy(&result.stderr).contains("requires libclang") {
+        assert!(
+            std::env::var_os("ZEO_REQUIRE_LIBCLANG").is_none(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
         assert!(!result.status.success());
         return;
     }

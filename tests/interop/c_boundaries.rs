@@ -78,6 +78,11 @@ fn main() -> i32 {
 "#;
     let emitted = work.emit(source);
     if String::from_utf8_lossy(&emitted.stderr).contains("requires libclang") {
+        assert!(
+            std::env::var_os("ZEO_REQUIRE_LIBCLANG").is_none(),
+            "{}",
+            String::from_utf8_lossy(&emitted.stderr)
+        );
         assert!(!emitted.status.success());
         return;
     }

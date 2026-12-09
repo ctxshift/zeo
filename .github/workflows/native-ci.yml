@@ -1,0 +1,118 @@
+name: Native compiler tests
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'ci/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Native tests (${{ matrix.host }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: windows-x64
+            runner: windows-latest
+            rust_arch: x86_64
+          - host: windows-arm64
+            runner: windows-11-arm
+            rust_arch: aarch64
+          - host: linux-x64
+            runner: ubuntu-24.04
+            rust_arch: x86_64
+          - host: linux-arm64
+            runner: ubuntu-24.04-arm
+            rust_arch: aarch64
+          - host: macos-arm64
+            runner: macos-15
+            rust_arch: aarch64
+    env:
+      ZEO_REQUIRE_WASM_TESTS: '1'
+      ZEO_REQUIRE_LIBCLANG: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 25.6.1
+          package-manager-cache: false
+
+      - name: Set WASI tools directory
+        shell: bash
+        run: printf 'ZEO_WASM_TOOLCHAIN_DIR=%s/zeo-wasi\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Set up C and libclang (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential clang libclang-dev lld
+          libclang="$(find /usr/lib/llvm-* -name libclang.so -print -quit)"
+          test -n "$libclang"
+          printf 'LIBCLANG_PATH=%s\n' "$libclang" >> "$GITHUB_ENV"
+
+      - name: Locate libclang (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          clang="$(xcrun --find clang)"
+          libdir="${clang%/bin/clang}/lib"
+          test -f "$libdir/libclang.dylib"
+          printf 'LIBCLANG_PATH=%s\n' "$libdir" >> "$GITHUB_ENV"
+
+      - name: Locate libclang (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $llvm = Join-Path $env:ProgramFiles 'LLVM/bin'
+          if (!(Test-Path (Join-Path $llvm 'libclang.dll'))) {
+            throw 'Native LLVM libclang is required for the interop tests'
+          }
+          "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
+
+      - name: Install and validate pinned WASI tools
+        shell: bash
+        run: |
+          rustc -vV | grep '^host: ${{ matrix.rust_arch }}-'
+          cargo build --locked --bin zeo
+          target/debug/zeo setup wasm
+          target/debug/zeo doctor wasm
+          python=python3
+          if [[ "${{ runner.os }}" == "Windows" ]]; then python=python; fi
+          "$python" -c 'import json, os; from pathlib import Path; receipt = Path(os.environ["ZEO_WASM_TOOLCHAIN_DIR"]) / "selection.json"; print("WASM_CLANG=" + json.loads(receipt.read_text(encoding="utf-8"))["sdk"]["path"])' >> "$GITHUB_ENV"
+
+      - name: Run compiler, interop, and runtime suites (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: cargo test --locked
+
+      - name: Run compiler, interop, and runtime suites (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\scripts\with-msvc.ps1 cargo test --locked
+
+      - name: Run the independent frontend Wasm linker probe
+        shell: bash
+        run: cargo test --locked -p zeo-build --test independent_frontend -- --ignored
+
+      - name: Build and test the native editor package
+        working-directory: editors/vscode
+        shell: bash
+        run: |
+          npm ci
+          npm run package
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        with:
+          name: editor-${{ matrix.host }}
+          path: editors/vscode/dist/*.vsix
+          if-no-files-found: error
