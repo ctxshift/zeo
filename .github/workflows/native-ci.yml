@@ -79,6 +79,10 @@ jobs:
           }
           "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
 
+      - name: Prepare the pinned LZ4 editor fixture
+        shell: pwsh
+        run: ./examples/lz4-inspector/prepare.ps1
+
       - name: Install and validate pinned WASI tools
         shell: bash
         run: |

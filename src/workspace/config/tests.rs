@@ -79,6 +79,11 @@ include-dirs = ['include/base', 'include/windows']
 sources = ['src/windows.c']
 defines = { HOST = '1', EMPTY = '' }
 
+[c.windows-arm64]
+include-dirs = ['include/base', 'include/windows-arm64']
+sources = ['src/windows-arm64.c']
+defines = { HOST = '5', EMPTY = '' }
+
 [c.linux-x64]
 include-dirs = ['include/base', 'include/linux']
 sources = ['src/linux.c']
@@ -101,6 +106,7 @@ defines = { HOST = '4', EMPTY = '' }
     assert_eq!(options.defines["BASE"], "1");
     let host = match native_host() {
         Some("windows-x64") => Some(("windows", "1")),
+        Some("windows-arm64") => Some(("windows-arm64", "5")),
         Some("linux-x64") => Some(("linux", "2")),
         Some("linux-arm64") => Some(("linux-arm64", "3")),
         Some("macos-arm64") => Some(("macos-arm64", "4")),

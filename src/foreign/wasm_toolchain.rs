@@ -786,7 +786,10 @@ mod tests {
             let Err(message) = host_for(arch, os) else {
                 panic!("unexpected support for {arch}-{os}");
             };
-            assert!(message.contains("Windows and Linux x64 and arm64"), "{message}");
+            assert!(
+                message.contains("Windows and Linux x64 and arm64"),
+                "{message}"
+            );
         }
     }
 }
