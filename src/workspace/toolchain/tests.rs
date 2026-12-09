@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::{ArtifactKind, Profile};
+use std::ffi::OsStr;
 
 #[test]
 fn external_c_language_flags_apply_to_compile_and_dependency_commands() {
