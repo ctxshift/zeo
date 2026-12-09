@@ -45,7 +45,8 @@ const settings={'telemetry.telemetryLevel':'off','update.mode':'none','extension
 if (process.env.ZEO_SMOKE_LIBCLANG_PATH) settings['zeo.libclangPath']=process.env.ZEO_SMOKE_LIBCLANG_PATH;
 await writeFile(path.join(user,'User','settings.json'),JSON.stringify(settings));
 const cliArg = process.argv.indexOf('--cli');
-const cli = cliArg >= 0 ? path.resolve(process.argv[cliArg+1]) : path.join(path.dirname(executable),'resources','app','out','cli.js');
+const resources = process.platform === 'darwin' ? '../Resources' : 'resources';
+const cli = cliArg >= 0 ? path.resolve(process.argv[cliArg+1]) : path.join(path.dirname(executable),resources,'app','out','cli.js');
 const install = spawnSync(executable,[cli,'--user-data-dir',user,'--extensions-dir',extensions,'--install-extension',path.resolve(`dist/zeo-${process.platform}-${process.arch}.vsix`),'--force'],{stdio:'inherit',windowsHide:true,env:{...process.env,ELECTRON_RUN_AS_NODE:'1'}});
 if (install.status !== 0) throw new Error('Could not install packaged extension into isolated profile.');
 const emptyPath=path.join(directory,'empty-path');

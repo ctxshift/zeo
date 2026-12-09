@@ -58,7 +58,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential clang libclang-dev lld
+          sudo apt-get install -y --no-install-recommends build-essential clang libclang-dev lld xvfb xauth
           libclang="$(find /usr/lib/llvm-* -name libclang.so -print -quit)"
           test -n "$libclang"
           printf 'LIBCLANG_PATH=%s\n' "$libclang" >> "$GITHUB_ENV"
@@ -80,13 +80,13 @@ jobs:
         run: |
           $arch = '${{ matrix.rust_arch }}'
           $sha256 = @{
-            aarch64 = '5a1b014065e0828786d503de408bff6c0ee57d4e7ad70086e57fa729e14bb76c'
-            x86_64 = 'ceaee048142fece144752c6f6431cb0905a7a6160f78ab8cf5cf0b6216f99418'
+            aarch64 = '9703cceafb5a0efd6c8720c9b6d35a0d0858079cd2175229e7fa4b922f3d8822'
+            x86_64 = '8fb91cdc44fcbbdcf6b3ffd0a1f9859abd14a3c3aae4423c2b6d4a4f90bf0095'
           }
           $version = '23.1.2'
           $name = "clang+llvm-$version-$arch-pc-windows-msvc"
-          $archive = Join-Path $env:RUNNER_TEMP "$name.tar.zst"
-          curl.exe --fail --location --retry 3 --output $archive "https://github.com/llvm/llvm-project/releases/download/llvmorg-$version/$name.tar.zst"
+          $archive = Join-Path $env:RUNNER_TEMP "$name.tar.xz"
+          curl.exe --fail --location --retry 3 --output $archive "https://github.com/llvm/llvm-project/releases/download/llvmorg-$version/$name.tar.xz"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $sha256[$arch]) {
             throw 'LLVM archive SHA-256 mismatch'
@@ -173,6 +173,17 @@ jobs:
         run: |
           npm ci
           npm run package
+
+      - name: Install and activate the packaged extension
+        working-directory: editors/vscode
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            xvfb-run -a npm run test:smoke
+          else
+            npm run test:smoke
+          fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         with:
