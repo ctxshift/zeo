@@ -639,7 +639,9 @@ fn c_import_list_completes_header_declarations() {
             client.notify("textDocument/didChange", json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":source}]}));
         }
         let diagnostics = client.diagnostics(&uri, version);
-        if diagnostics.to_string().contains("requires libclang") {
+        if std::env::var_os("ZEO_REQUIRE_LIBCLANG").is_none()
+            && diagnostics.to_string().contains("requires libclang")
+        {
             client.shutdown();
             return;
         }

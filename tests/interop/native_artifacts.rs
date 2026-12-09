@@ -1013,7 +1013,9 @@ root-module = 'app'
         .arg(&manifest)
         .output()
         .unwrap();
-    if String::from_utf8_lossy(&check.stderr).contains("requires libclang") {
+    if std::env::var_os("ZEO_REQUIRE_LIBCLANG").is_none()
+        && String::from_utf8_lossy(&check.stderr).contains("requires libclang")
+    {
         return;
     }
     success(&check);
