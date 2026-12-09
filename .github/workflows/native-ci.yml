@@ -90,6 +90,34 @@ jobs:
           if [[ "${{ runner.os }}" == "Windows" ]]; then python=python; fi
           "$python" -c 'import json, os; from pathlib import Path; receipt = Path(os.environ["ZEO_WASM_TOOLCHAIN_DIR"]) / "selection.json"; print("WASM_CLANG=" + json.loads(receipt.read_text(encoding="utf-8"))["sdk"]["path"])' >> "$GITHUB_ENV"
 
+      - name: Validate explicit WASI setup (Linux Arm64)
+        if: matrix.host == 'linux-arm64'
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          managed = Path(os.environ["ZEO_WASM_TOOLCHAIN_DIR"])
+          receipt = json.loads((managed / "selection.json").read_text(encoding="utf-8"))
+          os.environ["ZEO_WASM_TOOLCHAIN_DIR"] = str(managed.with_name("zeo-wasi-explicit"))
+          zeo = "target/debug/zeo"
+          sdk = Path(receipt["sdk"]["path"]).parent.parent
+          subprocess.run([
+              zeo, "setup", "wasm", "--sdk-dir", str(sdk),
+              "--runtime", receipt["runtime"]["path"],
+              "--validator", receipt["validator"]["path"],
+              "--bindgen", receipt["bindgen"]["path"],
+          ], check=True)
+          subprocess.run([zeo, "doctor", "wasm"], check=True)
+          subprocess.run([
+              "cargo", "test", "--locked", "--test", "integration",
+              "wasi_cli::named_wasi_tests_run_in_separate_components_with_source_diagnostics",
+          ], check=True)
+          PY
+
       - name: Run compiler, interop, and runtime suites (Unix)
         if: runner.os != 'Windows'
         shell: bash
@@ -99,6 +127,12 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: .\scripts\with-msvc.ps1 cargo test --locked
+
+      - name: Verify strict floating point with Clang (Linux Arm64)
+        if: matrix.host == 'linux-arm64'
+        env:
+          CC: clang
+        run: cargo test --locked --test integration floats_conversions
 
       - name: Run the independent frontend Wasm linker probe
         shell: bash

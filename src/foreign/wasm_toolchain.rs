@@ -747,28 +747,46 @@ mod tests {
     use super::host_for;
 
     #[test]
-    fn linux_arm64_selects_preview_3_assets() {
-        let host = host_for("aarch64", "linux").unwrap();
-        assert_eq!(host.platform, "aarch64-linux");
-        let filenames = [
-            ("wasi-sdk-34.0-arm64-linux.tar.gz", "clang"),
-            ("wasmtime-v49.0.1-aarch64-linux.tar.xz", "wasmtime"),
-            ("wasm-tools-1.259.0-aarch64-linux.tar.gz", "wasm-tools"),
-            ("wit-bindgen-0.62.0-aarch64-linux.tar.gz", "wit-bindgen"),
+    fn arm64_hosts_select_preview_3_assets() {
+        let cases = [
+            (
+                "linux",
+                "aarch64-linux",
+                [
+                    ("wasi-sdk-34.0-arm64-linux.tar.gz", "clang"),
+                    ("wasmtime-v49.0.1-aarch64-linux.tar.xz", "wasmtime"),
+                    ("wasm-tools-1.259.0-aarch64-linux.tar.gz", "wasm-tools"),
+                    ("wit-bindgen-0.62.0-aarch64-linux.tar.gz", "wit-bindgen"),
+                ],
+            ),
+            (
+                "windows",
+                "aarch64-windows",
+                [
+                    ("wasi-sdk-34.0-arm64-windows.tar.gz", "clang.exe"),
+                    ("wasmtime-v49.0.1-aarch64-windows.zip", "wasmtime.exe"),
+                    ("wasm-tools-1.259.0-aarch64-windows.zip", "wasm-tools.exe"),
+                    ("wit-bindgen-0.62.0-aarch64-windows.zip", "wit-bindgen.exe"),
+                ],
+            ),
         ];
-        for (asset, (archive, executable)) in host.assets.iter().zip(filenames) {
-            assert_eq!(asset.url.rsplit('/').next(), Some(archive));
-            assert_eq!(asset.executable, executable);
+        for (os, platform, filenames) in cases {
+            let host = host_for("aarch64", os).unwrap();
+            assert_eq!(host.platform, platform);
+            for (asset, (archive, executable)) in host.assets.iter().zip(filenames) {
+                assert_eq!(asset.url.rsplit('/').next(), Some(archive));
+                assert_eq!(asset.executable, executable);
+            }
         }
     }
 
     #[test]
     fn unsupported_hosts_fail_with_supported_platforms() {
-        for (arch, os) in [("aarch64", "windows"), ("riscv64", "linux")] {
+        for (arch, os) in [("x86_64", "macos"), ("riscv64", "linux")] {
             let Err(message) = host_for(arch, os) else {
                 panic!("unexpected support for {arch}-{os}");
             };
-            assert!(message.contains("Linux arm64"), "{message}");
+            assert!(message.contains("Windows and Linux x64 and arm64"), "{message}");
         }
     }
 }
