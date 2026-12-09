@@ -599,7 +599,7 @@ pub fn emit(
         )
         .expect("checked frame, inlined, and referenced symbols");
         crate::metrics::count("c_units_emitted", 1);
-        let mut emitter = Emitter { output: String::from("#if !defined(_WIN32) && !defined(__wasm__)\n#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n#ifndef _DEFAULT_SOURCE\n#define _DEFAULT_SOURCE\n#endif\n#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)\n#define _DARWIN_C_SOURCE\n#endif\n#endif\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n#if defined(__wasm__) && !defined(__wasi__)\n#define memmove __builtin_memmove\n#define memcpy __builtin_memcpy\n#define memset __builtin_memset\n#define memcmp __builtin_memcmp\n#define strlen __builtin_strlen\n#else\n#include <string.h>\n#endif\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, mapping: String::new(), runtime_checks, float_mode, strict_float_boundaries, program_uses_heap_text, inlined_callees: std::collections::BTreeSet::new(), task_state: None, threaded_dispatch: Vec::new(), inner_loop_depth: 0 };
+        let mut emitter = Emitter { output: String::from("#if !defined(_WIN32) && !defined(__wasm__)\n#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n#ifndef _DEFAULT_SOURCE\n#define _DEFAULT_SOURCE\n#endif\n#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)\n#define _DARWIN_C_SOURCE\n#endif\n#endif\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n#if defined(__wasm__) && !defined(__wasi__)\n#define memmove __builtin_memmove\n#define memcpy __builtin_memcpy\n#define memset __builtin_memset\n#define memcmp __builtin_memcmp\n#define strlen __builtin_strlen\n#else\n#include <string.h>\n#endif\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, current_function: None, mapping: String::new(), runtime_checks, float_mode, strict_float_boundaries, program_uses_heap_text, inlined_callees: std::collections::BTreeSet::new(), task_state: None, threaded_dispatch: Vec::new(), inner_loop_depth: 0 };
         emitter.output.push_str(&crate::arithmetic::integer::helpers(runtime_checks));
         if features.pointer_sentinel {
             emitter.line("ZEO_MAYBE_UNUSED static inline void zeo_callback_from_address(void *out, uintptr_t address) { void *raw = (void *)address; memcpy(out, &raw, sizeof(raw)); }");
@@ -667,7 +667,7 @@ pub fn emit(
         if features.text { emitter.output.push_str(include_str!("../runtime/text.c")); }
         if features.text_heap { emitter.output.push_str(include_str!("../runtime/text_heap.c")); }
         if features.musttail {
-            emitter.line("#if defined(__has_attribute)\n#if __has_attribute(musttail)\n#define ZEO_MUSTTAIL __attribute__((musttail))\n#else\n#define ZEO_MUSTTAIL\n#endif\n#else\n#define ZEO_MUSTTAIL\n#endif");
+            emitter.line("#if defined(__has_attribute)\n#if __has_attribute(musttail)\n#define ZEO_HAS_MUSTTAIL 1\n#endif\n#endif\n#ifdef ZEO_HAS_MUSTTAIL\n#define ZEO_MUSTTAIL __attribute__((musttail))\n#else\n#define ZEO_MUSTTAIL\n#endif");
         }
         emitter.task_definitions(&features, &frames).map_err(|id| project.sources[program.functions[id].file].diagnostic(crate::syntax::Diagnostic::new(program.functions[id].offset,"recursive caller-owned async frames require an explicit indirection and are not supported")))?;
         let shared = project.kind == crate::config::ArtifactKind::SharedLibrary
@@ -922,6 +922,7 @@ pub(crate) fn emit_type_definitions(
     tasks::expand_frames(&mut features, program, &task_frames);
     let mut emitter = Emitter {
         program,
+        current_function: None,
         output: String::new(),
         next: 0,
         mapping: String::new(),

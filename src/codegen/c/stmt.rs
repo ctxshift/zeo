@@ -1,4 +1,4 @@
-use super::{E, Emitter, Expression, S, Type, c_type};
+use super::{E, Emitter, Expression, Function, S, Type, c_type};
 use crate::codegen::dispatch::jump_table_plan;
 
 #[derive(Clone)]
@@ -89,9 +89,11 @@ fn statements_always_exit(body: &[S]) -> bool {
     false
 }
 
-impl Emitter<'_> {
-    pub(super) fn function_body(&mut self, function: &crate::check::Function) {
+impl<'a> Emitter<'a> {
+    pub(super) fn function_body(&mut self, function: &'a Function) {
+        self.current_function = Some(function);
         self.statements(&function.body);
+        self.current_function = None;
         if function.result != Type::Void && !matches!(function.body.last(), Some(S::Return { .. }))
         {
             // The Zeo checker proves the function returns, including exhaustive matches
@@ -143,6 +145,71 @@ impl Emitter<'_> {
         }
     }
 
+    fn tail_return(&mut self, value: &Expression) {
+        let (arguments, needs_float_restore) = match &value.kind {
+            E::Call(id, arguments) => (
+                arguments,
+                self.strict_float_boundaries
+                    && self.program.functions[*id].boundary
+                        == Some(crate::syntax::Boundary::Import),
+            ),
+            E::CallbackCall { arguments, .. } => (arguments, self.strict_float_boundaries),
+            _ => unreachable!("tail return requires a direct or callback call"),
+        };
+        let caller = self
+            .current_function
+            .expect("tail return in a function body");
+        // Checked arguments have the callee's declared parameter types. Compare
+        // their C representations because Zeo integer widths can share storage.
+        let compatible_parameters = caller.parameters.len() == arguments.len()
+            && caller
+                .parameters
+                .iter()
+                .zip(arguments)
+                .all(|((_, ty), arg)| *ty == arg.ty || c_type(*ty) == c_type(arg.ty));
+        if needs_float_restore || !compatible_parameters {
+            let result = self.expression(value);
+            self.finish_task_or_return(&result);
+            return;
+        }
+
+        let callee = match &value.kind {
+            E::Call(id, _) => self.program.functions[*id].symbol.clone(),
+            E::CallbackCall { callee, .. } => {
+                let expression = self.expression(callee);
+                self.temporary(callee.ty, &expression)
+            }
+            _ => unreachable!("tail return requires a direct or callback call"),
+        };
+        let values: Vec<_> = arguments
+            .iter()
+            .map(|argument| {
+                let expression = self.expression(argument);
+                self.temporary(argument.ty, &expression)
+            })
+            .collect();
+        if matches!(value.kind, E::CallbackCall { .. }) {
+            self.line(&format!(
+                "if ({callee} == NULL) zeo_null_callback_failure();"
+            ));
+        }
+        let call = format!("{callee}({})", values.join(", "));
+        if value.ty == Type::Void {
+            self.line("#ifdef ZEO_HAS_MUSTTAIL");
+            // The attribute requires return-with-expression even for void calls.
+            self.line("#pragma GCC diagnostic push");
+            self.line("#pragma GCC diagnostic ignored \"-Wpedantic\"");
+            self.line(&format!("ZEO_MUSTTAIL return {call};"));
+            self.line("#pragma GCC diagnostic pop");
+            self.line("#else");
+            self.line(&format!("{call};"));
+            self.line("return;");
+            self.line("#endif");
+        } else {
+            self.line(&format!("ZEO_MUSTTAIL return {call};"));
+        }
+    }
+
     pub(super) fn statements(&mut self, statements: &[S]) {
         for statement in statements {
             match statement {
@@ -157,71 +224,11 @@ impl Emitter<'_> {
                     tail: true,
                 } => {
                     debug_assert!(cleanup.normal.is_empty() && cleanup.error.is_empty());
-                    let Some(value) = value else {
-                        unreachable!("tail return requires a call expression");
-                    };
-                    let (call, needs_float_restore) = match &value.kind {
-                        E::Call(id, arguments) => {
-                            let restore = self.strict_float_boundaries
-                                && self.program.functions[*id].boundary
-                                    == Some(crate::syntax::Boundary::Import);
-                            let mut values = Vec::new();
-                            for argument in arguments {
-                                let arg = self.expression(argument);
-                                values.push(self.temporary(argument.ty, &arg));
-                            }
-                            (
-                                format!(
-                                    "{}({})",
-                                    self.program.functions[*id].symbol,
-                                    values.join(", ")
-                                ),
-                                restore,
-                            )
-                        }
-                        E::CallbackCall { callee, arguments } => {
-                            let callee_expr = self.expression(callee);
-                            let callee_temp = self.temporary(callee.ty, &callee_expr);
-                            let mut values = Vec::new();
-                            for argument in arguments {
-                                let arg = self.expression(argument);
-                                values.push(self.temporary(argument.ty, &arg));
-                            }
-                            self.line(&format!(
-                                "if ({callee_temp} == NULL) zeo_null_callback_failure();"
-                            ));
-                            (
-                                format!("{callee_temp}({})", values.join(", ")),
-                                self.strict_float_boundaries,
-                            )
-                        }
-                        _ => unreachable!("tail return requires a direct or callback call"),
-                    };
-                    if needs_float_restore {
-                        if value.ty == Type::Void {
-                            self.line(&format!("{call};"));
-                            self.line("zeo_float_environment();");
-                            self.line("return;");
-                        } else {
-                            let result = self.temporary(value.ty, &call);
-                            self.line("zeo_float_environment();");
-                            self.line(&format!("return {result};"));
-                        }
-                    } else if value.ty == Type::Void {
-                        self.line("#if defined(__has_attribute)");
-                        self.line("#if __has_attribute(musttail)");
-                        self.line(&format!("__attribute__((musttail)) return {call};"));
-                        self.line("#else");
-                        self.line(&format!("{call};"));
-                        self.line("return;");
-                        self.line("#endif");
-                        self.line("#else");
-                        self.line(&format!("{call};"));
-                        self.line("return;");
-                        self.line("#endif");
-                    } else {
-                        self.line(&format!("ZEO_MUSTTAIL return {call};"));
-                    }
+                    self.tail_return(
+                        value
+                            .as_ref()
+                            .expect("tail return requires a call expression"),
+                    );
                 }
                 S::Return {
                     value,

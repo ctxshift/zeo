@@ -28,6 +28,7 @@ use types::{c_type, signature};
 
 struct Emitter<'a> {
     program: &'a Program,
+    current_function: Option<&'a Function>,
     output: String,
     next: usize,
     mapping: String,

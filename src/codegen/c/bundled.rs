@@ -79,6 +79,7 @@ impl Helper {
         }
         let mut emitter = Emitter {
             program: &program,
+            current_function: None,
             output: format!(
                 "static inline {} {}({}) {{\n{}",
                 c_type(function.result),

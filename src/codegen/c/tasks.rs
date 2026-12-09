@@ -46,6 +46,7 @@ pub(super) fn frames(
                 .collect();
             let mut emitter = Emitter {
                 program,
+                current_function: None,
                 output: String::new(),
                 next: 0,
                 mapping: String::new(),

@@ -23,7 +23,8 @@ bootstrap supports:
 - Initialized `const` and `var` locals, optional type annotations, assignment to
   mutable locals, and nested lexical scopes. Duplicate names in one scope fail;
   a nested scope can shadow an outer binding.
-- Explicit `return`, `tail return` (guaranteed tail-call lowering for direct calls), `if` / `else if` / `else` and `comptime if` (as statements or value-producing expressions, with untaken `comptime if` branches skipped during checking), `while`, `for i in start..end` exclusive range loops, optional `'label:` loop labels with `break 'label` / `continue 'label`, and `dispatch match` for direct-threaded computed-goto (`while` + `dispatch match`) and jump-table dispatch loops (spans up to 1024, or 4096 when dense).
+- Explicit `return`, `tail return`, `if` / `else if` / `else` and `comptime if` (as statements or value-producing expressions, with untaken `comptime if` branches skipped during checking), `while`, `for i in start..end` exclusive range loops, optional `'label:` loop labels with `break 'label` / `continue 'label`, and `dispatch match` for direct-threaded computed-goto (`while` + `dispatch match`) and jump-table dispatch loops (spans up to 1024, or 4096 when dense).
+  In native C builds, `tail return` guarantees tail-call lowering for direct or callback calls with matching C signatures when the compiler supports `musttail` and the call needs no floating-point environment restoration. Other calls use ordinary return semantics.
 - Boolean literals, `!`, short-circuit `&&` / `||`, and same-type equality.
   integers also support `<`, `<=`, `>`, and `>=`; comparisons cannot chain.
 - Checked `+ - * / %`, runtime negation, `~ & | ^`, `<< >>` on integers, and

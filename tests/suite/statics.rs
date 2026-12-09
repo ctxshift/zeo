@@ -257,6 +257,14 @@ fn static_callback_dispatch_tables_and_tail_return_compile_and_run() {
             tail return op_add(x);
         }
 
+        fn forward(x: i32) -> i32 {
+            tail return BIG_TABLE[255](x);
+        }
+
+        fn adapt(enabled: bool) -> i32 {
+            tail return op_nop(if enabled { 2 } else { 0 });
+        }
+
         fn nop_void() -> void { return; }
         fn tail_void() -> void { tail return nop_void(); }
 
@@ -266,9 +274,9 @@ fn static_callback_dispatch_tables_and_tail_return_compile_and_run() {
             const local_table: [Callback<i32, i32>; 2] = [op_add, op_nop];
             const a = step(0, 5);
             const b = step(tail, a);
-            const c = BIG_TABLE[255](b);
+            const c = forward(b);
             const d = local_table[1](c);
-            return finish(d) + 2;
+            return finish(d) + adapt(true);
         }
     ";
     workspace.run(source);
@@ -282,7 +290,7 @@ fn static_callback_dispatch_tables_and_tail_return_compile_and_run() {
     assert!(!c.contains("constructor"), "{c}");
     assert!(c.contains("__has_attribute(musttail)"), "{c}");
     assert!(c.contains("__attribute__((musttail))"), "{c}");
-    assert!(c.contains("ZEO_MUSTTAIL return"), "{c}");
+    assert_eq!(c.matches("ZEO_MUSTTAIL return").count(), 3, "{c}");
 }
 
 #[test]
