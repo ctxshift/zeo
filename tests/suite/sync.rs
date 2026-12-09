@@ -459,6 +459,7 @@ fn rwlock_typed_guards_and_send_sync_permissions() {
             intrinsic.sync.read_unlock(&bare);
             if !intrinsic.sync.try_write_lock(&bare) { return 4; }
             if intrinsic.sync.try_read_lock(&bare) { return 5; }
+            if intrinsic.sync.try_write_lock(&bare) { return 8; }
             intrinsic.sync.write_unlock(&bare);
 
             const rw: RwLock<i32> = intrinsic.sync.rwlock(10);

@@ -271,11 +271,14 @@ static inline zeo_rwlock zeo_rwlock_init(void) {
 static inline void zeo_rwlock_read_lock(const zeo_rwlock *r) {
     if (pthread_rwlock_rdlock(r->lock) != 0) abort();
 }
-static inline bool zeo_rwlock_try_read_lock(const zeo_rwlock *r) {
-    int rc = pthread_rwlock_tryrdlock(r->lock);
+static inline bool zeo_rwlock_try_acquired(int rc) {
     if (rc == 0) return true;
-    if (rc == EBUSY) return false;
+    // Darwin reports EDEADLK when the calling thread already holds the write lock.
+    if (rc == EBUSY || rc == EDEADLK) return false;
     abort();
+}
+static inline bool zeo_rwlock_try_read_lock(const zeo_rwlock *r) {
+    return zeo_rwlock_try_acquired(pthread_rwlock_tryrdlock(r->lock));
 }
 static inline void zeo_rwlock_read_unlock(const zeo_rwlock *r) {
     if (pthread_rwlock_unlock(r->lock) != 0) abort();
@@ -284,10 +287,7 @@ static inline void zeo_rwlock_write_lock(const zeo_rwlock *r) {
     if (pthread_rwlock_wrlock(r->lock) != 0) abort();
 }
 static inline bool zeo_rwlock_try_write_lock(const zeo_rwlock *r) {
-    int rc = pthread_rwlock_trywrlock(r->lock);
-    if (rc == 0) return true;
-    if (rc == EBUSY) return false;
-    abort();
+    return zeo_rwlock_try_acquired(pthread_rwlock_trywrlock(r->lock));
 }
 static inline void zeo_rwlock_write_unlock(const zeo_rwlock *r) {
     if (pthread_rwlock_unlock(r->lock) != 0) abort();
