@@ -163,6 +163,12 @@ jobs:
           CC: clang
         run: cargo test --locked --test integration floats_conversions
 
+      - name: Verify the system ar override (macOS)
+        if: runner.os == 'macOS'
+        env:
+          AR: /usr/bin/ar
+        run: cargo test --locked --lib links_argument_lists_larger_than_windows_process_limits
+
       - name: Run the independent frontend Wasm linker probe
         shell: bash
         run: cargo test --locked -p zeo-build --test independent_frontend -- --ignored

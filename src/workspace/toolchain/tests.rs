@@ -2,6 +2,40 @@ use super::*;
 use crate::config::{ArtifactKind, Profile};
 use std::ffi::OsStr;
 
+fn test_clang_tool(name: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(output) = Command::new("xcrun").arg("--find").arg(name).output()
+            && output.status.success()
+        {
+            return Some(PathBuf::from(
+                String::from_utf8_lossy(&output.stdout).trim(),
+            ));
+        }
+    }
+    #[cfg(windows)]
+    {
+        let from_libclang = std::env::var_os("LIBCLANG_PATH")
+            .map(PathBuf::from)
+            .and_then(|path| {
+                if path.is_dir() {
+                    Some(path)
+                } else {
+                    path.parent().map(Path::to_path_buf)
+                }
+            })
+            .map(|dir| dir.join(name));
+        let default = Path::new(r"C:\Program Files\LLVM\bin").join(name);
+        if let Some(path) = from_libclang.filter(|path| path.is_file()) {
+            return Some(path);
+        }
+        if default.is_file() {
+            return Some(default);
+        }
+    }
+    super::resolve(OsStr::new(name))
+}
+
 #[test]
 fn external_c_language_flags_apply_to_compile_and_dependency_commands() {
     let mut toolchain = Toolchain::new(
@@ -144,6 +178,30 @@ fn links_argument_lists_larger_than_windows_process_limits() {
             assert!(library.metadata().unwrap().len() > 0);
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn archives_an_object_whose_path_contains_a_line_break() {
+    let root = std::env::temp_dir().join(format!("zeo archive line break {}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let _cleanup = crate::Scratch(root.clone());
+    let source = root.join("answer.c");
+    let object = root.join("answer\npart.o");
+    let library = root.join("libanswer.a");
+    std::fs::write(&source, "int answer(void) { return 42; }\n").unwrap();
+    let toolchain = Toolchain::new(
+        &Profile::named("iteration").unwrap(),
+        false,
+        false,
+        ArtifactKind::StaticLibrary,
+    )
+    .unwrap();
+    toolchain.compile(&source, &object, None).unwrap();
+    toolchain
+        .link(&[object], &library, &root.join("unused.pdb"), None)
+        .unwrap();
+    assert!(library.metadata().unwrap().len() > 0);
 }
 
 #[cfg(windows)]
@@ -763,10 +821,7 @@ fn depfile_toolchains_compile_parallel_and_reuse_validated_objects() {
     #[cfg(windows)]
     {
         for name in ["clang.exe", "clang-cl.exe"] {
-            let bundled = Path::new(r"C:\Program Files\LLVM\bin").join(name);
-            if let Some(path) =
-                super::resolve(OsStr::new(name)).or_else(|| bundled.is_file().then_some(bundled))
-            {
+            if let Some(path) = test_clang_tool(name) {
                 compilers.push(path);
             }
         }
@@ -777,7 +832,7 @@ fn depfile_toolchains_compile_parallel_and_reuse_validated_objects() {
         if let Some(resolved) = super::resolve(default_cc.as_os_str()) {
             compilers.push(resolved);
         }
-        if let Some(clang) = super::resolve(OsStr::new("clang"))
+        if let Some(clang) = test_clang_tool("clang")
             && !compilers.contains(&clang)
         {
             compilers.push(clang);
@@ -1020,14 +1075,8 @@ fn probed_driver_kind_and_static_library_effective_lto() {
     use crate::config::LtoMode;
     use zeo_build::native::DriverKind;
 
-    let default_clang = if cfg!(windows) {
-        PathBuf::from(r"C:\Program Files\LLVM\bin\clang.exe")
-    } else {
-        PathBuf::from("/usr/bin/clang")
-    };
-    if let Some(clang) = super::resolve(OsStr::new("clang"))
-        .or_else(|| default_clang.is_file().then_some(default_clang))
-    {
+    let clang_name = if cfg!(windows) { "clang.exe" } else { "clang" };
+    if let Some(clang) = test_clang_tool(clang_name) {
         let root = std::env::temp_dir().join(format!(
             "zeo probe driver {} {:?}",
             std::process::id(),

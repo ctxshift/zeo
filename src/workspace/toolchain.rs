@@ -1366,6 +1366,15 @@ impl Toolchain {
             if cfg!(target_os = "macos")
                 && std::env::var_os("AR").is_none_or(|value| value.is_empty())
             {
+                let mut command = Command::new("/usr/bin/libtool");
+                command.args(["-static", "-o"]).arg(executable);
+                if objects
+                    .iter()
+                    .any(|object| object.as_os_str().as_encoded_bytes().contains(&b'\n'))
+                {
+                    command.args(objects);
+                    return self.run(command).map(|_| None);
+                }
                 let filelist = executable.with_extension("filelist");
                 let mut contents = Vec::new();
                 for object in objects {
@@ -1375,12 +1384,7 @@ impl Toolchain {
                 std::fs::write(&filelist, contents).map_err(|error| {
                     format!("native archive file list '{}': {error}", filelist.display())
                 })?;
-                let mut command = Command::new("/usr/bin/libtool");
-                command
-                    .args(["-static", "-o"])
-                    .arg(executable)
-                    .arg("-filelist")
-                    .arg(&filelist);
+                command.arg("-filelist").arg(&filelist);
                 let result = self.run(command);
                 let _ = std::fs::remove_file(filelist);
                 return result.map(|_| None);
@@ -1392,6 +1396,9 @@ impl Toolchain {
                 command.arg("rcs").arg(executable);
             }
             command.args(objects);
+            if cfg!(target_os = "macos") {
+                return self.run(command).map(|_| None);
+            }
             self.run(response::prepare(
                 command,
                 &executable.with_extension("rsp"),
