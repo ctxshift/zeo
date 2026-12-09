@@ -180,6 +180,70 @@ fn links_argument_lists_larger_than_windows_process_limits() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn archive_uses_the_exec_limit_before_changing_argument_format() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    const CHILD: &str = "ZEO_TEST_ARCHIVE_ARG_LIMIT";
+    if std::env::var_os(CHILD).is_none() {
+        let root =
+            std::env::temp_dir().join(format!("zeo archiver exec limit {}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let _cleanup = crate::Scratch(root.clone());
+        let padding = "x".repeat(130_400);
+        let result = Command::new("/bin/sh")
+            .args(["-c", "ulimit -s 1024; exec \"$@\"", "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "workspace::toolchain::tests::archive_uses_the_exec_limit_before_changing_argument_format",
+            ])
+            .current_dir(&root)
+            .env_clear()
+            .env(CHILD, "1")
+            .env("PATH", "/usr/bin:/bin")
+            .env("ZEO_TEST_PADDING_A", &padding)
+            .env("ZEO_TEST_PADDING_B", &padding)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert!(root.join("verified").is_file());
+        return;
+    }
+
+    let toolchain = Toolchain::new(
+        &Profile::named("iteration").unwrap(),
+        false,
+        false,
+        ArtifactKind::StaticLibrary,
+    )
+    .unwrap();
+    std::fs::write("pad.o", "archive fixture\n").unwrap();
+    std::fs::write(
+        "rcs-only",
+        "#!/bin/sh\n[ \"$1\" = rcs ] || exit 47\nexec ar \"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions("rcs-only", std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // The mostly-full environment still leaves enough space for this direct
+    // invocation. The wrapper deliberately refuses response and batching modes.
+    for (archiver, library, count) in [("./rcs-only", "wrapper.a", 17), ("ar", "response.a", 360)] {
+        let objects = vec![PathBuf::from("pad.o"); count];
+        toolchain
+            .archive_macos(&objects, Path::new(library), Some(OsStr::new(archiver)))
+            .unwrap();
+        let list = Command::new("ar").args(["t", library]).output().unwrap();
+        assert!(list.status.success(), "{list:?}");
+        assert_eq!(
+            String::from_utf8(list.stdout).unwrap().lines().count(),
+            count
+        );
+    }
+    std::fs::write("verified", "").unwrap();
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn archives_an_object_whose_path_contains_a_line_break() {
