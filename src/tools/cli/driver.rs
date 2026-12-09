@@ -1089,22 +1089,36 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
 }
 
 fn c_link_failure(project: &project::Project, error: String) -> diagnostics::Failure {
-    if ![
-        "LNK2019",
-        "LNK2001",
-        "undefined reference",
-        "undefined symbol",
-    ]
-    .iter()
-    .any(|marker| error.contains(marker))
+    let darwin = error.contains("Undefined symbols for architecture ");
+    if !darwin
+        && ![
+            "LNK2019",
+            "LNK2001",
+            "undefined reference",
+            "undefined symbol",
+        ]
+        .iter()
+        .any(|marker| error.contains(marker))
     {
         return error.into();
     }
+    let missing_symbol = |name: &str| {
+        if darwin {
+            error.lines().any(|line| {
+                line.trim_start()
+                    .strip_prefix("\"_")
+                    .and_then(|line| line.strip_suffix("\", referenced from:"))
+                    == Some(name)
+            })
+        } else {
+            error.contains(name)
+        }
+    };
     for source in &project.sources {
         if let Some(function) = source.unit.functions.iter().find(|function| {
             function.boundary == Some(crate::syntax::Boundary::Import)
                 && source.editable
-                && error.contains(function.link_name.as_deref().unwrap_or(&function.name.text))
+                && missing_symbol(function.link_name.as_deref().unwrap_or(&function.name.text))
         }) {
             return source.diagnostic(
                 diagnostics::Diagnostic::new(
@@ -1121,7 +1135,7 @@ fn c_link_failure(project: &project::Project, error: String) -> diagnostics::Fai
             .c_imports
             .iter()
             .flat_map(|import| &import.selections)
-            .find(|selection| error.contains(&selection.name.text))
+            .find(|selection| missing_symbol(&selection.name.text))
         {
             return source.diagnostic(
                 diagnostics::Diagnostic::new(
