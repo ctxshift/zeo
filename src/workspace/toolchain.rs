@@ -1363,6 +1363,28 @@ impl Toolchain {
         let _phase = crate::metrics::phase("native_link");
         crate::metrics::count("links", 1);
         if self.kind == crate::config::ArtifactKind::StaticLibrary {
+            if cfg!(target_os = "macos")
+                && std::env::var_os("AR").is_none_or(|value| value.is_empty())
+            {
+                let filelist = executable.with_extension("filelist");
+                let mut contents = Vec::new();
+                for object in objects {
+                    contents.extend_from_slice(object.as_os_str().as_encoded_bytes());
+                    contents.push(b'\n');
+                }
+                std::fs::write(&filelist, contents).map_err(|error| {
+                    format!("native archive file list '{}': {error}", filelist.display())
+                })?;
+                let mut command = Command::new("/usr/bin/libtool");
+                command
+                    .args(["-static", "-o"])
+                    .arg(executable)
+                    .arg("-filelist")
+                    .arg(&filelist);
+                let result = self.run(command);
+                let _ = std::fs::remove_file(filelist);
+                return result.map(|_| None);
+            }
             let mut command = Command::new(self.resolve_archiver());
             if self.msvc {
                 command.arg("/NOLOGO").arg(path_option("/OUT:", executable));

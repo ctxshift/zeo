@@ -290,6 +290,26 @@ pub(crate) fn inspect_import(
     arguments: &[String],
     cache_root: Option<&Path>,
 ) -> Result<CachedDeclarations, String> {
+    #[cfg(target_os = "macos")]
+    let sdk_arguments;
+    #[cfg(target_os = "macos")]
+    let arguments = if arguments.iter().any(|arg| {
+        arg.starts_with("-isysroot")
+            || arg.starts_with("--sysroot")
+            || arg.starts_with("--target")
+            || arg == "-target"
+    }) {
+        arguments
+    } else if let Some(sdk) = macos_sdk() {
+        sdk_arguments = arguments
+            .iter()
+            .cloned()
+            .chain(["-isysroot".into(), sdk])
+            .collect::<Vec<_>>();
+        &sdk_arguments
+    } else {
+        arguments
+    };
     let _guard = IMPORT_CACHE_LOCK
         .lock()
         .map_err(|error| error.to_string())?;
@@ -402,6 +422,28 @@ pub(crate) fn inspect_import(
         identity,
         exception_origins,
     })
+}
+
+#[cfg(target_os = "macos")]
+fn macos_sdk() -> Option<String> {
+    static DEFAULT_SDK: OnceLock<Option<String>> = OnceLock::new();
+    std::env::var("SDKROOT")
+        .ok()
+        .filter(|path| Path::new(path).join("usr/include").is_dir())
+        .or_else(|| {
+            DEFAULT_SDK
+                .get_or_init(|| {
+                    let output = std::process::Command::new("xcrun")
+                        .args(["--sdk", "macosx", "--show-sdk-path"])
+                        .output()
+                        .ok()?;
+                    let path = String::from_utf8(output.stdout).ok()?;
+                    let path = path.trim();
+                    (output.status.success() && Path::new(path).join("usr/include").is_dir())
+                        .then(|| path.to_owned())
+                })
+                .clone()
+        })
 }
 
 fn remember_inspection(
