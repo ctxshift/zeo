@@ -28,8 +28,8 @@ registry override.
 ## Toolchain setup
 
 `zeo check` applies 32-bit pointer and no-shared-atomics target semantics.
-On Windows x64, Linux x64, or macOS arm64, run `zeo setup wasm` once to
-download the pinned WASI SDK 34.0, Wasmtime 49.0.1,
+The toolchain supports Windows x64, Linux x64, Linux arm64, and macOS arm64.
+Run `zeo setup wasm` once to download the pinned WASI SDK 34.0, Wasmtime 49.0.1,
 wasm-tools 1.259.0, and wit-bindgen 0.62.0 releases. The installer checks each
 archive's size and SHA-256 before extraction and records the installed compiler,
 component linker, runtime, validator, binding generator, and Preview 3 sysroot

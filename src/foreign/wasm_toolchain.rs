@@ -23,8 +23,7 @@ struct Asset {
     executable: &'static str,
 }
 
-#[cfg(all(target_arch = "x86_64", windows))]
-const ASSETS: &[Asset] = &[
+const WINDOWS_X64_ASSETS: &[Asset; 4] = &[
     Asset {
         name: "wasi-sdk-34.0",
         url: "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-windows.tar.gz",
@@ -55,8 +54,7 @@ const ASSETS: &[Asset] = &[
     },
 ];
 
-#[cfg(all(target_arch = "aarch64", windows))]
-const ASSETS: &[Asset] = &[
+const WINDOWS_ARM64_ASSETS: &[Asset; 4] = &[
     Asset {
         name: "wasi-sdk-34.0",
         url: "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-arm64-windows.tar.gz",
@@ -87,8 +85,7 @@ const ASSETS: &[Asset] = &[
     },
 ];
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-const ASSETS: &[Asset] = &[
+const LINUX_X64_ASSETS: &[Asset; 4] = &[
     Asset {
         name: "wasi-sdk-34.0",
         url: "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz",
@@ -119,8 +116,38 @@ const ASSETS: &[Asset] = &[
     },
 ];
 
-#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-const ASSETS: &[Asset] = &[
+const LINUX_ARM64_ASSETS: &[Asset; 4] = &[
+    Asset {
+        name: "wasi-sdk-34.0",
+        url: "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-arm64-linux.tar.gz",
+        sha256: "f7e243dff54d60bcc576e94d6166b69f410f2500ae4a9ceef34315be10e77971",
+        bytes: 192_255_247,
+        executable: "clang",
+    },
+    Asset {
+        name: "wasmtime-49.0.1",
+        url: "https://github.com/bytecodealliance/wasmtime/releases/download/v49.0.1/wasmtime-v49.0.1-aarch64-linux.tar.xz",
+        sha256: "7607529c40fed69c0f5d2a6fafa8c560b9e3c18ded31d8f1b13098afe49b7480",
+        bytes: 10_974_932,
+        executable: "wasmtime",
+    },
+    Asset {
+        name: "wasm-tools-1.259.0",
+        url: "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.259.0/wasm-tools-1.259.0-aarch64-linux.tar.gz",
+        sha256: "9e1644f3841f2b783dd8af82de054667388e46689806fba4909ed45f3182800f",
+        bytes: 5_948_610,
+        executable: "wasm-tools",
+    },
+    Asset {
+        name: "wit-bindgen-0.62.0",
+        url: "https://github.com/bytecodealliance/wit-bindgen/releases/download/v0.62.0/wit-bindgen-0.62.0-aarch64-linux.tar.gz",
+        sha256: "16829d8e4b81ef381c7007ad94d2b14c365360d0024cdfb5a34e5fbd4d8f1d89",
+        bytes: 6_060_434,
+        executable: "wit-bindgen",
+    },
+];
+
+const MACOS_ARM64_ASSETS: &[Asset; 4] = &[
     Asset {
         name: "wasi-sdk-34.0",
         url: "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-arm64-macos.tar.gz",
@@ -150,12 +177,6 @@ const ASSETS: &[Asset] = &[
         executable: "wit-bindgen",
     },
 ];
-
-#[cfg(not(any(
-    all(target_arch = "x86_64", any(windows, target_os = "linux")),
-    all(target_arch = "aarch64", any(windows, target_os = "macos"))
-)))]
-const ASSETS: &[Asset] = &[];
 
 pub(crate) use zeo_build::Compiler as Tool;
 
@@ -231,18 +252,29 @@ impl Selection {
     }
 }
 
-fn platform() -> Result<&'static str, String> {
-    if cfg!(all(target_arch = "x86_64", windows)) {
-        Ok("x86_64-windows")
-    } else if cfg!(all(target_arch = "aarch64", windows)) {
-        Ok("aarch64-windows")
-    } else if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
-        Ok("x86_64-linux")
-    } else if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
-        Ok("aarch64-macos")
-    } else {
-        Err("WASI setup supports Windows x64 and arm64, Linux x64, and macOS arm64".into())
-    }
+struct Host {
+    platform: &'static str,
+    assets: &'static [Asset; 4],
+}
+
+fn host_for(arch: &str, os: &str) -> Result<Host, String> {
+    let (platform, assets) = match (arch, os) {
+        ("aarch64", "windows") => ("aarch64-windows", WINDOWS_ARM64_ASSETS),
+        ("x86_64", "windows") => ("x86_64-windows", WINDOWS_X64_ASSETS),
+        ("x86_64", "linux") => ("x86_64-linux", LINUX_X64_ASSETS),
+        ("aarch64", "linux") => ("aarch64-linux", LINUX_ARM64_ASSETS),
+        ("aarch64", "macos") => ("aarch64-macos", MACOS_ARM64_ASSETS),
+        _ => {
+            return Err(
+                "WASI setup supports Windows and Linux x64 and arm64, and macOS arm64".into(),
+            );
+        }
+    };
+    Ok(Host { platform, assets })
+}
+
+fn host() -> Result<Host, String> {
+    host_for(std::env::consts::ARCH, std::env::consts::OS)
 }
 
 fn root() -> Result<PathBuf, String> {
@@ -427,7 +459,7 @@ fn validate_tool(name: &str, item: &Tool) -> Result<(), String> {
 }
 
 fn validate_freestanding(selection: &Selection) -> Result<(), String> {
-    if selection.schema != 3 || selection.platform != platform()? {
+    if selection.schema != 3 || selection.platform != host()?.platform {
         return Err(
             "WASI toolchain receipt has a different schema or host platform; run `zeo setup wasm`"
                 .into(),
@@ -442,7 +474,8 @@ fn validate_freestanding(selection: &Selection) -> Result<(), String> {
 }
 
 fn validate(selection: &Selection) -> Result<(), String> {
-    if selection.schema != 3 || selection.platform != platform()? {
+    let host = host()?;
+    if selection.schema != 3 || selection.platform != host.platform {
         return Err(
             "WASI toolchain receipt has a different schema or host platform; run `zeo setup wasm`"
                 .into(),
@@ -475,12 +508,13 @@ fn validate(selection: &Selection) -> Result<(), String> {
         return Err("WASI runtime or validator version differs from the tested releases".into());
     }
     if selection.source == "managed" {
+        let &[sdk, runtime, validator, bindgen] = host.assets;
         for (name, item, asset) in [
-            ("SDK", &selection.sdk, ASSETS[0]),
-            ("component linker", &selection.linker, ASSETS[0]),
-            ("Wasmtime", &selection.runtime, ASSETS[1]),
-            ("wasm-tools", &selection.validator, ASSETS[2]),
-            ("wit-bindgen", &selection.bindgen, ASSETS[3]),
+            ("SDK", &selection.sdk, sdk),
+            ("component linker", &selection.linker, sdk),
+            ("Wasmtime", &selection.runtime, runtime),
+            ("wasm-tools", &selection.validator, validator),
+            ("wit-bindgen", &selection.bindgen, bindgen),
         ] {
             if item.archive_sha256.as_deref() != Some(asset.sha256) {
                 return Err(format!(
@@ -514,7 +548,7 @@ pub(crate) fn selected() -> Result<Selection, String> {
 // the core linker installed. Verify the compiler against its receipt on use.
 pub(crate) fn direct_compiler() -> Result<Tool, String> {
     let selection = read_selection()?;
-    if selection.schema != 3 || selection.platform != platform()? {
+    if selection.schema != 3 || selection.platform != host()?.platform {
         return Err(
             "WASI toolchain receipt has a different schema or host platform; run `zeo setup wasm`"
                 .into(),
@@ -541,7 +575,7 @@ fn write_selection(selection: &Selection) -> Result<(), String> {
     fs::rename(&temporary, directory.join("selection.json")).map_err(|e| e.to_string())
 }
 
-fn managed_setup() -> Result<Selection, String> {
+fn managed_setup(host: &Host) -> Result<Selection, String> {
     let directory = root()?;
     if directory.join("selection.json").is_file() {
         match selected() {
@@ -558,7 +592,7 @@ fn managed_setup() -> Result<Selection, String> {
     fs::create_dir_all(&installation).map_err(|e| e.to_string())?;
     let staging = crate::Scratch(installation.clone());
     let mut tools = Vec::new();
-    for &asset in ASSETS {
+    for &asset in host.assets {
         let install = installation.join(asset.name);
         let executable = {
             let archive = installation.join(format!("{}.download", asset.name));
@@ -592,7 +626,7 @@ fn managed_setup() -> Result<Selection, String> {
     let sysroot_files = sdk_files(&sysroot)?;
     let selection = Selection {
         schema: 3,
-        platform: platform()?.into(),
+        platform: host.platform.into(),
         sdk,
         linker,
         runtime: tools.remove(0),
@@ -608,7 +642,7 @@ fn managed_setup() -> Result<Selection, String> {
     Ok(selection)
 }
 
-fn system_setup(args: &[OsString]) -> Result<Selection, String> {
+fn system_setup(host: &Host, args: &[OsString]) -> Result<Selection, String> {
     let mut sdk = None;
     let mut runtime = None;
     let mut validator = None;
@@ -632,7 +666,7 @@ fn system_setup(args: &[OsString]) -> Result<Selection, String> {
         index += 2;
     }
     let sdk = sdk.ok_or("system override needs --sdk-dir DIR")?;
-    let executable = find_file(&sdk, ASSETS[0].executable)?;
+    let executable = find_file(&sdk, host.assets[0].executable)?;
     let sdk = tool(&executable, None)?;
     let runtime = tool(
         &runtime.ok_or("system override needs --runtime FILE")?,
@@ -659,7 +693,7 @@ fn system_setup(args: &[OsString]) -> Result<Selection, String> {
     let sysroot_files = sdk_files(&sysroot)?;
     let selection = Selection {
         schema: 3,
-        platform: platform()?.into(),
+        platform: host.platform.into(),
         sdk,
         linker,
         runtime,
@@ -678,13 +712,13 @@ pub(crate) fn run(command: &str, args: &[OsString]) -> Result<(), String> {
     if args.first().is_none_or(|arg| arg != "wasm") {
         return Err(format!("usage: zeo {command} wasm"));
     }
-    platform()?;
+    let host = host()?;
     let selection = match command {
         "setup" => {
             if args.len() == 1 {
-                managed_setup()?
+                managed_setup(&host)?
             } else {
-                system_setup(&args[1..])?
+                system_setup(&host, &args[1..])?
             }
         }
         "doctor" if args.len() == 1 => selected()?,
@@ -706,4 +740,35 @@ pub(crate) fn run(command: &str, args: &[OsString]) -> Result<(), String> {
     println!("  sysroot: {}", selection.sysroot.display());
     println!("  receipt: {}", root()?.join("selection.json").display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::host_for;
+
+    #[test]
+    fn linux_arm64_selects_preview_3_assets() {
+        let host = host_for("aarch64", "linux").unwrap();
+        assert_eq!(host.platform, "aarch64-linux");
+        let filenames = [
+            ("wasi-sdk-34.0-arm64-linux.tar.gz", "clang"),
+            ("wasmtime-v49.0.1-aarch64-linux.tar.xz", "wasmtime"),
+            ("wasm-tools-1.259.0-aarch64-linux.tar.gz", "wasm-tools"),
+            ("wit-bindgen-0.62.0-aarch64-linux.tar.gz", "wit-bindgen"),
+        ];
+        for (asset, (archive, executable)) in host.assets.iter().zip(filenames) {
+            assert_eq!(asset.url.rsplit('/').next(), Some(archive));
+            assert_eq!(asset.executable, executable);
+        }
+    }
+
+    #[test]
+    fn unsupported_hosts_fail_with_supported_platforms() {
+        for (arch, os) in [("aarch64", "windows"), ("riscv64", "linux")] {
+            let Err(message) = host_for(arch, os) else {
+                panic!("unexpected support for {arch}-{os}");
+            };
+            assert!(message.contains("Linux arm64"), "{message}");
+        }
+    }
 }
