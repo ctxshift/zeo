@@ -20,6 +20,12 @@ The Windows launcher uses Ubuntu by default. Set `ZEO_WSL_DISTRO` to choose anot
 
 Use `mise run fmt` to format Rust and `mise run clippy` to lint it. For native commands that need the configured C compiler environment, use `mise run toolchain -- COMMAND ...`. For repeated direct compiler invocations, see [current-shell setup](cli-and-packages.md#quick-compile-and-run).
 
+## Native CI
+
+The [native compiler workflow](../.github/workflows/native-ci.yml) tests Windows and Linux on x64 and Arm64, and macOS on Arm64. It runs the compiler, C/C++ interop, native runtime and WASI suites, then installs and activates the host-specific VS Code extension. Linux Arm64 also runs the floating-point suite with Clang.
+
+Dispatch the [release workflow](../.github/workflows/release.yml) from a CI branch to build and verify release archives. Version-tagged runs publish the verified archives to GitHub Releases.
+
 ## Hosted release check
 
 After the pinned packages are published and before releasing the hosted template,
