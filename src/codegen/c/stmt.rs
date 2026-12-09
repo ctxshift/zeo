@@ -77,33 +77,27 @@ fn preamble_is_threadable(preamble: &[S]) -> bool {
     count_threadable_stmts(preamble, &mut total)
 }
 
-fn statements_always_exit(body: &[S]) -> bool {
-    for stmt in body {
-        match stmt {
-            S::Return { .. } | S::Break(_) | S::Continue(_) => return true,
-            S::Block(inner) if statements_always_exit(inner) => return true,
-            S::If(_, yes, no) if statements_always_exit(yes) && statements_always_exit(no) => {
-                return true;
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
 impl<'a> Emitter<'a> {
     pub(super) fn function_body(&mut self, function: &'a Function) {
         self.current_function = Some(function);
         self.statements(&function.body);
         self.current_function = None;
-        if function.result != Type::Void && !matches!(function.body.last(), Some(S::Return { .. }))
+        if function.result != Type::Void
+            && !matches!(
+                S::reachable_prefix(&function.body).last(),
+                Some(S::Return { .. })
+            )
         {
             // The Zeo checker proves the function returns, including exhaustive matches
             // lowered to separate C conditions that a C compiler may see as falling through.
-            self.line(
-                "#if defined(__GNUC__) || defined(__clang__)\n__builtin_unreachable();\n#elif defined(_MSC_VER)\n__assume(0);\n#endif",
-            );
+            self.unreachable();
         }
+    }
+
+    fn unreachable(&mut self) {
+        self.line(
+            "#if defined(__GNUC__) || defined(__clang__)\n__builtin_unreachable();\n#elif defined(_MSC_VER)\n__assume(0);\n#endif",
+        );
     }
 
     pub(super) fn storage(&mut self, ty: Type) -> String {
@@ -212,7 +206,7 @@ impl<'a> Emitter<'a> {
     }
 
     pub(super) fn statements(&mut self, statements: &[S]) {
-        for statement in statements {
+        for statement in S::reachable_prefix(statements) {
             match statement {
                 S::Local(id, value) => {
                     let expression = self.expression(value);
@@ -284,7 +278,12 @@ impl<'a> Emitter<'a> {
                     condition,
                     body,
                 } => {
-                    if self.try_threaded_dispatch_while(*id, *targeted, condition, body) {
+                    if self.try_threaded_dispatch_while(
+                        *id,
+                        *targeted,
+                        condition,
+                        S::reachable_prefix(body),
+                    ) {
                         continue;
                     }
                     self.line("for (;;) {");
@@ -423,17 +422,25 @@ impl<'a> Emitter<'a> {
                     if !result.is_empty() {
                         self.line(&format!("(void)({result});"));
                     }
+                    if value.diverges() {
+                        self.unreachable();
+                    }
                 }
                 S::Match {
-                    dispatch: true,
+                    dispatch,
+                    diverges,
                     value,
                     arms,
-                } => self.dispatch_match(value, arms),
-                S::Match {
-                    dispatch: false,
-                    value,
-                    arms,
-                } => self.emit_match(value, arms, None),
+                } => {
+                    if *dispatch {
+                        self.dispatch_match(value, arms);
+                    } else {
+                        self.emit_match(value, arms, None);
+                    }
+                    if *diverges {
+                        self.unreachable();
+                    }
+                }
             }
         }
     }
@@ -563,6 +570,7 @@ impl<'a> Emitter<'a> {
                 dispatch: true,
                 value,
                 arms,
+                ..
             },
             preamble,
         )) = body.split_last()
@@ -708,7 +716,7 @@ impl<'a> Emitter<'a> {
             }
             self.statements(&arm.body);
             self.line("}");
-            if statements_always_exit(&arm.body) {
+            if S::sequence_exits(&arm.body) {
                 self.line("#if !(defined(__GNUC__) || defined(__clang__))");
                 self.line("break;");
                 self.line("#endif");

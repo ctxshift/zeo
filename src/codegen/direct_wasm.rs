@@ -121,27 +121,10 @@ impl Literals {
     }
 }
 
-pub(crate) fn emit(
-    program: &Program,
-    runtime_checks: bool,
-    platform: Platform,
-) -> Result<Vec<u8>, String> {
-    encode(
-        program,
-        runtime_checks,
-        Arch::for_platform(platform)?,
-        false,
-        None,
-        None,
-    )
-}
-
 pub(crate) fn emit_playground(program: &Program) -> Result<Vec<u8>, String> {
     const MEMORY_LIMIT_PAGES: u64 = 512; // 32 MiB
     encode(
-        program,
-        true,
-        Arch::Wasm32,
+        LoweredProgram::lower(program, Arch::Wasm32, true, OutputKind::Module)?,
         false,
         None,
         Some(MEMORY_LIMIT_PAGES),
@@ -154,104 +137,158 @@ pub(crate) struct LinkedObject {
     pub options: zeo_build::LinkOptions,
 }
 
-#[cfg(feature = "host")]
-pub(crate) fn emit_object(
-    program: &Program,
-    runtime_checks: bool,
-    platform: Platform,
-) -> Result<LinkedObject, String> {
-    emit_object_with_table(program, runtime_checks, platform, false)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutputKind {
+    Module,
+    Object,
 }
 
-#[cfg(feature = "host")]
-pub(crate) fn emit_object_with_table(
-    program: &Program,
-    runtime_checks: bool,
-    platform: Platform,
-    table64: bool,
-) -> Result<LinkedObject, String> {
-    let mut options = zeo_build::LinkOptions::default();
-    let bytes = encode(
-        program,
-        runtime_checks,
-        Arch::for_platform(platform)?,
-        table64,
-        Some(&mut options),
-        None,
-    )?;
-    Ok(LinkedObject { bytes, options })
+/// Reachable Wasm bodies and the imports and other module resources they reference.
+pub(crate) struct LoweredProgram<'a> {
+    program: &'a Program,
+    arch: Arch,
+    literals: Literals,
+    reachable: BTreeSet<usize>,
+    bodies: BTreeMap<usize, Body>,
+    helpers: BTreeSet<u32>,
+    table_functions: BTreeSet<usize>,
+    callback_types: BTreeSet<crate::aggregate::Key>,
+    static_ids: BTreeSet<usize>,
+}
+
+impl<'a> LoweredProgram<'a> {
+    /// Lower a checked artifact for its selected freestanding Wasm target.
+    #[cfg(feature = "host")]
+    pub(crate) fn for_target(
+        program: &'a Program,
+        platform: Platform,
+        runtime_checks: bool,
+        kind: OutputKind,
+    ) -> Result<Self, String> {
+        Self::lower(program, Arch::for_platform(platform)?, runtime_checks, kind)
+    }
+
+    /// Return the checked source file for each import the encoder will emit.
+    #[cfg(feature = "host")]
+    pub(crate) fn import_files(&self) -> impl Iterator<Item = usize> + '_ {
+        self.reachable.iter().filter_map(|&id| {
+            let function = &self.program.functions[id];
+            (function.boundary == Some(Boundary::Import)).then_some(function.file)
+        })
+    }
+
+    #[cfg(feature = "host")]
+    pub(crate) fn emit_module(self) -> Result<Vec<u8>, String> {
+        encode(self, false, None, None)
+    }
+
+    #[cfg(feature = "host")]
+    pub(crate) fn emit_object(self, table64: bool) -> Result<LinkedObject, String> {
+        let mut options = zeo_build::LinkOptions::default();
+        let bytes = encode(self, table64, Some(&mut options), None)?;
+        Ok(LinkedObject { bytes, options })
+    }
+
+    fn lower(
+        program: &'a Program,
+        arch: Arch,
+        runtime_checks: bool,
+        kind: OutputKind,
+    ) -> Result<Self, String> {
+        let mut pending: Vec<_> = program
+            .functions
+            .iter()
+            .enumerate()
+            .filter_map(|(id, f)| (f.boundary == Some(Boundary::Export)).then_some(id))
+            .collect();
+        let mut literals = Literals::default();
+        let mut reachable = BTreeSet::new();
+        let mut bodies = BTreeMap::new();
+        let mut helpers = BTreeSet::new();
+        let mut table_functions = BTreeSet::new();
+        let mut callback_types = BTreeSet::new();
+        let mut static_ids = BTreeSet::new();
+        let inlining = lower::Inlining::analyze(&program.functions);
+        while let Some(id) = pending.pop() {
+            if !reachable.insert(id) {
+                continue;
+            }
+            let f = &program.functions[id];
+            if f.task.is_some() {
+                return Err("direct-wasm does not support tasks".into());
+            }
+            if f.boundary != Some(Boundary::Import) {
+                let body = Body::lower(
+                    id,
+                    program,
+                    &inlining,
+                    arch,
+                    &mut literals,
+                    runtime_checks,
+                    kind == OutputKind::Object,
+                )
+                .map_err(|e| format!("{e} in {}", f.symbol))?;
+                pending.extend(body.instructions.iter().filter_map(|i| match i {
+                    I::Call(
+                        target
+                        @ (HEAP_ALLOC | HEAP_FREE | HEAP_RESIZE_IN_PLACE | FMA_F32 | FMA_F64),
+                    ) => {
+                        helpers.insert(*target);
+                        None
+                    }
+                    I::Call(target) => Some(*target as usize),
+                    _ => None,
+                }));
+                for reference in body.relocs.values() {
+                    match *reference {
+                        RelocRef::FuncPtr(target) => {
+                            table_functions.insert(target);
+                            pending.push(target);
+                        }
+                        RelocRef::Callback(ty) => {
+                            callback_types.insert(ty);
+                        }
+                        RelocRef::Static(id) => {
+                            static_ids.insert(id);
+                        }
+                        RelocRef::Literal(_) => {}
+                    }
+                }
+                bodies.insert(id, body);
+            }
+        }
+        Ok(Self {
+            program,
+            arch,
+            literals,
+            reachable,
+            bodies,
+            helpers,
+            table_functions,
+            callback_types,
+            static_ids,
+        })
+    }
 }
 
 fn encode(
-    program: &Program,
-    runtime_checks: bool,
-    arch: Arch,
+    lowered: LoweredProgram<'_>,
     table64: bool,
     mut options: Option<&mut zeo_build::LinkOptions>,
     maximum_memory_pages: Option<u64>,
 ) -> Result<Vec<u8>, String> {
+    let LoweredProgram {
+        program,
+        arch,
+        literals,
+        reachable,
+        mut bodies,
+        mut helpers,
+        table_functions,
+        callback_types,
+        static_ids,
+    } = lowered;
     let mut object = options.is_some().then(object::Metadata::default);
-    let mut pending: Vec<_> = program
-        .functions
-        .iter()
-        .enumerate()
-        .filter_map(|(id, f)| (f.boundary == Some(Boundary::Export)).then_some(id))
-        .collect();
-    let mut literals = Literals::default();
-    let mut reachable = BTreeSet::new();
-    let mut bodies = BTreeMap::new();
-    let mut helpers = BTreeSet::new();
-    let mut table_functions = BTreeSet::new();
-    let mut callback_types = BTreeSet::new();
-    let mut static_ids = BTreeSet::new();
-    let inlining = lower::Inlining::analyze(&program.functions);
-    while let Some(id) = pending.pop() {
-        if !reachable.insert(id) {
-            continue;
-        }
-        let f = &program.functions[id];
-        if f.task.is_some() {
-            return Err("direct-wasm does not support tasks".into());
-        }
-        if f.boundary != Some(Boundary::Import) {
-            let body = Body::lower(
-                id,
-                program,
-                &inlining,
-                arch,
-                &mut literals,
-                runtime_checks,
-                object.is_some(),
-            )
-            .map_err(|e| format!("{e} in {}", f.symbol))?;
-            pending.extend(body.instructions.iter().filter_map(|i| match i {
-                I::Call(
-                    target @ (HEAP_ALLOC | HEAP_FREE | HEAP_RESIZE_IN_PLACE | FMA_F32 | FMA_F64),
-                ) => {
-                    helpers.insert(*target);
-                    None
-                }
-                I::Call(target) => Some(*target as usize),
-                _ => None,
-            }));
-            for reference in body.relocs.values() {
-                match *reference {
-                    RelocRef::FuncPtr(target) => {
-                        table_functions.insert(target);
-                        pending.push(target);
-                    }
-                    RelocRef::Callback(ty) => {
-                        callback_types.insert(ty);
-                    }
-                    RelocRef::Static(id) => {
-                        static_ids.insert(id);
-                    }
-                    RelocRef::Literal(_) => {}
-                }
-            }
-            bodies.insert(id, body);
-        }
-    }
     let mut ordered: Vec<_> = reachable.into_iter().collect();
     ordered.sort_by_key(|&id| program.functions[id].boundary != Some(Boundary::Import));
     let mut types = Signatures::default();

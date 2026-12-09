@@ -17,6 +17,7 @@ pub(super) fn without_reference(mut expression: &Expression) -> &Expression {
 }
 
 pub(super) fn statements(body: &[S], visit: &mut impl FnMut(&Expression, Use)) -> usize {
+    let body = S::reachable_prefix(body);
     let mut size = body.len();
     for stmt in body {
         size += match stmt {

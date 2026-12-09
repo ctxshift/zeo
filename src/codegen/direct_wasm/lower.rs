@@ -162,7 +162,7 @@ impl Lowerer<'_> {
     }
 
     fn statements(&mut self, stmts: &[S]) -> Result<(), String> {
-        for stmt in stmts {
+        for stmt in S::reachable_prefix(stmts) {
             match stmt {
                 S::Block(stmts) => self.statements(stmts)?,
                 S::Return {
@@ -289,13 +289,15 @@ impl Lowerer<'_> {
                     value,
                     arms,
                     dispatch: true,
-                } => self.dispatch_match(value, arms)?,
+                    diverges,
+                } => self.dispatch_match(value, arms, *diverges)?,
                 S::Match {
                     value,
                     arms,
                     dispatch: false,
+                    diverges,
                 } => {
-                    self.match_value(value, arms, Type::Void, false)?;
+                    self.match_value(value, arms, Type::Void, *diverges)?;
                 }
                 _ => return Err("direct-wasm does not support this statement or cleanup".into()),
             }

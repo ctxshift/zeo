@@ -1,10 +1,11 @@
 //! Adapt checked Zeo compilation inputs to the independent Wasm build SDK.
+use crate::codegen::direct_wasm::LoweredProgram;
 use crate::{cache, config, packages, wasm_toolchain};
 use std::path::Path;
 use zeo_build::{NativeSource, WasmBuild};
 
 pub(crate) fn build_direct_mixed(
-    program: &crate::check::Program,
+    program: LoweredProgram<'_>,
     platform: config::Platform,
     native: &[packages::NativeSource],
     output: &Path,
@@ -25,12 +26,7 @@ pub(crate) fn build_direct_mixed(
             .split_once("clang version ")
             .and_then(|(_, version)| version.split('.').next()?.parse::<u32>().ok())
             .is_some_and(|major| major >= 19);
-    let object = crate::codegen::direct_wasm::emit_object_with_table(
-        program,
-        profile.runtime_checks,
-        platform,
-        table64,
-    )?;
+    let object = program.emit_object(table64)?;
     let linker = compiler
         .path
         .with_file_name(format!("wasm-ld{}", std::env::consts::EXE_SUFFIX));

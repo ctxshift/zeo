@@ -632,21 +632,43 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         .map(|prepared| &prepared.project)
         .or(plain_project.as_ref())
         .unwrap();
-    if let Some((graph, target)) = freestanding_graph {
-        native_sources = graph.freestanding_native_sources(target, project, &program)?;
-    }
     if direct_wasm {
+        use crate::codegen::direct_wasm::{LoweredProgram, OutputKind};
+
         let _phase = metrics::phase("emit_direct_wasm");
         let platform = project.settings.platform;
+        let kind = if emit_object {
+            OutputKind::Object
+        } else {
+            OutputKind::Module
+        };
+        let lowered = LoweredProgram::for_target(&program, platform, profile.runtime_checks, kind)?;
+        if let Some((graph, target)) = &freestanding_graph {
+            native_sources =
+                graph.freestanding_native_sources(target, project, lowered.import_files())?;
+        }
         if emit_object && !native_sources.is_empty() {
             return Err("--emit-object does not support native sources (wasi-sources)".into());
         }
         let bytes = if emit_object {
-            crate::codegen::direct_wasm::emit_object(&program, profile.runtime_checks, platform)?
-                .bytes
+            lowered.emit_object(false)?.bytes
         } else if !native_sources.is_empty() {
-            wasm_backend::build_direct_mixed(
+            // Relocatable output uses Wasm atomics. Confirm package selection
+            // against that lowering if its imports differ.
+            let object = LoweredProgram::for_target(
                 &program,
+                platform,
+                profile.runtime_checks,
+                OutputKind::Object,
+            )?;
+            if let Some((graph, target)) = &freestanding_graph
+                && !lowered.import_files().eq(object.import_files())
+            {
+                native_sources =
+                    graph.freestanding_native_sources(target, project, object.import_files())?;
+            }
+            wasm_backend::build_direct_mixed(
+                object,
                 platform,
                 &native_sources,
                 output,
@@ -655,13 +677,20 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             )?;
             return Ok(());
         } else {
-            crate::codegen::direct_wasm::emit(&program, profile.runtime_checks, platform)?
+            lowered.emit_module()?
         };
         if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         cache::publish(output, &bytes)?;
         return Ok(());
+    }
+    if let Some((graph, target)) = freestanding_graph {
+        native_sources = graph.freestanding_native_sources(
+            target,
+            project,
+            c::freestanding_import_files(&program),
+        )?;
     }
     let adapters = component_preparation
         .as_ref()

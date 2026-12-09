@@ -203,6 +203,46 @@ impl Features {
     }
 }
 
+/// Find the source files that own C imports referenced by a freestanding artifact.
+pub(crate) fn freestanding_import_files(program: &Program) -> Vec<usize> {
+    use crate::syntax::Boundary;
+
+    // Clang gives ordinary Wasm definitions hidden visibility. The freestanding
+    // link keeps the C exports, and the generated executable or harness enters
+    // through its checked entry functions.
+    let mut pending: Vec<_> = program
+        .functions
+        .iter()
+        .enumerate()
+        .filter_map(|(id, function)| (function.boundary == Some(Boundary::Export)).then_some(id))
+        .chain(program.main)
+        .chain(program.test_cases.iter().copied())
+        .collect();
+    let mut seen = vec![false; program.functions.len()];
+    let mut files = Vec::new();
+    while let Some(id) = pending.pop() {
+        if std::mem::replace(&mut seen[id], true) {
+            continue;
+        }
+        let function = &program.functions[id];
+        if function.boundary == Some(Boundary::Import) {
+            files.push(function.file);
+            continue;
+        }
+        let mut calls = std::collections::BTreeSet::new();
+        let mut features = Features::default();
+        collect_statements(&function.body, &mut calls, &mut features);
+        pending.extend(calls);
+        pending.extend(
+            features
+                .statics
+                .into_iter()
+                .map(|id| program.statics[id].initializer),
+        );
+    }
+    files
+}
+
 pub fn emit(
     program: &Program,
     project: &crate::project::Project,
@@ -949,7 +989,7 @@ pub(super) fn collect_statements(
     calls: &mut std::collections::BTreeSet<usize>,
     features: &mut Features,
 ) {
-    for statement in statements {
+    for statement in S::reachable_prefix(statements) {
         match statement {
             S::Local(_, value) | S::Expression(value) => collect_expression(value, calls, features),
             S::Uninitialized(_, ty) => features.observe(*ty),
@@ -1309,7 +1349,7 @@ fn collect_direct_inline_statements(
     statements: &[S],
     calls: &mut std::collections::BTreeSet<usize>,
 ) {
-    for statement in statements {
+    for statement in S::reachable_prefix(statements) {
         match statement {
             S::Local(_, value) | S::Expression(value) => {
                 collect_direct_inline_expression(value, calls);
@@ -1707,11 +1747,12 @@ fn hash_statements(
             }
             S::Match {
                 dispatch,
+                diverges,
                 value,
                 arms,
             } => {
                 hasher.update(&[10]);
-                let _ = hasher.feed(dispatch);
+                let _ = hasher.feed(&(dispatch, diverges));
                 hash_expression(hasher, program, type_digests, value);
                 let _ = hasher.feed(&arms.len());
                 for arm in arms {

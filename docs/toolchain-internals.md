@@ -171,7 +171,7 @@ publication.
 
 Add `--emit-object` to produce a relocatable `.o` for an external Wasm linker.
 Object emission runs without a WASI SDK, Clang or `wasm-ld`, and requires a
-target without native sources, native assets or explicit link inputs. Link
+build that selects no native sources, native assets or explicit link inputs. Link
 Wasm64 objects using `wasm-ld` 18 with `-mwasm64`. These objects use a 32-bit
 indirect function table. Mixed builds select the table width used by the
 configured SDK.

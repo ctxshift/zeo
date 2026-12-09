@@ -130,9 +130,37 @@ pub enum Statement {
     Expression(Expression),
     Match {
         dispatch: bool,
+        #[serde(default)]
+        diverges: bool,
         value: Expression,
         arms: Vec<Arm>,
     },
+}
+
+impl Statement {
+    /// Include the first statement that cannot fall through, if one exists.
+    pub(crate) fn reachable_prefix(statements: &[Self]) -> &[Self] {
+        statements
+            .iter()
+            .position(Self::exits_sequence)
+            .map_or(statements, |index| &statements[..=index])
+    }
+
+    /// Return whether a statement in the sequence prevents fallthrough.
+    pub(crate) fn sequence_exits(statements: &[Self]) -> bool {
+        statements.iter().any(Self::exits_sequence)
+    }
+
+    fn exits_sequence(&self) -> bool {
+        match self {
+            Self::Return { .. } | Self::Break(_) | Self::Continue(_) => true,
+            Self::Block(body) => Self::sequence_exits(body),
+            Self::If(_, yes, no) => Self::sequence_exits(yes) && Self::sequence_exits(no),
+            Self::Expression(value) => value.diverges(),
+            Self::Match { diverges, .. } => *diverges,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -166,6 +194,18 @@ pub struct Arm {
 pub struct Expression {
     pub ty: Type,
     pub kind: ExpressionKind,
+}
+
+impl Expression {
+    /// Identify expressions that cannot complete normally.
+    pub(crate) fn diverges(&self) -> bool {
+        match &self.kind {
+            ExpressionKind::Discard(value) => value.diverges(),
+            ExpressionKind::If { diverges: true, .. }
+            | ExpressionKind::Match { diverges: true, .. } => true,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]

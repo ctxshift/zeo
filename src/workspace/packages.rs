@@ -233,20 +233,18 @@ impl Graph {
         &self,
         target: &crate::config::Target,
         project: &crate::project::Project,
-        program: &crate::check::Program,
+        import_files: impl IntoIterator<Item = usize>,
     ) -> Result<Vec<NativeSource>, String> {
         let platform = target.effective_platform();
         let root = &self.packages[&self.root];
         let mut selected = BTreeSet::from([self.root.as_str()]);
         let mut pending = Vec::new();
-        for function in &program.functions {
-            if function.boundary == Some(crate::syntax::Boundary::Import) {
-                let module = &project.sources[function.file].module;
-                let (owner, _) = module
-                    .rsplit_once(':')
-                    .ok_or("foreign import has no owning package")?;
-                pending.push(owner);
-            }
+        for file in import_files {
+            let module = &project.sources[file].module;
+            let (owner, _) = module
+                .rsplit_once(':')
+                .ok_or("foreign import has no owning package")?;
+            pending.push(owner);
         }
         let root_uses_native =
             root.manifest.has_c_backend(platform) || pending.contains(&self.root.as_str());

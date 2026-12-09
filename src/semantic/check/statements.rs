@@ -675,17 +675,14 @@ impl Checker<'_> {
                     exits = match_exits;
                     Statement::Match {
                         dispatch: *dispatch,
+                        diverges: match_exits,
                         value: checked,
                         arms: result,
                     }
                 }
                 S::Expression(value) => {
                     let checked = self.expression(value)?;
-                    if matches!(
-                        checked.kind,
-                        ExpressionKind::If { diverges: true, .. }
-                            | ExpressionKind::Match { diverges: true, .. }
-                    ) {
+                    if checked.diverges() {
                         exits = true;
                     } else {
                         if self.types.owns_resources(checked.ty) { return Err(Diagnostic::new(value.token.offset, "expression leaves an unreleased resource owner")); }
@@ -716,11 +713,7 @@ impl Checker<'_> {
             let checked = self.expression_with(tail, expected)?;
             self.temporary_loans.clear();
             if !returns {
-                if matches!(
-                    checked.kind,
-                    ExpressionKind::If { diverges: true, .. }
-                        | ExpressionKind::Match { diverges: true, .. }
-                ) {
+                if checked.diverges() {
                     exit_state = Some(self.flow.clone());
                     returns = true;
                 }
@@ -883,11 +876,7 @@ impl Checker<'_> {
                 }
                 let (mut expr_block, mut arm_exits) = body_result?;
                 if statement_mode && let Some(tail) = expr_block.tail.take() {
-                    if matches!(
-                        tail.kind,
-                        ExpressionKind::If { diverges: true, .. }
-                            | ExpressionKind::Match { diverges: true, .. }
-                    ) {
+                    if tail.diverges() {
                         arm_exits = true;
                     } else {
                         let tail_offset = arm
@@ -1055,11 +1044,7 @@ impl Checker<'_> {
                 }
                 let (mut expr_block, mut arm_exits) = body_result?;
                 if statement_mode && let Some(tail) = expr_block.tail.take() {
-                    if matches!(
-                        tail.kind,
-                        ExpressionKind::If { diverges: true, .. }
-                            | ExpressionKind::Match { diverges: true, .. }
-                    ) {
+                    if tail.diverges() {
                         arm_exits = true;
                     } else {
                         let tail_offset = arm

@@ -258,9 +258,10 @@ impl Lowerer<'_> {
         &mut self,
         value: &Expression,
         arms: &[Arm],
+        diverges: bool,
     ) -> Result<(), String> {
-        if !self.table_match(value, arms, Type::Void, false, true)? {
-            self.match_value(value, arms, Type::Void, false)?;
+        if !self.table_match(value, arms, Type::Void, diverges, true)? {
+            self.match_value(value, arms, Type::Void, diverges)?;
         }
         Ok(())
     }

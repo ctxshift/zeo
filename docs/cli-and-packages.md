@@ -436,9 +436,10 @@ toolchains recompile the C sources on each build.
 ### Native dependencies on freestanding Wasm
 
 A freestanding module can declare `zeo-std` or `zeo-core` to use primitives
-such as `std.num.wrapping_add`. When the application has no C inputs or
-foreign imports, using only those primitives leaves the standard libraries'
-native sources out of the build.
+such as `std.num.wrapping_add` or pure Zeo functions. With no other native
+requirements, Zeo includes the standard libraries' C sources only when the
+built artifact can reach a foreign call or reference. Zeo resolves `comptime if`
+branches and generic specializations before selecting those sources.
 
 If the application supplies its own C shim, Zeo normally includes the native
 sources of its dependencies too. A C file can call another package's C
@@ -456,8 +457,8 @@ native-dependencies = []
 If the shim calls C from a dependency, list its manifest alias, for example
 `native-dependencies = ["codec"]`. Zeo includes that package's native inputs
 and their transitive dependencies. The application's own sources and packages
-needed by loaded dependency-side C declarations are included independently of
-this list. The setting also applies to `wasm64-freestanding`.
+that own reachable C imports are included independently of this list. The
+setting also applies to `wasm64-freestanding`.
 
 ### Prebuilt host assets
 
