@@ -1,5 +1,6 @@
 use super::args::{TOP_HELP, build_args, command_help};
 use super::json_diagnostics;
+use crate::toolchain::{DARWIN_UNDEFINED_SYMBOLS, darwin_undefined_symbol};
 use crate::{
     build_steps, c, cache, check, component_inspect, comptime, config, diagnostics, formatter,
     init, metrics, package_fetch, packages, project, run_command, source_tools, test_runner,
@@ -1089,7 +1090,7 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
 }
 
 fn c_link_failure(project: &project::Project, error: String) -> diagnostics::Failure {
-    let darwin = error.contains("Undefined symbols for architecture ");
+    let darwin = error.contains(DARWIN_UNDEFINED_SYMBOLS);
     if !darwin
         && ![
             "LNK2019",
@@ -1104,12 +1105,10 @@ fn c_link_failure(project: &project::Project, error: String) -> diagnostics::Fai
     }
     let missing_symbol = |name: &str| {
         if darwin {
-            error.lines().any(|line| {
-                line.trim_start()
-                    .strip_prefix("\"_")
-                    .and_then(|line| line.strip_suffix("\", referenced from:"))
-                    == Some(name)
-            })
+            error
+                .lines()
+                .filter_map(darwin_undefined_symbol)
+                .any(|symbol| symbol == name)
         } else {
             error.contains(name)
         }

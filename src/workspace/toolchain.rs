@@ -1899,10 +1899,19 @@ fn sibling_cpp_driver(
         .map(PathBuf::into_os_string)
 }
 
+pub(crate) const DARWIN_UNDEFINED_SYMBOLS: &str = "Undefined symbols for architecture ";
+
+pub(crate) fn darwin_undefined_symbol(line: &str) -> Option<&str> {
+    line.trim()
+        .strip_prefix("\"_")?
+        .strip_suffix("\", referenced from:")
+}
+
 fn summarize_link_failure(error: String) -> String {
     if std::env::var("ZEO_NATIVE_LINK_VERBOSE").as_deref() == Ok("1") {
         return error;
     }
+    let darwin = error.contains(DARWIN_UNDEFINED_SYMBOLS);
     let lines = error
         .lines()
         .filter(|line| {
@@ -1910,6 +1919,9 @@ fn summarize_link_failure(error: String) -> String {
                 || line.contains("LNK2001")
                 || line.contains("undefined reference")
                 || line.contains("undefined symbol")
+                || darwin
+                    && (line.starts_with(DARWIN_UNDEFINED_SYMBOLS)
+                        || darwin_undefined_symbol(line).is_some())
         })
         .collect::<Vec<_>>();
     if lines.is_empty() {
