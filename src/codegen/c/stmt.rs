@@ -1,3 +1,4 @@
+use super::types::compatible_c_parameters;
 use super::{E, Emitter, Expression, Function, S, Type, c_type};
 use crate::codegen::dispatch::jump_table_plan;
 
@@ -159,14 +160,13 @@ impl<'a> Emitter<'a> {
         let caller = self
             .current_function
             .expect("tail return in a function body");
-        // Checked arguments have the callee's declared parameter types. Compare
-        // their C representations because Zeo integer widths can share storage.
+        // Checked arguments have the callee's declared parameter types.
         let compatible_parameters = caller.parameters.len() == arguments.len()
             && caller
                 .parameters
                 .iter()
                 .zip(arguments)
-                .all(|((_, ty), arg)| *ty == arg.ty || c_type(*ty) == c_type(arg.ty));
+                .all(|((_, ty), arg)| compatible_c_parameters(&self.program.types, *ty, arg.ty));
         if needs_float_restore || !compatible_parameters {
             let result = self.expression(value);
             self.finish_task_or_return(&result);

@@ -1,4 +1,6 @@
 use super::{Emitter, Function, Type};
+use crate::aggregate::{Shape, Types};
+use crate::memory::Kind as MemoryKind;
 
 pub(super) fn c_type(ty: Type) -> String {
     match ty {
@@ -7,6 +9,70 @@ pub(super) fn c_type(ty: Type) -> String {
         Type::Float(format) => format.c_type().into(),
         Type::Void => "void".into(),
         Type::Aggregate(key) => key.c_name(),
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum CParameterType {
+    Named(String),
+    Pointer { pointee: Box<Self>, read_only: bool },
+    Callback(Vec<Self>, Box<Self>),
+}
+
+impl CParameterType {
+    fn of(types: &Types, ty: Type) -> Self {
+        let ty = types.peel_transparent(ty);
+        if let Type::Aggregate(key) = ty {
+            match types.get(key) {
+                Shape::Reference { inner, mutable } => {
+                    return Self::Pointer {
+                        pointee: Box::new(Self::of(types, *inner)),
+                        read_only: !mutable,
+                    };
+                }
+                Shape::RawPtr(inner) => {
+                    return Self::Pointer {
+                        pointee: Box::new(Self::of(types, *inner)),
+                        read_only: false,
+                    };
+                }
+                Shape::Callback { parameters, result } => {
+                    return Self::Callback(
+                        parameters.iter().map(|ty| Self::of(types, *ty)).collect(),
+                        Box::new(Self::of(types, *result)),
+                    );
+                }
+                Shape::Memory(MemoryKind::RawPointer | MemoryKind::SendRawPtr) => {
+                    return Self::Pointer {
+                        pointee: Box::new(Self::of(types, Types::u8_type())),
+                        read_only: false,
+                    };
+                }
+                Shape::Memory(kind) => return Self::Named(memory_storage(*kind).into()),
+                _ => {}
+            }
+        }
+        Self::Named(c_type(ty))
+    }
+}
+
+pub(super) fn compatible_c_parameters(types: &Types, left: Type, right: Type) -> bool {
+    left == right || CParameterType::of(types, left) == CParameterType::of(types, right)
+}
+
+fn memory_storage(kind: MemoryKind) -> &'static str {
+    use crate::memory::Kind;
+    match kind {
+        Kind::FixedAllocator => "zeo_fixed_allocator",
+        Kind::HeapAllocator => "zeo_heap_allocator",
+        Kind::Arena => "zeo_arena",
+        Kind::Region => "zeo_region",
+        Kind::Buffer | Kind::UninitBuffer | Kind::String | Kind::CString => "zeo_buffer",
+        Kind::Text | Kind::Slice => "zeo_slice",
+        Kind::SliceMut => "zeo_slice_mut",
+        Kind::Lease | Kind::LeaseMut => "zeo_lease",
+        Kind::RawPointer | Kind::SendRawPtr => "uint8_t *",
+        Kind::ExecBuffer => "zeo_exec_buffer",
     }
 }
 
@@ -85,7 +151,6 @@ impl Emitter<'_> {
     }
 
     pub(super) fn definition(&mut self, definition: &crate::aggregate::Definition) {
-        use crate::aggregate::Shape;
         let name = definition.key.c_name();
         if let Shape::Interior(kind) = &definition.shape {
             match kind {
@@ -261,20 +326,7 @@ impl Emitter<'_> {
             return;
         }
         if let Shape::Memory(kind) = definition.shape {
-            use crate::memory::Kind;
-            let storage = match kind {
-                Kind::FixedAllocator => "zeo_fixed_allocator",
-                Kind::HeapAllocator => "zeo_heap_allocator",
-                Kind::Arena => "zeo_arena",
-                Kind::Region => "zeo_region",
-                Kind::Buffer | Kind::UninitBuffer | Kind::String | Kind::CString => "zeo_buffer",
-                Kind::Text | Kind::Slice => "zeo_slice",
-                Kind::SliceMut => "zeo_slice_mut",
-                Kind::Lease | Kind::LeaseMut => "zeo_lease",
-                Kind::RawPointer | Kind::SendRawPtr => "uint8_t *",
-                Kind::ExecBuffer => "zeo_exec_buffer",
-            };
-            self.line(&format!("typedef {storage} {name};"));
+            self.line(&format!("typedef {} {name};", memory_storage(kind)));
             return;
         }
         if let Shape::RawPtr(element) = definition.shape {

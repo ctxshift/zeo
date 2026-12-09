@@ -347,16 +347,15 @@ impl Checker<'_> {
                     }
                     let value_span = value.span();
                     let checked = self.expression_with(value, Some(self.result))?;
-                    if !matches!(
-                        checked.kind,
-                        ExpressionKind::Call(_, _) | ExpressionKind::CallbackCall { .. }
-                    ) {
+                    let (ExpressionKind::Call(_, arguments)
+                        | ExpressionKind::CallbackCall { arguments, .. }) = &checked.kind
+                    else {
                         return Err(Diagnostic::new(
                             value_span.start,
                             "tail return requires a direct or callback function call",
                         )
                         .end(value_span.end));
-                    }
+                    };
                     self.require(checked.ty, self.result, value_span)
                         .map_err(|e| e.local(self.result_offset, "return type declared here"))?;
                     exits = true;
@@ -370,7 +369,8 @@ impl Checker<'_> {
                             "tail return cannot be used with deferred cleanup or local resource drops",
                         ));
                     }
-                    Statement::Return { value: Some(checked), cleanup, tail: true }
+                    let tail = arguments.iter().all(|argument| self.tail_argument_outlives_frame(argument));
+                    Statement::Return { value: Some(checked), cleanup, tail }
                 }
                 S::If {
                     comptime,

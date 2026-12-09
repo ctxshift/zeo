@@ -25,7 +25,7 @@ impl Types {
             || matches!(ty, Type::Integer(i) if i.index || matches!(i.bits, 8 | 16 | 32 | 64))
     }
 
-    fn peel_transparent(&self, mut ty: Type) -> Type {
+    pub(crate) fn peel_transparent(&self, mut ty: Type) -> Type {
         while self.is_transparent(ty) {
             let Type::Aggregate(key) = ty else {
                 break;

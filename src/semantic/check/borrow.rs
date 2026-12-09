@@ -934,6 +934,31 @@ impl Checker<'_> {
         self.check_return_loan(&loan, offset)
     }
 
+    pub(super) fn tail_argument_outlives_frame(&self, value: &Expression) -> bool {
+        if !self.types.carries_borrow(value.ty) {
+            return true;
+        }
+        if self
+            .types
+            .reference_parts(value.ty)
+            .is_some_and(|(inner, _)| {
+                self.types
+                    .slice_parts(inner)
+                    .is_some_and(|(_, mutable)| mutable)
+            })
+        {
+            // A mutable slice loan can track the data rather than the descriptor's address.
+            return false;
+        }
+        // The current loan snapshot inside a loop may change on a later iteration.
+        self.loops.is_empty()
+            && self.reference_origin(value).is_some_and(|loan| {
+                loan.origins
+                    .iter()
+                    .all(|origin| matches!(origin.root, Root::Parameter(_) | Root::Static(_)))
+            })
+    }
+
     pub(super) fn check_return_loan(&mut self, loan: &Loan, offset: usize) -> Result<()> {
         self.check_return_origins(&loan.origins, offset)?;
         for frame in &mut self.loops {

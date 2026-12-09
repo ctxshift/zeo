@@ -294,6 +294,98 @@ fn static_callback_dispatch_tables_and_tail_return_compile_and_run() {
 }
 
 #[test]
+fn tail_returns_match_underlying_c_pointer_types() {
+    let workspace = Workspace::new("zeo-static");
+    let source = r"
+        static NARROW: u7 = 40;
+        static WIDE: u8 = 42;
+
+        fn from_narrow(value: &u7, remaining: u32) -> i32 {
+            if remaining == 0 {
+                if *value == 40 { return 42; }
+                return 1;
+            }
+            tail return from_wide(&WIDE, remaining - 1);
+        }
+
+        fn from_wide(value: &u8, remaining: u32) -> i32 {
+            if remaining == 0 {
+                if *value == 42 { return 42; }
+                return 2;
+            }
+            tail return from_narrow(&NARROW, remaining - 1);
+        }
+
+        fn main() -> i32 {
+            return from_narrow(&NARROW, 3);
+        }
+    ";
+    workspace.run(source);
+    let output = workspace.command(source, false);
+    assert!(output.status.success(), "{output:?}");
+    let c = std::fs::read_to_string(workspace.join("out.c")).unwrap();
+    assert_eq!(c.matches("ZEO_MUSTTAIL return").count(), 2, "{c}");
+}
+
+#[test]
+fn tail_returns_keep_local_referents_live_through_calls() {
+    let workspace = Workspace::new("zeo-static");
+    let source = r"
+        use intrinsic;
+
+        fn consume(value: &i32) -> i32 { return *value + 47; }
+
+        fn forward(input: &i32) -> i32 { tail return consume(input); }
+
+        fn from_local(input: &i32) -> i32 {
+            const value: i32 = *input + 2;
+            const reference = &value;
+            tail return consume(reference);
+        }
+
+        struct ByteView { bytes: Slice }
+
+        fn consume_view(view: ByteView) -> i32 {
+            if view.bytes[0] == 42 { return 89; }
+            return 1;
+        }
+
+        fn from_local_view(_input: ByteView) -> i32 {
+            const bytes: [u8; 1] = [42];
+            tail return consume_view(ByteView { bytes: intrinsic.mem.slice_from_array(&bytes) });
+        }
+
+        fn consume_slice(view: &mut SliceMut) -> i32 {
+            if (*view)[0] == 42 { return 89; }
+            return 1;
+        }
+
+        fn from_local_slice(input: &mut SliceMut) -> i32 {
+            var descriptor = intrinsic.mem.slice_as_mut(&mut *input);
+            tail return consume_slice(&mut descriptor);
+        }
+
+        fn main() -> i32 {
+            const input: i32 = 40;
+            if forward(&input) != 87 { return 2; }
+            if from_local(&input) != 89 { return 3; }
+            const bytes: [u8; 1] = [0];
+            const view = ByteView { bytes: intrinsic.mem.slice_from_array(&bytes) };
+            if from_local_view(view) != 89 { return 4; }
+            var writable: [u8; 1] = [42];
+            var slice = intrinsic.mem.slice_mut_from_array(&mut writable);
+            if from_local_slice(&mut slice) != 89 { return 5; }
+            return 42;
+        }
+    ";
+    workspace.run(source);
+    let output = workspace.command(source, false);
+    assert!(output.status.success(), "{output:?}");
+    let c = std::fs::read_to_string(workspace.join("out.c")).unwrap();
+    assert_eq!(c.matches("ZEO_MUSTTAIL return").count(), 1, "{c}");
+}
+
+#[test]
 fn tail_return_and_callback_tables_reject_invalid_uses() {
     let cases = [
         (
