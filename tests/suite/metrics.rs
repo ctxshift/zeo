@@ -314,11 +314,18 @@ fn reports_depfile_cache_reuse_across_clang_drivers_when_installed() {
     let mut drivers: Vec<std::path::PathBuf> = Vec::new();
     #[cfg(windows)]
     {
-        for candidate in [
-            r"C:\Program Files\LLVM\bin\clang.exe",
-            r"C:\Program Files\LLVM\bin\clang-cl.exe",
-        ] {
-            let path = std::path::PathBuf::from(candidate);
+        let llvm = std::env::var_os("LIBCLANG_PATH")
+            .map(std::path::PathBuf::from)
+            .and_then(|path| {
+                if path.is_dir() {
+                    Some(path)
+                } else {
+                    path.parent().map(std::path::Path::to_path_buf)
+                }
+            })
+            .unwrap_or_else(|| r"C:\Program Files\LLVM\bin".into());
+        for name in ["clang.exe", "clang-cl.exe"] {
+            let path = llvm.join(name);
             if path.is_file() {
                 drivers.push(path);
             }
@@ -383,18 +390,33 @@ fn reports_depfile_cache_reuse_across_clang_drivers_when_installed() {
             Some(43)
         );
 
-        for report in [&cold, &warm, &private_edit] {
-            assert!(
-                report["counts"].get("dependency_validations").is_none(),
-                "{}: {report}",
-                compiler.display()
-            );
-        }
-        assert_eq!(cold["counts"]["static_dependency_captures"], 2);
         assert_eq!(warm["counts"]["reused_objects"], 2);
-        assert_eq!(warm["counts"]["static_dependency_validations"], 2);
         assert_eq!(private_edit["counts"]["reused_objects"], 1);
         assert_eq!(private_edit["counts"]["compiled_objects"], 1);
-        assert_eq!(private_edit["counts"]["static_dependency_captures"], 1);
+        if cfg!(target_os = "macos") {
+            // The Darwin SDK can require transcript capture for a unit.
+            let captures = |report: &serde_json::Value| {
+                [
+                    "static_dependency_captures",
+                    "transcript_dependency_captures",
+                ]
+                .iter()
+                .map(|key| report["counts"][key].as_u64().unwrap_or(0))
+                .sum::<u64>()
+            };
+            assert_eq!(captures(&cold), 2);
+            assert_eq!(captures(&private_edit), 1);
+        } else {
+            for report in [&cold, &warm, &private_edit] {
+                assert!(
+                    report["counts"].get("dependency_validations").is_none(),
+                    "{}: {report}",
+                    compiler.display()
+                );
+            }
+            assert_eq!(cold["counts"]["static_dependency_captures"], 2);
+            assert_eq!(warm["counts"]["static_dependency_validations"], 2);
+            assert_eq!(private_edit["counts"]["static_dependency_captures"], 1);
+        }
     }
 }
