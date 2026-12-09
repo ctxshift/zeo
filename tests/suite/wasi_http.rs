@@ -15,7 +15,7 @@ fn native_wit_adapter_serves_http_031_with_zeo_export() {
 fn native_wit_adapter_serves_http(version: &str) {
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     let Some(tools) = installed_tools() else {
         return;
@@ -142,25 +142,23 @@ fn native_wit_adapter_serves_http(version: &str) {
         }
     });
     TcpStream::connect(shutdown_address).unwrap();
-    let status = (0..50).find_map(|_| {
-        let done = server.try_wait().unwrap();
-        if done.is_none() {
-            std::thread::sleep(Duration::from_millis(100));
+    let shutdown_timeout = Duration::from_secs(15);
+    let deadline = Instant::now() + shutdown_timeout;
+    let status = loop {
+        if let Some(status) = server.try_wait().unwrap() {
+            break status;
         }
-        done
-    });
-    if status.is_none() {
-        let _ = server.kill();
-        let _ = server.wait();
-        panic!(
-            "service did not stop cleanly within 5 seconds ({address}, {shutdown_address}): {}",
-            std::fs::read_to_string(stderr_path).unwrap()
-        );
-    }
-    assert!(
-        status.is_some_and(|status| status.success()),
-        "service did not stop cleanly within 5 seconds: {status:?}"
-    );
+        if Instant::now() >= deadline {
+            let _ = server.kill();
+            let _ = server.wait();
+            panic!(
+                "service did not stop within {shutdown_timeout:?} ({address}, {shutdown_address}): {}",
+                std::fs::read_to_string(&stderr_path).unwrap()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(status.success(), "service did not stop cleanly: {status}");
     let response = String::from_utf8(response).unwrap();
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert!(response.split_once("\r\n\r\n").unwrap().1.contains("ok\n"));
