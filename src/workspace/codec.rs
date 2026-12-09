@@ -1292,7 +1292,7 @@ mod tests {
                         ty: Type::I32,
                     }),
                     cleanup: ExitCleanup::default(),
-                    tail: false,
+                    mode: crate::check::ReturnMode::Ordinary,
                 }],
             }],
             main: Some(0),

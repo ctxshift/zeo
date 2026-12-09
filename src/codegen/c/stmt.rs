@@ -1,5 +1,6 @@
 use super::types::compatible_c_parameters;
 use super::{E, Emitter, Expression, Function, S, Type, c_type};
+use crate::check::ReturnMode;
 use crate::codegen::dispatch::jump_table_plan;
 
 #[derive(Clone)]
@@ -221,7 +222,7 @@ impl<'a> Emitter<'a> {
                 S::Return {
                     value,
                     cleanup,
-                    tail: true,
+                    mode: ReturnMode::Tail,
                 } => {
                     debug_assert!(cleanup.normal.is_empty() && cleanup.error.is_empty());
                     self.tail_return(
@@ -233,7 +234,7 @@ impl<'a> Emitter<'a> {
                 S::Return {
                     value,
                     cleanup,
-                    tail: false,
+                    mode: ReturnMode::Ordinary | ReturnMode::TailKeepFrame,
                 } => {
                     let mut expression = value
                         .as_ref()

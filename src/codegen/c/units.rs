@@ -1,4 +1,5 @@
 use super::{E, Emitter, Expression, Program, S, Type, c_type, dynamic, signature, tasks, types};
+use crate::check::ReturnMode;
 
 pub struct Unit {
     pub threads: bool,
@@ -955,9 +956,9 @@ pub(super) fn collect_statements(
             S::Return {
                 value,
                 cleanup,
-                tail,
+                mode,
             } => {
-                features.musttail |= *tail;
+                features.musttail |= *mode == ReturnMode::Tail;
                 if let Some(value) = value {
                     collect_expression(value, calls, features);
                 }
@@ -1317,10 +1318,10 @@ fn collect_direct_inline_statements(
             S::Return {
                 value,
                 cleanup,
-                tail,
+                mode,
             } => {
                 if let Some(value) = value {
-                    if *tail {
+                    if *mode == ReturnMode::Tail {
                         match &value.kind {
                             E::Call(_, arguments) => {
                                 for argument in arguments {
@@ -1646,10 +1647,10 @@ fn hash_statements(
             S::Return {
                 value,
                 cleanup,
-                tail,
+                mode,
             } => {
                 hasher.update(&[2]);
-                let _ = hasher.feed(&(tail, value.is_some()));
+                let _ = hasher.feed(&(mode, value.is_some()));
                 if let Some(value) = value {
                     hash_expression(hasher, program, type_digests, value);
                 }

@@ -91,6 +91,14 @@ pub struct Function {
     pub body: Vec<Statement>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReturnMode {
+    Ordinary,
+    Tail,
+    // The source requested a tail call, but the arguments may borrow from the caller's frame.
+    TailKeepFrame,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Statement {
     Local(usize, Expression),
@@ -98,8 +106,7 @@ pub enum Statement {
     Return {
         value: Option<Expression>,
         cleanup: ExitCleanup,
-        #[serde(default)]
-        tail: bool,
+        mode: ReturnMode,
     },
     If(Expression, Vec<Statement>, Vec<Statement>),
     While {

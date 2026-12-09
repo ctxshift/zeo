@@ -1,7 +1,7 @@
 //! Statement flow and definite initialization across structured exits.
 use super::{
     Arm, Binding, Checker, Diagnostic, E, ExprBlock, Expression, ExpressionKind, HashMap, Integer,
-    Loop, Result, S, Statement, Token, Type, borrow, flow, liveness, places, syntax,
+    Loop, Result, ReturnMode, S, Statement, Token, Type, borrow, flow, liveness, places, syntax,
 };
 
 use super::comptime_values::ComptimeEval;
@@ -338,7 +338,7 @@ impl Checker<'_> {
                     self.temporary_loans.clear();
                     if let Some(value) = &value { self.check_return_borrow(value, token.offset)?; }
                     let cleanup = self.return_cleanup(token.offset, value.as_ref())?;
-                    Statement::Return { value, cleanup, tail: false }
+                    Statement::Return { value, cleanup, mode: ReturnMode::Ordinary }
                 }
                 S::TailReturn(token, value) => {
                     if self.in_deferred { return Err(Diagnostic::new(token.offset, "deferred code cannot return from the enclosing function")); }
@@ -369,8 +369,12 @@ impl Checker<'_> {
                             "tail return cannot be used with deferred cleanup or local resource drops",
                         ));
                     }
-                    let tail = arguments.iter().all(|argument| self.tail_argument_outlives_frame(argument));
-                    Statement::Return { value: Some(checked), cleanup, tail }
+                    let mode = if arguments.iter().all(|argument| self.tail_argument_outlives_frame(argument)) {
+                        ReturnMode::Tail
+                    } else {
+                        ReturnMode::TailKeepFrame
+                    };
+                    Statement::Return { value: Some(checked), cleanup, mode }
                 }
                 S::If {
                     comptime,

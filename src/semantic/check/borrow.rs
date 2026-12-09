@@ -950,7 +950,13 @@ impl Checker<'_> {
             // A mutable slice loan can track the data rather than the descriptor's address.
             return false;
         }
-        // The current loan snapshot inside a loop may change on a later iteration.
+        if let ExpressionKind::Reference(reference, _) = &value.kind
+            && let ExpressionKind::Borrow(place) = &reference.kind
+            && matches!(place.kind, ExpressionKind::Static(_))
+        {
+            return true;
+        }
+        // A direct static borrow is stable, but loop-carried loans can change between iterations.
         self.loops.is_empty()
             && self.reference_origin(value).is_some_and(|loan| {
                 loan.origins

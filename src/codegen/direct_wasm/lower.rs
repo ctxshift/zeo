@@ -11,7 +11,7 @@ mod vector_ops;
 mod visit;
 use super::{Arch, Literals, RelocRef, index, layout};
 use crate::aggregate::Types;
-use crate::check::{Expression, ExpressionKind as E, Function, Statement as S, Type};
+use crate::check::{Expression, ExpressionKind as E, Function, ReturnMode, Statement as S, Type};
 use crate::memory::Operation as Mem;
 use crate::memory::objects::{Operation as ObjectOp, VectorOperation as VectorOp};
 use std::collections::BTreeMap;
@@ -168,7 +168,7 @@ impl Lowerer<'_> {
                 S::Return {
                     value,
                     cleanup,
-                    tail: false,
+                    mode: ReturnMode::Ordinary,
                 } => {
                     if let Some(sret) = self.sret {
                         self.push(I::LocalGet(sret));

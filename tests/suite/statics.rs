@@ -294,7 +294,7 @@ fn static_callback_dispatch_tables_and_tail_return_compile_and_run() {
 }
 
 #[test]
-fn tail_returns_match_underlying_c_pointer_types() {
+fn tail_returns_in_loops_match_static_pointer_types() {
     let workspace = Workspace::new("zeo-static");
     let source = r"
         static NARROW: u7 = 40;
@@ -305,7 +305,10 @@ fn tail_returns_match_underlying_c_pointer_types() {
                 if *value == 40 { return 42; }
                 return 1;
             }
-            tail return from_wide(&WIDE, remaining - 1);
+            while remaining > 0 {
+                tail return from_wide(&WIDE, remaining - 1);
+            }
+            return 3;
         }
 
         fn from_wide(value: &u8, remaining: u32) -> i32 {

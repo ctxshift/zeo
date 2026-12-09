@@ -108,6 +108,33 @@ fn direct_wasm_scalar_needs_no_sdk() {
 }
 
 #[test]
+fn direct_wasm_rejects_explicit_tail_return_with_a_local_borrow() {
+    let workspace = Workspace::new("zeo-direct-wasm");
+    let source = r"
+        fn read(value: &i32) -> i32 { return *value; }
+        export C fn run(value: i32) -> i32 {
+            const local = value + 2;
+            tail return read(&local);
+        }
+    ";
+    let ordinary = source.replace("tail return", "return");
+    let (mut store, _, instance) = instantiate(&workspace, &ordinary, "direct-wasm", true);
+    let run = instance.get_typed_func::<i32, i32>(&store, "run").unwrap();
+    assert_eq!(run.call(&mut store, 40).unwrap(), 42);
+
+    for _ in 0..2 {
+        let output = build(&workspace, source, "direct-wasm", true);
+        assert!(!output.status.success(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("direct-wasm does not support this statement or cleanup"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("[E9000]"), "{stderr}");
+    }
+}
+
+#[test]
 fn direct_wasm_integer_boundaries_and_tagged_words() {
     let source = r"
         use intrinsic;
