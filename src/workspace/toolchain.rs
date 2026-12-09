@@ -1463,7 +1463,22 @@ impl Toolchain {
             command.arg("-pthread");
         }
         if self.kind == crate::config::ArtifactKind::SharedLibrary && !self.msvc {
-            command.arg("-shared").arg("-Wl,-z,defs");
+            if cfg!(target_os = "macos") {
+                let filename = executable
+                    .file_name()
+                    .ok_or("shared library requires a file name")?;
+                command
+                    .args([
+                        "-dynamiclib",
+                        "-Wl,-undefined,error",
+                        "-Xlinker",
+                        "-install_name",
+                        "-Xlinker",
+                    ])
+                    .arg(path_option("@loader_path/", Path::new(filename)));
+            } else {
+                command.args(["-shared", "-Wl,-z,defs"]);
+            }
         }
         if self.floating && !self.msvc {
             command.arg("-lm");

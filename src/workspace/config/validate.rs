@@ -34,32 +34,23 @@ impl Manifest {
                 return Err("c.language-standard must be c99, c11, or c17".into());
             }
             let inherited = self.common_sources.iter().chain(&self.native_sources);
-            let overrides = [
-                ("c.windows-x64", c.windows_x64.as_ref(), true),
-                ("c.windows-arm64", c.windows_arm64.as_ref(), true),
-                ("c.linux-x64", c.linux_x64.as_ref(), cfg!(windows)),
-            ];
             validate_source_duplicates(
                 "c.sources",
                 &c.base.sources,
                 inherited.clone(),
                 cfg!(windows),
             )?;
-            for (label, host, ignore_case) in overrides {
-                if let Some(host) = host {
-                    validate_source_duplicates(
-                        &format!("{label}.sources"),
-                        &host.sources,
-                        inherited.clone().chain(&c.base.sources),
-                        ignore_case,
-                    )?;
-                }
+            for (host, inputs) in c.host_overrides() {
+                validate_source_duplicates(
+                    &format!("c.{host}.sources"),
+                    &inputs.sources,
+                    inherited.clone().chain(&c.base.sources),
+                    host.starts_with("windows-") || cfg!(windows),
+                )?;
             }
             self.validate_c_inputs("c", &c.base)?;
-            for (label, host, _) in overrides {
-                if let Some(host) = host {
-                    self.validate_c_inputs(label, host)?;
-                }
+            for (host, inputs) in c.host_overrides() {
+                self.validate_c_inputs(&format!("c.{host}"), inputs)?;
             }
         }
         if let Some(cpp) = &self.cpp {

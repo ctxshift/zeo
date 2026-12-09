@@ -83,6 +83,16 @@ defines = { HOST = '1', EMPTY = '' }
 include-dirs = ['include/base', 'include/linux']
 sources = ['src/linux.c']
 defines = { HOST = '2', EMPTY = '' }
+
+[c.linux-arm64]
+include-dirs = ['include/base', 'include/linux-arm64']
+sources = ['src/linux-arm64.c']
+defines = { HOST = '3', EMPTY = '' }
+
+[c.macos-arm64]
+include-dirs = ['include/base', 'include/macos-arm64']
+sources = ['src/macos-arm64.c']
+defines = { HOST = '4', EMPTY = '' }
 ";
     let manifest: Manifest = toml::from_str(&format!("{base}{c}")).unwrap();
     manifest.validate(None).unwrap();
@@ -92,6 +102,8 @@ defines = { HOST = '2', EMPTY = '' }
     let host = match native_host() {
         Some("windows-x64") => Some(("windows", "1")),
         Some("linux-x64") => Some(("linux", "2")),
+        Some("linux-arm64") => Some(("linux-arm64", "3")),
+        Some("macos-arm64") => Some(("macos-arm64", "4")),
         _ => None,
     };
     let mut includes = vec![PathBuf::from("package/include/base")];
@@ -111,8 +123,8 @@ defines = { HOST = '2', EMPTY = '' }
             toml::from_str(&format!("{base}[c]\nlanguage-standard = '{standard}'")).unwrap();
         manifest.validate(None).unwrap();
     }
-    let unknown = toml::from_str::<Manifest>(&format!("{base}[c.macos-arm64]\nsources = []"));
-    assert!(unknown.err().unwrap().message().contains("macos-arm64"));
+    let unknown = toml::from_str::<Manifest>(&format!("{base}[c.macos-x64]\nsources = []"));
+    assert!(unknown.err().unwrap().message().contains("macos-x64"));
 
     for (top, settings, expected) in [
         (
@@ -172,6 +184,22 @@ defines = { HOST = '2', EMPTY = '' }
         let invalid: Manifest = toml::from_str(&format!("{top}{base}{settings}")).unwrap();
         let error = invalid.validate(None).unwrap_err();
         assert!(error.contains(expected), "{error}");
+    }
+
+    for host in ["linux-arm64", "macos-arm64"] {
+        for (settings, diagnostic) in [
+            ("sources = ['src/../outside.c']", "sources"),
+            ("sources = ['src/base.c']", "sources"),
+            ("include-dirs = ['../include']", "include-dirs"),
+            ("defines = { 'BAD-NAME' = '1' }", "defines"),
+        ] {
+            let invalid: Manifest = toml::from_str(&format!(
+                "{base}[c]\nsources = ['src/base.c']\n[c.{host}]\n{settings}"
+            ))
+            .unwrap();
+            let error = invalid.validate(None).unwrap_err();
+            assert!(error.contains(&format!("c.{host}.{diagnostic}")), "{error}");
+        }
     }
 }
 

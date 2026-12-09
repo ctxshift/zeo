@@ -47,6 +47,8 @@ pub struct C {
     windows_x64: Option<CInputs>,
     windows_arm64: Option<CInputs>,
     linux_x64: Option<CInputs>,
+    linux_arm64: Option<CInputs>,
+    macos_arm64: Option<CInputs>,
 }
 
 #[derive(Deserialize)]
@@ -85,13 +87,23 @@ impl COptions {
 }
 
 impl C {
+    fn host_overrides(&self) -> impl Iterator<Item = (&'static str, &CInputs)> {
+        [
+            ("windows-x64", self.windows_x64.as_ref()),
+            ("windows-arm64", self.windows_arm64.as_ref()),
+            ("linux-x64", self.linux_x64.as_ref()),
+            ("linux-arm64", self.linux_arm64.as_ref()),
+            ("macos-arm64", self.macos_arm64.as_ref()),
+        ]
+        .into_iter()
+        .filter_map(|(host, inputs)| Some((host, inputs?)))
+    }
+
     fn host(&self) -> Option<&CInputs> {
-        match native_host()? {
-            "windows-x64" => self.windows_x64.as_ref(),
-            "windows-arm64" => self.windows_arm64.as_ref(),
-            "linux-x64" => self.linux_x64.as_ref(),
-            _ => None,
-        }
+        let host = native_host()?;
+        self.host_overrides()
+            .find(|(name, _)| *name == host)
+            .map(|(_, inputs)| inputs)
     }
 
     fn host_sources(&self) -> impl Iterator<Item = &PathBuf> {
@@ -419,10 +431,9 @@ impl Manifest {
 
     pub(crate) fn declares_host_c_sources(&self) -> bool {
         self.c.as_ref().is_some_and(|c| {
-            [Some(&c.base), c.windows_x64.as_ref(), c.linux_x64.as_ref()]
-                .into_iter()
-                .flatten()
-                .any(|inputs| !inputs.sources.is_empty())
+            !c.base.sources.is_empty()
+                || c.host_overrides()
+                    .any(|(_, inputs)| !inputs.sources.is_empty())
         })
     }
 
@@ -613,7 +624,7 @@ pub(crate) fn default_output(
             ArtifactKind::StaticLibrary if cfg!(windows) => format!("{safe_name}.lib"),
             ArtifactKind::StaticLibrary => format!("lib{safe_name}.a"),
             ArtifactKind::SharedLibrary if cfg!(windows) => format!("{safe_name}.dll"),
-            ArtifactKind::SharedLibrary => format!("lib{safe_name}.so"),
+            ArtifactKind::SharedLibrary => format!("lib{safe_name}.{}", kind.extension()),
             ArtifactKind::Component => format!("{safe_name}.wasm"),
         }
     };

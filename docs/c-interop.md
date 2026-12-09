@@ -141,10 +141,11 @@ GCC and Clang compile these sources with the selected standard and without
 `-pedantic-errors`. MSVC uses `/TC` with `/std:c11` for C99 and C11 or
 `/std:c17` for C17.
 
-Use `[c.windows-x64]` or `[c.linux-x64]` for host-specific `include-dirs`,
-`defines`, and `sources`. For the active host, Zeo appends directories and
-sources after the base lists, skips repeated include directories, and gives
-host defines precedence over the base definitions. Source entries must be
+Use `[c.windows-x64]`, `[c.linux-x64]`, `[c.linux-arm64]`, or `[c.macos-arm64]`
+for host-specific `include-dirs`, `defines`, and `sources`. For the active host,
+Zeo appends directories and sources after the base lists, skips repeated
+include directories, and gives host defines precedence over the base definitions.
+Source entries must be
 unique across the base list, the active host list, `common-sources`, and
 `native-sources`. For example, a library that needs POSIX declarations on Linux
 can add this table:
@@ -346,8 +347,10 @@ zeo build api.zeo -o api.dll --kind shared-library
 zeo build app.zeo -o app.exe --link-input api.lib
 ```
 
-These filenames suit Windows; use `.a`, `.so`, and an executable filename on
-Linux. A Windows shared build publishes both the DLL and a sibling `.lib` import
+Use `.a` and `.so` on Linux or `.a` and `.dylib` on macOS. Zeo gives macOS
+shared libraries an `@loader_path` install name. When linking a native consumer
+against one, place the library beside the consumer for it to load at runtime.
+A Windows shared build publishes both the DLL and a sibling `.lib` import
 library. Keep the DLL beside its consumer or in an explicitly configured loader
 location. Its basename is part of the link cache key because the import library
 records that name. Debug information remains in the build cache.

@@ -87,13 +87,7 @@ impl ArtifactKind {
                     "a"
                 }
             }
-            Self::SharedLibrary => {
-                if cfg!(windows) {
-                    "dll"
-                } else {
-                    "so"
-                }
-            }
+            Self::SharedLibrary => std::env::consts::DLL_EXTENSION,
             Self::Component => "wasm",
         }
     }

@@ -315,7 +315,7 @@ export C fn answer_b() -> i32 { return identity::<i32>(22); }
     common::write_source(&c, "#include <stdint.h>\nint32_t answer_a(void); int32_t answer_b(void);\nint main(void) { return answer_a() + answer_b(); }\n").unwrap();
     for (kind, extension) in [
         ("static-library", if cfg!(windows) { "lib" } else { "a" }),
-        ("shared-library", if cfg!(windows) { "dll" } else { "so" }),
+        ("shared-library", std::env::consts::DLL_EXTENSION),
     ] {
         let library = work.0.join(format!("answers.{extension}"));
         for _ in 0..2 {
@@ -365,6 +365,65 @@ export C fn answer_b() -> i32 { return identity::<i32>(22); }
             common::write_source(&source, "fn identity<T>(value: T) -> T { return move value; } export C fn answer_a() -> i32 { return identity::<i32>(20); } export C fn answer_b() -> i32 { return identity::<i32>(22); }").unwrap();
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_shared_library_loads_beside_its_consumer_and_rejects_undefined_symbols() {
+    let work = Workspace::new("zeo-interop");
+    let source = work.write_file("answer.zeo", "export C fn answer() -> i32 { return 42; }");
+    success(
+        &common::zeo_bin()
+            .arg("build")
+            .arg(&source)
+            .args(["--kind", "shared-library"])
+            .output()
+            .unwrap(),
+    );
+    let library = work.join("build/libanswer.dylib");
+    assert!(library.is_file());
+
+    let driver = work.write_file(
+        "consumer.c",
+        "#include <stdint.h>\nint32_t answer(void);\nint main(void) { return answer(); }\n",
+    );
+    let consumer = work.join("build/consumer");
+    let compiler = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
+    success(
+        &Command::new(compiler)
+            .arg(&driver)
+            .arg(&library)
+            .arg("-o")
+            .arg(&consumer)
+            .output()
+            .unwrap(),
+    );
+
+    let relocated = work.join("relocated");
+    std::fs::rename(work.join("build"), &relocated).unwrap();
+    assert_eq!(
+        Command::new(relocated.join("consumer"))
+            .current_dir(&work.0)
+            .status()
+            .unwrap()
+            .code(),
+        Some(42)
+    );
+
+    let unresolved = work.write_file(
+        "unresolved.zeo",
+        "extern C fn missing_native_symbol() -> i32;\nexport C fn answer() -> i32 { unsafe { return missing_native_symbol(); } }",
+    );
+    let output = work.join("libunresolved.dylib");
+    let result = work.build(&unresolved, &output, "shared-library", &[]);
+    let report = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{report}");
+    assert!(
+        report.to_ascii_lowercase().contains("undefined symbol")
+            && report.contains("missing_native_symbol"),
+        "{report}"
+    );
+    assert!(!output.exists());
 }
 
 #[test]
@@ -462,11 +521,7 @@ fn artifact_kind_changes_invalidate_native_artifacts() {
     common::write_source(&source, "export C fn answer() -> i32 { return 42; }").unwrap();
     let static_library = work.0.join("answer.lib");
     success(&work.build(&source, &static_library, "static-library", &[]));
-    let shared_library = work.0.join(if cfg!(windows) {
-        "answer.dll"
-    } else {
-        "answer.so"
-    });
+    let shared_library = work.join(format!("answer.{}", std::env::consts::DLL_EXTENSION));
     let changed = work.build(&source, &shared_library, "shared-library", &[]);
     success(&changed);
     let changed = String::from_utf8(changed.stderr).unwrap();
@@ -647,13 +702,22 @@ fn rejects_hard_linked_native_sources_in_check_and_build() {
         ),
         (
             "",
-            "[c]\nsources = ['src/original.c']\n[c.windows-x64]\nsources = ['src/alias.c']\n[c.linux-x64]\nsources = ['src/alias.c']",
+            concat!(
+                "[c]\nsources = ['src/original.c']\n",
+                "[c.windows-x64]\nsources = ['src/alias.c']\n",
+                "[c.linux-x64]\nsources = ['src/alias.c']\n",
+                "[c.linux-arm64]\nsources = ['src/alias.c']\n",
+                "[c.macos-arm64]\nsources = ['src/alias.c']",
+            ),
         ),
     ] {
         if foreign.contains("[c.windows-x64]")
-            && !cfg!(all(
-                target_arch = "x86_64",
-                any(windows, target_os = "linux")
+            && !cfg!(any(
+                all(target_arch = "x86_64", any(windows, target_os = "linux")),
+                all(
+                    target_arch = "aarch64",
+                    any(target_os = "linux", target_os = "macos")
+                ),
             ))
         {
             continue;
@@ -779,7 +843,13 @@ fn wasm_builds_require_a_backend_for_any_host_c_sources() {
     )
     .unwrap();
     common::write_source(work.0.join("src/a.c"), "int answer(void) { return 42; }").unwrap();
-    for host in ["c", "c.linux-x64", "c.windows-x64"] {
+    for host in [
+        "c",
+        "c.linux-x64",
+        "c.windows-x64",
+        "c.linux-arm64",
+        "c.macos-arm64",
+    ] {
         common::write_source(
             work.0.join("package.toml"),
             format!(
@@ -826,9 +896,12 @@ world = 'wasi:cli/command@0.3.0'
 
 #[test]
 fn package_c_options_drive_imports_compilation_and_cache() {
-    if !cfg!(all(
-        target_arch = "x86_64",
-        any(windows, target_os = "linux")
+    if !cfg!(any(
+        all(target_arch = "x86_64", any(windows, target_os = "linux")),
+        all(
+            target_arch = "aarch64",
+            any(target_os = "linux", target_os = "macos")
+        ),
     )) {
         return;
     }
@@ -857,6 +930,14 @@ include-dirs = ['src/host include']
 sources = ['src/native/host.c']
 defines = {{ OFFSET = '{offset}' }}
 [c.linux-x64]
+include-dirs = ['src/host include']
+sources = ['src/native/host.c']
+defines = {{ OFFSET = '{offset}' }}
+[c.linux-arm64]
+include-dirs = ['src/host include']
+sources = ['src/native/host.c']
+defines = {{ OFFSET = '{offset}' }}
+[c.macos-arm64]
 include-dirs = ['src/host include']
 sources = ['src/native/host.c']
 defines = {{ OFFSET = '{offset}' }}
