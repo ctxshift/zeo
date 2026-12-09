@@ -8,6 +8,10 @@ pub(super) fn prepare(command: Command, path: &Path, msvc: bool) -> Result<Comma
     if length < 8_000 {
         return Ok(command);
     }
+    force(command, path, msvc)
+}
+
+pub(super) fn force(command: Command, path: &Path, msvc: bool) -> Result<Command, String> {
     let arguments: Vec<_> = command.get_args().collect();
     let contents = if msvc {
         msvc_arguments(&arguments)?
@@ -93,6 +97,24 @@ fn gnu_arguments(arguments: &[&OsStr]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forces_a_response_file_for_a_short_command() {
+        let root = std::env::temp_dir().join(format!("zeo forced response {}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let _cleanup = crate::Scratch(root.clone());
+        let file = root.join("archive.rsp");
+        let mut command = Command::new("ar");
+        command.args(["rcs", "answer.a", "member.o"]);
+        let response = force(command, &file, false).unwrap();
+        let mut expected = OsString::from("@");
+        expected.push(&file);
+        assert!(response.get_args().eq([expected.as_os_str()]));
+        assert_eq!(
+            std::fs::read(file).unwrap(),
+            b"\"rcs\"\n\"answer.a\"\n\"member.o\"\n"
+        );
+    }
 
     #[test]
     fn quotes_empty_arguments_quotes_and_trailing_backslashes() {

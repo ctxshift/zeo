@@ -1641,9 +1641,13 @@ impl Toolchain {
         } else {
             libtool_archive(output)
         };
-        if archive_batches(&command, objects).nth(1).is_none() {
-            command.args(objects);
-            return self.run(command);
+        command.args(objects);
+        let direct = command.output();
+        if !matches!(
+            &direct,
+            Err(error) if error.kind() == std::io::ErrorKind::ArgumentListTooLong
+        ) {
+            return self.command_result(&command, direct).map(|_| ());
         }
         if let Some(archiver) = archiver
             && Command::new(archiver)
@@ -1659,8 +1663,7 @@ impl Toolchain {
                             })
                 })
         {
-            command.args(objects);
-            return self.run(response::prepare(
+            return self.run(response::force(
                 command,
                 &sidecar_path(output, "rsp"),
                 false,
@@ -1737,6 +1740,15 @@ impl Toolchain {
         if let Some(environment) = &self.environment {
             environment.apply(&mut command);
         }
+        let result = command.output();
+        self.command_result(&command, result)
+    }
+
+    fn command_result(
+        &self,
+        command: &Command,
+        result: std::io::Result<std::process::Output>,
+    ) -> Result<std::process::Output, String> {
         let program = command.get_program().to_string_lossy().into_owned();
         let role = if command.get_program() == self.compiler {
             "C compiler"
@@ -1745,7 +1757,7 @@ impl Toolchain {
         } else {
             "native archive tool"
         };
-        let result = command.output().map_err(|error| format!("cannot run {role} '{program}': {error}. Set CC to a C11 compiler executable (cl/clang-cl or a GCC/Clang-compatible driver); for MSVC, use a Developer Command Prompt"))?;
+        let result = result.map_err(|error| format!("cannot run {role} '{program}': {error}. Set CC to a C11 compiler executable (cl/clang-cl or a GCC/Clang-compatible driver); for MSVC, use a Developer Command Prompt"))?;
         if !result.status.success() {
             return Err(format!(
                 "{role} '{program}' failed ({}):\n{}{}",
