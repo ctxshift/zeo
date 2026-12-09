@@ -455,6 +455,20 @@ impl Emitter<'_> {
                 format!("zeo_f{bits}_literal(UINT{bits}_C({value}))")
             }
             E::String(bytes) => {
+                // C11 only guarantees support for 4095 characters in a string literal.
+                if bytes.len() > 4095 {
+                    let name = format!("zeo_text_{}", self.next);
+                    self.next += 1;
+                    let mut data = String::new();
+                    for chunk in bytes.chunks(32) {
+                        data.push('\n');
+                        for byte in chunk {
+                            let _ = write!(data, "{byte},");
+                        }
+                    }
+                    self.line(&format!("static const uint8_t {name}[] = {{{data}\n0}};"));
+                    return self.temporary(expression.ty, &format!("{{{name}, {}}}", bytes.len()));
+                }
                 let encoded = octal_escape(bytes);
                 self.temporary(
                     expression.ty,
