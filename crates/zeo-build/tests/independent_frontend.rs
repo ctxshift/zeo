@@ -123,16 +123,33 @@ fn link_independent_frontend_and_cache_foreign_inputs() {
         .unwrap()
         .as_nanos();
     let root = std::env::temp_dir().join(format!("wasm sdk test-{}-{nonce}", std::process::id()));
-    let private_bin = root.join("toolchain/bin");
-    fs::create_dir_all(&private_bin).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(
-        bin.parent().unwrap().join("lib"),
-        root.join("toolchain/lib"),
-    )
-    .unwrap();
-    let executable = private_bin.join(clang.file_name().unwrap());
-    fs::copy(&clang, &executable).unwrap();
+    fs::create_dir(&root).unwrap();
+    let alias = root.join("toolchain");
+    // Detach the SDK path without mutating an executable that the host can
+    // still have mapped after Clang exits.
+    let attach = || {
+        let sdk = bin.parent().unwrap();
+        #[cfg(windows)]
+        {
+            let output = std::process::Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/J"])
+                .arg(&alias)
+                .arg(zeo_build::lexical_key(sdk).unwrap())
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(sdk, &alias).unwrap();
+    };
+    let detach = || {
+        #[cfg(windows)]
+        fs::remove_dir(&alias).unwrap();
+        #[cfg(unix)]
+        fs::remove_file(&alias).unwrap();
+    };
+    attach();
+    let executable = alias.join("bin").join(clang.file_name().unwrap());
     let compiler = Compiler {
         sha256: zeo_build::fingerprint::file(&executable).unwrap(),
         path: executable.clone(),
@@ -178,17 +195,17 @@ extern "C" int checksum(const unsigned char *p, int len) {
     };
     build("checksum \"ab\"").unwrap();
     assert_eq!(result(&output), 196);
-    fs::remove_file(&executable).unwrap();
+    detach();
     build("checksum \"abc\"").unwrap();
     assert_eq!(result(&output), 295);
     fs::write(&header, "#define SEED 10\n").unwrap();
     assert!(build("checksum \"abc\"").is_err());
     assert_eq!(result(&output), 295);
-    fs::copy(&clang, &executable).unwrap();
+    attach();
     build("checksum \"abc\"").unwrap();
     assert_eq!(result(&output), 304);
+    detach();
     if let Some(path) = std::env::var_os("WASM_OPT") {
-        fs::remove_file(&executable).unwrap();
         let options = WasmBuild {
             optimizer: Some(WasmOptimizer {
                 executable: Path::new(&path),
