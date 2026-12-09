@@ -493,6 +493,13 @@ mod tests {
         );
         let clang = if cfg!(windows) {
             PathBuf::from(r"C:\Program Files\LLVM\bin\clang.exe")
+        } else if cfg!(target_os = "macos") {
+            let output = Command::new("xcrun")
+                .args(["--find", "clang"])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
         } else {
             PathBuf::from("/usr/bin/clang")
         };
@@ -511,6 +518,9 @@ mod tests {
             ));
             std::fs::create_dir_all(&temp).unwrap();
             let copied = temp.join(format!("custom-cc{}", std::env::consts::EXE_SUFFIX));
+            #[cfg(target_os = "macos")]
+            std::os::unix::fs::symlink(&clang, &copied).unwrap();
+            #[cfg(not(target_os = "macos"))]
             std::fs::copy(&clang, &copied).unwrap();
             assert_eq!(
                 probe_driver_kind(&copied, false, &[]),
