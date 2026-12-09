@@ -79,7 +79,11 @@ fn discovers_and_reuses_msvc_from_an_ordinary_shell() {
         String::from_utf8_lossy(&first.stderr)
     );
     assert_eq!(workspace.run_exe().code(), Some(42));
-    let cache_file = cache.join("msvc-x64.json");
+    let cache_file = cache.join(if cfg!(target_arch = "aarch64") {
+        "msvc-arm64.json"
+    } else {
+        "msvc-x64.json"
+    });
     let mut saved: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&cache_file).unwrap()).unwrap();
     assert!(build().status.success(), "warm cached build failed");
