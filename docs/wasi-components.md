@@ -34,8 +34,13 @@ wasm-tools 1.259.0, and wit-bindgen 0.62.0 releases. The installer checks each
 archive's size and SHA-256 before extraction and records the installed compiler,
 component linker, runtime, validator, binding generator, and Preview 3 sysroot
 files. `zeo doctor wasm` checks the receipt and installed files locally. Set
-`ZEO_WASM_TOOLCHAIN_DIR` to choose a shared cache directory. For a preinstalled
-copy of the tested releases, run:
+`ZEO_WASM_TOOLCHAIN_DIR` to choose a shared cache directory.
+
+On Windows Arm64, WASI SDK 34 ships x64 compiler and component linker
+executables, which run through Windows emulation. Wasmtime, wasm-tools, and
+wit-bindgen run natively on Arm64.
+
+For a preinstalled copy of the tested releases, run:
 
 ```sh
 zeo setup wasm --sdk-dir DIR --runtime FILE --validator FILE --bindgen FILE
