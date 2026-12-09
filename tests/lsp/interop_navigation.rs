@@ -587,10 +587,13 @@ fn imported_c_call_uses_header_names_and_location() {
 #[test]
 fn c_import_list_completes_header_declarations() {
     let project = Workspace::new("zeo lsp ü");
-    project.write("package.toml", "manifest-version = 1\n[package]\nname = \"c-editor-probe\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n[c]\ninclude-dirs = [\"src/vendor\"]\ndefines = { MAGIC_VALUE = \"1\" }\n[c.windows-x64]\ninclude-dirs = [\"src/host\"]\ndefines = { MAGIC_VALUE = \"42\" }\n[c.linux-x64]\ninclude-dirs = [\"src/host\"]\ndefines = { MAGIC_VALUE = \"42\" }\n[targets.app]\nkind = \"executable\"\nroot-module = \"app\"\n");
-    let header = if cfg!(all(
-        target_arch = "x86_64",
-        any(windows, target_os = "linux")
+    project.write("package.toml", "manifest-version = 1\n[package]\nname = \"c-editor-probe\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n[c]\ninclude-dirs = [\"src/vendor\"]\ndefines = { MAGIC_VALUE = \"1\" }\n[c.windows-x64]\ninclude-dirs = [\"src/host\"]\ndefines = { MAGIC_VALUE = \"42\" }\n[c.windows-arm64]\ninclude-dirs = [\"src/host\"]\ndefines = { MAGIC_VALUE = \"42\" }\n[c.linux-x64]\ninclude-dirs = [\"src/host\"]\ndefines = { MAGIC_VALUE = \"42\" }\n[c.linux-arm64]\ninclude-dirs = [\"src/host\"]\ndefines = { MAGIC_VALUE = \"42\" }\n[c.macos-arm64]\ninclude-dirs = [\"src/host\"]\ndefines = { MAGIC_VALUE = \"42\" }\n[targets.app]\nkind = \"executable\"\nroot-module = \"app\"\n");
+    let header = if cfg!(any(
+        all(target_arch = "x86_64", any(windows, target_os = "linux")),
+        all(
+            target_arch = "aarch64",
+            any(windows, target_os = "linux", target_os = "macos")
+        ),
     )) {
         "src/host/math.h"
     } else {

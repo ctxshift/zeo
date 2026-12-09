@@ -141,7 +141,8 @@ GCC and Clang compile these sources with the selected standard and without
 `-pedantic-errors`. MSVC uses `/TC` with `/std:c11` for C99 and C11 or
 `/std:c17` for C17.
 
-Use `[c.windows-x64]`, `[c.linux-x64]`, `[c.linux-arm64]`, or `[c.macos-arm64]`
+Use `[c.windows-x64]`, `[c.windows-arm64]`, `[c.linux-x64]`,
+`[c.linux-arm64]`, or `[c.macos-arm64]`
 for host-specific `include-dirs`, `defines`, and `sources`. For the active host,
 Zeo appends directories and sources after the base lists, skips repeated
 include directories, and gives host defines precedence over the base definitions.

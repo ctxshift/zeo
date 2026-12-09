@@ -94,7 +94,9 @@ fn selects_and_verifies_published_host_native_assets() {
     let native = store.join("team/native/0.1.0");
     std::fs::create_dir_all(app.join("src/app")).unwrap();
     std::fs::create_dir_all(native.join("src/native")).unwrap();
-    let host = if cfg!(windows) {
+    let host = if cfg!(all(windows, target_arch = "aarch64")) {
+        "windows-arm64"
+    } else if cfg!(windows) {
         "windows-x64"
     } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
         "linux-arm64"
@@ -705,6 +707,7 @@ fn rejects_hard_linked_native_sources_in_check_and_build() {
             concat!(
                 "[c]\nsources = ['src/original.c']\n",
                 "[c.windows-x64]\nsources = ['src/alias.c']\n",
+                "[c.windows-arm64]\nsources = ['src/alias.c']\n",
                 "[c.linux-x64]\nsources = ['src/alias.c']\n",
                 "[c.linux-arm64]\nsources = ['src/alias.c']\n",
                 "[c.macos-arm64]\nsources = ['src/alias.c']",
@@ -716,7 +719,7 @@ fn rejects_hard_linked_native_sources_in_check_and_build() {
                 all(target_arch = "x86_64", any(windows, target_os = "linux")),
                 all(
                     target_arch = "aarch64",
-                    any(target_os = "linux", target_os = "macos")
+                    any(windows, target_os = "linux", target_os = "macos")
                 ),
             ))
         {
@@ -847,6 +850,7 @@ fn wasm_builds_require_a_backend_for_any_host_c_sources() {
         "c",
         "c.linux-x64",
         "c.windows-x64",
+        "c.windows-arm64",
         "c.linux-arm64",
         "c.macos-arm64",
     ] {
@@ -900,7 +904,7 @@ fn package_c_options_drive_imports_compilation_and_cache() {
         all(target_arch = "x86_64", any(windows, target_os = "linux")),
         all(
             target_arch = "aarch64",
-            any(target_os = "linux", target_os = "macos")
+            any(windows, target_os = "linux", target_os = "macos")
         ),
     )) {
         return;
@@ -926,6 +930,10 @@ sources = ['./src/native/base.c']
 language-standard = 'c17'
 defines = {{ OFFSET = '1', LABEL = '"a b"', EMPTY = '' }}
 [c.windows-x64]
+include-dirs = ['src/host include']
+sources = ['src/native/host.c']
+defines = {{ OFFSET = '{offset}' }}
+[c.windows-arm64]
 include-dirs = ['src/host include']
 sources = ['src/native/host.c']
 defines = {{ OFFSET = '{offset}' }}
@@ -1520,7 +1528,10 @@ fn rejects_build_output_overwriting_link_input_or_native_asset() {
 
     if let Some((host, ext)) = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => Some(("windows-x64", "lib")),
+        ("windows", "aarch64") => Some(("windows-arm64", "lib")),
         ("linux", "x86_64") => Some(("linux-x64", "a")),
+        ("linux", "aarch64") => Some(("linux-arm64", "a")),
+        ("macos", "aarch64") => Some(("macos-arm64", "a")),
         _ => None,
     } {
         let pkg = work.0.join("pkg");

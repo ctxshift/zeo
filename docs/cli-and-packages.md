@@ -414,7 +414,7 @@ Zeo compiles `common-sources` for either target with its selected C toolchain.
 It adds `native-sources` for hosts or `wasi-sources` for Wasm targets.
 `[c].sources` also selects host C files and supports package include directories,
 macro definitions, and a C language standard. Use `[c.windows-x64]`,
-`[c.linux-x64]`, `[c.linux-arm64]`, or `[c.macos-arm64]` to add sources and
+`[c.windows-arm64]`, `[c.linux-x64]`, `[c.linux-arm64]`, or `[c.macos-arm64]` to add sources and
 include directories or override macros for that host.
 See [Build a C-backed package](c-interop.md#build-a-c-backed-package).
 `common-sources` and `native-sources` continue to use Zeo's strict C11 settings.
