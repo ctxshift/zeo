@@ -204,6 +204,94 @@ fn archives_an_object_whose_path_contains_a_line_break() {
     assert!(library.metadata().unwrap().len() > 0);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn archives_members_beyond_the_darwin_argument_limit() {
+    let root = std::env::temp_dir().join(format!("zeo large archive {}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let _cleanup = crate::Scratch(root.clone());
+    let inputs = root.join(format!("unicode \u{03a9} {}", "x".repeat(180)));
+    std::fs::create_dir(&inputs).unwrap();
+    let toolchain = Toolchain::new(
+        &Profile::named("iteration").unwrap(),
+        false,
+        false,
+        ArtifactKind::StaticLibrary,
+    )
+    .unwrap();
+    let compile = |name: &str, text: &str| {
+        let source = root.join(format!("{name}.c"));
+        let object = root.join(format!("{name}.o"));
+        std::fs::write(&source, text).unwrap();
+        toolchain.compile(&source, &object, None).unwrap();
+        object
+    };
+    let padding = compile("pad", "static int marker __attribute__((used)) = 1;\n");
+    let answer = compile("answer", "int answer(void) { return 42; }\n");
+    let mut objects = (0..4_999)
+        .map(|index| {
+            let object = inputs.join(format!("padding {index:04}.o"));
+            std::fs::hard_link(&padding, &object).unwrap();
+            object
+        })
+        .collect::<Vec<_>>();
+    objects.push(answer.clone());
+    assert!(
+        objects
+            .iter()
+            .map(|path| path.as_os_str().len())
+            .sum::<usize>()
+            > 256 * 1024
+    );
+    let ordinary = root.join("ordinary.a");
+    toolchain.archive_macos(&objects, &ordinary, None).unwrap();
+
+    let newline = inputs.join("answer \u{03a9}\npart.o");
+    std::fs::hard_link(answer, &newline).unwrap();
+    *objects.last_mut().unwrap() = newline.clone();
+    let llvm = resolve(OsStr::new("llvm-ar")).or_else(|| test_clang_tool("llvm-ar"));
+    let mut variants = vec![
+        ("libtool", None),
+        ("bsd-ar", Some(OsStr::new("/usr/bin/ar"))),
+    ];
+    if let Some(llvm) = &llvm {
+        variants.push(("llvm-ar", Some(llvm.as_os_str())));
+    }
+    let driver = root.join("consumer.c");
+    std::fs::write(
+        &driver,
+        "int answer(void); int main(void) { return answer(); }\n",
+    )
+    .unwrap();
+    let consumer = root.join("consumer");
+    for (name, archiver) in variants {
+        let library = root.join(format!("{name}.a"));
+        toolchain
+            .archive_macos(&objects, &library, archiver)
+            .unwrap();
+        let members = toolchain
+            .run_output({
+                let mut list = Command::new("/usr/bin/ar");
+                list.arg("-t").arg(&library);
+                list
+            })
+            .unwrap();
+        let members = String::from_utf8(members.stdout).unwrap();
+        assert_eq!(
+            members
+                .lines()
+                .filter(|name| name.starts_with("padding "))
+                .count(),
+            4_999
+        );
+        assert!(members.contains(newline.file_name().unwrap().to_str().unwrap()));
+        let mut link = Command::new(&toolchain.compiler);
+        link.arg(&driver).arg(&library).arg("-o").arg(&consumer);
+        toolchain.run(link).unwrap();
+        assert_eq!(Command::new(&consumer).status().unwrap().code(), Some(42));
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn rejects_header_mutation_between_discovery_and_production_compile() {

@@ -1363,31 +1363,11 @@ impl Toolchain {
         let _phase = crate::metrics::phase("native_link");
         crate::metrics::count("links", 1);
         if self.kind == crate::config::ArtifactKind::StaticLibrary {
-            if cfg!(target_os = "macos")
-                && std::env::var_os("AR").is_none_or(|value| value.is_empty())
-            {
-                let mut command = Command::new("/usr/bin/libtool");
-                command.args(["-static", "-o"]).arg(executable);
-                if objects
-                    .iter()
-                    .any(|object| object.as_os_str().as_encoded_bytes().contains(&b'\n'))
-                {
-                    command.args(objects);
-                    return self.run(command).map(|()| None);
-                }
-                let filelist = executable.with_extension("filelist");
-                let mut contents = Vec::new();
-                for object in objects {
-                    contents.extend_from_slice(object.as_os_str().as_encoded_bytes());
-                    contents.push(b'\n');
-                }
-                std::fs::write(&filelist, contents).map_err(|error| {
-                    format!("native archive file list '{}': {error}", filelist.display())
-                })?;
-                command.arg("-filelist").arg(&filelist);
-                let result = self.run(command);
-                let _ = std::fs::remove_file(filelist);
-                return result.map(|()| None);
+            if cfg!(target_os = "macos") {
+                let archiver = std::env::var_os("AR").filter(|value| !value.is_empty());
+                return self
+                    .archive_macos(objects, executable, archiver.as_deref())
+                    .map(|()| None);
             }
             let mut command = Command::new(self.resolve_archiver());
             if self.msvc {
@@ -1396,9 +1376,6 @@ impl Toolchain {
                 command.arg("rcs").arg(executable);
             }
             command.args(objects);
-            if cfg!(target_os = "macos") {
-                return self.run(command).map(|()| None);
-            }
             self.run(response::prepare(
                 command,
                 &executable.with_extension("rsp"),
@@ -1638,6 +1615,123 @@ impl Toolchain {
     fn run(&self, command: Command) -> Result<(), String> {
         self.run_output(command).map(|_| ())
     }
+
+    fn archive_macos(
+        &self,
+        objects: &[PathBuf],
+        output: &Path,
+        archiver: Option<&std::ffi::OsStr>,
+    ) -> Result<(), String> {
+        if archiver.is_none()
+            && !objects
+                .iter()
+                .any(|object| object.as_os_str().as_encoded_bytes().contains(&b'\n'))
+        {
+            return self.archive_filelist(
+                libtool_archive(output),
+                &sidecar_path(output, "filelist"),
+                objects,
+            );
+        }
+
+        let mut command = if let Some(archiver) = archiver {
+            let mut command = Command::new(archiver);
+            command.arg("rcs").arg(output);
+            command
+        } else {
+            libtool_archive(output)
+        };
+        if archive_batches(&command, objects).nth(1).is_none() {
+            command.args(objects);
+            return self.run(command);
+        }
+        if let Some(archiver) = archiver
+            && Command::new(archiver)
+                .arg("--version")
+                .output()
+                .is_ok_and(|version| {
+                    version.status.success()
+                        && String::from_utf8_lossy(&version.stdout)
+                            .lines()
+                            .next()
+                            .is_some_and(|banner| {
+                                banner.contains("LLVM") || banner.starts_with("GNU ar")
+                            })
+                })
+        {
+            command.args(objects);
+            return self.run(response::prepare(
+                command,
+                &sidecar_path(output, "rsp"),
+                false,
+            )?);
+        }
+
+        let parts = sidecar_path(output, "archive-parts");
+        std::fs::create_dir(&parts)
+            .map_err(|error| format!("native archive staging '{}': {error}", parts.display()))?;
+        let parts = crate::Scratch(parts);
+        let filename = output.file_name().ok_or("archive requires a file name")?;
+        if let Some(archiver) = archiver {
+            let staged = parts.0.join(filename);
+            let append = || {
+                let mut command = Command::new(archiver);
+                command.arg("qcS").arg(&staged);
+                command
+            };
+            // Append preserves members that have the same basename across batches.
+            for batch in archive_batches(&append(), objects) {
+                let mut command = append();
+                command.args(batch);
+                self.run(command)?;
+            }
+            let mut index = Command::new(archiver);
+            index.arg("s").arg(&staged);
+            self.run(index)?;
+            return std::fs::rename(&staged, output)
+                .map_err(|error| format!("native archive '{}': {error}", output.display()));
+        }
+
+        // libtool expands archive inputs into their members. Only these generated
+        // names enter the file list, so member paths can contain literal newlines.
+        let mut archives = Vec::new();
+        let part_command = libtool_archive(&parts.0.join(format!("part-{}.a", usize::MAX)));
+        for (index, batch) in archive_batches(&part_command, objects).enumerate() {
+            let name = PathBuf::from(format!("part-{index}.a"));
+            let mut command = libtool_archive(&parts.0.join(&name));
+            command.args(batch);
+            self.run(command)?;
+            archives.push(name);
+        }
+        let output = std::path::absolute(output).map_err(|error| error.to_string())?;
+        let mut command = libtool_archive(&output);
+        command.current_dir(&parts.0);
+        self.archive_filelist(command, &parts.0.join("members"), &archives)
+    }
+
+    fn archive_filelist(
+        &self,
+        mut command: Command,
+        path: &Path,
+        objects: &[PathBuf],
+    ) -> Result<(), String> {
+        let mut contents = Vec::new();
+        for object in objects {
+            contents.extend_from_slice(object.as_os_str().as_encoded_bytes());
+            contents.push(b'\n');
+        }
+        std::fs::write(path, contents)
+            .map_err(|error| format!("native archive file list '{}': {error}", path.display()))?;
+        let filelist = command
+            .get_current_dir()
+            .and_then(|directory| path.strip_prefix(directory).ok())
+            .unwrap_or(path);
+        command.arg("-filelist").arg(filelist);
+        let result = self.run(command);
+        let _ = std::fs::remove_file(path);
+        result
+    }
+
     fn run_output(&self, mut command: Command) -> Result<std::process::Output, String> {
         #[cfg(windows)]
         if let Some(environment) = &self.environment {
@@ -1835,6 +1929,46 @@ fn path_option(option: &str, path: &Path) -> OsString {
     let mut argument = OsString::from(option);
     argument.push(path);
     argument
+}
+
+fn libtool_archive(output: &Path) -> Command {
+    let mut command = Command::new("/usr/bin/libtool");
+    command.args(["-static", "-o"]).arg(output);
+    command
+}
+
+fn archive_batches<'a>(
+    command: &Command,
+    mut objects: &'a [PathBuf],
+) -> impl Iterator<Item = &'a [PathBuf]> + use<'a> {
+    // Darwin's ARG_MAX includes the inherited environment. Reserve space for
+    // executable path resolution and the arguments added by a system tool shim.
+    const DARWIN_ARG_MAX: usize = 256 * 1024;
+    const SHIM_RESERVE: usize = 16 * 1024;
+    let slot = |length| length + 1 + size_of::<usize>();
+    let environment: usize = std::env::vars_os()
+        .map(|(key, value)| slot(key.len() + 1 + value.len()))
+        .sum();
+    let command: usize = std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(|argument| slot(argument.len()))
+        .sum();
+    let budget = (DARWIN_ARG_MAX - SHIM_RESERVE).saturating_sub(environment + command);
+
+    std::iter::from_fn(move || {
+        let (first, rest) = objects.split_first()?;
+        let mut remaining = budget.saturating_sub(slot(first.as_os_str().len()));
+        let following = rest.iter().take_while(|object| {
+            let Some(next) = remaining.checked_sub(slot(object.as_os_str().len())) else {
+                return false;
+            };
+            remaining = next;
+            true
+        });
+        let (batch, tail) = objects.split_at(1 + following.count());
+        objects = tail;
+        Some(batch)
+    })
 }
 
 fn sidecar_path(base: &Path, suffix: &str) -> PathBuf {
