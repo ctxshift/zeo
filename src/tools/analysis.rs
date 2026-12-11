@@ -219,6 +219,7 @@ pub struct Analysis {
     program: Option<check::Program>,
     documents: BTreeMap<PathBuf, Document>,
     aliases: BTreeMap<PathBuf, PathBuf>,
+    completion_inputs: Option<String>,
     _scratch: Option<crate::Scratch>,
 }
 
@@ -395,6 +396,42 @@ impl Snapshot {
             .is_some_and(|key| self.documents.contains_key(key))
     }
 
+    pub(crate) fn completion_inputs(&self) -> Option<String> {
+        if !self.diagnostics.diagnostics.is_empty() {
+            return None;
+        }
+        let project = self.project.as_ref()?;
+        let sources = project
+            .sources
+            .iter()
+            .map(|source| {
+                if source.cpp_generated
+                    || source.wit_generated
+                    || !source.unit.c_imports.is_empty()
+                    || !source.unit.cpp_imports.is_empty()
+                {
+                    return None;
+                }
+                Some((
+                    &source.path,
+                    &source.logical,
+                    &source.module,
+                    &source.imports,
+                    &source.text,
+                ))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let inputs = serde_json::to_vec(&(
+            self.module_only,
+            project.kind,
+            &project.entry,
+            &project.settings,
+            sources,
+        ))
+        .ok()?;
+        Some(crate::fingerprint::bytes(&inputs))
+    }
+
     #[must_use]
     pub fn analyze(self) -> Analysis {
         self.analyze_at(None)
@@ -417,6 +454,11 @@ impl Snapshot {
         self.analyze_at(target)
     }
     fn analyze_at(self, completion: Option<(PathBuf, usize)>) -> Analysis {
+        let completion_inputs = if completion.is_none() {
+            self.completion_inputs()
+        } else {
+            None
+        };
         let mut declarations = Vec::new();
         let mut diagnostics = self.diagnostics;
         let mut program = None;
@@ -815,12 +857,75 @@ impl Snapshot {
             program,
             documents: self.documents,
             aliases: self.aliases,
+            completion_inputs,
             _scratch: self.scratch,
         }
     }
 }
 
 impl Analysis {
+    pub(crate) fn completion_inputs(&self) -> Option<&str> {
+        self.completion_inputs.as_deref()
+    }
+
+    pub(crate) fn pattern_completion(
+        &self,
+        path: &Path,
+        text: &str,
+        replacement: std::ops::Range<usize>,
+    ) -> Option<(&str, &[Completion])> {
+        let document = self.document(path)?;
+        let site = self
+            .index
+            .pattern_completions
+            .iter()
+            .find_map(|(owner, sites)| {
+                let owner = self.document(owner)?;
+                std::ptr::eq(document, owner)
+                    .then(|| sites.get(&replacement.start)?.as_ref())
+                    .flatten()
+            })?;
+        // Only the identifier being replaced may differ from the checked document.
+        if document.text.get(..replacement.start)? != text.get(..replacement.start)?
+            || document.text.get(site.end..)? != text.get(replacement.end..)?
+        {
+            return None;
+        }
+        Some((&document.text, &site.items))
+    }
+
+    pub(crate) fn new_arm_completion(
+        &self,
+        path: &Path,
+        text: &str,
+        range: std::ops::Range<usize>,
+        receiver: &str,
+    ) -> Option<(&str, &[Completion])> {
+        let document = self.document(path)?;
+        let old = &document.text;
+        // The checked text must differ by exactly one unfinished arm and
+        // the whitespace directly bordering it.
+        let prefix = text.get(..range.start)?.trim_ascii_end();
+        let suffix = text.get(range.end..)?.trim_ascii_start();
+        let start = old.len() - old.strip_prefix(prefix)?.trim_ascii_start().len();
+        let end = old.strip_suffix(suffix)?.len();
+        if start > end {
+            return None;
+        }
+        let matches = self
+            .index
+            .match_completions
+            .iter()
+            .find_map(|(owner, matches)| {
+                std::ptr::eq(document, self.document(owner)?).then_some(matches)
+            })?;
+        let candidates = matches.values().flatten().find_map(|site| {
+            let items = site.receivers.get(receiver)?;
+            match_arm_edit(old, &site.arms, start, end).then_some(items.as_slice())
+        })?;
+        Some((old, candidates))
+    }
+
     pub fn completions(&self) -> impl Iterator<Item = &Completion> {
         self.index.completions.values()
     }
@@ -898,4 +1003,42 @@ impl Analysis {
         let key = self.aliases.get(&lexical_key(path).ok()?)?;
         self.documents.get(key)
     }
+}
+
+fn match_arm_edit(source: &str, arms: &[usize], start: usize, end: usize) -> bool {
+    let at_last_boundary = match arms.binary_search(&start) {
+        Ok(index) if start == end || arms.get(index + 1) == Some(&end) => return true,
+        Ok(index) => index + 1 == arms.len(),
+        Err(index) => index == arms.len() && start == end,
+    };
+    if !at_last_boundary || !source[end..].starts_with('}') {
+        return false;
+    }
+    let Some(last) = arms.last() else {
+        return false;
+    };
+    let Ok(tokens) = crate::syntax::lex(&source[*last..=end]) else {
+        return false;
+    };
+    let [body @ .., close, _eof] = tokens.as_slice() else {
+        return false;
+    };
+    if close.text != "}" || close.offset != end - last {
+        return false;
+    }
+    // A trailing insertion needs a separator. Replacing the final arm
+    // already starts at a checked boundary.
+    if start == end && body.last().is_none_or(|token| token.text != ",") {
+        return false;
+    }
+    let mut nested = 0_usize;
+    for token in body {
+        match token.text.as_str() {
+            "{" => nested += 1,
+            "}" if nested == 0 => return false,
+            "}" => nested -= 1,
+            _ => {}
+        }
+    }
+    nested == 0
 }

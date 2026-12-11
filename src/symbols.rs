@@ -40,11 +40,23 @@ pub struct Reference {
     pub(crate) symbol: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Completion {
     pub label: String,
     pub detail: String,
     pub kind: SymbolKind,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct PatternCompletion {
+    pub end: usize,
+    pub items: Vec<Completion>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct MatchCompletion {
+    pub arms: Vec<usize>,
+    pub receivers: std::collections::BTreeMap<String, Vec<Completion>>,
 }
 
 #[derive(Default)]
@@ -52,6 +64,14 @@ pub(crate) struct Index {
     pub templates: Vec<(usize, Token, crate::syntax::Visibility)>,
     pub completion: Option<(PathBuf, usize)>,
     pub completions: std::collections::BTreeMap<String, Completion>,
+    pub pattern_completions: std::collections::BTreeMap<
+        PathBuf,
+        std::collections::BTreeMap<usize, Option<PatternCompletion>>,
+    >,
+    pub match_completions: std::collections::BTreeMap<
+        PathBuf,
+        std::collections::BTreeMap<usize, Option<MatchCompletion>>,
+    >,
     pub symbols: Vec<Symbol>,
     pub references: Vec<Reference>,
     pub navigation: Vec<(Location, usize)>,
@@ -60,6 +80,42 @@ pub(crate) struct Index {
 }
 
 impl Index {
+    pub(crate) fn record_match_completion(
+        &mut self,
+        path: &std::path::Path,
+        start: usize,
+        completion: MatchCompletion,
+    ) {
+        self.match_completions
+            .entry(path.to_owned())
+            .or_default()
+            .entry(start)
+            .and_modify(|known| {
+                if known.as_ref() != Some(&completion) {
+                    *known = None;
+                }
+            })
+            .or_insert(Some(completion));
+    }
+
+    pub(crate) fn record_pattern_completion(
+        &mut self,
+        path: &std::path::Path,
+        start: usize,
+        completion: Option<PatternCompletion>,
+    ) {
+        self.pattern_completions
+            .entry(path.to_owned())
+            .or_default()
+            .entry(start)
+            .and_modify(|known| {
+                if *known != completion {
+                    *known = None;
+                }
+            })
+            .or_insert(completion);
+    }
+
     pub fn cpp_import_selection(
         &mut self,
         project: &Project,
@@ -383,6 +439,38 @@ fn cpp_location(origin: &crate::foreign::Location) -> Option<Location> {
 }
 
 impl Project {
+    pub(crate) fn variant_components(&self, file: usize, token: &Token) -> Option<(Token, Token)> {
+        self.symbols.as_ref()?;
+        let (name, variant) = token.text.rsplit_once('.')?;
+        let text = self.sources[file].text.get(token.offset..token.end)?;
+        let parts = crate::syntax::lex(text).ok()?;
+        let [receiver @ .., dot, member, _eof] = parts.as_slice() else {
+            return None;
+        };
+        if dot.text != "."
+            || member.text != variant
+            || receiver
+                .iter()
+                .map(|part| part.text.as_str())
+                .collect::<String>()
+                != name
+        {
+            return None;
+        }
+        Some((
+            Token {
+                text: name.into(),
+                offset: token.offset,
+                end: token.offset + receiver.last()?.end,
+            },
+            Token {
+                text: member.text.clone(),
+                offset: token.offset + member.offset,
+                end: token.offset + member.end,
+            },
+        ))
+    }
+
     pub(crate) fn source_component(
         &self,
         file: usize,

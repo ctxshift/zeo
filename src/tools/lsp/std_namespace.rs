@@ -41,7 +41,11 @@ fn is_namespace_segment(text: &str) -> bool {
 
 fn before_cursor(text: &str, start: usize) -> Option<(usize, String)> {
     let tokens = crate::syntax::lex(text.get(..start)?).ok()?;
-    let mut cursor = tokens.len().checked_sub(2)?;
+    qualified_receiver(tokens.split_last()?.1)
+}
+
+pub(super) fn qualified_receiver(tokens: &[crate::syntax::Token]) -> Option<(usize, String)> {
+    let mut cursor = tokens.len().checked_sub(1)?;
     if tokens[cursor].text != "." {
         return None;
     }

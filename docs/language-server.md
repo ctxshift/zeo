@@ -111,11 +111,14 @@ Associated contracts and implicit import aliases currently require an explicit m
 change; the server declines those renames instead of emitting incomplete edits.
 Ordinary CLI compilation skips index collection.
 
-Completion performs an isolated analysis with a temporary identifier at the cursor;
-the checker supplies visible locals, imports, functions, types and receiver members.
-The probe never changes editor buffers, publishes diagnostics or writes files. One
-completion worker may run alongside the diagnostics worker. New requests replace
-queued completion work, and edits or cancellation discard superseded responses.
+Completion can reuse resolved enum variants at a checked match site, including
+while typing a single incomplete arm. The server revalidates the project inputs
+before returning those candidates. Other completions use an isolated analysis
+with a temporary identifier at the cursor. The checker supplies visible locals,
+imports, functions, types and receiver members. The probe preserves editor
+buffers and runs without publishing diagnostics or writing files. One completion
+worker may run alongside the diagnostics worker. New requests replace queued
+completion work, and edits or cancellation discard superseded responses.
 
 Quick fixes use compiler suggestions with captured byte ranges converted to UTF-16.
 They return versioned edits only; the server never applies them. Machine-applicable

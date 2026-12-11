@@ -15,7 +15,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
-use workspace::Workspace;
+use workspace::{ProjectAnalysis, Workspace};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -51,7 +51,7 @@ pub fn run() -> Result<(), Error> {
     let (send, receive) = unbounded::<(
         u64,
         (
-            Vec<(String, crate::analysis::Analysis)>,
+            Vec<ProjectAnalysis>,
             std::collections::BTreeSet<std::path::PathBuf>,
         ),
     )>();
@@ -59,7 +59,8 @@ pub fn run() -> Result<(), Error> {
     let mut cancellation = Arc::new(AtomicBool::new(false));
     let mut revision = 0_u64;
     let mut analyzed_revision = 0_u64;
-    let mut analyses = Vec::new();
+    let mut analyses = Arc::new(Vec::new());
+    let mut checked_analyses = analyses.clone();
     let mut pending: Option<Instant> = None;
     let mut published = BTreeMap::<String, Value>::new();
     let mut shutdown = false;
@@ -158,7 +159,8 @@ pub fn run() -> Result<(), Error> {
                         }
                     }
                     let diagnostics = workspace.diagnostics(&results);
-                    analyses = results;
+                    checked_analyses = Arc::new(ProjectAnalysis::retain_checked(&results, &checked_analyses));
+                    analyses = Arc::new(results);
                     analyzed_revision = completed;
                     for (uri, value) in &diagnostics {
                         connection.sender.send(Notification::new("textDocument/publishDiagnostics".into(), value.clone()).into())?;
@@ -189,10 +191,13 @@ pub fn run() -> Result<(), Error> {
             query_cancel = Arc::new(AtomicBool::new(false));
             let cancel = query_cancel.clone();
             let workspace = workspace.clone();
+            let analyses = analyses.clone();
+            let checked_analyses = checked_analyses.clone();
             let send = query_send.clone();
             query_id = Some(request.id.clone());
             query_worker = Some(std::thread::spawn(move || {
-                let result = workspace.completion(&request.params, &cancel);
+                let result =
+                    workspace.completion(&request.params, &cancel, &analyses, &checked_analyses);
                 let _ = send.send((requested, request.id, result));
             }));
         }

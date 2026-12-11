@@ -1,4 +1,7 @@
-use super::{positions, workspace::Workspace};
+use super::{
+    positions,
+    workspace::{ProjectAnalysis, Workspace},
+};
 use crate::analysis::{Analysis, Location, Symbol, SymbolKind};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::Path};
@@ -6,7 +9,7 @@ use std::{collections::BTreeSet, path::Path};
 impl Workspace {
     pub(super) fn rename(
         &self,
-        analyses: &[(String, Analysis)],
+        analyses: &[ProjectAnalysis],
         analysis: &Analysis,
         symbol: &Symbol,
         method: &str,
@@ -20,7 +23,9 @@ impl Workspace {
         );
         if !symbol.editable
             || symbol.name == "main"
-            || analyses.iter().any(|(_, a)| !a.is_complete())
+            || analyses
+                .iter()
+                .any(|project| !project.analysis.is_complete())
         {
             return Err(failure);
         }
@@ -64,7 +69,10 @@ impl Workspace {
             self.rename_coverage(analyses, &symbol.name)?;
         }
         let mut occurrences = BTreeSet::from([symbol.location.clone()]);
-        for (_, other) in analyses {
+        for ProjectAnalysis {
+            analysis: other, ..
+        } in analyses
+        {
             for reference in other
                 .references()
                 .iter()
@@ -102,8 +110,8 @@ impl Workspace {
         for location in &occurrences {
             let owner = analyses
                 .iter()
-                .find(|(_, a)| a.document(&location.path).is_some())
-                .map(|(_, a)| a)
+                .map(|project| &project.analysis)
+                .find(|analysis| analysis.document(&location.path).is_some())
                 .ok_or(failure)?;
             let document = owner.document(&location.path).ok_or(failure)?;
             if !owner.is_editable(&location.path)
@@ -159,7 +167,7 @@ impl Workspace {
         {
             return Err((-32602, "newName collides with a built-in type"));
         }
-        if analyses.iter().any(|(_, a)| {
+        if analyses.iter().map(|project| &project.analysis).any(|a| {
             a.symbols().iter().any(|s| s.name == name)
                 || a.documents().any(|(_, document)| {
                     crate::syntax::lex(&document.text)
@@ -173,7 +181,7 @@ impl Workspace {
 
     pub(super) fn versioned_edit(
         &self,
-        analyses: &[(String, Analysis)],
+        analyses: &[ProjectAnalysis],
         occurrences: &BTreeSet<Location>,
         replacement: &str,
     ) -> Result<Value, (i32, &'static str)> {
@@ -181,8 +189,8 @@ impl Workspace {
         for location in occurrences {
             let analysis = analyses
                 .iter()
-                .find(|(_, a)| a.document(&location.path).is_some())
-                .map(|(_, a)| a)
+                .map(|project| &project.analysis)
+                .find(|analysis| analysis.document(&location.path).is_some())
                 .ok_or((-32602, "source unavailable"))?;
             let document = analysis.document(&location.path).unwrap();
             let uri = self
@@ -198,7 +206,7 @@ impl Workspace {
 
     fn rename_coverage(
         &self,
-        analyses: &[(String, Analysis)],
+        analyses: &[ProjectAnalysis],
         name: &str,
     ) -> Result<(), (i32, &'static str)> {
         let failure = (
@@ -252,7 +260,9 @@ impl Workspace {
                     continue;
                 }
                 if path.extension().is_none_or(|extension| extension != "zeo")
-                    || analyses.iter().any(|(_, a)| a.document(&path).is_some())
+                    || analyses
+                        .iter()
+                        .any(|project| project.analysis.document(&path).is_some())
                 {
                     continue;
                 }

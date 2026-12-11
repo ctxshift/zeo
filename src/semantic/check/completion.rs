@@ -1,5 +1,5 @@
 use super::{Checker, E, Token, Type, syntax};
-use crate::symbols::{Completion, SymbolKind};
+use crate::symbols::{Completion, MatchCompletion, PatternCompletion, SymbolKind};
 
 fn receiver_prefix<'a>(token: &'a Token, source: &str, cursor: usize) -> Option<&'a str> {
     let before_cursor = source.get(token.offset..cursor)?;
@@ -13,6 +13,145 @@ fn receiver_prefix<'a>(token: &'a Token, source: &str, cursor: usize) -> Option<
 }
 
 impl Checker<'_> {
+    pub(super) fn capture_match_completion(
+        &mut self,
+        subject: &syntax::Expression,
+        arms: &[syntax::Arm],
+        matched: Type,
+    ) {
+        let (Some(index), Some(first)) = (&self.project.symbols, arms.first()) else {
+            return;
+        };
+        if index
+            .lock()
+            .expect("symbol index lock poisoned")
+            .completion
+            .is_some()
+        {
+            return;
+        }
+        let source = &self.project.sources[self.file];
+        let subject_end = subject.span().end;
+        let Some(gap) = source.text.get(subject_end..first.name.offset) else {
+            return;
+        };
+        if !syntax::lex(gap).is_ok_and(|tokens| tokens.len() == 2 && tokens[0].text == "{") {
+            return;
+        }
+        let starts: Vec<_> = arms.iter().map(|arm| arm.name.offset).collect();
+        if !starts.windows(2).all(|pair| pair[0] < pair[1]) {
+            return;
+        }
+        let mut receivers = std::collections::BTreeMap::new();
+        if let Type::Aggregate(key) = matched
+            && let crate::aggregate::Shape::Enumeration {
+                kind: crate::aggregate::EnumerationKind::Declared,
+                ..
+            } = self.types.get(key)
+            && let Some((owner, name)) = self.types.name(matched).rsplit_once("::")
+        {
+            let names = std::iter::once(name.to_owned()).chain(
+                source
+                    .imports
+                    .iter()
+                    .filter(|(_, module)| module.as_str() == owner)
+                    .map(|(alias, _)| format!("{alias}.{name}")),
+            );
+            for spelling in names {
+                let token = Token {
+                    text: spelling,
+                    offset: first.name.offset,
+                    end: first.name.offset,
+                };
+                if let Some(items) = self.resolved_enum_completions(&token, matched) {
+                    receivers.insert(token.text, items);
+                }
+            }
+        }
+        index
+            .lock()
+            .expect("symbol index lock poisoned")
+            .record_match_completion(
+                &source.path,
+                first.name.offset,
+                MatchCompletion {
+                    arms: starts,
+                    receivers,
+                },
+            );
+    }
+
+    pub(super) fn complete_pattern(&mut self, token: &Token, matched: Type) {
+        let Some(index) = &self.project.symbols else {
+            return;
+        };
+        if index
+            .lock()
+            .expect("symbol index lock poisoned")
+            .completion
+            .is_some()
+        {
+            self.complete_expression(&syntax::Expression {
+                token: token.clone(),
+                kind: E::Name,
+            });
+            return;
+        }
+        let Some((name, member)) = self.project.variant_components(self.file, token) else {
+            return;
+        };
+        let completion =
+            self.resolved_enum_completions(&name, matched)
+                .map(|items| PatternCompletion {
+                    end: member.end,
+                    items,
+                });
+        index
+            .lock()
+            .expect("symbol index lock poisoned")
+            .record_pattern_completion(
+                &self.project.sources[self.file].path,
+                member.offset,
+                completion,
+            );
+    }
+
+    fn resolved_enum_completions(
+        &mut self,
+        name: &Token,
+        matched: Type,
+    ) -> Option<Vec<Completion>> {
+        if self.types.named(self.project, self.file, name).ok()? != matched {
+            return None;
+        }
+        let variants = self.types.variants(matched, name).ok()?;
+        let root = name
+            .text
+            .split('.')
+            .next()
+            .expect("qualified receiver has a name");
+        if self
+            .lookup(&Token {
+                text: root.into(),
+                ..name.clone()
+            })
+            .is_some()
+        {
+            return None;
+        }
+        let mut items = std::collections::BTreeMap::new();
+        self.complete_type_members(matched, &name.text, variants, &mut |label, detail, kind| {
+            if !label.contains('$') {
+                items.entry(label.clone()).or_insert(Completion {
+                    label,
+                    detail,
+                    kind,
+                });
+            }
+        });
+        Some(items.into_values().collect())
+    }
+
     pub(super) fn complete_expression(&mut self, value: &syntax::Expression) {
         let Some(index) = &self.project.symbols else {
             return;
@@ -75,24 +214,8 @@ impl Checker<'_> {
                 end: token.offset + prefix.len(),
             };
             if !value_root && let Ok(ty) = self.types.named(self.project, self.file, &enum_name) {
-                let mut found = false;
-                if let Ok(variants) = self.types.variants(ty, &enum_name) {
-                    for variant in variants {
-                        found = true;
-                        add(
-                            variant.name.clone(),
-                            format!("{prefix}.{}", variant.name),
-                            SymbolKind::Enumeration,
-                        );
-                    }
-                }
-                for method in self.methods.iter().filter(|method| {
-                    method.interface.is_none() && method.receiver == ty && !method.has_receiver
-                }) {
-                    found = true;
-                    add(method.name.clone(), "method".into(), SymbolKind::Function);
-                }
-                if found {
+                let variants = self.types.variants(ty, &enum_name).unwrap_or_default();
+                if self.complete_type_members(ty, prefix, variants, &mut add) {
                     index
                         .lock()
                         .expect("symbol index lock poisoned")
@@ -297,6 +420,30 @@ impl Checker<'_> {
             .expect("symbol index lock poisoned")
             .completions
             .extend(items);
+    }
+
+    fn complete_type_members(
+        &self,
+        ty: Type,
+        prefix: &str,
+        variants: &[crate::aggregate::Variant],
+        add: &mut impl FnMut(String, String, SymbolKind),
+    ) -> bool {
+        for variant in variants {
+            add(
+                variant.name.clone(),
+                format!("{prefix}.{}", variant.name),
+                SymbolKind::Enumeration,
+            );
+        }
+        let mut found = !variants.is_empty();
+        for method in self.methods.iter().filter(|method| {
+            method.interface.is_none() && method.receiver == ty && !method.has_receiver
+        }) {
+            found = true;
+            add(method.name.clone(), "method".into(), SymbolKind::Function);
+        }
+        found
     }
 
     fn complete_receiver(

@@ -575,6 +575,8 @@ impl Checker<'_> {
             }
             None
         };
+        self.types
+            .record_variant_symbol(self.project, self.file, name, ty, &variant);
         Ok(Some(Expression {
             ty,
             kind: ExpressionKind::Variant(tag, payload),

@@ -1,5 +1,5 @@
 use super::positions;
-use crate::analysis::{Analysis, Overlays, Session, Settings};
+use crate::analysis::{Analysis, Completion, Overlays, Session, Settings, Snapshot};
 use lsp_server::Notification;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,6 +8,8 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+
+const COMPLETION_NAME: &str = "_zeo_editor_completion";
 
 #[derive(Clone)]
 pub(super) struct Buffer {
@@ -27,6 +29,49 @@ pub(super) struct Workspace {
 enum ManifestSelection {
     Target(String),
     Module(String),
+}
+
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
+struct ProjectIdentity {
+    input: PathBuf,
+    options: String,
+    selection: Option<ManifestSelection>,
+}
+
+struct CapturedProject {
+    identity: ProjectIdentity,
+    owner: String,
+    snapshot: Snapshot,
+    input_error: Option<String>,
+}
+
+#[derive(Clone)]
+pub(super) struct ProjectAnalysis {
+    identity: ProjectIdentity,
+    pub(super) owner: String,
+    pub(super) analysis: Arc<Analysis>,
+}
+
+impl ProjectAnalysis {
+    pub(super) fn retain_checked(current: &[Self], previous: &[Self]) -> Vec<Self> {
+        current
+            .iter()
+            .filter_map(|project| {
+                if project.analysis.is_complete() {
+                    project.analysis.completion_inputs()?;
+                    return Some(project.clone());
+                }
+                let checked = previous
+                    .iter()
+                    .find(|checked| checked.identity == project.identity)?;
+                Some(Self {
+                    identity: project.identity.clone(),
+                    owner: project.owner.clone(),
+                    analysis: checked.analysis.clone(),
+                })
+            })
+            .collect()
+    }
 }
 
 impl Workspace {
@@ -239,24 +284,44 @@ impl Workspace {
         Some(ManifestSelection::Module(module))
     }
 
-    pub fn analyze(
-        &self,
-        cancel: &Arc<AtomicBool>,
-    ) -> (Vec<(String, Analysis)>, BTreeSet<PathBuf>) {
+    pub fn analyze(&self, cancel: &Arc<AtomicBool>) -> (Vec<ProjectAnalysis>, BTreeSet<PathBuf>) {
         self.analyze_at(cancel, None)
     }
     fn analyze_at(
         &self,
         cancel: &Arc<AtomicBool>,
         completion: Option<(&Path, usize)>,
-    ) -> (Vec<(String, Analysis)>, BTreeSet<PathBuf>) {
+    ) -> (Vec<ProjectAnalysis>, BTreeSet<PathBuf>) {
+        let (captures, input_directories) = self.capture(cancel);
+        let results = captures
+            .into_iter()
+            .map(|capture| {
+                let mut analysis = if let Some((path, offset)) = completion {
+                    capture.snapshot.complete(path, offset)
+                } else {
+                    capture.snapshot.analyze()
+                };
+                if let Some(error) = capture.input_error {
+                    analysis.diagnostics = error.into();
+                }
+                ProjectAnalysis {
+                    identity: capture.identity,
+                    owner: capture.owner,
+                    analysis: Arc::new(analysis),
+                }
+            })
+            .collect();
+        (results, input_directories)
+    }
+
+    fn capture(&self, cancel: &Arc<AtomicBool>) -> (Vec<CapturedProject>, BTreeSet<PathBuf>) {
         let mut input_directories = BTreeSet::new();
         let mut overlays = Overlays::default();
         for buffer in self.buffers.values() {
             let _ = overlays.set(&buffer.path, buffer.version, &buffer.text);
         }
         let mut projects = BTreeSet::new();
-        let mut results: Vec<(String, Analysis)> = Vec::new();
+        let mut captures: Vec<CapturedProject> = Vec::new();
         let mut contexts = Vec::new();
         let mut buffers: Vec<_> = self.buffers.iter().collect();
         buffers.sort_by_key(|(_, buffer)| buffer.path.components().count());
@@ -275,12 +340,12 @@ impl Workspace {
                 .extension()
                 .is_none_or(|extension| extension != "toml");
             if loose
-                && contexts.iter().zip(&results).any(
-                    |((previous_loose, previous_root, previous_options), (_, analysis))| {
+                && contexts.iter().zip(&captures).any(
+                    |((previous_loose, previous_root, previous_options), capture)| {
                         *previous_loose
                             && previous_root == &root
                             && previous_options == &options
-                            && analysis.document(&buffer.path).is_some()
+                            && capture.snapshot.contains_document(&buffer.path)
                     },
                 )
             {
@@ -306,7 +371,12 @@ impl Workspace {
                         })
                         .flatten()
                 });
-            if !projects.insert((input.clone(), options.to_string(), selection.clone())) {
+            let identity = ProjectIdentity {
+                input: input.clone(),
+                options: options.to_string(),
+                selection: selection.clone(),
+            };
+            if !projects.insert(identity.clone()) {
                 continue;
             }
             contexts.push((loose, root, options.clone()));
@@ -356,24 +426,22 @@ impl Workspace {
                 },
                 package_cache: options["packageCache"].as_str().map(|p| input_dir.join(p)),
             };
-            let snapshot = session.capture(&input, &overlays);
-            let mut analysis = if let Some((path, offset)) = completion {
-                snapshot.complete(path, offset)
-            } else {
-                snapshot.analyze()
-            };
-            if let Some(error) = input_error {
-                analysis.diagnostics = error.into();
-            }
-            results.push((uri.clone(), analysis));
+            captures.push(CapturedProject {
+                identity,
+                owner: uri.clone(),
+                snapshot: session.capture(&input, &overlays),
+                input_error,
+            });
         }
-        (results, input_directories)
+        (captures, input_directories)
     }
 
     pub fn completion(
         &self,
         params: &Value,
         cancel: &Arc<AtomicBool>,
+        analyses: &[ProjectAnalysis],
+        checked_analyses: &[ProjectAnalysis],
     ) -> Result<Value, (i32, &'static str)> {
         let uri = params["textDocument"]["uri"]
             .as_str()
@@ -398,84 +466,137 @@ impl Workspace {
                 .count();
         let prefix = &buffer.text[start..offset];
         let range = positions::range(&buffer.text, start, end);
+        let Some(tokens) = completion_prefix(&buffer.text, start) else {
+            return Ok(json!({"isIncomplete":false,"items":[]}));
+        };
         if let Some(items) = self.c_import_completion(buffer, start, offset, end, prefix, &range) {
             return Ok(json!({"isIncomplete":false,"items":items}));
+        }
+        let unfinished_arm = super::std_namespace::qualified_receiver(&tokens)
+            .zip(unfinished_arm_end(&buffer.text, end));
+        if let Some((analysis, items)) = self
+            .reuse_pattern_completion(uri, cancel, analyses, |analysis| {
+                analysis.pattern_completion(&buffer.path, &buffer.text, start..end)
+            })
+            .or_else(|| {
+                let ((receiver_start, receiver), arm_end) = unfinished_arm.as_ref()?;
+                self.reuse_pattern_completion(uri, cancel, checked_analyses, |analysis| {
+                    analysis.new_arm_completion(
+                        &buffer.path,
+                        &buffer.text,
+                        *receiver_start..*arm_end,
+                        receiver,
+                    )
+                })
+            })
+        {
+            if let Some(items) = self.std_completion(buffer, Some(analysis), start, prefix, &range)
+            {
+                return Ok(json!({"isIncomplete":false,"items":items}));
+            }
+            let items = items
+                .iter()
+                .filter(|item| item.label.starts_with(prefix))
+                .map(|item| completion_item(item, &range))
+                .collect::<Vec<_>>();
+            return Ok(json!({"isIncomplete":true,"items":items}));
         }
         let original = if buffer.text.contains("cpp import") || buffer.text.contains("c import") {
             self.analyze_at(cancel, Some((&buffer.path, start))).0
         } else {
             Vec::new()
         };
-        let mut probe = self.clone();
-        let line_end_member = start > 0
-            && buffer.text.as_bytes()[start - 1] == b'.'
-            && matches!(buffer.text.as_bytes().get(end), None | Some(b'\r' | b'\n'));
-        probe.buffers.get_mut(uri).unwrap().text.replace_range(
-            start..end,
-            if line_end_member {
-                "_zeo_editor_completion;"
-            } else {
-                "_zeo_editor_completion"
-            },
-        );
-        let mut results = if original.iter().any(|(_, analysis)| {
-            analysis
-                .completions()
-                .any(|item| item.label.starts_with(prefix))
-        }) {
-            original
-        } else {
+        let probe = |replacement: &str, recovery: bool| {
+            let mut probe = self.clone();
+            let text = &mut probe
+                .buffers
+                .get_mut(uri)
+                .expect("completion buffer is open")
+                .text;
+            text.replace_range(start..end, replacement);
+            if recovery && !crate::syntax::parse_recover(text).1.is_empty() {
+                return Vec::new();
+            }
             probe.analyze_at(cancel, Some((&buffer.path, start))).0
         };
+        let mut results = if has_completion(&original, prefix) {
+            original
+        } else {
+            probe(COMPLETION_NAME, false)
+        };
+        let after_member = buffer.text[end..].trim_start_matches([' ', '\t']);
+        if !has_completion(&results, prefix)
+            && tokens.last().is_some_and(|token| token.text == ".")
+            && (after_member.is_empty() || after_member.starts_with(['\r', '\n']))
+        {
+            let repaired = probe(&format!("{COMPLETION_NAME};"), true);
+            if !repaired.is_empty() {
+                results = repaired;
+            }
+        }
         let active = results
             .iter()
-            .find(|(owner, _)| owner == uri)
+            .find(|project| project.owner == uri)
             .or_else(|| {
                 results
                     .iter()
-                    .find(|(_, analysis)| analysis.document(&buffer.path).is_some())
+                    .find(|project| project.analysis.document(&buffer.path).is_some())
             })
-            .map(|(_, analysis)| analysis);
+            .map(|project| project.analysis.as_ref());
         if let Some(items) = self.std_completion(buffer, active, start, prefix, &range) {
             return Ok(json!({"isIncomplete":false,"items":items}));
         }
-        if line_end_member
-            && !results.iter().any(|(_, analysis)| {
-                analysis
-                    .completions()
-                    .any(|item| item.label.starts_with(prefix))
-            })
-        {
-            let mut pattern_probe = self.clone();
-            pattern_probe
-                .buffers
-                .get_mut(uri)
-                .unwrap()
-                .text
-                .replace_range(start..end, "_zeo_editor_completion => {}");
-            results = pattern_probe
-                .analyze_at(cancel, Some((&buffer.path, start)))
-                .0;
+        if unfinished_arm.is_some() && !has_completion(&results, prefix) {
+            results = probe(&format!("{COMPLETION_NAME} => {{}}"), true);
         }
         let mut items = std::collections::BTreeMap::new();
-        for (_, analysis) in results {
+        for ProjectAnalysis { analysis, .. } in results {
             for completion in analysis
                 .completions()
                 .filter(|item| item.label.starts_with(prefix))
             {
-                let kind = match completion.kind {
-                    crate::analysis::SymbolKind::Function => 3,
-                    crate::analysis::SymbolKind::Field => 5,
-                    crate::analysis::SymbolKind::Module => 9,
-                    crate::analysis::SymbolKind::Variable | crate::analysis::SymbolKind::Static => {
-                        6
-                    }
-                    _ => 7,
-                };
-                items.entry(completion.label.clone()).or_insert_with(||json!({"label":completion.label,"detail":completion.detail,"kind":kind,"textEdit":{"range":range,"newText":completion.label}}));
+                items
+                    .entry(completion.label.clone())
+                    .or_insert_with(|| completion_item(completion, &range));
             }
         }
         Ok(json!({"isIncomplete":true,"items":items.into_values().collect::<Vec<_>>()}))
+    }
+
+    fn reuse_pattern_completion<'a>(
+        &self,
+        uri: &str,
+        cancel: &Arc<AtomicBool>,
+        analyses: &'a [ProjectAnalysis],
+        locate: impl FnOnce(&'a Analysis) -> Option<(&'a str, &'a [Completion])>,
+    ) -> Option<(&'a Analysis, &'a [Completion])> {
+        let buffer = self.buffers.get(uri)?;
+        let mut relevant = analyses
+            .iter()
+            .filter(|project| project.analysis.document(&buffer.path).is_some());
+        let project = relevant.next()?;
+        let analysis = &project.analysis;
+        if relevant.next().is_some() {
+            return None;
+        }
+        let inputs = analysis.completion_inputs()?;
+        let (checked_text, items) = locate(analysis)?;
+        // Capture the current inputs with the verified pattern edit undone.
+        // This revalidates imports and disk files without repeating semantic checking.
+        let mut probe = self.clone();
+        checked_text.clone_into(&mut probe.buffers.get_mut(uri)?.text);
+        let (captures, _) = probe.capture(cancel);
+        let mut relevant = captures
+            .iter()
+            .filter(|capture| capture.snapshot.contains_document(&buffer.path));
+        let capture = relevant.next()?;
+        if relevant.next().is_some()
+            || capture.identity != project.identity
+            || capture.input_error.is_some()
+        {
+            return None;
+        }
+        (capture.snapshot.completion_inputs()?.as_str() == inputs).then_some((analysis, items))
     }
 
     fn c_import_completion(
@@ -599,12 +720,15 @@ impl Workspace {
             .or_else(|| positions::uri(path))
     }
 
-    pub fn diagnostics(&self, results: &[(String, Analysis)]) -> BTreeMap<String, Value> {
+    pub fn diagnostics(&self, results: &[ProjectAnalysis]) -> BTreeMap<String, Value> {
         let mut grouped = BTreeMap::<String, Vec<Value>>::new();
         for uri in self.buffers.keys() {
             grouped.insert(uri.clone(), Vec::new());
         }
-        for (owner, analysis) in results {
+        for ProjectAnalysis {
+            owner, analysis, ..
+        } in results
+        {
             for report in &analysis.diagnostics.diagnostics {
                 let location = report.primary.as_ref().and_then(|label| {
                     let path = Path::new(&label.path);
@@ -643,5 +767,109 @@ impl Workspace {
                 (uri, params)
             })
             .collect()
+    }
+}
+
+fn completion_prefix(text: &str, start: usize) -> Option<Vec<crate::syntax::Token>> {
+    // Lex an inserted identifier so comment trivia and literal contents cannot
+    // masquerade as a member or a place to insert one.
+    let mut tokens = crate::syntax::lex(&format!("{}{COMPLETION_NAME}", &text[..start])).ok()?;
+    tokens.pop()?;
+    let marker = tokens.pop()?;
+    (marker.offset == start && marker.text == COMPLETION_NAME).then_some(tokens)
+}
+
+fn unfinished_arm_end(text: &str, member_end: usize) -> Option<usize> {
+    let mut tail = &text[member_end..];
+    let mut arm_end = member_end;
+    let mut comma = false;
+    loop {
+        tail = tail.trim_start_matches([' ', '\t']);
+        if let Some(comment) = tail.strip_prefix("/*") {
+            tail = comment.split_once("*/")?.1;
+        } else if tail.starts_with("//") {
+            return Some(text.len() - tail.len() + tail.find('\n').unwrap_or(tail.len()));
+        } else if !comma && let Some(rest) = tail.strip_prefix(',') {
+            tail = rest;
+            comma = true;
+        } else {
+            return (comma || tail.is_empty() || tail.starts_with(['\r', '\n', '}']))
+                .then_some(arm_end);
+        }
+        arm_end = text.len() - tail.len();
+    }
+}
+
+fn has_completion(projects: &[ProjectAnalysis], prefix: &str) -> bool {
+    projects.iter().any(|project| {
+        project
+            .analysis
+            .completions()
+            .any(|item| item.label.starts_with(prefix))
+    })
+}
+
+fn completion_item(completion: &Completion, range: &Value) -> Value {
+    let kind = match completion.kind {
+        crate::analysis::SymbolKind::Function => 3,
+        crate::analysis::SymbolKind::Field => 5,
+        crate::analysis::SymbolKind::Module => 9,
+        crate::analysis::SymbolKind::Variable | crate::analysis::SymbolKind::Static => 6,
+        _ => 7,
+    };
+    json!({"label":completion.label,"detail":completion.detail,"kind":kind,"textEdit":{"range":range,"newText":completion.label}})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checked_completion_history_tracks_each_live_project() {
+        let mut workspace = Workspace::default();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let healthy = "untitled:healthy.zeo";
+        let broken = "untitled:broken.zeo";
+        for (uri, text) in [
+            (
+                healthy,
+                "enum Value { Empty, Symbol } fn main() -> i32 { return match Value.Empty { _ => 0 }; }",
+            ),
+            (broken, "fn main() -> i32 { return false; }"),
+        ] {
+            assert!(workspace.update(&Notification::new(
+                "textDocument/didOpen".into(),
+                json!({"textDocument":{"uri":uri,"version":1,"text":text}}),
+            )));
+        }
+        let (current, _) = workspace.analyze(&cancel);
+        assert_eq!(current.len(), 2);
+        let checked = ProjectAnalysis::retain_checked(&current, &[]);
+        assert_eq!(checked.len(), 1);
+        assert_eq!(checked[0].owner, healthy);
+
+        assert!(workspace.update(&Notification::new(
+            "textDocument/didChange".into(),
+            json!({"textDocument":{"uri":healthy,"version":2},"contentChanges":[{"text":"enum Value { Empty, Symbol } fn main() -> i32 { return match Value.Empty { Value.Sy }; }"}]}),
+        )));
+        let (current, _) = workspace.analyze(&cancel);
+        let retained = ProjectAnalysis::retain_checked(&current, &checked);
+        assert_eq!(retained.len(), 1);
+        assert!(Arc::ptr_eq(&retained[0].analysis, &checked[0].analysis));
+
+        let mut closed = workspace.clone();
+        assert!(closed.update(&Notification::new(
+            "textDocument/didClose".into(),
+            json!({"textDocument":{"uri":healthy}}),
+        )));
+        let (current, _) = closed.analyze(&cancel);
+        assert!(ProjectAnalysis::retain_checked(&current, &retained).is_empty());
+
+        assert!(workspace.update(&Notification::new(
+            "workspace/didChangeConfiguration".into(),
+            json!({"settings":{"zeo":{"pointerBits":32}}}),
+        )));
+        let (current, _) = workspace.analyze(&cancel);
+        assert!(ProjectAnalysis::retain_checked(&current, &retained).is_empty());
     }
 }

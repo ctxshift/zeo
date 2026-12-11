@@ -186,6 +186,8 @@ impl Checker<'_> {
                     "variant requires payload construction",
                 ));
             }
+            self.types
+                .record_variant_symbol(self.project, self.file, &value.token, ty, &variant);
             return Ok(Expression {
                 ty,
                 kind: ExpressionKind::Variant(tag, None),
@@ -332,6 +334,13 @@ impl Checker<'_> {
                         Diagnostic::new(offset, "unit variant has no named payload")
                     })?;
                     let payload = self.record_value(payload, fields, &value.token)?;
+                    self.types.record_variant_symbol(
+                        self.project,
+                        self.file,
+                        &name.token,
+                        ty,
+                        &variant,
+                    );
                     return Ok(Expression {
                         ty,
                         kind: ExpressionKind::Variant(tag, Some(Box::new(payload))),

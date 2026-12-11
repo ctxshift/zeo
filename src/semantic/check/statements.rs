@@ -1,6 +1,6 @@
 //! Statement flow and definite initialization across structured exits.
 use super::{
-    Arm, Binding, Checker, Diagnostic, E, ExprBlock, Expression, ExpressionKind, HashMap, Integer,
+    Arm, Binding, Checker, Diagnostic, ExprBlock, Expression, ExpressionKind, HashMap, Integer,
     Loop, Result, ReturnMode, S, Statement, Token, Type, borrow, flow, liveness, places, syntax,
 };
 
@@ -748,6 +748,7 @@ impl Checker<'_> {
     ) -> Result<(Expression, Vec<Arm>, Option<Type>, bool)> {
         let match_bindings = self.active_bindings.clone();
         let checked = self.expression(value)?;
+        self.capture_match_completion(value, arms, checked.ty);
         self.pending_values.clear();
         self.temporary_loans.clear();
         if dispatch && arms.iter().any(|arm| arm.guard.is_some()) {
@@ -983,10 +984,7 @@ impl Checker<'_> {
                 self.flow = before.clone();
                 self.borrowed = before_borrowed.clone();
                 self.scopes.push(HashMap::new());
-                self.complete_expression(&syntax::Expression {
-                    token: arm.name.clone(),
-                    kind: E::Name,
-                });
+                self.complete_pattern(&arm.name, checked.ty);
                 let (tag, payload) = if arm.name.text == "_" {
                     (None, None)
                 } else {
@@ -1000,6 +998,13 @@ impl Checker<'_> {
                             )
                         })?;
                     self.require(ty, checked.ty, arm.name.offset..arm.name.end)?;
+                    self.types.record_variant_symbol(
+                        self.project,
+                        self.file,
+                        &arm.name,
+                        ty,
+                        &variant,
+                    );
                     (Some(tag), variant.payload)
                 };
                 if tag.is_some_and(|tag| covered[tag]) || covered.iter().all(|c| *c) {

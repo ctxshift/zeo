@@ -1,4 +1,7 @@
-use super::{positions, workspace::Workspace};
+use super::{
+    positions,
+    workspace::{ProjectAnalysis, Workspace},
+};
 use crate::analysis::{Analysis, Location, SymbolKind};
 use serde_json::{Value, json};
 
@@ -35,7 +38,7 @@ impl Workspace {
 
     pub(super) fn feature(
         &self,
-        analyses: &[(String, Analysis)],
+        analyses: &[ProjectAnalysis],
         method: &str,
         params: &Value,
     ) -> Result<Value, (i32, &'static str)> {
@@ -43,7 +46,7 @@ impl Workspace {
             let uri = params["textDocument"]["uri"].as_str();
             let query = params["query"].as_str().unwrap_or("").to_lowercase();
             let mut result = Vec::new();
-            for (_, analysis) in analyses {
+            for ProjectAnalysis { analysis, .. } in analyses {
                 for symbol in analysis.symbols() {
                     if !symbol.editable || !symbol.name.to_lowercase().contains(&query) {
                         continue;
@@ -88,9 +91,13 @@ impl Workspace {
         // Prefer the document's own project when multiple target contexts include it.
         let analysis = analyses
             .iter()
-            .find(|(owner, _)| owner == uri)
-            .or_else(|| analyses.iter().find(|(_, a)| a.document(&path).is_some()));
-        let Some((_, analysis)) = analysis else {
+            .find(|project| project.owner == uri)
+            .or_else(|| {
+                analyses
+                    .iter()
+                    .find(|project| project.analysis.document(&path).is_some())
+            });
+        let Some(ProjectAnalysis { analysis, .. }) = analysis else {
             return Ok(Value::Null);
         };
         let Some(document) = analysis.document(&path) else {
@@ -134,7 +141,10 @@ impl Workspace {
         if method == "textDocument/references" {
             let mut locations = Vec::new();
             for symbol in symbols {
-                for (_, other) in analyses {
+                for ProjectAnalysis {
+                    analysis: other, ..
+                } in analyses
+                {
                     for reference in other
                         .references()
                         .iter()

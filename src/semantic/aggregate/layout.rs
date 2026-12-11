@@ -4,6 +4,7 @@ use super::resolve::{
 use super::{Definition, EnumerationKind, Field, InstanceArg, Key, Shape, Types, Variant};
 use crate::check::Type;
 use crate::project::Project;
+use crate::symbols::SymbolKind;
 use crate::syntax::{Diagnostic, Result, Token, TypeExpr, TypeKind, Visibility};
 use sha2::{Digest, Sha256};
 
@@ -323,14 +324,14 @@ impl Types {
                 }
                 ty
             } else {
-                let candidate = self.named(
-                    project,
-                    file,
-                    &Token {
+                let name_token = project.variant_components(file, token).map_or_else(
+                    || Token {
                         text: name.into(),
                         ..token.clone()
                     },
+                    |(name, _)| name,
                 );
+                let candidate = self.named(project, file, &name_token);
                 let ty = if let Ok(ty) = candidate {
                     ty
                 } else if let Some(expected @ Type::Aggregate(key)) = expected {
@@ -355,6 +356,85 @@ impl Types {
             .find(|(_, v)| v.name == variant)
             .ok_or_else(|| Diagnostic::new(token.offset, "unknown enum variant").end(token.end))?;
         Ok(Some((ty, index, variant.clone())))
+    }
+
+    pub(crate) fn record_variant_symbol(
+        &self,
+        project: &Project,
+        file: usize,
+        token: &Token,
+        ty: Type,
+        variant: &Variant,
+    ) {
+        let (Some((name, member)), Type::Aggregate(key)) =
+            (project.variant_components(file, token), ty)
+        else {
+            return;
+        };
+        let (candidates, _) = lookup_declaration(project, file, &name);
+        let [(owner, Declaration::Enumeration(declaration))] = candidates.as_slice() else {
+            return;
+        };
+        let source = &project.sources[*owner];
+        let identity = if declaration.visibility == Visibility::Private {
+            &source.logical
+        } else {
+            &source.module
+        };
+        let definition = format!("{identity}::{}", declaration.name.text);
+        if !self
+            .definitions
+            .iter()
+            .any(|item| item.key == key && item.name == definition)
+        {
+            return;
+        }
+        let Some((target, _)) = declaration
+            .variants
+            .iter()
+            .find(|(target, _)| target.text == variant.name)
+        else {
+            return;
+        };
+        project.record_symbol(
+            file,
+            &name,
+            (*owner, &declaration.name),
+            SymbolKind::Enumeration,
+            format!("enum {}", declaration.name.text),
+        );
+        let name = format!("{}.{}", declaration.name.text, target.text);
+        let detail = if declaration.generics.is_empty()
+            && let Some(Type::Aggregate(payload)) = variant.payload
+        {
+            let display_type = |ty| project.display_type(&self.name(ty));
+            match self.get(payload) {
+                Shape::Tuple(elements) => {
+                    let elements = elements
+                        .iter()
+                        .map(|ty| display_type(*ty))
+                        .collect::<Vec<_>>();
+                    format!("{name}({})", elements.join(", "))
+                }
+                Shape::Record { fields, .. } => {
+                    let fields = fields
+                        .iter()
+                        .map(|field| format!("{}: {}", field.name, display_type(field.ty)))
+                        .collect::<Vec<_>>();
+                    format!("{name} {{ {} }}", fields.join(", "))
+                }
+                _ => name,
+            }
+        } else {
+            name
+        };
+        project.record_symbol(
+            file,
+            &member,
+            (*owner, target),
+            SymbolKind::Enumeration,
+            detail,
+        );
     }
 
     pub fn field(
