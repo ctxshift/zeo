@@ -226,6 +226,8 @@ pub(crate) const COMPTIME_PROPERTIES: &[&str] = &[
     "is_unix",
     "is_linux",
     "is_macos",
+    "is_x86_64",
+    "is_aarch64",
     "single_threaded",
     "has_atomics",
 ];
@@ -243,6 +245,10 @@ pub fn comptime_property_literal(
 ) -> syntax::Result<Option<String>> {
     let platform = project.settings.platform;
     let is_host = platform == crate::config::Platform::Host;
+    let (arch, os) = project
+        .settings
+        .effective_native_target()
+        .unwrap_or_default();
     let bool_text = |flag: bool| if flag { "true" } else { "false" }.to_owned();
     if intrinsic == "comptime.pointer_bits" {
         return Ok(Some(project.settings.pointer_bits.to_string()));
@@ -258,10 +264,16 @@ pub fn comptime_property_literal(
         "comptime.is_freestanding" => {
             return Ok(Some(bool_text(platform.is_freestanding_wasm())));
         }
-        "comptime.is_windows" => return Ok(Some(bool_text(is_host && cfg!(windows)))),
-        "comptime.is_unix" => return Ok(Some(bool_text(is_host && cfg!(unix)))),
-        "comptime.is_linux" => return Ok(Some(bool_text(is_host && cfg!(target_os = "linux")))),
-        "comptime.is_macos" => return Ok(Some(bool_text(is_host && cfg!(target_os = "macos")))),
+        "comptime.is_windows" => return Ok(Some(bool_text(os == "windows"))),
+        "comptime.is_unix" => {
+            return Ok(Some(bool_text(
+                matches!(os, "linux" | "macos") || (os == std::env::consts::OS && cfg!(unix)),
+            )));
+        }
+        "comptime.is_linux" => return Ok(Some(bool_text(os == "linux"))),
+        "comptime.is_macos" => return Ok(Some(bool_text(os == "macos"))),
+        "comptime.is_x86_64" => return Ok(Some(bool_text(arch == "x86_64"))),
+        "comptime.is_aarch64" => return Ok(Some(bool_text(arch == "aarch64"))),
         "comptime.single_threaded" => {
             return Ok(Some(bool_text(project.settings.single_threaded)));
         }

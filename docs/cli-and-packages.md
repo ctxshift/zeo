@@ -298,6 +298,41 @@ toolchain, and profile changes separately. Changed inputs cause checking or
 native work; an unchanged downstream C artifact can still preserve object reuse.
 Profile changes affect object/link fingerprints without changing type checking.
 
+### Native targets
+
+The default native target uses the OS and architecture Zeo was built for.
+Use `--native-target ARCH-OS` with `zeo check` or `zeo emit-c` to resolve
+compile-time predicates for a different native target. For example, both of
+these commands select 64-bit pointers and Linux, with AArch64 as the architecture.
+
+```sh
+zeo check package.toml --target app --native-target aarch64-linux
+zeo emit-c package.toml -o build/app-c --target app --native-target aarch64-linux
+```
+
+`--target NAME` selects the named manifest entry. The native target syntax
+accepts `linux`, `windows`, or `macos` for the OS and lowercase architecture
+names such as `x86_64`, `aarch64`, and `riscv64`. The first two select
+64-bit pointers and offer 32-bit atomics unless disabled. For other
+architectures both architecture predicates are false, pointer width defaults
+to Zeo's host width, and atomics default to off. Use `--target-pointer-bits`
+and `--target-atomics` to describe those targets as needed. WebAssembly targets
+use `--platform` or the selected manifest entry's platform.
+
+`zeo build` supports native compilation for Zeo's host architecture and OS.
+For a cross native target, emit C and compile it with a matching external
+C toolchain and sysroot. C and C++ header imports require host libclang
+inspection, so `zeo check` and `zeo emit-c` reject those imports for cross
+native targets.
+
+Native builds and C emitted with `--native-target` check x86-64, AArch64,
+and ARM64EC as distinct compiler targets. On `arm64ec-windows` both
+architecture predicates are false. Generated C also checks Linux, Windows,
+or macOS against the C compiler's target.
+The native target participates in the checked cache identity, so switching
+architecture rechecks the selected branches even when the OS and pointer
+width stay the same.
+
 ## Locked source packages and native inputs
 
 Manifest dependencies use file-local import aliases:

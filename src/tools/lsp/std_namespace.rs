@@ -21,6 +21,8 @@ pub(crate) const COMPTIME_ENTRIES: &[(&str, &str)] = &[
     ("is_unix", "comptime fn is_unix() -> bool"),
     ("is_linux", "comptime fn is_linux() -> bool"),
     ("is_macos", "comptime fn is_macos() -> bool"),
+    ("is_x86_64", "comptime fn is_x86_64() -> bool"),
+    ("is_aarch64", "comptime fn is_aarch64() -> bool"),
     ("single_threaded", "comptime fn single_threaded() -> bool"),
     ("has_atomics", "comptime fn has_atomics() -> bool"),
     ("eval", "comptime fn eval(value: T) -> T"),

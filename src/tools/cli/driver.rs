@@ -198,6 +198,7 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         if let Some(
             flag @ ("--target-pointer-bits"
             | "--target-atomics"
+            | "--native-target"
             | "--comptime-steps"
             | "--comptime-memory"
             | "--comptime-ms"
@@ -332,6 +333,11 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         comptime.atomic32 = false;
     }
     comptime.validate()?;
+    if args[0] == "build" {
+        comptime.validate_native_build()?;
+    }
+    let explicit_pointer_bits = args.iter().any(|arg| arg == "--target-pointer-bits");
+    let explicit_atomics = args.iter().any(|arg| arg == "--target-atomics");
     if !test_harness && test_names.len() > 1 {
         return Err("multiple --test-name flags require --test-harness".into());
     }
@@ -435,8 +441,6 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             if platform.is_some_and(|platform| platform != selected.effective_platform()) {
                 return Err("--platform conflicts with the selected manifest target".into());
             }
-            let explicit_pointer_bits = args.iter().any(|arg| arg == "--target-pointer-bits");
-            let explicit_atomics = args.iter().any(|arg| arg == "--target-atomics");
             comptime.select_target(selected, explicit_pointer_bits, explicit_atomics)?;
             if direct_wasm {
                 crate::codegen::direct_wasm::check_target(
@@ -446,6 +450,12 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             }
             component_preparation = wit_bindings::prepare(&mut graph, selected)?;
             comptime.wit_identity = component_preparation.as_ref().map(|p| p.identity.clone());
+        } else {
+            comptime.apply_platform(
+                config::Platform::Host,
+                explicit_pointer_bits,
+                explicit_atomics,
+            )?;
         }
         build_steps::prepare(&mut graph, cache.as_ref().unwrap())?;
         let selected_platform = selected.map_or(
@@ -506,19 +516,15 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         {
             return Err("WASI components require a manifest target with a pinned WIT world".into());
         }
-        if let Some(selected_platform) = platform {
-            if selected_platform.is_freestanding_wasm()
-                && resolved_kind == config::ArtifactKind::StaticLibrary
-            {
-                return Err(
-                    "freestanding wasm targets must use kind = 'executable' or 'shared-library'"
-                        .into(),
-                );
-            }
-            let explicit_pointer_bits = args.iter().any(|arg| arg == "--target-pointer-bits");
-            let explicit_atomics = args.iter().any(|arg| arg == "--target-atomics");
-            comptime.apply_platform(selected_platform, explicit_pointer_bits, explicit_atomics)?;
+        let selected_platform = platform.unwrap_or_default();
+        if selected_platform.is_freestanding_wasm()
+            && resolved_kind == config::ArtifactKind::StaticLibrary
+        {
+            return Err(
+                "freestanding wasm targets must use kind = 'executable' or 'shared-library'".into(),
+            );
         }
+        comptime.apply_platform(selected_platform, explicit_pointer_bits, explicit_atomics)?;
         if let Some(cache) = &cache {
             prepared = Some(cache.project(
                 project::Input::Source(source_path),
@@ -528,9 +534,13 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
                 harness_tests,
             )?);
         } else {
-            let mut project = project::Project::load(source_path)?;
+            let mut project = project::Project::load_input(
+                project::Input::Source(source_path),
+                comptime,
+                None,
+                None,
+            )?;
             project.kind = resolved_kind;
-            project.settings = comptime.clone();
             plain_project = Some(project);
         }
     }

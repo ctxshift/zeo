@@ -573,6 +573,7 @@ impl Cache {
         crate::metrics::count("source_manifest_misses", 1);
         let mut project = Project::load_input(
             input,
+            settings,
             Some(&self.root.join("cpp-import")),
             Some(&parse_cache),
         )?;
@@ -583,7 +584,6 @@ impl Cache {
                     std::path::absolute(&source.path).map_err(|error| error.to_string())?;
             }
         }
-        project.settings = settings;
         project.kind = kind;
         let semantic_state = self.load_semantic_state(&request);
         Ok(PreparedProject {

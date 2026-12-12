@@ -31,7 +31,16 @@ Compile-time target and mode queries are also exposed as zero-argument
 
 - `std.comptime.is_host()`, `std.comptime.is_wasm()`, `std.comptime.is_wasi()`, `std.comptime.is_freestanding()`
 - `std.comptime.is_windows()`, `std.comptime.is_unix()`, `std.comptime.is_linux()`, `std.comptime.is_macos()`
+- `std.comptime.is_x86_64()`, `std.comptime.is_aarch64()`
 - `std.comptime.single_threaded()`, `std.comptime.has_atomics()`
+
+The OS and architecture queries use the same compilation target. Native
+compilation defaults to the OS and architecture Zeo was built for. WebAssembly
+targets and architectures other than x86-64 or AArch64 return `false` from both
+architecture predicates. `is_host()` identifies the native backend, including
+when checking or emitting C for another native target. See the
+[native target options](cli-and-packages.md#native-targets) for cross-target
+checking and emission.
 
 ### Conditional compilation (`comptime if`)
 
@@ -43,6 +52,22 @@ typechecked, target-checked, borrow-checked, and lowered to C; untaken branches 
 safely reference target-specific APIs (such as `std.fs` or `std.net` guarded by
 `std.comptime.is_host()`) without failing compilation on WASM or other targets. Top-level
 `const` declarations also accept `comptime if` expressions and `std.comptime.*()` queries.
+
+In a package that declares `std`, select a Linux x86-64 emitter and fall back to
+the interpreter on other targets. The compiler resolves both predicates from
+the target without a comptime input file.
+
+```zeo
+use std;
+
+fn execute(input: i32) -> i32 {
+    comptime if std.comptime.is_linux() && std.comptime.is_x86_64() {
+        return execute_with_x86_64_emitter(input);
+    } else {
+        return interpret(input);
+    }
+}
+```
 
 Declare an integer or boolean input file with `--comptime-input NAME=FILE`, then
 read its value with `std.comptime.input.NAME()`. Each file is limited to 4096 bytes.

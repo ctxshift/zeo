@@ -1,4 +1,4 @@
-use crate::{check, config, diagnostics, packages, project, wit_bindings};
+use crate::{check, comptime, config, diagnostics, packages, project, wit_bindings};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -14,9 +14,22 @@ pub(crate) fn run(
     let mut deny_warnings = false;
     let mut single_threaded = false;
     let mut package_cache = None;
+    let mut platform = None;
+    let mut settings = comptime::config::Settings::default();
     let mut index = 0;
     while index < args.len() {
-        if args[index] == "--target" && index + 1 < args.len() {
+        if let Some(flag @ ("--native-target" | "--target-pointer-bits" | "--target-atomics")) =
+            args[index].to_str()
+            && index + 1 < args.len()
+        {
+            settings.option(flag, &args[index + 1])?;
+            index += 1;
+        } else if args[index] == "--platform" && index + 1 < args.len() {
+            index += 1;
+            platform = Some(config::Platform::parse(
+                args[index].to_str().ok_or("platform must be UTF-8")?,
+            )?);
+        } else if args[index] == "--target" && index + 1 < args.len() {
             index += 1;
             target = Some(
                 args[index]
@@ -46,6 +59,15 @@ pub(crate) fn run(
             .into());
         }
         index += 1;
+    }
+    let explicit_pointer_bits = args.iter().any(|arg| arg == "--target-pointer-bits");
+    let explicit_atomics = args.iter().any(|arg| arg == "--target-atomics");
+    if single_threaded {
+        if explicit_atomics && settings.atomic32 {
+            return Err("--single-threaded cannot be combined with --target-atomics 32".into());
+        }
+        settings.single_threaded = true;
+        settings.atomic32 = false;
     }
     let source = source.unwrap_or_else(|| PathBuf::from("package.toml"));
     let package_cache = package_cache.unwrap_or_else(|| {
@@ -79,15 +101,20 @@ pub(crate) fn run(
             return Err("manifest has no targets to check; pass a source module instead".into());
         }
         for (name, selected) in targets {
-            let preparation = wit_bindings::prepare(&mut graph, selected)?;
-            let mut project = project::Project::target(&graph, &selected.root_module)?;
-            project.kind = selected.kind;
-            project.settings.select_target(selected, false, false)?;
-            if single_threaded {
-                project.settings.single_threaded = true;
-                project.settings.atomic32 = false;
+            if platform.is_some_and(|platform| platform != selected.effective_platform()) {
+                return Err("--platform conflicts with the selected manifest target".into());
             }
-            project.settings.wit_identity = preparation.as_ref().map(|p| p.identity.clone());
+            let mut selected_settings = settings.clone();
+            selected_settings.select_target(selected, explicit_pointer_bits, explicit_atomics)?;
+            let preparation = wit_bindings::prepare(&mut graph, selected)?;
+            selected_settings.wit_identity = preparation.as_ref().map(|p| p.identity.clone());
+            let mut project = project::Project::load_input(
+                project::Input::Target(&graph, &selected.root_module),
+                selected_settings,
+                None,
+                None,
+            )?;
+            project.kind = selected.kind;
             if !selected.is_integration_test(name) || !has_named_tests_without_main(&project) {
                 let program = check::check(&project)?;
                 if let Some(preparation) = &preparation {
@@ -95,20 +122,13 @@ pub(crate) fn run(
                 }
             }
             if !selected.effective_platform().is_freestanding_wasm() {
-                let mut test_project =
-                    project::Project::test_target(&graph, &selected.root_module)?;
+                let mut test_project = project::Project::load_input(
+                    project::Input::TestModule(&graph, &selected.root_module),
+                    project.settings.clone(),
+                    None,
+                    None,
+                )?;
                 test_project.kind = selected.kind;
-                test_project
-                    .settings
-                    .select_target(selected, false, false)?;
-                if single_threaded {
-                    test_project.settings.single_threaded = true;
-                    test_project.settings.atomic32 = false;
-                }
-                test_project
-                    .settings
-                    .wit_identity
-                    .clone_from(&project.settings.wit_identity);
                 check_named_tests(&test_project)?;
             }
             if command == "lint" {
@@ -119,11 +139,13 @@ pub(crate) fn run(
         if locked || target.is_some() {
             return Err("--locked and --target require a TOML manifest".into());
         }
-        let mut project = project::Project::load(source)?;
-        if single_threaded {
-            project.settings.single_threaded = true;
-            project.settings.atomic32 = false;
+        let selected_platform = platform.unwrap_or_default();
+        if selected_platform == config::Platform::Wasm32Wasip3 {
+            return Err("WASI components require a manifest target with a pinned WIT world".into());
         }
+        settings.apply_platform(selected_platform, explicit_pointer_bits, explicit_atomics)?;
+        let project =
+            project::Project::load_input(project::Input::Source(source), settings, None, None)?;
         if !has_named_tests_without_main(&project) {
             check::check(&project)?;
         }

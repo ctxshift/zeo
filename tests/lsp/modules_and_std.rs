@@ -607,7 +607,7 @@ fn locked_registry_package_namespace_navigates_to_cached_source() {
 #[test]
 fn inherent_methods_consts_and_intrinsic_comptime_features() {
     let project = Workspace::new("zeo lsp ü");
-    let source = "use intrinsic;\npub const MAGIC: i32 = 42;\nstruct Counter { value: i32 }\nimpl Counter {\n    fn make(value: i32) -> Counter { return Counter { value }; }\n    fn inc(self: &Self) -> i32 { return self.value + MAGIC; }\n}\nfn helper() -> i32 {\n    const c = Counter.make(1);\n    comptime if (intrinsic.comptime.is_wasm()) { return c.inc(); }\n    return c.inc();\n}\nfn main() -> i32 {\n    const a = helper();\n    const b = Counter.;\n    const p = intrinsic.os;\n    const w = intrinsic.comptime.is_w;\n    return a;\n}\n";
+    let source = "use intrinsic;\npub const MAGIC: i32 = 42;\nstruct Counter { value: i32 }\nimpl Counter {\n    fn make(value: i32) -> Counter { return Counter { value }; }\n    fn inc(self: &Self) -> i32 { return self.value + MAGIC; }\n}\nfn helper() -> i32 {\n    const c = Counter.make(1);\n    comptime if (intrinsic.comptime.is_wasm()) { return c.inc(); }\n    return c.inc();\n}\nfn main() -> i32 {\n    const a = helper();\n    const b = Counter.;\n    const p = intrinsic.os;\n    const w = intrinsic.comptime.is_;\n    return a;\n}\n";
     let uri = project.uri("main.zeo");
     project.write("main.zeo", source);
     let mut client = Client::new();
@@ -638,18 +638,23 @@ fn inherent_methods_consts_and_intrinsic_comptime_features() {
 
     let comptime = client.request(
         "textDocument/completion",
-        json!({"textDocument":{"uri":uri},"position":{"line":16,"character":37}}),
+        json!({"textDocument":{"uri":uri},"position":{"line":16,"character":36}}),
     );
     let comptime_items = comptime["result"]["items"].as_array().unwrap();
     assert!(
-        comptime_items.iter().any(|item| item["label"] == "is_wasm"),
+        ["is_wasm", "is_x86_64", "is_aarch64"]
+            .iter()
+            .all(|label| comptime_items.iter().any(|item| item["label"] == *label)),
         "{comptime}"
     );
 
     let fixed = source
         .replace("Counter.;", "Counter.make(0).value;")
         .replace("intrinsic.os;", "intrinsic.mem.size_of(i32);")
-        .replace("intrinsic.comptime.is_w;", "intrinsic.comptime.is_wasm();");
+        .replace(
+            "intrinsic.comptime.is_;",
+            "intrinsic.comptime.is_x86_64() || intrinsic.comptime.is_aarch64();",
+        );
     client.notify(
         "textDocument/didChange",
         json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":fixed}]}),
@@ -682,30 +687,21 @@ fn inherent_methods_consts_and_intrinsic_comptime_features() {
         "{hover}"
     );
 
-    let ct_line = fixed
-        .lines()
-        .enumerate()
-        .find(|(_, l)| l.contains("intrinsic.comptime.is_wasm()"))
-        .unwrap()
-        .0;
-    let ct_col = fixed
-        .lines()
-        .nth(ct_line)
-        .unwrap()
-        .find("is_wasm()")
-        .unwrap()
-        + 2;
-    let ct_hover = client.request(
-        "textDocument/hover",
-        json!({"textDocument":{"uri":uri},"position":{"line":ct_line,"character":ct_col}}),
-    );
-    assert!(
-        ct_hover["result"]["contents"]["value"]
-            .as_str()
-            .unwrap_or("")
-            .contains("is_wasm() -> bool"),
-        "{ct_hover}"
-    );
+    let ct_line = fixed.lines().nth(16).unwrap();
+    for name in ["is_x86_64", "is_aarch64"] {
+        let ct_col = ct_line.find(name).unwrap() + 2;
+        let ct_hover = client.request(
+            "textDocument/hover",
+            json!({"textDocument":{"uri":uri},"position":{"line":16,"character":ct_col}}),
+        );
+        assert!(
+            ct_hover["result"]["contents"]["value"]
+                .as_str()
+                .unwrap_or("")
+                .contains(&format!("{name}() -> bool")),
+            "{ct_hover}"
+        );
+    }
 
     let const_col = fixed.lines().nth(14).unwrap().find("Counter.make").unwrap();
     client.notify(

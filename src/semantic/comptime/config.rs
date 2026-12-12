@@ -1,5 +1,35 @@
 use std::collections::BTreeMap;
 
+/// An explicitly selected native architecture and operating system.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct NativeTarget {
+    arch: String,
+    os: String,
+}
+
+impl NativeTarget {
+    fn parse(value: &str) -> Result<Self, String> {
+        let (arch, os) = value.split_once('-').unwrap_or_default();
+        if !matches!(os, "linux" | "windows" | "macos")
+            || !arch.starts_with(|c: char| c.is_ascii_lowercase())
+            || !arch.split('_').all(|part| {
+                !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            })
+        {
+            return Err(format!(
+                "invalid native target '{value}'; --native-target expects ARCH-OS (linux, windows, or macos)"
+            ));
+        }
+        Ok(Self {
+            arch: arch.into(),
+            os: os.into(),
+        })
+    }
+}
+
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Settings {
     #[serde(skip)]
@@ -8,6 +38,7 @@ pub struct Settings {
     pub atomic32: bool,
     pub single_threaded: bool,
     pub platform: crate::config::Platform,
+    pub native_target: Option<NativeTarget>,
     pub world: Option<String>,
     pub wit_identity: Option<String>,
     pub steps: u64,
@@ -28,6 +59,7 @@ impl Default for Settings {
             )),
             single_threaded: false,
             platform: crate::config::Platform::Host,
+            native_target: None,
             world: None,
             wit_identity: None,
             steps: 100_000,
@@ -39,19 +71,66 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Returns the effective native architecture and OS, if using the native backend.
+    pub(crate) fn effective_native_target(&self) -> Option<(&str, &str)> {
+        (self.platform == crate::config::Platform::Host).then(|| {
+            self.native_target
+                .as_ref()
+                .map_or((std::env::consts::ARCH, std::env::consts::OS), |target| {
+                    (target.arch.as_str(), target.os.as_str())
+                })
+        })
+    }
+
+    #[cfg(feature = "host")]
+    pub(crate) fn cross_native_target(&self) -> Option<(&str, &str)> {
+        self.native_target
+            .as_ref()
+            .map(|target| (target.arch.as_str(), target.os.as_str()))
+            .filter(|&target| target != (std::env::consts::ARCH, std::env::consts::OS))
+    }
+
+    #[cfg(feature = "host")]
+    pub(crate) fn validate_native_build(&self) -> Result<(), String> {
+        if let Some((arch, os)) = self.cross_native_target() {
+            return Err(format!(
+                "cannot build native target {arch}-{os} on {}-{}; use zeo check or zeo emit-c for cross native targets",
+                std::env::consts::ARCH,
+                std::env::consts::OS,
+            ));
+        }
+        Ok(())
+    }
+
     /// Applies target platform defaults and checks explicit CLI overrides.
     ///
     /// # Errors
-    /// Returns an error if pointer-width or atomics flags conflict with `platform`.
+    /// Returns an error if explicit target, pointer-width, or atomics flags conflict.
     pub fn apply_platform(
         &mut self,
         platform: crate::config::Platform,
         explicit_pointer_bits: bool,
         explicit_atomics: bool,
     ) -> Result<(), String> {
+        if platform.is_wasm() && self.native_target.is_some() {
+            return Err("--native-target conflicts with the selected WASM platform".into());
+        }
         self.platform = platform;
         match self.platform {
-            crate::config::Platform::Host => {}
+            crate::config::Platform::Host => {
+                if let Some(target) = &self.native_target {
+                    let is_64_bit = matches!(target.arch.as_str(), "x86_64" | "aarch64");
+                    if is_64_bit {
+                        if explicit_pointer_bits && self.pointer_bits != 64 {
+                            return Err(format!("{} requires 64-bit pointers", target.arch));
+                        }
+                        self.pointer_bits = 64;
+                    }
+                    if !explicit_atomics {
+                        self.atomic32 = is_64_bit && !self.single_threaded;
+                    }
+                }
+            }
             crate::config::Platform::Wasm32Wasip3 => {
                 if explicit_pointer_bits && self.pointer_bits != 32 {
                     return Err(format!(
@@ -151,13 +230,20 @@ impl Settings {
         Ok(())
     }
 
-    /// Applies one `--target-*` or `--comptime-*` CLI flag.
+    /// Applies one compiler target or comptime CLI flag.
     ///
     /// # Errors
     /// Returns an error if `value` is not valid UTF-8, exceeds limits, or fails parsing.
     pub fn option(&mut self, name: &str, value: &std::ffi::OsStr) -> Result<(), String> {
         use std::io::Read as _;
         let value = value.to_str().ok_or("comptime options must be UTF-8")?;
+        if name == "--native-target" {
+            if self.native_target.is_some() {
+                return Err("duplicate --native-target".into());
+            }
+            self.native_target = Some(NativeTarget::parse(value)?);
+            return Ok(());
+        }
         if name == "--target-atomics" {
             self.atomic32 = match value {
                 "none" => false,

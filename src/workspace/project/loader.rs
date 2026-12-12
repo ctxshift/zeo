@@ -3,6 +3,7 @@ use super::source::{
     Disk, SourceProvider, is_sidecar, library_intrinsic_namespace, module_key, namespace_package,
 };
 use super::{CBackends, Project, Source};
+use crate::comptime::config::Settings;
 use crate::diagnostics::Failure;
 use crate::syntax::{self, Diagnostic};
 use std::collections::{BTreeMap, BTreeSet};
@@ -100,34 +101,30 @@ struct Loader<'a> {
 impl Project {
     pub(crate) fn load_input(
         input: Input<'_>,
+        settings: Settings,
         cpp_cache: Option<&Path>,
         parse_cache: Option<&ParseCache>,
     ) -> Result<Self, Failure> {
-        match input {
+        let (project, failure) = match input {
             Input::Source(path) => {
-                let (project, failure) =
-                    Self::capture_with_cache(path, &Disk, cpp_cache, parse_cache);
-                if failure.diagnostics.is_empty() {
-                    Ok(project)
-                } else {
-                    Err(failure)
-                }
+                Self::capture_with_cache(path, &Disk, settings, cpp_cache, parse_cache)
             }
             Input::Target(graph, module) | Input::TestModule(graph, module) => {
-                let (project, failure) = Self::capture_target_with_cache(
+                Self::capture_target_with_cache(
                     graph,
                     module,
                     &Disk,
+                    settings,
                     matches!(input, Input::TestModule(..)),
                     (cpp_cache, parse_cache),
                     false,
-                );
-                if failure.diagnostics.is_empty() {
-                    Ok(project)
-                } else {
-                    Err(failure)
-                }
+                )
             }
+        };
+        if failure.diagnostics.is_empty() {
+            Ok(project)
+        } else {
+            Err(failure)
         }
     }
 
@@ -147,7 +144,8 @@ impl Project {
         }
     }
 
-    pub fn load(input: &Path) -> Result<Self, Failure> {
+    #[cfg(test)]
+    pub(crate) fn load(input: &Path) -> Result<Self, Failure> {
         Self::load_with(input, &Disk)
     }
 
@@ -161,12 +159,13 @@ impl Project {
     }
 
     pub(crate) fn capture_with(input: &Path, provider: &dyn SourceProvider) -> (Self, Failure) {
-        Self::capture_with_cache(input, provider, None, None)
+        Self::capture_with_cache(input, provider, Settings::default(), None, None)
     }
 
     fn capture_with_cache(
         input: &Path,
         provider: &dyn SourceProvider,
+        settings: Settings,
         cpp_cache: Option<&Path>,
         parse_cache: Option<&ParseCache>,
     ) -> (Self, Failure) {
@@ -178,7 +177,10 @@ impl Project {
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(Path::new("."))
         };
-        let mut project = Self::default();
+        let mut project = Self {
+            settings,
+            ..Self::default()
+        };
         let result = project.load_module(
             &Loader {
                 root,
@@ -209,35 +211,6 @@ impl Project {
         (project, failure)
     }
 
-    pub fn target(graph: &crate::packages::Graph, module: &str) -> Result<Self, Failure> {
-        let (project, failure) = Self::capture_target(graph, module, &Disk);
-        if failure.diagnostics.is_empty() {
-            Ok(project)
-        } else {
-            Err(failure)
-        }
-    }
-
-    pub(crate) fn test_target(
-        graph: &crate::packages::Graph,
-        module: &str,
-    ) -> Result<Self, Failure> {
-        let (project, failure) = Self::capture_target_with(graph, module, &Disk, true);
-        if failure.diagnostics.is_empty() {
-            Ok(project)
-        } else {
-            Err(failure)
-        }
-    }
-
-    pub(crate) fn capture_target(
-        graph: &crate::packages::Graph,
-        module: &str,
-        provider: &dyn SourceProvider,
-    ) -> (Self, Failure) {
-        Self::capture_target_with(graph, module, provider, false)
-    }
-
     pub(crate) fn capture_target_with(
         graph: &crate::packages::Graph,
         module: &str,
@@ -248,6 +221,7 @@ impl Project {
             graph,
             module,
             provider,
+            Settings::default(),
             include_sidecars,
             (None, None),
             false,
@@ -264,6 +238,7 @@ impl Project {
             graph,
             module,
             provider,
+            Settings::default(),
             include_sidecars,
             (None, None),
             true,
@@ -274,6 +249,7 @@ impl Project {
         graph: &crate::packages::Graph,
         module: &str,
         provider: &dyn SourceProvider,
+        settings: Settings,
         include_sidecars: bool,
         caches: (Option<&Path>, Option<&ParseCache>),
         skip_foreign_imports: bool,
@@ -281,7 +257,7 @@ impl Project {
         let (cpp_cache, parse_cache) = caches;
         let mut project = Self {
             symbols: None,
-            settings: crate::comptime::config::Settings::default(),
+            settings,
             kind: crate::config::ArtifactKind::default(),
             entry: module_key(&graph.root, module),
             test_entry: None,
@@ -471,6 +447,25 @@ impl Project {
                 failures.append(Failure::source(error, &path, &text));
             }
             if !invalid_syntax && !skip_foreign_imports {
+                if let Some((arch, os)) = self.settings.cross_native_target()
+                    && let Some(header) = unit
+                        .c_imports
+                        .first()
+                        .map(|import| &import.header)
+                        .or_else(|| unit.cpp_imports.first().map(|import| &import.header))
+                {
+                    failures.append(Failure::source(
+                        Diagnostic::new(
+                            header.offset,
+                            format!("C and C++ header imports are unsupported for cross native target {arch}-{os}"),
+                        )
+                        .end(header.end)
+                        .code("E0205"),
+                        &path,
+                        &text,
+                    ));
+                    continue;
+                }
                 let package_root =
                     graph.map_or(root, |graph| graph.packages[package].directory.as_path());
                 let include_dirs = graph

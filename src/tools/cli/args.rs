@@ -32,10 +32,10 @@ pub(super) fn command_help(command: &str) -> &'static str {
             "zeo init [DIRECTORY] [--template wasi-command|wasi-http-command]\n\nCreate package.toml with compatible pinned previews, an app module, .gitignore, and a project README. The wasi-command template selects the WASI 0.3 CLI world. The wasi-http-command template adds an outbound HTTP client with a Zeo-only entry point. Run zeo fetch in the new project to install dependencies and write package.lock. The destination must be new or empty. Without DIRECTORY, use the current directory."
         }
         "check" => {
-            "zeo check [SOURCE_OR_MANIFEST] [--target NAME] [--package-cache DIR] [--locked] [--diagnostic-format=json]\n\nTypecheck without invoking the native C compiler or writing an executable. Without a source, use package.toml in the current directory. A manifest checks all targets unless --target selects one."
+            "zeo check [SOURCE_OR_MANIFEST] [--target NAME] [--native-target ARCH-OS] [--platform PLATFORM] [--package-cache DIR] [--locked] [--diagnostic-format=json]\n\nTypecheck without invoking the native C compiler or writing an executable. Without a source, use package.toml in the current directory. A manifest checks all targets unless --target selects one."
         }
         "lint" => {
-            "zeo lint [SOURCE_OR_MANIFEST] [--target NAME] [--package-cache DIR] [--locked] [--deny-warnings] [--diagnostic-format=json]\n\nTypecheck and report trailing whitespace (W0001) and indentation tabs (W0002). Without a source, use package.toml in the current directory. Warnings normally leave exit status zero; --deny-warnings makes them fail CI."
+            "zeo lint [SOURCE_OR_MANIFEST] [--target NAME] [--native-target ARCH-OS] [--platform PLATFORM] [--package-cache DIR] [--locked] [--deny-warnings] [--diagnostic-format=json]\n\nTypecheck and report trailing whitespace (W0001) and indentation tabs (W0002). Without a source, use package.toml in the current directory. Warnings normally leave exit status zero; --deny-warnings makes them fail CI."
         }
         "fmt" => {
             "zeo fmt [SOURCE_OR_MANIFEST] [--check]\n\nFormat all .zeo files under the manifest source root, a source directory, or one source file. With no path, use package.toml in the current directory. --check lists files that would change and exits nonzero without writing."
@@ -62,10 +62,10 @@ pub(super) fn command_help(command: &str) -> &'static str {
             "zeo component inspect [COMPONENT.wasm|MANIFEST] [--target NAME] [--world WIT_WORLD]\n\nValidate an existing component and show its SHA-256 identity, selected world, required host imports, and exports. With a manifest, inspect its default build artifact and check the selected target's WIT world and WASI package backends. Run `zeo build` first."
         }
         "build" => {
-            "zeo build [SOURCE_OR_MANIFEST] [-o OUTPUT] [OPTIONS]\n\nWithout a source, use package.toml in the current directory. Select the sole ordinary target, or the sole executable when the package also has library targets. The default output is build/TARGET (with the platform suffix), and the default profile is iteration. Use --target when multiple apps exist; --platform verifies the selected manifest platform. Generated C, native objects, link records, and reusable images live in .zeo-cache beside OUTPUT; --cache-dir overrides that location. --explain prints reuse and artifact details.\n\nOptions: --target NAME, --backend c|direct-wasm (experimental wasm32-freestanding and wasm64-freestanding shared libraries), --emit-object (direct-wasm only), --platform host|wasm32-wasip3|wasm32-freestanding|wasm64-freestanding, --profile debug|iteration|shipping, --runtime-checks on|off, --float-mode strict|fast, --linker auto|system|lld|mold, --lto off|thin|auto, --incremental-link, --cache-dir DIR, --no-cache, --package-cache DIR, --locked, --kind KIND, --link-input FILE, --explain, --timings, --diagnostic-format=json.\n\nExample: zeo build"
+            "zeo build [SOURCE_OR_MANIFEST] [-o OUTPUT] [OPTIONS]\n\nWithout a source, use package.toml in the current directory. Select the sole ordinary target, or the sole executable when the package also has library targets. The default output is build/TARGET (with the platform suffix), and the default profile is iteration. Use --target when multiple apps exist; --platform verifies the selected manifest platform. Generated C, native objects, link records, and reusable images live in .zeo-cache beside OUTPUT; --cache-dir overrides that location. --explain prints reuse and artifact details.\n\nOptions: --target NAME, --native-target ARCH-OS (host only for native builds), --backend c|direct-wasm (experimental wasm32-freestanding and wasm64-freestanding shared libraries), --emit-object (direct-wasm only), --platform host|wasm32-wasip3|wasm32-freestanding|wasm64-freestanding, --profile debug|iteration|shipping, --runtime-checks on|off, --float-mode strict|fast, --linker auto|system|lld|mold, --lto off|thin|auto, --incremental-link, --cache-dir DIR, --no-cache, --package-cache DIR, --locked, --kind KIND, --link-input FILE, --explain, --timings, --diagnostic-format=json.\n\nExample: zeo build"
         }
         "emit-c" => {
-            "zeo emit-c SOURCE_OR_MANIFEST -o OUTPUT [OPTIONS]\n\nCheck source and write C without invoking a native C compiler. Directory modules and manifest targets write a new C output directory. Options include --target NAME, --profile NAME, --runtime-checks on|off, --float-mode strict|fast, --package-cache DIR, and --diagnostic-format=json."
+            "zeo emit-c SOURCE_OR_MANIFEST -o OUTPUT [OPTIONS]\n\nCheck source and write C without invoking a native C compiler. Directory modules and manifest targets write a new C output directory. Options include --target NAME, --native-target ARCH-OS, --platform PLATFORM, --profile NAME, --runtime-checks on|off, --float-mode strict|fast, --package-cache DIR, and --diagnostic-format=json."
         }
         "lock" => {
             "zeo lock MANIFEST [--package-cache DIR]\n\nResolve installed source dependencies and write package.lock. Resolution is offline; published sources must already be in the package cache."
@@ -110,6 +110,7 @@ pub(super) fn build_args(args: &[OsString]) -> Result<Vec<OsString>, diagnostics
                     | "--test-module"
                     | "--target-pointer-bits"
                     | "--target-atomics"
+                    | "--native-target"
                     | "--backend"
                     | "--platform"
                     | "--comptime-steps"

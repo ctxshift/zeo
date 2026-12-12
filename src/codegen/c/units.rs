@@ -243,12 +243,43 @@ pub(crate) fn freestanding_import_files(program: &Program) -> Vec<usize> {
     files
 }
 
+fn native_target_guard(arch: &str, os: &str) -> String {
+    use std::fmt::Write as _;
+
+    let arm64ec = "defined(_M_ARM64EC) || defined(__arm64ec__)";
+    let x86_64 = "defined(__x86_64__) || defined(_M_X64)";
+    let aarch64 = "defined(__aarch64__) || defined(_M_ARM64)";
+    let arch_mismatch = match arch {
+        "arm64ec" => format!("!({arm64ec})"),
+        "x86_64" => format!("({arm64ec}) || !({x86_64})"),
+        "aarch64" => format!("({arm64ec}) || !({aarch64})"),
+        _ => format!("({arm64ec}) || ({x86_64}) || ({aarch64})"),
+    };
+    let mut guard = format!(
+        "#if {arch_mismatch}\n#error C target architecture disagrees with the selected Zeo target\n#endif\n"
+    );
+    let os_mismatch = match os {
+        "linux" => Some("!defined(__linux__) || defined(__ANDROID__)"),
+        "windows" => Some("!defined(_WIN32)"),
+        "macos" => Some("!defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)"),
+        _ => None,
+    };
+    if let Some(os_mismatch) = os_mismatch {
+        writeln!(
+            guard,
+            "#if {os_mismatch}\n#error C target OS disagrees with the selected Zeo target\n#endif"
+        )
+        .expect("writing to String is infallible");
+    }
+    guard
+}
+
 pub fn emit(
     program: &Program,
     project: &crate::project::Project,
     runtime_checks: bool,
     float_mode: crate::config::FloatMode,
-    artifacts: bool,
+    build_artifacts: bool,
     cache: Option<&crate::cache::Cache>,
 ) -> Result<Vec<Unit>, crate::diagnostics::Failure> {
     let mut program_features = Features::default();
@@ -279,7 +310,14 @@ pub fn emit(
         program_uses_heap_text,
     );
     drop(frame_phase);
-    let separate = artifacts
+    let target_guard = if let Some((arch, os)) = project.settings.effective_native_target()
+        && (build_artifacts || project.settings.native_target.is_some())
+    {
+        native_target_guard(arch, os)
+    } else {
+        String::new()
+    };
+    let separate = build_artifacts
         && program
             .functions
             .iter()
@@ -432,7 +470,7 @@ pub fn emit(
         .map(|&id| program.functions[id].symbol.as_str())
         .collect();
     let base_input = crate::codec::digest(&(
-        "zeo-c-input-v7",
+        "zeo-c-input-v8",
         crate::fingerprint::bytes(super::bundled::UTF8.source.as_bytes()),
         crate::fingerprint::bytes(super::bundled::DECIMAL.source.as_bytes()),
         crate::fingerprint::bytes(super::bundled::CAPACITY.source.as_bytes()),
@@ -441,6 +479,7 @@ pub fn emit(
         &project.entry,
         (runtime_checks, float_mode, strict_float_boundaries),
         separate,
+        &target_guard,
         cache.map(crate::cache::Cache::compiler_id),
         main_symbol,
         &test_case_symbols,
@@ -641,6 +680,7 @@ pub fn emit(
         .expect("checked frame, inlined, and referenced symbols");
         crate::metrics::count("c_units_emitted", 1);
         let mut emitter = Emitter { output: String::from("#if !defined(_WIN32) && !defined(__wasm__)\n#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n#ifndef _DEFAULT_SOURCE\n#define _DEFAULT_SOURCE\n#endif\n#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)\n#define _DARWIN_C_SOURCE\n#endif\n#endif\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n#if defined(__wasm__) && !defined(__wasi__)\n#define memmove __builtin_memmove\n#define memcpy __builtin_memcpy\n#define memset __builtin_memset\n#define memcmp __builtin_memcmp\n#define strlen __builtin_strlen\n#else\n#include <string.h>\n#endif\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, current_function: None, mapping: String::new(), runtime_checks, float_mode, strict_float_boundaries, program_uses_heap_text, inlined_callees: std::collections::BTreeSet::new(), task_state: None, threaded_dispatch: Vec::new(), inner_loop_depth: 0 };
+        emitter.output.push_str(&target_guard);
         emitter.output.push_str(&crate::arithmetic::integer::helpers(runtime_checks));
         if features.pointer_sentinel {
             emitter.line("ZEO_MAYBE_UNUSED static inline void zeo_callback_from_address(void *out, uintptr_t address) { void *raw = (void *)address; memcpy(out, &raw, sizeof(raw)); }");
@@ -815,6 +855,7 @@ pub fn emit(
             &base_input,
             &fn_sig_digests,
             strict_float_boundaries,
+            &target_guard,
             cache,
         )?);
     }
@@ -829,6 +870,7 @@ fn emit_test_harness_unit(
     base_input: &str,
     fn_sig_digests: &[String],
     strict_float_boundaries: bool,
+    target_guard: &str,
     cache: Option<&crate::cache::Cache>,
 ) -> Result<Unit, String> {
     use std::fmt::Write as _;
@@ -872,6 +914,7 @@ fn emit_test_harness_unit(
     let mut code = String::from(
         "#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#define ZEO_EXPORT\n",
     );
+    code.push_str(target_guard);
     code.push_str(&type_defs);
     if strict_float_boundaries {
         code.push_str(crate::arithmetic::float::env_helper());

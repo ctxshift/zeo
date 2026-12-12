@@ -89,6 +89,432 @@ fn tracks_comptime_inputs_targets_and_execution_limits() {
 }
 
 #[test]
+fn comptime_architecture_follows_the_effective_target() {
+    let workspace = Workspace::new("zeo-comptime-target");
+    common::write_source(
+        workspace.0.join("package.toml"),
+        r#"
+manifest-version = 1
+[package]
+name = "target-probe"
+version = "0.1.0"
+source-root = "src"
+[targets.app]
+kind = "executable"
+root-module = "app"
+[targets.wasm]
+kind = "executable"
+root-module = "app"
+platform = "wasm32-freestanding"
+[targets.wasm64]
+kind = "executable"
+root-module = "app"
+platform = "wasm64-freestanding"
+"#,
+    )
+    .unwrap();
+    let source = workspace.0.join("src/app/main.zeo");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    common::write_source(
+        &source,
+        r"
+use intrinsic;
+
+const X86_64: bool = intrinsic.comptime.is_x86_64();
+const AARCH64: bool = intrinsic.comptime.is_aarch64();
+
+fn main() -> i32 {
+    const bits = intrinsic.comptime.pointer_bits();
+    const linux = intrinsic.comptime.is_linux() && intrinsic.comptime.is_unix();
+    return comptime if linux && X86_64 && !AARCH64 && bits == 64 {
+        4201
+    } else comptime if linux && AARCH64 && !X86_64 && bits == 64 {
+        4202
+    } else comptime if intrinsic.comptime.is_windows() && X86_64 && !AARCH64 && !intrinsic.comptime.is_unix() {
+        4203
+    } else comptime if !X86_64 && !AARCH64 && intrinsic.comptime.is_wasm() && !linux && bits == 32 {
+        4204
+    } else comptime if linux && !X86_64 && !AARCH64 {
+        4205
+    } else comptime if !X86_64 && !AARCH64 && intrinsic.comptime.is_wasm() && !linux && bits == 64 {
+        4207
+    } else {
+        4206
+    };
+}
+",
+    )
+    .unwrap();
+
+    let invoke = |args: &[&str]| {
+        common::zeo_bin()
+            .current_dir(&workspace.0)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let succeed = |args: &[&str]| {
+        let output = invoke(args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {stderr}");
+        stderr.into_owned()
+    };
+    let emit = |out: &str, options: &[&str], branch: i32| {
+        let mut args = vec![
+            "emit-c",
+            "package.toml",
+            "-o",
+            out,
+            "--cache-dir",
+            "cache",
+            "--explain",
+        ];
+        args.extend_from_slice(options);
+        let trace = succeed(&args);
+        let c = std::fs::read_dir(workspace.0.join(out))
+            .unwrap()
+            .map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap())
+            .collect::<String>();
+        assert_eq!(
+            c.contains("C target architecture disagrees"),
+            options.contains(&"--native-target"),
+            "{options:?}"
+        );
+        for candidate in 4201..=4207 {
+            assert_eq!(
+                c.contains(&candidate.to_string()),
+                candidate == branch,
+                "{options:?}, branch {candidate}"
+            );
+        }
+        trace
+    };
+
+    let host_branch = match (std::env::consts::ARCH, std::env::consts::OS) {
+        ("x86_64", "linux") => 4201,
+        ("aarch64", "linux") => 4202,
+        ("x86_64", "windows") => 4203,
+        (_, "linux") => 4205,
+        _ => 4206,
+    };
+    succeed(&["check", "package.toml", "--target", "app"]);
+    emit("c-host", &["--target", "app"], host_branch);
+    succeed(&[
+        "build",
+        "--target",
+        "app",
+        "-o",
+        "host.exe",
+        "--cache-dir",
+        "cache",
+    ]);
+    assert_eq!(
+        Command::new(workspace.0.join("host.exe"))
+            .status()
+            .unwrap()
+            .code(),
+        Some(if cfg!(windows) {
+            host_branch
+        } else {
+            host_branch % 256
+        })
+    );
+
+    for (directory, arch, branch, cache_status) in [
+        ("c-x86", "x86_64-linux", 4201, "check: checked;"),
+        ("c-arm", "aarch64-linux", 4202, "check: checked;"),
+        ("c-x86-again", "x86_64-linux", 4201, "check: reused;"),
+        ("c-windows", "x86_64-windows", 4203, "check: checked;"),
+        ("c-unknown", "riscv64-linux", 4205, "check: checked;"),
+    ] {
+        let options = ["--target", "app", "--native-target", arch];
+        let diagnostics = emit(directory, &options, branch);
+        assert!(diagnostics.contains(cache_status), "{diagnostics}");
+        succeed(&[
+            "check",
+            "package.toml",
+            "--target",
+            "app",
+            "--native-target",
+            arch,
+        ]);
+    }
+    emit("c-wasm", &["--target", "wasm"], 4204);
+    succeed(&["check", "--target", "wasm"]);
+    emit("c-wasm64", &["--target", "wasm64"], 4207);
+    succeed(&["check", "--target", "wasm64"]);
+    succeed(&[
+        "check",
+        "src/app/main.zeo",
+        "--platform",
+        "wasm32-freestanding",
+    ]);
+
+    let foreign = if cfg!(target_arch = "aarch64") {
+        "x86_64-linux"
+    } else {
+        "aarch64-linux"
+    };
+    let fail = |args: &[&str], expected: &str| {
+        let output = invoke(args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(expected),
+            "{args:?}: {stderr}"
+        );
+    };
+    fail(
+        &[
+            "build",
+            "--target",
+            "app",
+            "-o",
+            "foreign.exe",
+            "--native-target",
+            foreign,
+        ],
+        "cannot build native target",
+    );
+    assert!(!workspace.0.join("foreign.exe").exists());
+    for (command, options) in [
+        ("check", &["package.toml", "--target", "app"][..]),
+        (
+            "emit-c",
+            &["package.toml", "-o", "bad-c", "--target", "app"][..],
+        ),
+        (
+            "build",
+            &["package.toml", "-o", "bad.exe", "--target", "app"][..],
+        ),
+    ] {
+        let mut args = vec![command];
+        args.extend_from_slice(options);
+        args.extend(["--native-target", "x86_64--linux"]);
+        fail(&args, "invalid native target");
+    }
+    fail(
+        &[
+            "check",
+            "--target",
+            "wasm",
+            "--native-target",
+            "x86_64-linux",
+        ],
+        "conflicts with the selected WASM platform",
+    );
+    fail(
+        &["check", "src/app/main.zeo", "--target", "x86_64-linux"],
+        "require a TOML manifest",
+    );
+}
+
+#[test]
+fn comptime_default_native_build_guards_a_single_c_unit() {
+    let workspace = Workspace::new("zeo-native-target-guard");
+    let source = workspace.source(
+        "fn main() -> i32 { return comptime if intrinsic.comptime.is_x86_64() { 45 } else { 19 }; }",
+    );
+    let executable = workspace.executable();
+    let cache = workspace.join("cache");
+    for _ in 0..2 {
+        let result = common::zeo_bin()
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&executable)
+            .arg("--cache-dir")
+            .arg(&cache)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let units: Vec<_> = std::fs::read_dir(cache.join("generated"))
+            .unwrap()
+            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+            .collect();
+        assert_eq!(units.len(), 1);
+        assert!(units[0].contains("C target architecture disagrees"));
+        let branch = if cfg!(target_arch = "x86_64") { 45 } else { 19 };
+        assert_eq!(workspace.run_exe().code(), Some(branch));
+    }
+}
+
+#[test]
+fn comptime_cross_native_targets_reject_header_imports() {
+    let workspace = Workspace::new("zeo-cross-native-imports");
+    let manifest = r#"
+manifest-version = 1
+[package]
+name = "cross-import"
+version = "0.1.0"
+source-root = "src"
+[targets.app]
+kind = "executable"
+root-module = "app"
+"#;
+    workspace.write_file("package.toml", manifest);
+    workspace.write_file(
+        "src/app/marker.h",
+        "#if defined(__aarch64__) || defined(_M_ARM64)\n#define MARKER 47101\n#else\n#define MARKER 47102\n#endif\n",
+    );
+    let foreign = if cfg!(target_arch = "aarch64") {
+        "x86_64-windows"
+    } else {
+        "aarch64-windows"
+    };
+
+    let invoke = |args: &[&str]| {
+        common::zeo_bin()
+            .current_dir(&workspace.0)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for (language, host_c, foreign_c) in [
+        ("c", "host-c", "foreign-c"),
+        ("cpp", "host-cpp", "foreign-cpp"),
+    ] {
+        workspace.write_file(
+            "src/app/main.zeo",
+            &format!(
+                "{language} import native from \"marker.h\" {{ macro MARKER; }}\nfn main() -> i32 {{ if native.MARKER == 47101 {{ return 1; }} return 2; }}\n"
+            ),
+        );
+        let host = invoke(&[
+            "emit-c",
+            "package.toml",
+            "-o",
+            host_c,
+            "--cache-dir",
+            "cache",
+        ]);
+        assert!(
+            host.status.success(),
+            "{}",
+            String::from_utf8_lossy(&host.stderr)
+        );
+
+        for mut args in [
+            vec!["check", "package.toml"],
+            vec!["check", "src/app/main.zeo"],
+            vec!["emit-c", "src/app/main.zeo", "-o", "standalone.c"],
+            vec![
+                "emit-c",
+                "package.toml",
+                "-o",
+                foreign_c,
+                "--cache-dir",
+                "cache",
+            ],
+            vec![
+                "emit-c",
+                "package.toml",
+                "-o",
+                foreign_c,
+                "--cache-dir",
+                "cache",
+            ],
+        ] {
+            args.extend(["--native-target", foreign]);
+            let result = invoke(&args);
+            let diagnostic = String::from_utf8_lossy(&result.stderr);
+            assert!(
+                !result.status.success()
+                    && diagnostic
+                        .contains("header imports are unsupported for cross native target")
+                    && diagnostic.contains(foreign)
+                    && diagnostic.contains("main.zeo"),
+                "{language} {args:?}: {diagnostic}"
+            );
+        }
+        assert!(!workspace.join(foreign_c).exists());
+        assert!(!workspace.join("standalone.c").exists());
+    }
+}
+
+#[test]
+fn comptime_arm64ec_uses_the_portable_branch_and_its_own_c_target_guard() {
+    let workspace = Workspace::new("zeo-arm64ec-target");
+    let source = workspace.source(
+        "fn main() -> i32 { return comptime if intrinsic.comptime.is_x86_64() { 47001 } else comptime if intrinsic.comptime.is_aarch64() { 47002 } else { 47003 }; }",
+    );
+    let compiler = common::c_compiler();
+    for (native_target, branch, accepted) in [
+        ("arm64ec-windows", "47003", true),
+        ("x86_64-windows", "47001", false),
+        ("aarch64-windows", "47002", false),
+    ] {
+        let generated = workspace.join("target.c");
+        let emit = common::zeo_bin()
+            .arg("emit-c")
+            .arg(&source)
+            .arg("-o")
+            .arg(&generated)
+            .args(["--native-target", native_target])
+            .output()
+            .unwrap();
+        assert!(
+            emit.status.success(),
+            "{}",
+            String::from_utf8_lossy(&emit.stderr)
+        );
+        assert!(
+            std::fs::read_to_string(&generated)
+                .unwrap()
+                .contains(branch)
+        );
+
+        // Apply ARM64EC's compatibility macros after the real C headers.
+        // Preprocessing tests the generated guard without a cross SDK.
+        let input = workspace.write_file(
+            "arm64ec.c",
+            r#"
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <limits.h>
+#include <string.h>
+#undef __aarch64__
+#undef _M_ARM64
+#ifndef __x86_64__
+#define __x86_64__ 1
+#endif
+#ifndef _M_X64
+#define _M_X64 100
+#endif
+#define _M_ARM64EC 1
+#ifndef _WIN32
+#define _WIN32 1
+#endif
+#include "target.c"
+"#,
+        );
+        let mut preprocess = Command::new(&compiler);
+        if common::is_msvc_driver(&compiler) {
+            preprocess.args(["/nologo", "/std:c11", "/EP"]);
+        } else {
+            preprocess.args(["-std=c11", "-E"]);
+        }
+        let result = preprocess.arg(input).output().unwrap();
+        let diagnostic = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(
+            result.status.success(),
+            accepted,
+            "{native_target}: {diagnostic}"
+        );
+        if !accepted {
+            assert!(
+                diagnostic.contains("C target architecture disagrees"),
+                "{diagnostic}"
+            );
+        }
+    }
+}
+
+#[test]
 fn rejects_invalid_comptime_arithmetic_and_runtime_effects() {
     for (source, expected) in [
         (
