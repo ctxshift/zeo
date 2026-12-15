@@ -1,0 +1,562 @@
+use super::resolve_linker;
+use crate::config::{ArtifactKind, LinkerPreference, Profile};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashMap};
+use std::fs::{self, Metadata};
+use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+use zeo_build::native::{
+    DriverKind, DriverProbe, LinkerKind, ResolvedLinker, probe_depfile_driver,
+};
+
+const SCHEMA: &str = "apple-clang-probe-v3";
+const DEVELOPER_SELECTION: &str = "/var/db/xcode_select_link";
+const SYSTEM_VERSION: &str = "/System/Library/CoreServices/SystemVersion.plist";
+const ENVIRONMENT: &[&str] = &[
+    "CC",
+    "PATH",
+    "SDKROOT",
+    "DEVELOPER_DIR",
+    "CPATH",
+    "C_INCLUDE_PATH",
+    "LIBRARY_PATH",
+    "MACOSX_DEPLOYMENT_TARGET",
+    "IPHONEOS_DEPLOYMENT_TARGET",
+    "TVOS_DEPLOYMENT_TARGET",
+    "WATCHOS_DEPLOYMENT_TARGET",
+    "XROS_DEPLOYMENT_TARGET",
+    "SOURCE_DATE_EPOCH",
+    "HOME",
+    "CFFIXED_USER_HOME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Stamp {
+    device: u64,
+    inode: u64,
+    mode: u32,
+    size: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl Stamp {
+    fn of(metadata: &Metadata) -> Self {
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            mode: metadata.mode(),
+            size: metadata.size(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum WatchKind {
+    ToolInput,
+    SearchDirectory,
+}
+
+impl WatchKind {
+    fn stamp(self, metadata: &Metadata) -> Stamp {
+        let mut stamp = Stamp::of(metadata);
+        if self == Self::SearchDirectory && metadata.is_dir() {
+            // Compile and link closures validate inputs and unsuccessful searches.
+            // Discovery only depends on which directories the tools can search.
+            stamp.size = 0;
+            stamp.modified = (0, 0);
+            stamp.changed = (0, 0);
+        }
+        stamp
+    }
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+struct WatchedPath {
+    path: PathBuf,
+    kind: WatchKind,
+    entry: Option<Stamp>,
+    target: Option<(PathBuf, Stamp)>,
+}
+
+impl WatchedPath {
+    fn read(path: &Path, kind: WatchKind) -> std::io::Result<Self> {
+        let entry = optional_metadata(fs::symlink_metadata(path))?
+            .as_ref()
+            .map(|metadata| kind.stamp(metadata));
+        let target = optional_metadata(fs::metadata(path))?
+            .map(|metadata| Ok::<_, std::io::Error>((path.canonicalize()?, kind.stamp(&metadata))))
+            .transpose()?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            kind,
+            entry,
+            target,
+        })
+    }
+
+    fn valid(&self) -> bool {
+        Self::read(&self.path, self.kind).is_ok_and(|current| current == *self)
+    }
+}
+
+fn optional_metadata(value: std::io::Result<Metadata>) -> std::io::Result<Option<Metadata>> {
+    match value {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) fn path_missing(path: &Path) -> bool {
+    optional_metadata(fs::metadata(path)).is_ok_and(|metadata| metadata.is_none())
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct AppleProbe {
+    pub(super) driver: DriverProbe,
+    key: String,
+    ld: PathBuf,
+    sdk: PathBuf,
+    runtime: PathBuf,
+    watched: Vec<WatchedPath>,
+    // Kept for a single build. A header still needs a content hash on the next invocation.
+    #[serde(skip)]
+    digests: Mutex<HashMap<PathBuf, (Stamp, String)>>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ProbeRecord {
+    fingerprint: String,
+    probe: AppleProbe,
+}
+
+impl AppleProbe {
+    #[cfg(test)]
+    pub(super) fn with_test_link_paths(sdk: PathBuf, runtime: PathBuf) -> Self {
+        Self {
+            driver: DriverProbe {
+                kind: DriverKind::Clang,
+                compiler: PathBuf::new(),
+                extra_components: Vec::new(),
+                version: String::new(),
+                include_roots: Vec::new(),
+                ignored_include_roots: Vec::new(),
+            },
+            key: String::new(),
+            ld: PathBuf::new(),
+            sdk,
+            runtime,
+            watched: Vec::new(),
+            digests: Mutex::default(),
+        }
+    }
+
+    pub(super) fn load(
+        root: &Path,
+        compiler: &Path,
+        kind: ArtifactKind,
+        profile: &Profile,
+    ) -> Option<Self> {
+        if kind == ArtifactKind::StaticLibrary
+            || !matches!(
+                profile.linker,
+                LinkerPreference::Auto | LinkerPreference::System
+            )
+            || std::env::vars_os().any(|(key, value)| {
+                !value.is_empty()
+                    && key.to_str().is_some_and(|key| {
+                        ["CCC_", "CLANG_", "DYLD_", "LD_", "RC_", "XCODE_", "XCRUN_"]
+                            .iter()
+                            .any(|prefix| key.starts_with(prefix))
+                            || matches!(
+                                key,
+                                "CLANGCFG" | "TOOLCHAINS" | "COMPILER_PATH" | "GCC_EXEC_PREFIX"
+                            )
+                    })
+            })
+        {
+            return None;
+        }
+        let environment = ENVIRONMENT
+            .iter()
+            .map(|name| {
+                std::env::var_os(name)
+                    .map(std::ffi::OsString::into_string)
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        let developer = developer_directory()?;
+        let bins = [
+            developer.join("usr/bin"),
+            developer.join("Toolchains/XcodeDefault.xctoolchain/usr/bin"),
+        ];
+        let real_compiler = compiler.canonicalize().ok()?;
+        if !matches!(compiler.to_str()?, "/usr/bin/cc" | "/usr/bin/clang")
+            && !bins
+                .iter()
+                .any(|bin| bin.join("clang").canonicalize().as_ref().ok() == Some(&real_compiler))
+        {
+            return None;
+        }
+        let key = crate::fingerprint::bytes(
+            &serde_json::to_vec(&(
+                SCHEMA,
+                compiler,
+                &developer,
+                std::env::current_dir().ok()?,
+                profile.linker,
+                profile.lto,
+                environment,
+            ))
+            .ok()?,
+        );
+        let record_path = root.join("native-probes").join(format!("{key}.json"));
+        if let Some(record) = fs::read(&record_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<ProbeRecord>(&bytes).ok())
+            && record.probe.key == key
+            && record.probe.fingerprint().as_ref() == Some(&record.fingerprint)
+            && record.probe.valid()
+        {
+            crate::metrics::count("native_toolchain_probe_hits", 1);
+            return Some(record.probe);
+        }
+
+        let _phase = crate::metrics::phase("toolchain_identity");
+        crate::metrics::count("native_toolchain_probes", 1);
+        let probe = Self::discover(compiler, kind, profile, key, &developer, &bins)?;
+        let record = ProbeRecord {
+            fingerprint: probe.fingerprint()?,
+            probe,
+        };
+        if let Ok(bytes) = serde_json::to_vec(&record) {
+            let _ = crate::cache::publish_cached(&record_path, &bytes);
+        }
+        Some(record.probe)
+    }
+
+    fn discover(
+        compiler: &Path,
+        kind: ArtifactKind,
+        profile: &Profile,
+        key: String,
+        developer: &Path,
+        bins: &[PathBuf],
+    ) -> Option<Self> {
+        let started = SystemTime::now();
+        let mut paths = BTreeSet::from([
+            compiler.to_path_buf(),
+            PathBuf::from(DEVELOPER_SELECTION),
+            PathBuf::from(SYSTEM_VERSION),
+            PathBuf::from("/usr/bin/xcrun"),
+            developer.join("SDKs"),
+            developer.join("Platforms/MacOSX.platform/Developer/SDKs"),
+            PathBuf::from("/etc/clang"),
+        ]);
+        let mut search_paths = BTreeSet::new();
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = PathBuf::from(home);
+            if !home.is_absolute() {
+                return None;
+            }
+            paths.insert(home.join(".config/clang"));
+        }
+        paths.extend(compiler.parent().map(Path::to_path_buf));
+        let path = std::env::var_os("PATH")?;
+        let search_dirs = std::env::split_paths(&path).collect::<Vec<_>>();
+        if search_dirs.iter().any(|path| !path.is_absolute()) {
+            return None;
+        }
+        for bin in bins {
+            paths.insert(bin.clone());
+            paths.extend(["clang", "ld", "ld-classic"].map(|name| bin.join(name)));
+            let lib = bin.parent()?.join("lib");
+            paths.extend(
+                [
+                    "libLTO.dylib",
+                    "libtapi.dylib",
+                    "libcodedirectory.dylib",
+                    "libswiftDemangle.dylib",
+                ]
+                .map(|name| lib.join(name)),
+            );
+        }
+        for bin in compiler
+            .parent()
+            .into_iter()
+            .chain(bins.iter().map(PathBuf::as_path))
+            .chain(search_dirs.iter().map(PathBuf::as_path))
+        {
+            paths.extend(
+                [
+                    "ld64.lld",
+                    "ld.lld",
+                    "lld",
+                    "ld64.mold",
+                    "ld.mold",
+                    "mold",
+                    "ld",
+                ]
+                .map(|name| bin.join(name)),
+            );
+        }
+        for name in ["CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH"] {
+            if let Some(value) = std::env::var_os(name).filter(|value| !value.is_empty()) {
+                for dir in std::env::split_paths(&value) {
+                    if !dir.is_absolute() {
+                        return None;
+                    }
+                    search_paths.insert(dir);
+                }
+            }
+        }
+        let before = watch(&paths, &search_paths)?;
+        let driver = probe_depfile_driver(compiler, false, &[]).ok()??;
+        if driver.kind != DriverKind::Clang
+            || !driver.version.starts_with("Apple clang version ")
+            || driver
+                .version
+                .lines()
+                .any(|line| line.starts_with("Configuration file:"))
+            || driver.include_roots.is_empty()
+            || resolve_linker(compiler, false, Some(driver.kind), kind, profile, &[])
+                .ok()?
+                .kind
+                != LinkerKind::System
+        {
+            return None;
+        }
+        let dry_run = Command::new(compiler)
+            .args(["-###", "-x", "c", "/dev/null", "-o", "/dev/null"])
+            .output()
+            .ok()?;
+        if !dry_run.status.success() {
+            return None;
+        }
+        let stderr = std::str::from_utf8(&dry_run.stderr).ok()?;
+        if stderr
+            .lines()
+            .any(|line| line.starts_with("Configuration file:"))
+        {
+            return None;
+        }
+        let args = quoted_arguments(stderr.lines().last()?.trim())?;
+        let ld = PathBuf::from(args.first()?);
+        if !bins.iter().any(|bin| ld == bin.join("ld")) || !ld.is_file() {
+            return None;
+        }
+        let sdk = PathBuf::from(option(&args, "-syslibroot")?);
+        let runtime = PathBuf::from(
+            args.iter()
+                .find(|arg| arg.ends_with("/libclang_rt.osx.a"))?,
+        );
+        if !sdk.is_absolute() || !sdk.is_dir() || !runtime.is_absolute() || !runtime.is_file() {
+            return None;
+        }
+        search_paths.extend(
+            driver
+                .include_roots
+                .iter()
+                .chain(&driver.ignored_include_roots)
+                .cloned(),
+        );
+        paths.extend(["SDKSettings.json", "SDKSettings.plist"].map(|name| sdk.join(name)));
+        paths.insert(sdk.clone());
+        paths.insert(runtime.clone());
+        for directory in [
+            "/usr/lib",
+            "/usr/local/lib",
+            "/Library/Frameworks",
+            "/System/Library/Frameworks",
+        ] {
+            paths.insert(PathBuf::from(directory));
+            paths.insert(sdk.join(directory.trim_start_matches('/')));
+        }
+        for arg in &args {
+            let (path, watched) = if let Some(path) = arg.strip_prefix("-L") {
+                (path, &mut search_paths)
+            } else if let Some(path) = arg.strip_prefix("-F") {
+                (path, &mut paths)
+            } else {
+                continue;
+            };
+            let dir = Path::new(path);
+            if !dir.is_absolute() {
+                return None;
+            }
+            watched.insert(dir.to_path_buf());
+            watched.insert(sdk.join(path.trim_start_matches('/')));
+        }
+        if let Some(path) = option(&args, "-lto_library") {
+            paths.insert(PathBuf::from(path));
+        }
+        if !paths
+            .iter()
+            .chain(&search_paths)
+            .all(|path| path.is_absolute() && stable_since(path, started, false))
+            || !before.iter().all(WatchedPath::valid)
+        {
+            return None;
+        }
+        Some(Self {
+            driver,
+            key,
+            ld,
+            sdk,
+            runtime,
+            watched: watch(&paths, &search_paths)?,
+            digests: Mutex::default(),
+        })
+    }
+
+    pub(super) fn linker(&self) -> ResolvedLinker {
+        ResolvedLinker {
+            executable: Some(self.ld.clone()),
+            ..ResolvedLinker::default()
+        }
+    }
+
+    pub(super) fn fingerprint(&self) -> Option<String> {
+        Some(crate::fingerprint::bytes(&serde_json::to_vec(self).ok()?))
+    }
+
+    pub(super) fn valid(&self) -> bool {
+        self.watched.iter().all(WatchedPath::valid)
+    }
+
+    pub(super) fn covers_link_inputs<'a>(
+        &self,
+        inputs: impl IntoIterator<Item = &'a Path>,
+    ) -> bool {
+        let mut system = false;
+        let mut runtime = false;
+        for path in inputs {
+            system |= path.starts_with(&self.sdk) && path.ends_with("usr/lib/libSystem.tbd");
+            runtime |= path == self.runtime;
+        }
+        system && runtime
+    }
+
+    pub(super) fn digest(&self, target: &Path) -> Option<String> {
+        let metadata = fs::metadata(target).ok()?;
+        if !metadata.is_file() {
+            return None;
+        }
+        let stamp = Stamp::of(&metadata);
+        if let Some((previous, digest)) = self.digests.lock().ok()?.get(target)
+            && *previous == stamp
+        {
+            return Some(digest.clone());
+        }
+        let (digest, bytes) = crate::fingerprint::file_with_bytes(target).ok()?;
+        if Stamp::of(&fs::metadata(target).ok()?) != stamp {
+            return None;
+        }
+        crate::metrics::count("fingerprint_files", 1);
+        crate::metrics::count("fingerprint_bytes", bytes);
+        self.digests
+            .lock()
+            .ok()?
+            .insert(target.to_owned(), (stamp, digest.clone()));
+        Some(digest)
+    }
+}
+
+fn watch(paths: &BTreeSet<PathBuf>, search_paths: &BTreeSet<PathBuf>) -> Option<Vec<WatchedPath>> {
+    paths
+        .iter()
+        .map(|path| (path, WatchKind::ToolInput))
+        .chain(
+            search_paths
+                .difference(paths)
+                .map(|path| (path, WatchKind::SearchDirectory)),
+        )
+        .map(|(path, kind)| WatchedPath::read(path, kind).ok())
+        .collect()
+}
+
+fn developer_directory() -> Option<PathBuf> {
+    if let Some(value) = std::env::var_os("DEVELOPER_DIR").filter(|value| !value.is_empty()) {
+        let path = PathBuf::from(value);
+        if !path.is_absolute() {
+            return None;
+        }
+        return if path.extension().is_some_and(|ext| ext == "app") {
+            Some(path.join("Contents/Developer"))
+        } else {
+            Some(path)
+        };
+    }
+    if let Ok(path) = Path::new(DEVELOPER_SELECTION).canonicalize() {
+        return Some(path);
+    }
+    // With no explicit selection, Xcode can choose the installed default.
+    let output = Command::new("/usr/bin/xcode-select")
+        .arg("-p")
+        .output()
+        .ok()?;
+    let path = PathBuf::from(std::str::from_utf8(&output.stdout).ok()?.trim());
+    (output.status.success() && path.is_absolute()).then_some(path)
+}
+
+fn quoted_arguments(line: &str) -> Option<Vec<String>> {
+    let mut chars = line.chars().peekable();
+    let mut args = Vec::new();
+    while let Some(ch) = chars.next() {
+        if ch.is_ascii_whitespace() {
+            continue;
+        }
+        if ch != '"' {
+            return None;
+        }
+        let mut arg = String::new();
+        loop {
+            match chars.next()? {
+                '"' => break,
+                '\\' => arg.push(chars.next()?),
+                ch => arg.push(ch),
+            }
+        }
+        args.push(arg);
+    }
+    Some(args)
+}
+
+fn option<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    args.windows(2)
+        .find(|pair| pair[0] == flag)
+        .map(|pair| pair[1].as_str())
+}
+
+// An input named only after linking must have existed with its current bytes
+// and resolution before the linker could have read it. For a missing path,
+// check its existing ancestors as well, since an entry may have been removed.
+pub(super) fn stable_since(path: &Path, started: SystemTime, ancestors: bool) -> bool {
+    let Ok(since_epoch) = started.duration_since(UNIX_EPOCH) else {
+        return false;
+    };
+    let Ok(seconds) = i64::try_from(since_epoch.as_secs()) else {
+        return false;
+    };
+    let time = (seconds, i64::from(since_epoch.subsec_nanos()));
+    let old = |metadata: &Metadata| (metadata.ctime(), metadata.ctime_nsec()) < time;
+    let check = |path: &Path| {
+        [fs::symlink_metadata(path), fs::metadata(path)]
+            .into_iter()
+            .all(|value| optional_metadata(value).is_ok_and(|meta| meta.as_ref().is_none_or(old)))
+    };
+    check(path) && (!ancestors || path.ancestors().skip(1).all(check))
+}

@@ -2181,6 +2181,22 @@ pub(super) fn prove_depfile_closure(
     scan_cache: &mut BTreeMap<PathBuf, FileStaticAnalysis>,
     file_exists_cache: &mut BTreeMap<PathBuf, bool>,
 ) -> Result<Option<DepfileClosureWitness>, String> {
+    // Framework and subframework lookups can translate include spellings into
+    // different depfile paths. Replay Clang's lookup before reusing these objects.
+    if cfg!(target_os = "macos")
+        && files
+            .iter()
+            .flat_map(|file| [&file.path, &file.target])
+            .any(|path| {
+                path.iter().any(|part| {
+                    Path::new(part)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("framework"))
+                })
+            })
+    {
+        return Ok(None);
+    }
     let is_under_roots = |file: &FileDependency| {
         roots.iter().any(|root| {
             file.path.strip_prefix(&root.path).is_ok()
@@ -2306,6 +2322,8 @@ pub(super) fn prove_depfile_closure(
                 )?
                 .unwrap();
                 let search_roots = roots[start..].to_vec();
+                // Nested roots can make the same header reachable under several
+                // spellings. Each lookup guards a different set of earlier candidates.
                 searches_map
                     .entry((search_roots.len(), relative.clone()))
                     .or_insert_with(|| SearchResolution {
@@ -2313,7 +2331,6 @@ pub(super) fn prove_depfile_closure(
                         relative,
                         selected: resolved,
                     });
-                break;
             }
         }
     }

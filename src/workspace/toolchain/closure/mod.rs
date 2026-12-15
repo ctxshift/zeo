@@ -7,6 +7,8 @@ mod trace_tests;
 
 #[cfg(test)]
 pub(super) use exec::add_context_component_for_test;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(super) use exec::apple_link;
 pub(super) use exec::{
     compile, compile_depfile, compile_many_depfile, compile_many_static, compile_static,
     compile_static_pairs, link, make_preprocessor_closure, preprocessor_witness_data,
@@ -394,7 +396,15 @@ pub(super) fn depfile_context(
         component_paths.push(linker_exe.clone());
     }
     component_paths.sort();
-    let components = snapshot_files(component_paths)?;
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let apple = toolchain.apple.as_deref();
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    let apple: Option<()> = None;
+    let components = if apple.is_some() {
+        Vec::new()
+    } else {
+        snapshot_files(component_paths)?
+    };
     let compile_refs = components
         .iter()
         .filter(|file| compile_paths.contains(&file.path))
@@ -403,8 +413,23 @@ pub(super) fn depfile_context(
     let mut compile_flags = vec![
         probe.kind.as_str(),
         probe.version.as_str(),
-        "depfile closure proof with preprocessor transcript fallback",
+        "depfile closure proof v2 with preprocessor transcript fallback",
     ];
+    if cfg!(target_os = "macos") {
+        compile_flags.push("replay framework header lookup");
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let apple_fingerprint = apple
+        .map(|probe| {
+            probe
+                .fingerprint()
+                .ok_or("invalid Apple toolchain fingerprint")
+        })
+        .transpose()?;
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if let Some(fingerprint) = &apple_fingerprint {
+        compile_flags.push(fingerprint);
+    }
     let lto = toolchain.effective_lto();
     if toolchain.msvc {
         compile_flags.extend([
@@ -514,6 +539,10 @@ pub(super) fn depfile_context(
     if let Some(version) = &toolchain.resolved_linker.version {
         link_flags.push(version.as_str());
     }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if let Some(fingerprint) = &apple_fingerprint {
+        link_flags.push(fingerprint);
+    }
     if toolchain.cpp_linker {
         link_flags.push("cpp_linker");
     }
@@ -544,7 +573,9 @@ pub(super) fn depfile_context(
     Ok(ToolchainContext {
         schema: CONTEXT_SCHEMA.into(),
         driver: ToolchainDriver::Depfile(probe.kind),
-        supports_link_cache: false,
+        supports_link_cache: apple.is_some()
+            && !toolchain.cpp_linker
+            && toolchain.kind != crate::config::ArtifactKind::StaticLibrary,
         compile_recipe,
         link_recipe,
         archive_recipe,
@@ -844,6 +875,12 @@ pub(super) fn validate_context(toolchain: &Toolchain, context: &ToolchainContext
     {
         return false;
     }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if let Some(apple) = &toolchain.apple
+        && !apple.valid()
+    {
+        return false;
+    }
     validate_paths(&context.include_roots)
         && validate_paths(&context.library_roots)
         && validate_existence(&context.absent_components, false) == Ok(true)
@@ -944,6 +981,27 @@ fn proof_source(proof: &CompileProof) -> &FileDependency {
     }
 }
 
+pub(super) fn consistent_compile_snapshot<'a>(
+    closures: impl IntoIterator<Item = &'a DependencyClosure>,
+) -> bool {
+    let mut content = BTreeMap::new();
+    for closure in closures {
+        for file in closure
+            .files
+            .iter()
+            .chain(closure.compile_proof.iter().map(proof_source))
+        {
+            if content
+                .insert(&file.target, &file.digest)
+                .is_some_and(|digest| digest != &file.digest)
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 pub(in crate::workspace::toolchain) fn is_static_compile_closure(
     dependency: &DependencyClosure,
 ) -> bool {
@@ -956,6 +1014,41 @@ pub(in crate::workspace::toolchain) fn is_static_compile_closure(
 pub(super) fn validate_batch(
     context: &ToolchainContext,
     dependencies: &[&DependencyClosure],
+) -> Result<Vec<Option<String>>, String> {
+    validate_batch_with_snapshot(context, dependencies, exec::snapshot_unique_paths)
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(super) fn validate_apple_batch(
+    context: &ToolchainContext,
+    dependencies: &[&DependencyClosure],
+    apple: &super::apple::AppleProbe,
+) -> Result<Vec<Option<String>>, String> {
+    validate_batch_with_snapshot(context, dependencies, |paths| {
+        exec::snapshot_apple_paths(paths, apple)
+    })
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(super) fn validate_apple_link(
+    context: &ToolchainContext,
+    dependency: &DependencyClosure,
+    apple: &super::apple::AppleProbe,
+) -> bool {
+    dependency.recipe == context.link_recipe
+        && dependency
+            .absent
+            .iter()
+            .all(|path| super::apple::path_missing(path))
+        && apple.covers_link_inputs(dependency.files.iter().map(|file| file.path.as_path()))
+        && validate_apple_batch(context, &[dependency], apple)
+            .is_ok_and(|identities| identities[0].is_some())
+}
+
+fn validate_batch_with_snapshot(
+    context: &ToolchainContext,
+    dependencies: &[&DependencyClosure],
+    snapshot: impl FnOnce(&[PathBuf]) -> BTreeMap<PathBuf, Option<FileDependency>>,
 ) -> Result<Vec<Option<String>>, String> {
     let mut results = vec![None; dependencies.len()];
     let mut unique_paths = std::collections::BTreeSet::new();
@@ -979,7 +1072,7 @@ pub(super) fn validate_batch(
     }
 
     let unique_list = unique_paths.into_iter().collect::<Vec<_>>();
-    let snapshots = exec::snapshot_unique_paths(&unique_list);
+    let snapshots = snapshot(&unique_list);
     let matches_snapshot = |file: &FileDependency| {
         snapshots
             .get(&file.path)

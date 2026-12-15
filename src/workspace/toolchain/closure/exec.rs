@@ -546,6 +546,108 @@ pub(in crate::workspace::toolchain) fn link(
     })
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(in crate::workspace::toolchain) fn apple_link(
+    context: &ToolchainContext,
+    probe: &super::super::apple::AppleProbe,
+    report: &Path,
+    output: &Path,
+    explicit: &[PathBuf],
+    started: std::time::SystemTime,
+) -> Result<Option<DependencyClosure>, String> {
+    use super::super::apple::{path_missing, stable_since};
+    let Some(mut dependencies) = std::fs::read(report)
+        .ok()
+        .and_then(|bytes| zeo_build::native::parse_apple_link_dependencies(&bytes, output))
+    else {
+        return Ok(None);
+    };
+    let explicit_paths = explicit.iter().cloned().collect::<BTreeSet<_>>();
+    let explicit = explicit
+        .iter()
+        .map(|path| canonical(path))
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    let mut reported_explicit = BTreeSet::new();
+    for path in &dependencies.inputs {
+        if let Ok(resolved) = canonical(path)
+            && explicit.contains(&resolved)
+        {
+            reported_explicit.insert(resolved);
+        }
+    }
+    // Zeo already binds the explicit input bytes to the image key.
+    if explicit != reported_explicit
+        || !probe.covers_link_inputs(dependencies.inputs.iter().map(PathBuf::as_path))
+    {
+        return Ok(None);
+    }
+    dependencies
+        .inputs
+        .retain(|path| !explicit_paths.contains(path) && !reported_explicit.contains(path));
+    let changed = || "native link dependencies changed during the build; retry".to_owned();
+    if dependencies
+        .inputs
+        .iter()
+        .chain(&dependencies.missing)
+        .any(|path| !stable_since(path, started, true))
+    {
+        return Err(changed());
+    }
+    if dependencies.inputs.iter().any(|path| !path.is_file())
+        || !dependencies.missing.iter().all(|path| path_missing(path))
+    {
+        return Ok(None);
+    }
+    let paths = dependencies.inputs.iter().cloned().collect::<Vec<_>>();
+    let mut snapshots = snapshot_apple_paths(&paths, probe);
+    let files = paths
+        .iter()
+        .map(|path| snapshots.remove(path).flatten().ok_or_else(changed))
+        .collect::<Result<Vec<_>, String>>()?;
+    if dependencies
+        .inputs
+        .iter()
+        .chain(&dependencies.missing)
+        .any(|path| !stable_since(path, started, true))
+        || !dependencies.missing.iter().all(|path| path_missing(path))
+    {
+        return Err(changed());
+    }
+    Ok(Some(DependencyClosure {
+        schema: CLOSURE_SCHEMA.into(),
+        recipe: context.link_recipe.clone(),
+        files,
+        searches: Vec::new(),
+        absent: dependencies.missing.into_iter().collect(),
+        present: Vec::new(),
+        compile_proof: None,
+    }))
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(super) fn snapshot_apple_paths(
+    paths: &[PathBuf],
+    probe: &super::super::apple::AppleProbe,
+) -> BTreeMap<PathBuf, Option<FileDependency>> {
+    let _phase = crate::metrics::phase("fingerprint_hash");
+    paths
+        .iter()
+        .map(|path| {
+            let file = (|| {
+                let PathIdentity { path, target } = identity(path).ok()?;
+                crate::metrics::count("fingerprint_paths", 1);
+                let digest = probe.digest(&target)?;
+                Some(FileDependency {
+                    path,
+                    target,
+                    digest,
+                })
+            })();
+            (path.clone(), file)
+        })
+        .collect()
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct SourceDependencies {

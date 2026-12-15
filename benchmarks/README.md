@@ -149,6 +149,13 @@ discovery-time hash work is nested there instead of `toolchain_identity`.
 before/after passes. Older reports can also contain `fingerprint_collect` from
 the retired whole-tree enumerator; current closure validation does not enumerate
 unused SDK directories.
+On Apple Silicon, `native_toolchain_probes` counts Apple Clang and linker
+discovery attempts. `native_toolchain_probe_hits` counts reuse of a validated
+probe record in a restarted process. Apple Clang validation shares file digests
+across generated and handwritten C units within one build. Rechecking a file's
+identity or change time contributes to `fingerprint_paths`. It contributes to
+`fingerprint_files` and `fingerprint_bytes` when Zeo reads and hashes its contents.
+An Apple linker image hit reports `links: 0` and `reused_links: 1`.
 `cache_publish` measures temporary-file writes and atomic replacement of
 rebuildable cache entries; the checking portion is included in `check`.
 `expanded_check` covers declaration/signature construction and function-body

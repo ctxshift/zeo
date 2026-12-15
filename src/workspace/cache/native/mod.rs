@@ -14,7 +14,7 @@ pub(super) struct Build<'a> {
     pub(super) profile: &'a crate::config::Profile,
     pub(super) kind: crate::config::ArtifactKind,
     pub(super) link_inputs: &'a [PathBuf],
-    pub(super) cpp_linker: bool,
+    pub(super) toolchain: &'a Toolchain,
 }
 
 #[derive(Clone, Copy)]
@@ -33,6 +33,7 @@ pub(super) fn build<R, O>(
     report: R,
     observe: O,
     regenerate: &dyn Fn(&str) -> Result<String, String>,
+    validate_native_sources: &dyn Fn(&[crate::toolchain::DependencyClosure]) -> Result<(), String>,
 ) -> Result<(), String>
 where
     R: Fn(&str),
@@ -43,6 +44,7 @@ where
         report,
         observe,
         regenerate,
+        validate_native_sources,
         event: &mut |_| {},
     }
     .build(
@@ -51,7 +53,7 @@ where
         intent.profile,
         intent.kind,
         intent.link_inputs,
-        intent.cpp_linker,
+        intent.toolchain,
     )
 }
 
@@ -71,6 +73,8 @@ struct NativeArtifacts<'a, R, O, F> {
     report: R,
     observe: O,
     regenerate: &'a dyn Fn(&str) -> Result<String, String>,
+    validate_native_sources:
+        &'a dyn Fn(&[crate::toolchain::DependencyClosure]) -> Result<(), String>,
     event: &'a mut F,
 }
 
@@ -95,20 +99,9 @@ where
         profile: &crate::config::Profile,
         kind: crate::config::ArtifactKind,
         link_inputs: &[PathBuf],
-        cpp_linker: bool,
+        toolchain: &Toolchain,
     ) -> Result<(), String> {
         let profile_input = serde_json::to_string(profile).map_err(|e| e.to_string())?;
-        let toolchain = Toolchain::new(
-            profile,
-            units.iter().any(|unit| unit.floating),
-            units.iter().any(|unit| unit.threads),
-            kind,
-        )?
-        .with_cpp_linker(cpp_linker)
-        .with_net(units.iter().any(|unit| unit.net))
-        .with_dl(units.iter().any(|unit| unit.dl))
-        .with_aggressive_inlining(units.iter().any(|unit| unit.specialization || unit.threads))
-        .with_cache_root(self.root);
         self.report(format!(
             "profile: {}; optimization={}, debug-info={}, cross-unit={}, lto={}, linker={}, incremental-link={}, runtime-checks={}, float-mode={}",
             profile.name,
@@ -138,7 +131,7 @@ where
         std::fs::create_dir(&scratch).map_err(|e| e.to_string())?;
         let scratch = crate::Scratch(scratch);
         let params = BuildParams {
-            toolchain: &toolchain,
+            toolchain,
             context: context.as_ref(),
             scratch: &scratch.0,
             profile,
@@ -148,7 +141,7 @@ where
         };
         let mut prepared = self.prepare_objects(units, params)?;
         let linked = self.link_artifacts(&mut prepared, params, output, link_inputs)?;
-        self.publish_artifacts(&prepared, linked, &toolchain, context.as_ref(), output)
+        self.publish_artifacts(&prepared, linked, toolchain, context.as_ref(), output)
     }
 }
 
@@ -162,12 +155,23 @@ fn build_with_events<F: FnMut(Event)>(
     link_inputs: &[PathBuf],
     event: &mut F,
 ) -> Result<(), String> {
+    let toolchain = Toolchain::new_cached(
+        profile,
+        units.iter().any(|unit| unit.floating),
+        units.iter().any(|unit| unit.threads),
+        kind,
+        &cache.root,
+    )?
+    .with_net(units.iter().any(|unit| unit.net))
+    .with_dl(units.iter().any(|unit| unit.dl))
+    .with_aggressive_inlining(units.iter().any(|unit| unit.specialization || unit.threads));
     NativeArtifacts {
         root: &cache.root,
         report: |_: &str| {},
         observe: |item: &str, inputs: &[(&str, String)]| cache.observe(item, inputs),
         regenerate: &|_| Err("unexpected C regeneration".into()),
+        validate_native_sources: &|_| Ok(()),
         event,
     }
-    .build(units, output, profile, kind, link_inputs, false)
+    .build(units, output, profile, kind, link_inputs, &toolchain)
 }

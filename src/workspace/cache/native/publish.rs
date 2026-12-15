@@ -23,46 +23,53 @@ where
         let LinkedArtifacts {
             executable,
             import_library,
-            captured_link_closure,
+            link_closure,
             standalone_pdb,
             newly_linked,
         } = linked;
         (self.event)(Event::BeforeFinalValidation);
-        // Whenever any unit compiled in this build, revalidate reused object
-        // closures alongside newly captured compile closures so reused and
-        // freshly compiled units agree on one shared header snapshot.
-        // Tool components and explicit external link inputs are rechecked for
-        // every newly linked candidate below.
+        // Recheck reused objects alongside new ones before publishing. An Apple
+        // image hit also rechecks the saved compile and link snapshots. Its
+        // reused objects already replayed any required transcripts on selection.
         if let Some(context) = context {
             let mut final_compile_closures = prepared.captured_compile_closures.clone();
-            if prepared.compiled_any {
+            if prepared.compiled_any || toolchain.uses_apple_link_cache(context) {
                 final_compile_closures.extend(prepared.reused_compile_closures.iter().cloned());
             }
-            if !final_compile_closures.is_empty()
-                && toolchain
-                    .validate_closures(context, &final_compile_closures)?
-                    .into_iter()
-                    .any(|identity| identity.is_none())
-            {
-                return Err("C compiler dependencies changed during the build; retry".into());
+            if toolchain.uses_apple_link_cache(context) {
+                (self.validate_native_sources)(&final_compile_closures)?;
+            }
+            if !final_compile_closures.is_empty() {
+                let files_only = toolchain.uses_apple_link_cache(context)
+                    && !prepared.compiled_any
+                    && !newly_linked;
+                let valid = if files_only {
+                    toolchain.recheck_compiler_files(context, &final_compile_closures)?
+                } else {
+                    toolchain
+                        .validate_closures(context, &final_compile_closures)?
+                        .iter()
+                        .all(Option::is_some)
+                };
+                if !valid {
+                    return Err("C compiler dependencies changed during the build; retry".into());
+                }
             }
             if (!final_compile_closures.is_empty()
-                || captured_link_closure.is_some()
+                || link_closure.is_some()
                 || !prepared.pending.is_empty())
                 && !toolchain.validate_context(context)
             {
                 return Err("C toolchain inputs changed during the build; retry".into());
             }
-            if captured_link_closure.as_ref().is_some_and(|closure| {
-                Toolchain::closure_identity(context, closure)
-                    .ok()
-                    .flatten()
-                    .is_none()
-            }) {
+            if link_closure
+                .as_ref()
+                .is_some_and(|closure| !toolchain.validate_link_closure(context, closure))
+            {
                 return Err("native link dependencies changed during the build; retry".into());
             }
         }
-        if newly_linked {
+        if newly_linked || link_closure.is_some() {
             for (path, digest, locked) in &prepared.foreign_inputs {
                 if !locked && !path.starts_with(self.root) && fingerprint::file(path)? != *digest {
                     return Err("native link inputs changed during the build; retry".into());

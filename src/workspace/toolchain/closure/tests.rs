@@ -439,6 +439,72 @@ fn complete_link_reports_track_implicit_libraries_and_shadowing() {
     assert!(validate(&context, &closure).unwrap().is_none());
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn apple_link_capture_checks_actual_missing_and_late_changed_inputs() {
+    use super::super::apple::AppleProbe;
+    use std::time::{Duration, SystemTime};
+
+    let scratch = tree("apple-link-closure");
+    let root = scratch.0.canonicalize().unwrap();
+    let sdk = root.join("SDK");
+    let system = sdk.join("usr/lib/libSystem.tbd");
+    std::fs::create_dir_all(system.parent().unwrap()).unwrap();
+    std::fs::write(&system, "one").unwrap();
+    let runtime = root.join("libclang_rt.osx.a");
+    let object = root.join("unit.o");
+    std::fs::write(&runtime, "runtime").unwrap();
+    std::fs::write(&object, "object").unwrap();
+    let missing = sdk.join("usr/lib/libSystem.dylib");
+    let output = root.join("image");
+    let report = root.join("dependencies.dat");
+    let mut bytes = b"\x00@(#)PROGRAM:ld PROJECT:ld-1167.5\n\0".to_vec();
+    for (opcode, path) in [
+        (0x10, &system),
+        (0x10, &runtime),
+        (0x10, &object),
+        (0x11, &missing),
+        (0x40, &output),
+    ] {
+        bytes.push(opcode);
+        bytes.extend(path.as_os_str().as_encoded_bytes());
+        bytes.push(0);
+    }
+    std::fs::write(&report, bytes).unwrap();
+    let context = fake_context(&runtime, Vec::new());
+    let apple = AppleProbe::with_test_link_paths(sdk, runtime);
+    let capture = |started| {
+        super::apple_link(
+            &context,
+            &apple,
+            &report,
+            &output,
+            std::slice::from_ref(&object),
+            started,
+        )
+    };
+    let closure = capture(SystemTime::now() + Duration::from_secs(1))
+        .unwrap()
+        .unwrap();
+    assert_eq!(closure.files.len(), 2);
+    crate::metrics::enable();
+    assert!(super::validate_apple_link(&context, &closure, &apple));
+    assert_eq!(crate::metrics::observed_count("fingerprint_files"), 0);
+    let modified = std::fs::metadata(&system).unwrap().modified().unwrap();
+    let started = SystemTime::now() - Duration::from_millis(1);
+    let mut file = std::fs::File::create(&system).unwrap();
+    std::io::Write::write_all(&mut file, b"two").unwrap();
+    file.set_modified(modified).unwrap();
+    assert!(!super::validate_apple_link(&context, &closure, &apple));
+    assert!(crate::metrics::observed_count("fingerprint_files") > 0);
+    assert!(capture(started).is_err());
+    std::fs::write(&system, "one").unwrap();
+    assert!(super::validate_apple_link(&context, &closure, &apple));
+    std::fs::write(&missing, "shadow").unwrap();
+    assert!(!super::validate_apple_link(&context, &closure, &apple));
+    crate::metrics::finish(crate::metrics::Outcome::Success);
+}
+
 #[test]
 fn source_dependency_includes_field_is_mandatory() {
     let tree = tree("partial source report");
@@ -1194,6 +1260,46 @@ fn quoted_include_under_late_include_root_invalidates_when_earlier_root_shadows(
     root.write("early/value.h", "#define VALUE 2\n");
     assert!(validate(&context, &static_closure).unwrap().is_none());
     assert!(validate(&context, &depfile_closure).unwrap().is_none());
+}
+
+#[test]
+fn depfile_closure_detects_shadows_across_nested_include_roots() {
+    let root = tree("nested_include_roots");
+    let component = root.write("clang", "compiler");
+    let header = root.write("include/fallback/value.h", "#define VALUE 1\n");
+    let source = root.write("src/main.c", "#include <value.h>\n");
+    let context = fake_context(
+        &component,
+        vec![root.0.join("include"), root.0.join("include/fallback")],
+    );
+    let source_dep = snapshot_files([source.clone()]).unwrap().pop().unwrap();
+    let files = snapshot_files([header]).unwrap();
+    let (searches, absent, present) = super::include_scan::prove_depfile_closure(
+        &source_dep,
+        &files,
+        &context.include_roots,
+        false,
+        &mut BTreeMap::new(),
+        &mut BTreeMap::new(),
+    )
+    .unwrap()
+    .unwrap();
+    let closure = DependencyClosure {
+        schema: CLOSURE_SCHEMA.into(),
+        recipe: context.compile_recipe.clone(),
+        files,
+        searches,
+        absent,
+        present,
+        compile_proof: Some(CompileProof::Depfile {
+            source: source_dep,
+            source_dir: identity(source.parent().unwrap()).unwrap(),
+        }),
+    };
+    assert!(validate(&context, &closure).unwrap().is_some());
+
+    root.write("include/value.h", "#define VALUE 2\n");
+    assert!(validate(&context, &closure).unwrap().is_none());
 }
 
 #[test]

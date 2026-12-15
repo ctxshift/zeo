@@ -4,6 +4,9 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod apple_dependencies;
+pub use apple_dependencies::{AppleLinkDependencies, parse_apple_link_dependencies};
+
 /// Supported compiler drivers that emit `-MD`/`-MF` dependency files.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum DriverKind {
@@ -53,13 +56,14 @@ impl DriverKind {
 }
 
 /// Probed compiler installation details for validated depfile object reuse.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DriverProbe {
     pub kind: DriverKind,
     pub compiler: PathBuf,
     pub extra_components: Vec<PathBuf>,
     pub version: String,
     pub include_roots: Vec<PathBuf>,
+    pub ignored_include_roots: Vec<PathBuf>,
 }
 
 /// Detect a supported depfile-capable driver from `--version` output.
@@ -86,6 +90,10 @@ pub fn probe_driver_kind(
     msvc_mode: bool,
     extra_env: &[(&str, &OsStr)],
 ) -> Option<DriverKind> {
+    detect_driver_kind(&driver_version(compiler, extra_env)?, msvc_mode)
+}
+
+fn driver_version(compiler: &Path, extra_env: &[(&str, &OsStr)]) -> Option<String> {
     let mut version_cmd = Command::new(compiler);
     version_cmd.arg("--version");
     apply_env(&mut version_cmd, extra_env);
@@ -98,7 +106,7 @@ pub fn probe_driver_kind(
         version.push('\n');
         version.push_str(&String::from_utf8_lossy(&version_out.stderr));
     }
-    detect_driver_kind(&version, msvc_mode)
+    Some(version)
 }
 
 /// Parse system `#include <...>` search directories from GCC/Clang `-E -Wp,-v` stderr.
@@ -141,17 +149,9 @@ pub fn probe_depfile_driver(
         return Ok(None);
     }
 
-    let mut version_cmd = Command::new(compiler);
-    version_cmd.arg("--version");
-    apply_env(&mut version_cmd, extra_env);
-    let version_out = match version_cmd.output() {
-        Ok(output) if output.status.success() => output,
-        Ok(_) | Err(_) => return Ok(None),
+    let Some(version) = driver_version(compiler, extra_env) else {
+        return Ok(None);
     };
-    let mut version = String::from_utf8_lossy(&version_out.stdout).into_owned();
-    if !version_out.stderr.is_empty() {
-        version.push_str(&String::from_utf8_lossy(&version_out.stderr));
-    }
     let Some(kind) = detect_driver_kind(&version, msvc_mode) else {
         return Ok(None);
     };
@@ -199,6 +199,15 @@ pub fn probe_depfile_driver(
         extra_components,
         version,
         include_roots,
+        ignored_include_roots: String::from_utf8_lossy(&search_out.stderr)
+            .lines()
+            .filter_map(|line| {
+                line.strip_prefix("ignoring nonexistent directory \"")
+                    .or_else(|| line.strip_prefix("ignoring duplicate directory \""))
+                    .and_then(|path| path.strip_suffix('"'))
+                    .map(PathBuf::from)
+            })
+            .collect(),
     }))
 }
 

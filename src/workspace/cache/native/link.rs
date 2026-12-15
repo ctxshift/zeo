@@ -1,4 +1,4 @@
-use super::objects::{PreparedObjects, load_closure, verified};
+use super::objects::{PreparedObjects, load_closure, verified, verified_digest};
 use super::{BuildParams, Event, NativeArtifacts};
 use crate::identity;
 use std::path::{Path, PathBuf};
@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 pub(super) struct LinkedArtifacts {
     pub(super) executable: PathBuf,
     pub(super) import_library: PathBuf,
-    pub(super) captured_link_closure: Option<crate::toolchain::DependencyClosure>,
+    pub(super) link_closure: Option<crate::toolchain::DependencyClosure>,
     pub(super) standalone_pdb: Option<(PathBuf, PathBuf)>,
     pub(super) newly_linked: bool,
 }
@@ -95,6 +95,7 @@ where
         )?;
         let archive = kind == crate::config::ArtifactKind::StaticLibrary;
         let link_cache_supported = context.is_some_and(|ctx| ctx.supports_link_cache(archive));
+        let apple_link = context.is_some_and(|ctx| toolchain.uses_apple_link_cache(ctx));
         let link_identity = identity::NativeLinkIdentity::new(
             context.map(|context| context.link_identity(archive)),
             &prepared.object_inputs,
@@ -113,44 +114,69 @@ where
             .root
             .join("links")
             .join(format!("{base_link_key}.json"));
+        let mut expected_image_digest = None;
         let cached_link_closure = context
             .filter(|ctx| !archive && ctx.supports_link_cache(false))
-            .and_then(|_| load_closure(&link_closure_path));
-        let reusable_link = link_cache_supported
-            && (archive
-                || cached_link_closure
-                    .as_ref()
-                    .zip(context)
-                    .is_some_and(|(closure, context)| {
-                        crate::toolchain::Toolchain::closure_identity(context, closure)
-                            .ok()
-                            .flatten()
-                            .is_some()
-                    }));
+            .and_then(|_| {
+                if apple_link {
+                    let record = std::fs::read(&link_closure_path).ok()?;
+                    let (digest, closure, image_digest): (
+                        String,
+                        crate::toolchain::DependencyClosure,
+                        String,
+                    ) = serde_json::from_slice(&record).ok()?;
+                    let bytes =
+                        serde_json::to_vec(&(&base_link_key, &closure, &image_digest)).ok()?;
+                    if crate::fingerprint::bytes(&bytes) != digest {
+                        return None;
+                    }
+                    expected_image_digest = Some(image_digest);
+                    Some(closure)
+                } else {
+                    load_closure(&link_closure_path)
+                }
+            });
+        let reusable_link =
+            link_cache_supported
+                && (archive
+                    || cached_link_closure.as_ref().zip(context).is_some_and(
+                        |(closure, context)| toolchain.validate_link_closure(context, closure),
+                    ));
         let linked = self
             .root
             .join("links")
             .join(format!("{base_link_key}.{}", kind.extension()));
         let debug = linked.with_extension("pdb");
         let import_library = linked.with_extension("lib");
+        let image_digest = verified_digest(&linked);
+        let image_matches =
+            image_digest.is_some() && (!apple_link || expected_image_digest == image_digest);
         let mut captured_link_closure = None;
         let mut standalone_pdb = None;
         let mut newly_linked = false;
         let (executable, import_library) = if reusable_link
-            && verified(&linked)
+            && image_matches
             && (!toolchain.separate_debug() || verified(&debug))
             && (!toolchain.import_library() || verified(&import_library))
         {
             drop(foreign_locks);
             self.report("link: reused; object/toolchain inputs and executable integrity match");
             crate::metrics::count("reused_links", 1);
+            if apple_link {
+                crate::metrics::count("links", 0);
+                captured_link_closure = cached_link_closure;
+            }
             (linked.clone(), import_library)
         } else {
             newly_linked = true;
-            if link_cache_supported && !archive && !reusable_link && verified(&linked) {
+            if link_cache_supported
+                && !archive
+                && (!reusable_link || !image_matches)
+                && image_digest.is_some()
+            {
                 self.report("link: implicit library dependencies changed or cache record invalid");
             }
-            if !verified(&linked) {
+            if image_digest.is_none() {
                 self.report("link: executable missing or failed integrity verification");
             }
             if toolchain.separate_debug() && !verified(&debug) {
@@ -206,14 +232,17 @@ where
             };
             if let (Some(context), Some(closure)) = (context, captured)
                 && context.supports_link_cache(false)
-                && crate::toolchain::Toolchain::closure_identity(context, &closure)?.is_some()
             {
-                captured_link_closure = Some(closure);
+                if toolchain.validate_link_closure(context, &closure) {
+                    captured_link_closure = Some(closure);
+                } else if apple_link {
+                    return Err("native link dependencies changed during the build; retry".into());
+                }
             }
             let cache_link = link_cache_supported && (archive || captured_link_closure.is_some());
             if link_cache_supported && !cache_link {
                 self.report(
-                    "link: MSVC dependency capture incomplete; final-image cache unavailable",
+                    "link: linker dependency capture incomplete; final-image cache unavailable",
                 );
             } else if context.is_some() && !link_cache_supported {
                 self.report(
@@ -248,6 +277,22 @@ where
                     link_closure_path.clone(),
                     if archive {
                         link_inputs
+                    } else if apple_link {
+                        let closure = captured_link_closure.as_ref().unwrap();
+                        // The image and record are published separately. A crash
+                        // may leave a complete new image beside an older record.
+                        let image_digest = crate::fingerprint::file(&executable)?;
+                        prepared
+                            .pending_digests
+                            .insert(executable.clone(), image_digest.clone());
+                        let bytes = serde_json::to_vec(&(&base_link_key, closure, &image_digest))
+                            .map_err(|e| e.to_string())?;
+                        serde_json::to_vec(&(
+                            crate::fingerprint::bytes(&bytes),
+                            closure,
+                            image_digest,
+                        ))
+                        .map_err(|e| e.to_string())?
                     } else {
                         serde_json::to_vec(captured_link_closure.as_ref().unwrap())
                             .map_err(|e| e.to_string())?
@@ -268,7 +313,7 @@ where
         Ok(LinkedArtifacts {
             executable,
             import_library,
-            captured_link_closure,
+            link_closure: captured_link_closure,
             standalone_pdb,
             newly_linked,
         })

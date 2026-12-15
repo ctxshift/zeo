@@ -189,10 +189,18 @@ successful checks and parallel compilation of dirty units. Validates object cach
 across fresh compiler invocations using static C include-closure proofs on MSVC, static
 local plus `-M`/`-MD -MF` depfile closures on GCC/Clang/`clang-cl`, and automatic
 `/P` or `-E` preprocessor transcripts when a unit uses dynamic preprocessor constructs;
-both validation passes check full content digests rather than timestamps. MSVC `cl.exe`
-also validates and reuses linked executables/libraries when linker closure capture
-succeeds, whereas GCC/Clang/`clang-cl` reuse compiled C objects and conservatively
-relink final images. See [toolchain validation measurements](../benchmarks/toolchain-validation.md)
+both validation passes check content digests. On Apple Silicon, Zeo retains probe results
+for supported Apple Clang installations and reuses them while tool, SDK, environment,
+and search-path checks match. Cached-object validation shares header digests within
+the build and checks a file's identity, modification time, and change time before
+reusing its digest. A fresh process reads the header contents again.
+
+MSVC `cl.exe` and supported Apple Clang builds using Apple's system linker can reuse
+linked executables and shared libraries. Apple linker reuse requires a complete
+`-dependency_info` report, matching contents for the libraries it opened, and
+continued absence of the paths where its searches failed. The next identical build
+reports `link: reused` and `links: 0` with `--explain --timings`. Other linker
+modes and incomplete reports conservatively relink. See [toolchain validation measurements](../benchmarks/toolchain-validation.md)
 and [ADR-0038](adr/0038-parallel-depfile-native-object-caching.md) for measured latency
 and corpus details. After publishing new frontend or native artifacts, cached
 entries outside active session locks and `observed/` state are automatically

@@ -2,6 +2,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod apple;
 mod closure;
 mod response;
 #[cfg(test)]
@@ -25,6 +27,8 @@ pub struct Toolchain {
     resolved_linker: zeo_build::native::ResolvedLinker,
     link_cache_root: Option<PathBuf>,
     c_options: Option<crate::config::COptions>,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    apple: Option<std::sync::Arc<apple::AppleProbe>>,
     #[cfg(windows)]
     environment: Option<crate::toolchain_env::MsvcEnvironment>,
 }
@@ -35,6 +39,26 @@ impl Toolchain {
         floating: bool,
         threads: bool,
         kind: crate::config::ArtifactKind,
+    ) -> Result<Self, String> {
+        Self::new_inner(profile, floating, threads, kind, None)
+    }
+
+    pub fn new_cached(
+        profile: &crate::config::Profile,
+        floating: bool,
+        threads: bool,
+        kind: crate::config::ArtifactKind,
+        cache_root: &Path,
+    ) -> Result<Self, String> {
+        Self::new_inner(profile, floating, threads, kind, Some(cache_root))
+    }
+
+    fn new_inner(
+        profile: &crate::config::Profile,
+        floating: bool,
+        threads: bool,
+        kind: crate::config::ArtifactKind,
+        cache_root: Option<&Path>,
     ) -> Result<Self, String> {
         let explicit_compiler = std::env::var_os("CC");
         let compiler = explicit_compiler
@@ -77,16 +101,30 @@ impl Toolchain {
             .iter()
             .map(|(name, value)| (*name, value.as_os_str()))
             .collect();
-        let driver_kind =
-            zeo_build::native::probe_driver_kind(Path::new(&compiler), msvc, &env_refs);
-        let resolved_linker = resolve_linker(
-            Path::new(&compiler),
-            msvc,
-            driver_kind,
-            kind,
-            profile,
-            &env_refs,
-        )?;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let apple = cache_root
+            .and_then(|root| apple::AppleProbe::load(root, Path::new(&compiler), kind, profile))
+            .map(std::sync::Arc::new);
+        let discover = || -> Result<_, String> {
+            let driver_kind =
+                zeo_build::native::probe_driver_kind(Path::new(&compiler), msvc, &env_refs);
+            let linker = resolve_linker(
+                Path::new(&compiler),
+                msvc,
+                driver_kind,
+                kind,
+                profile,
+                &env_refs,
+            )?;
+            Ok((driver_kind, linker))
+        };
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let (driver_kind, resolved_linker) = match &apple {
+            Some(apple) => (Some(apple.driver.kind), apple.linker()),
+            None => discover()?,
+        };
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        let (driver_kind, resolved_linker) = discover()?;
         Ok(Self {
             kind,
             compiler,
@@ -100,8 +138,10 @@ impl Toolchain {
             aggressive_inlining: false,
             cpp_linker: false,
             resolved_linker,
-            link_cache_root: None,
+            link_cache_root: cache_root.map(Path::to_path_buf),
             c_options: None,
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            apple,
             #[cfg(windows)]
             environment,
         })
@@ -114,6 +154,10 @@ impl Toolchain {
 
     #[cfg(test)]
     pub fn with_explicit_compiler_for_test(mut self, compiler: &Path) -> Self {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            self.apple = None;
+        }
         let resolved = resolve(compiler.as_os_str())
             .map_or_else(|| compiler.as_os_str().to_owned(), PathBuf::into_os_string);
         let stem = Path::new(&resolved)
@@ -142,11 +186,6 @@ impl Toolchain {
             &env_refs,
         )
         .unwrap_or_default();
-        self
-    }
-
-    pub fn with_cache_root(mut self, root: &Path) -> Self {
-        self.link_cache_root = Some(root.to_path_buf());
         self
     }
 
@@ -195,6 +234,13 @@ impl Toolchain {
                     )))
     }
 
+    #[cfg_attr(
+        not(windows),
+        expect(
+            clippy::unused_self,
+            reason = "Windows can override these values per toolchain"
+        )
+    )]
     pub(super) fn environment_value(&self, name: &str) -> OsString {
         #[cfg(windows)]
         if let Some(value) = self.environment.as_ref().and_then(|env| env.value(name)) {
@@ -273,6 +319,13 @@ impl Toolchain {
         if self.msvc && stem != "clang-cl" {
             return Ok(None);
         }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if let Some(apple) = &self.apple {
+            return Ok(apple
+                .valid()
+                .then(|| closure::depfile_context(self, &apple.driver).ok())
+                .flatten());
+        }
         #[cfg(windows)]
         let env_pairs = msvc_env_pairs(self.environment.as_ref());
         #[cfg(not(windows))]
@@ -315,6 +368,86 @@ impl Toolchain {
     ) -> Result<Vec<Option<String>>, String> {
         self.validate_closures_with_hook(context, dependencies, || {})
     }
+
+    #[cfg_attr(
+        not(all(target_os = "macos", target_arch = "aarch64")),
+        expect(
+            clippy::unused_self,
+            reason = "the Apple path shares the build's digest cache"
+        )
+    )]
+    fn validate_closure_batch(
+        &self,
+        context: &ToolchainContext,
+        dependencies: &[&DependencyClosure],
+    ) -> Result<Vec<Option<String>>, String> {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if let Some(apple) = &self.apple {
+            return closure::validate_apple_batch(context, dependencies, apple);
+        }
+        closure::validate_batch(context, dependencies)
+    }
+
+    #[cfg_attr(
+        not(all(target_os = "macos", target_arch = "aarch64")),
+        expect(
+            clippy::unused_self,
+            reason = "only Apple Silicon builds carry this probe"
+        )
+    )]
+    pub(crate) fn uses_apple_link_cache(&self, context: &ToolchainContext) -> bool {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            self.apple.is_some() && context.supports_link_cache(false)
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            let _ = context;
+            false
+        }
+    }
+
+    pub(crate) fn consistent_compile_snapshot<'a>(
+        closures: impl IntoIterator<Item = &'a DependencyClosure>,
+    ) -> bool {
+        closure::consistent_compile_snapshot(closures)
+    }
+
+    #[cfg_attr(
+        not(all(target_os = "macos", target_arch = "aarch64")),
+        expect(
+            clippy::unused_self,
+            reason = "the Apple path shares the build's digest cache"
+        )
+    )]
+    pub(crate) fn validate_link_closure(
+        &self,
+        context: &ToolchainContext,
+        dependency: &DependencyClosure,
+    ) -> bool {
+        let _phase = crate::metrics::phase("toolchain_identity");
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if self.uses_apple_link_cache(context)
+            && let Some(apple) = &self.apple
+        {
+            return closure::validate_apple_link(context, dependency, apple);
+        }
+        closure::validate(context, dependency).is_ok_and(|identity| identity.is_some())
+    }
+
+    pub(crate) fn recheck_compiler_files(
+        &self,
+        context: &ToolchainContext,
+        dependencies: &[DependencyClosure],
+    ) -> Result<bool, String> {
+        let _phase = crate::metrics::phase("toolchain_identity");
+        let refs = dependencies.iter().collect::<Vec<_>>();
+        Ok(self
+            .validate_closure_batch(context, &refs)?
+            .iter()
+            .all(Option::is_some))
+    }
+
     fn validate_closures_with_hook<F: FnOnce()>(
         &self,
         context: &ToolchainContext,
@@ -323,7 +456,7 @@ impl Toolchain {
     ) -> Result<Vec<Option<String>>, String> {
         let _phase = crate::metrics::phase("toolchain_identity");
         let dependency_refs = dependencies.iter().collect::<Vec<_>>();
-        let mut identities = closure::validate_batch(context, &dependency_refs)?;
+        let mut identities = self.validate_closure_batch(context, &dependency_refs)?;
         let mut static_validations = 0u64;
         let pending = dependencies
             .iter()
@@ -397,7 +530,7 @@ impl Toolchain {
                 .iter()
                 .map(|&index| &dependencies[index])
                 .collect::<Vec<_>>();
-            let rechecked = closure::validate_batch(context, &recheck_deps)?;
+            let rechecked = self.validate_closure_batch(context, &recheck_deps)?;
             for (index, identity) in recheck_indices.into_iter().zip(rechecked) {
                 identities[index] = identity;
             }
@@ -1594,6 +1727,24 @@ impl Toolchain {
                 .parent()
                 .ok_or("executable requires an output directory")?,
         );
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if let Some(context) = context.filter(|ctx| self.uses_apple_link_cache(ctx))
+            && let Some(apple) = &self.apple
+        {
+            let report = executable.with_extension("link-inputs.dat");
+            let mut capture = Command::new(command.get_program());
+            capture
+                .args(command.get_args())
+                .args(["-Xlinker", "-dependency_info", "-Xlinker"])
+                .arg(&report)
+                .current_dir(command.get_current_dir().unwrap());
+            let capture = response::prepare(capture, &executable.with_extension("rsp"), false)?;
+            let started = std::time::SystemTime::now();
+            if self.run_output(capture).is_ok() {
+                return closure::apple_link(context, apple, &report, executable, objects, started);
+            }
+            crate::metrics::count("links", 1);
+        }
         let output = self
             .run_output(response::prepare(
                 command,
@@ -1601,7 +1752,7 @@ impl Toolchain {
                 self.msvc,
             )?)
             .map_err(summarize_link_failure)?;
-        if let Some(context) = context.filter(|ctx| ctx.supports_link_cache(false)) {
+        if let Some(context) = context.filter(|ctx| self.msvc && ctx.supports_link_cache(false)) {
             return Ok(closure::link(
                 context,
                 &executable.with_extension("link-inputs.rsp"),

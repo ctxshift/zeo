@@ -796,6 +796,20 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         cache.explain_summary(output);
         return Ok(());
     }
+    let floating = generated.iter().any(|unit| unit.floating);
+    let threads = generated.iter().any(|unit| unit.threads);
+    let net = generated.iter().any(|unit| unit.net);
+    let dl = generated.iter().any(|unit| unit.dl);
+    let toolchain = crate::toolchain::Toolchain::new_cached(
+        &profile,
+        floating,
+        threads,
+        project.kind,
+        &cache.root,
+    )?
+    .with_net(net)
+    .with_dl(dl);
+    let mut native_snapshots = Vec::new();
     let native_work = if native_sources.is_empty() {
         None
     } else {
@@ -811,14 +825,6 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         Some(crate::Scratch(directory))
     };
     if let Some(work) = &native_work {
-        let floating = generated.iter().any(|unit| unit.floating);
-        let threads = generated.iter().any(|unit| unit.threads);
-        let net = generated.iter().any(|unit| unit.net);
-        let dl = generated.iter().any(|unit| unit.dl);
-        let toolchain =
-            crate::toolchain::Toolchain::new(&profile, floating, threads, project.kind)?
-                .with_net(net)
-                .with_dl(dl);
         let base_context = toolchain.context()?;
         let native_objects = cache.root.join("native-objects");
         std::fs::create_dir_all(&native_objects).map_err(|error| error.to_string())?;
@@ -833,6 +839,7 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         }
         for (options, sources) in groups {
             let toolchain = toolchain.clone().with_c_options(options);
+            let mut selected_closures = Vec::new();
             let external_context =
                 options.and_then(|options| base_context.as_ref()?.for_c_options(options));
             let context = if options.is_some() {
@@ -890,12 +897,15 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
                 && !cached_closures.is_empty()
             {
                 let validated = toolchain.validate_closures(ctx, &cached_closures)?;
-                for ((index, source_path, stable, record_path, key), valid) in
-                    cached_meta.into_iter().zip(validated)
+                for (((index, source_path, stable, record_path, key), valid), closure) in
+                    cached_meta.into_iter().zip(validated).zip(cached_closures)
                 {
                     if valid.is_some() {
                         crate::metrics::count("native_source_objects_reused", 1);
                         ordered[index] = Some(stable);
+                        if toolchain.uses_apple_link_cache(ctx) {
+                            selected_closures.push(closure);
+                        }
                     } else {
                         let object = work.0.join(format!("native-{index}.{obj_ext}"));
                         pending.push((index, source_path, object, stable, record_path, key));
@@ -939,6 +949,9 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
                 {
                     crate::metrics::count("native_source_objects_compiled", 1);
                     if let Some(closure) = closure {
+                        if context.is_some_and(|ctx| toolchain.uses_apple_link_cache(ctx)) {
+                            selected_closures.push(closure.clone());
+                        }
                         let bytes = std::fs::read(&object).map_err(|error| error.to_string())?;
                         let object_digest = crate::fingerprint::bytes(&bytes);
                         let record = NativeSourceRecord {
@@ -956,6 +969,11 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
                         ordered[index] = Some(object);
                     }
                 }
+            }
+            if let Some(context) = context
+                && !selected_closures.is_empty()
+            {
+                native_snapshots.push((toolchain, context.clone(), selected_closures));
             }
         }
         for stable in ordered {
@@ -1113,6 +1131,13 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         }
     }
     link_inputs.extend(native_assets);
+    let toolchain = toolchain
+        .with_cpp_linker(!project.cpp_bindings.is_empty() || !cpp_sources.is_empty())
+        .with_aggressive_inlining(
+            generated
+                .iter()
+                .any(|unit| unit.specialization || unit.threads),
+        );
     cache
         .build(
             &generated,
@@ -1120,8 +1145,29 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             &profile,
             project.kind,
             &link_inputs,
-            !project.cpp_bindings.is_empty() || !cpp_sources.is_empty(),
+            &toolchain,
             &regenerate,
+            &|generated| {
+                if !crate::toolchain::Toolchain::consistent_compile_snapshot(
+                    generated
+                        .iter()
+                        .chain(native_snapshots.iter().flat_map(|(_, _, files)| files)),
+                ) {
+                    return Err("C compiler dependencies changed during the build; retry".into());
+                }
+                for (toolchain, context, closures) in &native_snapshots {
+                    if toolchain
+                        .validate_closures(context, closures)?
+                        .iter()
+                        .any(Option::is_none)
+                    {
+                        return Err(
+                            "C compiler dependencies changed during the build; retry".into()
+                        );
+                    }
+                }
+                Ok(())
+            },
         )
         .map_err(|error| c_link_failure(project, error))?;
     cache.explain_summary(output);

@@ -265,6 +265,395 @@ fn reports_unvalidated_toolchain_fallback() {
     assert_unvalidated_toolchain_fallback(&warm);
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn apple_search_build(
+    workspace: &Workspace,
+    name: &str,
+    search_path: &std::ffi::OsStr,
+    expected: i32,
+) -> serde_json::Value {
+    let mut command = common::zeo_bin();
+    command.env_clear().current_dir(&workspace.0);
+    if let Some(developer) = std::env::var_os("DEVELOPER_DIR") {
+        command.env("DEVELOPER_DIR", developer);
+    }
+    let output = command
+        .env("CC", "/usr/bin/clang")
+        .env("PATH", "/usr/bin:/bin")
+        .env(name, search_path)
+        .args([
+            "build",
+            "package.toml",
+            "-o",
+            "program",
+            "--explain",
+            "--timings",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{name}: {stderr}");
+    assert_eq!(
+        workspace.run_exe().code(),
+        Some(expected),
+        "{name}: {stderr}"
+    );
+    serde_json::from_str::<serde_json::Value>(stderr.lines().last().unwrap()).unwrap()["counts"]
+        .clone()
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn write_apple_search_package(workspace: &Workspace, program: &str, native_source: &str) {
+    workspace.write_file(
+        "package.toml",
+        "manifest-version = 1\nnative-sources = ['src/answer.c']\n\
+         [package]\nname = 'apple-search'\nversion = '0.1.0'\nsource-root = 'src'\n\
+         [targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    );
+    workspace.write_file("src/app/main.zeo", program);
+    workspace.write_file("src/answer.c", native_source);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn apple_framework_header_is_invalidated_by_a_regular_include_shadow() {
+    let workspace = Workspace::new("zeo-apple-framework-search");
+    write_apple_search_package(
+        &workspace,
+        "extern C fn answer() -> i32;\nfn main() -> i32 { unsafe { return answer(); } }",
+        "#include <Security/AuthorizationTags.h>\n\
+         int answer(void) { return sizeof(kAuthorizationEnvironmentUsername); }\n",
+    );
+    let build =
+        |expected| apple_search_build(&workspace, "CPATH", workspace.0.as_os_str(), expected);
+    assert_eq!(build(9)["links"], 1);
+    assert_eq!(build(9)["links"], 0);
+    workspace.write_file(
+        "Security/AuthorizationTags.h",
+        "#define kAuthorizationEnvironmentUsername \"a\"\n",
+    );
+    let shadow = build(2);
+    assert_eq!(shadow["native_toolchain_probe_hits"], 1, "{shadow}");
+    assert_eq!(shadow["native_source_objects_compiled"], 1, "{shadow}");
+    assert_eq!(shadow["links"], 1, "{shadow}");
+    assert_eq!(build(2)["links"], 0);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn apple_library_search_reuses_probes_and_notices_a_new_earlier_library() {
+    // The link snapshot checks the ancestors of missing library candidates.
+    // Keep this search path away from the temporary directory shared by tests.
+    let test_binary = std::env::current_exe().unwrap();
+    let scratch = test_binary
+        .parent()
+        .unwrap()
+        .join(format!("zeo-apple-library-search-{}", std::process::id()));
+    std::fs::create_dir(&scratch).unwrap();
+    let workspace = Workspace(scratch);
+    write_apple_search_package(
+        &workspace,
+        "extern C fn cosine() -> f64;\n\
+         fn main() -> i32 { unsafe { if cosine() == 1.0 { return 40; } return 41; } }",
+        "#include <math.h>\ndouble cosine(void) { volatile double input = 0.0; return cos(input); }\n",
+    );
+    let build = |expected| {
+        apple_search_build(
+            &workspace,
+            "LIBRARY_PATH",
+            workspace.0.as_os_str(),
+            expected,
+        )
+    };
+    let cold = build(40);
+    assert_eq!(cold["native_toolchain_probes"], 1, "{cold}");
+    assert_eq!(cold["links"], 1, "{cold}");
+    workspace.write_file("unrelated.txt", "An unrelated directory entry.\n");
+    for _ in 0..2 {
+        let warm = build(40);
+        assert_eq!(warm["native_toolchain_probe_hits"], 1, "{warm}");
+        assert_eq!(warm["links"], 0, "{warm}");
+        assert!(warm.get("compiled_objects").is_none(), "{warm}");
+    }
+
+    let library = workspace.write_file("override.c", "double cos(double x) { return x; }\n");
+    let output = std::process::Command::new("/usr/bin/clang")
+        .args([
+            "-dynamiclib",
+            "-Xlinker",
+            "-install_name",
+            "-Xlinker",
+            "@loader_path/libm.dylib",
+        ])
+        .arg(library)
+        .arg("-o")
+        .arg(workspace.join("libm.dylib"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let shadow = build(41);
+    assert_eq!(shadow["native_toolchain_probe_hits"], 1, "{shadow}");
+    assert!(shadow.get("compiled_objects").is_none(), "{shadow}");
+    assert_eq!(shadow["links"], 1, "{shadow}");
+    assert_eq!(build(41)["links"], 0);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn apple_probe_reuses_include_directories_that_contain_build_outputs() {
+    let sdk = std::process::Command::new("/usr/bin/xcrun")
+        .arg("--show-sdk-path")
+        .output()
+        .unwrap();
+    assert!(sdk.status.success());
+    let sdk = std::str::from_utf8(&sdk.stdout).unwrap().trim();
+
+    for variable in ["CPATH", "C_INCLUDE_PATH"] {
+        let workspace = Workspace::new("zeo-apple-probe-include");
+        workspace.write_file(
+            "package.toml",
+            "manifest-version = 1\nnative-sources = ['src/answer.c']\n\
+             [package]\nname = 'apple-probe-include'\nversion = '0.1.0'\nsource-root = 'src'\n\
+             [targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+        );
+        workspace.write_file(
+            "src/app/main.zeo",
+            "extern C fn answer() -> i32;\nfn main() -> i32 { unsafe { return answer(); } }",
+        );
+        workspace.write_file(
+            "src/answer.c",
+            "#include <probe_answer.h>\nint answer(void) { return ANSWER; }\n",
+        );
+        workspace.write_file("fallback/probe_answer.h", "#define ANSWER 41\n");
+        let include = std::env::join_paths([
+            workspace.join("missing"),
+            workspace.0.clone(),
+            workspace.join("fallback"),
+        ])
+        .unwrap();
+        let build = |status| {
+            let mut command = common::zeo_bin();
+            command.env_clear().current_dir(&workspace.0);
+            if let Some(developer) = std::env::var_os("DEVELOPER_DIR") {
+                command.env("DEVELOPER_DIR", developer);
+            }
+            let output = command
+                .env("CC", "/usr/bin/clang")
+                .env("PATH", "/usr/bin:/bin")
+                .env("SDKROOT", sdk)
+                .env(variable, &include)
+                .args([
+                    "build",
+                    "package.toml",
+                    "-o",
+                    "program",
+                    "--explain",
+                    "--timings",
+                ])
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(output.status.success(), "{variable}: {stderr}");
+            assert_eq!(
+                workspace.run_exe().code(),
+                Some(status),
+                "{variable}: {stderr}"
+            );
+            serde_json::from_str::<serde_json::Value>(stderr.lines().last().unwrap()).unwrap()["counts"]
+                .clone()
+        };
+
+        assert_eq!(build(41)["native_toolchain_probes"], 1);
+        for _ in 0..2 {
+            let warm = build(41);
+            assert_eq!(warm["native_toolchain_probe_hits"], 1, "{variable}: {warm}");
+            assert_eq!(warm["links"], 0, "{variable}: {warm}");
+            assert!(
+                !warm.as_object().unwrap().contains_key("compiled_objects"),
+                "{variable}: {warm}"
+            );
+        }
+
+        workspace.write_file("probe_answer.h", "#define ANSWER 42\n");
+        let shadowed = build(42);
+        assert_eq!(
+            shadowed["native_toolchain_probe_hits"], 1,
+            "{variable}: {shadowed}"
+        );
+        assert_eq!(
+            shadowed["native_source_objects_compiled"], 1,
+            "{variable}: {shadowed}"
+        );
+        assert_eq!(shadowed["links"], 1, "{variable}: {shadowed}");
+        assert_eq!(build(42)["links"], 0);
+
+        workspace.write_file("missing/probe_answer.h", "#define ANSWER 43\n");
+        let new_root = build(43);
+        assert_eq!(
+            new_root["native_toolchain_probes"], 1,
+            "{variable}: {new_root}"
+        );
+        assert_eq!(new_root["links"], 1, "{variable}: {new_root}");
+        assert_eq!(build(43)["links"], 0);
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn apple_iteration_reuses_probes_header_hashes_and_linked_image() {
+    let workspace = Workspace::new("zeo-apple-link-reuse");
+    let manifest = workspace.write_file(
+        "package.toml",
+        "manifest-version = 1\nnative-sources = ['src/left.c', 'src/right.c']\n\
+         [package]\nname = 'apple-cache'\nversion = '0.1.0'\nsource-root = 'src'\n\
+         [targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    );
+    workspace.write_file(
+        "src/app/main.zeo",
+        "extern C fn left() -> i32;\nextern C fn right() -> i32;\n\
+         fn main() -> i32 { unsafe { return left() + right(); } }",
+    );
+    let header = workspace.write_file("src/shared.h", "#define ANSWER 21\n");
+    let left = workspace.write_file(
+        "src/left.c",
+        "#include \"shared.h\"\nint left(void) { return ANSWER; }\n",
+    );
+    workspace.write_file(
+        "src/right.c",
+        "#include \"shared.h\"\nint right(void) { return ANSWER; }\n",
+    );
+    let sdk = std::process::Command::new("/usr/bin/xcrun")
+        .arg("--show-sdk-path")
+        .output()
+        .unwrap();
+    assert!(sdk.status.success());
+    let sdk = std::str::from_utf8(&sdk.stdout).unwrap().trim();
+
+    let cache = workspace.join("cache");
+    let image = workspace.executable();
+    let build = |status| {
+        let mut command = common::zeo_bin();
+        command.env_clear();
+        if let Some(developer) = std::env::var_os("DEVELOPER_DIR") {
+            command.env("DEVELOPER_DIR", developer);
+        }
+        let output = command
+            .env("CC", "/usr/bin/clang")
+            .env("PATH", "/usr/bin:/bin")
+            .env("SDKROOT", sdk)
+            .args(["build", "--profile", "iteration", "--explain", "--timings"])
+            .arg(&manifest)
+            .arg("--cache-dir")
+            .arg(&cache)
+            .arg("-o")
+            .arg(&image)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(
+            std::process::Command::new(&image).status().unwrap().code(),
+            Some(status)
+        );
+        serde_json::from_str::<serde_json::Value>(stderr.lines().last().unwrap()).unwrap()
+    };
+    let record = |dir: &str| {
+        std::fs::read_dir(cache.join(dir))
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .unwrap()
+    };
+    let cold = build(42);
+    assert_eq!(cold["counts"]["links"], 1, "{cold}");
+    assert_eq!(cold["counts"]["native_toolchain_probes"], 1, "{cold}");
+    let warm = build(42);
+    assert_eq!(warm["counts"]["links"], 0, "{warm}");
+    assert_eq!(warm["counts"]["native_toolchain_probe_hits"], 1, "{warm}");
+    assert!(
+        warm["counts"].get("native_toolchain_probes").is_none(),
+        "{warm}"
+    );
+    assert_eq!(warm["counts"]["native_source_objects_reused"], 2, "{warm}");
+    let mut targets = std::collections::BTreeSet::new();
+    let mut include_files = |closure: &serde_json::Value| {
+        for file in closure["files"].as_array().unwrap() {
+            targets.insert(file["target"].as_str().unwrap().to_owned());
+        }
+        if let Some(proof) = closure["compile_proof"].as_object() {
+            let source = &proof.values().next().unwrap()["source"];
+            targets.insert(source["target"].as_str().unwrap().to_owned());
+        }
+    };
+    for dir in ["native-objects", "object-closures"] {
+        for entry in std::fs::read_dir(cache.join(dir)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "json") {
+                let value: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                include_files(if dir == "native-objects" {
+                    &value["closure"]
+                } else {
+                    &value
+                });
+            }
+        }
+    }
+    let link_record = record("links");
+    let value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&link_record).unwrap()).unwrap();
+    include_files(&value[1]);
+    assert_eq!(warm["counts"]["fingerprint_files"], targets.len(), "{warm}");
+
+    std::fs::write(&link_record, b"[]").unwrap();
+    assert_eq!(build(42)["counts"]["links"], 1);
+    assert_eq!(build(42)["counts"]["links"], 0);
+    let cached_image = link_record.with_extension("bin");
+    // A valid new sidecar can survive an interruption before its link record is published.
+    std::fs::write(&cached_image, b"stale image").unwrap();
+    std::fs::write(
+        cached_image.with_extension("bin.sha256"),
+        zeo_build::fingerprint::bytes(b"stale image"),
+    )
+    .unwrap();
+    assert_eq!(build(42)["counts"]["links"], 1);
+    assert_eq!(build(42)["counts"]["links"], 0);
+    let probe_record = record("native-probes");
+    std::fs::write(&probe_record, b"{}").unwrap();
+    let repaired = build(42);
+    assert_eq!(
+        repaired["counts"]["native_toolchain_probes"], 1,
+        "{repaired}"
+    );
+
+    let modified = std::fs::metadata(&header).unwrap().modified().unwrap();
+    std::fs::write(&header, "#define ANSWER 22\n").unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&header)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    let changed = build(44);
+    assert_eq!(
+        changed["counts"]["native_source_objects_compiled"], 2,
+        "{changed}"
+    );
+    assert_eq!(changed["counts"]["links"], 1, "{changed}");
+    assert_eq!(build(44)["counts"]["links"], 0);
+    std::fs::write(
+        left,
+        "#include \"shared.h\"\nint left(void) { return 23    ; }\n",
+    )
+    .unwrap();
+    assert_eq!(build(45)["counts"]["links"], 1);
+}
+
 #[test]
 fn reports_dependency_validation_for_reused_objects() {
     let workspace = Workspace::new("zeo-static-validation-metrics");

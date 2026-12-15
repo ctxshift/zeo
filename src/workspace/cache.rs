@@ -21,7 +21,7 @@ const FRONTEND_CACHE_DIRS: [&str; 7] = [
     "source-manifests",
     "cpp-import",
 ];
-const MANAGED_CACHE_DIRS: [&str; 16] = [
+const MANAGED_CACHE_DIRS: [&str; 17] = [
     "parsed",
     "checked",
     "checked-units",
@@ -32,6 +32,7 @@ const MANAGED_CACHE_DIRS: [&str; 16] = [
     "generated",
     "objects",
     "links",
+    "native-probes",
     "object-closures",
     "link-closures",
     "wasm-components",
@@ -864,15 +865,18 @@ impl Cache {
         clippy::too_many_arguments,
         reason = "forwards native build arguments into internal builder struct"
     )]
-    pub fn build(
+    pub(crate) fn build(
         &self,
         units: &[c::Unit],
         output: &Path,
         profile: &crate::config::Profile,
         kind: crate::config::ArtifactKind,
         link_inputs: &[PathBuf],
-        cpp_linker: bool,
+        toolchain: &crate::toolchain::Toolchain,
         regenerate: &dyn Fn(&str) -> Result<String, String>,
+        validate_native_sources: &dyn Fn(
+            &[crate::toolchain::DependencyClosure],
+        ) -> Result<(), String>,
     ) -> Result<(), String> {
         let build_start = SystemTime::now();
         native::build(
@@ -883,11 +887,12 @@ impl Cache {
                 profile,
                 kind,
                 link_inputs,
-                cpp_linker,
+                toolchain,
             },
             |message| self.report(message),
             |item, inputs| self.observe(item, inputs),
             regenerate,
+            validate_native_sources,
         )?;
         for unit in units {
             let generated = self
