@@ -16,6 +16,7 @@ impl Project {
             import_labels: BTreeMap::new(),
             c_backends: CBackends::default(),
             path: PathBuf::from("playground.zeo"),
+            line_mapping_path: None,
             logical: "playground.zeo".into(),
             module: String::new(),
             text: text.into(),

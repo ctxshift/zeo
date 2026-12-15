@@ -20,6 +20,26 @@ impl Unit {
     }
 }
 
+fn mapping_path(source: &crate::project::Source) -> String {
+    let path = if let Some(relative) = &source.line_mapping_path {
+        let path = relative.to_string_lossy();
+        if cfg!(windows) {
+            path.replace('\\', "/")
+        } else {
+            path.into_owned()
+        }
+    } else {
+        std::path::absolute(&source.path)
+            .unwrap_or_else(|_| source.path.clone())
+            .to_string_lossy()
+            .into_owned()
+    };
+    path.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+}
+
 #[derive(Default)]
 pub(super) struct Features {
     pub(super) statics: std::collections::BTreeSet<usize>,
@@ -534,11 +554,13 @@ pub fn emit(
                 + 1
         })
         .collect();
+    let mapping_paths: Vec<_> = project.sources.iter().map(mapping_path).collect();
     let source_inputs: Vec<_> = project
         .sources
         .iter()
-        .map(|source| {
-            crate::codec::digest(&(&source.path, &source.text)).expect("source location serializes")
+        .zip(&mapping_paths)
+        .map(|(source, path)| {
+            crate::codec::digest(&(path, &source.text)).expect("source location serializes")
         })
         .collect();
     let mut utf8 = None;
@@ -590,7 +612,7 @@ pub fn emit(
                 let _ = hasher.feed(&(
                     &fn_sig_digests[id],
                     &body_inputs[id],
-                    &project.sources[program.functions[id].file].path,
+                    &mapping_paths[program.functions[id].file],
                     function_lines[id],
                 ));
             }
@@ -770,10 +792,8 @@ pub fn emit(
         for &id in &unit_inlined {
             let function = &program.functions[id];
             emitter.next = 0;
-            let callee_source = &project.sources[function.file];
             let line = function_lines[id];
-            let path = std::path::absolute(&callee_source.path).unwrap_or_else(|_| callee_source.path.clone());
-            let path = path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r");
+            let path = &mapping_paths[function.file];
             emitter.mapping = format!("#line {line} \"{path}\"\n");
             emitter.line(&format!("{} {{", types::inline_signature(function)));
             emitter.function_body(function);
@@ -783,10 +803,8 @@ pub fn emit(
             let function = &program.functions[id];
             emitter.next = 0;
             if function.boundary == Some(crate::syntax::Boundary::Import) || program.statics.iter().any(|value| value.initializer == id) { continue; }
-            let source = &project.sources[file];
-            let line = source.text[..function.offset].bytes().filter(|&b| b == b'\n').count() + 1;
-            let path = std::path::absolute(&source.path).unwrap_or_else(|_| source.path.clone());
-            let path = path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r");
+            let line = function_lines[id];
+            let path = &mapping_paths[function.file];
             emitter.mapping = format!("#line {line} \"{path}\"\n");
             emitter.line(&format!("{} {{", signature(function, types::Linkage::from_separate(separate || cross_unit.contains(&id)))));
             let mut function_features = Features::default();

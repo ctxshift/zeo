@@ -1,7 +1,275 @@
 use crate::common;
 use common::Workspace;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
+
+#[test]
+fn reuses_editable_checkout_units() {
+    editable_checkout_reuse(false);
+}
+
+#[test]
+fn reuses_editable_checkout_units_with_c_imports() {
+    editable_checkout_reuse(true);
+}
+
+fn editable_checkout_reuse(c_import: bool) {
+    let workspace = Workspace::new("zeo-checkout-cache");
+    let source = if c_import {
+        "c import api from \"api.h\" { VALUE; }\n\
+         pub fn value() -> i32 { return api.VALUE; }\n"
+    } else {
+        "\npub fn value() -> i32 { return 20; }\n"
+    };
+    let dependency = format!("{source}pub inline fn step(x: i32) -> i32 {{ return x + 1; }}\n");
+    for checkout in ["first", "second"] {
+        workspace.write_file(
+            format!("{checkout}/package.toml"),
+            "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n\
+             [targets.app]\nkind = 'executable'\nroot-module = 'app'\n\
+             [dependencies]\nleft = { path = 'left' }\nright = { path = 'right' }\n",
+        );
+        workspace.write_file(
+            format!("{checkout}/src/app/main.zeo"),
+            "use left;\nuse right;\n\
+             fn main() -> i32 { return left.step(left.value()) + right.step(right.value()); }\n",
+        );
+        for directory in ["left", "right"] {
+            workspace.write_file(
+                format!("{checkout}/{directory}/package.toml"),
+                "manifest-version = 1\n[package]\nname = 'dep'\nversion = '0.1.0'\nsource-root = 'src'\n",
+            );
+            workspace.write_file(format!("{checkout}/{directory}/src/value.zeo"), &dependency);
+            if c_import {
+                workspace.write_file(
+                    format!("{checkout}/{directory}/src/api.h"),
+                    "#include \"value.h\"\n",
+                );
+                workspace.write_file(
+                    format!("{checkout}/{directory}/src/value.h"),
+                    "enum { NEGATIVE = -1, VALUE = 20 };\n",
+                );
+            }
+        }
+    }
+    let run = |action: &str, checkout: &str, extra: &[&Path]| {
+        common::zeo_bin()
+            .current_dir(workspace.join(checkout))
+            .arg(action)
+            .arg("package.toml")
+            .args(extra)
+            .arg("--package-cache")
+            .arg(workspace.join("packages"))
+            .output()
+            .unwrap()
+    };
+    let success = |output: std::process::Output| {
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{stderr}");
+        stderr
+    };
+    success(run("lock", "first", &[]));
+    std::fs::copy(
+        workspace.join("first/package.lock"),
+        workspace.join("second/package.lock"),
+    )
+    .unwrap();
+    let cache = workspace.join("cache");
+    let emit = |checkout: &str| {
+        let dir = workspace.join(checkout).join("emitted");
+        let result = run("emit-c", checkout, &[Path::new("-o"), &dir]);
+        if c_import
+            && std::env::var_os("ZEO_REQUIRE_LIBCLANG").is_none()
+            && String::from_utf8_lossy(&result.stderr).contains("requires libclang")
+        {
+            return None;
+        }
+        success(result);
+        Some(
+            std::fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| {
+                    let entry = entry.unwrap();
+                    (
+                        entry.file_name(),
+                        std::fs::read_to_string(entry.path()).unwrap(),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>(),
+        )
+    };
+    let Some(first_c) = emit("first") else { return };
+    let second_c = emit("second").unwrap();
+    let build = |checkout: &str, expected: i32| {
+        let exe = workspace
+            .join(checkout)
+            .join(format!("app{}", std::env::consts::EXE_SUFFIX));
+        let explain = success(run(
+            "build",
+            checkout,
+            &[
+                Path::new("-o"),
+                &exe,
+                Path::new("--cache-dir"),
+                &cache,
+                Path::new("--locked"),
+                Path::new("--explain"),
+            ],
+        ));
+        assert_eq!(Command::new(exe).status().unwrap().code(), Some(expected));
+        explain
+    };
+    let cold = build("first", 42);
+    let relocated = build("second", 42);
+    if c_import {
+        let import_hashes: BTreeSet<_> = cold
+            .lines()
+            .filter_map(|line| {
+                line.strip_prefix("source ")?
+                    .split_once(":c_")?
+                    .1
+                    .split_once("/generated.zeo: contents changed")
+                    .map(|(hash, _)| hash)
+            })
+            .collect();
+        assert_eq!(import_hashes.len(), 2, "{cold}");
+        assert!(
+            !relocated.contains("/generated.zeo: contents changed"),
+            "{relocated}"
+        );
+    }
+    let units = first_c.len();
+    let validated = !cold.contains("native reuse disabled");
+    if validated {
+        let summary = format!("C {units} reused, 0 generated; objects {units} reused, 0 compiled");
+        assert!(relocated.contains(&summary), "{relocated}");
+    }
+    assert_eq!(
+        first_c.keys().collect::<Vec<_>>(),
+        second_c.keys().collect::<Vec<_>>()
+    );
+    for (name, code) in &first_c {
+        assert!(
+            code.as_bytes() == second_c[name].as_bytes(),
+            "emitted C differs for {}",
+            name.to_string_lossy()
+        );
+    }
+    let caller = first_c
+        .values()
+        .find(|code| code.contains("int main("))
+        .unwrap();
+    let inline_mappings: Vec<_> = caller
+        .lines()
+        .zip(caller.lines().skip(1))
+        .filter_map(|(line, next)| {
+            line.strip_prefix("#line ")
+                .filter(|_| next.starts_with("static inline"))
+        })
+        .collect();
+    assert_eq!(inline_mappings.len(), 2, "{inline_mappings:?}");
+    assert_ne!(
+        inline_mappings[0], inline_mappings[1],
+        "editable dependency mappings collide"
+    );
+    assert_eq!(
+        inline_mappings.into_iter().collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            "3 \"workspace/left/src/value.zeo\"",
+            "3 \"workspace/right/src/value.zeo\"",
+        ])
+    );
+    assert!(
+        caller.contains("#line 3 \"workspace/src/app/main.zeo\""),
+        "{caller}"
+    );
+
+    if c_import {
+        workspace.write_file(
+            "second/right/src/value.h",
+            "enum { NEGATIVE = -1, VALUE = 21 };\n",
+        );
+        let header_edit = build("second", 43);
+        assert!(
+            !header_edit.contains("check: source membership changed"),
+            "{header_edit}"
+        );
+        if validated {
+            let summary = format!("objects {} reused, 1 compiled", units - 1);
+            assert!(header_edit.contains(&summary), "{header_edit}");
+        }
+    }
+    workspace.write_file(
+        "second/right/src/value.zeo",
+        &dependency.replace("return x + 1;", "return x + 2;"),
+    );
+    let source_edit = build("second", if c_import { 44 } else { 43 });
+    if validated {
+        let summary = format!("objects {} reused, 2 compiled", units - 2);
+        assert!(source_edit.contains(&summary), "{source_edit}");
+    }
+    build("first", 42);
+}
+
+#[test]
+fn emits_source_mappings_for_editable_dependencies_outside_the_workspace() {
+    let workspace = Workspace::new("zeo-external-source-mapping");
+    let manifest = workspace.write_file(
+        "app/package.toml",
+        "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n\
+         [targets.app]\nkind = 'executable'\nroot-module = ''\n\
+         [dependencies.dep]\npath = '../dep'\n",
+    );
+    workspace.write_file(
+        "app/src/value.zeo",
+        "use dep;\nfn main() -> i32 { return dep.value(); }\n",
+    );
+    workspace.write_file(
+        "dep/package.toml",
+        "manifest-version = 1\n[package]\nname = 'dep'\nversion = '0.1.0'\nsource-root = 'src'\n",
+    );
+    workspace.write_file(
+        "dep/src/value.zeo",
+        "pub inline fn value() -> i32 { return 42; }\n",
+    );
+    let package_cache = workspace.join("packages");
+    let output = workspace.join("emitted");
+    for args in [
+        vec![Path::new("lock"), &manifest],
+        vec![Path::new("emit-c"), &manifest, Path::new("-o"), &output],
+    ] {
+        let result = common::zeo_bin()
+            .args(args)
+            .arg("--package-cache")
+            .arg(&package_cache)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let lock: toml::Value =
+        toml::from_str(&std::fs::read_to_string(workspace.join("app/package.lock")).unwrap())
+            .unwrap();
+    let digest = lock["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|package| package["id"].as_str()?.strip_prefix("dep@editable:"))
+        .unwrap();
+    let caller = std::fs::read_dir(output)
+        .unwrap()
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .find(|code| code.contains("int main("))
+        .unwrap();
+    assert!(caller.contains(&format!(
+        "#line 1 \"packages/{digest}/src/value.zeo\"\nstatic inline"
+    )));
+    assert!(caller.contains("#line 2 \"workspace/src/value.zeo\""));
+}
 
 #[test]
 fn imported_constant_lengths_invalidate_cached_builds() {

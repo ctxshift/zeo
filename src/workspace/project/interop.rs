@@ -133,7 +133,7 @@ impl Project {
             &format!(
                 "c_{}",
                 &crate::fingerprint::bytes(
-                    format!("{}\0{}", source.path.display(), import.alias.offset).as_bytes()
+                    format!("{}\0{}", source.logical, import.alias.offset).as_bytes()
                 )[..24]
             ),
         );
@@ -148,6 +148,10 @@ impl Project {
             import_labels,
             c_backends: CBackends::default(),
             path: source.path.with_extension("c-generated.zeo"),
+            line_mapping_path: source
+                .line_mapping_path
+                .as_ref()
+                .map(|path| path.with_extension("c-generated.zeo")),
             logical: format!("{key}/generated.zeo"),
             module: key.clone(),
             text: generated,
@@ -760,6 +764,7 @@ impl Project {
             import_labels: BTreeMap::from([(0, source.label(import.alias.offset, ""))]),
             c_backends: CBackends::default(),
             path: source.path.with_extension("cpp-generated.zeo"),
+            line_mapping_path: None,
             logical: format!("{key}/generated.zeo"),
             module: key.clone(),
             text: generated,

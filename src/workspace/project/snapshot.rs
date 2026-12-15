@@ -55,6 +55,7 @@ struct SnapshotSource {
     #[serde(default)]
     c_backends: CBackends,
     validation_path: PathBuf,
+    line_mapping_path: Option<PathBuf>,
     logical: String,
     module: String,
     digest: String,
@@ -137,6 +138,7 @@ impl Project {
                         wit_generated: source.wit_generated,
                         c_backends: source.c_backends,
                         validation_path: stable_path(&source.path)?,
+                        line_mapping_path: source.line_mapping_path.clone(),
                         logical: source.logical.clone(),
                         module: source.module.clone(),
                         digest: crate::fingerprint::bytes(source.text.as_bytes()),
@@ -231,6 +233,7 @@ impl Project {
                     import_labels: BTreeMap::new(),
                     c_backends: source.c_backends,
                     path: display_path(input, &source.validation_path)?,
+                    line_mapping_path: source.line_mapping_path.clone(),
                     logical: source.logical.clone(),
                     module: source.module.clone(),
                     text,

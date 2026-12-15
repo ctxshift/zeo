@@ -287,11 +287,36 @@ This option does not by itself provide microcontroller or freestanding target
 support. `--explain` reports the effective setting; changing it invalidates
 native output, and generated C preserves it for independent compilation.
 
-Current source diagnostics retain original locations; generated C has
-function-level `#line` mappings. Full statement-level debugger stepping is not
-yet implemented. MSVC debug builds keep integrity-checked PDBs in the cache,
-with their absolute paths embedded in the executable; retain the cache for
-debugging. GCC embeds debug information in the executable.
+Source diagnostics retain original locations. Generated C uses function-level
+`#line` mappings, including for inlined functions. Editable sources within the
+root package directory keep their workspace-relative paths under `workspace/`.
+For an editable dependency outside that directory, Zeo uses `packages/<digest>/`
+followed by the package-relative path. The digest is the part after
+`@editable:` in the dependency's ID in `package.lock`.
+
+Identical checkouts can reuse generated C and objects compiled from that C
+with a shared `--cache-dir` and `--package-cache`, including when they use
+`c import`. The `C` and `objects` counts in the `--explain` summary cover
+those units. Handwritten files listed in `[c].sources` use their physical
+paths in a separate cache.
+
+MSVC records these editable source paths under the build cache's `generated/`
+directory in the PDB. Map its `workspace/` subdirectory to the directory
+containing the root `package.toml`. For each external editable dependency,
+map `generated/packages/<digest>/` to that package's directory. In a
+[VS Code Windows C++ debug configuration](https://code.visualstudio.com/docs/cpp/launch-json-reference#_sourcefilemap),
+use this entry when the root package is open and the cache is at `C:\build\zeo-cache`.
+
+```json
+"sourceFileMap": {
+    "C:\\build\\zeo-cache\\generated\\workspace": "${workspaceFolder}"
+}
+```
+
+MSVC debug builds keep integrity-checked PDBs at the absolute cache paths
+embedded in the executable. Retain the cache for debugging. GCC embeds debug
+information in the executable. Full statement-level debugger stepping is not
+yet implemented.
 
 `--explain` identifies source membership/content, compiler, generated C,
 toolchain, and profile changes separately. Changed inputs cause checking or

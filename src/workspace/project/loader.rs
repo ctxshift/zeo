@@ -535,6 +535,17 @@ impl Project {
                 .to_str()
                 .ok_or("source filename must be UTF-8")?;
             let logical = format!("{key}/{filename}");
+            let line_mapping_path = graph
+                .filter(|_| published.is_none() && generated.is_none())
+                .and_then(|graph| {
+                    if let Ok(relative) = path.strip_prefix(&graph.packages[&graph.root].directory)
+                    {
+                        return Some(Path::new("workspace").join(relative));
+                    }
+                    let relative = path.strip_prefix(&graph.packages[package].directory).ok()?;
+                    let (_, digest) = package.rsplit_once(':')?;
+                    Some(Path::new("packages").join(digest).join(relative))
+                });
             self.sources.push(Source {
                 editable: published.is_none() && generated.is_none(),
                 cpp_generated: false,
@@ -552,6 +563,7 @@ impl Project {
                     }
                 }),
                 path,
+                line_mapping_path,
                 logical,
                 module: key.clone(),
                 text,

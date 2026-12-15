@@ -64,6 +64,7 @@ pub struct Source {
     pub(super) import_labels: BTreeMap<usize, Label>,
     pub c_backends: CBackends,
     pub path: PathBuf,
+    pub(crate) line_mapping_path: Option<PathBuf>,
     pub logical: String,
     pub module: String,
     pub text: String,
