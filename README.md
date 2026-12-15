@@ -35,26 +35,27 @@ from the Actions tab.
 
 ## Quickstart
 
-Install Zeo 0.3.3 and its language server with [mise](https://mise.jdx.dev/getting-started.html):
+Install Zeo 0.3.4 and its language server with [mise](https://mise.jdx.dev/getting-started.html):
 
 ```sh
-mise use -g github:ctxshift/zeo@0.3.3
+mise use -g github:ctxshift/zeo@0.3.4
 mise which zeo
 mise exec -- zeo --version
 ```
 
 Run these commands outside the Zeo source checkout to avoid loading its contributor mise configuration. Activate mise in your shell to run `zeo` directly.
 
-For a manual installation, download the [Windows x64 ZIP](https://github.com/ctxshift/zeo/releases/download/v0.3.3/zeo-v0.3.3-windows-x64.zip),
-[Linux x64 archive](https://github.com/ctxshift/zeo/releases/download/v0.3.3/zeo-v0.3.3-linux-x64.tar.gz) (Ubuntu 22.04 or compatible),
-[Linux arm64 archive](https://github.com/ctxshift/zeo/releases/download/v0.3.3/zeo-v0.3.3-linux-arm64.tar.gz) (Ubuntu 24.04 or compatible), or
-[Apple Silicon macOS archive](https://github.com/ctxshift/zeo/releases/download/v0.3.3/zeo-v0.3.3-macos-arm64.tar.gz).
-Compare the archive's SHA-256 hash with [SHA256SUMS](https://github.com/ctxshift/zeo/releases/download/v0.3.3/SHA256SUMS), extract it,
+For a manual installation, download the [Windows x64 ZIP](https://github.com/ctxshift/zeo/releases/download/v0.3.4/zeo-v0.3.4-windows-x64.zip),
+[Windows Arm64 ZIP](https://github.com/ctxshift/zeo/releases/download/v0.3.4/zeo-v0.3.4-windows-arm64.zip),
+[Linux x64 archive](https://github.com/ctxshift/zeo/releases/download/v0.3.4/zeo-v0.3.4-linux-x64.tar.gz) (Ubuntu 22.04 or compatible),
+[Linux arm64 archive](https://github.com/ctxshift/zeo/releases/download/v0.3.4/zeo-v0.3.4-linux-arm64.tar.gz) (Ubuntu 24.04 or compatible), or
+[Apple Silicon macOS archive](https://github.com/ctxshift/zeo/releases/download/v0.3.4/zeo-v0.3.4-macos-arm64.tar.gz).
+Compare the archive's SHA-256 hash with [SHA256SUMS](https://github.com/ctxshift/zeo/releases/download/v0.3.4/SHA256SUMS), extract it,
 and add the extracted `bin` directory to your PATH.
 
 Native programs need a C toolchain:
 
-- On **Windows**, install Visual Studio C++ Build Tools with x64 MSVC and the Windows SDK. An ordinary PowerShell session works.
+- On **Windows**, install Visual Studio C++ Build Tools with MSVC for your host architecture and the Windows SDK. An ordinary PowerShell session works.
 - On **Linux or WSL2**, install GCC or Clang inside your Linux environment. Make it available as `cc`, or set `CC` to the compiler.
 - On **Apple Silicon macOS**, install the Xcode Command Line Tools with `xcode-select --install`.
 
