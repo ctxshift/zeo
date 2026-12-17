@@ -256,7 +256,12 @@ fn main() -> i32 {
         "aarch64-linux"
     };
     let fail = |args: &[&str], expected: &str| {
-        let output = invoke(args);
+        let output = common::zeo_bin()
+            .current_dir(&workspace.0)
+            .env_remove("CC")
+            .args(args)
+            .output()
+            .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             !output.status.success() && stderr.contains(expected),
@@ -276,6 +281,20 @@ fn main() -> i32 {
         "cannot build native target",
     );
     assert!(!workspace.0.join("foreign.exe").exists());
+    fail(
+        &["run", "--target", "app", "--native-target", foreign],
+        "cannot run native target",
+    );
+    fail(
+        &[
+            "build",
+            "--target",
+            "app",
+            "--native-target",
+            "riscv64-linux",
+        ],
+        "supported cross targets",
+    );
     for (command, options) in [
         ("check", &["package.toml", "--target", "app"][..]),
         (

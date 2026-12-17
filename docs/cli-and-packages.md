@@ -391,11 +391,53 @@ to Zeo's host width, and atomics default to off. Use `--target-pointer-bits`
 and `--target-atomics` to describe those targets as needed. WebAssembly targets
 use `--platform` or the selected manifest entry's platform.
 
-`zeo build` supports native compilation for Zeo's host architecture and OS.
-For a cross native target, emit C and compile it with a matching external
-C toolchain and sysroot. C and C++ header imports require host libclang
-inspection, so `zeo check` and `zeo emit-c` reject those imports for cross
-native targets.
+`zeo build` uses the host toolchain by default. For a cross build, install Zig
+and set `CC="zig cc"`. Zeo passes the selected target to Zig for generated C,
+package C and linking. The supported targets are `x86_64-linux` and
+`aarch64-linux` (GNU libc), and `aarch64-macos` (Mach-O with Zig's macOS
+SDK support). Zig 0.15.2 is a tested toolchain for this matrix. An explicit
+native tuple that matches the host keeps the driver's host configuration
+and SDK selection. On Apple Silicon, when Zig's linker cannot resolve
+symbols using the automatically selected SDK, Zeo can retry linking with
+Zig's bundled macOS libraries at the minimum version recorded by the link
+inputs. The default driver configuration honors `MACOSX_DEPLOYMENT_TARGET`
+when the inputs support that version. If the native compiler produced
+objects that require a newer macOS release, the build reports the conflict
+before publishing an executable. An explicit SDK or fixed compiler flags
+keep the supplied link configuration.
+
+```sh
+CC="zig cc" zeo build package.toml --target app --native-target x86_64-linux -o build/app-linux-x64
+CC="zig cc" zeo build package.toml --target app --native-target aarch64-linux -o build/app-linux-arm64
+CC="zig cc" zeo build package.toml --target app --native-target aarch64-macos -o build/app-macos-arm64
+```
+
+In PowerShell, set `$env:CC = 'zig cc'` before running the build commands.
+Zeo first tries the entire `CC` value as an executable path. For a driver with
+arguments, use whitespace to separate arguments and quote paths containing
+spaces, as in `"/path with spaces/zig" cc`. On Windows, use double quotes for
+paths containing spaces. An unquoted path such as `C:\Tools\zig.exe cc` keeps
+its backslashes. Zeo passes these arguments directly to the executable.
+Shell expansion, pipelines, and redirection are unavailable.
+
+Cross builds select the matching `[c.<target>]` and `[native-assets.<target>]`
+entries throughout the package graph. Supply target-compatible relocatable
+objects or regular static archives for package assets and `--link-input`.
+Use macOS objects for Mach-O link inputs, including archive members.
+Use explicit C ABI declarations (`extern C`) to call handwritten C. Cross
+builds reject package C++ sources and C and C++ header imports. Header imports
+require host libclang, so the same restriction applies to `check` and `emit-c`.
+Use the Zig driver's default linker with `--linker auto` or `--linker system`.
+Incremental linking is unavailable for cross builds. Zig's Mach-O linker
+uses ordinary optimized objects for shipping builds with `--lto auto`.
+
+Cross builds store cache data under `targets/ARCH-OS` inside the normal
+`.zeo-cache` or the supplied `--cache-dir`. Zig builds reuse checked source
+and generated C where valid. They recompile and relink because Zeo lacks a
+validated Zig compiler and linker dependency closure. `zeo run` accepts only
+the host native target. Copy a cross-built executable to the corresponding
+OS and CPU to run it. Set its executable bit on Unix if it was built on
+Windows. For other cross targets, use `emit-c` with a matching toolchain.
 
 Native builds and C emitted with `--native-target` check x86-64, AArch64,
 and ARM64EC as distinct compiler targets. On `arm64ec-windows` both
@@ -518,11 +560,11 @@ wasi-sources = ["src/native/wasi-shim.c"]
 ```
 
 Zeo compiles `common-sources` for either target with its selected C toolchain.
-It adds `native-sources` for hosts or `wasi-sources` for Wasm targets.
-`[c].sources` also selects host C files and supports package include directories,
+It adds `native-sources` for native targets or `wasi-sources` for Wasm targets.
+`[c].sources` also selects native C files and supports package include directories,
 macro definitions, and a C language standard. Use `[c.windows-x64]`,
 `[c.windows-arm64]`, `[c.linux-x64]`, `[c.linux-arm64]`, or `[c.macos-arm64]` to add sources and
-include directories or override macros for that host.
+include directories or override macros for that native target.
 See [Build a C-backed package](c-interop.md#build-a-c-backed-package).
 `common-sources` and `native-sources` continue to use Zeo's strict C11 settings.
 `wasi-sources` also accepts C++20 files with a `.cc`, `.cpp`, or `.cxx` extension.
@@ -570,7 +612,7 @@ setting also applies to `wasm64-freestanding`.
 ### Prebuilt host assets
 
 Prebuilt objects or static libraries can instead be selected for each supported
-host. Place the files under the package source root and declare their link
+native target. Place the files under the package source root and declare their link
 inputs in dependency order:
 
 ```toml
@@ -585,8 +627,8 @@ link-inputs = ["src/native/macos-arm64/libshim.a"]
 ```
 
 The selected inputs propagate through dependencies into ordinary `build`, `run`,
-and `test` commands. Published package locks cover their exact bytes; missing
-host entries and changed assets fail before linking. The source archive can
+and `test` commands. Published package locks cover their exact bytes. Missing
+target entries and changed assets fail before linking. The source archive can
 include the recipes used to produce these assets.
 Use `.obj` or `.lib` for Windows x64 and Arm64 and `.o` or `.a` for Linux x64,
 Linux arm64, and macOS arm64. Apple Clang produces thin Mach-O relocatable objects for

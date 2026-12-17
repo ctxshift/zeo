@@ -8,7 +8,7 @@ pub struct NativeTarget {
 }
 
 impl NativeTarget {
-    fn parse(value: &str) -> Result<Self, String> {
+    pub(crate) fn parse(value: &str) -> Result<Self, String> {
         let (arch, os) = value.split_once('-').unwrap_or_default();
         if !matches!(os, "linux" | "windows" | "macos")
             || !arch.starts_with(|c: char| c.is_ascii_lowercase())
@@ -27,6 +27,16 @@ impl NativeTarget {
             arch: arch.into(),
             os: os.into(),
         })
+    }
+
+    #[cfg(feature = "host")]
+    pub(crate) fn os(&self) -> &str {
+        &self.os
+    }
+
+    #[cfg(feature = "host")]
+    pub(crate) fn tuple(&self) -> (&str, &str) {
+        (&self.arch, &self.os)
     }
 }
 
@@ -86,15 +96,15 @@ impl Settings {
     pub(crate) fn cross_native_target(&self) -> Option<(&str, &str)> {
         self.native_target
             .as_ref()
-            .map(|target| (target.arch.as_str(), target.os.as_str()))
+            .map(NativeTarget::tuple)
             .filter(|&target| target != (std::env::consts::ARCH, std::env::consts::OS))
     }
 
     #[cfg(feature = "host")]
-    pub(crate) fn validate_native_build(&self) -> Result<(), String> {
+    pub(crate) fn validate_native_run(&self) -> Result<(), String> {
         if let Some((arch, os)) = self.cross_native_target() {
             return Err(format!(
-                "cannot build native target {arch}-{os} on {}-{}; use zeo check or zeo emit-c for cross native targets",
+                "cannot run native target {arch}-{os} on {}-{}; use zeo build and run the artifact on its target",
                 std::env::consts::ARCH,
                 std::env::consts::OS,
             ));

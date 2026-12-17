@@ -38,7 +38,8 @@ where
         let apple_link = context.is_some_and(|ctx| toolchain.uses_apple_link_cache(ctx));
         let mut debug_map_inputs = Vec::new();
         #[cfg(target_os = "macos")]
-        if profile.debug_info
+        if toolchain.target_os() == "macos"
+            && profile.debug_info
             && !profile.lto.is_enabled()
             && kind != crate::config::ArtifactKind::StaticLibrary
         {
@@ -163,10 +164,10 @@ where
                     || cached_link_closure.as_ref().zip(context).is_some_and(
                         |(closure, context)| toolchain.validate_link_closure(context, closure),
                     ));
-        let linked = self
-            .root
-            .join("links")
-            .join(format!("{base_link_key}.{}", kind.extension()));
+        let linked = self.root.join("links").join(format!(
+            "{base_link_key}.{}",
+            toolchain.artifact_extension()
+        ));
         let debug = linked.with_extension("pdb");
         let import_library = linked.with_extension("lib");
         let image_digest = verified_digest(&linked);
@@ -241,7 +242,7 @@ where
                         .ok_or("shared library requires a file name")?,
                 )
             } else {
-                link_dir.join(format!("program.{}", kind.extension()))
+                link_dir.join(format!("program.{}", toolchain.artifact_extension()))
             };
             let link_result = toolchain.link(&link_objects, &executable, &link_debug, context);
             drop(foreign_locks);
@@ -274,10 +275,10 @@ where
                 );
             }
             self.report("link: linked; link inputs changed or cached image missing/invalid");
-            let linked = self
-                .root
-                .join("links")
-                .join(format!("{base_link_key}.{}", kind.extension()));
+            let linked = self.root.join("links").join(format!(
+                "{base_link_key}.{}",
+                toolchain.artifact_extension()
+            ));
             let debug = linked.with_extension("pdb");
             let import_library = linked.with_extension("lib");
             if cache_link {

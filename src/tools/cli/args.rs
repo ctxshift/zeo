@@ -44,7 +44,7 @@ pub(super) fn command_help(command: &str) -> &'static str {
             "zeo test [MANIFEST] [--target NAME] [--filter TEXT] [--list] [--jobs N] [--profile debug|iteration|shipping] [--locked] [--package-cache DIR] [--allow-dir HOST[::/GUEST]] [--allow-env NAME[=VALUE]] [--allow-net all]\n\nDiscover named unit tests and executable or WASI command integration targets declared with integration-test = true (legacy test_* names also work). Each declaration runs in a separate process or Wasmtime guest. Named tests can propagate Result<void, i32> failures with try; deferred cleanup runs and the failing try site is reported. Legacy targets with a main function also run. If the default package has no tests, a sibling tests/package.toml is used when present. --filter selects names containing TEXT; --list prints discovered tests without building. Builds run with runtime checks on by default and failed builds never launch old executables. WASI tests require the wasi:cli/command@0.3.0 or @0.3.1 world and have no host directory, environment, or network access unless granted explicitly."
         }
         "run" => {
-            "zeo run [SOURCE_OR_MANIFEST|COMPONENT.wasm] [--target NAME] [--profile debug|iteration|shipping] [--runtime-checks on|off] [--float-mode strict|fast] [--cache-dir DIR] [--locked] [--allow-dir HOST[::/GUEST]] [--allow-env NAME[=VALUE]] [--allow-net all] [-- PROGRAM_ARGS...]\n\nBuild and run one executable or WASI component, preserving its exit status and output. In a package, the sole non-test runnable target is selected automatically. Output defaults to build/TARGET (or .exe/.wasm), and the profile defaults to iteration. A failed build never launches stale output. WASI components run with pinned Wasmtime and receive no directory, environment, or network grants by default. --allow-dir maps HOST to /BASENAME unless ::/GUEST is given. The current host supports full network inheritance with --allow-net all; address-scoped grants require another host. A prebuilt .wasm accepts run-time grants and program arguments only."
+            "zeo run [SOURCE_OR_MANIFEST|COMPONENT.wasm] [--target NAME] [--native-target ARCH-OS] [--profile debug|iteration|shipping] [--runtime-checks on|off] [--float-mode strict|fast] [--cache-dir DIR] [--locked] [--allow-dir HOST[::/GUEST]] [--allow-env NAME[=VALUE]] [--allow-net all] [-- PROGRAM_ARGS...]\n\nBuild and run one executable or WASI component, preserving its exit status and output. Native execution requires the host target. In a package, the sole non-test runnable target is selected automatically. Output defaults to build/TARGET (or .exe/.wasm), and the profile defaults to iteration. A failed build never launches stale output. WASI components run with pinned Wasmtime and receive no directory, environment, or network grants by default. --allow-dir maps HOST to /BASENAME unless ::/GUEST is given. The current host supports full network inheritance with --allow-net all; address-scoped grants require another host. A prebuilt .wasm accepts run-time grants and program arguments only."
         }
         "serve" => {
             "zeo serve [MANIFEST|COMPONENT.wasm] [--target NAME] [--addr IP:PORT] [--shutdown-addr IP:PORT] [--profile debug|iteration|shipping] [--locked] [--allow-dir HOST[::/GUEST]] [--allow-env NAME[=VALUE]] [--allow-net all]\n\nBuild a wasi:http/service@0.3.0 or @0.3.1 target and serve it with the pinned Wasmtime host. The default address is 127.0.0.1:8080. --shutdown-addr provides a graceful local stop socket. Host directory, environment, and outbound network access require explicit grants."
@@ -62,7 +62,7 @@ pub(super) fn command_help(command: &str) -> &'static str {
             "zeo component inspect [COMPONENT.wasm|MANIFEST] [--target NAME] [--world WIT_WORLD]\n\nValidate an existing component and show its SHA-256 identity, selected world, required host imports, and exports. With a manifest, inspect its default build artifact and check the selected target's WIT world and WASI package backends. Run `zeo build` first."
         }
         "build" => {
-            "zeo build [SOURCE_OR_MANIFEST] [-o OUTPUT] [OPTIONS]\n\nWithout a source, use package.toml in the current directory. Select the sole ordinary target, or the sole executable when the package also has library targets. The default output is build/TARGET (with the platform suffix), and the default profile is iteration. Use --target when multiple apps exist; --platform verifies the selected manifest platform. Generated C, native objects, link records, and reusable images live in .zeo-cache beside OUTPUT; --cache-dir overrides that location. --explain prints reuse and artifact details.\n\nOptions: --target NAME, --native-target ARCH-OS (host only for native builds), --backend c|direct-wasm (experimental wasm32-freestanding and wasm64-freestanding shared libraries), --emit-object (direct-wasm only), --platform host|wasm32-wasip3|wasm32-freestanding|wasm64-freestanding, --profile debug|iteration|shipping, --runtime-checks on|off, --float-mode strict|fast, --linker auto|system|lld|mold, --lto off|thin|auto, --incremental-link, --cache-dir DIR, --no-cache, --package-cache DIR, --locked, --kind KIND, --link-input FILE, --explain, --timings, --diagnostic-format=json.\n\nExample: zeo build"
+            "zeo build [SOURCE_OR_MANIFEST] [-o OUTPUT] [OPTIONS]\n\nWithout a source, use package.toml in the current directory. Select the sole ordinary target, or the sole executable when the package also has library targets. The default output is build/TARGET (with the target platform suffix), and the default profile is iteration. Use --target when multiple apps exist; --platform verifies the selected manifest platform. Generated C, native objects, link records, and reusable images live in .zeo-cache beside OUTPUT; --cache-dir overrides that location. --explain prints reuse and artifact details. Set CC to 'zig cc' for cross builds to x86_64-linux, aarch64-linux, or aarch64-macos.\n\nOptions: --target NAME, --native-target ARCH-OS, --backend c|direct-wasm (experimental wasm32-freestanding and wasm64-freestanding shared libraries), --emit-object (direct-wasm only), --platform host|wasm32-wasip3|wasm32-freestanding|wasm64-freestanding, --profile debug|iteration|shipping, --runtime-checks on|off, --float-mode strict|fast, --linker auto|system|lld|mold, --lto off|thin|auto, --incremental-link, --cache-dir DIR, --no-cache, --package-cache DIR, --locked, --kind KIND, --link-input FILE, --explain, --timings, --diagnostic-format=json.\n\nExample: zeo build"
         }
         "emit-c" => {
             "zeo emit-c SOURCE_OR_MANIFEST -o OUTPUT [OPTIONS]\n\nCheck source and write C without invoking a native C compiler. Directory modules and manifest targets write a new C output directory. Options include --target NAME, --native-target ARCH-OS, --platform PLATFORM, --profile NAME, --runtime-checks on|off, --float-mode strict|fast, --package-cache DIR, and --diagnostic-format=json."
@@ -83,6 +83,7 @@ pub(super) fn build_args(args: &[OsString]) -> Result<Vec<OsString>, diagnostics
     let mut target = None;
     let mut kind = None;
     let mut platform = None;
+    let mut native_target = None;
     let mut profile_set = false;
     let mut options = Vec::new();
     let mut index = 1;
@@ -129,6 +130,11 @@ pub(super) fn build_args(args: &[OsString]) -> Result<Vec<OsString>, diagnostics
                     target = Some(value.to_str().ok_or("target must be UTF-8")?.to_owned());
                 }
                 "--profile" => profile_set = true,
+                "--native-target" => {
+                    native_target = Some(crate::comptime::config::NativeTarget::parse(
+                        value.to_str().ok_or("native target must be UTF-8")?,
+                    )?);
+                }
                 "--kind" => {
                     kind = Some(config::ArtifactKind::parse(
                         value.to_str().ok_or("artifact kind must be UTF-8")?,
@@ -188,7 +194,12 @@ pub(super) fn build_args(args: &[OsString]) -> Result<Vec<OsString>, diagnostics
             }),
             |(_, _, platform)| *platform,
         );
-        let output = config::default_output(&source, name, artifact_kind, artifact_platform);
+        let native_os = native_target.as_ref().map_or(
+            std::env::consts::OS,
+            crate::comptime::config::NativeTarget::os,
+        );
+        let output =
+            config::default_output(&source, name, artifact_kind, artifact_platform, native_os);
         if options.iter().any(|option| option == "--emit-object") {
             output.with_extension("o")
         } else {

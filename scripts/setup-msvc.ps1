@@ -10,7 +10,7 @@ $component = if ($arm64) {
     'Microsoft.VisualStudio.Component.VC.Tools.x86.x64'
 }
 $compiler = if ($env:CC) { $env:CC } else { 'cl' }
-$compilerName = [IO.Path]::GetFileNameWithoutExtension($compiler)
+$compilerName = [IO.Path]::GetFileNameWithoutExtension($compiler.Replace('"', ''))
 if ($compilerName -in @('cl', 'clang-cl') -and
     ($env:VSCMD_ARG_TGT_ARCH -ne $targetArch -or !$env:INCLUDE -or !$env:LIB -or
         !(Get-Command $compiler -ErrorAction SilentlyContinue))) {

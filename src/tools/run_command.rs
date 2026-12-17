@@ -198,6 +198,8 @@ pub(crate) fn serve(args: &[OsString]) -> Result<(), diagnostics::Failure> {
 fn run_mode(args: &[OsString], serve: bool) -> Result<(), diagnostics::Failure> {
     let mut source = None;
     let mut target = None;
+    let mut native_target = None;
+    let mut comptime = crate::comptime::config::Settings::default();
     let mut profile = "iteration".to_owned();
     let mut runtime_checks = None;
     let mut float_mode = None;
@@ -234,6 +236,11 @@ fn run_mode(args: &[OsString], serve: bool) -> Result<(), diagnostics::Failure> 
                 return Err("--shutdown-addr expects an IP:PORT socket address".into());
             }
             shutdown_address = Some(value.to_owned());
+        } else if !serve && args[index] == "--native-target" && index + 1 < args.len() {
+            index += 1;
+            comptime.option("--native-target", &args[index])?;
+            comptime.validate_native_run()?;
+            native_target = Some(&args[index]);
         } else if args[index] == "--target" && index + 1 < args.len() {
             index += 1;
             target = Some(
@@ -306,6 +313,7 @@ fn run_mode(args: &[OsString], serve: bool) -> Result<(), diagnostics::Failure> 
         .is_some_and(|extension| extension == "wasm")
     {
         if target.is_some()
+            || native_target.is_some()
             || locked
             || package_cache.is_some()
             || cache_directory.is_some()
@@ -400,6 +408,7 @@ fn run_mode(args: &[OsString], serve: bool) -> Result<(), diagnostics::Failure> 
         } else {
             config::Platform::Host
         },
+        std::env::consts::OS,
     );
     let build_directory = executable.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(build_directory)
@@ -409,6 +418,9 @@ fn run_mode(args: &[OsString], serve: bool) -> Result<(), diagnostics::Failure> 
     build.arg("build").arg(&source).arg("-o").arg(&executable);
     if manifest {
         build.arg("--target").arg(&selected_target);
+    }
+    if let Some(native_target) = native_target {
+        build.arg("--native-target").arg(native_target);
     }
     build.arg("--profile").arg(&profile);
     if let Some(checks) = runtime_checks {

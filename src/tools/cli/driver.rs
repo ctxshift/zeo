@@ -1,6 +1,6 @@
 use super::args::{TOP_HELP, build_args, command_help};
 use super::json_diagnostics;
-use crate::toolchain::{DARWIN_UNDEFINED_SYMBOLS, darwin_undefined_symbol};
+use crate::toolchain::{CrossTarget, DARWIN_UNDEFINED_SYMBOLS, darwin_undefined_symbol};
 use crate::{
     build_steps, c, cache, check, component_inspect, comptime, config, diagnostics, formatter,
     init, metrics, package_fetch, packages, project, run_command, source_tools, test_runner,
@@ -378,8 +378,18 @@ fn compile(
         comptime.atomic32 = false;
     }
     comptime.validate()?;
-    if args[0] == "build" {
-        comptime.validate_native_build()?;
+    let cross = if args[0] == "build" {
+        comptime
+            .cross_native_target()
+            .map(CrossTarget::select)
+            .transpose()?
+    } else {
+        None
+    };
+    if let Some(target) = cross {
+        // Generated C files have stable names within a native build cache.
+        // Isolate them as well as any native artifacts when targets overlap.
+        cache_directory = cache_directory.join("targets").join(target.to_string());
     }
     let explicit_pointer_bits = args.iter().any(|arg| arg == "--target-pointer-bits");
     let explicit_atomics = args.iter().any(|arg| arg == "--target-atomics");
@@ -518,13 +528,26 @@ fn compile(
             config::Platform::Host,
             crate::workspace::config::Target::effective_platform,
         );
+        let package_target = comptime
+            .effective_native_target()
+            .and_then(config::native_package_target);
         if !selected_platform.is_freestanding_wasm() {
-            native_sources = graph.native_sources(selected_platform)?;
+            native_sources = graph.native_sources(selected_platform, package_target)?;
         }
         if selected_platform == config::Platform::Host {
             cpp_sources = graph.cpp_sources()?;
+            if let Some(target) = cross
+                && !cpp_sources.is_empty()
+            {
+                return Err(format!(
+                    "package C++ sources are unsupported for cross native target {target}"
+                )
+                .into());
+            }
+            if args[0] == "build" {
+                native_assets = graph.native_assets(package_target)?;
+            }
         }
-        native_assets = graph.native_assets(selected_platform)?;
         if mode == cache::BuildMode::CachedOnly && !native_assets.is_empty() {
             // A reference from an unselected case can pull a library member
             // with startup effects into the full image.
@@ -645,6 +668,7 @@ fn compile(
     }
     if args[0] == "build"
         && cfg!(windows)
+        && cross.is_none()
         && project.settings.platform == config::Platform::Host
         && project.kind == config::ArtifactKind::SharedLibrary
         && output
@@ -658,6 +682,7 @@ fn compile(
     let mut destinations = vec![output.to_owned()];
     if args[0] == "build"
         && cfg!(windows)
+        && cross.is_none()
         && project.settings.platform == config::Platform::Host
         && project.kind == config::ArtifactKind::SharedLibrary
     {
@@ -886,15 +911,21 @@ fn compile(
         dl,
         aggressive_inlining,
     } = features;
-    let toolchain = crate::toolchain::Toolchain::new_cached(
+    let toolchain = crate::toolchain::Toolchain::for_build(
         &profile,
         floating,
         threads,
         project.kind,
-        &cache.root,
+        Some(&cache.root),
+        project
+            .settings
+            .native_target
+            .as_ref()
+            .map(comptime::config::NativeTarget::tuple),
     )?
     .with_net(net)
     .with_dl(dl);
+    toolchain.validate_link_inputs(link_inputs.iter().chain(&native_assets))?;
     let mut native_snapshots = Vec::new();
     let native_work = if native_sources.is_empty() {
         None
@@ -1462,7 +1493,8 @@ fn build_without_cache(
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    let parent = std::path::absolute(parent).map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(&parent).map_err(|error| error.to_string())?;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|error| error.to_string())?
@@ -1477,15 +1509,27 @@ fn build_without_cache(
     let net = generated.iter().any(|unit| unit.net);
     let dl = generated.iter().any(|unit| unit.dl);
     let cpp_linker = !project.cpp_bindings.is_empty();
-    let toolchain = crate::toolchain::Toolchain::new(profile, floating, threads, project.kind)?
-        .with_cpp_linker(cpp_linker)
-        .with_net(net)
-        .with_dl(dl)
-        .with_aggressive_inlining(
-            generated
-                .iter()
-                .any(|unit| unit.specialization || unit.threads),
-        );
+    let toolchain = crate::toolchain::Toolchain::for_build(
+        profile,
+        floating,
+        threads,
+        project.kind,
+        None,
+        project
+            .settings
+            .native_target
+            .as_ref()
+            .map(comptime::config::NativeTarget::tuple),
+    )?
+    .with_cpp_linker(cpp_linker)
+    .with_net(net)
+    .with_dl(dl)
+    .with_aggressive_inlining(
+        generated
+            .iter()
+            .any(|unit| unit.specialization || unit.threads),
+    );
+    toolchain.validate_link_inputs(extra_link_inputs)?;
 
     let obj_ext = if cfg!(windows) { "obj" } else { "o" };
     let mut compile_inputs = Vec::with_capacity(generated.len());

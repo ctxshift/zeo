@@ -170,21 +170,18 @@ impl Graph {
         ordered
     }
 
-    pub fn native_assets(&self, platform: crate::config::Platform) -> Result<Vec<PathBuf>, String> {
-        if platform.is_wasm() {
-            return Ok(Vec::new());
-        }
+    pub fn native_assets(&self, target: Option<&str>) -> Result<Vec<PathBuf>, String> {
         let mut inputs = Vec::new();
         for package in self.link_order() {
             if package.manifest.native_assets.is_empty() {
                 continue;
             }
-            let host = crate::config::native_host().ok_or(
+            let target = target.ok_or(
                 "native package assets support Windows and Linux x64 and arm64, and macOS arm64",
             )?;
-            let assets = package.manifest.native_assets.get(host).ok_or_else(|| {
+            let assets = package.manifest.native_assets.get(target).ok_or_else(|| {
                 format!(
-                    "package '{}' has no native assets for {host}",
+                    "package '{}' has no native assets for {target}",
                     package.manifest.package.name
                 )
             })?;
@@ -227,8 +224,9 @@ impl Graph {
     pub fn native_sources(
         &self,
         platform: crate::config::Platform,
+        target: Option<&str>,
     ) -> Result<Vec<NativeSource>, String> {
-        self.collect_native_sources(platform, None)
+        self.collect_native_sources(platform, target, None)
     }
 
     pub(crate) fn freestanding_native_sources(
@@ -261,7 +259,7 @@ impl Graph {
                     .map(|alias| root.dependencies[alias].as_str()),
             );
         } else if root_uses_native {
-            return self.native_sources(platform);
+            return self.native_sources(platform, None);
         } else {
             // Ordinary packages can contribute native-only exports. The compiler
             // also resolves std/core namespaces for primitive operations alone.
@@ -289,12 +287,13 @@ impl Graph {
                 pending.extend(self.packages[id].dependencies.values().map(String::as_str));
             }
         }
-        self.collect_native_sources(platform, Some(&selected))
+        self.collect_native_sources(platform, None, Some(&selected))
     }
 
     fn collect_native_sources(
         &self,
         platform: crate::config::Platform,
+        target: Option<&str>,
         selected_packages: Option<&BTreeSet<&str>>,
     ) -> Result<Vec<NativeSource>, String> {
         let mut sources = Vec::new();
@@ -324,7 +323,18 @@ impl Graph {
                     platform.as_str()
                 ));
             }
-            if !package.manifest.has_c_backend(platform) {
+            let mut legacy = package
+                .manifest
+                .common_sources
+                .iter()
+                .chain(selected)
+                .peekable();
+            let mut external = package
+                .manifest
+                .native_c_sources(target)
+                .filter(|_| !platform.is_wasm())
+                .peekable();
+            if legacy.peek().is_none() && external.peek().is_none() {
                 continue;
             }
             let (full_input_hash, path_set_hash, wasm_input_hash) =
@@ -363,12 +373,7 @@ impl Graph {
                 .map_err(|error| error.to_string())?;
             let compiler_directory = crate::project::lexical_key(&package.directory)
                 .map_err(|error| error.to_string())?;
-            let c_options = package.manifest.c_options(&compiler_directory);
-            let legacy = package.manifest.common_sources.iter().chain(selected);
-            let external = package
-                .manifest
-                .host_c_sources()
-                .filter(|_| !platform.is_wasm());
+            let c_options = package.manifest.c_options_for(&compiler_directory, target);
             for (source, options) in legacy
                 .map(|source| (source, None))
                 .chain(external.map(|source| (source, c_options.clone())))

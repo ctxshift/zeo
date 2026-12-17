@@ -99,24 +99,26 @@ impl C {
         .filter_map(|(host, inputs)| Some((host, inputs?)))
     }
 
-    fn host(&self) -> Option<&CInputs> {
-        let host = native_host()?;
+    fn target(&self, target: Option<&str>) -> Option<&CInputs> {
+        let target = target?;
         self.host_overrides()
-            .find(|(name, _)| *name == host)
+            .find(|(name, _)| *name == target)
             .map(|(_, inputs)| inputs)
     }
 
-    fn host_sources(&self) -> impl Iterator<Item = &PathBuf> {
-        self.base
-            .sources
-            .iter()
-            .chain(self.host().into_iter().flat_map(|host| &host.sources))
+    fn sources(&self, target: Option<&str>) -> impl Iterator<Item = &PathBuf> {
+        self.base.sources.iter().chain(
+            self.target(target)
+                .into_iter()
+                .flat_map(|target| &target.sources),
+        )
     }
 
-    fn options(&self, root: &Path) -> COptions {
+    fn options(&self, root: &Path, target: Option<&str>) -> COptions {
         let mut include_dirs = Vec::new();
         let mut defines = self.base.defines.clone();
-        for layer in std::iter::once(&self.base).chain(self.host()) {
+        let target = self.target(target);
+        for layer in std::iter::once(&self.base).chain(target) {
             for dir in &layer.include_dirs {
                 let dir = root.join(dir);
                 if !include_dirs.contains(&dir) {
@@ -124,8 +126,8 @@ impl C {
                 }
             }
         }
-        if let Some(host) = self.host() {
-            defines.extend(host.defines.clone());
+        if let Some(target) = target {
+            defines.extend(target.defines.clone());
         }
         COptions {
             include_dirs,
@@ -140,12 +142,16 @@ fn default_c_standard() -> String {
 }
 
 pub(super) fn native_host() -> Option<&'static str> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("windows", "x86_64") => Some("windows-x64"),
-        ("windows", "aarch64") => Some("windows-arm64"),
-        ("linux", "x86_64") => Some("linux-x64"),
-        ("linux", "aarch64") => Some("linux-arm64"),
-        ("macos", "aarch64") => Some("macos-arm64"),
+    native_package_target((std::env::consts::ARCH, std::env::consts::OS))
+}
+
+pub(crate) fn native_package_target(target: (&str, &str)) -> Option<&'static str> {
+    match target {
+        ("x86_64", "windows") => Some("windows-x64"),
+        ("aarch64", "windows") => Some("windows-arm64"),
+        ("x86_64", "linux") => Some("linux-x64"),
+        ("aarch64", "linux") => Some("linux-arm64"),
+        ("aarch64", "macos") => Some("macos-arm64"),
         _ => None,
     }
 }
@@ -422,11 +428,15 @@ impl Profile {
 
 impl Manifest {
     pub(crate) fn c_options(&self, root: &Path) -> Option<COptions> {
-        self.c.as_ref().map(|c| c.options(root))
+        self.c_options_for(root, native_host())
     }
 
-    pub(crate) fn host_c_sources(&self) -> impl Iterator<Item = &PathBuf> {
-        self.c.iter().flat_map(C::host_sources)
+    pub(super) fn c_options_for(&self, root: &Path, target: Option<&str>) -> Option<COptions> {
+        self.c.as_ref().map(|c| c.options(root, target))
+    }
+
+    pub(super) fn native_c_sources(&self, target: Option<&str>) -> impl Iterator<Item = &PathBuf> {
+        self.c.iter().flat_map(move |c| c.sources(target))
     }
 
     pub(crate) fn declares_host_c_sources(&self) -> bool {
@@ -445,7 +455,7 @@ impl Manifest {
             | Platform::Wasm64Freestanding => &self.wasi_sources,
         };
         self.common_sources.iter().chain(selected).chain(
-            self.host_c_sources()
+            self.native_c_sources(native_host())
                 .filter(move |_| platform == Platform::Host),
         )
     }
@@ -605,6 +615,7 @@ pub(crate) fn default_output(
     name: &str,
     kind: ArtifactKind,
     platform: Platform,
+    native_os: &str,
 ) -> PathBuf {
     let safe_name = if !name.is_empty()
         && name
@@ -619,12 +630,13 @@ pub(crate) fn default_output(
         format!("{safe_name}.wasm")
     } else {
         match kind {
-            ArtifactKind::Executable if cfg!(windows) => format!("{safe_name}.exe"),
+            ArtifactKind::Executable if native_os == "windows" => format!("{safe_name}.exe"),
             ArtifactKind::Executable => safe_name,
-            ArtifactKind::StaticLibrary if cfg!(windows) => format!("{safe_name}.lib"),
+            ArtifactKind::StaticLibrary if native_os == "windows" => format!("{safe_name}.lib"),
             ArtifactKind::StaticLibrary => format!("lib{safe_name}.a"),
-            ArtifactKind::SharedLibrary if cfg!(windows) => format!("{safe_name}.dll"),
-            ArtifactKind::SharedLibrary => format!("lib{safe_name}.{}", kind.extension()),
+            ArtifactKind::SharedLibrary if native_os == "windows" => format!("{safe_name}.dll"),
+            ArtifactKind::SharedLibrary if native_os == "macos" => format!("lib{safe_name}.dylib"),
+            ArtifactKind::SharedLibrary => format!("lib{safe_name}.so"),
             ArtifactKind::Component => format!("{safe_name}.wasm"),
         }
     };

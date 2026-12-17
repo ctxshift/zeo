@@ -122,7 +122,7 @@ where
             } else {
                 "explicit"
             },
-            profile.lto.as_str(),
+            toolchain.effective_lto().as_str(),
             toolchain.resolved_linker().kind.as_str(),
             profile.incremental_link,
             if profile.runtime_checks { "on" } else { "off" },

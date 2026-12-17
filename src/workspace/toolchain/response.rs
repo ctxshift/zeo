@@ -3,16 +3,34 @@ use std::path::Path;
 use std::process::Command;
 
 pub(super) fn prepare(command: Command, path: &Path, msvc: bool) -> Result<Command, String> {
+    prepare_prefixed(command, path, msvc, 0)
+}
+
+pub(super) fn prepare_prefixed(
+    command: Command,
+    path: &Path,
+    msvc: bool,
+    prefix_len: usize,
+) -> Result<Command, String> {
     // Leave room for the executable, quoting, and Windows driver forwarding.
     let length: usize = command.get_args().map(|arg| arg.len() * 2 + 3).sum();
     if length < 8_000 {
         return Ok(command);
     }
-    force(&command, path, msvc)
+    write_response(&command, path, msvc, prefix_len)
 }
 
 pub(super) fn force(command: &Command, path: &Path, msvc: bool) -> Result<Command, String> {
-    let arguments: Vec<_> = command.get_args().collect();
+    write_response(command, path, msvc, 0)
+}
+
+fn write_response(
+    command: &Command,
+    path: &Path,
+    msvc: bool,
+    prefix_len: usize,
+) -> Result<Command, String> {
+    let arguments: Vec<_> = command.get_args().skip(prefix_len).collect();
     let contents = if msvc {
         msvc_arguments(&arguments)?
     } else {
@@ -21,6 +39,7 @@ pub(super) fn force(command: &Command, path: &Path, msvc: bool) -> Result<Comman
     std::fs::write(path, contents)
         .map_err(|e| format!("native response file '{}': {e}", path.display()))?;
     let mut response = Command::new(command.get_program());
+    response.args(command.get_args().take(prefix_len));
     let mut argument = OsString::from("@");
     argument.push(path);
     response.arg(argument);

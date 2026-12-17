@@ -5,11 +5,14 @@ use std::process::Command;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod apple;
 mod closure;
+mod cross;
+mod driver;
 mod response;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use closure::{DependencyClosure, NativeSourceRoot, ToolchainContext};
+pub(crate) use cross::CrossTarget;
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub(crate) struct NativeSourceDebugMap {
@@ -21,6 +24,9 @@ pub(crate) struct NativeSourceDebugMap {
 pub struct Toolchain {
     kind: crate::config::ArtifactKind,
     compiler: OsString,
+    compiler_args: Vec<String>,
+    zig: bool,
+    cross: Option<CrossTarget>,
     msvc: bool,
     driver_kind: Option<zeo_build::native::DriverKind>,
     profile: crate::config::Profile,
@@ -41,15 +47,17 @@ pub struct Toolchain {
 }
 
 impl Toolchain {
+    #[cfg(test)]
     pub fn new(
         profile: &crate::config::Profile,
         floating: bool,
         threads: bool,
         kind: crate::config::ArtifactKind,
     ) -> Result<Self, String> {
-        Self::new_inner(profile, floating, threads, kind, None)
+        Self::for_build(profile, floating, threads, kind, None, None)
     }
 
+    #[cfg(test)]
     pub fn new_cached(
         profile: &crate::config::Profile,
         floating: bool,
@@ -57,48 +65,77 @@ impl Toolchain {
         kind: crate::config::ArtifactKind,
         cache_root: &Path,
     ) -> Result<Self, String> {
-        Self::new_inner(profile, floating, threads, kind, Some(cache_root))
+        Self::for_build(profile, floating, threads, kind, Some(cache_root), None)
     }
 
-    fn new_inner(
+    pub(crate) fn for_build(
         profile: &crate::config::Profile,
         floating: bool,
         threads: bool,
         kind: crate::config::ArtifactKind,
         cache_root: Option<&Path>,
+        native_target: Option<(&str, &str)>,
     ) -> Result<Self, String> {
         let explicit_compiler = std::env::var_os("CC");
-        let compiler = explicit_compiler
-            .clone()
-            .unwrap_or_else(|| if cfg!(windows) { "cl" } else { "cc" }.into());
-        if compiler.is_empty() {
-            return Err(
-                "CC must name a C compiler executable; omit CC to use the platform default".into(),
-            );
+        let driver = driver::Driver::parse(
+            explicit_compiler
+                .clone()
+                .unwrap_or_else(|| if cfg!(windows) { "cl" } else { "cc" }.into()),
+        )?;
+        let zig = driver.is_zig();
+        let cross = native_target
+            .filter(|&target| target != (std::env::consts::ARCH, std::env::consts::OS))
+            .map(CrossTarget::select)
+            .transpose()?;
+        if let Some(target) = cross {
+            if !zig {
+                return Err(format!(
+                    "cannot build native target {target} from {}-{} with this C driver; set CC to 'zig cc' with Zig on PATH or supply the path to Zig followed by cc",
+                    std::env::consts::ARCH,
+                    std::env::consts::OS,
+                ));
+            }
+            if !Path::new(&driver.program).is_file() {
+                return Err(format!(
+                    "cannot find Zig executable '{}' for native target {target}; install Zig and set CC to 'zig cc' or a path to Zig followed by cc",
+                    Path::new(&driver.program).display(),
+                ));
+            }
+            if profile.incremental_link {
+                return Err(format!(
+                    "--incremental-link is unavailable for cross native target {target}"
+                ));
+            }
+        }
+        if zig
+            && cross.map_or(std::env::consts::OS, CrossTarget::os) == "macos"
+            && kind != crate::config::ArtifactKind::StaticLibrary
+            && profile.lto == crate::config::LtoMode::Thin
+        {
+            return Err("Zig's Mach-O linker does not support ThinLTO; use --lto off".into());
         }
         #[cfg(windows)]
         let environment = {
             let wrong_arch = cfg!(target_arch = "aarch64")
                 && std::env::var("VSCMD_ARG_TGT_ARCH")
                     .is_ok_and(|arch| !arch.eq_ignore_ascii_case("arm64"));
-            if explicit_compiler.is_none() && (wrong_arch || resolve(&compiler).is_none()) {
+            if explicit_compiler.is_none() && (wrong_arch || !Path::new(&driver.program).is_file())
+            {
                 Some(crate::toolchain_env::msvc()?)
             } else {
                 None
             }
         };
         #[cfg(windows)]
-        let compiler = environment
-            .as_ref()
-            .map_or(compiler, |env| env.compiler.as_os_str().to_owned());
-        let compiler = resolve(&compiler)
-            .map(std::path::PathBuf::into_os_string)
-            .unwrap_or(compiler);
-        let stem = Path::new(&compiler)
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_ascii_lowercase();
+        let driver = if let Some(environment) = &environment {
+            driver::Driver {
+                program: environment.compiler.as_os_str().to_owned(),
+                ..driver
+            }
+        } else {
+            driver
+        };
+        let stem = compiler_stem(Path::new(&driver.program));
         let msvc = matches!(stem.as_str(), "cl" | "clang-cl");
         #[cfg(windows)]
         let env_pairs = msvc_env_pairs(environment.as_ref());
@@ -110,13 +147,30 @@ impl Toolchain {
             .collect();
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         let apple = cache_root
-            .and_then(|root| apple::AppleProbe::load(root, Path::new(&compiler), kind, profile))
+            .filter(|_| driver.args.is_empty())
+            .and_then(|root| {
+                apple::AppleProbe::load(root, Path::new(&driver.program), kind, profile)
+            })
             .map(std::sync::Arc::new);
         let discover = || -> Result<_, String> {
-            let driver_kind =
-                zeo_build::native::probe_driver_kind(Path::new(&compiler), msvc, &env_refs);
+            let driver_kind = if zig {
+                Some(zeo_build::native::DriverKind::Clang)
+            } else {
+                driver.probe_kind(msvc, &env_refs)
+            };
+            // Driver prefixes can select a different compiler or sysroot. The
+            // existing linker probes only model standalone executables.
+            if !driver.args.is_empty() {
+                if !matches!(
+                    profile.linker,
+                    crate::config::LinkerPreference::Auto | crate::config::LinkerPreference::System
+                ) {
+                    return Err("a C driver with arguments uses its default linker; select --linker auto or system".into());
+                }
+                return Ok((driver_kind, zeo_build::native::ResolvedLinker::default()));
+            }
             let linker = resolve_linker(
-                Path::new(&compiler),
+                Path::new(&driver.program),
                 msvc,
                 driver_kind,
                 kind,
@@ -134,7 +188,10 @@ impl Toolchain {
         let (driver_kind, resolved_linker) = discover()?;
         Ok(Self {
             kind,
-            compiler,
+            compiler: driver.program,
+            compiler_args: driver.args,
+            zig,
+            cross,
             msvc,
             driver_kind,
             profile: profile.clone(),
@@ -233,6 +290,8 @@ impl Toolchain {
             .to_ascii_lowercase();
         self.msvc = matches!(stem.as_str(), "cl" | "clang-cl");
         self.compiler = resolved;
+        self.compiler_args.clear();
+        self.zig = false;
         #[cfg(windows)]
         let env_pairs = msvc_env_pairs(self.environment.as_ref());
         #[cfg(not(windows))]
@@ -259,6 +318,58 @@ impl Toolchain {
         &self.resolved_linker
     }
 
+    pub(crate) fn target_os(&self) -> &'static str {
+        self.cross.map_or(std::env::consts::OS, CrossTarget::os)
+    }
+
+    pub(crate) fn artifact_extension(&self) -> &'static str {
+        use crate::config::ArtifactKind;
+        match (self.cross, self.kind) {
+            (None, kind) => kind.extension(),
+            (_, ArtifactKind::Executable) => "bin",
+            (_, ArtifactKind::StaticLibrary) => "a",
+            (Some(CrossTarget::MacArm64), ArtifactKind::SharedLibrary) => "dylib",
+            (_, ArtifactKind::SharedLibrary) => "so",
+            (_, ArtifactKind::Component) => "wasm",
+        }
+    }
+
+    pub(crate) fn validate_link_inputs<'a>(
+        &self,
+        inputs: impl IntoIterator<Item = &'a PathBuf>,
+    ) -> Result<(), String> {
+        let target = self.cross.or_else(|| {
+            (self.zig && CrossTarget::host() == Some(CrossTarget::MacArm64))
+                .then_some(CrossTarget::MacArm64)
+        });
+        if let Some(target) = target {
+            for input in inputs {
+                target.validate_input(input, self.kind)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn output_validation_target(&self) -> Option<CrossTarget> {
+        self.cross.or_else(|| {
+            // Fixed arguments can change the artifact kind even in a host build.
+            (!self.compiler_args.is_empty())
+                .then(CrossTarget::host)
+                .flatten()
+        })
+    }
+
+    fn validate_link_output(&self, output: &Path) -> Result<(), String> {
+        if let Some(target) = self.output_validation_target() {
+            return target.validate_output(output, self.kind);
+        }
+        #[cfg(windows)]
+        if !self.compiler_args.is_empty() {
+            cross::validate_windows_output(output, self.kind)?;
+        }
+        Ok(())
+    }
+
     pub(in crate::workspace) fn uses_incremental_slot(&self) -> bool {
         self.is_cl()
             && self.resolved_linker.kind == zeo_build::native::LinkerKind::System
@@ -271,6 +382,9 @@ impl Toolchain {
         // consumers (system ld, link.exe, or non-LTO cc) cannot read as fat objects.
         if self.kind == crate::config::ArtifactKind::StaticLibrary
             && (self.is_clang() || self.is_clang_cl())
+            || (self.zig
+                && self.target_os() == "macos"
+                && self.profile.lto == crate::config::LtoMode::Auto)
         {
             crate::config::LtoMode::Off
         } else {
@@ -353,6 +467,9 @@ impl Toolchain {
                     ));
                 }
             }
+        }
+        if !self.compiler_args.is_empty() {
+            return Ok(None);
         }
         let path = Path::new(&self.compiler);
         if !path.is_file() {
@@ -782,11 +899,7 @@ impl Toolchain {
             }
             command
         };
-        self.run(response::prepare(
-            command,
-            &object.with_extension("rsp"),
-            self.msvc,
-        )?)?;
+        self.run(self.prepare_response(command, &object.with_extension("rsp"), self.msvc)?)?;
         if let (Some(context), Some(baseline)) = (context, baseline) {
             let valid = if is_depfile {
                 closure::verify_compile_depfile(context, &dep_file, source, &baseline)?
@@ -895,11 +1008,7 @@ impl Toolchain {
                     .parent()
                     .ok_or("C source requires a parent directory")?,
             );
-            self.run(response::prepare(
-                command,
-                &sidecar_path(object, "rsp"),
-                self.msvc,
-            )?)?;
+            self.run(self.prepare_response(command, &sidecar_path(object, "rsp"), self.msvc)?)?;
             Ok(None)
         })
     }
@@ -1003,11 +1112,7 @@ impl Toolchain {
                 );
                 command
             };
-            self.run(response::prepare(
-                command,
-                &sidecar_path(object, "rsp"),
-                self.msvc,
-            )?)
+            self.run(self.prepare_response(command, &sidecar_path(object, "rsp"), self.msvc)?)
         })?;
         if let Some(baselines) = baselines {
             if !closure::verify_compile_many_depfile(context, &prod_pairs, &baselines)? {
@@ -1336,11 +1441,7 @@ impl Toolchain {
         }
         command.args(inputs.iter().map(|(source, _)| source));
         command.current_dir(source_directory);
-        self.run(response::prepare(
-            command,
-            &directory.join("compile.rsp"),
-            true,
-        )?)?;
+        self.run(self.prepare_response(command, &directory.join("compile.rsp"), true)?)?;
         if let (Some(context), Some(baselines)) = (context, baselines) {
             if !closure::verify_compile_many(
                 context,
@@ -1357,8 +1458,34 @@ impl Toolchain {
         }
     }
 
-    fn compile_base_command(&self) -> Command {
+    fn compiler_command(&self) -> Command {
         let mut command = Command::new(&self.compiler);
+        command.args(&self.compiler_args);
+        // Let the driver discover the host SDK when the explicit tuple matches the host.
+        if let Some(target) = self.cross {
+            command.args(["-target", target.zig_target()]);
+        }
+        command
+    }
+
+    fn prepare_response(
+        &self,
+        command: Command,
+        path: &Path,
+        msvc: bool,
+    ) -> Result<Command, String> {
+        let prefix_len = if command.get_program() != self.compiler {
+            0
+        } else if self.zig && command.get_args().next().is_some_and(|arg| arg == "ar") {
+            1
+        } else {
+            self.compiler_args.len()
+        };
+        response::prepare_prefixed(command, path, msvc, prefix_len)
+    }
+
+    fn compile_base_command(&self) -> Command {
+        let mut command = self.compiler_command();
         let lto = self.effective_lto();
         let standard = self
             .c_options
@@ -1582,11 +1709,21 @@ impl Toolchain {
         let _phase = crate::metrics::phase("native_link");
         crate::metrics::count("links", 1);
         if self.kind == crate::config::ArtifactKind::StaticLibrary {
+            if self.zig {
+                let mut command = Command::new(&self.compiler);
+                command.args(["ar", "rcs"]).arg(executable).args(objects);
+                self.run(self.prepare_response(
+                    command,
+                    &executable.with_extension("rsp"),
+                    false,
+                )?)?;
+                self.validate_link_output(executable)?;
+                return Ok(None);
+            }
             if cfg!(target_os = "macos") {
                 let archiver = std::env::var_os("AR").filter(|value| !value.is_empty());
-                return self
-                    .archive_macos(objects, executable, archiver.as_deref())
-                    .map(|()| None);
+                self.archive_macos(objects, executable, archiver.as_deref())?;
+                return Ok(None);
             }
             let mut command = Command::new(self.resolve_archiver());
             if self.msvc {
@@ -1657,12 +1794,12 @@ impl Toolchain {
             return Ok(None);
         }
 
-        let (link_driver, active_linker_kind) = if self.cpp_linker && !self.msvc {
-            self.resolve_cpp_linker()?
+        let (mut command, active_linker_kind) = if self.cpp_linker && !self.msvc {
+            let (driver, linker) = self.resolve_cpp_linker()?;
+            (Command::new(driver), linker)
         } else {
-            (self.compiler.clone(), linker_kind)
+            (self.compiler_command(), linker_kind)
         };
-        let mut command = Command::new(link_driver);
         if self.msvc {
             command.arg("/nologo").arg(path_option("/Fe", executable));
             if !is_cl && active_linker_kind == zeo_build::native::LinkerKind::Lld {
@@ -1688,7 +1825,7 @@ impl Toolchain {
             command.arg("-pthread");
         }
         if self.kind == crate::config::ArtifactKind::SharedLibrary && !self.msvc {
-            if cfg!(target_os = "macos") {
+            if self.target_os() == "macos" {
                 let filename = executable
                     .file_name()
                     .ok_or("shared library requires a file name")?;
@@ -1708,10 +1845,10 @@ impl Toolchain {
         if self.floating && !self.msvc {
             command.arg("-lm");
         }
-        if self.net && !self.msvc && cfg!(windows) {
+        if self.net && !self.msvc && self.target_os() == "windows" {
             command.arg("-lws2_32");
         }
-        if self.dl && !self.msvc && cfg!(target_os = "linux") {
+        if self.dl && !self.msvc && self.target_os() == "linux" {
             command.arg("-ldl");
         }
         if self.msvc {
@@ -1831,13 +1968,8 @@ impl Toolchain {
             }
             crate::metrics::count("links", 1);
         }
-        let output = self
-            .run_output(response::prepare(
-                command,
-                &executable.with_extension("rsp"),
-                self.msvc,
-            )?)
-            .map_err(summarize_link_failure)?;
+        let output = self.run_link_driver(command, executable, objects)?;
+        self.validate_link_output(executable)?;
         if let Some(context) = context.filter(|ctx| self.msvc && ctx.supports_link_cache(false)) {
             return Ok(closure::link(
                 context,
@@ -1849,6 +1981,84 @@ impl Toolchain {
         }
         Ok(None)
     }
+
+    fn run_link_driver(
+        &self,
+        command: Command,
+        output: &Path,
+        objects: &[PathBuf],
+    ) -> Result<std::process::Output, String> {
+        let response = output.with_extension("rsp");
+        let can_retry = self.cross.is_none()
+            && CrossTarget::host() == Some(CrossTarget::MacArm64)
+            && self.zig
+            && self.compiler_args.len() == 1
+            && std::env::var_os("SDKROOT").is_none_or(|sdk| sdk.is_empty());
+        if !can_retry {
+            return self
+                .run_output(self.prepare_response(command, &response, self.msvc)?)
+                .map_err(summarize_link_failure);
+        }
+
+        let requested = cross::MacosDeployment::requested()?;
+        let mut input_minimum = None;
+        for object in objects {
+            input_minimum = input_minimum.max(CrossTarget::macos_minimum(object, None)?);
+        }
+        let input_minimum =
+            input_minimum.ok_or("cannot determine the macOS deployment target from link inputs")?;
+        if let Some(requested) = requested
+            && requested < input_minimum
+        {
+            return Err(format!(
+                "MACOSX_DEPLOYMENT_TARGET={requested} is below the macOS {input_minimum} minimum recorded in the link inputs"
+            ));
+        }
+        let minimum = requested.unwrap_or(input_minimum);
+        let read_output_minimum = || {
+            CrossTarget::macos_minimum(output, Some(self.kind))?.ok_or_else(|| {
+                "the linked Mach-O image does not declare a macOS deployment target".to_owned()
+            })
+        };
+
+        // The bundled stubs are also used by Zig's non-native target path.
+        // Include the version explicitly so Zig cannot reset it to its cross default.
+        let target = format!("{}.{minimum}", CrossTarget::MacArm64.zig_target());
+        let mut fallback = Command::new(command.get_program());
+        fallback.args(command.get_args()).args(["-target", &target]);
+        if let Some(directory) = command.get_current_dir() {
+            fallback.current_dir(directory);
+        }
+        let reason = match self.run_output(self.prepare_response(command, &response, self.msvc)?) {
+            Ok(result) => {
+                let actual = read_output_minimum()?;
+                if actual >= minimum && requested.is_none_or(|requested| actual == requested) {
+                    return Ok(result);
+                }
+                format!("Zig linked for macOS {actual} with deployment target {minimum} required")
+            }
+            Err(error) if error.contains("undefined symbol:") => summarize_link_failure(error),
+            Err(error) => return Err(summarize_link_failure(error)),
+        };
+        crate::metrics::count("links", 1);
+        let result = self
+            .prepare_response(fallback, &response, false)
+            .and_then(|command| self.run_output(command))
+            .map_err(|error| {
+                format!(
+                    "{reason}\nZig's bundled-library link for macOS {minimum} failed:\n{}",
+                    summarize_link_failure(error)
+                )
+            })?;
+        let actual = read_output_minimum()?;
+        if actual != minimum {
+            return Err(format!(
+                "Zig's bundled-library link produced macOS deployment target {actual}, expected {minimum}"
+            ));
+        }
+        Ok(result)
+    }
+
     fn run(&self, command: Command) -> Result<(), String> {
         self.run_output(command).map(|_| ())
     }
@@ -1987,17 +2197,22 @@ impl Toolchain {
         result: std::io::Result<std::process::Output>,
     ) -> Result<std::process::Output, String> {
         let program = command.get_program().to_string_lossy().into_owned();
-        let role = if command.get_program() == self.compiler {
+        let role = if self.zig && command.get_args().next().is_some_and(|arg| arg == "ar") {
+            "native archive tool"
+        } else if command.get_program() == self.compiler {
             "C compiler"
         } else if self.kind != crate::config::ArtifactKind::StaticLibrary {
             "native linker"
         } else {
             "native archive tool"
         };
-        let result = result.map_err(|error| format!("cannot run {role} '{program}': {error}. Set CC to a C11 compiler executable (cl/clang-cl or a GCC/Clang-compatible driver); for MSVC, use a Developer Command Prompt"))?;
+        let result = result.map_err(|error| format!("cannot run {role} '{program}': {error}. Set CC to a C11 compiler executable (cl/clang-cl or a GCC/Clang-compatible driver) or to 'zig cc' with Zig on PATH; for MSVC, use a Developer Command Prompt"))?;
         if !result.status.success() {
+            let target = self.cross.map_or_else(String::new, |target| {
+                format!(" for native target {target}; check that this Zig installation and target SDK support the target")
+            });
             return Err(format!(
-                "{role} '{program}' failed ({}):\n{}{}",
+                "{role} '{program}' failed ({}){target}:\n{}{}",
                 result.status,
                 String::from_utf8_lossy(&result.stdout),
                 String::from_utf8_lossy(&result.stderr)
@@ -2177,10 +2392,12 @@ fn resolve(program: &std::ffi::OsStr) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .map(|directory| directory.join(program))
         .flat_map(|path| {
-            [
-                path.clone(),
-                path.with_extension(std::env::consts::EXE_EXTENSION),
-            ]
+            let exe = cfg!(windows).then(|| {
+                let mut executable = path.clone().into_os_string();
+                executable.push(".exe");
+                PathBuf::from(executable)
+            });
+            std::iter::once(path).chain(exe)
         })
         .find(|path| path.is_file())
         .and_then(|path| std::path::absolute(path).ok())

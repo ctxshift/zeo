@@ -10,6 +10,8 @@ mod cpp_classes_reuse;
 mod cpp_exceptions;
 #[path = "interop/native_artifacts.rs"]
 mod native_artifacts;
+#[path = "interop/native_cross.rs"]
+mod native_cross;
 
 use common::Workspace;
 use std::path::{Path, PathBuf};

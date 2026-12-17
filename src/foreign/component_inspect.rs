@@ -40,7 +40,7 @@ fn selected_component(
         .join(".zeo-packages");
     let graph = packages::Graph::load(manifest, &cache, false, false)?;
     graph
-        .native_sources(config::Platform::Wasm32Wasip3)
+        .native_sources(config::Platform::Wasm32Wasip3, None)
         .map_err(|error| format!("{error}; add a wasi-sources backend or remove the dependency"))?;
     let resolved = wit::resolve_full(&graph, &world)?;
     let mut expected_exports = Vec::new();
@@ -78,6 +78,7 @@ fn selected_component(
             &name,
             config::ArtifactKind::Component,
             config::Platform::Wasm32Wasip3,
+            std::env::consts::OS,
         ),
         world,
         expected_exports,

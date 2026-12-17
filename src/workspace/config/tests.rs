@@ -463,6 +463,7 @@ fn freestanding_wasm_targets_configure_pointer_bits_and_reject_wit_worlds() {
             "core",
             ArtifactKind::SharedLibrary,
             Platform::Wasm32Freestanding,
+            std::env::consts::OS,
         ),
         PathBuf::from("build/core.wasm")
     );
