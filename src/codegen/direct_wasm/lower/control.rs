@@ -79,6 +79,9 @@ impl Lowerer<'_> {
     ) -> Result<(), String> {
         self.statements(body)?;
         if let Some(tail) = tail {
+            if tail.diverges() {
+                return self.expr(tail);
+            }
             // The tail is a value even if a deferred statement mutates its source.
             if target.is_some()
                 && !cleanup.is_empty()
@@ -366,6 +369,9 @@ impl Lowerer<'_> {
         ty: Type,
         diverges: bool,
     ) -> Result<(), String> {
+        if value.diverges() {
+            return self.expr(value);
+        }
         if self.table_match(value, arms, ty, diverges, false)? {
             return Ok(());
         }

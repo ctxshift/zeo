@@ -203,8 +203,30 @@ impl Expression {
             ExpressionKind::Discard(value) => value.diverges(),
             ExpressionKind::If { diverges: true, .. }
             | ExpressionKind::Match { diverges: true, .. } => true,
-            _ => false,
+            _ => self.diverging_call_prefix().is_some(),
         }
+    }
+
+    /// Operands evaluated before a call is abandoned, through the diverging operand.
+    pub(crate) fn diverging_call_prefix(&self) -> Option<impl Iterator<Item = &Self>> {
+        let (callee, arguments) = match &self.kind {
+            ExpressionKind::Call(_, arguments) => (None, arguments),
+            ExpressionKind::CallbackCall { callee, arguments }
+            | ExpressionKind::ClosureCall {
+                environment: callee,
+                arguments,
+                ..
+            }
+            | ExpressionKind::DynamicCall {
+                view: callee,
+                arguments,
+                ..
+            } => (Some(callee.as_ref()), arguments),
+            _ => return None,
+        };
+        let operands = callee.into_iter().chain(arguments);
+        let last = operands.clone().position(Self::diverges)?;
+        Some(operands.take(last + 1))
     }
 }
 

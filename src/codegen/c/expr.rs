@@ -118,6 +118,15 @@ impl Emitter<'_> {
     }
 
     pub(super) fn expression(&mut self, expression: &Expression) -> String {
+        if let Some(operands) = expression.diverging_call_prefix() {
+            for operand in operands {
+                let value = self.expression(operand);
+                if !value.is_empty() {
+                    self.line(&format!("(void)({value});"));
+                }
+            }
+            return String::new();
+        }
         match &expression.kind {
             E::Static(id) => self.program.statics[*id].symbol.clone(),
             E::Permission { value, .. } => {

@@ -330,6 +330,15 @@ impl Lowerer<'_> {
     }
 
     fn expr(&mut self, expr: &Expression) -> Result<(), String> {
+        if let Some(operands) = expr.diverging_call_prefix() {
+            for operand in operands {
+                self.expr(operand)?;
+                if operand.ty != Type::Void && !operand.diverges() {
+                    self.push(I::Drop);
+                }
+            }
+            return Ok(());
+        }
         layout(self.arch, self.types, expr.ty)?;
         match &expr.kind {
             E::PointerSentinel(address) => self.push(self.arch.ptr_const(*address)),
@@ -496,7 +505,7 @@ impl Lowerer<'_> {
             }
             E::Discard(value) => {
                 self.expr(value)?;
-                if value.ty != Type::Void {
+                if value.ty != Type::Void && !value.diverges() {
                     self.push(I::Drop);
                 }
             }

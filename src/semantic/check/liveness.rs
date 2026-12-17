@@ -363,6 +363,10 @@ fn before(ctx: Context<'_>, statement: &S, mut live: Names, loops: &[LoopNames])
                 .map(|l| l.on_continue.clone())
                 .unwrap_or_default();
         }
+        S::Match { value, .. } if expression_exits(ctx, value) => {
+            live.clear();
+            expression_with_loops(ctx, value, &mut live, loops);
+        }
         S::Match { value, arms, .. } => {
             let mut entry = live.clone();
             for arm in arms {
@@ -403,6 +407,81 @@ pub(super) fn expression(ctx: Context<'_>, value: &Expression, names: &mut Names
     expression_with_loops(ctx, value, names, &[]);
 }
 
+fn block_exits(ctx: Context<'_>, statements: &[S], tail: Option<&Expression>) -> bool {
+    let mut prefixes = LocalPrefixes::collect(ctx, statements);
+    if tail.is_some_and(|tail| ctx.with_locals(&prefixes.locals, |ctx| expression_exits(ctx, tail)))
+    {
+        return true;
+    }
+    statements.iter().rev().any(|statement| {
+        prefixes.step_back();
+        ctx.with_locals(&prefixes.locals, |ctx| match statement {
+            S::Return(..) | S::TailReturn(..) | S::Break(..) | S::Continue(..) => true,
+            S::Block(body) | S::Unsafe(body) => block_exits(ctx, body, None),
+            S::Expression(value) => expression_exits(ctx, value),
+            S::If {
+                comptime,
+                condition,
+                yes,
+                no,
+            } => {
+                if *comptime && let Ok(Some(taken)) = ctx.comptime_bool(condition) {
+                    block_exits(ctx, if taken { yes } else { no }, None)
+                } else {
+                    block_exits(ctx, yes, None) && block_exits(ctx, no, None)
+                }
+            }
+            S::Match { value, arms, .. } => expression_exits(ctx, value) || match_exits(ctx, arms),
+            _ => false,
+        })
+    })
+}
+
+fn match_exits(ctx: Context<'_>, arms: &[crate::syntax::Arm]) -> bool {
+    // Valid matches are exhaustive. A rejected guard can only choose another arm.
+    !arms.is_empty()
+        && arms.iter().all(|arm| {
+            ctx.with_shadowed(
+                |name| binds(&arm.bindings, name),
+                |ctx| block_exits(ctx, &arm.body, arm.tail.as_deref()),
+            )
+        })
+}
+
+fn expression_exits(ctx: Context<'_>, expression: &Expression) -> bool {
+    match &expression.kind {
+        E::Assign(target, value)
+            if matches!(target.kind, E::Name)
+                && target.token.text == "_"
+                && ctx.scalar("_").is_none() =>
+        {
+            expression_exits(ctx, value)
+        }
+        E::If {
+            comptime,
+            condition,
+            yes,
+            no,
+        } => {
+            if *comptime && let Ok(Some(taken)) = ctx.comptime_bool(condition) {
+                let branch = if taken { yes } else { no };
+                block_exits(ctx, &branch.statements, branch.tail.as_deref())
+            } else {
+                block_exits(ctx, &yes.statements, yes.tail.as_deref())
+                    && block_exits(ctx, &no.statements, no.tail.as_deref())
+            }
+        }
+        E::Match { value, arms } => expression_exits(ctx, value) || match_exits(ctx, arms),
+        E::Call(callee, arguments) => {
+            expression_exits(ctx, callee)
+                || arguments
+                    .iter()
+                    .any(|argument| expression_exits(ctx, argument))
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn expression_with_loops(
     ctx: Context<'_>,
     value: &Expression,
@@ -434,8 +513,13 @@ pub(super) fn expression_with_loops(
         }
         E::Call(callee, arguments) => {
             expression_with_loops(ctx, callee, names, loops);
-            for argument in arguments {
-                expression_with_loops(ctx, argument, names, loops);
+            if !expression_exits(ctx, callee) {
+                for argument in arguments {
+                    expression_with_loops(ctx, argument, names, loops);
+                    if expression_exits(ctx, argument) {
+                        break;
+                    }
+                }
             }
         }
         E::Tuple(values) | E::Array(values) | E::TupleRecord(_, values) => {
@@ -482,6 +566,9 @@ pub(super) fn expression_with_loops(
                 ));
                 expression_with_loops(ctx, condition, names, loops);
             }
+        }
+        E::Match { value, .. } if expression_exits(ctx, value) => {
+            expression_with_loops(ctx, value, names, loops);
         }
         E::Match { value, arms } => {
             let after = names.clone();

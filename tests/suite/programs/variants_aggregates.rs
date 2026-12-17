@@ -121,6 +121,429 @@ fn main() -> i32 {
 }
 
 #[test]
+fn match_propagation_isolates_resource_values_between_arms() {
+    let workspace = Workspace::new("zeo-programs");
+    for (arms, integer_arms) in [
+        (
+            "Result.Ok(x) => move x, Result.Err(e) => return Result.Ok(try fail(e)),",
+            "0 => Handle { id: 42 }, _ => return Result.Ok(try fail(7)),",
+        ),
+        (
+            "Result.Err(e) => return Result.Ok(try fail(e)), Result.Ok(x) => move x,",
+            "1 => return Result.Ok(try fail(7)), _ => Handle { id: 42 },",
+        ),
+    ] {
+        let source = workspace.source(&format!(
+            r"
+use intrinsic;
+resource struct Handle {{ id: i32 }}
+fn release(x: Handle) -> i32 {{
+    const id = x.id;
+    unsafe {{ intrinsic.ownership.assume_released(move x); }}
+    return id;
+}}
+fn make(ok: bool) -> Result<Handle, i32> {{
+    if ok {{ return Result.Ok(Handle {{ id: 42 }}); }}
+    return Result.Err(7);
+}}
+fn fail(e: i32) -> Result<i32, i32> {{ return Result.Err(e); }}
+fn by_variant(ok: bool) -> Result<i32, i32> {{
+    const x = match make(ok) {{ {arms} }};
+    return Result.Ok(release(move x));
+}}
+fn by_integer(n: i32) -> Result<i32, i32> {{
+    const x = match n {{ {integer_arms} }};
+    return Result.Ok(release(move x));
+}}
+fn main() -> i32 {{
+    match by_variant(false) {{
+        Result.Ok(_) => return 1,
+        Result.Err(e) => {{ if e != 7 {{ return 2; }} }}
+    }}
+    match by_integer(1) {{
+        Result.Ok(_) => return 3,
+        Result.Err(e) => {{ if e != 7 {{ return 4; }} }}
+    }}
+    const answer = match by_variant(true) {{
+        Result.Ok(n) => n,
+        Result.Err(_) => return 5,
+    }};
+    return match by_integer(0) {{
+        Result.Ok(n) => if n == answer {{ n }} else {{ 6 }},
+        Result.Err(_) => 7,
+    }};
+}}
+"
+        ));
+        let build = workspace.build_program(&source);
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(workspace.run_exe().code(), Some(42));
+    }
+}
+
+#[test]
+fn match_propagation_preserves_pending_operands_on_the_same_path() {
+    let workspace = Workspace::new("zeo-programs");
+    for expression in [
+        "use_both(move outer, try fallible())",
+        "use_both(move outer, match 0 { _ => { const ready = 1; try fallible() + ready } })",
+        "use_both(move outer, match Option.Some(0) { Option.Some(n) => n, Option.None => try fallible() })",
+        "use_both(move outer, match try fallible() { _ => 0 })",
+        "use_both(match 0 { _ => move outer }, try fallible())",
+    ] {
+        let source = workspace.source(&format!(
+            r"
+use intrinsic;
+resource struct Handle {{ id: i32 }}
+fn fallible() -> Result<i32, i32> {{ return Result.Err(7); }}
+fn use_both(x: Handle, n: i32) -> Result<i32, i32> {{
+    unsafe {{ intrinsic.ownership.assume_released(move x); }}
+    return Result.Ok(n);
+}}
+fn bad() -> Result<i32, i32> {{
+    const outer = Handle {{ id: 42 }};
+    return {expression};
+}}
+fn main() -> i32 {{ return 0; }}
+"
+        ));
+        let check = common::zeo_bin()
+            .arg("check")
+            .arg(&source)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            !check.status.success()
+                && stderr.contains("resource temporary would be lost on propagation")
+                && stderr.contains("E0302")
+                && stderr.contains(expression),
+            "{expression}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn match_exit_rejects_pending_values_abandoned_by_returns() {
+    let workspace = Workspace::new("zeo-programs");
+    for (take, first_operand, exit, diagnostic) in [
+        (
+            "take",
+            "match acquire() { Result.Ok(h) => move h, Result.Err(e) => return Result.Err(e), }",
+            "return Result.Err(19);",
+            "resource temporary would be lost on return",
+        ),
+        (
+            "take",
+            "match acquire() { Result.Ok(h) => move h, Result.Err(e) => return Result.Err(e), }",
+            "tail return fail();",
+            "resource temporary would be lost on return",
+        ),
+        (
+            "take_result",
+            "fail()",
+            "return Result.Err(19);",
+            "unhandled Result temporary on return",
+        ),
+    ] {
+        let source = workspace.source(&format!(
+            r"
+use intrinsic;
+resource struct Handle {{ id: i32 }}
+fn acquire() -> Result<Handle, i32> {{ return Result.Ok(Handle {{ id: 42 }}); }}
+fn fail() -> Result<i32, i32> {{ return Result.Err(19); }}
+fn take(h: Handle, n: i32) -> Result<i32, i32> {{
+    unsafe {{ intrinsic.ownership.assume_released(move h); }}
+    return Result.Ok(n);
+}}
+fn take_result(value: Result<i32, i32>, n: i32) -> Result<i32, i32> {{
+    _ = value;
+    return Result.Ok(n);
+}}
+fn main() -> i32 {{ _ = witness(); return 0; }}
+fn witness() -> Result<i32, i32> {{
+    return {take}(
+        {first_operand},
+        match fail() {{ Result.Err(_) => {{ {exit} }} Result.Ok(n) => n, }},
+    );
+}}
+"
+        ));
+        let check = common::zeo_bin()
+            .arg("check")
+            .arg(&source)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            !check.status.success()
+                && stderr.contains(diagnostic)
+                && stderr.contains("E0302")
+                && stderr.contains(first_operand),
+            "{exit}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn match_exit_rejects_pending_values_abandoned_by_loop_jumps() {
+    let workspace = Workspace::new("zeo-programs");
+    for (loop_header, jump, keyword) in [
+        ("while true", "break 'outer;", "break"),
+        ("for _i in 0..1", "continue 'outer;", "continue"),
+    ] {
+        let source = workspace.source(&format!(
+            r"
+use intrinsic;
+resource struct Handle {{ id: i32 }}
+fn take(h: Handle, n: i32) -> i32 {{
+    unsafe {{ intrinsic.ownership.assume_released(move h); }}
+    return n;
+}}
+fn main() -> i32 {{
+    'outer: {loop_header} {{
+        _ = take(Handle {{ id: 42 }}, match 0 {{
+            _ => {{
+                while true {{ {jump} }}
+                0
+            }}
+        }});
+        break;
+    }}
+    return 0;
+}}
+"
+        ));
+        let check = common::zeo_bin()
+            .arg("check")
+            .arg(&source)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            !check.status.success()
+                && stderr.contains(&format!("resource temporary would be lost on {keyword}"))
+                && stderr.contains("E0302")
+                && stderr.contains("Handle { id: 42 }"),
+            "{jump}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn match_exit_allows_returned_values_and_loop_local_jumps() {
+    let workspace = Workspace::new("zeo-programs");
+    let program = r"
+use intrinsic;
+resource struct Handle { id: i32 }
+fn make(id: i32) -> Handle { return Handle { id: id }; }
+fn by_return(h: Handle) -> Handle {
+    return match h.id { 42 => return move h, _ => move h, };
+}
+fn by_tail_return() -> Handle { tail return make(42); }
+fn take(h: Handle, n: i32) -> i32 {
+    const id = h.id;
+    unsafe { intrinsic.ownership.assume_released(move h); }
+    return id + n;
+}
+fn identity(n: i32) -> i32 { return n; }
+fn pair(a: i32, b: i32) -> i32 { return a + b; }
+fn main() -> i32 {
+    const total = take(by_return(by_tail_return()), match 0 {
+        _ => {
+            'local: for _i in 0..2 { continue 'local; }
+            TEST_LOOP
+            0
+        }
+    });
+    return total;
+}
+";
+    for loop_source in [
+        "while true { return match 0 { _ => break }; }",
+        "'inside: for _i in 0..1 { comptime if true { break 'inside; } return identity(99); }",
+        "'inside: for _i in 0..1 { comptime if true { continue 'inside; } tail return identity(99); }",
+        "'inside: for _i in 0..1 { return identity(match 0 { _ => break 'inside }); }",
+        "'inside: for _i in 0..1 { return identity(match 0 { _ => continue 'inside }); }",
+        "'inside: for _i in 0..1 { tail return identity(match 0 { _ => break 'inside }); }",
+        "'inside: for _i in 0..1 { return pair(match 0 { _ => break 'inside }, match 0 { _ => return 99 }); }",
+        "'inside: for _i in 0..1 { pair(match identity(match 0 { _ => break 'inside }) { _ => 2 }, match 0 { _ => return 99 }); }",
+        "'inside: for _i in 0..1 { match identity(match 0 { _ => break 'inside }) { _ => return 99, } }",
+        "'inside: for _i in 0..1 { _ = make(match 0 { _ => break 'inside }); }",
+    ] {
+        let source = workspace.source(&program.replace("TEST_LOOP", loop_source));
+        let emitted_source = workspace.join("output.c");
+        let emit = common::zeo_bin()
+            .arg("emit-c")
+            .arg(&source)
+            .arg("-o")
+            .arg(&emitted_source)
+            .output()
+            .unwrap();
+        assert!(
+            emit.status.success(),
+            "{loop_source}: {}",
+            String::from_utf8_lossy(&emit.stderr)
+        );
+        let c = std::fs::read_to_string(emitted_source).unwrap();
+        assert!(
+            !c.lines().any(|line| line.trim() == "return ;"),
+            "{loop_source}: an operand that exits the loop must not emit a valueless C return"
+        );
+        let build = workspace.build_program(&source);
+        assert!(
+            build.status.success(),
+            "{loop_source}: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(workspace.run_exe().code(), Some(42), "{loop_source}");
+    }
+}
+
+#[test]
+fn match_exit_checks_reachable_call_operands_and_unreachable_argument_types() {
+    let workspace = Workspace::new("zeo-programs");
+    for (arguments, diagnostic_code, diagnostic) in [
+        (
+            "match 0 { _ => return 99 }, match 0 { _ => break 'inside }",
+            "E0302",
+            "resource temporary would be lost on return",
+        ),
+        (
+            "match n { 0 => break 'inside, _ => n }, match 0 { _ => return 99 }",
+            "E0302",
+            "resource temporary would be lost on return",
+        ),
+        (
+            "match 0 { _ => break 'inside }, false",
+            "E0301",
+            "expected i32, found bool",
+        ),
+        (
+            "match pair(0, match 0 { _ => break 'inside }) { _ => false }, 0",
+            "E0301",
+            "expected i32, found bool",
+        ),
+    ] {
+        let source = workspace.source(&format!(
+            r"
+use intrinsic;
+resource struct Handle {{ id: i32 }}
+fn take(h: Handle, n: i32) -> i32 {{
+    unsafe {{ intrinsic.ownership.assume_released(move h); }}
+    return n;
+}}
+fn pair(a: i32, b: i32) -> i32 {{ return a + b; }}
+fn witness(n: i32) -> i32 {{
+    return take(Handle {{ id: 42 }}, match 0 {{
+        _ => {{
+            'inside: for _i in 0..1 {{ return pair({arguments}); }}
+            42
+        }}
+    }});
+}}
+fn main() -> i32 {{ return witness(0); }}
+"
+        ));
+        let check = common::zeo_bin()
+            .arg("check")
+            .arg(&source)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&check.stderr);
+        assert!(
+            !check.status.success()
+                && stderr.contains(diagnostic_code)
+                && stderr.contains(diagnostic),
+            "{arguments}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn match_exit_discards_loop_edges_from_unreachable_call_operands() {
+    let workspace = Workspace::new("zeo-programs");
+    workspace.run_program(
+        r"
+use intrinsic;
+resource struct Handle { id: i32 }
+fn release(h: Handle) -> i32 {
+    const id = h.id;
+    unsafe { intrinsic.ownership.assume_released(move h); }
+    return id;
+}
+fn pair(a: i32, b: i32) -> i32 { return a + b; }
+fn main() -> i32 {
+    const h = Handle { id: 42 };
+    'inside: for _i in 0..1 {
+        return pair(
+            match 0 { _ => break 'inside },
+            match 0 { _ => { _ = release(move h); break 'inside; } },
+        );
+    }
+    return release(move h);
+}
+",
+    );
+    workspace.run_program(
+        r"
+fn pair(a: i32, b: i32) -> i32 { return a + b; }
+fn main() -> i32 {
+    var value = 41;
+    const read = &value;
+    'inside: for _i in 0..1 {
+        return pair(match 0 { _ => { value = 42; break 'inside; } }, *read);
+    }
+    return value;
+}
+",
+    );
+}
+
+#[test]
+fn match_exit_discarded_operand_keeps_no_unreachable_borrow_live() {
+    let workspace = Workspace::new("zeo-programs");
+    workspace.run_program(
+        r"
+fn identity(n: i32) -> i32 { return n; }
+fn pair(a: i32, b: i32) -> i32 { return a + b; }
+fn main() -> i32 {
+    var value = 41;
+    const read = &value;
+    value = 42;
+    'inside: for _i in 0..1 {
+        return pair(match 0 { _ => { _ = identity(match 0 { _ => break 'inside }); } }, *read);
+    }
+    return value;
+}
+",
+    );
+}
+
+#[test]
+fn match_exit_diverging_subject_leaves_no_branch_result_to_store() {
+    let workspace = Workspace::new("zeo-programs");
+    for value in [
+        "if i == 0 { match identity(match 0 { _ => break 'inside }) { _ => 2 } } else { 99 }",
+        "match i { 0 => match identity(match 0 { _ => break 'inside }) { _ => 2 }, _ => 99, }",
+    ] {
+        workspace.run_program(&format!(
+            r"
+fn identity(n: i32) -> i32 {{ return n; }}
+fn main() -> i32 {{
+    'inside: for i in 0..1 {{ return {value}; }}
+    return 42;
+}}
+"
+        ));
+    }
+}
+
+#[test]
 fn matches_variant_guards_copies_and_loop_exits() {
     let workspace = Workspace::new("zeo-programs");
     let source = workspace.source(

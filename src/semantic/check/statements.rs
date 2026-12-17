@@ -3,6 +3,7 @@ use super::{
     Arm, Binding, Checker, Diagnostic, ExprBlock, Expression, ExpressionKind, HashMap, Integer,
     Loop, Result, ReturnMode, S, Statement, Token, Type, borrow, flow, liveness, places, syntax,
 };
+use std::collections::BTreeSet;
 
 use super::comptime_values::ComptimeEval;
 
@@ -196,6 +197,10 @@ impl Checker<'_> {
         tail: Option<&syntax::Expression>,
         expected: Option<Type>,
     ) -> Result<(ExprBlock, bool)> {
+        // Earlier operands of an enclosing expression stay pending across this
+        // block. Each statement and the block's tail consume their own values.
+        let pending_depth = self.pending_values.len();
+        let enclosing_unreachable = self.checking_unreachable;
         self.cleanups.push(Vec::new());
         let mut checked = Vec::new();
         let mut returns = false;
@@ -215,6 +220,7 @@ impl Checker<'_> {
         let boundaries =
             liveness::boundaries(liveness, statements, &after_statements, &loop_frames);
         for (index, statement) in statements.iter().enumerate() {
+            self.checking_unreachable = enclosing_unreachable || returns;
             self.live_names.clone_from(&boundaries[index + 1]);
             self.activate_borrows(&boundaries[index]);
             let mut exits = false;
@@ -281,7 +287,6 @@ impl Checker<'_> {
                     };
                     let value_span = value.span();
                     let value = self.expression_with(value, expected)?;
-                    self.pending_values.clear();
                     self.temporary_loans.clear();
                     if value.ty == Type::Void {
                         return Err(Diagnostic::new(
@@ -334,11 +339,17 @@ impl Checker<'_> {
                     )
                     .map_err(|e| e.local(self.result_offset, "return type declared here"))?;
                     exits = true;
-                    self.pending_values.clear();
+                    self.pending_values.truncate(pending_depth);
                     self.temporary_loans.clear();
-                    if let Some(value) = &value { self.check_return_borrow(value, token.offset)?; }
-                    let cleanup = self.return_cleanup(token.offset, value.as_ref())?;
-                    Statement::Return { value, cleanup, mode: ReturnMode::Ordinary }
+                    match value {
+                        Some(value) if value.diverges() => Statement::Expression(value),
+                        value => {
+                            self.check_pending_jump(0, "return")?;
+                            if let Some(value) = &value { self.check_return_borrow(value, token.offset)?; }
+                            let cleanup = self.return_cleanup(token.offset, value.as_ref())?;
+                            Statement::Return { value, cleanup, mode: ReturnMode::Ordinary }
+                        }
+                    }
                 }
                 S::TailReturn(token, value) => {
                     if self.in_deferred { return Err(Diagnostic::new(token.offset, "deferred code cannot return from the enclosing function")); }
@@ -359,22 +370,27 @@ impl Checker<'_> {
                     self.require(checked.ty, self.result, value_span)
                         .map_err(|e| e.local(self.result_offset, "return type declared here"))?;
                     exits = true;
-                    self.pending_values.clear();
+                    self.pending_values.truncate(pending_depth);
                     self.temporary_loans.clear();
-                    self.check_return_borrow(&checked, token.offset)?;
-                    let cleanup = self.return_cleanup(token.offset, Some(&checked))?;
-                    if !cleanup.normal.is_empty() || !cleanup.error.is_empty() {
-                        return Err(Diagnostic::new(
-                            token.offset,
-                            "tail return cannot be used with deferred cleanup or local resource drops",
-                        ));
-                    }
-                    let mode = if arguments.iter().all(|argument| self.tail_argument_outlives_frame(argument)) {
-                        ReturnMode::Tail
+                    if checked.diverges() {
+                        Statement::Expression(checked)
                     } else {
-                        ReturnMode::TailKeepFrame
-                    };
-                    Statement::Return { value: Some(checked), cleanup, mode }
+                        self.check_pending_jump(0, "return")?;
+                        self.check_return_borrow(&checked, token.offset)?;
+                        let cleanup = self.return_cleanup(token.offset, Some(&checked))?;
+                        if !cleanup.normal.is_empty() || !cleanup.error.is_empty() {
+                            return Err(Diagnostic::new(
+                                token.offset,
+                                "tail return cannot be used with deferred cleanup or local resource drops",
+                            ));
+                        }
+                        let mode = if arguments.iter().all(|argument| self.tail_argument_outlives_frame(argument)) {
+                            ReturnMode::Tail
+                        } else {
+                            ReturnMode::TailKeepFrame
+                        };
+                        Statement::Return { value: Some(checked), cleanup, mode }
+                    }
                 }
                 S::If {
                     comptime,
@@ -436,6 +452,7 @@ impl Checker<'_> {
                         locals: self.next_local,
                         cleanup_depth: self.cleanups.len(),
                         scope_depth: self.scopes.len(),
+                        pending_depth,
                         entry: before_condition.clone(),
                         breaks: Vec::new(),
                         before_borrowed: entry_borrowed,
@@ -559,6 +576,7 @@ impl Checker<'_> {
                         locals: self.next_local,
                         cleanup_depth: self.cleanups.len(),
                         scope_depth: self.scopes.len(),
+                        pending_depth,
                         entry: before.clone(),
                         breaks: Vec::new(),
                         before_borrowed: entry_borrowed,
@@ -639,9 +657,14 @@ impl Checker<'_> {
                     exits = true;
                     let depth = self.loops[target_idx].cleanup_depth;
                     let scope_depth = self.loops[target_idx].scope_depth;
+                    let is_break = matches!(statement, S::Break(..));
+                    // Only operands begun inside the target loop are abandoned.
+                    self.check_pending_jump(
+                        self.loops[target_idx].pending_depth,
+                        if is_break { "break" } else { "continue" },
+                    )?;
                     let mut cleanup = self.exit_cleanup(depth, false)?;
                     self.check_exit_obligations(scope_depth)?;
-                    let is_break = matches!(statement, S::Break(..));
                     if is_break {
                         self.check_loop_break_borrows(target_idx, token.offset)?;
                         let borrowed = self.borrowed.clone();
@@ -673,11 +696,15 @@ impl Checker<'_> {
                     let (checked, result, _, match_exits) =
                         self.check_match(*dispatch, value, arms, None, true)?;
                     exits = match_exits;
-                    Statement::Match {
-                        dispatch: *dispatch,
-                        diverges: match_exits,
-                        value: checked,
-                        arms: result,
+                    if checked.diverges() {
+                        Statement::Expression(checked)
+                    } else {
+                        Statement::Match {
+                            dispatch: *dispatch,
+                            diverges: match_exits,
+                            value: checked,
+                            arms: result,
+                        }
                     }
                 }
                 S::Expression(value) => {
@@ -691,6 +718,7 @@ impl Checker<'_> {
                     Statement::Expression(checked)
                 }
             });
+            self.pending_values.truncate(pending_depth);
             self.temporary_loans.clear();
             if let Some(lengths) = ignored_breaks {
                 for (frame, (breaks, break_borrowed, continue_borrowed)) in
@@ -708,9 +736,11 @@ impl Checker<'_> {
         }
         let mut checked_tail = None;
         if let Some(tail) = tail {
+            self.checking_unreachable = enclosing_unreachable || returns;
             self.live_names = continuation.clone();
             self.activate_borrows(&after_statements);
             let checked = self.expression_with(tail, expected)?;
+            self.pending_values.truncate(pending_depth);
             self.temporary_loans.clear();
             if !returns {
                 if checked.diverges() {
@@ -725,6 +755,7 @@ impl Checker<'_> {
         if let Some(state) = exit_state {
             self.flow = state;
         }
+        self.checking_unreachable = enclosing_unreachable;
         self.live_names = continuation;
         self.activate_borrows(&self.live_names.clone());
         let cleanup = self.finish_cleanup(returns)?;
@@ -738,6 +769,46 @@ impl Checker<'_> {
         ))
     }
 
+    fn check_pending_jump(&self, retained: usize, jump: &str) -> Result<()> {
+        if !self.checking_unreachable
+            && let Some(&(ty, offset)) = self.pending_values.get(retained)
+        {
+            let message = if self.types.owns_resources(ty) {
+                format!("resource temporary would be lost on {jump}; finish its transfer first")
+            } else {
+                format!("unhandled Result temporary on {jump}; bind and handle it first")
+            };
+            return Err(Diagnostic::new(offset, message));
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_unreachable<T>(
+        &mut self,
+        check: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        // Validate syntax without adding its moves, loans, or jumps to the
+        // state established by the evaluated code.
+        let flow = self.flow.clone();
+        let borrowed = self.borrowed.clone();
+        let active_bindings = self.active_bindings.clone();
+        let loops = self.loops.clone();
+        let pending_values = std::mem::take(&mut self.pending_values);
+        let temporary_loans = std::mem::take(&mut self.temporary_loans);
+        let protected_loans = std::mem::take(&mut self.protected_loans);
+        let checking_unreachable = std::mem::replace(&mut self.checking_unreachable, true);
+        let result = check(self);
+        self.flow = flow;
+        self.borrowed = borrowed;
+        self.active_bindings = active_bindings;
+        self.loops = loops;
+        self.pending_values = pending_values;
+        self.temporary_loans = temporary_loans;
+        self.protected_loans = protected_loans;
+        self.checking_unreachable = checking_unreachable;
+        result
+    }
+
     pub(super) fn check_match(
         &mut self,
         dispatch: bool,
@@ -747,13 +818,41 @@ impl Checker<'_> {
         statement_mode: bool,
     ) -> Result<(Expression, Vec<Arm>, Option<Type>, bool)> {
         let match_bindings = self.active_bindings.clone();
+        let pending_depth = self.pending_values.len();
         let checked = self.expression(value)?;
         self.capture_match_completion(value, arms, checked.ty);
-        self.pending_values.clear();
+        self.pending_values.truncate(pending_depth);
         self.temporary_loans.clear();
+        let check_arms = |checker: &mut Self| {
+            checker.check_match_arms(
+                (&value.token, &checked),
+                arms,
+                expected,
+                dispatch,
+                statement_mode,
+                &match_bindings,
+            )
+        };
+        if checked.diverges() {
+            let (_, result_ty, _) = self.check_unreachable(check_arms)?;
+            return Ok((checked, Vec::new(), result_ty, true));
+        }
+        let (arms, result_ty, diverges) = check_arms(self)?;
+        Ok((checked, arms, result_ty, diverges))
+    }
+
+    fn check_match_arms(
+        &mut self,
+        (token, checked): (&Token, &Expression),
+        arms: &[syntax::Arm],
+        expected: Option<Type>,
+        dispatch: bool,
+        statement_mode: bool,
+        match_bindings: &BTreeSet<usize>,
+    ) -> Result<(Vec<Arm>, Option<Type>, bool)> {
         if dispatch && arms.iter().any(|arm| arm.guard.is_some()) {
             return Err(Diagnostic::new(
-                value.token.offset,
+                token.offset,
                 "dispatch match arms cannot have guards",
             ));
         }
@@ -773,7 +872,7 @@ impl Checker<'_> {
         if let Type::Integer(int) = checked.ty {
             if dispatch && int.bits > 64 {
                 return Err(Diagnostic::new(
-                    value.token.offset,
+                    token.offset,
                     "dispatch match requires an enum or integer type up to 64 bits",
                 ));
             }
@@ -953,10 +1052,10 @@ impl Checker<'_> {
             }
             if !wildcard_covered {
                 return Err(Diagnostic::new(
-                    value.token.offset,
+                    token.offset,
                     "non-exhaustive integer match: add an unguarded '_' fallback",
                 )
-                .end(value.token.end));
+                .end(token.end));
             }
         } else {
             if self.types.owns_resources(checked.ty)
@@ -965,11 +1064,11 @@ impl Checker<'_> {
                     .any(|arm| arm.guard.is_some() || arm.name.text == "_")
             {
                 return Err(Diagnostic::new(
-                    value.token.offset,
+                    token.offset,
                     "owning match must handle every variant without guards or discarding fallback",
                 ));
             }
-            let variants = self.types.variants(checked.ty, &value.token)?.len();
+            let variants = self.types.variants(checked.ty, token)?.len();
             let mut covered = vec![false; variants];
             for arm in arms {
                 if arm.integer.is_some() {
@@ -1015,7 +1114,7 @@ impl Checker<'_> {
                     for (id, field, ty) in &bindings {
                         if self.types.carries_borrow(*ty) {
                             let payload_loan = self
-                                .variant_field_loan(&checked, tag, *field, *ty)
+                                .variant_field_loan(checked, tag, *field, *ty)
                                 .unwrap_or_else(|| self.empty_payload_loan(*ty));
                             self.borrowed.insert(*id, payload_loan);
                         }
@@ -1129,10 +1228,10 @@ impl Checker<'_> {
             }
             if covered.iter().any(|c| !c) {
                 return Err(Diagnostic::new(
-                    value.token.offset,
+                    token.offset,
                     "non-exhaustive match: cover every variant or add an unguarded fallback",
                 )
-                .end(value.token.end));
+                .end(token.end));
             }
         }
 
@@ -1143,7 +1242,7 @@ impl Checker<'_> {
         } else {
             self.merge_borrowed(&after_borrowed);
         }
-        Ok((checked, result, result_ty, diverges))
+        Ok((result, result_ty, diverges))
     }
 
     pub(super) fn require(

@@ -1,6 +1,6 @@
 use super::{
     Checker, Diagnostic, E, Expression, ExpressionKind, Integer, Mode, Number, Result, Rounding,
-    Token, Type, syntax,
+    Token, Type, declarations::Signature, syntax,
 };
 
 impl Checker<'_> {
@@ -307,7 +307,7 @@ impl Checker<'_> {
         Ok(None)
     }
 
-    pub(super) fn call_argument(
+    fn call_argument(
         &mut self,
         argument: &syntax::Expression,
         expected: Type,
@@ -334,6 +334,68 @@ impl Checker<'_> {
             return Ok(checked);
         }
         self.expression_with(argument, Some(expected))
+    }
+
+    pub(super) fn call_arguments(
+        &mut self,
+        arguments: &[syntax::Expression],
+        parameters: &[Type],
+        callee: Option<&Expression>,
+        signature: Option<&Signature>,
+    ) -> Result<Vec<Expression>> {
+        let mut operands = arguments.iter().zip(parameters.iter().copied()).enumerate();
+        let mut checked = Vec::with_capacity(arguments.len());
+        if !callee.is_some_and(Expression::diverges) {
+            for (index, (argument, ty)) in operands.by_ref() {
+                let value = self.check_call_argument(argument, ty, signature, index)?;
+                // Task construction has separate lowering from an eager call.
+                let diverges =
+                    value.diverges() && signature.is_none_or(|signature| signature.task.is_none());
+                checked.push(value);
+                if diverges {
+                    break;
+                }
+            }
+        }
+        if operands.len() != 0 {
+            self.check_unreachable_call_arguments(operands, signature)?;
+        }
+        Ok(checked)
+    }
+
+    fn check_call_argument(
+        &mut self,
+        argument: &syntax::Expression,
+        ty: Type,
+        signature: Option<&Signature>,
+        index: usize,
+    ) -> Result<Expression> {
+        let value = self.call_argument(argument, ty)?;
+        self.require(value.ty, ty, argument.span()).map_err(|e| {
+            if let Some(signature) = signature {
+                e.related(self.project.sources[signature.file].label(
+                    signature.parameter_offsets[index],
+                    "parameter type declared here",
+                ))
+            } else {
+                e
+            }
+        })?;
+        Ok(value)
+    }
+
+    fn check_unreachable_call_arguments<'s>(
+        &mut self,
+        mut operands: impl Iterator<Item = (usize, (&'s syntax::Expression, Type))>,
+        signature: Option<&Signature>,
+    ) -> Result<()> {
+        self.check_unreachable(|checker| {
+            operands.try_for_each(|(index, (argument, ty))| {
+                checker
+                    .check_call_argument(argument, ty, signature, index)
+                    .map(|_| ())
+            })
+        })
     }
 
     pub(super) fn function_call(
@@ -373,12 +435,8 @@ impl Checker<'_> {
                     )
                     .code("E0302"));
                 }
-                let mut checked = Vec::new();
-                for (argument, &ty) in arguments.iter().zip(&parameters) {
-                    let value = self.call_argument(argument, ty)?;
-                    self.require(value.ty, ty, argument.span())?;
-                    checked.push(value);
-                }
+                let checked =
+                    self.call_arguments(arguments, &parameters, Some(&callee_expr), None)?;
                 return Ok(Expression {
                     ty: result,
                     kind: ExpressionKind::CallbackCall {
@@ -461,17 +519,8 @@ impl Checker<'_> {
                     .label(signature.offset, "function declared here"),
             ));
         }
-        let mut checked = Vec::new();
-        for (index, (argument, &ty)) in arguments.iter().zip(&signature.parameters).enumerate() {
-            let value = self.call_argument(argument, ty)?;
-            self.require(value.ty, ty, argument.span()).map_err(|e| {
-                e.related(self.project.sources[signature.file].label(
-                    signature.parameter_offsets[index],
-                    "parameter type declared here",
-                ))
-            })?;
-            checked.push(value);
-        }
+        let checked =
+            self.call_arguments(arguments, &signature.parameters, None, Some(signature))?;
         if let Some(task) = signature.task {
             return Ok(self.task_value(task, signature.id, checked));
         }

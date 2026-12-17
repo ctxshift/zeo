@@ -74,6 +74,7 @@ struct Place {
     borrowed: Option<borrow::Loan>,
 }
 
+#[derive(Clone)]
 struct Loop {
     id: usize,
     label: Option<String>,
@@ -83,6 +84,7 @@ struct Loop {
     locals: usize,
     cleanup_depth: usize,
     scope_depth: usize,
+    pending_depth: usize,
     entry: flow::State,
     breaks: Vec<flow::State>,
     before_borrowed: HashMap<usize, borrow::Loan>,
@@ -139,6 +141,7 @@ struct Checker<'a> {
     deferred_binding_start: Option<usize>,
     deferred_loan_start: Option<usize>,
     pending_values: Vec<(Type, usize)>,
+    checking_unreachable: bool,
     unsafe_depth: usize,
     deferred_moves: Vec<ownership::Move>,
     lifetimes: lifetimes::Contract,

@@ -281,7 +281,9 @@ impl Checker<'_> {
                 if self.types.contains_result(inner.ty) || self.types.owns_resources(inner.ty) {
                     self.pending_values.pop();
                 }
-                if let Some((ty, offset)) = self.pending_values.first() {
+                if !self.checking_unreachable
+                    && let Some((ty, offset)) = self.pending_values.first()
+                {
                     return Err(Diagnostic::new(
                         *offset,
                         if self.types.owns_resources(*ty) {
@@ -809,7 +811,7 @@ impl Checker<'_> {
                     && self.lookup(&target.token).is_none()
                 {
                     let value = self.expression(value)?;
-                    if self.types.owns_resources(value.ty) {
+                    if !value.diverges() && self.types.owns_resources(value.ty) {
                         return Err(Diagnostic::new(
                             offset,
                             "cannot discard a resource owner; release, transfer, or explicitly leak it",

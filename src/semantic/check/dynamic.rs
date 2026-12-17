@@ -93,12 +93,7 @@ impl Checker<'_> {
         if let Some(loan) = self.reference_origin(&view) {
             self.temporary_loans.push(loan);
         }
-        let mut checked = Vec::new();
-        for (argument, ty) in arguments.iter().zip(&method.parameters) {
-            let value = self.call_argument(argument, *ty)?;
-            self.require(value.ty, *ty, argument.span())?;
-            checked.push(value);
-        }
+        let checked = self.call_arguments(arguments, &method.parameters, Some(&view), None)?;
         let call = Expression {
             ty: method.result,
             kind: ExpressionKind::DynamicCall {

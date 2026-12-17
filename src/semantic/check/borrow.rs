@@ -529,6 +529,7 @@ impl Checker<'_> {
     pub(super) fn reference_value(&mut self, expression: Expression) -> Result<Expression> {
         if !self.types.carries_borrow(expression.ty)
             || matches!(expression.kind, ExpressionKind::Reference(_, _))
+            || expression.diverges()
         {
             return Ok(expression);
         }

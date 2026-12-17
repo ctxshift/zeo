@@ -452,6 +452,9 @@ impl<'a> Emitter<'a> {
         target: Option<&str>,
     ) {
         let subject = self.expression(value);
+        if value.diverges() {
+            return;
+        }
         let subject = self.temporary(value.ty, &subject);
         let matched = self.temporary(Type::Bool, "false");
         for arm in arms {
@@ -479,16 +482,7 @@ impl<'a> Emitter<'a> {
                 self.line(&format!("if ({guard}) {{"));
             }
             self.line(&format!("{matched} = true;"));
-            self.statements(&arm.body);
-            if let Some(tail) = &arm.tail {
-                let v = self.expression(tail);
-                if let Some(res) = target {
-                    self.line(&format!("{res} = {v};"));
-                } else if !v.is_empty() {
-                    self.line(&format!("(void)({v});"));
-                }
-            }
-            self.statements(&arm.cleanup);
+            self.emit_value_block(&arm.body, arm.tail.as_deref(), &arm.cleanup, target);
             if arm.guard.is_some() {
                 self.line("}");
             }
@@ -501,16 +495,35 @@ impl<'a> Emitter<'a> {
         block: &crate::check::ExprBlock,
         target: Option<&str>,
     ) {
-        self.statements(&block.statements);
-        if let Some(tail) = &block.tail {
+        self.emit_value_block(
+            &block.statements,
+            block.tail.as_deref(),
+            &block.cleanup,
+            target,
+        );
+    }
+
+    fn emit_value_block(
+        &mut self,
+        statements: &[S],
+        tail: Option<&Expression>,
+        cleanup: &[S],
+        target: Option<&str>,
+    ) {
+        self.statements(statements);
+        if let Some(tail) = tail {
             let v = self.expression(tail);
+            if tail.diverges() {
+                self.unreachable();
+                return;
+            }
             if let Some(res) = target {
                 self.line(&format!("{res} = {v};"));
             } else if !v.is_empty() {
                 self.line(&format!("(void)({v});"));
             }
         }
-        self.statements(&block.cleanup);
+        self.statements(cleanup);
     }
 
     fn emit_preamble_hoisted(&mut self, preamble: &[S]) {

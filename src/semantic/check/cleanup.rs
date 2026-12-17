@@ -22,6 +22,9 @@ impl Checker<'_> {
         self.deferred_binding_start.is_some_and(|start| id >= start)
     }
     pub(super) fn check_loop_obligations(&self, index: usize) -> Result<()> {
+        if self.checking_unreachable {
+            return Ok(());
+        }
         let frame = &self.loops[index];
         if let Some(binding) = self
             .scopes
@@ -78,6 +81,9 @@ impl Checker<'_> {
     }
 
     pub(super) fn check_exit_obligations(&self, depth: usize) -> Result<()> {
+        if self.checking_unreachable {
+            return Ok(());
+        }
         if let Some((name, binding)) = self.scopes[depth..]
             .iter()
             .flat_map(|scope| scope.iter())
@@ -219,6 +225,9 @@ impl Checker<'_> {
     }
 
     pub(super) fn exit_cleanup(&mut self, depth: usize, error: bool) -> Result<Vec<Statement>> {
+        if self.checking_unreachable {
+            return Ok(Vec::new());
+        }
         let pending: Vec<_> = self.cleanups[depth..]
             .iter()
             .enumerate()
