@@ -1,4 +1,5 @@
 use super::{E, Emitter, Expression, Type, c_type};
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 fn octal_escape(bytes: &[u8]) -> String {
@@ -22,6 +23,53 @@ impl PlaceAccess {
 }
 
 impl Emitter<'_> {
+    pub(super) fn panic_site(&self, offset: Option<usize>) -> Cow<'static, str> {
+        if self.report_panic_source
+            && let (Some(mapping), Some(offset)) = (self.source_mapping, offset)
+            && let Some(path) = mapping.panic_path()
+        {
+            return Cow::Owned(format!("\"{path}\", {}", mapping.line(offset)));
+        }
+        Cow::Borrowed("NULL, 0")
+    }
+
+    pub(super) fn panic_if(&mut self, condition: &str, message: &str, offset: Option<usize>) {
+        let site = self.panic_site(offset);
+        self.line(&format!(
+            "if ({condition}) zeo_runtime_panic(\"Zeo panic: {message}\\n\", {site});"
+        ));
+    }
+
+    fn array_bounds_check(
+        &mut self,
+        value: &str,
+        integer: crate::arithmetic::integer::Integer,
+        site: &crate::check::ArrayIndex,
+    ) {
+        if !self.runtime_checks {
+            return;
+        }
+        let length = site.length;
+        let invalid = if integer.bits > 64 {
+            format!("{value}.hi != 0 || {value}.lo >= UINT64_C({length})")
+        } else {
+            format!("(uint64_t){value} >= UINT64_C({length})")
+        };
+        if let Some(mapping) = self.source_mapping {
+            self.output.push_str(&mapping.directive(site.offset));
+        }
+        let location = self.panic_site(Some(site.offset));
+        writeln!(
+            self.output,
+            "if ({invalid}) zeo_bounds_failure({location});"
+        )
+        .expect("writing to a string cannot fail");
+        if self.source_mapping.is_some() && self.mapping.is_empty() {
+            // Async scaffolding has no default source directive to restore.
+            self.output.push_str(super::GENERATED_LINE);
+        }
+    }
+
     fn packed_projection(&self, expression: &Expression) -> bool {
         match &expression.kind {
             E::Field(base, _) => {
@@ -77,28 +125,21 @@ impl Emitter<'_> {
                     )
                 }
             }
-            E::Index(base, index, length) => {
+            E::Index(base, index, site) => {
                 let base_ptr = self.packed_byte_address(base, access);
                 let value = self.expression(index);
                 let value = self.temporary(index.ty, &value);
                 let Type::Integer(integer) = index.ty else {
                     unreachable!()
                 };
-                if self.runtime_checks {
-                    let invalid = if integer.bits > 64 {
-                        format!("{value}.hi != 0 || {value}.lo >= UINT64_C({length})")
-                    } else {
-                        format!("(uint64_t){value} >= UINT64_C({length})")
-                    };
-                    self.line(&format!("if ({invalid}) zeo_bounds_failure();"));
-                }
+                self.array_bounds_check(&value, integer, site);
                 let value = if integer.bits > 64 {
                     format!("{value}.lo")
                 } else {
                     value
                 };
                 let element_c = c_type(expression.ty);
-                if *length == 0 {
+                if site.length == 0 {
                     self.temporary_c(
                         ptr_type,
                         &format!("{base_ptr} + ((uintptr_t){value}) * sizeof({element_c})"),
@@ -134,7 +175,9 @@ impl Emitter<'_> {
                 String::new()
             }
             E::Interior(op, args) => self.interior_operation(*op, args, expression.ty),
-            E::Sync(op, args) => self.sync_operation(*op, args, expression.ty),
+            E::Sync(op, args) => {
+                self.sync_operation(*op, args, expression.ty, expression.source_offset)
+            }
             E::HostOs(op, args) => self.host_os_operation(*op, args, expression.ty),
             E::Net(op, args) => self.net_operation(*op, args, expression.ty),
             E::Cpu(op, args, _) => self.cpu_operation(*op, args, expression.ty),
@@ -272,9 +315,11 @@ impl Emitter<'_> {
                     let value = self.expression(argument);
                     values.push(self.temporary(argument.ty, &value));
                 }
-                self.line(&format!(
-                    "if ({callee_temp} == NULL) zeo_null_callback_failure();"
-                ));
+                self.panic_if(
+                    &format!("{callee_temp} == NULL"),
+                    "null callback invocation",
+                    expression.source_offset,
+                );
                 let call = format!("{callee_temp}({})", values.join(", "));
                 if expression.ty == Type::Void {
                     self.line(&format!("{call};"));
@@ -424,7 +469,9 @@ impl Emitter<'_> {
             E::Field(_, _) | E::Index(_, _, _) | E::SliceIndex(_, _) | E::RawPtrIndex(_, _) => {
                 self.place(expression, PlaceAccess::Read)
             }
-            E::Memory(op, arguments) => self.memory(*op, arguments, expression.ty),
+            E::Memory(op, arguments) => {
+                self.memory(*op, arguments, expression.ty, expression.source_offset)
+            }
             E::Borrow(place) => {
                 let place = self.place(
                     place,
@@ -509,7 +556,14 @@ impl Emitter<'_> {
                         .temporary(inner.ty, &format!("(({})(~({operand})))", integer.c_type()));
                 }
                 let op = if op == "-" { "neg" } else { op };
-                self.integer_operation(op, inner.ty, &operand, Type::I32, "0")
+                self.integer_operation(
+                    op,
+                    inner.ty,
+                    &operand,
+                    Type::I32,
+                    "0",
+                    expression.source_offset,
+                )
             }
             E::Binary(op, left, right) => {
                 let left_value = self.expression(left);
@@ -617,7 +671,14 @@ impl Emitter<'_> {
                                 &format!("(({})({left_value} {op} {right}))", integer.c_type()),
                             );
                         }
-                        self.integer_operation(op, left.ty, &left_value, right_type, &right)
+                        self.integer_operation(
+                            op,
+                            left.ty,
+                            &left_value,
+                            right_type,
+                            &right,
+                            expression.source_offset,
+                        )
                     }
                 }
             }
@@ -678,7 +739,11 @@ impl Emitter<'_> {
                     result
                 } else {
                     if *mode == crate::arithmetic::convert::Mode::Assert {
-                        self.line(&format!("zeo_require_conversion({});", u8::from(*error)));
+                        let site = self.panic_site(expression.source_offset);
+                        self.line(&format!(
+                            "zeo_require_conversion({}, {site});",
+                            u8::from(*error)
+                        ));
                     }
                     value
                 }
@@ -705,7 +770,8 @@ impl Emitter<'_> {
                     && source.bits == target.bits
                     && source.bits <= 64
                 {
-                    self.line(&format!("zeo_require_conversion({value} < 0);"));
+                    let site = self.panic_site(expression.source_offset);
+                    self.line(&format!("zeo_require_conversion({value} < 0, {site});"));
                     return self
                         .temporary(expression.ty, &format!("(({}){value})", target.c_type()));
                 }
@@ -762,7 +828,10 @@ impl Emitter<'_> {
                     result
                 } else {
                     if *mode == Mode::Assert {
-                        self.line(&format!("zeo_require_conversion({converted}.error);"));
+                        let site = self.panic_site(expression.source_offset);
+                        self.line(&format!(
+                            "zeo_require_conversion({converted}.error, {site});"
+                        ));
                     }
                     self.temporary(expression.ty, &target.decode(&bits))
                 }
@@ -884,9 +953,10 @@ impl Emitter<'_> {
                         ));
                         result
                     } else {
+                        let site = self.panic_site(expression.source_offset);
                         self.temporary(
                             expression.ty,
-                            &integer.decode(&format!("{runtime}_require_number({call})")),
+                            &integer.decode(&format!("{runtime}_require_number({call}, {site})")),
                         )
                     }
                 }
@@ -950,7 +1020,14 @@ impl Emitter<'_> {
                 {
                     self.temporary(place.ty, &format!("({current} >> {rhs})"))
                 } else {
-                    self.integer_operation(op, place.ty, &current, right_type, &rhs)
+                    self.integer_operation(
+                        op,
+                        place.ty,
+                        &current,
+                        right_type,
+                        &rhs,
+                        expression.source_offset,
+                    )
                 };
                 if let Some(packed_ptr) = packed_ptr {
                     self.line(&format!(
@@ -972,7 +1049,11 @@ impl Emitter<'_> {
                 let index_value = self.expression(index);
                 let index_value = self.temporary(index.ty, &index_value);
                 if self.runtime_checks {
-                    self.line(&format!("if ({index_value} >= {value}.length) zeo_memory_panic(\"Zeo panic: slice index out of bounds\\n\");"));
+                    self.panic_if(
+                        &format!("{index_value} >= {value}.length"),
+                        "slice index out of bounds",
+                        expression.source_offset,
+                    );
                 }
                 format!("{value}.data[{index_value}]")
             }
@@ -1019,7 +1100,7 @@ impl Emitter<'_> {
                     }
                 }
             }
-            E::Index(base, index, length) => {
+            E::Index(base, index, site) => {
                 let packed = self.packed_projection(base);
                 let base_type = base.ty;
                 let base = self.place(base, access);
@@ -1032,14 +1113,7 @@ impl Emitter<'_> {
                 let Type::Integer(integer) = index.ty else {
                     unreachable!()
                 };
-                if self.runtime_checks {
-                    let invalid = if integer.bits > 64 {
-                        format!("{value}.hi != 0 || {value}.lo >= UINT64_C({length})")
-                    } else {
-                        format!("(uint64_t){value} >= UINT64_C({length})")
-                    };
-                    self.line(&format!("if ({invalid}) zeo_bounds_failure();"));
-                }
+                self.array_bounds_check(&value, integer, site);
                 let value = if integer.bits > 64 {
                     format!("{value}.lo")
                 } else {
@@ -1048,7 +1122,7 @@ impl Emitter<'_> {
                 // No valid element exists here. The guard always exits in checked
                 // builds; unchecked invalid indexing has no defined result.
                 if packed {
-                    if *length == 0 {
+                    if site.length == 0 {
                         format!(
                             "(({} {qualifier}*)(void const *)&({base}))[(uintptr_t){value}]",
                             c_type(expression.ty)
@@ -1061,7 +1135,7 @@ impl Emitter<'_> {
                         &format!("{} {qualifier}*", c_type(base_type)),
                         &format!("&({base})"),
                     );
-                    if *length == 0 {
+                    if site.length == 0 {
                         format!(
                             "(({} {qualifier}*)(void const *){base})[(uintptr_t){value}]",
                             c_type(expression.ty)
@@ -1082,6 +1156,7 @@ impl Emitter<'_> {
         left: &str,
         right_type: Type,
         right: &str,
+        offset: Option<usize>,
     ) -> String {
         let Type::Integer(integer) = ty else {
             unreachable!()
@@ -1099,7 +1174,8 @@ impl Emitter<'_> {
             integer.signed
         );
         let call = if self.runtime_checks {
-            format!("{runtime}_require_number({runtime}_calculate({arguments}))")
+            let site = self.panic_site(offset);
+            format!("{runtime}_require_number({runtime}_calculate({arguments}), {site})")
         } else {
             format!("{runtime}_unchecked_calculate({arguments}).bits")
         };

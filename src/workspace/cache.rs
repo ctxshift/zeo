@@ -934,7 +934,7 @@ impl Cache {
         validate_native_sources: &native::ValidateNativeSources<'_>,
     ) -> Result<(), String> {
         let build_start = SystemTime::now();
-        native::build(
+        let debug_objects = native::build(
             &native::Build {
                 root: &self.root,
                 units,
@@ -950,6 +950,11 @@ impl Cache {
             regenerate,
             validate_native_sources,
         )?;
+        for object in debug_objects {
+            if object.starts_with(&self.root) {
+                self.pin(&object);
+            }
+        }
         for unit in units {
             let generated = self
                 .root

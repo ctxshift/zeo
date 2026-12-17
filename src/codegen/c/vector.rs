@@ -1,4 +1,4 @@
-use super::{Emitter, Expression, Type, c_type};
+use super::{Emitter, Type, c_type};
 use crate::memory::objects::VectorOperation as Op;
 
 impl Emitter<'_> {
@@ -6,8 +6,8 @@ impl Emitter<'_> {
         &mut self,
         op: Op,
         values: &[String],
-        _arguments: &[Expression],
         ty: Type,
+        offset: Option<usize>,
     ) -> String {
         match op {
             Op::Fixed(length) => {
@@ -65,7 +65,11 @@ impl Emitter<'_> {
                 let first = &values[0];
                 let index = &values[1];
                 if self.runtime_checks {
-                    self.line(&format!("if ({index} >= {first}->length) zeo_memory_panic(\"Zeo panic: typed storage index out of bounds\\n\");"));
+                    self.panic_if(
+                        &format!("{index} >= {first}->length"),
+                        "typed storage index out of bounds",
+                        offset,
+                    );
                 }
                 self.temporary(ty, &format!("&{first}->data[{index}].payload.value"))
             }
@@ -73,7 +77,11 @@ impl Emitter<'_> {
             Op::Capacity => self.temporary(ty, &format!("{}->capacity", values[0])),
             Op::End => {
                 let first = &values[0];
-                self.line(&format!("if ({first}.length != 0) zeo_memory_panic(\"Zeo panic: vector storage still owns values\\n\");"));
+                self.panic_if(
+                    &format!("{first}.length != 0"),
+                    "vector storage still owns values",
+                    offset,
+                );
                 self.line(&format!("if ({first}.heap) free({first}.data);"));
                 String::new()
             }

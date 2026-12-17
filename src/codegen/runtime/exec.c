@@ -40,9 +40,9 @@ static inline bool zeo_alloc_exec(uintptr_t size, zeo_exec_buffer *output) {
     return true;
 }
 
-static inline zeo_slice_mut zeo_exec_slice_mut(zeo_exec_buffer *buf) {
+static inline zeo_slice_mut zeo_exec_slice_mut(zeo_exec_buffer *buf, const char *file, int line) {
     if (buf->executable) {
-        zeo_memory_panic("Zeo panic: exec_slice_mut called on protected ExecBuffer\n");
+        zeo_runtime_panic("Zeo panic: exec_slice_mut called on protected ExecBuffer\n", file, line);
     }
     zeo_slice_mut slice = { buf->data, buf->size };
     return slice;

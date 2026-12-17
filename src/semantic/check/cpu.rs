@@ -44,6 +44,7 @@ impl Checker<'_> {
         if matches!(op, Op::Storage) {
             let ty = self.task_storage_type(&args[0], token, Kind::WorkerStorage, "cpu.storage")?;
             return Ok(Expression {
+                source_offset: None,
                 ty,
                 kind: ExpressionKind::Cpu(op, vec![], token.offset),
             });
@@ -92,6 +93,7 @@ impl Checker<'_> {
             .filter_map(|v| self.reference_origin(v))
             .collect();
         let value = Expression {
+            source_offset: None,
             ty,
             kind: ExpressionKind::Cpu(op, values, token.offset),
         };

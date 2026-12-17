@@ -4,7 +4,7 @@ use super::objects::{PreparedObjects, integrity_path, verified_digest};
 use super::{Event, NativeArtifacts};
 use crate::toolchain::Toolchain;
 use crate::{fingerprint, toolchain::ToolchainContext};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 impl<R, O, F> NativeArtifacts<'_, R, O, F>
 where
@@ -19,7 +19,7 @@ where
         toolchain: &Toolchain,
         context: Option<&ToolchainContext>,
         output: &Path,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<PathBuf>, String> {
         let LinkedArtifacts {
             executable,
             import_library,
@@ -85,8 +85,8 @@ where
         {
             return Err("cached test image can observe harness startup or dispatch".into());
         }
-        for (path, expected) in debug_map_inputs {
-            if debug_object_mtime(&path)? != expected {
+        for (path, expected) in &debug_map_inputs {
+            if debug_object_mtime(path)? != *expected {
                 return Err("native debug object timestamp changed during the build; retry".into());
             }
         }
@@ -143,7 +143,7 @@ where
             cfg!(unix) && self.mode != super::BuildMode::Build && !newly_linked,
         )?;
         (self.event)(Event::OutputPublished);
-        Ok(())
+        Ok(debug_map_inputs.into_iter().map(|(path, _)| path).collect())
     }
 }
 

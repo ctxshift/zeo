@@ -83,6 +83,7 @@ impl Emitter<'_> {
         values: &[String],
         arguments: &[Expression],
         ty: Type,
+        offset: Option<usize>,
     ) -> String {
         match op {
             Op::Heap { .. } => {
@@ -245,9 +246,11 @@ impl Emitter<'_> {
                 let first = &values[0];
                 let (key_kind, _) = self.map_key_access(key, first);
                 if self.program.types.owns_resources(value) {
-                    self.line(&format!(
-                        "if ({first}.length != 0) zeo_memory_panic(\"Zeo panic: hash map still owns values\\n\");"
-                    ));
+                    self.panic_if(
+                        &format!("{first}.length != 0"),
+                        "hash map still owns values",
+                        offset,
+                    );
                 }
                 if matches!(key_kind, MapKeyKind::Text | MapKeyKind::OwnedString) {
                     self.line(&format!(

@@ -31,6 +31,7 @@ impl Checker<'_> {
             .filter_map(|v| self.reference_origin(v))
             .collect();
         let value = Expression {
+            source_offset: None,
             ty,
             kind: ExpressionKind::Closure(values),
         };
@@ -86,6 +87,7 @@ impl Checker<'_> {
         let values =
             self.call_arguments(arguments, &closure.parameters, Some(&environment), None)?;
         Ok(Expression {
+            source_offset: None,
             ty: closure.result,
             kind: ExpressionKind::ClosureCall {
                 function,

@@ -93,6 +93,7 @@ impl Checker<'_> {
 
         match op {
             Op::EnvArgCount | Op::OsCpuCount => Ok(Expression {
+                source_offset: None,
                 ty: usize_ty,
                 kind: ExpressionKind::HostOs(op, vec![]),
             }),
@@ -102,6 +103,7 @@ impl Checker<'_> {
                 let buf = self.expression_with(&args[1], Some(slice_mut_ty))?;
                 self.require(buf.ty, slice_mut_ty, args[1].span())?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: self.types.optional(usize_ty, token)?,
                     kind: ExpressionKind::HostOs(op, vec![index, buf]),
                 })
@@ -112,6 +114,7 @@ impl Checker<'_> {
                 let buf = self.expression_with(&args[1], Some(slice_mut_ty))?;
                 self.require(buf.ty, slice_mut_ty, args[1].span())?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: self.types.optional(usize_ty, token)?,
                     kind: ExpressionKind::HostOs(op, vec![var_name, buf]),
                 })
@@ -121,6 +124,7 @@ impl Checker<'_> {
                 self.require(data.ty, slice_ty, args[0].span())?;
                 let err_ty = self.types.io_error();
                 Ok(Expression {
+                    source_offset: None,
                     ty: self.types.result(usize_ty, err_ty, token)?,
                     kind: ExpressionKind::HostOs(op, vec![data]),
                 })
@@ -130,6 +134,7 @@ impl Checker<'_> {
                 self.require(buf.ty, slice_mut_ty, args[0].span())?;
                 let err_ty = self.types.io_error();
                 Ok(Expression {
+                    source_offset: None,
                     ty: self.types.result(usize_ty, err_ty, token)?,
                     kind: ExpressionKind::HostOs(op, vec![buf]),
                 })
@@ -140,6 +145,7 @@ impl Checker<'_> {
                 let file_ty = self.types.host_os(Kind::File);
                 let err_ty = self.types.io_error();
                 Ok(Expression {
+                    source_offset: None,
                     ty: self.types.result(file_ty, err_ty, token)?,
                     kind: ExpressionKind::HostOs(op, vec![path]),
                 })
@@ -150,6 +156,7 @@ impl Checker<'_> {
                 let mapped_ty = self.types.host_os(Kind::MappedFile);
                 let err_ty = self.types.io_error();
                 Ok(Expression {
+                    source_offset: None,
                     ty: self.types.result(mapped_ty, err_ty, token)?,
                     kind: ExpressionKind::HostOs(op, vec![path]),
                 })
@@ -172,6 +179,7 @@ impl Checker<'_> {
                 }
                 let loan = self.combine_loans(vec![src], false);
                 let expr = Expression {
+                    source_offset: None,
                     ty: slice_ty,
                     kind: ExpressionKind::HostOs(op, vec![mapped]),
                 };
@@ -188,6 +196,7 @@ impl Checker<'_> {
                     args[0].span().start,
                 )?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: usize_ty,
                     kind: ExpressionKind::HostOs(op, vec![mapped]),
                 })
@@ -206,6 +215,7 @@ impl Checker<'_> {
                 self.require(buf.ty, slice_mut_ty, args[1].span())?;
                 let err_ty = self.types.io_error();
                 Ok(Expression {
+                    source_offset: None,
                     ty: self.types.result(usize_ty, err_ty, token)?,
                     kind: ExpressionKind::HostOs(op, vec![file, buf]),
                 })
@@ -224,6 +234,7 @@ impl Checker<'_> {
                 self.require(data.ty, slice_ty, args[1].span())?;
                 let err_ty = self.types.io_error();
                 Ok(Expression {
+                    source_offset: None,
                     ty: self.types.result(usize_ty, err_ty, token)?,
                     kind: ExpressionKind::HostOs(op, vec![file, data]),
                 })
@@ -240,6 +251,7 @@ impl Checker<'_> {
                 )?;
                 let err_ty = self.types.io_error();
                 Ok(Expression {
+                    source_offset: None,
                     ty: self.types.result(u64_ty, err_ty, token)?,
                     kind: ExpressionKind::HostOs(op, vec![file]),
                 })
@@ -248,6 +260,7 @@ impl Checker<'_> {
                 let path = self.expression_with(&args[0], Some(text_ty))?;
                 self.require(path.ty, text_ty, args[0].span())?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: Type::Bool,
                     kind: ExpressionKind::HostOs(op, vec![path]),
                 })
@@ -257,6 +270,7 @@ impl Checker<'_> {
                 self.require(path.ty, text_ty, args[0].span())?;
                 let err_ty = self.types.io_error();
                 Ok(Expression {
+                    source_offset: None,
                     ty: self.types.result(u64_ty, err_ty, token)?,
                     kind: ExpressionKind::HostOs(op, vec![path]),
                 })
@@ -268,6 +282,7 @@ impl Checker<'_> {
                 self.require(buf.ty, slice_mut_ty, args[1].span())?;
                 let err_ty = self.types.io_error();
                 Ok(Expression {
+                    source_offset: None,
                     ty: self.types.result(usize_ty, err_ty, token)?,
                     kind: ExpressionKind::HostOs(op, vec![path, buf]),
                 })
@@ -277,6 +292,7 @@ impl Checker<'_> {
                 self.require(buf.ty, slice_mut_ty, args[0].span())?;
                 let err_ty = self.types.io_error();
                 Ok(Expression {
+                    source_offset: None,
                     ty: self.types.result(Type::Void, err_ty, token)?,
                     kind: ExpressionKind::HostOs(op, vec![buf]),
                 })
@@ -293,6 +309,7 @@ impl Checker<'_> {
                 let lib_ty = self.types.host_os(Kind::DynLib);
                 let err_ty = self.types.io_error();
                 Ok(Expression {
+                    source_offset: None,
                     ty: self.types.result(lib_ty, err_ty, token)?,
                     kind: ExpressionKind::HostOs(op, vec![path]),
                 })
@@ -316,6 +333,7 @@ impl Checker<'_> {
                 let symbol = self.expression_with(&args[1], Some(text_ty))?;
                 self.require(symbol.ty, text_ty, args[1].span())?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: self.types.optional(raw_ptr_ty, token)?,
                     kind: ExpressionKind::HostOs(op, vec![lib, symbol]),
                 })
@@ -331,11 +349,13 @@ impl Checker<'_> {
                 let target = self.expression_with(&args[0], Some(target_ty))?;
                 self.require(target.ty, target_ty, args[0].span())?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: Type::Void,
                     kind: ExpressionKind::HostOs(op, vec![target]),
                 })
             }
             Op::TimeMonotonicNs => Ok(Expression {
+                source_offset: None,
                 ty: u64_ty,
                 kind: ExpressionKind::HostOs(op, vec![]),
             }),
@@ -343,6 +363,7 @@ impl Checker<'_> {
                 let ms = self.expression_with(&args[0], Some(u64_ty))?;
                 self.require(ms.ty, u64_ty, args[0].span())?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: Type::Void,
                     kind: ExpressionKind::HostOs(op, vec![ms]),
                 })

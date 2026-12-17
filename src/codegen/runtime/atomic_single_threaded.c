@@ -243,21 +243,9 @@ ZEO_MAYBE_UNUSED static inline void zeo_atomic_store(const zeo_atomic_i32 *cell,
     zeo_atomic_i32_store(cell, value, 4);
 }
 
-#if defined(__wasm__) && !defined(__wasi__)
-ZEO_MAYBE_UNUSED static inline void zeo_spinlock_trap(void) { __builtin_trap(); }
-#else
-#include <stdio.h>
-#include <stdlib.h>
-ZEO_MAYBE_UNUSED static inline void zeo_spinlock_trap(void) {
-    fputs("Zeo panic: recursive single-threaded SpinLock lock\n", stderr);
-    fflush(stderr);
-    _Exit(101);
-}
-#endif
-
-ZEO_MAYBE_UNUSED static inline void zeo_spinlock_lock(const zeo_atomic_u32 *state) {
+ZEO_MAYBE_UNUSED static inline void zeo_spinlock_lock(const zeo_atomic_u32 *state, const char *file, int line) {
     if (state->value != 0u) {
-        zeo_spinlock_trap();
+        zeo_runtime_panic("Zeo panic: recursive single-threaded SpinLock lock\n", file, line);
     }
     ((zeo_atomic_u32 *)state)->value = 1u;
 }

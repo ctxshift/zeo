@@ -27,6 +27,7 @@ impl Checker<'_> {
                 ));
             }
             return Ok(Expression {
+                source_offset: None,
                 ty: self.types.memory(crate::memory::Kind::SendRawPtr),
                 kind: ExpressionKind::Memory(crate::memory::Operation::SendRaw, vec![value]),
             });
@@ -46,6 +47,7 @@ impl Checker<'_> {
                 ));
             }
             return Ok(Expression {
+                source_offset: None,
                 ty: self.types.memory(crate::memory::Kind::RawPointer),
                 kind: ExpressionKind::Memory(crate::memory::Operation::UnwrapRaw, vec![value]),
             });
@@ -64,6 +66,7 @@ impl Checker<'_> {
             ));
         };
         Ok(Expression {
+            source_offset: None,
             ty: Type::Void,
             kind: ExpressionKind::Permission {
                 shared: name == "require_sync",

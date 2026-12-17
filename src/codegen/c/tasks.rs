@@ -13,7 +13,7 @@ pub(super) struct State {
 pub(super) struct Frame {
     fields: Vec<(String, String)>,
     children: BTreeSet<usize>,
-    features: Features,
+    pub(super) features: Features,
     pub code: String,
 }
 pub(super) fn task_id(program: &Program, task: &Task) -> usize {
@@ -32,6 +32,7 @@ pub(super) fn frames(
     float_mode: crate::config::FloatMode,
     strict_float_boundaries: bool,
     program_uses_heap_text: bool,
+    source_mappings: &[super::units::SourceMapping],
 ) -> BTreeMap<usize, Frame> {
     program
         .functions
@@ -50,6 +51,8 @@ pub(super) fn frames(
                 output: String::new(),
                 next: 0,
                 mapping: String::new(),
+                source_mapping: source_mappings.get(f.file),
+                report_panic_source: !f.generated,
                 runtime_checks,
                 float_mode,
                 strict_float_boundaries,
@@ -80,7 +83,8 @@ pub(super) fn frames(
             }
             dispatch.push_str("default: return true; }\n");
             let code = format!(
-                "bool {name}_poll({name}_frame *zeo_frame) {{\n{dispatch}{}\n}}\n",
+                "{}bool {name}_poll({name}_frame *zeo_frame) {{\n{dispatch}{}\n}}\n",
+                super::GENERATED_LINE,
                 emitter.output,
                 name = f.symbol
             );

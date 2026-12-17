@@ -28,6 +28,7 @@ impl Checker<'_> {
             .ok_or_else(|| Diagnostic::new(name.offset, "runtime view needs a live borrow"))?;
         Ok(self.attach_loan(
             Expression {
+                source_offset: None,
                 ty,
                 kind: ExpressionKind::View {
                     data: Box::new(data),
@@ -95,6 +96,7 @@ impl Checker<'_> {
         }
         let checked = self.call_arguments(arguments, &method.parameters, Some(&view), None)?;
         let call = Expression {
+            source_offset: None,
             ty: method.result,
             kind: ExpressionKind::DynamicCall {
                 view: Box::new(view),
@@ -140,6 +142,7 @@ impl Checker<'_> {
             .ok_or_else(|| Diagnostic::new(name.offset, "owned view requires live storage"))?;
         Ok(self.attach_loan(
             Expression {
+                source_offset: None,
                 ty,
                 kind: ExpressionKind::OwnView {
                     data: Box::new(data),
@@ -167,6 +170,7 @@ impl Checker<'_> {
         let value = self.expression(argument)?;
         match operation {
             "release" if self.types.owned_view(value.ty).is_some() => Ok(Expression {
+                source_offset: None,
                 ty: Type::Void,
                 kind: ExpressionKind::ReleaseView(Box::new(value)),
             }),
@@ -188,6 +192,7 @@ impl Checker<'_> {
                 }
                 Ok(self.attach_loan(
                     Expression {
+                        source_offset: None,
                         ty,
                         kind: ExpressionKind::BorrowView(Box::new(value)),
                     },

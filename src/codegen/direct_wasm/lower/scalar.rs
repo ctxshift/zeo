@@ -474,6 +474,7 @@ impl Lowerer<'_> {
             value.cast_unsigned().to_string()
         };
         Some(Expression {
+            source_offset: None,
             ty: expr.ty,
             kind: E::Integer(literal),
         })

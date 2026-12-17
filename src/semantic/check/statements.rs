@@ -925,6 +925,7 @@ impl Checker<'_> {
                     } else if let Some(Expression {
                         ty,
                         kind: ExpressionKind::Integer(raw),
+                        ..
                     }) = self.module_constant(&arm.name)?
                     {
                         (ty, raw)

@@ -406,9 +406,9 @@ impl Lowerer<'_> {
                     self.push(self.arch.ptr_add());
                 }
             }
-            E::Index(base, offset, length) => {
+            E::Index(base, offset, site) => {
                 self.address(base)?;
-                self.scaled_offset(offset, place.ty, Some(*length))?;
+                self.scaled_offset(offset, place.ty, Some(site.length))?;
             }
             E::RawPtrIndex(base, offset) => {
                 self.expr(base)?;

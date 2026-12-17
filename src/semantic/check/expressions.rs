@@ -1,3 +1,4 @@
+use super::ir::ArrayIndex;
 use super::{
     Checker, Diagnostic, E, ExprBlock, Expression, ExpressionKind, Integer, Place, Result, Token,
     Type, borrow, integer, syntax,
@@ -50,60 +51,66 @@ impl Checker<'_> {
                         ));
                     }
                     Ok(ValueOrPlace::Value(Expression {
+                        source_offset: None,
                         ty,
                         kind: ExpressionKind::Field(Box::new(base), index),
                     }))
                 }
             },
-            E::Index(base, index) => match self.value_or_place(base)? {
-                ValueOrPlace::Place(place) => Ok(ValueOrPlace::Place(self.project_index_place(
-                    place,
-                    index,
-                    &value.token,
-                )?)),
-                ValueOrPlace::Value(expr) if self.types.reference_parts(expr.ty).is_some() => {
-                    let place = self.deref_checked_expr(expr, value.token.offset)?;
-                    Ok(ValueOrPlace::Place(self.project_index_place(
-                        place,
-                        index,
-                        &value.token,
-                    )?))
-                }
-                ValueOrPlace::Value(base) => {
-                    if self.types.slice_parts(base.ty).is_some() {
-                        Ok(ValueOrPlace::Place(self.slice_expr_place_from(
-                            base,
+            E::Index(base, index) => {
+                match self.value_or_place(base)? {
+                    ValueOrPlace::Place(place) => Ok(ValueOrPlace::Place(
+                        self.project_index_place(place, index, &value.token)?,
+                    )),
+                    ValueOrPlace::Value(expr) if self.types.reference_parts(expr.ty).is_some() => {
+                        let place = self.deref_checked_expr(expr, value.token.offset)?;
+                        Ok(ValueOrPlace::Place(self.project_index_place(
+                            place,
                             index,
                             &value.token,
                         )?))
-                    } else if self.types.raw_ptr_element(base.ty).is_some() {
-                        Ok(ValueOrPlace::Place(self.raw_ptr_index_place_from(
-                            base,
-                            index,
-                            &value.token,
-                        )?))
-                    } else {
-                        let (ty, length) = self.array_element(base.ty, &value.token)?;
-                        if length > 1 && self.types.owns_resources(ty) {
-                            return Err(Diagnostic::new(
-                                value.token.offset,
-                                "index selection would discard resource owners; bind the array first",
-                            ));
+                    }
+                    ValueOrPlace::Value(base) => {
+                        if self.types.slice_parts(base.ty).is_some() {
+                            Ok(ValueOrPlace::Place(self.slice_expr_place_from(
+                                base,
+                                index,
+                                &value.token,
+                            )?))
+                        } else if self.types.raw_ptr_element(base.ty).is_some() {
+                            Ok(ValueOrPlace::Place(self.raw_ptr_index_place_from(
+                                base,
+                                index,
+                                &value.token,
+                            )?))
+                        } else {
+                            let (ty, length) = self.array_element(base.ty, &value.token)?;
+                            if length > 1 && self.types.owns_resources(ty) {
+                                return Err(Diagnostic::new(
+                                    value.token.offset,
+                                    "index selection would discard resource owners; bind the array first",
+                                ));
+                            }
+                            if length > 1 && self.types.contains_result(ty) {
+                                return Err(Diagnostic::new(
+                                    value.token.offset,
+                                    "index selection would discard an unhandled Result; bind the array first",
+                                ));
+                            }
+                            let index = self.index(index, length)?;
+                            let site = ArrayIndex {
+                                length,
+                                offset: value.token.offset,
+                            };
+                            Ok(ValueOrPlace::Value(Expression {
+                                source_offset: None,
+                                ty,
+                                kind: ExpressionKind::Index(Box::new(base), Box::new(index), site),
+                            }))
                         }
-                        if length > 1 && self.types.contains_result(ty) {
-                            return Err(Diagnostic::new(
-                                value.token.offset,
-                                "index selection would discard an unhandled Result; bind the array first",
-                            ));
-                        }
-                        let index = self.index(index, length)?;
-                        Ok(ValueOrPlace::Value(Expression {
-                            ty,
-                            kind: ExpressionKind::Index(Box::new(base), Box::new(index), length),
-                        }))
                     }
                 }
-            },
+            }
             _ => Ok(ValueOrPlace::Value(self.expression(value)?)),
         }
     }
@@ -113,9 +120,37 @@ impl Checker<'_> {
         value: &syntax::Expression,
         expected: Option<Type>,
     ) -> Result<Expression> {
+        fn operation(expression: &mut Expression) -> &mut Expression {
+            match &mut *expression {
+                Expression {
+                    kind: ExpressionKind::Reference(inner, _),
+                    ..
+                } => operation(inner),
+                expression => expression,
+            }
+        }
+
         let depth = self.pending_values.len();
         let loan_depth = self.temporary_loans.len();
-        let checked = self.expression_inner(value, expected)?;
+        let mut checked = self.expression_inner(value, expected)?;
+        let operation = operation(&mut checked);
+        if matches!(
+            (&value.kind, &operation.kind),
+            (E::Unary(_), ExpressionKind::Unary(..))
+                | (E::Binary(..), ExpressionKind::Binary(..))
+                | (E::CompoundAssign(..), ExpressionKind::CompoundAssign(..))
+                | (
+                    E::Call(..),
+                    ExpressionKind::Numeric(..)
+                        | ExpressionKind::Convert(..)
+                        | ExpressionKind::ConvertedLiteral(..)
+                        | ExpressionKind::Memory(..)
+                        | ExpressionKind::Sync(..)
+                        | ExpressionKind::CallbackCall { .. }
+                )
+        ) {
+            operation.source_offset.get_or_insert(value.token.offset);
+        }
         let checked = self.reference_value(checked)?;
         self.pending_values.truncate(depth);
         self.temporary_loans.truncate(loan_depth);
@@ -189,6 +224,7 @@ impl Checker<'_> {
             self.types
                 .record_variant_symbol(self.project, self.file, &value.token, ty, &variant);
             return Ok(Expression {
+                source_offset: None,
                 ty,
                 kind: ExpressionKind::Variant(tag, None),
             });
@@ -219,6 +255,7 @@ impl Checker<'_> {
                     .callback(signature.parameters, signature.result, &value.token)?;
             self.require(cb_ty, expected_ty, value.span())?;
             return Ok(Expression {
+                source_offset: None,
                 ty: cb_ty,
                 kind: ExpressionKind::FunctionPointer(signature.id),
             });
@@ -344,6 +381,7 @@ impl Checker<'_> {
                         &variant,
                     );
                     return Ok(Expression {
+                        source_offset: None,
                         ty,
                         kind: ExpressionKind::Variant(tag, Some(Box::new(payload))),
                     });
@@ -476,6 +514,7 @@ impl Checker<'_> {
                                 Diagnostic::new(offset, message).end(value.token.end)
                             })?;
                         return Ok(Expression {
+                            source_offset: None,
                             ty: Type::Float(bits),
                             kind: ExpressionKind::Float(encoded),
                         });
@@ -519,10 +558,12 @@ impl Checker<'_> {
                                 chosen_ir.tail.as_ref().map_or(Type::Void, |t| t.ty)
                             };
                             return Ok(Expression {
+                                source_offset: None,
                                 ty,
                                 kind: ExpressionKind::If {
                                     comptime: false,
                                     condition: Box::new(Expression {
+                                        source_offset: None,
                                         ty: Type::Bool,
                                         kind: ExpressionKind::Bool(true),
                                     }),
@@ -566,6 +607,7 @@ impl Checker<'_> {
                                 .map_or(Type::Void, |tail| tail.ty)
                         };
                         let result = Expression {
+                            source_offset: None,
                             ty,
                             kind: ExpressionKind::If {
                                 comptime: true,
@@ -706,6 +748,7 @@ impl Checker<'_> {
                         )?;
                         self.temporary_loans.truncate(loan_depth);
                         return Ok(Expression {
+                            source_offset: None,
                             ty: Type::Bool,
                             kind: ExpressionKind::Binary(
                                 op.clone(),
@@ -818,6 +861,7 @@ impl Checker<'_> {
                         ));
                     }
                     return Ok(Expression {
+                        source_offset: None,
                         ty: Type::Void,
                         kind: ExpressionKind::Discard(Box::new(value)),
                     });
@@ -1001,7 +1045,11 @@ impl Checker<'_> {
                 )
             }
         };
-        Ok(Expression { ty, kind })
+        Ok(Expression {
+            source_offset: None,
+            ty,
+            kind,
+        })
     }
 
     pub(super) fn check_compound_assign_operands(
@@ -1042,6 +1090,7 @@ impl Checker<'_> {
             let next = self.condition(right)?;
             self.flow = before_right.merge(&self.flow);
             checked = Expression {
+                source_offset: None,
                 ty: Type::Bool,
                 kind: ExpressionKind::Binary(operator.into(), Box::new(checked), Box::new(next)),
             };

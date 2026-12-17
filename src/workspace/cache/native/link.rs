@@ -37,6 +37,17 @@ where
         } = params;
         let apple_link = context.is_some_and(|ctx| toolchain.uses_apple_link_cache(ctx));
         let mut debug_map_inputs = Vec::new();
+        #[cfg(target_os = "macos")]
+        if profile.debug_info
+            && !profile.lto.is_enabled()
+            && kind != crate::config::ArtifactKind::StaticLibrary
+        {
+            for (object, (_, digest)) in prepared.objects.iter_mut().zip(&prepared.object_inputs) {
+                let retained = retain_debug_object(self.root, object, digest, mode)?;
+                debug_map_inputs.push((retained.clone(), debug_object_mtime(&retained)?));
+                *object = retained;
+            }
+        }
         // Stream-validate explicit native inputs and hold read locks on Windows
         // across linking instead of copying full archives into scratch each build.
         let mut foreign_locks = Vec::with_capacity(link_inputs.len());
@@ -332,6 +343,44 @@ where
             newly_linked,
         })
     }
+}
+
+#[cfg(target_os = "macos")]
+fn retain_debug_object(
+    cache: &Path,
+    object: &Path,
+    digest: &str,
+    mode: super::BuildMode,
+) -> Result<PathBuf, String> {
+    use std::os::unix::fs::MetadataExt;
+
+    // ld records the path and mtime of its input. Give it a content-addressed
+    // path independently of whether the verified object hit or was built in
+    // scratch. Dependency records still describe the normal object cache.
+    let retained = cache
+        .join("objects")
+        .join("debug")
+        .join(format!("{digest}.obj"));
+    if let Ok(metadata) = std::fs::metadata(&retained) {
+        let original = std::fs::metadata(object).map_err(|error| error.to_string())?;
+        if (metadata.dev(), metadata.ino()) == (original.dev(), original.ino())
+            || crate::fingerprint::file(&retained).is_ok_and(|actual| actual == digest)
+        {
+            return Ok(retained);
+        }
+    }
+    if mode == super::BuildMode::CachedOnly {
+        return Err("cached test harness debug object is missing or invalid".into());
+    }
+    std::fs::create_dir_all(retained.parent().unwrap()).map_err(|error| error.to_string())?;
+    if std::fs::hard_link(object, &retained).is_err() {
+        let bytes = std::fs::read(object).map_err(|error| error.to_string())?;
+        if crate::fingerprint::bytes(&bytes) != digest {
+            return Err("native debug object changed during the build; retry".into());
+        }
+        super::super::publish_cached(&retained, &bytes)?;
+    }
+    Ok(retained)
 }
 
 #[cfg(unix)]

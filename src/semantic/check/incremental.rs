@@ -2015,6 +2015,11 @@ fn remap_and_rebase_expression(
     static_id_map: &[Option<usize>],
     delta: i64,
 ) -> bool {
+    if let Some(offset) = &mut value.source_offset
+        && !shift_offset(offset, delta)
+    {
+        return false;
+    }
     let ty = value.ty;
     match &mut value.kind {
         E::Static(id) => remap_id(id, static_id_map),
@@ -2186,10 +2191,26 @@ fn remap_and_rebase_expression(
         | E::Memory(_, values) => values.iter_mut().all(|v| {
             remap_and_rebase_expression(v, previous_types, fn_id_map, static_id_map, delta)
         }),
+        E::Index(left, right, site) => {
+            shift_offset(&mut site.offset, delta)
+                && remap_and_rebase_expression(
+                    left,
+                    previous_types,
+                    fn_id_map,
+                    static_id_map,
+                    delta,
+                )
+                && remap_and_rebase_expression(
+                    right,
+                    previous_types,
+                    fn_id_map,
+                    static_id_map,
+                    delta,
+                )
+        }
         E::Binary(_, left, right)
         | E::Assign(left, right)
         | E::CompoundAssign(_, left, right)
-        | E::Index(left, right, _)
         | E::SliceIndex(left, right)
         | E::RawPtrIndex(left, right) => {
             remap_and_rebase_expression(left, previous_types, fn_id_map, static_id_map, delta)

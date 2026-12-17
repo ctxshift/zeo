@@ -61,6 +61,7 @@ impl Checker<'_> {
         };
         let origin = values.first().and_then(|v| self.reference_origin(v));
         let value = Expression {
+            source_offset: None,
             ty,
             kind: ExpressionKind::Cancellation(op, values),
         };

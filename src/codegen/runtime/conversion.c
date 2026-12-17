@@ -35,14 +35,8 @@ static zeo_wide_number zeo_convert_integer(zeo_wide value, unsigned source_width
     { zeo_wide_number converted = {zeo_wide_and(result, target_mask), error}; return converted; }
 }
 
-static void zeo_require_conversion(int error) {
+static void zeo_require_conversion(int error, const char *file, int line) {
     if (error) {
-#if defined(__wasm__) && !defined(__wasi__)
-        __builtin_trap();
-#else
-        fputs("Zeo panic: numeric conversion failed\n", stderr);
-        fflush(stderr);
-        _Exit(101);
-#endif
+        zeo_runtime_panic("Zeo panic: numeric conversion failed\n", file, line);
     }
 }

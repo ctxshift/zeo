@@ -38,6 +38,7 @@ impl Checker<'_> {
             .filter_map(|a| self.reference_origin(a))
             .collect();
         let value = Expression {
+            source_offset: None,
             ty,
             kind: ExpressionKind::TaskCreate(function, arguments),
         };
@@ -101,6 +102,7 @@ impl Checker<'_> {
                 .is_none()
         {
             return Ok(Expression {
+                source_offset: None,
                 ty: Type::Void,
                 kind: ExpressionKind::Yield,
             });
@@ -117,6 +119,7 @@ impl Checker<'_> {
             ));
         }
         Ok(Expression {
+            source_offset: None,
             ty: task.result,
             kind: ExpressionKind::Await(Box::new(value)),
         })
@@ -164,6 +167,7 @@ impl Checker<'_> {
         }
         let ty = self.types.tuple(results, token)?;
         Ok(Expression {
+            source_offset: None,
             ty,
             kind: ExpressionKind::ScopedTasks(values),
         })
@@ -238,6 +242,7 @@ impl Checker<'_> {
         if name == "storage" {
             let ty = self.task_storage_type(&arguments[0], token, Kind::Storage, "task.storage")?;
             return Ok(Expression {
+                source_offset: None,
                 ty,
                 kind: ExpressionKind::Task(Op::Storage, vec![]),
             });
@@ -267,6 +272,7 @@ impl Checker<'_> {
             };
             let ty = self.types.task_kind(Kind::Storage, task.clone());
             return Ok(Expression {
+                source_offset: None,
                 ty,
                 kind: ExpressionKind::Task(Op::Storage, vec![]),
             });
@@ -353,6 +359,7 @@ impl Checker<'_> {
             .filter_map(|v| self.reference_origin(v))
             .collect();
         let value = Expression {
+            source_offset: None,
             ty,
             kind: ExpressionKind::Task(op, values),
         };

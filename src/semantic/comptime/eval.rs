@@ -42,7 +42,11 @@ impl Evaluator<'_> {
                 self.static_from_value(value.ty, evaluated)?
             }
         };
-        Ok(Expression { ty: value.ty, kind })
+        Ok(Expression {
+            source_offset: None,
+            ty: value.ty,
+            kind,
+        })
     }
 
     fn static_from_value(&self, ty: Type, value: Value) -> Result<E, String> {
@@ -72,10 +76,12 @@ impl Evaluator<'_> {
                 E::Variant(
                     1,
                     Some(Box::new(Expression {
+                        source_offset: None,
                         ty: payload_ty,
                         kind: E::Aggregate(vec![(
                             0,
                             Expression {
+                                source_offset: None,
                                 ty: elem_ty,
                                 kind: inner_kind,
                             },
@@ -96,7 +102,14 @@ impl Evaluator<'_> {
                 let mut fields = Vec::with_capacity(items.len());
                 for (index, item) in items.into_iter().enumerate() {
                     let kind = self.static_from_value(*element, item)?;
-                    fields.push((index, Expression { ty: *element, kind }));
+                    fields.push((
+                        index,
+                        Expression {
+                            source_offset: None,
+                            ty: *element,
+                            kind,
+                        },
+                    ));
                 }
                 E::Aggregate(fields)
             }

@@ -177,9 +177,9 @@ ZEO_MAYBE_UNUSED static zeo_wide_number zeo_wide_number_mode(unsigned op, zeo_wi
     }
     return value;
 }
-ZEO_MAYBE_UNUSED static zeo_wide zeo_wide_require_number(zeo_wide_number value) {
+ZEO_MAYBE_UNUSED static zeo_wide zeo_wide_require_number(zeo_wide_number value, const char *file, int line) {
     zeo_number status = {0, value.error};
-    zeo_require_number(status);
+    zeo_require_number(status, file, line);
     return value.bits;
 }
 #endif

@@ -132,6 +132,7 @@ impl Checker<'_> {
                 self.next_local += 1;
                 bindings.push((id, 0, payload));
                 Expression {
+                    source_offset: None,
                     ty: payload,
                     kind: ExpressionKind::Local(id),
                 }
@@ -139,6 +140,7 @@ impl Checker<'_> {
             let mut body = Vec::new();
             if tag == 1 {
                 let mapped = Expression {
+                    source_offset: None,
                     ty: mapped_error,
                     kind: ExpressionKind::Call(id, payload.take().into_iter().collect()),
                 };
@@ -155,11 +157,13 @@ impl Checker<'_> {
                 guard: None,
                 body,
                 tail: Some(Box::new(Expression {
+                    source_offset: None,
                     ty,
                     kind: ExpressionKind::Variant(
                         tag,
                         payload_types[tag].map(|ty| {
                             Box::new(Expression {
+                                source_offset: None,
                                 ty,
                                 kind: ExpressionKind::Aggregate(vec![(
                                     0,
@@ -222,6 +226,7 @@ impl Checker<'_> {
             None
         };
         let mapped = Expression {
+            source_offset: None,
             ty,
             kind: ExpressionKind::Match {
                 value: Box::new(receiver),
@@ -647,6 +652,7 @@ impl Checker<'_> {
             ));
         }
         Ok(Expression {
+            source_offset: None,
             ty: ref_ty,
             kind: ExpressionKind::BorrowTemp(Box::new(checked)),
         })
@@ -683,16 +689,19 @@ impl Checker<'_> {
         let right_ref = self.adapt_compare_operand(right, expected_ty, ref_operands, token)?;
         self.temporary_loans.truncate(loan_depth);
         let call = Expression {
+            source_offset: None,
             ty: signature.result,
             kind: ExpressionKind::Call(signature.id, vec![left_ref, right_ref]),
         };
         Ok(match op {
             "==" => call,
             "!=" => Expression {
+                source_offset: None,
                 ty: Type::Bool,
                 kind: ExpressionKind::Not(Box::new(call)),
             },
             "<" | "<=" | ">" | ">=" => Expression {
+                source_offset: None,
                 ty: Type::Bool,
                 kind: ExpressionKind::OrderTest(op.into(), Box::new(call)),
             },

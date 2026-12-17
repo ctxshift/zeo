@@ -79,6 +79,7 @@ impl Checker<'_> {
                     }
                 }) {
                     return Ok(Expression {
+                        source_offset: None,
                         ty: Type::Void,
                         kind: ExpressionKind::Memory(Op::Object(ObjectOp::End), vec![value]),
                     });
@@ -177,6 +178,7 @@ impl Checker<'_> {
             None
         };
         let value = Expression {
+            source_offset: None,
             ty,
             kind: ExpressionKind::Memory(op, values),
         };

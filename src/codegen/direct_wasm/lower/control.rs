@@ -391,6 +391,7 @@ impl Lowerer<'_> {
             } else if let Some(literal) = &arm.literal {
                 self.push(I::LocalGet(subject));
                 self.expr(&Expression {
+                    source_offset: None,
                     ty: value.ty,
                     kind: E::Integer(literal.clone()),
                 })?;

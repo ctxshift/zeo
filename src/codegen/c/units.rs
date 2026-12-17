@@ -23,6 +23,41 @@ impl Unit {
     }
 }
 
+pub(super) struct SourceMapping {
+    path: String,
+    newlines: Vec<usize>,
+    report_panic_location: bool,
+}
+
+impl SourceMapping {
+    fn new(source: &crate::project::Source, report_panic_location: bool) -> Self {
+        Self {
+            path: mapping_path(source),
+            newlines: source
+                .text
+                .match_indices('\n')
+                .map(|(offset, _)| offset)
+                .collect(),
+            report_panic_location: report_panic_location
+                && !source.cpp_generated
+                && !source.wit_generated,
+        }
+    }
+
+    pub(super) fn line(&self, offset: usize) -> usize {
+        self.newlines.partition_point(|&newline| newline < offset) + 1
+    }
+
+    pub(super) fn directive(&self, offset: usize) -> String {
+        format!("#line {} \"{}\"\n", self.line(offset), self.path)
+    }
+
+    pub(super) fn panic_path(&self) -> Option<&str> {
+        self.report_panic_location
+            .then(|| self.path.strip_prefix("workspace/").unwrap_or(&self.path))
+    }
+}
+
 fn mapping_path(source: &crate::project::Source) -> String {
     let path = if let Some(relative) = &source.line_mapping_path {
         let path = relative.to_string_lossy();
@@ -39,12 +74,15 @@ fn mapping_path(source: &crate::project::Source) -> String {
     };
     path.replace('\\', "\\\\")
         .replace('"', "\\\"")
+        // Separate question marks before the C preprocessor can form a trigraph.
+        .replace("??", "\\077\\077")
         .replace('\n', "\\n")
         .replace('\r', "\\r")
 }
 
 #[derive(Default)]
 pub(super) struct Features {
+    pub(super) located_panic: bool,
     pub(super) statics: std::collections::BTreeSet<usize>,
     pub(super) threads: bool,
     pub(super) atomic: bool,
@@ -300,11 +338,19 @@ fn native_target_guard(arch: &str, os: &str) -> String {
 pub fn emit(
     program: &Program,
     project: &crate::project::Project,
-    runtime_checks: bool,
-    float_mode: crate::config::FloatMode,
+    profile: &crate::config::Profile,
     build_artifacts: bool,
     cache: Option<&crate::cache::Cache>,
 ) -> Result<Vec<Unit>, crate::diagnostics::Failure> {
+    let runtime_checks = profile.runtime_checks;
+    let float_mode = profile.float_mode;
+    let report_panic_location =
+        profile.name == "debug" && project.settings.platform == crate::config::Platform::Host;
+    let source_mappings: Vec<_> = project
+        .sources
+        .iter()
+        .map(|source| SourceMapping::new(source, report_panic_location))
+        .collect();
     let mut program_features = Features::default();
     for function in &program.functions {
         let mut ignored_calls = std::collections::BTreeSet::new();
@@ -331,6 +377,7 @@ pub fn emit(
         float_mode,
         strict_float_boundaries,
         program_uses_heap_text,
+        &source_mappings,
     );
     drop(frame_phase);
     let target_guard = if let Some((arch, os)) = project.settings.effective_native_target()
@@ -433,11 +480,16 @@ pub fn emit(
     // symbols need cross-unit linkage while Zeo visibility stays private.
     let mut cross_unit = std::collections::BTreeSet::new();
     let mut text_release_functions = Vec::with_capacity(program.functions.len());
+    let mut location_functions = Vec::with_capacity(program.functions.len());
     for function in &program.functions {
         let mut calls = std::collections::BTreeSet::new();
         let mut features = Features::default();
         collect_statements(&function.body, &mut calls, &mut features);
         text_release_functions.push(features.text_release);
+        location_functions.push(
+            (runtime_checks && features.bounds)
+                || (report_panic_location && features.located_panic),
+        );
         cross_unit.extend(
             calls
                 .into_iter()
@@ -500,7 +552,12 @@ pub fn emit(
         &project.settings,
         project.kind,
         &project.entry,
-        (runtime_checks, float_mode, strict_float_boundaries),
+        (
+            runtime_checks,
+            float_mode,
+            strict_float_boundaries,
+            report_panic_location,
+        ),
         separate,
         &target_guard,
         cache.map(crate::cache::Cache::compiler_id),
@@ -548,22 +605,15 @@ pub fn emit(
     let function_lines: Vec<usize> = program
         .functions
         .iter()
-        .map(|function| {
-            let source = &project.sources[function.file];
-            source.text[..function.offset]
-                .bytes()
-                .filter(|&b| b == b'\n')
-                .count()
-                + 1
-        })
+        .map(|function| source_mappings[function.file].line(function.offset))
         .collect();
-    let mapping_paths: Vec<_> = project.sources.iter().map(mapping_path).collect();
     let source_inputs: Vec<_> = project
         .sources
         .iter()
-        .zip(&mapping_paths)
-        .map(|(source, path)| {
-            crate::codec::digest(&(path, &source.text)).expect("source location serializes")
+        .zip(&source_mappings)
+        .map(|(source, mapping)| {
+            crate::codec::digest(&(&mapping.path, &source.text))
+                .expect("source location serializes")
         })
         .collect();
     let mut utf8 = None;
@@ -608,6 +658,9 @@ pub fn emit(
             for sym in frame_syms {
                 let &id = fn_by_key.get(sym.as_str())?;
                 let _ = hasher.feed(&(&fn_sig_digests[id], &body_inputs[id]));
+                if location_functions[id] {
+                    let _ = hasher.feed(&source_inputs[program.functions[id].file]);
+                }
             }
             let _ = hasher.feed(&inlined_syms.len());
             for sym in inlined_syms {
@@ -615,9 +668,12 @@ pub fn emit(
                 let _ = hasher.feed(&(
                     &fn_sig_digests[id],
                     &body_inputs[id],
-                    &mapping_paths[program.functions[id].file],
+                    &source_mappings[program.functions[id].file].path,
                     function_lines[id],
                 ));
+                if location_functions[id] {
+                    let _ = hasher.feed(&source_inputs[program.functions[id].file]);
+                }
             }
             let _ = hasher.feed(&ref_fn_syms.len());
             for sym in ref_fn_syms {
@@ -704,14 +760,13 @@ pub fn emit(
         )
         .expect("checked frame, inlined, and referenced symbols");
         crate::metrics::count("c_units_emitted", 1);
-        let mut emitter = Emitter { output: String::from("#if !defined(_WIN32) && !defined(__wasm__)\n#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n#ifndef _DEFAULT_SOURCE\n#define _DEFAULT_SOURCE\n#endif\n#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)\n#define _DARWIN_C_SOURCE\n#endif\n#endif\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n#if defined(__wasm__) && !defined(__wasi__)\n#define memmove __builtin_memmove\n#define memcpy __builtin_memcpy\n#define memset __builtin_memset\n#define memcmp __builtin_memcmp\n#define strlen __builtin_strlen\n#else\n#include <string.h>\n#endif\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, current_function: None, mapping: String::new(), runtime_checks, float_mode, strict_float_boundaries, program_uses_heap_text, inlined_callees: std::collections::BTreeSet::new(), task_state: None, threaded_dispatch: Vec::new(), inner_loop_depth: 0 };
+        let mut emitter = Emitter { output: String::from("#if !defined(_WIN32) && !defined(__wasm__)\n#ifndef _POSIX_C_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#endif\n#ifndef _DEFAULT_SOURCE\n#define _DEFAULT_SOURCE\n#endif\n#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)\n#define _DARWIN_C_SOURCE\n#endif\n#endif\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <limits.h>\n#if defined(__wasm__) && !defined(__wasi__)\n#define memmove __builtin_memmove\n#define memcpy __builtin_memcpy\n#define memset __builtin_memset\n#define memcmp __builtin_memcmp\n#define strlen __builtin_strlen\n#else\n#include <string.h>\n#endif\n_Static_assert(INT_MAX >= INT32_MAX, \"host requires at least 32-bit int\");\n"), next: 0, program, current_function: None, mapping: String::new(), source_mapping: None, report_panic_source: false, runtime_checks, float_mode, strict_float_boundaries, program_uses_heap_text, inlined_callees: std::collections::BTreeSet::new(), task_state: None, threaded_dispatch: Vec::new(), inner_loop_depth: 0 };
         emitter.output.push_str(&target_guard);
+        if report_panic_location { emitter.line("#define ZEO_REPORT_PANIC_LOCATION 1"); }
         emitter.output.push_str(&crate::arithmetic::integer::helpers(runtime_checks));
+        if report_panic_location { emitter.line("#undef ZEO_REPORT_PANIC_LOCATION"); }
         if features.pointer_sentinel {
             emitter.line("ZEO_MAYBE_UNUSED static inline void zeo_callback_from_address(void *out, uintptr_t address) { void *raw = (void *)address; memcpy(out, &raw, sizeof(raw)); }");
-        }
-        if features.callback_call {
-            emitter.line("#if defined(__wasm__) && !defined(__wasi__)\nZEO_MAYBE_UNUSED static inline void zeo_null_callback_failure(void) { __builtin_trap(); }\n#else\n#include <stdio.h>\n#include <stdlib.h>\nZEO_MAYBE_UNUSED static inline void zeo_null_callback_failure(void) { fputs(\"Zeo panic: null callback invocation\\n\", stderr); fflush(stderr); _Exit(101); }\n#endif");
         }
         if features.bitops { emitter.output.push_str(include_str!("../runtime/bitops.c")); }
         if features.indices {
@@ -721,7 +776,10 @@ pub fn emit(
         if features.floating { emitter.output.push_str(&crate::arithmetic::float::helpers(float_mode)); }
         if features.conversions || features.decimal { emitter.output.push_str(crate::arithmetic::convert::helpers()); if features.floating { emitter.output.push_str(crate::arithmetic::convert::float_helpers()); } }
         if features.assertions { emitter.line("#if !(defined(__wasm__) && !defined(__wasi__))\n#include <stdio.h>\n#include <stdlib.h>\n#endif"); }
-        if features.bounds && runtime_checks { emitter.line("#if defined(__wasm__) && !defined(__wasi__)\nZEO_MAYBE_UNUSED static inline void zeo_bounds_failure(void) { __builtin_trap(); }\n#else\nZEO_MAYBE_UNUSED static inline void zeo_bounds_failure(void) { fputs(\"Zeo panic: array index out of bounds\\n\", stderr); fflush(stderr); _Exit(101); }\n#endif"); }
+        if features.bounds && runtime_checks {
+            // Keep the shared helper call on the mapped line even when Clang inlines the access.
+            emitter.line("#define zeo_bounds_failure(file, line) zeo_runtime_panic(\"Zeo panic: array index out of bounds\\n\", file, line)");
+        }
         let single_threaded = project.settings.single_threaded || !project.settings.atomic32;
         if (features.atomic || features.sync) && single_threaded {
             emitter.line("#define ZEO_SINGLE_THREADED 1");
@@ -795,9 +853,10 @@ pub fn emit(
         for &id in &unit_inlined {
             let function = &program.functions[id];
             emitter.next = 0;
-            let line = function_lines[id];
-            let path = &mapping_paths[function.file];
-            emitter.mapping = format!("#line {line} \"{path}\"\n");
+            let mapping = &source_mappings[function.file];
+            emitter.source_mapping = Some(mapping);
+            emitter.report_panic_source = !function.generated;
+            emitter.mapping = mapping.directive(function.offset);
             emitter.line(&format!("{} {{", types::inline_signature(function)));
             emitter.function_body(function);
             emitter.line("}");
@@ -806,9 +865,10 @@ pub fn emit(
             let function = &program.functions[id];
             emitter.next = 0;
             if function.boundary == Some(crate::syntax::Boundary::Import) || program.statics.iter().any(|value| value.initializer == id) { continue; }
-            let line = function_lines[id];
-            let path = &mapping_paths[function.file];
-            emitter.mapping = format!("#line {line} \"{path}\"\n");
+            let mapping = &source_mappings[function.file];
+            emitter.source_mapping = Some(mapping);
+            emitter.report_panic_source = !function.generated;
+            emitter.mapping = mapping.directive(function.offset);
             emitter.line(&format!("{} {{", signature(function, types::Linkage::from_separate(separate || cross_unit.contains(&id)))));
             let mut function_features = Features::default();
             collect_statements(&function.body, &mut std::collections::BTreeSet::new(), &mut function_features);
@@ -826,7 +886,7 @@ pub fn emit(
             if let Some(frame) = frames.get(&id) { emitter.output.push_str(&frame.code); }
         }
         if let Some(main) = program.main && members.contains(&main) {
-            emitter.mapping = "#line 1 \"<zeo-generated>\"\n".into();
+            emitter.mapping = super::GENERATED_LINE.into();
             emitter.line("int zeo_process_argc = 0; char **zeo_process_argv = 0;");
             let (sig, capture) = if features.host_os {
                 ("int argc, char **argv", "zeo_process_argc = argc; zeo_process_argv = argv; ")
@@ -1027,6 +1087,7 @@ pub(crate) fn emit_type_definitions(
         crate::config::FloatMode::Strict,
         false,
         false,
+        &[],
     );
     tasks::expand_frames(&mut features, program, &task_frames);
     let mut emitter = Emitter {
@@ -1035,6 +1096,8 @@ pub(crate) fn emit_type_definitions(
         output: String::new(),
         next: 0,
         mapping: String::new(),
+        source_mapping: None,
+        report_panic_source: false,
         runtime_checks: true,
         float_mode: crate::config::FloatMode::Strict,
         strict_float_boundaries: false,
@@ -1115,6 +1178,7 @@ fn collect_expression(
     features: &mut Features,
 ) {
     features.observe(expression.ty);
+    features.located_panic |= expression.source_offset.is_some();
     match &expression.kind {
         E::Static(id) => {
             features.statics.insert(*id);
@@ -2143,9 +2207,9 @@ fn hash_expression(
             let _ = hasher.feed(index);
             hash_expression(hasher, program, type_digests, value);
         }
-        E::Index(left, right, length) => {
+        E::Index(left, right, site) => {
             hasher.update(&[41]);
-            let _ = hasher.feed(length);
+            let _ = hasher.feed(&site.length);
             hash_expression(hasher, program, type_digests, left);
             hash_expression(hasher, program, type_digests, right);
         }

@@ -449,6 +449,20 @@ fn main() -> i32 { return 0; }
                     "checks={checks}, optimized={optimized}, index={index}, fail={fail}: {}",
                     String::from_utf8_lossy(&run.stderr)
                 );
+                if expected == 101 {
+                    let stderr = String::from_utf8(run.stderr).unwrap();
+                    let (message, site) = if fail == "1" {
+                        ("Zeo panic: allocation failed", "input.zeo:7")
+                    } else {
+                        ("Zeo panic: slice index out of bounds", "input.zeo:14")
+                    };
+                    let mut lines = stderr.lines();
+                    assert_eq!(lines.next(), Some(message));
+                    assert!(
+                        lines.next().is_some_and(|line| line.ends_with(site)),
+                        "{stderr}"
+                    );
+                }
             }
         }
     }

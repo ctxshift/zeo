@@ -22,7 +22,13 @@ impl Emitter<'_> {
         ));
         result
     }
-    pub(super) fn memory(&mut self, op: Op, arguments: &[Expression], ty: Type) -> String {
+    pub(super) fn memory(
+        &mut self,
+        op: Op,
+        arguments: &[Expression],
+        ty: Type,
+        offset: Option<usize>,
+    ) -> String {
         let mut values = Vec::new();
         for argument in arguments {
             let value = self.expression(argument);
@@ -35,10 +41,10 @@ impl Emitter<'_> {
             return self.region_owner(op, &values, ty);
         }
         if let Op::Vector(op) = op {
-            return self.vector_storage(op, &values, arguments, ty);
+            return self.vector_storage(op, &values, ty, offset);
         }
         if let Op::Map(op) = op {
-            return self.map_storage(op, &values, arguments, ty);
+            return self.map_storage(op, &values, arguments, ty, offset);
         }
         if let Op::Heap = op {
             return self.temporary(ty, "{0}");
@@ -115,9 +121,7 @@ impl Emitter<'_> {
                     values[1]
                 );
                 if panic {
-                    self.line(&format!(
-                        "if (!{call}) zeo_memory_panic(\"Zeo panic: allocation failed\\n\");"
-                    ));
+                    self.panic_if(&format!("!{call}"), "allocation failed", offset);
                 } else {
                     self.line(&format!("if ({call}) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; {result}.payload.v1.f0.tag = 0; }}"));
                 }
@@ -132,9 +136,7 @@ impl Emitter<'_> {
                 };
                 let call = format!("zeo_heap_allocate({}, {}, &{output})", values[1], values[2]);
                 if panic {
-                    self.line(&format!(
-                        "if (!{call}) zeo_memory_panic(\"Zeo panic: allocation failed\\n\");"
-                    ));
+                    self.panic_if(&format!("!{call}"), "allocation failed", offset);
                 } else {
                     self.line(&format!("if ({call}) {{ {result}.tag = 0; }} else {{ {result}.tag = 1; {result}.payload.v1.f0.tag = 0; }}"));
                 }
@@ -178,18 +180,22 @@ impl Emitter<'_> {
                 let empty_ptr = self.empty_slice_ptr(ty);
                 if self.runtime_checks {
                     self.line(&format!("if ({len}) {{"));
-                    self.line(&format!(
-                        "if (!{data}) zeo_memory_panic(\"Zeo panic: null data for non-empty slice\\n\");"
-                    ));
-                    self.line(&format!(
-                        "if (((uintptr_t){data} % _Alignof({elem_c})) != 0) zeo_memory_panic(\"Zeo panic: misaligned data for non-empty slice\\n\");"
-                    ));
-                    self.line(&format!(
-                        "if ({len} > ((uintptr_t)PTRDIFF_MAX / sizeof({elem_c}))) zeo_memory_panic(\"Zeo panic: slice length overflows address space\\n\");"
-                    ));
-                    self.line(&format!(
-                        "if ((uintptr_t){data} > (UINTPTR_MAX - ({len} * sizeof({elem_c})))) zeo_memory_panic(\"Zeo panic: slice range overflows address space\\n\");"
-                    ));
+                    self.panic_if(&format!("!{data}"), "null data for non-empty slice", offset);
+                    self.panic_if(
+                        &format!("((uintptr_t){data} % _Alignof({elem_c})) != 0"),
+                        "misaligned data for non-empty slice",
+                        offset,
+                    );
+                    self.panic_if(
+                        &format!("{len} > ((uintptr_t)PTRDIFF_MAX / sizeof({elem_c}))"),
+                        "slice length overflows address space",
+                        offset,
+                    );
+                    self.panic_if(
+                        &format!("(uintptr_t){data} > (UINTPTR_MAX - ({len} * sizeof({elem_c})))"),
+                        "slice range overflows address space",
+                        offset,
+                    );
                     self.line("}");
                 }
                 self.temporary(
@@ -211,17 +217,27 @@ impl Emitter<'_> {
                         .reference_parts(ty)
                         .expect("checked reference result");
                     let elem_c = c_type(element);
-                    self.line(&format!(
-                        "if (!{ptr}) zeo_memory_panic(\"Zeo panic: null pointer for checked reference\\n\");"
-                    ));
-                    self.line(&format!(
-                        "if (((uintptr_t){ptr} % _Alignof({elem_c})) != 0) zeo_memory_panic(\"Zeo panic: misaligned pointer for checked reference\\n\");"
-                    ));
+                    self.panic_if(
+                        &format!("!{ptr}"),
+                        "null pointer for checked reference",
+                        offset,
+                    );
+                    self.panic_if(
+                        &format!("((uintptr_t){ptr} % _Alignof({elem_c})) != 0"),
+                        "misaligned pointer for checked reference",
+                        offset,
+                    );
                 }
                 self.temporary(ty, &format!("(({}){ptr})", c_type(ty)))
             }
             Op::Subslice => {
-                self.line(&format!("if ({} > {first}.length || {} > {first}.length - {}) zeo_memory_panic(\"Zeo panic: subslice out of bounds\\n\");", values[1], values[2], values[1]));
+                let start = &values[1];
+                let length = &values[2];
+                self.panic_if(
+                    &format!("{start} > {first}.length || {length} > {first}.length - {start}"),
+                    "subslice out of bounds",
+                    offset,
+                );
                 self.temporary(
                     ty,
                     &format!(
@@ -234,9 +250,11 @@ impl Emitter<'_> {
                 let slice_ty = self.program.types.child(ty, 0);
                 let slice_c = c_type(slice_ty);
                 let mid = &values[1];
-                self.line(&format!(
-                    "if ({mid} > {first}.length) zeo_memory_panic(\"Zeo panic: split_at index out of bounds\\n\");"
-                ));
+                self.panic_if(
+                    &format!("{mid} > {first}.length"),
+                    "split_at index out of bounds",
+                    offset,
+                );
                 let result = self.storage(ty);
                 self.line(&format!(
                     "{result}.f0 = ({slice_c}){{{first}.data, {mid}}};"
@@ -254,7 +272,11 @@ impl Emitter<'_> {
                     .slice_parts(arguments[0].ty)
                     .expect("checked slice copy");
                 let elem_c = c_type(element);
-                self.line(&format!("if ({}.length > {first}.length) zeo_memory_panic(\"Zeo panic: copy destination too small\\n\");", values[1]));
+                self.panic_if(
+                    &format!("{}.length > {first}.length", values[1]),
+                    "copy destination too small",
+                    offset,
+                );
                 self.line(&format!(
                     "if ({}.length) memmove({first}.data, {}.data, {}.length * sizeof({elem_c}));",
                     values[1], values[1], values[1]
@@ -378,7 +400,10 @@ impl Emitter<'_> {
                 ));
                 result
             }
-            Op::ExecSliceMut => self.temporary(ty, &format!("zeo_exec_slice_mut({first})")),
+            Op::ExecSliceMut => {
+                let site = self.panic_site(offset);
+                self.temporary(ty, &format!("zeo_exec_slice_mut({first}, {site})"))
+            }
             Op::ProtectExec => {
                 let result = self.storage(ty);
                 self.line(&format!(

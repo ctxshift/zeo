@@ -21,6 +21,29 @@
 
 typedef struct { uint64_t bits; int error; } zeo_number;
 
+ZEO_MAYBE_UNUSED static void zeo_runtime_panic(const char *message, const char *file, int line) {
+#if defined(__wasm__) && !defined(__wasi__)
+    (void)message;
+    (void)file;
+    (void)line;
+    __builtin_trap();
+#else
+#if defined(ZEO_REPORT_PANIC_LOCATION) && !defined(__wasm__)
+    if (file != NULL) {
+        fprintf(stderr, "%s  at %s:%d\n", message, file, line);
+    } else {
+        fputs(message, stderr);
+    }
+#else
+    (void)file;
+    (void)line;
+    fputs(message, stderr);
+#endif
+    fflush(stderr);
+    _Exit(101);
+#endif
+}
+
 ZEO_ALWAYS_INLINE uint64_t zeo_mask(unsigned width) {
     return width == 64 ? UINT64_MAX : (UINT64_C(1) << width) - UINT64_C(1);
 }
@@ -146,22 +169,11 @@ ZEO_ALWAYS_INLINE zeo_number zeo_number_mode(unsigned op, uint64_t a, uint64_t b
     return value;
 }
 
-ZEO_MAYBE_UNUSED static void zeo_panic_number(int error) {
-#if defined(__wasm__) && !defined(__wasi__)
-    (void)error;
-    __builtin_trap();
-#else
-    fputs(error == 1 ? "Zeo panic: integer overflow\n" :
-          error == 2 ? "Zeo panic: division by zero\n" :
-                       "Zeo panic: invalid shift count\n", stderr);
-    fflush(stderr);
-    _Exit(101);
-#endif
-}
-
-ZEO_ALWAYS_INLINE uint64_t zeo_require_number(zeo_number value) {
+ZEO_ALWAYS_INLINE uint64_t zeo_require_number(zeo_number value, const char *file, int line) {
     if (value.error != 0) {
-        zeo_panic_number(value.error);
+        zeo_runtime_panic(value.error == 1 ? "Zeo panic: integer overflow\n" :
+                          value.error == 2 ? "Zeo panic: division by zero\n" :
+                                             "Zeo panic: invalid shift count\n", file, line);
     }
     return value.bits;
 }

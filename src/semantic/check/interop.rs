@@ -25,6 +25,7 @@ impl Checker<'_> {
             ));
         };
         Ok(Expression {
+            source_offset: None,
             ty: self.callback_type_arg(argument, token, "ffi.callback_null")?,
             kind: ExpressionKind::PointerSentinel(0),
         })
@@ -63,6 +64,7 @@ impl Checker<'_> {
                 )
             })?;
         Ok(Expression {
+            source_offset: None,
             ty: self
                 .types
                 .callback(signature.parameters.clone(), signature.result, token)?,

@@ -107,6 +107,7 @@ impl Checker<'_> {
             ));
         }
         let mut expression = Expression {
+            source_offset: None,
             ty: binding.ty,
             kind: ExpressionKind::Static(id),
         };
@@ -133,6 +134,7 @@ impl Checker<'_> {
                 })?;
             path.push(index);
             expression = Expression {
+                source_offset: None,
                 ty,
                 kind: ExpressionKind::Field(Box::new(expression), index),
             };

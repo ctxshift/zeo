@@ -164,13 +164,22 @@ fn callback_null_rejects_invalid_type_arguments_and_traps_on_call() {
     }
     for keyword in ["return", "tail return"] {
         let emitted = work.emit(&format!(
-            "fn run(cb: Callback<i32>) -> i32 {{ {keyword} cb(); }} fn main() -> i32 {{ return run(intrinsic.ffi.callback_null(Callback<i32>)); }}"
+            "fn run(cb: Callback<i32>) -> i32 {{\n    {keyword} cb();\n}}\n\
+             fn main() -> i32 {{ return run(intrinsic.ffi.callback_null(Callback<i32>)); }}"
         ));
         success(&emitted);
         let binary = work.native(&[&work.0.join("output.c")], true);
         let output = Command::new(binary).output().unwrap();
         assert_eq!(output.status.code(), Some(101));
-        assert!(String::from_utf8_lossy(&output.stderr).contains("null callback invocation"));
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let mut lines = stderr.lines();
+        assert_eq!(lines.next(), Some("Zeo panic: null callback invocation"));
+        assert!(
+            lines
+                .next()
+                .is_some_and(|line| line.ends_with("input.zeo:2")),
+            "{stderr}"
+        );
     }
 }
 

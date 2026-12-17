@@ -158,6 +158,7 @@ impl Checker<'_> {
             ));
         }
         Ok(Expression {
+            source_offset: None,
             ty: Type::Void,
             kind: ExpressionKind::Discard(Box::new(value)),
         })

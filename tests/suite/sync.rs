@@ -1148,6 +1148,7 @@ fn static_spinlock_is_freestanding_and_traps_on_recursive_single_threaded_lock()
         .arg(&input)
         .arg("-o")
         .arg(&exe)
+        .args(["--profile", "debug"])
         .arg("--single-threaded")
         .output()
         .unwrap();
@@ -1158,9 +1159,16 @@ fn static_spinlock_is_freestanding_and_traps_on_recursive_single_threaded_lock()
     );
     let run = std::process::Command::new(&exe).output().unwrap();
     assert_eq!(run.status.code(), Some(101));
+    let stderr = String::from_utf8(run.stderr).unwrap();
+    let mut lines = stderr.lines();
+    assert_eq!(
+        lines.next(),
+        Some("Zeo panic: recursive single-threaded SpinLock lock")
+    );
     assert!(
-        String::from_utf8_lossy(&run.stderr).contains("recursive single-threaded SpinLock"),
-        "{}",
-        String::from_utf8_lossy(&run.stderr)
+        lines
+            .next()
+            .is_some_and(|line| line.ends_with("input.zeo:5")),
+        "{stderr}"
     );
 }

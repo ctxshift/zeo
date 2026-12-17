@@ -194,6 +194,15 @@ pub struct Arm {
 pub struct Expression {
     pub ty: Type,
     pub kind: ExpressionKind,
+    /// Zeo byte offset used to attribute runtime checks in this expression.
+    #[serde(default)]
+    pub source_offset: Option<usize>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ArrayIndex {
+    pub length: usize,
+    pub offset: usize,
 }
 
 impl Expression {
@@ -298,7 +307,7 @@ pub enum ExpressionKind {
     Aggregate(Vec<(usize, Expression)>),
     Repeat(Box<Expression>, usize),
     Field(Box<Expression>, usize),
-    Index(Box<Expression>, Box<Expression>, usize),
+    Index(Box<Expression>, Box<Expression>, ArrayIndex),
     Borrow(Box<Expression>),
     BorrowTemp(Box<Expression>),
     OrderTest(String, Box<Expression>),

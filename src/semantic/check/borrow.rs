@@ -521,6 +521,7 @@ impl Checker<'_> {
         let id = loan.id;
         self.loans.insert(id, loan);
         Expression {
+            source_offset: None,
             ty: expression.ty,
             kind: ExpressionKind::Reference(Box::new(expression), id),
         }
@@ -918,6 +919,7 @@ impl Checker<'_> {
         let ty = self.types.reference(place.expression.ty, mutable, token)?;
         Ok(self.attach_loan(
             Expression {
+                source_offset: None,
                 ty,
                 kind: ExpressionKind::Borrow(Box::new(place.expression)),
             },
@@ -1105,6 +1107,7 @@ impl Checker<'_> {
         )?;
         self.record_loop_access(&origins, Access::Write, through_binding, token.offset);
         Ok(Expression {
+            source_offset: op.map(|_| token.offset),
             ty: Type::Void,
             kind: if let Some(op) = op {
                 ExpressionKind::CompoundAssign(

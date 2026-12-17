@@ -4,6 +4,156 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
+const BOUNDS_SOURCE: &str = "\
+fn boom(x: usize) -> i32 {
+    const a: [i32; 2] = [10, 20];
+    return a[x];
+}
+fn main() -> i32 { return boom(5); }
+";
+
+fn bounds_project(workspace: &Workspace) {
+    workspace.write_file(
+        "package.toml",
+        "manifest-version = 1\n[package]\nname = 'bounds'\nversion = '0.1.0'\nsource-root = 'src'\n\
+         [targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    );
+    workspace.write_file("src/app/main.zeo", BOUNDS_SOURCE);
+}
+
+#[test]
+fn checked_array_panic_reports_the_debug_source_line() {
+    let workspace = Workspace::new("zeo-bounds-location");
+    bounds_project(&workspace);
+    let build_and_run = |profile, expected: &[&str]| {
+        let output = common::zeo_bin()
+            .current_dir(&workspace.0)
+            .args(["build", "package.toml", "--profile", profile, "-o"])
+            .arg(workspace.executable())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let run = Command::new(workspace.executable()).output().unwrap();
+        assert_eq!(run.status.code(), Some(101), "{run:?}");
+        assert!(run.stdout.is_empty(), "{run:?}");
+        let stderr = String::from_utf8(run.stderr).unwrap();
+        assert_eq!(stderr.lines().collect::<Vec<_>>(), expected);
+    };
+    let panic = "Zeo panic: array index out of bounds";
+    build_and_run("debug", &[panic, "  at src/app/main.zeo:3"]);
+    build_and_run("iteration", &[panic]);
+    build_and_run("shipping", &[panic]);
+
+    // The semantic cache may reuse the function body after it moves.
+    workspace.write_file("src/app/main.zeo", &format!("\n\n{BOUNDS_SOURCE}"));
+    build_and_run("debug", &[panic, "  at src/app/main.zeo:5"]);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn macos_debug_map_objects_survive_scratch_cleanup_and_rebuilds() {
+    let workspace = Workspace::new("zeo-debug-map");
+    bounds_project(&workspace);
+    let cache = workspace.join("build cache");
+    let sdk = Command::new("/usr/bin/xcrun")
+        .arg("--show-sdk-path")
+        .output()
+        .unwrap();
+    assert!(sdk.status.success(), "{sdk:?}");
+    let sdk = std::str::from_utf8(&sdk.stdout).unwrap().trim();
+    let build = |profile, budget| {
+        let mut command = common::zeo_bin();
+        command.env_clear();
+        if let Some(developer) = std::env::var_os("DEVELOPER_DIR") {
+            command.env("DEVELOPER_DIR", developer);
+        }
+        let result = command
+            .env("CC", "/usr/bin/clang")
+            .env("PATH", "/usr/bin:/bin")
+            .env("SDKROOT", sdk)
+            .env("ZEO_CACHE_MAX_ENTRIES", budget)
+            .current_dir(&workspace.0)
+            .args(["build", "package.toml", "--profile", profile, "--explain"])
+            .arg("--cache-dir")
+            .arg(&cache)
+            .arg("-o")
+            .arg(workspace.executable())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stderr).unwrap()
+    };
+    let debug_map = || {
+        let result = Command::new("/usr/bin/nm")
+            .arg("-pa")
+            .arg(workspace.executable())
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let symbols = String::from_utf8(result.stdout).unwrap();
+        symbols
+            .lines()
+            .filter_map(|line| line.split_once(" OSO ").map(|(_, name)| name.trim().into()))
+            .collect::<Vec<std::path::PathBuf>>()
+    };
+    for profile in ["debug", "iteration"] {
+        let cold = build(profile, "10000");
+        assert!(cold.contains("link: linked;"), "{cold}");
+        let objects = debug_map();
+        assert_eq!(objects.len(), 1, "{objects:?}");
+        let object = &objects[0];
+        assert!(
+            object.starts_with(cache.canonicalize().unwrap()) && object.is_file(),
+            "{object:?}"
+        );
+        assert!(std::fs::read_dir(&cache).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("work-")
+        }));
+        let warm = build(profile, "10000");
+        assert!(warm.contains("link: reused;"), "{warm}");
+        assert_eq!(debug_map(), objects);
+
+        // Recreate the same object bytes at a different timestamp, as if the
+        // debugger input were restored from a backup.
+        let bytes = std::fs::read(object).unwrap();
+        std::fs::remove_file(object).unwrap();
+        std::fs::write(object, bytes).unwrap();
+        std::fs::File::open(object)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1))
+            .unwrap();
+        let rebuilt = build(profile, "10000");
+        assert!(
+            rebuilt.contains("objects 1 reused, 0 compiled"),
+            "{rebuilt}"
+        );
+        assert!(rebuilt.contains("link: linked;"), "{rebuilt}");
+        assert_eq!(debug_map(), objects);
+        std::fs::remove_file(object).unwrap();
+        let healed = build(profile, "10000");
+        assert!(healed.contains("objects 1 reused, 0 compiled"), "{healed}");
+        assert_eq!(debug_map(), objects);
+        assert!(object.is_file(), "{object:?}");
+        let small_cache = build(profile, "1");
+        assert!(small_cache.contains("link: reused;"), "{small_cache}");
+        assert!(object.is_file(), "{object:?}");
+    }
+    build("shipping", "10000");
+    assert!(debug_map().is_empty());
+}
+
 #[test]
 fn reuses_editable_checkout_units() {
     editable_checkout_reuse(false);

@@ -85,17 +85,6 @@ static inline bool zeo_allocate(zeo_fixed_allocator *allocator,
     return true;
 }
 
-static inline void zeo_memory_panic(char const *message) {
-#if defined(__wasm__) && !defined(__wasi__)
-    (void)message;
-    __builtin_trap();
-#else
-    fputs(message, stderr);
-    fflush(stderr);
-    _Exit(101);
-#endif
-}
-
 static inline uint32_t zeo_raw_read_u32(uint8_t const *ptr, uintptr_t offset) {
     uint32_t value;
     memcpy(&value, ptr + offset, sizeof(value));

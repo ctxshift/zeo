@@ -689,7 +689,9 @@ ZEO_MAYBE_UNUSED static inline void zeo_spin_pause(void) {
 #endif
 }
 
-ZEO_MAYBE_UNUSED static inline void zeo_spinlock_lock(const zeo_atomic_u32 *state) {
+ZEO_MAYBE_UNUSED static inline void zeo_spinlock_lock(const zeo_atomic_u32 *state, const char *file, int line) {
+    (void)file;
+    (void)line;
     for (;;) {
         uint32_t prev = 0;
         if (zeo_atomic_u32_compare_exchange(state, 0u, 1u, &prev, true, 1, 0)) {

@@ -326,6 +326,27 @@ linked image. If an object needs to be recreated, Zeo relinks when its
 timestamp no longer matches the cached debug map. Other toolchains keep
 physical-path cache identities when emitting handwritten C debug information.
 
+On macOS, cached native builds with debug information and LTO off retain the
+generated Zeo object files used by the executable's debug map. Keep the cache
+and use `breakpoint set --file main.zeo --line 3` in LLDB. To display
+source from an editable root package, map the `workspace/` directory under
+the cache's `generated/` directory to the directory containing
+`package.toml`. For example, if you built with `-o build/dbg_bin`, the
+default cache is beside that executable. In LLDB, run
+`settings set target.source-map /path/to/package/build/.zeo-cache/generated/workspace /path/to/package`.
+Iteration optimizes the code and may inline calls or remove breakpoint
+locations. Use file and line breakpoints for Zeo functions, whose compiled
+symbols use generated names. On macOS, `--no-cache` discards the temporary
+objects, and cache eviction can remove debug objects used by older builds.
+
+In native debug builds, a panic from a source-level runtime check prints the
+Zeo file and line of the failing operation after the panic message. This
+includes integer arithmetic, asserted conversions, array and slice checks,
+asserted allocation, and null callback calls. These panics exit with
+status 101 in debug, iteration, and shipping. Iteration and shipping print
+the panic message alone. Runtime failures without a source location print
+their existing diagnostics in every profile.
+
 MSVC records these editable source paths under the build cache's `generated/`
 directory in the PDB. Map its `workspace/` subdirectory to the directory
 containing the root `package.toml`. For each external editable dependency,

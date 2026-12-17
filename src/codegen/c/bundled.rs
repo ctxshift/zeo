@@ -89,6 +89,8 @@ impl Helper {
             ),
             next: 0,
             mapping: String::new(),
+            source_mapping: None,
+            report_panic_source: false,
             runtime_checks,
             float_mode: crate::config::FloatMode::Strict,
             strict_float_boundaries: false,

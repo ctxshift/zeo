@@ -107,6 +107,7 @@ impl Checker<'_> {
                 let is_try = name == "try_lock";
                 match self.sync_ref_kind(target.ty) {
                     Some((Kind::Mutex, false)) => Ok(Expression {
+                        source_offset: None,
                         ty: if is_try { Type::Bool } else { Type::Void },
                         kind: ExpressionKind::Sync(
                             if is_try { Op::TryLock } else { Op::Lock },
@@ -121,6 +122,7 @@ impl Checker<'_> {
                             guard_ty
                         };
                         let expr = Expression {
+                            source_offset: None,
                             ty: out_ty,
                             kind: ExpressionKind::Sync(
                                 if is_try {
@@ -142,6 +144,7 @@ impl Checker<'_> {
                             guard_ty
                         };
                         let expr = Expression {
+                            source_offset: None,
                             ty: out_ty,
                             kind: ExpressionKind::Sync(
                                 if is_try {
@@ -172,6 +175,7 @@ impl Checker<'_> {
                             (true, true) => Op::TryWriteLock,
                         };
                         Ok(Expression {
+                            source_offset: None,
                             ty: if is_try { Type::Bool } else { Type::Void },
                             kind: ExpressionKind::Sync(op, vec![target]),
                         })
@@ -194,6 +198,7 @@ impl Checker<'_> {
                             (true, true) => Op::TryWriteLockValue,
                         };
                         let expr = Expression {
+                            source_offset: None,
                             ty: out_ty,
                             kind: ExpressionKind::Sync(op, vec![target]),
                         };
@@ -239,6 +244,7 @@ impl Checker<'_> {
                     Op::GuardGet
                 };
                 let expr = Expression {
+                    source_offset: None,
                     ty: ref_ty,
                     kind: ExpressionKind::Sync(op, vec![target]),
                 };
@@ -262,6 +268,7 @@ impl Checker<'_> {
                     }
                 };
                 Ok(Expression {
+                    source_offset: None,
                     ty: Type::Void,
                     kind: ExpressionKind::Sync(op, vec![target]),
                 })
@@ -279,6 +286,7 @@ impl Checker<'_> {
                     }
                 };
                 Ok(Expression {
+                    source_offset: None,
                     ty: out_ty,
                     kind: ExpressionKind::Sync(op, vec![target]),
                 })
@@ -305,16 +313,19 @@ impl Checker<'_> {
                 };
                 match name {
                     "arc_clone" => Ok(Expression {
+                        source_offset: None,
                         ty: self.types.sync(Kind::Arc(inner)),
                         kind: ExpressionKind::Sync(Op::ArcClone, vec![target]),
                     }),
                     "arc_count" => Ok(Expression {
+                        source_offset: None,
                         ty: self.sync_usize_type(),
                         kind: ExpressionKind::Sync(Op::ArcCount, vec![target]),
                     }),
                     "arc_get" => {
                         let ref_ty = self.types.reference(inner, false, token)?;
                         let expr = Expression {
+                            source_offset: None,
                             ty: ref_ty,
                             kind: ExpressionKind::Sync(Op::ArcGet, vec![target]),
                         };
@@ -338,11 +349,13 @@ impl Checker<'_> {
                         args[0].span().start,
                     )?;
                     Ok(Expression {
+                        source_offset: None,
                         ty: Type::Void,
                         kind: ExpressionKind::Sync(Op::ArcDrop, vec![target]),
                     })
                 } else {
                     Ok(Expression {
+                        source_offset: None,
                         ty: self.types.optional(inner, token)?,
                         kind: ExpressionKind::Sync(Op::ArcRelease, vec![target]),
                     })
@@ -416,6 +429,7 @@ impl Checker<'_> {
             offset: token.offset,
         };
         let expr = Expression {
+            source_offset: None,
             ty: handle_ty,
             kind: ExpressionKind::Sync(op, vec![closure]),
         };
@@ -456,6 +470,7 @@ impl Checker<'_> {
         }
         match name {
             "mutex" if args.is_empty() => Ok(Expression {
+                source_offset: None,
                 ty: self.types.sync(Kind::Mutex),
                 kind: ExpressionKind::Sync(Op::Mutex, vec![]),
             }),
@@ -471,11 +486,13 @@ impl Checker<'_> {
                     token,
                 )?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: self.types.sync(Kind::MutexValue(val.ty)),
                     kind: ExpressionKind::Sync(Op::MutexValue, vec![val]),
                 })
             }
             "rwlock" if args.is_empty() => Ok(Expression {
+                source_offset: None,
                 ty: self.types.sync(Kind::RwLock),
                 kind: ExpressionKind::Sync(Op::RwLock, vec![]),
             }),
@@ -491,11 +508,13 @@ impl Checker<'_> {
                     token,
                 )?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: self.types.sync(Kind::RwLockValue(val.ty)),
                     kind: ExpressionKind::Sync(Op::RwLockValue, vec![val]),
                 })
             }
             "condvar" => Ok(Expression {
+                source_offset: None,
                 ty: self.types.sync(Kind::Condvar),
                 kind: ExpressionKind::Sync(Op::Condvar, vec![]),
             }),
@@ -512,6 +531,7 @@ impl Checker<'_> {
                     token,
                 )?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: self.types.sync(Kind::SpinLock(val.ty)),
                     kind: ExpressionKind::Sync(Op::SpinLock, vec![val]),
                 })
@@ -529,6 +549,7 @@ impl Checker<'_> {
                     ));
                 }
                 Ok(Expression {
+                    source_offset: None,
                     ty: Type::Void,
                     kind: ExpressionKind::Sync(
                         if name == "read_unlock" {
@@ -549,6 +570,7 @@ impl Checker<'_> {
                     ));
                 }
                 Ok(Expression {
+                    source_offset: None,
                     ty: Type::Void,
                     kind: ExpressionKind::Sync(
                         if name == "cond_signal" {
@@ -589,6 +611,7 @@ impl Checker<'_> {
                         Op::CondWaitTimeout
                     };
                     Ok(Expression {
+                        source_offset: None,
                         ty: Type::Bool,
                         kind: ExpressionKind::Sync(op, vec![condvar, lock, timeout]),
                     })
@@ -599,6 +622,7 @@ impl Checker<'_> {
                         Op::CondWait
                     };
                     Ok(Expression {
+                        source_offset: None,
                         ty: Type::Void,
                         kind: ExpressionKind::Sync(op, vec![condvar, lock]),
                     })
@@ -636,6 +660,7 @@ impl Checker<'_> {
                     }
                 };
                 Ok(Expression {
+                    source_offset: None,
                     ty: Type::Void,
                     kind: ExpressionKind::Sync(resolved, vec![target]),
                 })
@@ -661,6 +686,7 @@ impl Checker<'_> {
                     }
                 };
                 Ok(Expression {
+                    source_offset: None,
                     ty: Type::Void,
                     kind: ExpressionKind::Sync(resolved, vec![target]),
                 })
@@ -670,6 +696,7 @@ impl Checker<'_> {
                 let target = self.expression_with(&args[0], Some(condvar_ty))?;
                 self.require(target.ty, condvar_ty, args[0].span())?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: Type::Void,
                     kind: ExpressionKind::Sync(Op::DestroyCondvar, vec![target]),
                 })
@@ -694,6 +721,7 @@ impl Checker<'_> {
                     arc_ty
                 };
                 Ok(Expression {
+                    source_offset: None,
                     ty: out_ty,
                     kind: ExpressionKind::Sync(
                         if is_try { Op::TryArc } else { Op::Arc },
@@ -713,6 +741,7 @@ impl Checker<'_> {
                 let arg = self.expression_with(&args[1], Some(send_ptr_ty))?;
                 self.require(arg.ty, send_ptr_ty, args[1].span())?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: self.types.sync(Kind::Thread),
                     kind: ExpressionKind::Sync(Op::SpawnThread, vec![cb, arg]),
                 })
@@ -723,6 +752,7 @@ impl Checker<'_> {
                 let target = self.expression_with(&args[0], Some(thread_ty))?;
                 self.require(target.ty, thread_ty, args[0].span())?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: Type::I32,
                     kind: ExpressionKind::Sync(Op::JoinThread, vec![target]),
                 })
@@ -740,6 +770,7 @@ impl Checker<'_> {
                     }
                 };
                 Ok(Expression {
+                    source_offset: None,
                     ty: out_ty,
                     kind: ExpressionKind::Sync(op, vec![target]),
                 })

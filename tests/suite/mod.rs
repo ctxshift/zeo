@@ -17,6 +17,7 @@ mod memory;
 mod metrics;
 mod net;
 mod os_primitives;
+mod panic_locations;
 mod permissions;
 mod programs;
 mod running;

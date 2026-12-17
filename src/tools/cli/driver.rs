@@ -779,8 +779,7 @@ fn compile(
     let generated = c::emit(
         &program,
         project,
-        profile.runtime_checks,
-        profile.float_mode,
+        &profile,
         args[0] == "build",
         (args[0] == "build").then_some(cache).flatten(),
     )?;
@@ -809,19 +808,12 @@ fn compile(
         return build_without_cache(&generated, output, &profile, project, &link_inputs);
     }
     let regenerate = |identity: &str| {
-        c::emit(
-            &program,
-            project,
-            profile.runtime_checks,
-            profile.float_mode,
-            true,
-            None,
-        )
-        .map_err(|error| format!("{error:?}"))?
-        .into_iter()
-        .find(|unit| unit.identity == identity)
-        .map(|unit| unit.code)
-        .ok_or_else(|| format!("missing checked C unit {identity}"))
+        c::emit(&program, project, &profile, true, None)
+            .map_err(|error| format!("{error:?}"))?
+            .into_iter()
+            .find(|unit| unit.identity == identity)
+            .map(|unit| unit.code)
+            .ok_or_else(|| format!("missing checked C unit {identity}"))
     };
     let cache = cache.unwrap();
     if project.kind == config::ArtifactKind::Component {
@@ -882,14 +874,7 @@ fn compile(
                 "cached harness does not prove equivalent execution for this selection".into(),
             );
         }
-        let selected_units = c::emit(
-            &selected_program,
-            selected,
-            profile.runtime_checks,
-            profile.float_mode,
-            true,
-            None,
-        )?;
+        let selected_units = c::emit(&selected_program, selected, &profile, true, None)?;
         if features != NativeBuildFeatures::from_units(&selected_units) {
             return Err("test selection changes the native compiler or linker flags".into());
         }

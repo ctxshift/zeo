@@ -47,6 +47,7 @@ impl Checker<'_> {
             let value = self.expression_with(&args[0], Some(value_ty))?;
             self.require(value.ty, value_ty, args[0].span())?;
             return Ok(Expression {
+                source_offset: None,
                 ty: self.types.interior(create_kind),
                 kind: ExpressionKind::Interior(Op::Create(create_kind), vec![value]),
             });
@@ -101,6 +102,7 @@ impl Checker<'_> {
                     values.push(order);
                 }
                 Ok(Expression {
+                    source_offset: None,
                     ty: value_ty,
                     kind: ExpressionKind::Interior(Op::Load(actual_kind), values),
                 })
@@ -113,6 +115,7 @@ impl Checker<'_> {
                     ));
                 }
                 Ok(Expression {
+                    source_offset: None,
                     ty: value_ty,
                     kind: ExpressionKind::Interior(Op::Load(actual_kind), values),
                 })
@@ -138,6 +141,7 @@ impl Checker<'_> {
                     values.push(order);
                 }
                 Ok(Expression {
+                    source_offset: None,
                     ty: Type::Void,
                     kind: ExpressionKind::Interior(Op::Store(actual_kind), values),
                 })
@@ -153,6 +157,7 @@ impl Checker<'_> {
                 self.require(val.ty, value_ty, args[1].span())?;
                 values.push(val);
                 Ok(Expression {
+                    source_offset: None,
                     ty: Type::Void,
                     kind: ExpressionKind::Interior(Op::Store(actual_kind), values),
                 })
@@ -174,6 +179,7 @@ impl Checker<'_> {
                     values.push(order);
                 }
                 Ok(Expression {
+                    source_offset: None,
                     ty: value_ty,
                     kind: ExpressionKind::Interior(Op::WrappingFetchAdd(atomic_kind), values),
                 })
@@ -205,6 +211,7 @@ impl Checker<'_> {
                 }
                 let ty = self.types.result(value_ty, value_ty, token)?;
                 Ok(Expression {
+                    source_offset: None,
                     ty,
                     kind: ExpressionKind::Interior(
                         Op::CompareExchange {

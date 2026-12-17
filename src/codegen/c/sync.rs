@@ -56,7 +56,13 @@ impl Emitter<'_> {
         c_type(inner)
     }
 
-    pub(super) fn sync_operation(&mut self, op: Op, args: &[Expression], ty: Type) -> String {
+    pub(super) fn sync_operation(
+        &mut self,
+        op: Op,
+        args: &[Expression],
+        ty: Type,
+        offset: Option<usize>,
+    ) -> String {
         let mut values = Vec::new();
         for arg in args {
             let value = self.expression(arg);
@@ -117,8 +123,9 @@ impl Emitter<'_> {
                 let res = self.temporary(ty, "{0}");
                 let inner_c = self.typed_lock_inner_c(args[0].ty);
                 let ptr = &values[0];
+                let site = self.panic_site(offset);
                 self.line(&format!(
-                    "zeo_spinlock_lock(&({ptr}->state)); {res}.lock = (zeo_atomic_u32 *)&({ptr}->state); {res}.value = ({inner_c} *)&({ptr}->value);"
+                    "zeo_spinlock_lock(&({ptr}->state), {site}); {res}.lock = (zeo_atomic_u32 *)&({ptr}->state); {res}.value = ({inner_c} *)&({ptr}->value);"
                 ));
                 res
             }

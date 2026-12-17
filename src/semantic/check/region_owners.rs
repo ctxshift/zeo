@@ -32,6 +32,7 @@ impl Checker<'_> {
             self.types.owner_element(element, token)?;
             let ty = self.types.object(Kind::Storage, element);
             return Ok(Expression {
+                source_offset: None,
                 ty,
                 kind: ExpressionKind::Memory(MemoryOp::Object(Op::Storage), Vec::new()),
             });

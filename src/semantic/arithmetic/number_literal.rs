@@ -191,6 +191,7 @@ pub fn convert(text: &str, target: Number, mode: Mode) -> Result<(Expression, bo
             if ratio.numerator == BigUint::default() {
                 return Ok((
                     Expression {
+                        source_offset: None,
                         ty: Type::Float(format),
                         kind: ExpressionKind::Float(sign),
                     },
@@ -242,6 +243,7 @@ pub fn convert(text: &str, target: Number, mode: Mode) -> Result<(Expression, bo
     };
     Ok((
         Expression {
+            source_offset: None,
             ty: target.ty(),
             kind,
         },

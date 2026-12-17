@@ -52,6 +52,7 @@ impl Checker<'_> {
             ));
         }
         self.reference_value(Expression {
+            source_offset: None,
             ty,
             kind: ExpressionKind::Aggregate(values),
         })
@@ -109,6 +110,7 @@ impl Checker<'_> {
             values.push((index, checked));
         }
         self.reference_value(Expression {
+            source_offset: None,
             ty,
             kind: ExpressionKind::Aggregate(values),
         })

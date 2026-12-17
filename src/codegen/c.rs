@@ -28,12 +28,16 @@ pub(crate) use units::{
 
 use types::{c_type, signature};
 
+const GENERATED_LINE: &str = "#line 1 \"<zeo-generated>\"\n";
+
 struct Emitter<'a> {
     program: &'a Program,
     current_function: Option<&'a Function>,
     output: String,
     next: usize,
     mapping: String,
+    source_mapping: Option<&'a units::SourceMapping>,
+    report_panic_source: bool,
     runtime_checks: bool,
     float_mode: crate::config::FloatMode,
     strict_float_boundaries: bool,

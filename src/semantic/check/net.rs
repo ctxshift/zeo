@@ -161,6 +161,7 @@ impl Checker<'_> {
                 };
                 let result_ty = self.types.result(ok_ty, net_error, token)?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: result_ty,
                     kind: ExpressionKind::Net(op, vec![host, port]),
                 })
@@ -177,6 +178,7 @@ impl Checker<'_> {
                 let stream_ty = self.types.net(Kind::TcpStream);
                 let result_ty = self.types.result(stream_ty, net_error, token)?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: result_ty,
                     kind: ExpressionKind::Net(op, vec![listener]),
                 })
@@ -206,6 +208,7 @@ impl Checker<'_> {
                 self.require(nonblocking.ty, Type::Bool, args[1].span())?;
                 let result_ty = self.types.result(Type::Void, net_error, token)?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: result_ty,
                     kind: ExpressionKind::Net(resolved, vec![target, nonblocking]),
                 })
@@ -220,6 +223,7 @@ impl Checker<'_> {
                     "intrinsic.net.listener_fd requires a shared reference to a TcpListener",
                 )?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: self.usize_type(),
                     kind: ExpressionKind::Net(op, vec![listener]),
                 })
@@ -234,6 +238,7 @@ impl Checker<'_> {
                     "intrinsic.net.listener_port requires a shared reference to a TcpListener",
                 )?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: Self::u16_type(),
                     kind: ExpressionKind::Net(op, vec![listener]),
                 })
@@ -243,6 +248,7 @@ impl Checker<'_> {
                 let target = self.expression_with(&args[0], Some(listener_ty))?;
                 self.require(target.ty, listener_ty, args[0].span())?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: Type::Void,
                     kind: ExpressionKind::Net(op, vec![target]),
                 })
@@ -262,6 +268,7 @@ impl Checker<'_> {
                 let usize_ty = self.usize_type();
                 let result_ty = self.types.result(usize_ty, net_error, token)?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: result_ty,
                     kind: ExpressionKind::Net(op, vec![stream, buf]),
                 })
@@ -281,6 +288,7 @@ impl Checker<'_> {
                 let usize_ty = self.usize_type();
                 let result_ty = self.types.result(usize_ty, net_error, token)?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: result_ty,
                     kind: ExpressionKind::Net(op, vec![stream, buf]),
                 })
@@ -295,6 +303,7 @@ impl Checker<'_> {
                     "intrinsic.net.stream_fd requires a shared reference to a TcpStream",
                 )?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: self.usize_type(),
                     kind: ExpressionKind::Net(op, vec![stream]),
                 })
@@ -312,6 +321,7 @@ impl Checker<'_> {
                 self.require(enabled.ty, Type::Bool, args[1].span())?;
                 let result_ty = self.types.result(Type::Void, net_error, token)?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: result_ty,
                     kind: ExpressionKind::Net(op, vec![stream, enabled]),
                 })
@@ -330,6 +340,7 @@ impl Checker<'_> {
                 self.require(size.ty, usize_ty, args[1].span())?;
                 let result_ty = self.types.result(Type::Void, net_error, token)?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: result_ty,
                     kind: ExpressionKind::Net(op, vec![stream, size]),
                 })
@@ -345,6 +356,7 @@ impl Checker<'_> {
                 )?;
                 let result_ty = self.types.result(Type::I32, net_error, token)?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: result_ty,
                     kind: ExpressionKind::Net(op, vec![stream]),
                 })
@@ -362,6 +374,7 @@ impl Checker<'_> {
                 self.require(how.ty, Type::I32, args[1].span())?;
                 let result_ty = self.types.result(Type::Void, net_error, token)?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: result_ty,
                     kind: ExpressionKind::Net(op, vec![stream, how]),
                 })
@@ -385,6 +398,7 @@ impl Checker<'_> {
                     .tuple(vec![Self::u32_type(), Self::u16_type()], token)?;
                 let result_ty = self.types.result(addr_ty, net_error, token)?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: result_ty,
                     kind: ExpressionKind::Net(op, vec![target]),
                 })
@@ -394,6 +408,7 @@ impl Checker<'_> {
                 let target = self.expression_with(&args[0], Some(stream_ty))?;
                 self.require(target.ty, stream_ty, args[0].span())?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: Type::Void,
                     kind: ExpressionKind::Net(op, vec![target]),
                 })
@@ -419,6 +434,7 @@ impl Checker<'_> {
                 let usize_ty = self.usize_type();
                 let result_ty = self.types.result(usize_ty, net_error, token)?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: result_ty,
                     kind: ExpressionKind::Net(op, vec![sock, host, port, data]),
                 })
@@ -438,6 +454,7 @@ impl Checker<'_> {
                 let usize_ty = self.usize_type();
                 let result_ty = self.types.result(usize_ty, net_error, token)?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: result_ty,
                     kind: ExpressionKind::Net(op, vec![sock, buf]),
                 })
@@ -452,6 +469,7 @@ impl Checker<'_> {
                     "intrinsic.net.udp_fd requires a shared reference to a UdpSocket",
                 )?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: self.usize_type(),
                     kind: ExpressionKind::Net(op, vec![sock]),
                 })
@@ -466,6 +484,7 @@ impl Checker<'_> {
                     "intrinsic.net.udp_port requires a shared reference to a UdpSocket",
                 )?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: Self::u16_type(),
                     kind: ExpressionKind::Net(op, vec![sock]),
                 })
@@ -475,6 +494,7 @@ impl Checker<'_> {
                 let target = self.expression_with(&args[0], Some(sock_ty))?;
                 self.require(target.ty, sock_ty, args[0].span())?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: Type::Void,
                     kind: ExpressionKind::Net(op, vec![target]),
                 })
@@ -483,6 +503,7 @@ impl Checker<'_> {
                 let usize_ty = self.usize_type();
                 let result_ty = self.types.result(usize_ty, net_error, token)?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: result_ty,
                     kind: ExpressionKind::Net(op, vec![]),
                 })
@@ -499,6 +520,7 @@ impl Checker<'_> {
                 self.require(port.ty, u16_ty, args[2].span())?;
                 let result_ty = self.types.result(Type::Void, net_error, token)?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: result_ty,
                     kind: ExpressionKind::Net(op, vec![fd, ip_be, port]),
                 })
@@ -511,6 +533,7 @@ impl Checker<'_> {
                 self.require(option.ty, Type::I32, args[1].span())?;
                 let result_ty = self.types.result(Type::Void, net_error, token)?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: result_ty,
                     kind: ExpressionKind::Net(op, vec![fd, option]),
                 })
@@ -521,6 +544,7 @@ impl Checker<'_> {
                 self.require(lfd.ty, usize_ty, args[0].span())?;
                 let result_ty = self.types.result(usize_ty, net_error, token)?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: result_ty,
                     kind: ExpressionKind::Net(op, vec![lfd]),
                 })
@@ -543,6 +567,7 @@ impl Checker<'_> {
                 self.require(len.ty, usize_ty, args[2].span())?;
                 let result_ty = self.types.result(usize_ty, net_error, token)?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: result_ty,
                     kind: ExpressionKind::Net(op, vec![fd, buf, len]),
                 })
@@ -558,6 +583,7 @@ impl Checker<'_> {
                     .tuple(vec![Self::u32_type(), Self::u16_type()], token)?;
                 let result_ty = self.types.result(addr_ty, net_error, token)?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: result_ty,
                     kind: ExpressionKind::Net(op, vec![fd, peer]),
                 })
@@ -567,6 +593,7 @@ impl Checker<'_> {
                 let fd = self.expression_with(&args[0], Some(usize_ty))?;
                 self.require(fd.ty, usize_ty, args[0].span())?;
                 Ok(Expression {
+                    source_offset: None,
                     ty: Type::Void,
                     kind: ExpressionKind::Net(op, vec![fd]),
                 })
@@ -601,6 +628,7 @@ impl Checker<'_> {
         };
         self.reject_net_on_wasm("intrinsic.poll", token)?;
         Ok(Some(Expression {
+            source_offset: None,
             ty: Type::I32,
             kind: ExpressionKind::Net(op, vec![]),
         }))
@@ -632,6 +660,7 @@ impl Checker<'_> {
         let net_error = self.types.net_error();
         let result_ty = self.types.result(Type::I32, net_error, token)?;
         Ok(Expression {
+            source_offset: None,
             ty: result_ty,
             kind: ExpressionKind::Net(Op::PollFd, vec![fd, events, timeout_ms]),
         })

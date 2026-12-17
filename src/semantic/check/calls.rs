@@ -247,6 +247,7 @@ impl Checker<'_> {
                 ));
             }
             return Ok(Some(Expression {
+                source_offset: None,
                 ty: inner.ty,
                 kind: ExpressionKind::Comptime(Box::new(inner), offset),
             }));
@@ -438,6 +439,7 @@ impl Checker<'_> {
                 let checked =
                     self.call_arguments(arguments, &parameters, Some(&callee_expr), None)?;
                 return Ok(Expression {
+                    source_offset: None,
                     ty: result,
                     kind: ExpressionKind::CallbackCall {
                         callee: Box::new(callee_expr),
@@ -525,6 +527,7 @@ impl Checker<'_> {
             return Ok(self.task_value(task, signature.id, checked));
         }
         Ok(Expression {
+            source_offset: None,
             ty: signature.result,
             kind: ExpressionKind::Call(signature.id, checked),
         })
@@ -612,6 +615,7 @@ impl Checker<'_> {
                 }
             }
             Some(Box::new(self.reference_value(Expression {
+                source_offset: None,
                 ty: payload,
                 kind: ExpressionKind::Aggregate(values),
             })?))
@@ -627,6 +631,7 @@ impl Checker<'_> {
         self.types
             .record_variant_symbol(self.project, self.file, name, ty, &variant);
         Ok(Some(Expression {
+            source_offset: None,
             ty,
             kind: ExpressionKind::Variant(tag, payload),
         }))
@@ -684,6 +689,7 @@ impl Checker<'_> {
         let condition = self.condition(&arguments[0])?;
         let label = self.project.sources[self.file].label(token.offset, "assertion failed");
         Ok(Expression {
+            source_offset: None,
             ty: Type::Void,
             kind: ExpressionKind::TestExpect(
                 Box::new(condition),
@@ -733,6 +739,7 @@ impl Checker<'_> {
                 arguments.push(shift);
             }
             return Ok(Expression {
+                source_offset: None,
                 ty,
                 kind: ExpressionKind::Numeric(name.into(), arguments),
             });
@@ -746,6 +753,7 @@ impl Checker<'_> {
                 return Err(invalid("to_bits requires f32 or f64"));
             };
             return Ok(Expression {
+                source_offset: None,
                 ty: Type::Integer(Integer {
                     signed: false,
                     bits: format.bits(),
@@ -773,6 +781,7 @@ impl Checker<'_> {
             let value = self.expression_with(&args[1], Some(bits))?;
             self.require(value.ty, bits, args[1].span())?;
             return Ok(Expression {
+                source_offset: None,
                 ty: Type::Float(format),
                 kind: ExpressionKind::Numeric(name.into(), vec![value]),
             });
@@ -810,6 +819,7 @@ impl Checker<'_> {
                     Diagnostic::new(args[1].token.offset, message).end(args[1].token.end)
                 })?;
                 return Ok(Expression {
+                    source_offset: None,
                     ty: if mode.checked() {
                         self.types.optional(target.ty(), &args[0].token)?
                     } else {
@@ -827,6 +837,7 @@ impl Checker<'_> {
                 return Err(invalid("truncate requires integer source and destination"));
             }
             return Ok(Expression {
+                source_offset: None,
                 ty: if mode.checked() {
                     self.types.optional(target.ty(), &args[0].token)?
                 } else {
@@ -858,6 +869,7 @@ impl Checker<'_> {
                 checked.push(value);
             }
             return Ok(Expression {
+                source_offset: None,
                 ty: if name == "fma" { context } else { Type::Bool },
                 kind: ExpressionKind::Numeric(name.into(), checked),
             });
@@ -913,6 +925,7 @@ impl Checker<'_> {
                 number.ty()
             };
             return Ok(Expression {
+                source_offset: None,
                 ty,
                 kind: ExpressionKind::Numeric(name.into(), checked),
             });
@@ -951,6 +964,7 @@ impl Checker<'_> {
             checked.push(second);
         }
         Ok(Expression {
+            source_offset: None,
             ty: if name.starts_with("checked_") {
                 self.types
                     .optional(Type::Integer(integer), &args[0].token)?

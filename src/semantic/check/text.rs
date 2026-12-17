@@ -301,6 +301,7 @@ impl Checker<'_> {
             None
         };
         let result = Expression {
+            source_offset: None,
             ty,
             kind: ExpressionKind::Memory(crate::memory::Operation::Text(op), values),
         };

@@ -1,4 +1,5 @@
 use super::expressions::ValueOrPlace;
+use super::ir::ArrayIndex;
 use super::{
     Binding, Checker, Diagnostic, E, Expression, ExpressionKind, Integer, Place, Result, Token,
     Type, borrow, statics, syntax,
@@ -49,6 +50,7 @@ impl Checker<'_> {
                 }
                 let mut place = Place {
                     expression: Expression {
+                        source_offset: None,
                         ty: binding.ty,
                         kind: ExpressionKind::Local(binding.id),
                     },
@@ -80,6 +82,7 @@ impl Checker<'_> {
                         loan.project(Some(index));
                     }
                     place.expression = Expression {
+                        source_offset: None,
                         ty,
                         kind: ExpressionKind::Field(Box::new(place.expression), index),
                     };
@@ -139,6 +142,7 @@ impl Checker<'_> {
                     );
                     return Ok(Place {
                         expression: Expression {
+                            source_offset: None,
                             ty: element,
                             kind: ExpressionKind::Deref(Box::new(inner)),
                         },
@@ -214,6 +218,7 @@ impl Checker<'_> {
         };
         Ok(Place {
             expression: Expression {
+                source_offset: None,
                 ty,
                 kind: ExpressionKind::Deref(Box::new(inner)),
             },
@@ -262,6 +267,7 @@ impl Checker<'_> {
         }
         Ok(Place {
             expression: Expression {
+                source_offset: None,
                 ty,
                 kind: ExpressionKind::Field(Box::new(base), index),
             },
@@ -300,8 +306,16 @@ impl Checker<'_> {
         }
         Ok(Place {
             expression: Expression {
+                source_offset: None,
                 ty,
-                kind: ExpressionKind::Index(Box::new(base), Box::new(index), length),
+                kind: ExpressionKind::Index(
+                    Box::new(base),
+                    Box::new(index),
+                    ArrayIndex {
+                        length,
+                        offset: token.offset,
+                    },
+                ),
             },
             binding,
             path,
@@ -562,6 +576,7 @@ impl Checker<'_> {
         );
         Ok(Place {
             expression: Expression {
+                source_offset: None,
                 ty: element,
                 kind: ExpressionKind::RawPtrIndex(Box::new(base_expr), Box::new(index)),
             },
@@ -643,7 +658,11 @@ impl Checker<'_> {
                 },
             );
         }
-        Ok(Some(Expression { ty, kind }))
+        Ok(Some(Expression {
+            source_offset: None,
+            ty,
+            kind,
+        }))
     }
 }
 

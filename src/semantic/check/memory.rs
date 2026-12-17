@@ -1255,6 +1255,7 @@ impl Checker<'_> {
             None
         };
         let value = Expression {
+            source_offset: None,
             ty,
             kind: ExpressionKind::Memory(op, values),
         };
@@ -1328,6 +1329,7 @@ impl Checker<'_> {
         let index = self.memory_number(index, "usize")?;
         Ok(Place {
             expression: Expression {
+                source_offset: Some(token.offset),
                 ty: element,
                 kind: ExpressionKind::SliceIndex(Box::new(value), Box::new(index)),
             },

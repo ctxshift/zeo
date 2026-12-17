@@ -1282,8 +1282,10 @@ mod tests {
                 }),
                 body: vec![Statement::Return {
                     value: Some(Expression {
+                        source_offset: None,
                         kind: ExpressionKind::Reference(
                             Box::new(Expression {
+                                source_offset: None,
                                 kind: ExpressionKind::Local(0),
                                 ty: Type::I32,
                             }),

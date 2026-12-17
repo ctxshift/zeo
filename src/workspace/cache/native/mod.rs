@@ -43,7 +43,7 @@ pub(super) fn build<R, O>(
     observe: O,
     regenerate: &dyn Fn(&str) -> Result<String, String>,
     validate_native_sources: &ValidateNativeSources<'_>,
-) -> Result<(), String>
+) -> Result<Vec<PathBuf>, String>
 where
     R: Fn(&str),
     O: Fn(&str, &[(&str, String)]) -> Result<(), String>,
@@ -110,7 +110,7 @@ where
         kind: crate::config::ArtifactKind,
         link_inputs: &[PathBuf],
         toolchain: &Toolchain,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<PathBuf>, String> {
         let profile_input = serde_json::to_string(profile).map_err(|e| e.to_string())?;
         self.report(format!(
             "profile: {}; optimization={}, debug-info={}, cross-unit={}, lto={}, linker={}, incremental-link={}, runtime-checks={}, float-mode={}",
@@ -201,4 +201,5 @@ fn build_with_events<F: FnMut(Event)>(
         event,
     }
     .build(units, output, profile, kind, link_inputs, &toolchain)
+    .map(|_| ())
 }

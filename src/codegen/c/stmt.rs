@@ -184,9 +184,11 @@ impl<'a> Emitter<'a> {
             })
             .collect();
         if matches!(value.kind, E::CallbackCall { .. }) {
-            self.line(&format!(
-                "if ({callee} == NULL) zeo_null_callback_failure();"
-            ));
+            self.panic_if(
+                &format!("{callee} == NULL"),
+                "null callback invocation",
+                value.source_offset,
+            );
         }
         let call = format!("{callee}({})", values.join(", "));
         if value.ty == Type::Void {
@@ -330,7 +332,8 @@ impl<'a> Emitter<'a> {
                                 int.bits, int.signed
                             ));
                         }
-                        let next = self.integer_operation("+", start.ty, &iter, start.ty, &one);
+                        let next =
+                            self.integer_operation("+", start.ty, &iter, start.ty, &one, None);
                         self.line(&format!("{iter} = {next};"));
                         if *inclusive {
                             self.line(&format!(
