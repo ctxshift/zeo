@@ -237,6 +237,8 @@ fn prove_compile_batch(
             })
         });
     let mut scan_cache = BTreeMap::new();
+    let mut apple_scans = BTreeMap::new();
+    let mut apple_topology = super::apple_topology::TopologySnapshot::default();
     let mut search_cache = BTreeMap::new();
     let mut file_exists_cache = BTreeMap::new();
     let mut dir_cache: BTreeMap<PathBuf, PathIdentity> = BTreeMap::new();
@@ -260,7 +262,36 @@ fn prove_compile_batch(
             dir_cache.insert(parent.to_path_buf(), resolved.clone());
             resolved
         };
-        let witness = if context.command_line_defines {
+        if context.apple_topology
+            && !context.command_line_defines
+            && let Some(topology) = super::apple_topology::capture(
+                &source_file,
+                &files,
+                implicit_sdk_settings,
+                &context.include_roots,
+                &mut apple_scans,
+                &mut apple_topology,
+            )?
+        {
+            static_captures += 1;
+            closures.push(Some(DependencyClosure {
+                schema: CLOSURE_SCHEMA.into(),
+                recipe: context.compile_recipe.clone(),
+                files,
+                searches: Vec::new(),
+                absent: Vec::new(),
+                present: Vec::new(),
+                compile_proof: Some(CompileProof::Apple {
+                    source: source_file,
+                    source_dir,
+                    topology,
+                }),
+            }));
+            continue;
+        }
+        // A generated Apple closure has to satisfy the Apple lookup proof
+        // before it can bypass replay, including when SDK metadata is implicit.
+        let witness = if context.command_line_defines || context.apple_topology {
             None
         } else if depfile_mode {
             let msvc_extensions = cfg!(windows)

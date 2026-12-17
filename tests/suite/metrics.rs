@@ -193,12 +193,18 @@ fn assert_verified_object_hit(warm: &serde_json::Value) {
     }
     let used_sdk_transcript =
         cfg!(target_os = "macos") && warm["counts"]["dependency_validations"] == 1;
+    assert!(
+        warm["phases_seconds"]["native_dependency_validation"]
+            .as_f64()
+            .is_some(),
+        "{warm}"
+    );
     if used_sdk_transcript {
         assert!(
-            warm["phases_seconds"]["native_dependency_validation"]
+            warm["phases_seconds"]["native_preprocessor_replay"]
                 .as_f64()
                 .is_some(),
-            "missing native_dependency_validation: {warm}"
+            "missing native_preprocessor_replay: {warm}"
         );
     } else {
         assert!(
@@ -207,9 +213,9 @@ fn assert_verified_object_hit(warm: &serde_json::Value) {
         );
         assert!(
             warm["phases_seconds"]
-                .get("native_dependency_validation")
+                .get("native_preprocessor_replay")
                 .is_none(),
-            "unexpected native_dependency_validation: {warm}"
+            "unexpected native_preprocessor_replay: {warm}"
         );
         assert_eq!(warm["counts"]["static_dependency_validations"], 1);
     }
@@ -312,6 +318,165 @@ fn write_apple_search_package(workspace: &Workspace, program: &str, native_sourc
     );
     workspace.write_file("src/app/main.zeo", program);
     workspace.write_file("src/answer.c", native_source);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn apple_generated_units_share_lookup_validation() {
+    use std::fmt::Write as _;
+
+    let workspace = Workspace::new("zeo-apple-generated-lookups");
+    workspace.write_file(
+        "package.toml",
+        "manifest-version = 1\n[package]\nname = 'apple-generated-lookups'\n\
+         version = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\n\
+         root-module = 'app'\n",
+    );
+    std::fs::create_dir(workspace.join("early")).unwrap();
+    // Clang's first search root and its trimmed sibling are different directories.
+    std::fs::create_dir(workspace.join("early ")).unwrap();
+    let header = |result| {
+        format!(
+            "#pragma clang system_header\n#include_next <stdint.h>\n\
+             #if __has_include(<zeo_optional_lookup.h>)\n\
+             #undef UINT64_C\n#define UINT64_C(x) ((x) == 42 ? {result}ULL : x##ULL)\n#endif\n"
+        )
+    };
+    let late = workspace.write_file("late/stdint.h", &header(43));
+    let cpath = std::env::join_paths([workspace.join("early "), workspace.join("late")]).unwrap();
+    let build = |expected| apple_search_build(&workspace, "CPATH", &cpath, expected);
+    let write_units = |count| {
+        let mut imports = String::new();
+        let mut expression = String::from("42");
+        for index in 0..count {
+            let name = format!("unit{index}");
+            workspace.write_file(
+                format!("src/{name}/value.zeo"),
+                "pub fn value() -> i32 { return 0; }",
+            );
+            writeln!(imports, "use {name};").unwrap();
+            write!(expression, " + {name}.value()").unwrap();
+        }
+        workspace.write_file(
+            "src/app/main.zeo",
+            &format!("{imports}fn main() -> i32 {{ return {expression}; }}"),
+        );
+    };
+    let assert_warm = |counts: &serde_json::Value, units| {
+        assert_eq!(counts["c_units"], units, "{counts}");
+        assert_eq!(counts["reused_objects"], units, "{counts}");
+        assert_eq!(counts["static_dependency_validations"], units, "{counts}");
+        assert_eq!(counts["native_toolchain_probe_hits"], 1, "{counts}");
+        assert_eq!(counts["links"], 0, "{counts}");
+        assert_eq!(counts["reused_links"], 1, "{counts}");
+        assert!(counts.get("compiled_objects").is_none(), "{counts}");
+        assert!(counts.get("dependency_validations").is_none(), "{counts}");
+    };
+
+    write_units(1);
+    assert_eq!(build(42)["links"], 1);
+    let small = build(42);
+    assert_warm(&small, 2);
+    write_units(10);
+    assert_eq!(build(42)["links"], 1);
+    let large = build(42);
+    assert_warm(&large, 11);
+    assert_eq!(
+        small["native_toolchain_watch_paths"], large["native_toolchain_watch_paths"],
+        "{small}\n{large}",
+    );
+    assert_eq!(
+        large["native_dependency_search_paths"].as_u64().unwrap()
+            - small["native_dependency_search_paths"].as_u64().unwrap(),
+        2 * 9,
+        "{small}\n{large}",
+    );
+
+    // The file was absent during capture. Adding it changes a query without
+    // editing any existing file or replacing any include directory.
+    workspace.write_file("early /zeo_optional_lookup.h", "");
+    assert_eq!(build(43)["compiled_objects"], 11);
+    assert_warm(&build(43), 11);
+
+    let modified = std::fs::metadata(&late).unwrap().modified().unwrap();
+    std::fs::write(&late, header(44)).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(late)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(build(44)["compiled_objects"], 11);
+    assert_warm(&build(44), 11);
+
+    workspace.write_file("early /stdint.h", &header(45));
+    assert_eq!(build(45)["compiled_objects"], 11);
+    assert_warm(&build(45), 11);
+
+    let computed_query = header(46).replace(
+        "#if __has_include(<zeo_optional_lookup.h>)",
+        "#define LOOKUP_HEADER <zeo_optional_lookup.h>\n#if __has_include(LOOKUP_HEADER)",
+    );
+    workspace.write_file("early /stdint.h", &computed_query);
+    assert_eq!(build(46)["compiled_objects"], 11);
+    let replay = build(46);
+    assert_eq!(replay["dependency_validations"], 11, "{replay}");
+    assert_eq!(replay["links"], 0, "{replay}");
+    assert!(replay.get("compiled_objects").is_none(), "{replay}");
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn apple_generated_lookup_preserves_literal_framework_suffix_and_rejects_line_delimiters() {
+    for (directory, can_reuse) in [
+        ("include (framework directory)", true),
+        ("include\r", false),
+        ("include\n", false),
+    ] {
+        let workspace = Workspace::new("zeo-apple-include-spelling");
+        workspace.write_file(
+            "package.toml",
+            "manifest-version = 1\n[package]\nname = 'apple-include-spelling'\n\
+             version = '0.1.0'\nsource-root = 'src'\n[targets.app]\nkind = 'executable'\n\
+             root-module = 'app'\n",
+        );
+        workspace.write_file("src/app/main.zeo", "fn main() -> i32 { return 42; }\n");
+        // Both the literal directory and the misleading stripped spelling exist.
+        std::fs::create_dir(workspace.join("include")).unwrap();
+        let include = workspace.join(directory);
+        std::fs::create_dir(&include).unwrap();
+        let build =
+            |expected| apple_search_build(&workspace, "CPATH", include.as_os_str(), expected);
+        assert_eq!(build(42)["compiled_objects"], 1);
+        let warm = build(42);
+        if can_reuse {
+            assert_eq!(warm["native_toolchain_probe_hits"], 1, "{warm}");
+            assert_eq!(warm["static_dependency_validations"], 1, "{warm}");
+            assert_eq!(warm["links"], 0, "{warm}");
+            assert!(warm.get("compiled_objects").is_none(), "{warm}");
+        } else {
+            assert_eq!(warm["compiled_objects"], 1, "{directory:?}: {warm}");
+            assert!(warm.get("native_toolchain_probe_hits").is_none(), "{warm}");
+            assert!(
+                warm.get("static_dependency_validations").is_none(),
+                "{warm}"
+            );
+        }
+
+        workspace.write_file(
+            include.join("stdint.h"),
+            "#pragma clang system_header\n#include_next <stdint.h>\n\
+             #undef UINT64_C\n#define UINT64_C(x) ((x) == 42 ? 43ULL : x##ULL)\n",
+        );
+        let changed = build(43);
+        assert_eq!(changed["compiled_objects"], 1, "{directory:?}: {changed}");
+        assert_eq!(changed["links"], 1, "{directory:?}: {changed}");
+        assert_eq!(
+            build(43)["compiled_objects"].as_u64().unwrap_or(0),
+            u64::from(!can_reuse),
+            "{directory:?}",
+        );
+    }
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -714,9 +879,9 @@ fn reports_dependency_validation_for_reused_objects() {
         );
         assert!(
             report["phases_seconds"]
-                .get("native_dependency_validation")
+                .get("native_preprocessor_replay")
                 .is_none(),
-            "unexpected native_dependency_validation phase: {report}"
+            "unexpected native_preprocessor_replay phase: {report}"
         );
     }
     assert_eq!(cold["counts"]["static_dependency_captures"], 2);

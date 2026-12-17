@@ -535,6 +535,7 @@ pub(super) struct StaticInclude {
     pub(super) quoted: bool,
     pub(super) path: PathBuf,
     pub(super) include_next: bool,
+    simple_spelling: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -595,6 +596,7 @@ pub(super) enum PrefixPasteDef {
 pub(super) struct StaticAnalysisData {
     pub(super) includes: Vec<StaticInclude>,
     has_include_nexts: Vec<PathBuf>,
+    has_includes: Vec<StaticInclude>,
     defined_macros: BTreeMap<String, usize>,
     pure_paste_helpers: Vec<(String, usize)>,
     helper_paste_calls: Vec<HelperPasteCall>,
@@ -621,6 +623,7 @@ enum PpTokenKind {
     Paste,
     Ident(String),
     HasIncludeNext(PathBuf),
+    HasInclude(StaticInclude),
     StringLit(String),
     CharLit,
     LParen,
@@ -636,16 +639,29 @@ struct PpToken {
 }
 
 pub(super) fn analyze_file(path: &Path) -> Result<FileStaticAnalysis, String> {
+    analyze_dependency_file(path, false)
+}
+
+pub(super) fn analyze_dependency_file(
+    path: &Path,
+    apple: bool,
+) -> Result<FileStaticAnalysis, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let Ok(text) = String::from_utf8(bytes) else {
         return Ok(FileStaticAnalysis::Dynamic);
     };
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    if contains_trigraph(text.as_bytes()) {
+    if contains_trigraph(text.as_bytes())
+        || (apple
+            && (text.contains('\0')
+                || text.as_bytes().windows(2).any(|pair| {
+                    pair[0] == b'\\' && matches!(pair[1], b' ' | b'\t' | b'u' | b'U' | b'N')
+                })))
+    {
         return Ok(FileStaticAnalysis::Dynamic);
     }
     let spliced = join_line_splices(text);
-    Ok(analyze_spliced(spliced.as_bytes(), false))
+    Ok(analyze_spliced(spliced.as_bytes(), false, apple))
 }
 
 pub(super) fn supports_relocation(bytes: &[u8]) -> bool {
@@ -678,7 +694,7 @@ pub(super) fn supports_relocation(bytes: &[u8]) -> bool {
         return false;
     }
     matches!(
-        analyze_spliced(spliced.as_bytes(), true),
+        analyze_spliced(spliced.as_bytes(), true, false),
         FileStaticAnalysis::Static(_)
     )
 }
@@ -903,12 +919,27 @@ fn parse_include_rest(
             quoted,
             path,
             include_next,
+            simple_spelling: simple_header_name(&raw),
         }),
         tail,
     )
 }
 
-fn parse_has_include_next_arg(bytes: &[u8], mut index: usize) -> Option<(PathBuf, usize)> {
+fn simple_header_name(raw: &str) -> bool {
+    raw.split('/').all(|part| {
+        !matches!(part, "" | "." | "..")
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
+    })
+}
+
+fn parse_has_include_arg(
+    bytes: &[u8],
+    mut index: usize,
+    include_next: bool,
+    apple: bool,
+) -> Option<(StaticInclude, usize)> {
     let mut in_block = false;
     let (next, _) = skip_ws_and_comments(bytes, index, &mut in_block).ok()?;
     index = next;
@@ -918,18 +949,24 @@ fn parse_has_include_next_arg(bytes: &[u8], mut index: usize) -> Option<(PathBuf
     index += 1;
     let (next, _) = skip_ws_and_comments(bytes, index, &mut in_block).ok()?;
     index = next;
-    if index >= bytes.len() || bytes[index] != b'<' {
-        return None;
-    }
+    let (quoted, closing) = match *bytes.get(index)? {
+        b'<' => (false, b'>'),
+        b'"' if apple && !include_next => (true, b'"'),
+        _ => return None,
+    };
     let start = index + 1;
     let mut cursor = start;
-    while cursor < bytes.len() && bytes[cursor] != b'>' && bytes[cursor] != b'\n' {
+    while cursor < bytes.len() && bytes[cursor] != closing && bytes[cursor] != b'\n' {
         cursor += 1;
     }
-    if cursor >= bytes.len() || bytes[cursor] != b'>' {
+    if cursor >= bytes.len() || bytes[cursor] != closing {
         return None;
     }
     let raw = std::str::from_utf8(&bytes[start..cursor]).ok()?;
+    let simple_spelling = simple_header_name(raw);
+    if apple && !simple_spelling {
+        return None;
+    }
     let normalized = normalize_static_include(raw)?;
     if normalized.is_absolute() {
         return None;
@@ -938,7 +975,15 @@ fn parse_has_include_next_arg(bytes: &[u8], mut index: usize) -> Option<(PathBuf
     if after >= bytes.len() || bytes[after] != b')' {
         return None;
     }
-    Some((normalized, after + 1))
+    Some((
+        StaticInclude {
+            quoted,
+            path: normalized,
+            include_next,
+            simple_spelling,
+        },
+        after + 1,
+    ))
 }
 
 fn is_ident_start(byte: u8) -> bool {
@@ -1069,7 +1114,9 @@ fn check_pragma_call(
         if is_special_ident(first)
             || params.is_some_and(|p| p.contains(first))
             || inner.iter().any(|tok| match &tok.kind {
-                PpTokenKind::Paste | PpTokenKind::HasIncludeNext(_) => true,
+                PpTokenKind::Paste
+                | PpTokenKind::HasIncludeNext(_)
+                | PpTokenKind::HasInclude(_) => true,
                 PpTokenKind::Ident(id) => {
                     is_special_ident(id) || id == "_Pragma" || id == "__pragma"
                 }
@@ -1106,6 +1153,8 @@ struct NonDefineScanOut<'a> {
     numeric_directive_used: &'a mut BTreeSet<String>,
     numeric_code_used: &'a mut BTreeSet<String>,
     has_include_nexts: &'a mut Vec<PathBuf>,
+    has_includes: &'a mut Vec<StaticInclude>,
+    apple: bool,
 }
 
 fn scan_non_define_tokens(
@@ -1125,7 +1174,19 @@ fn scan_non_define_tokens(
                 out.has_include_nexts.push(path.clone());
                 skip_defined_operand = false;
             }
+            PpTokenKind::HasInclude(include) => {
+                if !is_if_expr {
+                    return false;
+                }
+                out.has_includes.push(include.clone());
+                skip_defined_operand = false;
+            }
             PpTokenKind::Ident(id) => {
+                if out.apple && id == "__has_include" && skip_defined_operand {
+                    skip_defined_operand = false;
+                    index += 1;
+                    continue;
+                }
                 if is_special_ident(id) {
                     return false;
                 }
@@ -1489,7 +1550,7 @@ fn analyze_define(rest: &[PpToken], out: &mut DefineAnalysisOut<'_>) -> bool {
     let mut i = 0;
     while i < body.len() {
         match &body[i].kind {
-            PpTokenKind::HasIncludeNext(_) => return false,
+            PpTokenKind::HasIncludeNext(_) | PpTokenKind::HasInclude(_) => return false,
             PpTokenKind::Ident(id) => {
                 if is_special_ident(id) {
                     return false;
@@ -1560,6 +1621,7 @@ fn scan_next_token(
     bytes: &[u8],
     index: usize,
     in_include_head: bool,
+    apple: bool,
 ) -> Option<(ScannedStep, usize)> {
     if let Some(plen) = string_prefix_len(bytes, index) {
         let pos = index + plen;
@@ -1617,11 +1679,17 @@ fn scan_next_token(
                 let (parsed, next_idx) = parse_include_rest(bytes, end, ident == "include_next");
                 return Some((ScannedStep::IncludeDirective(parsed?), next_idx));
             }
-            if ident == "__has_include_next"
-                && let Some((path, next_idx)) = parse_has_include_next_arg(bytes, end)
+            let include_next = ident == "__has_include_next";
+            if (include_next || (apple && ident == "__has_include"))
+                && let Some((include, next_idx)) =
+                    parse_has_include_arg(bytes, end, include_next, apple)
             {
                 return Some((
-                    ScannedStep::Token(PpTokenKind::HasIncludeNext(path)),
+                    ScannedStep::Token(if include_next {
+                        PpTokenKind::HasIncludeNext(include.path)
+                    } else {
+                        PpTokenKind::HasInclude(include)
+                    }),
                     next_idx,
                 ));
             }
@@ -1638,9 +1706,10 @@ fn scan_next_token(
     Some(step)
 }
 
-fn analyze_spliced(bytes: &[u8], relocating: bool) -> FileStaticAnalysis {
+fn analyze_spliced(bytes: &[u8], relocating: bool, apple: bool) -> FileStaticAnalysis {
     let mut includes = Vec::new();
     let mut has_include_nexts = Vec::new();
+    let mut has_includes = Vec::new();
     let mut defined_macros = BTreeMap::new();
     let mut pure_paste_helpers = Vec::new();
     let mut helper_paste_calls = Vec::new();
@@ -1680,12 +1749,16 @@ fn analyze_spliced(bytes: &[u8], relocating: bool) -> FileStaticAnalysis {
             let adjacent_prev = !spaced;
             spaced = false;
             let in_include_head = line.len() == 1 && line[0].kind == PpTokenKind::Hash;
-            let Some((step, next_idx)) = scan_next_token(bytes, index, in_include_head) else {
+            let Some((step, next_idx)) = scan_next_token(bytes, index, in_include_head, apple)
+            else {
                 return FileStaticAnalysis::Dynamic;
             };
             index = next_idx;
             match step {
                 ScannedStep::IncludeDirective(inc) => {
+                    if apple && !inc.simple_spelling {
+                        return FileStaticAnalysis::Dynamic;
+                    }
                     if relocating
                         && (inc.include_next
                             || !super::relocation::is_unambiguous_include_path(&inc.path))
@@ -1725,6 +1798,8 @@ fn analyze_spliced(bytes: &[u8], relocating: bool) -> FileStaticAnalysis {
                 numeric_directive_used: &mut numeric_directive_used,
                 numeric_code_used: &mut numeric_code_used,
                 has_include_nexts: &mut has_include_nexts,
+                has_includes: &mut has_includes,
+                apple,
             };
             if !process_logical_line(&line, &mut define_out, &mut scan_out) {
                 return FileStaticAnalysis::Dynamic;
@@ -1735,6 +1810,7 @@ fn analyze_spliced(bytes: &[u8], relocating: bool) -> FileStaticAnalysis {
     FileStaticAnalysis::Static(Box::new(StaticAnalysisData {
         includes,
         has_include_nexts,
+        has_includes,
         defined_macros,
         pure_paste_helpers,
         helper_paste_calls,
@@ -1765,7 +1841,7 @@ fn relocatable_line(line: &[PpToken]) -> bool {
         return false;
     }
     line.iter().all(|token| match &token.kind {
-        PpTokenKind::Paste | PpTokenKind::HasIncludeNext(_) => false,
+        PpTokenKind::Paste | PpTokenKind::HasIncludeNext(_) | PpTokenKind::HasInclude(_) => false,
         PpTokenKind::Ident(name) if name.starts_with('_') => {
             let name = name.trim_matches('_');
             !name.starts_with("builtin_")
@@ -1808,10 +1884,17 @@ fn process_logical_line(
     };
     let rest = &line[2..];
     match dir.as_str() {
-        "define" => analyze_define(rest, define_out),
+        "define" => {
+            // Darwin's cdefs.h defines an inert fallback for compilers without
+            // this builtin. Other definitions can change the meaning of a query.
+            (scan_out.apple && inert_has_include_definition(rest))
+                || analyze_define(rest, define_out)
+        }
         "if" | "elif" => scan_non_define_tokens(rest, true, scan_out),
         "ifdef" | "ifndef" | "undef" => rest.first().is_none_or(|tok| match &tok.kind {
-            PpTokenKind::Ident(id) => !is_special_ident(id),
+            PpTokenKind::Ident(id) => {
+                !is_special_ident(id) || (scan_out.apple && dir != "undef" && id == "__has_include")
+            }
             _ => false,
         }),
         "else" | "endif" | "error" | "warning" => true,
@@ -1828,7 +1911,9 @@ fn process_logical_line(
         "pragma" => {
             for tok in rest {
                 match &tok.kind {
-                    PpTokenKind::Paste | PpTokenKind::HasIncludeNext(_) => return false,
+                    PpTokenKind::Paste
+                    | PpTokenKind::HasIncludeNext(_)
+                    | PpTokenKind::HasInclude(_) => return false,
                     PpTokenKind::Ident(id) => {
                         if is_special_ident(id) || id == "_Pragma" || id == "__pragma" {
                             return false;
@@ -1841,6 +1926,29 @@ fn process_logical_line(
             true
         }
         _ => false,
+    }
+}
+
+fn inert_has_include_definition(tokens: &[PpToken]) -> bool {
+    matches!(
+        tokens,
+        [
+            PpToken { kind: PpTokenKind::Ident(name), .. },
+            PpToken { kind: PpTokenKind::LParen, adjacent_prev: true },
+            PpToken { kind: PpTokenKind::Ident(_), .. },
+            PpToken { kind: PpTokenKind::RParen, .. },
+            PpToken { kind: PpTokenKind::Other(value), .. },
+        ] if name == "__has_include" && value == "0"
+    )
+}
+
+impl StaticAnalysisData {
+    pub(super) fn includes_and_queries(&self) -> impl Iterator<Item = &StaticInclude> {
+        self.includes.iter().chain(&self.has_includes)
+    }
+
+    pub(super) fn include_next_queries(&self) -> &[PathBuf] {
+        &self.has_include_nexts
     }
 }
 
@@ -1967,9 +2075,21 @@ fn compute_prefix_paste_safe<'a>(
     safe
 }
 
-pub(super) fn closure_has_tainted_uses<'a>(
+pub(super) fn closure_has_tainted_uses(
+    analyses: &[&FileStaticAnalysis],
+    msvc_extensions: bool,
+) -> bool {
+    has_tainted_uses(analyses, msvc_extensions, &[])
+}
+
+pub(super) fn apple_closure_has_tainted_uses(analyses: &[&FileStaticAnalysis]) -> bool {
+    has_tainted_uses(analyses, false, &["__DATE__", "__TIME__", "__has_embed"])
+}
+
+fn has_tainted_uses<'a>(
     analyses: &[&'a FileStaticAnalysis],
     msvc_extensions: bool,
+    extra_anywhere_targets: &[&'a str],
 ) -> bool {
     let mut all_defined_macros: BTreeSet<&'a str> = BTreeSet::new();
     let mut pure_helper_arity: BTreeMap<&'a str, Option<usize>> = BTreeMap::new();
@@ -2043,7 +2163,8 @@ pub(super) fn closure_has_tainted_uses<'a>(
         &["__has_include", "__has_include_next"]
     };
 
-    let mut base_anywhere_tainted: BTreeSet<&'a str> = BTreeSet::new();
+    let mut base_anywhere_tainted: BTreeSet<&'a str> =
+        extra_anywhere_targets.iter().copied().collect();
     let mut base_directive_tainted: BTreeSet<&'a str> = BTreeSet::new();
     let mut base_rev_edges: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
     let mut all_paste_patterns: Vec<(&'a str, PastePattern)> = Vec::new();
@@ -2077,6 +2198,9 @@ pub(super) fn closure_has_tainted_uses<'a>(
         }
         let mut classify_pattern = |name: &'a str, pattern: PastePattern| {
             let matches_anywhere = anywhere_targets.iter().any(|kw| pattern.can_match(kw))
+                || extra_anywhere_targets
+                    .iter()
+                    .any(|kw| pattern.can_match(kw))
                 || (pattern.can_match("__TIMESTAMP__")
                     && (!pattern.is_underscore_only() || has_timestamp_fragment));
             let matches_directive = directive_targets.iter().any(|kw| pattern.can_match(kw));

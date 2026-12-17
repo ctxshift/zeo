@@ -28,6 +28,7 @@ pub(super) fn fake_context(component: &Path, include_roots: Vec<PathBuf>) -> Too
             .map(|root| identity(&root).unwrap())
             .collect(),
         apple_sdk_settings: None,
+        apple_topology: false,
         library_roots: Vec::new(),
         environment: BTreeMap::new(),
     }

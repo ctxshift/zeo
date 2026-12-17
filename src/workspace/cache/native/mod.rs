@@ -1,3 +1,5 @@
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+mod apple_tests;
 mod link;
 mod objects;
 mod publish;
@@ -125,7 +127,9 @@ where
         } else {
             String::new()
         };
-        let context = toolchain.context()?;
+        let context = toolchain
+            .context()?
+            .map(|context| toolchain.generated_source_context(context));
         if context.is_none() {
             self.report("toolchain: native reuse disabled; toolchain closure is not validated for this driver/environment");
         }
@@ -147,7 +151,7 @@ where
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, all(target_os = "macos", target_arch = "aarch64"))))]
 fn build_with_events<F: FnMut(Event)>(
     cache: &crate::cache::Cache,
     units: &[c::Unit],

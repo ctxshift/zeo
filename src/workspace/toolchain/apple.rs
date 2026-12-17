@@ -10,10 +10,11 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use zeo_build::native::{
-    DriverKind, DriverProbe, LinkerKind, ResolvedLinker, probe_depfile_driver,
+    DriverKind, DriverProbe, LinkerKind, ResolvedLinker, parse_clang_dry_run_args,
+    probe_depfile_driver,
 };
 
-const SCHEMA: &str = "apple-clang-probe-v4";
+const SCHEMA: &str = "apple-clang-probe-v7";
 const DEVELOPER_SELECTION: &str = "/var/db/xcode_select_link";
 const SYSTEM_VERSION: &str = "/System/Library/CoreServices/SystemVersion.plist";
 const ENVIRONMENT: &[&str] = &[
@@ -108,6 +109,7 @@ impl WatchedPath {
     }
 
     fn valid(&self) -> bool {
+        crate::metrics::count("native_toolchain_watch_paths", 1);
         Self::read(&self.path, self.kind).is_ok_and(|current| current == *self)
     }
 }
@@ -158,6 +160,7 @@ impl AppleProbe {
                 version: String::new(),
                 include_roots: Vec::new(),
                 ignored_include_roots: Vec::new(),
+                unsupported_include_roots: false,
             },
             key: String::new(),
             artifact_scope: String::new(),
@@ -176,6 +179,7 @@ impl AppleProbe {
         kind: ArtifactKind,
         profile: &Profile,
     ) -> Option<Self> {
+        let _phase = crate::metrics::phase("toolchain_identity");
         if kind == ArtifactKind::StaticLibrary
             || !matches!(
                 profile.linker,
@@ -261,7 +265,6 @@ impl AppleProbe {
             return Some(record.probe);
         }
 
-        let _phase = crate::metrics::phase("toolchain_identity");
         crate::metrics::count("native_toolchain_probes", 1);
         let probe = Self::discover(
             compiler,
@@ -388,7 +391,7 @@ impl AppleProbe {
         {
             return None;
         }
-        let args = quoted_arguments(stderr.lines().last()?.trim())?;
+        let args = parse_clang_dry_run_args(stderr.lines().last()?)?;
         let ld = PathBuf::from(args.first()?);
         if !bins.iter().any(|bin| ld == bin.join("ld")) || !ld.is_file() {
             return None;
@@ -494,6 +497,10 @@ impl AppleProbe {
         self.sdk.join("SDKSettings.json")
     }
 
+    pub(super) fn supports_static_lookups(&self) -> bool {
+        !self.driver.unsupported_include_roots
+    }
+
     pub(super) fn covers_link_inputs<'a>(
         &self,
         inputs: impl IntoIterator<Item = &'a Path>,
@@ -567,29 +574,6 @@ fn developer_directory() -> Option<PathBuf> {
         .ok()?;
     let path = PathBuf::from(std::str::from_utf8(&output.stdout).ok()?.trim());
     (output.status.success() && path.is_absolute()).then_some(path)
-}
-
-fn quoted_arguments(line: &str) -> Option<Vec<String>> {
-    let mut chars = line.chars().peekable();
-    let mut args = Vec::new();
-    while let Some(ch) = chars.next() {
-        if ch.is_ascii_whitespace() {
-            continue;
-        }
-        if ch != '"' {
-            return None;
-        }
-        let mut arg = String::new();
-        loop {
-            match chars.next()? {
-                '"' => break,
-                '\\' => arg.push(chars.next()?),
-                ch => arg.push(ch),
-            }
-        }
-        args.push(arg);
-    }
-    Some(args)
 }
 
 fn option<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {

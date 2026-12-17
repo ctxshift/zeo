@@ -1,3 +1,4 @@
+mod apple_topology;
 mod exec;
 mod include_scan;
 mod relocation;
@@ -275,6 +276,7 @@ pub(crate) struct ToolchainContext {
     absent_components: Vec<PathBuf>,
     include_roots: Vec<PathIdentity>,
     apple_sdk_settings: Option<PathIdentity>,
+    apple_topology: bool,
     command_line_defines: bool,
     library_roots: Vec<PathIdentity>,
     environment: BTreeMap<String, Vec<u16>>,
@@ -300,6 +302,11 @@ enum CompileProof {
     Depfile {
         source: FileDependency,
         source_dir: PathIdentity,
+    },
+    Apple {
+        source: FileDependency,
+        source_dir: PathIdentity,
+        topology: apple_topology::AppleTopology,
     },
     Preprocessor(PreprocessorWitness),
 }
@@ -332,7 +339,20 @@ struct SearchResolution {
 
 impl ToolchainContext {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(super) fn with_apple_topology(mut self, path: &Path) -> Self {
+        self = self.with_apple_sdk_settings(path);
+        if self.apple_sdk_settings.is_some() {
+            self.compile_recipe = crate::fingerprint::bytes(
+                &serde_json::to_vec(&("apple-include-topology-v1", &self.compile_recipe)).unwrap(),
+            );
+            self.apple_topology = true;
+        }
+        self
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub(super) fn with_apple_sdk_settings(mut self, path: &Path) -> Self {
+        self.apple_topology = false;
         if let Ok(settings) = exec::identity(path)
             && let Ok(bytes) =
                 serde_json::to_vec(&("apple-sdk-settings", &self.compile_recipe, &settings))
@@ -439,6 +459,9 @@ pub(super) fn depfile_context(
     ];
     if cfg!(target_os = "macos") {
         compile_flags.push("replay framework header lookup");
+        if probe.kind == zeo_build::native::DriverKind::Clang {
+            compile_flags.push("verified Clang include search report");
+        }
     }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     let apple_fingerprint = apple
@@ -605,6 +628,7 @@ pub(super) fn depfile_context(
         absent_components: Vec::new(),
         include_roots,
         apple_sdk_settings: None,
+        apple_topology: false,
         command_line_defines: false,
         library_roots: Vec::new(),
         environment,
@@ -781,6 +805,7 @@ fn msvc_context(
         absent_components,
         include_roots,
         apple_sdk_settings: None,
+        apple_topology: false,
         command_line_defines: false,
         library_roots,
         environment,
@@ -922,7 +947,10 @@ fn has_valid_shape(context: &ToolchainContext, dependency: &DependencyClosure) -
         && match &dependency.compile_proof {
             Some(
                 CompileProof::Static { source, source_dir }
-                | CompileProof::Depfile { source, source_dir },
+                | CompileProof::Depfile { source, source_dir }
+                | CompileProof::Apple {
+                    source, source_dir, ..
+                },
             ) => source.path.parent() == Some(source_dir.path.as_path()),
             Some(CompileProof::Preprocessor(_)) | None => true,
         }
@@ -983,10 +1011,20 @@ pub(super) fn validate(
     if !source_valid || !validate_files(&dependency.files) {
         return Ok(None);
     }
-    if let Some(CompileProof::Static { source_dir, .. } | CompileProof::Depfile { source_dir, .. }) =
-        &dependency.compile_proof
+    if let Some(
+        CompileProof::Static { source_dir, .. }
+        | CompileProof::Depfile { source_dir, .. }
+        | CompileProof::Apple { source_dir, .. },
+    ) = &dependency.compile_proof
         && exec::identity(&source_dir.path).as_ref() != Ok(source_dir)
     {
+        return Ok(None);
+    }
+    if !valid_apple_topology(
+        context,
+        dependency,
+        &mut apple_topology::TopologySnapshot::default(),
+    ) {
         return Ok(None);
     }
     finish_validate(
@@ -1001,6 +1039,7 @@ fn proof_source(proof: &CompileProof) -> &FileDependency {
     match proof {
         CompileProof::Static { source, .. }
         | CompileProof::Depfile { source, .. }
+        | CompileProof::Apple { source, .. }
         | CompileProof::Preprocessor(PreprocessorWitness { source, .. }) => source,
     }
 }
@@ -1031,8 +1070,25 @@ pub(in crate::workspace::toolchain) fn is_static_compile_closure(
 ) -> bool {
     matches!(
         dependency.compile_proof,
-        Some(CompileProof::Static { .. } | CompileProof::Depfile { .. })
+        Some(
+            CompileProof::Static { .. } | CompileProof::Depfile { .. } | CompileProof::Apple { .. }
+        )
     )
+}
+
+fn valid_apple_topology(
+    context: &ToolchainContext,
+    dependency: &DependencyClosure,
+    snapshot: &mut apple_topology::TopologySnapshot,
+) -> bool {
+    if let Some(CompileProof::Apple {
+        source, topology, ..
+    }) = &dependency.compile_proof
+    {
+        context.apple_topology && snapshot.validates(&context.include_roots, source, topology)
+    } else {
+        true
+    }
 }
 
 pub(super) fn validate_batch(
@@ -1109,6 +1165,7 @@ fn validate_batch_with_snapshot(
         std::collections::BTreeMap::new();
     let mut exists_cache: std::collections::BTreeMap<PathBuf, bool> =
         std::collections::BTreeMap::new();
+    let mut apple_topology = apple_topology::TopologySnapshot::default();
 
     for (index, dependency) in candidates {
         let source_valid = dependency
@@ -1119,7 +1176,9 @@ fn validate_batch_with_snapshot(
             continue;
         }
         if let Some(
-            CompileProof::Static { source_dir, .. } | CompileProof::Depfile { source_dir, .. },
+            CompileProof::Static { source_dir, .. }
+            | CompileProof::Depfile { source_dir, .. }
+            | CompileProof::Apple { source_dir, .. },
         ) = &dependency.compile_proof
         {
             let dir_ok = if let Some(cached) = dir_cache.get(&source_dir.path) {
@@ -1133,6 +1192,9 @@ fn validate_batch_with_snapshot(
             if !dir_ok {
                 continue;
             }
+        }
+        if !valid_apple_topology(context, dependency, &mut apple_topology) {
+            continue;
         }
         results[index] = finish_validate(
             context,

@@ -24,6 +24,7 @@ For matched Zeo, Rust, and Go compiler-latency measurements, use the separate
 [build-equivalence corpus](build-equivalence.md). It generates the same package
 graph and edit scenarios for all three languages and does not mix those results
 with runtime-equivalence measurements.
+For native reuse across compiler restarts, see [Warm native scaling](#warm-native-scaling).
 For direct C++ header imports versus a handwritten C ABI adapter, use the
 [C++ interop benchmark](cpp-interop.md).
 
@@ -116,6 +117,26 @@ An operating-system lock prevents simultaneous writers and releases on process
 exit. Ctrl+C preserves available checkpoint reports as partial runs; a forced
 kill may require the explicit `record --partial` command above.
 
+## Warm native scaling
+
+Build the release compiler and run the benchmark from the repository root on an
+otherwise idle host.
+
+```sh
+mise run build:release
+mise run toolchain -- python benchmarks/native_warm_curve.py --compiler target/release/zeo --output build/native-warm-curve --notes "Describe background load and power conditions"
+```
+
+On Windows use `target/release/zeo.exe`. On Apple Silicon pass
+`--require-apple-reuse` to require one persistent Apple Clang probe hit and
+linked-image reuse on every warm run. Each of the four pure Zeo projects uses a
+fresh cache and emits 2, 11, 51, or 101 C units. The compiler runs in iteration
+mode with runtime checks enabled. The harness runs every output separately and
+requires exit status 42. It saves each build's counters, inclusive phase times,
+wall time, source hashes, and compiler identity. It reports the third warm run
+at every size and the median, using ten warm restarts at 101 units by default.
+Compiler setup and executable execution are outside the build timings.
+
 ## Phase measurements
 
 `--timings` emits one `zeo.timings.v1` JSON record on stderr, including failures.
@@ -128,22 +149,25 @@ were observed in that process; cache hits do not pretend to rerun comptime work.
 `emit_frames` and the accumulated `emit_unit` phase are nested within `emit_c`.
 The `c_units_emitted` and `c_units_reused` counters distinguish generated text
 from checked-unit codegen cache hits.
-During reuse validation, `fingerprint_hash` and
-`native_dependency_validation` are nested in `toolchain_identity`.
-`fingerprint_hash` covers exact MSVC and resolved runtime components plus
-captured source/header/library closure files, including the snapshots before
-and after each replay. For statically proven compile closures (ADR-0037),
+During reuse, `toolchain_identity` measures driver discovery, persistent probe
+validation, and shared context creation or revalidation.
+`native_dependency_validation` separately measures compile and link closure
+checks. The nested `native_preprocessor_replay` phase measures running the
+preprocessor and checking its output for closures that require a transcript.
+`fingerprint_hash` covers file snapshots in either phase, including exact MSVC
+and resolved runtime components and captured source, header, and library files.
+For statically proven compile closures (ADR-0037),
 `validate_batch` verifies deduplicated file digests, root search order, source
 directory identity, and local shadow absence witnesses without invoking
 `cl.exe /P`, incrementing `static_dependency_validations` (leaving
-`dependency_validations` and `native_dependency_validation` absent when no unit
+`dependency_validations` and `native_preprocessor_replay` absent when no unit
 requires preprocessor replay). Units that fall back to controlled `/P`
 transcripts record `transcript_dependency_captures` on discovery and
-`dependency_validations` under `native_dependency_validation` on reuse. On an
+`dependency_validations` on reuse. On an
 object miss, the initial dependency snapshot, static proof or transcript
 capture run under `native_dependency_discovery`, recording
 `static_dependency_captures` or `transcript_dependency_captures`, so
-discovery-time hash work is nested there instead of `toolchain_identity`.
+discovery-time hash work is nested there.
 `fingerprint_paths`,
 `fingerprint_files`, and `fingerprint_bytes` count content validation across the
 before/after passes. Older reports can also contain `fingerprint_collect` from
@@ -151,8 +175,16 @@ the retired whole-tree enumerator; current closure validation does not enumerate
 unused SDK directories.
 On Apple Silicon, `native_toolchain_probes` counts Apple Clang and linker
 discovery attempts. `native_toolchain_probe_hits` counts reuse of a validated
-probe record in a restarted process. Apple Clang validation shares file digests
-across generated and handwritten C units within one build. Rechecking a file's
+probe record in a restarted process. The probe checks the ordered include search
+report against Clang's typed driver arguments. An ambiguous or incomplete report
+disables native reuse. Apple Clang validation shares file digests
+across generated and handwritten C units within one build. For generated C,
+the static proof also shares literal include and header-query lookup results
+within each validation pass. It rechecks path topology before publication and
+uses transcript replay for unsupported cases such as framework headers or
+macro-generated lookups. `native_toolchain_watch_paths` counts watched toolchain
+paths inspected and `native_dependency_search_paths` counts paths inspected
+for Apple static lookups and their source identities. Rechecking a file's
 identity or change time contributes to `fingerprint_paths`. It contributes to
 `fingerprint_files` and `fingerprint_bytes` when Zeo reads and hashes its contents.
 An Apple linker image hit reports `links: 0` and `reused_links: 1`.

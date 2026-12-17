@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod apple_dependencies;
+mod apple_include_search;
 pub use apple_dependencies::{AppleLinkDependencies, parse_apple_link_dependencies};
+pub use apple_include_search::parse_clang_dry_run_args;
 
 /// Supported compiler drivers that emit `-MD`/`-MF` dependency files.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -64,6 +66,7 @@ pub struct DriverProbe {
     pub version: String,
     pub include_roots: Vec<PathBuf>,
     pub ignored_include_roots: Vec<PathBuf>,
+    pub unsupported_include_roots: bool,
 }
 
 /// Detect a supported depfile-capable driver from `--version` output.
@@ -110,27 +113,28 @@ fn driver_version(compiler: &Path, extra_env: &[(&str, &OsStr)]) -> Option<Strin
 }
 
 /// Parse system `#include <...>` search directories from GCC/Clang `-E -Wp,-v` stderr.
+/// Clang probing on macOS also requires the typed driver arguments to interpret
+/// framework annotations and verify that the report is complete.
 #[must_use]
 pub fn parse_include_search_dirs(stderr: &[u8]) -> Vec<PathBuf> {
     let text = String::from_utf8_lossy(stderr);
     let mut in_angle_list = false;
     let mut dirs = Vec::new();
     for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed == "#include <...> search starts here:" {
+        if line == "#include <...> search starts here:" {
             in_angle_list = true;
             continue;
         }
         if !in_angle_list {
             continue;
         }
-        if trimmed == "End of search list." {
+        if line == "End of search list." {
             break;
         }
-        let cleaned = trimmed
-            .strip_suffix(" (framework directory)")
-            .unwrap_or(trimmed)
-            .trim();
+        // Both drivers indent each path with one space. Any other whitespace
+        // belongs to the path, including the space before a framework suffix.
+        let path = line.strip_prefix(' ').unwrap_or(line);
+        let cleaned = path.strip_suffix(" (framework directory)").unwrap_or(path);
         if !cleaned.is_empty() {
             dirs.push(PathBuf::from(cleaned));
         }
@@ -186,9 +190,39 @@ pub fn probe_depfile_driver(
         Ok(_) | Err(_) => return Ok(None),
     };
 
+    if cfg!(target_os = "macos") && kind == DriverKind::Clang {
+        let mut dry_run = Command::new(compiler);
+        dry_run.args(["-###", "-E", "-x", "c", null_input]);
+        apply_env(&mut dry_run, extra_env);
+        let Ok(output) = dry_run.output() else {
+            return Ok(None);
+        };
+        if !output.status.success() {
+            return Ok(None);
+        }
+        let Some(search) = apple_include_search::parse(&output.stderr, &search_out.stderr) else {
+            return Ok(None);
+        };
+        if !search.active.iter().all(|root| root.is_dir()) {
+            return Ok(None);
+        }
+        return Ok(Some(DriverProbe {
+            kind,
+            compiler: compiler.to_path_buf(),
+            extra_components,
+            version,
+            include_roots: search.active,
+            ignored_include_roots: search.ignored,
+            unsupported_include_roots: false,
+        }));
+    }
+
     let mut include_roots = Vec::new();
+    let mut unsupported_include_roots = std::str::from_utf8(&search_out.stderr).is_err();
     for dir in parse_include_search_dirs(&search_out.stderr) {
-        if dir.is_dir() && !include_roots.contains(&dir) {
+        let directory = dir.is_dir();
+        unsupported_include_roots |= !dir.is_absolute() || !directory;
+        if directory && !include_roots.contains(&dir) {
             include_roots.push(dir);
         }
     }
@@ -208,6 +242,7 @@ pub fn probe_depfile_driver(
                     .map(PathBuf::from)
             })
             .collect(),
+        unsupported_include_roots,
     }))
 }
 
@@ -411,6 +446,8 @@ mod tests {
             " /usr/lib/gcc/x86_64-linux-gnu/11/include\n",
             " C:\\Program Files\\LLVM\\lib\\clang\\23\\include\r\n",
             " /Library/Frameworks (framework directory)\n",
+            " /sdk/include \n",
+            " /sdk/frameworks  (framework directory)\n",
             "End of search list.\n",
             " /ignored/after/end\n"
         );
@@ -421,6 +458,8 @@ mod tests {
                 PathBuf::from("/usr/lib/gcc/x86_64-linux-gnu/11/include"),
                 PathBuf::from("C:\\Program Files\\LLVM\\lib\\clang\\23\\include"),
                 PathBuf::from("/Library/Frameworks"),
+                PathBuf::from("/sdk/include "),
+                PathBuf::from("/sdk/frameworks "),
             ]
         );
     }

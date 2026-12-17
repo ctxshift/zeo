@@ -124,7 +124,7 @@ impl DependencyClosure {
         let (source, dir) = match relocated.compile_proof.as_mut()? {
             CompileProof::Static { source, source_dir }
             | CompileProof::Depfile { source, source_dir } => (source, source_dir),
-            CompileProof::Preprocessor(_) => return None,
+            CompileProof::Apple { .. } | CompileProof::Preprocessor(_) => return None,
         };
         relative_to(from, &source.path)?;
         relocate_pair(&mut source.path, &mut source.target)?;

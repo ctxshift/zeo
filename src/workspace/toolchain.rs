@@ -169,6 +169,18 @@ impl Toolchain {
         context
     }
 
+    pub(crate) fn generated_source_context(&self, context: ToolchainContext) -> ToolchainContext {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if let Some(apple) = &self.apple
+            && apple.supports_static_lookups()
+        {
+            let _phase = crate::metrics::phase("toolchain_identity");
+            return context.with_apple_topology(&apple.sdk_settings());
+        }
+        let _ = self;
+        context
+    }
+
     pub(crate) fn native_source_debug_map(
         &self,
         source: &crate::packages::NativeSource,
@@ -396,7 +408,7 @@ impl Toolchain {
         context: &ToolchainContext,
         dependency: &DependencyClosure,
     ) -> Result<Option<String>, String> {
-        let _phase = crate::metrics::phase("toolchain_identity");
+        let _phase = crate::metrics::phase("native_dependency_validation");
         closure::validate(context, dependency)
     }
     #[cfg(test)]
@@ -472,7 +484,7 @@ impl Toolchain {
         context: &ToolchainContext,
         dependency: &DependencyClosure,
     ) -> bool {
-        let _phase = crate::metrics::phase("toolchain_identity");
+        let _phase = crate::metrics::phase("native_dependency_validation");
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         if self.uses_apple_link_cache(context)
             && let Some(apple) = &self.apple
@@ -487,7 +499,7 @@ impl Toolchain {
         context: &ToolchainContext,
         dependencies: &[DependencyClosure],
     ) -> Result<bool, String> {
-        let _phase = crate::metrics::phase("toolchain_identity");
+        let _phase = crate::metrics::phase("native_dependency_validation");
         let refs = dependencies.iter().collect::<Vec<_>>();
         Ok(self
             .validate_closure_batch(context, &refs)?
@@ -501,7 +513,7 @@ impl Toolchain {
         dependencies: &[DependencyClosure],
         after_replay: F,
     ) -> Result<Vec<Option<String>>, String> {
-        let _phase = crate::metrics::phase("toolchain_identity");
+        let validation = crate::metrics::phase("native_dependency_validation");
         let dependency_refs = dependencies.iter().collect::<Vec<_>>();
         let mut identities = self.validate_closure_batch(context, &dependency_refs)?;
         let mut static_validations = 0u64;
@@ -527,7 +539,7 @@ impl Toolchain {
         if pending.is_empty() {
             return Ok(identities);
         }
-        let _validation = crate::metrics::phase("native_dependency_validation");
+        let replay = crate::metrics::phase("native_preprocessor_replay");
         crate::metrics::count("dependency_validations", pending.len() as u64);
         let next = std::sync::atomic::AtomicUsize::new(0);
         let workers = std::thread::available_parallelism()
@@ -559,6 +571,7 @@ impl Toolchain {
                 .map(std::thread::ScopedJoinHandle::join)
                 .collect::<Vec<_>>()
         });
+        drop(replay);
         for result in results {
             for (index, matches) in result.map_err(|_| "dependency-validation worker panicked")? {
                 if !matches {
@@ -582,7 +595,8 @@ impl Toolchain {
                 identities[index] = identity;
             }
         }
-        if !closure::validate_context(self, context) {
+        drop(validation);
+        if !self.validate_context(context) {
             identities.fill(None);
         }
         Ok(identities)
