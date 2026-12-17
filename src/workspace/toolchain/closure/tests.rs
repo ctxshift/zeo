@@ -27,6 +27,7 @@ pub(super) fn fake_context(component: &Path, include_roots: Vec<PathBuf>) -> Too
             .into_iter()
             .map(|root| identity(&root).unwrap())
             .collect(),
+        apple_sdk_settings: None,
         library_roots: Vec::new(),
         environment: BTreeMap::new(),
     }
@@ -895,6 +896,50 @@ fn static_analysis_rejects_dynamic_or_incomplete_closures() {
 }
 
 #[test]
+fn depfile_closure_validates_implicit_sdk_settings() {
+    let workspace = tree("depfile-sdk-settings");
+    let source = workspace.write(
+        "src/answer.c",
+        "#include \"value.h\"\nint answer(void) { return VALUE; }\n",
+    );
+    let header = workspace.write("src/value.h", "#define VALUE 42\n");
+    let settings = workspace.write("sdk/SDKSettings.json", "{\"Version\":\"27.3\"}\n");
+    let context = fake_context(&settings, Vec::new());
+    let source_dep = snapshot_files([source.clone()]).unwrap().pop().unwrap();
+    let files = snapshot_files([header, settings.clone()]).unwrap();
+    let sdk = files.iter().find(|file| file.path == settings).unwrap();
+    let prove = |implicit| {
+        super::include_scan::prove_depfile_closure(
+            &source_dep,
+            &files,
+            &context.include_roots,
+            false,
+            &mut BTreeMap::new(),
+            &mut BTreeMap::new(),
+            implicit,
+        )
+        .unwrap()
+    };
+    assert!(prove(None).is_none());
+    let (searches, absent, present) = prove(Some(sdk)).unwrap();
+    let closure = DependencyClosure {
+        schema: CLOSURE_SCHEMA.into(),
+        recipe: context.compile_recipe.clone(),
+        files,
+        searches,
+        absent,
+        present,
+        compile_proof: Some(CompileProof::Depfile {
+            source: source_dep,
+            source_dir: identity(source.parent().unwrap()).unwrap(),
+        }),
+    };
+    assert!(validate(&context, &closure).unwrap().is_some());
+    workspace.write("sdk/SDKSettings.json", "{\"Version\":\"27.4\"}\n");
+    assert!(validate(&context, &closure).unwrap().is_none());
+}
+
+#[test]
 fn depfile_closure_tracks_include_next_suffix_and_local_shadows() {
     let root = tree("depfile_next_shadow");
     let component = canonical(&root.write("clang", "compiler")).unwrap();
@@ -932,6 +977,7 @@ fn depfile_closure_tracks_include_next_suffix_and_local_shadows() {
         false,
         &mut scan_cache,
         &mut exists_cache,
+        None,
     )
     .unwrap()
     .expect("depfile closure should validate across #include_next system headers");
@@ -983,6 +1029,7 @@ fn depfile_closure_tracks_include_next_suffix_and_local_shadows() {
         false,
         &mut scan_cache,
         &mut exists_cache,
+        None,
     )
     .unwrap();
     assert!(dyn_result.is_none());
@@ -1028,6 +1075,7 @@ fn depfile_closure_scans_include_root_headers_and_tracks_has_include_next() {
         false,
         &mut scan_cache,
         &mut exists_cache,
+        None,
     )
     .unwrap()
     .expect("valid __has_include_next and #include_next in system roots must prove");
@@ -1075,6 +1123,7 @@ fn depfile_closure_scans_include_root_headers_and_tracks_has_include_next() {
             false,
             &mut uncached_scans,
             &mut uncached_exists,
+            None,
         )
         .unwrap()
         .is_none()
@@ -1177,6 +1226,7 @@ fn static_analysis_rejects_timestamp_and_trigraphs_and_pragma_taint() {
                 false,
                 &mut depfile_scans,
                 &mut depfile_exists,
+                None,
             )
             .unwrap()
             .is_none(),
@@ -1240,6 +1290,7 @@ fn quoted_include_under_late_include_root_invalidates_when_earlier_root_shadows(
         false,
         &mut depfile_scans,
         &mut depfile_exists,
+        None,
     )
     .unwrap()
     .expect("depfile late-root quoted include should prove");
@@ -1281,6 +1332,7 @@ fn depfile_closure_detects_shadows_across_nested_include_roots() {
         false,
         &mut BTreeMap::new(),
         &mut BTreeMap::new(),
+        None,
     )
     .unwrap()
     .unwrap();
@@ -1360,6 +1412,7 @@ fn pure_paste_helper_specialization_and_directive_code_separation() {
                 false,
                 &mut scan_cache,
                 &mut exists_cache,
+                None,
             )
             .unwrap()
             .is_some(),
@@ -1402,6 +1455,7 @@ fn pure_paste_helper_specialization_and_directive_code_separation() {
                 true,
                 &mut scan_cache,
                 &mut exists_cache,
+                None,
             )
             .unwrap()
             .is_none(),
@@ -1438,6 +1492,7 @@ fn pure_paste_helper_specialization_and_directive_code_separation() {
             false,
             &mut ok_scans,
             &mut ok_exists,
+            None,
         )
         .unwrap()
         .is_some(),
@@ -1497,6 +1552,7 @@ fn pure_paste_helper_specialization_and_directive_code_separation() {
                 true,
                 &mut scan_cache,
                 &mut exists_cache,
+                None,
             )
             .unwrap()
             .is_none(),

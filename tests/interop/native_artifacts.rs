@@ -1146,6 +1146,324 @@ fn reuses_native_sources_across_zeo_edits_and_invalidates_headers() {
 }
 
 #[test]
+fn reuses_editable_c_sources_across_checkouts() {
+    editable_c_sources_across_checkouts(false, false);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn reuses_editable_c_sources_across_checkouts_with_apple_debug_info() {
+    editable_c_sources_across_checkouts(true, true);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn relinks_external_debug_object_after_timestamp_change_in_no_debug_build() {
+    let work = Workspace::new("zeo-external-debug-object");
+    work.write_file("answer.c", "int answer(void) { return 42; }\n");
+    success(
+        &Command::new("/usr/bin/clang")
+            .current_dir(&work.0)
+            .args(["-g", "-c", "answer.c", "-o", "answer.o"])
+            .output()
+            .unwrap(),
+    );
+    work.write_file(
+        "src/app/main.zeo",
+        "extern C fn answer() -> i32; fn main() -> i32 { unsafe { return answer(); } }",
+    );
+    work.write_file(
+        "package.toml",
+        "manifest-version = 1\n[package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n\
+         [targets.app]\nkind = 'executable'\nroot-module = 'app'\n\
+         [profiles.iteration]\ndebug-info = false\n",
+    );
+    let build = || {
+        let mut command = common::zeo_bin();
+        command
+            .env_clear()
+            .env("CC", "/usr/bin/clang")
+            .env("PATH", "/usr/bin:/bin");
+        if let Some(developer) = std::env::var_os("DEVELOPER_DIR") {
+            command.env("DEVELOPER_DIR", developer);
+        }
+        let result = command
+            .current_dir(&work.0)
+            .args([
+                "build",
+                "package.toml",
+                "--profile",
+                "iteration",
+                "--link-input",
+                "answer.o",
+                "--explain",
+                "-o",
+                "app",
+            ])
+            .output()
+            .unwrap();
+        success(&result);
+        assert_eq!(
+            Command::new(work.join("app")).status().unwrap().code(),
+            Some(42)
+        );
+        String::from_utf8(result.stderr).unwrap()
+    };
+    build();
+    assert!(build().contains("link: reused;"));
+    let object = std::fs::File::options()
+        .write(true)
+        .open(work.join("answer.o"))
+        .unwrap();
+    let original = object.metadata().unwrap().modified().unwrap();
+    object
+        .set_modified(original + std::time::Duration::from_secs(2))
+        .unwrap();
+    let rebuilt = build();
+    assert!(rebuilt.contains("link: linked;"), "{rebuilt}");
+    assert!(build().contains("link: reused;"));
+}
+
+fn editable_c_sources_across_checkouts(debug_info: bool, from_checkout: bool) {
+    let work = Workspace::new("zeo-native-checkouts");
+    let first = "first";
+    let second = "second-checkout";
+    let answer = "src/native/answer.h";
+    let bonus = "src/native/bonus.c";
+    let mut manifest = String::from(
+        "manifest-version = 1\ncommon-sources = ['src/native/answer.c']\n\
+         [package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n\
+         [c]\nsources = ['src/native/bonus.c']\ninclude-dirs = ['src/include']\n\
+         [targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    );
+    if !debug_info {
+        manifest.push_str("[profiles.iteration]\ndebug-info = false\n");
+    }
+    for checkout in [first, second] {
+        work.write_file(format!("{checkout}/package.toml"), &manifest);
+        work.write_file(
+            format!("{checkout}/src/app/main.zeo"),
+            "extern C fn answer() -> i32; extern C fn bonus() -> i32;\n\
+             fn main() -> i32 { unsafe { return answer() + bonus(); } }\n",
+        );
+        work.write_file(
+            format!("{checkout}/src/native/answer.c"),
+            "#include \"answer.h\"\nint answer(void) { return ANSWER; }\n",
+        );
+        work.write_file(format!("{checkout}/{answer}"), "#define ANSWER 40\n");
+        work.write_file(
+            format!("{checkout}/src/include/bonus.h"),
+            "#define BONUS 2\n",
+        );
+        work.write_file(
+            format!("{checkout}/{bonus}"),
+            "#include \"bonus.h\"\nint bonus(void) { return BONUS + 0; }\n",
+        );
+    }
+    let build =
+        |checkout, cache| build_editable_native_checkout(&work, checkout, cache, from_checkout);
+    let (cold, code, stderr) = build(first, "cache");
+    assert_eq!(code, Some(42));
+    assert_eq!(cold["native_source_objects_compiled"], 2);
+    if stderr.contains("toolchain: native reuse disabled") {
+        return;
+    }
+    let check = |checkout, expected_code, reused, compiled| {
+        let (counts, code, stderr) = build(checkout, "cache");
+        assert_eq!(code, Some(expected_code), "{stderr}");
+        assert_eq!(
+            counts["native_source_objects_reused"].as_u64().unwrap_or(0),
+            reused,
+            "{stderr}"
+        );
+        assert_eq!(
+            counts["native_source_objects_compiled"]
+                .as_u64()
+                .unwrap_or(0),
+            compiled,
+            "{stderr}"
+        );
+        counts
+    };
+    let relocated = check(second, 42, 2, 0);
+    let link_cache = !stderr.contains("final-image cache unavailable");
+    if link_cache {
+        assert_eq!(relocated["links"].as_u64().unwrap_or(0), 0);
+        assert_eq!(relocated["reused_links"], 1);
+    }
+    if debug_info && link_cache {
+        let object = std::fs::read_dir(work.join("cache/native-objects"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "o"))
+            .unwrap();
+        // The debug map uses whole seconds. Wait for the next second
+        // boundary so recovering the object changes its timestamp.
+        let modified = object.metadata().unwrap().modified().unwrap();
+        let epoch = std::time::UNIX_EPOCH;
+        let seconds = modified.duration_since(epoch).unwrap().as_secs();
+        let next_second = epoch + std::time::Duration::from_secs(seconds + 1);
+        if let Ok(remaining) = next_second.duration_since(std::time::SystemTime::now()) {
+            std::thread::sleep(remaining);
+        }
+        std::fs::remove_file(&object).unwrap();
+        assert_eq!(check(second, 42, 1, 1)["links"], 1);
+        assert_eq!(check(second, 42, 2, 0)["links"], 0);
+    }
+
+    let answer = work.join(second).join(answer);
+    let modified = answer.metadata().unwrap().modified().unwrap();
+    let edit_header = |value| {
+        std::fs::write(&answer, format!("#define ANSWER {value}\n")).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&answer)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+    };
+    edit_header(41);
+    check(second, 43, 1, 1);
+
+    edit_header(40);
+    check(first, 42, 1, 1);
+    std::fs::rename(work.join(first), work.join("moved")).unwrap();
+    check(second, 42, 2, 0);
+    edit_header(42);
+    check(second, 44, 1, 1);
+    let bonus_path = work.join(second).join(bonus);
+    let source_mtime = bonus_path.metadata().unwrap().modified().unwrap();
+    work.write_file(
+        format!("{second}/{bonus}"),
+        "#include \"bonus.h\"\nint bonus(void) { return BONUS + 1; }\n",
+    );
+    std::fs::File::options()
+        .write(true)
+        .open(bonus_path)
+        .unwrap()
+        .set_modified(source_mtime)
+        .unwrap();
+    check(second, 45, 1, 1);
+
+    // A stale portable closure must not hide the physical object compiled
+    // after a header first observes the checkout's filename.
+    std::fs::write(&answer, "#define ANSWER (42 + 0 * sizeof(__FILE__))\n").unwrap();
+    check(second, 45, 1, 1);
+    let warm = check(second, 45, 2, 0);
+    assert_eq!(build(second, "fresh").1, Some(45));
+    let (fresh_warm, code, stderr) = build(second, "fresh");
+    assert_eq!(code, Some(45), "{stderr}");
+    assert_eq!(fresh_warm["native_source_objects_reused"], 2, "{stderr}");
+    assert_eq!(
+        fresh_warm["native_source_objects_compiled"]
+            .as_u64()
+            .unwrap_or(0),
+        0
+    );
+    if link_cache {
+        assert_eq!(warm["links"].as_u64().unwrap_or(0), 0);
+        assert_eq!(fresh_warm["links"].as_u64().unwrap_or(0), 0);
+    }
+}
+
+#[test]
+fn preserves_c_file_macro_across_checkouts() {
+    let work = Workspace::new("zeo-native-file-macro");
+    let mut manifest = String::from(
+        "manifest-version = 1\ncommon-sources = ['src/native/location.c']\n\
+         [package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n\
+         [targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
+    );
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        manifest.push_str("[profiles.iteration]\ndebug-info = false\n");
+    }
+    for checkout in ["first", "longer-second"] {
+        work.write_file(format!("{checkout}/package.toml"), &manifest);
+        work.write_file(
+            format!("{checkout}/src/app/main.zeo"),
+            "extern C fn location() -> i32; fn main() -> i32 { unsafe { return location(); } }",
+        );
+        work.write_file(
+            format!("{checkout}/src/native/location.c"),
+            "#include \"location.h\"\nint location(void) { return LOCATION_LENGTH; }\n",
+        );
+        work.write_file(
+            format!("{checkout}/src/native/location.h"),
+            "#define LOCATION_LENGTH (sizeof(__FILE__) % 200)\n",
+        );
+    }
+    let (_, first, _) = build_editable_native_checkout(&work, "first", "cache", false);
+    let (counts, second, _) =
+        build_editable_native_checkout(&work, "longer-second", "cache", false);
+    assert_ne!(first, second);
+    assert_eq!(counts["native_source_objects_compiled"], 1);
+}
+
+fn build_editable_native_checkout(
+    work: &Workspace,
+    checkout: &str,
+    cache: &str,
+    from_checkout: bool,
+) -> (serde_json::Value, Option<i32>, String) {
+    let package = work.join(checkout);
+    let output = package.join(format!("app{}", std::env::consts::EXE_SUFFIX));
+    let (cwd, manifest, shared) = if from_checkout {
+        (
+            package.as_path(),
+            Path::new("package.toml").to_path_buf(),
+            Path::new(".."),
+        )
+    } else {
+        (
+            work.0.as_path(),
+            package.join("package.toml"),
+            work.0.as_path(),
+        )
+    };
+    let mut command = common::zeo_bin();
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        // Cargo's dynamic library search environment disables the Apple probe.
+        command
+            .env_clear()
+            .env("CC", "/usr/bin/clang")
+            .env("PATH", "/usr/bin:/bin");
+        if let Some(developer) = std::env::var_os("DEVELOPER_DIR") {
+            command.env("DEVELOPER_DIR", developer);
+        }
+    }
+    let build = command
+        .current_dir(cwd)
+        .arg("build")
+        .arg(manifest)
+        .arg("-o")
+        .arg(&output)
+        .arg("--cache-dir")
+        .arg(shared.join(cache))
+        .arg("--package-cache")
+        .arg(shared.join("packages"))
+        .args([
+            "--profile",
+            "iteration",
+            "--runtime-checks",
+            "on",
+            "--explain",
+            "--timings",
+        ])
+        .output()
+        .unwrap();
+    success(&build);
+    let stderr = String::from_utf8(build.stderr).unwrap();
+    let timing = stderr
+        .lines()
+        .find(|line| line.contains("\"kind\":\"zeo.timings.v1\""))
+        .unwrap_or_else(|| panic!("missing timings: {stderr}"));
+    let counts = serde_json::from_str::<serde_json::Value>(timing).unwrap()["counts"].clone();
+    let code = Command::new(output).status().unwrap().code();
+    (counts, code, stderr)
+}
+
+#[test]
 fn links_prebuilt_archive_without_scratch_copies_and_invalidates_on_change() {
     let work = Workspace::new("zeo-interop");
     let pad_c = work.0.join("pad.c");

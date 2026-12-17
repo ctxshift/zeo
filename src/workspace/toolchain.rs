@@ -9,7 +9,13 @@ mod response;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use closure::{DependencyClosure, ToolchainContext};
+pub(crate) use closure::{DependencyClosure, NativeSourceRoot, ToolchainContext};
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+pub(crate) struct NativeSourceDebugMap {
+    root: PathBuf,
+    pub(crate) destination: String,
+}
 
 #[derive(Clone)]
 pub struct Toolchain {
@@ -27,6 +33,7 @@ pub struct Toolchain {
     resolved_linker: zeo_build::native::ResolvedLinker,
     link_cache_root: Option<PathBuf>,
     c_options: Option<crate::config::COptions>,
+    native_source_debug_map: Option<NativeSourceDebugMap>,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     apple: Option<std::sync::Arc<apple::AppleProbe>>,
     #[cfg(windows)]
@@ -140,6 +147,7 @@ impl Toolchain {
             resolved_linker,
             link_cache_root: cache_root.map(Path::to_path_buf),
             c_options: None,
+            native_source_debug_map: None,
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             apple,
             #[cfg(windows)]
@@ -149,6 +157,45 @@ impl Toolchain {
 
     pub(crate) fn with_c_options(mut self, options: Option<&crate::config::COptions>) -> Self {
         self.c_options = options.cloned();
+        self
+    }
+
+    pub(crate) fn native_source_context(&self, context: ToolchainContext) -> ToolchainContext {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if let Some(apple) = &self.apple {
+            return context.with_apple_sdk_settings(&apple.sdk_settings());
+        }
+        let _ = self;
+        context
+    }
+
+    pub(crate) fn native_source_debug_map(
+        &self,
+        source: &crate::packages::NativeSource,
+        context: &ToolchainContext,
+    ) -> Option<NativeSourceDebugMap> {
+        if !self.uses_apple_link_cache(context)
+            || !self.profile.debug_info
+            || self.effective_lto().is_enabled()
+        {
+            return None;
+        }
+        let root = source.editable_root.as_ref()?;
+        if root.to_str()?.contains('=') {
+            return None;
+        }
+        let (_, id) = source.package_id.rsplit_once("@editable:")?;
+        Some(NativeSourceDebugMap {
+            root: root.clone(),
+            destination: format!("/__zeo/c/{id}"),
+        })
+    }
+
+    pub(crate) fn with_native_source_debug_map(
+        mut self,
+        debug_map: Option<&NativeSourceDebugMap>,
+    ) -> Self {
+        self.native_source_debug_map = debug_map.cloned();
         self
     }
 
@@ -1346,6 +1393,12 @@ impl Toolchain {
             }
             if self.profile.debug_info {
                 command.arg("-g");
+            }
+            if let Some(mapping) = &self.native_source_debug_map {
+                let mut arg = path_option("-fdebug-prefix-map=", &mapping.root);
+                arg.push("=");
+                arg.push(&mapping.destination);
+                command.arg(arg);
             }
             match lto {
                 crate::config::LtoMode::Off => {}

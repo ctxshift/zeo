@@ -825,20 +825,28 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         Some(crate::Scratch(directory))
     };
     if let Some(work) = &native_work {
-        let base_context = toolchain.context()?;
+        let base_context = toolchain
+            .context()?
+            .map(|context| toolchain.native_source_context(context));
         let native_objects = cache.root.join("native-objects");
         std::fs::create_dir_all(&native_objects).map_err(|error| error.to_string())?;
         let obj_ext = if cfg!(windows) { "obj" } else { "o" };
         let mut ordered = vec![None; native_sources.len()];
         let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
         for (index, source) in native_sources.iter().enumerate() {
+            let debug_map = base_context
+                .as_ref()
+                .and_then(|base| toolchain.native_source_debug_map(source, base));
             groups
-                .entry(source.c_options.as_ref())
+                .entry((source.c_options.as_ref(), debug_map))
                 .or_default()
                 .push((index, source));
         }
-        for (options, sources) in groups {
-            let toolchain = toolchain.clone().with_c_options(options);
+        for ((options, debug_map), sources) in groups {
+            let toolchain = toolchain
+                .clone()
+                .with_c_options(options)
+                .with_native_source_debug_map(debug_map.as_ref());
             let mut selected_closures = Vec::new();
             let external_context =
                 options.and_then(|options| base_context.as_ref()?.for_c_options(options));
@@ -853,14 +861,24 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             let mut cached_closures = Vec::new();
             let mut pending = Vec::new();
             for (index, source) in sources {
-                let key = crate::fingerprint::bytes(
+                let inputs = (
+                    &source.file_hash,
+                    &source.path_set_hash,
+                    &profile.compile_key(),
+                    project.kind,
+                    floating,
+                    threads,
+                    net,
+                    dl,
+                );
+                let physical_key = crate::fingerprint::bytes(
                     &serde_json::to_vec(&(
                         "zeo-native-source-v3",
                         options,
                         &source.path,
                         &source.file_hash,
                         &source.path_set_hash,
-                        &compile_identity,
+                        compile_identity,
                         &profile.compile_key(),
                         project.kind,
                         floating,
@@ -870,52 +888,112 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
                     ))
                     .map_err(|error| error.to_string())?,
                 );
-                let stable = native_objects.join(format!("{key}.{obj_ext}"));
-                let record_path = native_objects.join(format!("{key}.json"));
-                let candidate = if context.is_some() {
-                    std::fs::read(&record_path)
-                        .ok()
-                        .and_then(|bytes| serde_json::from_slice::<NativeSourceRecord>(&bytes).ok())
-                        .filter(|record| {
-                            record.key == key
-                                && record.closure.is_some()
-                                && crate::fingerprint::file(&stable).ok().as_ref()
-                                    == Some(&record.object_digest)
-                        })
+                let physical_key = if let Some(debug_map) = &debug_map {
+                    crate::fingerprint::bytes(
+                        &serde_json::to_vec(&("native-source-debug-map", physical_key, debug_map))
+                            .map_err(|error| error.to_string())?,
+                    )
                 } else {
-                    None
+                    physical_key
                 };
-                if let Some(record) = candidate {
-                    cached_meta.push((index, source.path.clone(), stable, record_path, key));
-                    cached_closures.push(record.closure.unwrap());
+                let portable = (|| {
+                    if (profile.debug_info && debug_map.is_none()) || profile.lto.is_enabled() {
+                        return None;
+                    }
+                    let base = base_context.as_ref()?;
+                    let root = crate::toolchain::NativeSourceRoot::new(
+                        source.editable_root.as_deref()?,
+                        base,
+                    )?;
+                    let relative_options = match options {
+                        Some(options) => Some(root.relative_options(options)?),
+                        None => None,
+                    };
+                    let key = crate::fingerprint::bytes(
+                        &serde_json::to_vec(&(
+                            "zeo-editable-native-source-v2",
+                            &source.package_id,
+                            root.relative(&source.path)?,
+                            relative_options,
+                            base.compile_identity(),
+                            debug_map.as_ref().map(|map| &map.destination),
+                            inputs,
+                        ))
+                        .ok()?,
+                    );
+                    Some((key, root))
+                })();
+                let entry = |key| {
+                    NativeSourceCacheEntry::new(&native_objects, key, obj_ext, debug_map.is_some())
+                };
+                let physical = entry(physical_key);
+                let mut candidates = Vec::new();
+                if let Some(ctx) = context {
+                    if let Some((key, current_root)) = &portable
+                        && let Some(base) = &base_context
+                        && let Some((object, record)) = entry(key.clone()).load()
+                        && let Some(origin) = &record.root
+                        && let Some(closure) =
+                            record
+                                .closure
+                                .relocate_source(origin, current_root, base, ctx)
+                        && closure.matches_source(&source.path, &source.file_hash)
+                    {
+                        candidates.push((object, true));
+                        cached_closures.push(closure);
+                    }
+                    if let Some((object, record)) = physical.load()
+                        && record.root.is_none()
+                        && record
+                            .closure
+                            .matches_source(&source.path, &source.file_hash)
+                    {
+                        candidates.push((object, false));
+                        cached_closures.push(record.closure);
+                    }
+                }
+                let pending_source = (index, source, physical, portable);
+                if candidates.is_empty() {
+                    pending.push(pending_source);
                 } else {
-                    let object = work.0.join(format!("native-{index}.{obj_ext}"));
-                    pending.push((index, source.path.clone(), object, stable, record_path, key));
+                    cached_meta.push((pending_source, candidates));
                 }
             }
             if let Some(ctx) = context
                 && !cached_closures.is_empty()
             {
-                let validated = toolchain.validate_closures(ctx, &cached_closures)?;
-                for (((index, source_path, stable, record_path, key), valid), closure) in
-                    cached_meta.into_iter().zip(validated).zip(cached_closures)
-                {
-                    if valid.is_some() {
+                let mut validated = toolchain
+                    .validate_closures(ctx, &cached_closures)?
+                    .into_iter()
+                    .zip(cached_closures);
+                for (source, candidates) in cached_meta {
+                    let mut hit = None;
+                    for (object, portable_hit) in candidates {
+                        let (valid, closure) = validated.next().unwrap();
+                        if hit.is_none() && valid.is_some() {
+                            hit = Some((object, closure, portable_hit));
+                        }
+                    }
+                    if let Some((object, closure, portable_hit)) = hit {
                         crate::metrics::count("native_source_objects_reused", 1);
-                        ordered[index] = Some(stable);
-                        if toolchain.uses_apple_link_cache(ctx) {
+                        ordered[source.0] = Some(object);
+                        if portable_hit || toolchain.uses_apple_link_cache(ctx) {
                             selected_closures.push(closure);
                         }
                     } else {
-                        let object = work.0.join(format!("native-{index}.{obj_ext}"));
-                        pending.push((index, source_path, object, stable, record_path, key));
+                        pending.push(source);
                     }
                 }
             }
             if !pending.is_empty() {
                 let compile_inputs: Vec<_> = pending
                     .iter()
-                    .map(|(_, src, obj, _, _, _)| (src.clone(), obj.clone()))
+                    .map(|(index, source, _, _)| {
+                        (
+                            source.path.clone(),
+                            work.0.join(format!("native-{index}.{obj_ext}")),
+                        )
+                    })
                     .collect();
                 let closures = toolchain.compile_native_many(&compile_inputs, context)?;
                 let verified_closures = if let Some(ctx) = context {
@@ -930,6 +1008,12 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
                     let mut verified = vec![None; closures.len()];
                     if !captured_closures.is_empty() {
                         let outcomes = toolchain.validate_closures(ctx, &captured_closures)?;
+                        if toolchain.uses_apple_link_cache(ctx) && !toolchain.validate_context(ctx)
+                        {
+                            return Err(
+                                "C toolchain inputs changed during compilation; retry".into()
+                            );
+                        }
                         for (idx, outcome) in captured_indices.into_iter().zip(outcomes) {
                             if outcome.is_none() {
                                 return Err(
@@ -944,24 +1028,58 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
                 } else {
                     vec![None; closures.len()]
                 };
-                for ((index, _, object, stable, record_path, key), closure) in
-                    pending.into_iter().zip(verified_closures)
+                for (((index, source, physical, portable), (_, object)), closure) in pending
+                    .into_iter()
+                    .zip(compile_inputs)
+                    .zip(verified_closures)
                 {
                     crate::metrics::count("native_source_objects_compiled", 1);
                     if let Some(closure) = closure {
-                        if context.is_some_and(|ctx| toolchain.uses_apple_link_cache(ctx)) {
+                        if !closure.matches_source(&source.path, &source.file_hash) {
+                            return Err("C source changed during the build; retry".into());
+                        }
+                        let destination = portable.filter(|(_, root)| {
+                            base_context
+                                .as_ref()
+                                .zip(context)
+                                .is_some_and(|(base, ctx)| {
+                                    closure.supports_source_relocation(root, base, ctx)
+                                })
+                        });
+                        let (entry, root) = match destination {
+                            Some((key, root)) => (
+                                NativeSourceCacheEntry::new(
+                                    &native_objects,
+                                    key,
+                                    obj_ext,
+                                    debug_map.is_some(),
+                                ),
+                                Some(root),
+                            ),
+                            None => (physical, None),
+                        };
+                        if root.is_some()
+                            || context.is_some_and(|ctx| toolchain.uses_apple_link_cache(ctx))
+                        {
                             selected_closures.push(closure.clone());
                         }
                         let bytes = std::fs::read(&object).map_err(|error| error.to_string())?;
                         let object_digest = crate::fingerprint::bytes(&bytes);
+                        let stable = entry.object_path(&object_digest);
+                        if !entry.content_addressed
+                            || crate::fingerprint::file(&stable).ok().as_ref()
+                                != Some(&object_digest)
+                        {
+                            crate::cache::publish(&stable, &bytes)?;
+                        }
                         let record = NativeSourceRecord {
-                            key,
+                            key: entry.key,
                             object_digest,
-                            closure: Some(closure),
+                            closure,
+                            root,
                         };
-                        crate::cache::publish(&stable, &bytes)?;
                         crate::cache::publish(
-                            &record_path,
+                            &entry.metadata,
                             &serde_json::to_vec(&record).map_err(|error| error.to_string())?,
                         )?;
                         ordered[index] = Some(stable);
@@ -1147,10 +1265,14 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             &link_inputs,
             &toolchain,
             &regenerate,
-            &|generated| {
+            &|captured, reused| {
+                if native_snapshots.is_empty() {
+                    return Ok(());
+                }
                 if !crate::toolchain::Toolchain::consistent_compile_snapshot(
-                    generated
+                    captured
                         .iter()
+                        .chain(reused)
                         .chain(native_snapshots.iter().flat_map(|(_, _, files)| files)),
                 ) {
                     return Err("C compiler dependencies changed during the build; retry".into());
@@ -1160,6 +1282,7 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
                         .validate_closures(context, closures)?
                         .iter()
                         .any(Option::is_none)
+                        || !toolchain.validate_context(context)
                     {
                         return Err(
                             "C compiler dependencies changed during the build; retry".into()
@@ -1337,5 +1460,46 @@ fn build_without_cache(
 struct NativeSourceRecord {
     key: String,
     object_digest: String,
-    closure: Option<crate::toolchain::DependencyClosure>,
+    closure: crate::toolchain::DependencyClosure,
+    root: Option<crate::toolchain::NativeSourceRoot>,
+}
+
+struct NativeSourceCacheEntry {
+    key: String,
+    object: std::path::PathBuf,
+    metadata: std::path::PathBuf,
+    content_addressed: bool,
+}
+
+impl NativeSourceCacheEntry {
+    fn new(directory: &Path, key: String, extension: &str, content_addressed: bool) -> Self {
+        Self {
+            object: directory.join(format!("{key}.{extension}")),
+            metadata: directory.join(format!("{key}.json")),
+            key,
+            content_addressed,
+        }
+    }
+
+    fn object_path(&self, digest: &str) -> std::path::PathBuf {
+        if self.content_addressed {
+            // Mach-O debug maps reference the object path and modification
+            // time. Preserve the object belonging to each linked image.
+            let id = crate::fingerprint::bytes(digest.as_bytes());
+            let extension = self.object.extension().unwrap().to_string_lossy();
+            self.object
+                .with_file_name(format!("{}-{id}.{extension}", self.key))
+        } else {
+            self.object.clone()
+        }
+    }
+
+    fn load(&self) -> Option<(std::path::PathBuf, NativeSourceRecord)> {
+        let bytes = std::fs::read(&self.metadata).ok()?;
+        let record = serde_json::from_slice::<NativeSourceRecord>(&bytes).ok()?;
+        let object = self.object_path(&record.object_digest);
+        (record.key == self.key
+            && crate::fingerprint::file(&object).ok().as_ref() == Some(&record.object_digest))
+        .then_some((object, record))
+    }
 }

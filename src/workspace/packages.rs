@@ -19,6 +19,8 @@ pub struct Graph {
 
 pub struct NativeSource {
     pub path: PathBuf,
+    pub(crate) editable_root: Option<PathBuf>,
+    pub(crate) package_id: String,
     pub file_hash: String,
     pub input_hash: String,
     pub path_set_hash: String,
@@ -411,6 +413,11 @@ impl Graph {
                 };
                 sources.push(NativeSource {
                     path: crate::project::lexical_key(&path).map_err(|error| error.to_string())?,
+                    editable_root: package
+                        .payload
+                        .is_none()
+                        .then(|| compiler_directory.clone()),
+                    package_id: id.clone(),
                     file_hash,
                     input_hash,
                     path_set_hash: path_set_hash.clone(),

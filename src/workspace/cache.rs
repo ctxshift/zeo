@@ -230,6 +230,10 @@ impl Cache {
     pub fn open(root: &Path, explain: ExplainMode) -> Result<Self, String> {
         let root = std::path::absolute(root).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        // Mach-O debug maps must refer to shared objects even after a
+        // checkout used to reach a relative cache path has been moved.
+        let root = root.canonicalize().map_err(|e| e.to_string())?;
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -874,9 +878,7 @@ impl Cache {
         link_inputs: &[PathBuf],
         toolchain: &crate::toolchain::Toolchain,
         regenerate: &dyn Fn(&str) -> Result<String, String>,
-        validate_native_sources: &dyn Fn(
-            &[crate::toolchain::DependencyClosure],
-        ) -> Result<(), String>,
+        validate_native_sources: &native::ValidateNativeSources<'_>,
     ) -> Result<(), String> {
         let build_start = SystemTime::now();
         native::build(

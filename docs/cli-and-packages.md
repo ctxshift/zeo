@@ -189,11 +189,12 @@ successful checks and parallel compilation of dirty units. Validates object cach
 across fresh compiler invocations using static C include-closure proofs on MSVC, static
 local plus `-M`/`-MD -MF` depfile closures on GCC/Clang/`clang-cl`, and automatic
 `/P` or `-E` preprocessor transcripts when a unit uses dynamic preprocessor constructs;
-both validation passes check content digests. On Apple Silicon, Zeo retains probe results
-for supported Apple Clang installations and reuses them while tool, SDK, environment,
-and search-path checks match. Cached-object validation shares header digests within
-the build and checks a file's identity, modification time, and change time before
-reusing its digest. A fresh process reads the header contents again.
+both validation passes check content digests. On Apple Silicon, Zeo validates the
+toolchain probe in each build directory. Builds from different checkouts can share
+artifacts when the resolved tools, SDK, environment, and search paths match.
+Cached-object validation shares header digests within the build and checks a
+file's identity, modification time, and change time before reusing its digest.
+A fresh process reads the header contents again.
 
 MSVC `cl.exe` and supported Apple Clang builds using Apple's system linker can reuse
 linked executables and shared libraries. Apple linker reuse requires a complete
@@ -305,8 +306,25 @@ followed by the package-relative path. The digest is the part after
 Identical checkouts can reuse generated C and objects compiled from that C
 with a shared `--cache-dir` and `--package-cache`, including when they use
 `c import`. The `C` and `objects` counts in the `--explain` summary cover
-those units. Handwritten files listed in `[c].sources` use their physical
-paths in a separate cache.
+those units. Handwritten C files listed in `common-sources`, `native-sources`,
+or `[c].sources` use a separate cache. Zeo can reuse editable C objects across
+checkouts when a static dependency proof establishes that compilation is
+independent of physical paths. It checks the source, headers, and include
+search results in the current checkout before reuse. Path-sensitive code such
+as `__FILE__`, closures that require preprocessor replay, and LTO builds keep
+their physical-path cache identities. Use `--timings` to see the handwritten
+C counters `native_source_objects_reused` and `native_source_objects_compiled`.
+
+Supported Apple Clang builds using the system linker can also reuse editable C
+with debug information. Zeo maps each editable package's C debug paths under
+`/__zeo/c/<digest>/`, where `<digest>` is the part after `@editable:` in that
+package's ID in `package.lock`. Map this directory to the checkout containing
+the package's manifest when debugging. For one package in LLDB, use
+`settings set target.source-map /__zeo/c/<digest> /path/to/package`.
+Retain the build cache so LLDB can load the object files referenced by the
+linked image. If an object needs to be recreated, Zeo relinks when its
+timestamp no longer matches the cached debug map. Other toolchains keep
+physical-path cache identities when emitting handwritten C debug information.
 
 MSVC records these editable source paths under the build cache's `generated/`
 directory in the PDB. Map its `workspace/` subdirectory to the directory

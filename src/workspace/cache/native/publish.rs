@@ -1,5 +1,5 @@
 use super::super::{Publication, publish, publish_cached, publish_with_permissions};
-use super::link::LinkedArtifacts;
+use super::link::{LinkedArtifacts, debug_object_mtime};
 use super::objects::{PreparedObjects, integrity_path, verified_digest};
 use super::{Event, NativeArtifacts};
 use crate::toolchain::Toolchain;
@@ -24,6 +24,7 @@ where
             executable,
             import_library,
             link_closure,
+            debug_map_inputs,
             standalone_pdb,
             newly_linked,
         } = linked;
@@ -36,9 +37,10 @@ where
             if prepared.compiled_any || toolchain.uses_apple_link_cache(context) {
                 final_compile_closures.extend(prepared.reused_compile_closures.iter().cloned());
             }
-            if toolchain.uses_apple_link_cache(context) {
-                (self.validate_native_sources)(&final_compile_closures)?;
-            }
+            (self.validate_native_sources)(
+                &prepared.captured_compile_closures,
+                &prepared.reused_compile_closures,
+            )?;
             if !final_compile_closures.is_empty() {
                 let files_only = toolchain.uses_apple_link_cache(context)
                     && !prepared.compiled_any
@@ -74,6 +76,11 @@ where
                 if !locked && !path.starts_with(self.root) && fingerprint::file(path)? != *digest {
                     return Err("native link inputs changed during the build; retry".into());
                 }
+            }
+        }
+        for (path, expected) in debug_map_inputs {
+            if debug_object_mtime(&path)? != expected {
+                return Err("native debug object timestamp changed during the build; retry".into());
             }
         }
         (self.event)(Event::BeforeCachePublication);

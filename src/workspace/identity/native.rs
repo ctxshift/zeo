@@ -71,6 +71,8 @@ struct NativeLink<'a> {
     artifact_kind: ArtifactKind,
     image_name: Option<&'a OsStr>,
     debug_location: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    debug_map_inputs: Option<&'a [(std::path::PathBuf, i64)]>,
 }
 
 pub(crate) struct NativeLinkIdentity<'a> {
@@ -94,8 +96,14 @@ impl<'a> NativeLinkIdentity<'a> {
                 artifact_kind,
                 image_name,
                 debug_location,
+                debug_map_inputs: None,
             },
         }
+    }
+
+    pub(crate) fn with_debug_map_inputs(mut self, inputs: &'a [(std::path::PathBuf, i64)]) -> Self {
+        self.value.debug_map_inputs = (!inputs.is_empty()).then_some(inputs);
+        self
     }
 
     pub(crate) fn encoding(&self) -> Vec<u8> {

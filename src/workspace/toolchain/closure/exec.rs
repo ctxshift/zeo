@@ -226,6 +226,16 @@ fn prove_compile_batch(
 
     let unique_list = unique.into_iter().collect::<Vec<_>>();
     let snapshots = snapshot_unique_paths(&unique_list);
+    let implicit_sdk_settings = context
+        .apple_sdk_settings
+        .as_ref()
+        .and_then(|settings| snapshots.get(&settings.path)?.as_ref())
+        .filter(|file| {
+            std::fs::read(&file.path).is_ok_and(|bytes| {
+                crate::fingerprint::bytes(&bytes) == file.digest
+                    && context.is_apple_sdk_settings(file, &bytes)
+            })
+        });
     let mut scan_cache = BTreeMap::new();
     let mut search_cache = BTreeMap::new();
     let mut file_exists_cache = BTreeMap::new();
@@ -265,6 +275,7 @@ fn prove_compile_batch(
                 msvc_extensions,
                 &mut scan_cache,
                 &mut file_exists_cache,
+                implicit_sdk_settings,
             )?
         } else {
             super::include_scan::prove_static_closure(

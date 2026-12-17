@@ -645,7 +645,42 @@ pub(super) fn analyze_file(path: &Path) -> Result<FileStaticAnalysis, String> {
         return Ok(FileStaticAnalysis::Dynamic);
     }
     let spliced = join_line_splices(text);
-    Ok(analyze_spliced(spliced.as_bytes()))
+    Ok(analyze_spliced(spliced.as_bytes(), false))
+}
+
+pub(super) fn supports_relocation(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let bytes = text.as_bytes();
+    if !bytes
+        .iter()
+        .all(|&byte| byte.is_ascii_graphic() || matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
+        || contains_trigraph(bytes)
+        || bytes.last() == Some(&b'\r')
+        || bytes
+            .windows(2)
+            .any(|pair| pair[0] == b'\r' && pair[1] != b'\n')
+        || bytes
+            .windows(2)
+            .any(|pair| pair[0] == b'\\' && matches!(pair[1], b' ' | b'\t' | b'u' | b'U'))
+    {
+        return false;
+    }
+    let spliced = join_line_splices(text);
+    // Some preprocessors support juxtaposing macro tokens across a block
+    // comment. Avoid depending on how those tokens were formed.
+    if spliced.as_bytes().windows(3).any(|triplet| {
+        (is_ident_continue(triplet[0]) && &triplet[1..] == b"/*")
+            || (&triplet[..2] == b"*/" && is_ident_continue(triplet[2]))
+    }) {
+        return false;
+    }
+    matches!(
+        analyze_spliced(spliced.as_bytes(), true),
+        FileStaticAnalysis::Static(_)
+    )
 }
 
 fn join_line_splices(text: &str) -> String {
@@ -1603,7 +1638,7 @@ fn scan_next_token(
     Some(step)
 }
 
-fn analyze_spliced(bytes: &[u8]) -> FileStaticAnalysis {
+fn analyze_spliced(bytes: &[u8], relocating: bool) -> FileStaticAnalysis {
     let mut includes = Vec::new();
     let mut has_include_nexts = Vec::new();
     let mut defined_macros = BTreeMap::new();
@@ -1651,6 +1686,12 @@ fn analyze_spliced(bytes: &[u8]) -> FileStaticAnalysis {
             index = next_idx;
             match step {
                 ScannedStep::IncludeDirective(inc) => {
+                    if relocating
+                        && (inc.include_next
+                            || !super::relocation::is_unambiguous_include_path(&inc.path))
+                    {
+                        return FileStaticAnalysis::Dynamic;
+                    }
                     includes.push(inc);
                     if index < bytes.len() && bytes[index] == b'\n' {
                         index += 1;
@@ -1665,6 +1706,9 @@ fn analyze_spliced(bytes: &[u8]) -> FileStaticAnalysis {
             }
         }
         if !line.is_empty() {
+            if relocating && !relocatable_line(&line) {
+                return FileStaticAnalysis::Dynamic;
+            }
             let mut define_out = DefineAnalysisOut {
                 defined_macros: &mut defined_macros,
                 pure_paste_helpers: &mut pure_paste_helpers,
@@ -1704,6 +1748,48 @@ fn analyze_spliced(bytes: &[u8]) -> FileStaticAnalysis {
         numeric_directive_used,
         numeric_code_used,
     }))
+}
+
+fn relocatable_line(line: &[PpToken]) -> bool {
+    // Allow directives and tokens that cannot observe the physical filename or
+    // load an untracked file during code generation. Includes are checked
+    // separately, using the same parser as the dependency-closure proof.
+    if line[0].kind == PpTokenKind::Hash
+        && line.get(1).is_some_and(|token| {
+            !matches!(&token.kind, PpTokenKind::Ident(dir) if matches!(
+                dir.as_str(),
+                "define" | "undef" | "if" | "ifdef" | "ifndef" | "elif" | "else" | "endif"
+            ))
+        })
+    {
+        return false;
+    }
+    line.iter().all(|token| match &token.kind {
+        PpTokenKind::Paste | PpTokenKind::HasIncludeNext(_) => false,
+        PpTokenKind::Ident(name) if name.starts_with('_') => {
+            let name = name.trim_matches('_');
+            !name.starts_with("builtin_")
+                && !name.starts_with("has_")
+                && !matches!(
+                    name,
+                    "FILE"
+                        | "FILEW"
+                        | "FILE_NAME"
+                        | "BASE_FILE"
+                        | "DATE"
+                        | "TIME"
+                        | "TIMESTAMP"
+                        | "asm"
+                        | "attribute"
+                        | "declspec"
+                        | "identifier"
+                        | "Pragma"
+                        | "pragma"
+                )
+        }
+        PpTokenKind::Ident(name) => name != "asm",
+        _ => true,
+    })
 }
 
 fn process_logical_line(
@@ -2180,6 +2266,7 @@ pub(super) fn prove_depfile_closure(
     msvc_extensions: bool,
     scan_cache: &mut BTreeMap<PathBuf, FileStaticAnalysis>,
     file_exists_cache: &mut BTreeMap<PathBuf, bool>,
+    implicit_sdk_settings: Option<&FileDependency>,
 ) -> Result<Option<DepfileClosureWitness>, String> {
     // Framework and subframework lookups can translate include spellings into
     // different depfile paths. Replay Clang's lookup before reusing these objects.
@@ -2216,7 +2303,15 @@ pub(super) fn prove_depfile_closure(
 
     let mut ordered_all = Vec::with_capacity(1 + files.len());
     ordered_all.push((source.path.as_path(), source.target.clone()));
+    let implicit_sdk_settings = implicit_sdk_settings.and_then(|sdk| {
+        files
+            .iter()
+            .find(|file| file.path == sdk.path && file.target == sdk.target)
+    });
     for file in files {
+        if implicit_sdk_settings.is_some_and(|sdk| file.path == sdk.path) {
+            continue;
+        }
         ordered_all.push((file.path.as_path(), file.target.clone()));
     }
     for (disk_path, target_key) in &ordered_all {
@@ -2229,10 +2324,20 @@ pub(super) fn prove_depfile_closure(
         .iter()
         .map(|(_, key)| &scan_cache[key])
         .collect();
-    if analyses
-        .iter()
-        .any(|analysis| matches!(analysis, FileStaticAnalysis::Dynamic))
-        || closure_has_tainted_uses(&analyses, msvc_extensions)
+    if analyses.iter().any(|analysis| match analysis {
+        FileStaticAnalysis::Dynamic => true,
+        FileStaticAnalysis::Static(data) => {
+            // The SDK metadata is an implicit driver input. Restrict this
+            // proof to quoted includes, which are resolved below even when
+            // one spells an alias for that input.
+            implicit_sdk_settings.is_some()
+                && (!data.has_include_nexts.is_empty()
+                    || data
+                        .includes
+                        .iter()
+                        .any(|inc| !inc.quoted || inc.include_next))
+        }
+    }) || closure_has_tainted_uses(&analyses, msvc_extensions)
     {
         return Ok(None);
     }
@@ -2261,7 +2366,14 @@ pub(super) fn prove_depfile_closure(
     let mut searches_map: BTreeMap<(usize, PathBuf), SearchResolution> = BTreeMap::new();
     let mut absent_set = BTreeSet::new();
     let mut present_set = BTreeSet::new();
-    let mut accounted_local_targets = BTreeSet::new();
+    // The driver opened this file independently of C includes. Keep it in
+    // the depfile snapshot and in search resolution along with every header.
+    let mut accounted_local_targets = implicit_sdk_settings
+        .filter(|sdk| local_targets.contains(&sdk.target))
+        .map(|sdk| &sdk.target)
+        .into_iter()
+        .cloned()
+        .collect::<BTreeSet<_>>();
     let mut root_search_cache: BTreeMap<(usize, PathBuf), Option<PathIdentity>> = BTreeMap::new();
 
     for selected in system_files {

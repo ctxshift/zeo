@@ -13,7 +13,7 @@ use zeo_build::native::{
     DriverKind, DriverProbe, LinkerKind, ResolvedLinker, probe_depfile_driver,
 };
 
-const SCHEMA: &str = "apple-clang-probe-v3";
+const SCHEMA: &str = "apple-clang-probe-v4";
 const DEVELOPER_SELECTION: &str = "/var/db/xcode_select_link";
 const SYSTEM_VERSION: &str = "/System/Library/CoreServices/SystemVersion.plist";
 const ENVIRONMENT: &[&str] = &[
@@ -32,6 +32,9 @@ const ENVIRONMENT: &[&str] = &[
     "SOURCE_DATE_EPOCH",
     "HOME",
     "CFFIXED_USER_HOME",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
     "LANG",
     "LC_ALL",
     "LC_CTYPE",
@@ -127,9 +130,11 @@ pub(super) fn path_missing(path: &Path) -> bool {
 pub(super) struct AppleProbe {
     pub(super) driver: DriverProbe,
     key: String,
+    artifact_scope: String,
     ld: PathBuf,
     sdk: PathBuf,
     runtime: PathBuf,
+    link_search: Vec<String>,
     watched: Vec<WatchedPath>,
     // Kept for a single build. A header still needs a content hash on the next invocation.
     #[serde(skip)]
@@ -155,9 +160,11 @@ impl AppleProbe {
                 ignored_include_roots: Vec::new(),
             },
             key: String::new(),
+            artifact_scope: String::new(),
             ld: PathBuf::new(),
             sdk,
             runtime,
+            link_search: Vec::new(),
             watched: Vec::new(),
             digests: Mutex::default(),
         }
@@ -211,23 +218,42 @@ impl AppleProbe {
         {
             return None;
         }
-        let key = crate::fingerprint::bytes(
+        let cwd_dependent = ENVIRONMENT.iter().zip(&environment).any(|(name, value)| {
+            matches!(
+                *name,
+                "SDKROOT" | "CFFIXED_USER_HOME" | "TMPDIR" | "TMP" | "TEMP"
+            ) && value
+                .as_deref()
+                .is_some_and(|value| !value.is_empty() && !Path::new(value).is_absolute())
+        });
+        let configuration = crate::fingerprint::bytes(
             &serde_json::to_vec(&(
                 SCHEMA,
                 compiler,
                 &developer,
-                std::env::current_dir().ok()?,
                 profile.linker,
                 profile.lto,
                 environment,
             ))
             .ok()?,
         );
+        // A probe is observed in one directory. Compare its resolved toolchain
+        // state across directories only after probing (or validating) each one.
+        // Compile and link commands set their own directories and absolute paths.
+        let key = crate::fingerprint::bytes(
+            &serde_json::to_vec(&(&configuration, std::env::current_dir().ok()?)).ok()?,
+        );
+        let artifact_scope = if cwd_dependent {
+            key.clone()
+        } else {
+            configuration
+        };
         let record_path = root.join("native-probes").join(format!("{key}.json"));
         if let Some(record) = fs::read(&record_path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<ProbeRecord>(&bytes).ok())
             && record.probe.key == key
+            && record.probe.artifact_scope == artifact_scope
             && record.probe.fingerprint().as_ref() == Some(&record.fingerprint)
             && record.probe.valid()
         {
@@ -237,7 +263,15 @@ impl AppleProbe {
 
         let _phase = crate::metrics::phase("toolchain_identity");
         crate::metrics::count("native_toolchain_probes", 1);
-        let probe = Self::discover(compiler, kind, profile, key, &developer, &bins)?;
+        let probe = Self::discover(
+            compiler,
+            kind,
+            profile,
+            key,
+            artifact_scope,
+            &developer,
+            &bins,
+        )?;
         let record = ProbeRecord {
             fingerprint: probe.fingerprint()?,
             probe,
@@ -253,6 +287,7 @@ impl AppleProbe {
         kind: ArtifactKind,
         profile: &Profile,
         key: String,
+        artifact_scope: String,
         developer: &Path,
         bins: &[PathBuf],
     ) -> Option<Self> {
@@ -385,6 +420,7 @@ impl AppleProbe {
             paths.insert(PathBuf::from(directory));
             paths.insert(sdk.join(directory.trim_start_matches('/')));
         }
+        let mut link_search = Vec::new();
         for arg in &args {
             let (path, watched) = if let Some(path) = arg.strip_prefix("-L") {
                 (path, &mut search_paths)
@@ -397,6 +433,7 @@ impl AppleProbe {
             if !dir.is_absolute() {
                 return None;
             }
+            link_search.push(arg.clone());
             watched.insert(dir.to_path_buf());
             watched.insert(sdk.join(path.trim_start_matches('/')));
         }
@@ -414,9 +451,11 @@ impl AppleProbe {
         Some(Self {
             driver,
             key,
+            artifact_scope,
             ld,
             sdk,
             runtime,
+            link_search,
             watched: watch(&paths, &search_paths)?,
             digests: Mutex::default(),
         })
@@ -429,12 +468,30 @@ impl AppleProbe {
         }
     }
 
-    pub(super) fn fingerprint(&self) -> Option<String> {
+    fn fingerprint(&self) -> Option<String> {
         Some(crate::fingerprint::bytes(&serde_json::to_vec(self).ok()?))
+    }
+
+    pub(super) fn artifact_fingerprint(&self) -> Option<String> {
+        let data = serde_json::to_vec(&(
+            &self.artifact_scope,
+            &self.driver,
+            &self.ld,
+            &self.sdk,
+            &self.runtime,
+            &self.link_search,
+            &self.watched,
+        ))
+        .ok()?;
+        Some(crate::fingerprint::bytes(&data))
     }
 
     pub(super) fn valid(&self) -> bool {
         self.watched.iter().all(WatchedPath::valid)
+    }
+
+    pub(super) fn sdk_settings(&self) -> PathBuf {
+        self.sdk.join("SDKSettings.json")
     }
 
     pub(super) fn covers_link_inputs<'a>(

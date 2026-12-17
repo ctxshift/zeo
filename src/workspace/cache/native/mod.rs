@@ -5,7 +5,10 @@ mod publish;
 mod tests;
 
 use super::{Path, PathBuf, c};
-use crate::toolchain::{Toolchain, ToolchainContext};
+use crate::toolchain::{DependencyClosure, Toolchain, ToolchainContext};
+
+pub(super) type ValidateNativeSources<'a> =
+    dyn Fn(&[DependencyClosure], &[DependencyClosure]) -> Result<(), String> + 'a;
 
 pub(super) struct Build<'a> {
     pub(super) root: &'a Path,
@@ -33,7 +36,7 @@ pub(super) fn build<R, O>(
     report: R,
     observe: O,
     regenerate: &dyn Fn(&str) -> Result<String, String>,
-    validate_native_sources: &dyn Fn(&[crate::toolchain::DependencyClosure]) -> Result<(), String>,
+    validate_native_sources: &ValidateNativeSources<'_>,
 ) -> Result<(), String>
 where
     R: Fn(&str),
@@ -73,8 +76,7 @@ struct NativeArtifacts<'a, R, O, F> {
     report: R,
     observe: O,
     regenerate: &'a dyn Fn(&str) -> Result<String, String>,
-    validate_native_sources:
-        &'a dyn Fn(&[crate::toolchain::DependencyClosure]) -> Result<(), String>,
+    validate_native_sources: &'a ValidateNativeSources<'a>,
     event: &'a mut F,
 }
 
@@ -170,7 +172,7 @@ fn build_with_events<F: FnMut(Event)>(
         report: |_: &str| {},
         observe: |item: &str, inputs: &[(&str, String)]| cache.observe(item, inputs),
         regenerate: &|_| Err("unexpected C regeneration".into()),
-        validate_native_sources: &|_| Ok(()),
+        validate_native_sources: &|_, _| Ok(()),
         event,
     }
     .build(units, output, profile, kind, link_inputs, &toolchain)

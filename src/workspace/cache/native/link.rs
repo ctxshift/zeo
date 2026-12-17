@@ -7,6 +7,7 @@ pub(super) struct LinkedArtifacts {
     pub(super) executable: PathBuf,
     pub(super) import_library: PathBuf,
     pub(super) link_closure: Option<crate::toolchain::DependencyClosure>,
+    pub(super) debug_map_inputs: Vec<(PathBuf, i64)>,
     pub(super) standalone_pdb: Option<(PathBuf, PathBuf)>,
     pub(super) newly_linked: bool,
 }
@@ -33,6 +34,8 @@ where
             kind,
             debug_location,
         } = params;
+        let apple_link = context.is_some_and(|ctx| toolchain.uses_apple_link_cache(ctx));
+        let mut debug_map_inputs = Vec::new();
         // Stream-validate explicit native inputs and hold read locks on Windows
         // across linking instead of copying full archives into scratch each build.
         let mut foreign_locks = Vec::with_capacity(link_inputs.len());
@@ -47,6 +50,12 @@ where
                 crate::metrics::count("link_input_bytes", validated.bytes);
                 validated
             };
+            if apple_link && matches!(validated.extension.as_str(), "o" | "obj") {
+                // External objects can carry DWARF regardless of the Zeo profile.
+                // Mach-O debug maps check their timestamps as well as their paths.
+                let modified = debug_object_mtime(&validated.path)?;
+                debug_map_inputs.push((validated.path.clone(), modified));
+            }
             prepared.object_inputs.push((
                 format!("{}", validated.path.display()),
                 validated.digest.clone(),
@@ -95,7 +104,6 @@ where
         )?;
         let archive = kind == crate::config::ArtifactKind::StaticLibrary;
         let link_cache_supported = context.is_some_and(|ctx| ctx.supports_link_cache(archive));
-        let apple_link = context.is_some_and(|ctx| toolchain.uses_apple_link_cache(ctx));
         let link_identity = identity::NativeLinkIdentity::new(
             context.map(|context| context.link_identity(archive)),
             &prepared.object_inputs,
@@ -107,7 +115,8 @@ where
                 None
             },
             debug_location,
-        );
+        )
+        .with_debug_map_inputs(&debug_map_inputs);
         let link_inputs = link_identity.encoding();
         let base_link_key = link_identity.key();
         let link_closure_path = self
@@ -314,10 +323,24 @@ where
             executable,
             import_library,
             link_closure: captured_link_closure,
+            debug_map_inputs,
             standalone_pdb,
             newly_linked,
         })
     }
+}
+
+#[cfg(unix)]
+pub(super) fn debug_object_mtime(path: &Path) -> Result<i64, String> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path)
+        .map(|metadata| metadata.mtime())
+        .map_err(|error| format!("cannot read native debug object timestamp: {error}"))
+}
+
+#[cfg(not(unix))]
+pub(super) fn debug_object_mtime(_: &Path) -> Result<i64, String> {
+    Err("native debug object timestamps require a Unix toolchain".into())
 }
 
 fn stage_incremental_objects(

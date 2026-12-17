@@ -1,5 +1,7 @@
 mod exec;
 mod include_scan;
+mod relocation;
+pub(crate) use relocation::NativeSourceRoot;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -272,6 +274,7 @@ pub(crate) struct ToolchainContext {
     components: Vec<FileDependency>,
     absent_components: Vec<PathBuf>,
     include_roots: Vec<PathIdentity>,
+    apple_sdk_settings: Option<PathIdentity>,
     command_line_defines: bool,
     library_roots: Vec<PathIdentity>,
     environment: BTreeMap<String, Vec<u16>>,
@@ -328,6 +331,25 @@ struct SearchResolution {
 }
 
 impl ToolchainContext {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(super) fn with_apple_sdk_settings(mut self, path: &Path) -> Self {
+        if let Ok(settings) = exec::identity(path)
+            && let Ok(bytes) =
+                serde_json::to_vec(&("apple-sdk-settings", &self.compile_recipe, &settings))
+        {
+            self.compile_recipe = crate::fingerprint::bytes(&bytes);
+            self.apple_sdk_settings = Some(settings);
+        }
+        self
+    }
+
+    fn is_apple_sdk_settings(&self, file: &FileDependency, bytes: &[u8]) -> bool {
+        self.apple_sdk_settings
+            .as_ref()
+            .is_some_and(|settings| file.path == settings.path && file.target == settings.target)
+            && serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(bytes).is_ok()
+    }
+
     pub(crate) fn for_c_options(&self, options: &crate::config::COptions) -> Option<Self> {
         let mut context = self.clone();
         let mut roots = options
@@ -422,7 +444,7 @@ pub(super) fn depfile_context(
     let apple_fingerprint = apple
         .map(|probe| {
             probe
-                .fingerprint()
+                .artifact_fingerprint()
                 .ok_or("invalid Apple toolchain fingerprint")
         })
         .transpose()?;
@@ -582,6 +604,7 @@ pub(super) fn depfile_context(
         components,
         absent_components: Vec::new(),
         include_roots,
+        apple_sdk_settings: None,
         command_line_defines: false,
         library_roots: Vec::new(),
         environment,
@@ -757,6 +780,7 @@ fn msvc_context(
         components,
         absent_components,
         include_roots,
+        apple_sdk_settings: None,
         command_line_defines: false,
         library_roots,
         environment,
