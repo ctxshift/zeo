@@ -37,6 +37,7 @@ where
             profile_input,
             kind,
             debug_location,
+            mode,
         } = params;
         let mut objects = Vec::new();
         let mut object_slot_names = Vec::new();
@@ -120,6 +121,9 @@ where
                     "C {artifact}: reused; checked-unit inputs and object integrity match"
                 ));
             } else {
+                if mode == super::BuildMode::CachedOnly {
+                    return Err("cached test harness requires C compilation".into());
+                }
                 let generated_matches = {
                     let _phase = crate::metrics::phase("generated_c_probe");
                     crate::metrics::count("generated_c_probes", 1);

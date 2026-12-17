@@ -5,9 +5,9 @@ use super::include_scan::{
     IncludeBinding, IncludeTrace, include_absence_witnesses, lexical_marker_key, literal_includes,
 };
 use super::{
-    CLOSURE_SCHEMA, CONTEXT_SCHEMA, CompileProof, DependencyClosure, PathIdentity,
-    PreprocessorWitness, SearchResolution, Toolchain, ToolchainContext, ToolchainDriver, TreeWrite,
-    recipe, resolve, tree, validate,
+    AppleTopologyMode, CLOSURE_SCHEMA, CONTEXT_SCHEMA, CompileProof, DependencyClosure,
+    PathIdentity, PreprocessorWitness, SearchResolution, Toolchain, ToolchainContext,
+    ToolchainDriver, TreeWrite, recipe, resolve, tree, validate,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -28,9 +28,29 @@ pub(super) fn fake_context(component: &Path, include_roots: Vec<PathBuf>) -> Too
             .map(|root| identity(&root).unwrap())
             .collect(),
         apple_sdk_settings: None,
-        apple_topology: false,
+        apple_topology: AppleTopologyMode::Disabled,
         library_roots: Vec::new(),
         environment: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn bare_carriage_returns_require_preprocessor_replay() {
+    use super::include_scan::{FileStaticAnalysis, analyze_dependency_file};
+
+    let root = tree("bare-cr-splice");
+    let file = root.0.join("unit.c");
+    for apple in [false, true] {
+        std::fs::write(&file, b"#if __has_inclu\\\rde(\"marker.h\")\r#endif\r").unwrap();
+        assert!(matches!(
+            analyze_dependency_file(&file, apple).unwrap(),
+            FileStaticAnalysis::Dynamic
+        ));
+        std::fs::write(&file, b"#inclu\\\r\nde \"marker.h\"\r\n").unwrap();
+        assert!(matches!(
+            analyze_dependency_file(&file, apple).unwrap(),
+            FileStaticAnalysis::Static(_)
+        ));
     }
 }
 

@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const CONTEXT_SCHEMA: &str = "zeo-toolchain-context-v7";
-const CLOSURE_SCHEMA: &str = "zeo-dependency-closure-v7";
+const CLOSURE_SCHEMA: &str = "zeo-dependency-closure-v8";
 const COMPILE: u8 = 1;
 const LINK: u8 = 2;
 const ARCHIVE: u8 = 4;
@@ -276,10 +276,18 @@ pub(crate) struct ToolchainContext {
     absent_components: Vec<PathBuf>,
     include_roots: Vec<PathIdentity>,
     apple_sdk_settings: Option<PathIdentity>,
-    apple_topology: bool,
+    apple_topology: AppleTopologyMode,
     command_line_defines: bool,
     library_roots: Vec<PathIdentity>,
     environment: BTreeMap<String, Vec<u16>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum AppleTopologyMode {
+    Disabled,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    Fallback,
+    Required,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -291,6 +299,20 @@ pub(crate) struct DependencyClosure {
     absent: Vec<PathBuf>,
     present: Vec<PathBuf>,
     compile_proof: Option<CompileProof>,
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+impl DependencyClosure {
+    pub(super) fn uses_installed_test_headers(
+        &self,
+        headers: &super::apple::InstalledTestHeaders,
+    ) -> bool {
+        matches!(self.compile_proof, Some(CompileProof::Apple { .. }))
+            && self
+                .files
+                .iter()
+                .all(|file| headers.contains(&file.path, &file.target))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -339,20 +361,21 @@ struct SearchResolution {
 
 impl ToolchainContext {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pub(super) fn with_apple_topology(mut self, path: &Path) -> Self {
+    pub(super) fn with_apple_topology(mut self, path: &Path, mode: AppleTopologyMode) -> Self {
         self = self.with_apple_sdk_settings(path);
         if self.apple_sdk_settings.is_some() {
             self.compile_recipe = crate::fingerprint::bytes(
-                &serde_json::to_vec(&("apple-include-topology-v1", &self.compile_recipe)).unwrap(),
+                &serde_json::to_vec(&("apple-include-topology-v1", &self.compile_recipe, mode))
+                    .unwrap(),
             );
-            self.apple_topology = true;
+            self.apple_topology = mode;
         }
         self
     }
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub(super) fn with_apple_sdk_settings(mut self, path: &Path) -> Self {
-        self.apple_topology = false;
+        self.apple_topology = AppleTopologyMode::Disabled;
         if let Ok(settings) = exec::identity(path)
             && let Ok(bytes) =
                 serde_json::to_vec(&("apple-sdk-settings", &self.compile_recipe, &settings))
@@ -628,7 +651,7 @@ pub(super) fn depfile_context(
         absent_components: Vec::new(),
         include_roots,
         apple_sdk_settings: None,
-        apple_topology: false,
+        apple_topology: AppleTopologyMode::Disabled,
         command_line_defines: false,
         library_roots: Vec::new(),
         environment,
@@ -805,7 +828,7 @@ fn msvc_context(
         absent_components,
         include_roots,
         apple_sdk_settings: None,
-        apple_topology: false,
+        apple_topology: AppleTopologyMode::Disabled,
         command_line_defines: false,
         library_roots,
         environment,
@@ -1085,7 +1108,8 @@ fn valid_apple_topology(
         source, topology, ..
     }) = &dependency.compile_proof
     {
-        context.apple_topology && snapshot.validates(&context.include_roots, source, topology)
+        context.apple_topology != AppleTopologyMode::Disabled
+            && snapshot.validates(&context.include_roots, source, topology)
     } else {
         true
     }

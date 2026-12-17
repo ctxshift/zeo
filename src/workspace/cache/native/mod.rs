@@ -3,10 +3,12 @@ mod apple_tests;
 mod link;
 mod objects;
 mod publish;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod test_image;
 #[cfg(all(test, windows))]
 mod tests;
 
-use super::{Path, PathBuf, c};
+use super::{BuildMode, Path, PathBuf, c};
 use crate::toolchain::{DependencyClosure, Toolchain, ToolchainContext};
 
 pub(super) type ValidateNativeSources<'a> =
@@ -20,6 +22,7 @@ pub(super) struct Build<'a> {
     pub(super) kind: crate::config::ArtifactKind,
     pub(super) link_inputs: &'a [PathBuf],
     pub(super) toolchain: &'a Toolchain,
+    pub(super) mode: BuildMode,
 }
 
 #[derive(Clone, Copy)]
@@ -31,6 +34,7 @@ pub(super) struct BuildParams<'a> {
     pub(super) profile_input: &'a str,
     pub(super) kind: crate::config::ArtifactKind,
     pub(super) debug_location: &'a str,
+    pub(super) mode: BuildMode,
 }
 
 pub(super) fn build<R, O>(
@@ -50,6 +54,7 @@ where
         observe,
         regenerate,
         validate_native_sources,
+        mode: intent.mode,
         event: &mut |_| {},
     }
     .build(
@@ -79,6 +84,7 @@ struct NativeArtifacts<'a, R, O, F> {
     observe: O,
     regenerate: &'a dyn Fn(&str) -> Result<String, String>,
     validate_native_sources: &'a ValidateNativeSources<'a>,
+    mode: BuildMode,
     event: &'a mut F,
 }
 
@@ -130,6 +136,13 @@ where
         let context = toolchain
             .context()?
             .map(|context| toolchain.generated_source_context(context));
+        if self.mode == BuildMode::CachedOnly
+            && !context
+                .as_ref()
+                .is_some_and(|context| toolchain.uses_apple_link_cache(context))
+        {
+            return Err("cached test harness requires the system Apple toolchain".into());
+        }
         if context.is_none() {
             self.report("toolchain: native reuse disabled; toolchain closure is not validated for this driver/environment");
         }
@@ -144,8 +157,15 @@ where
             profile_input: &profile_input,
             kind,
             debug_location: &debug_location,
+            mode: self.mode,
         };
         let mut prepared = self.prepare_objects(units, params)?;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if self.mode == BuildMode::CachedOnly
+            && !toolchain.uses_installed_test_headers(&prepared.reused_compile_closures)
+        {
+            return Err("cached test harness requires Apple SDK and Clang headers".into());
+        }
         let linked = self.link_artifacts(&mut prepared, params, output, link_inputs)?;
         self.publish_artifacts(&prepared, linked, toolchain, context.as_ref(), output)
     }
@@ -177,6 +197,7 @@ fn build_with_events<F: FnMut(Event)>(
         observe: |item: &str, inputs: &[(&str, String)]| cache.observe(item, inputs),
         regenerate: &|_| Err("unexpected C regeneration".into()),
         validate_native_sources: &|_, _| Ok(()),
+        mode: BuildMode::Build,
         event,
     }
     .build(units, output, profile, kind, link_inputs, &toolchain)

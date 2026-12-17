@@ -651,11 +651,14 @@ pub(super) fn analyze_dependency_file(
         return Ok(FileStaticAnalysis::Dynamic);
     };
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    if contains_trigraph(text.as_bytes())
+    let bytes = text.as_bytes();
+    if contains_trigraph(bytes)
+        || has_bare_carriage_return(bytes)
         || (apple
             && (text.contains('\0')
-                || text.as_bytes().windows(2).any(|pair| {
-                    pair[0] == b'\\' && matches!(pair[1], b' ' | b'\t' | b'u' | b'U' | b'N')
+                || bytes.windows(2).any(|pair| {
+                    pair[0] == b'\\'
+                        && matches!(pair[1], b' ' | b'\t' | 0x0b | 0x0c | b'u' | b'U' | b'N')
                 })))
     {
         return Ok(FileStaticAnalysis::Dynamic);
@@ -674,10 +677,7 @@ pub(super) fn supports_relocation(bytes: &[u8]) -> bool {
         .iter()
         .all(|&byte| byte.is_ascii_graphic() || matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
         || contains_trigraph(bytes)
-        || bytes.last() == Some(&b'\r')
-        || bytes
-            .windows(2)
-            .any(|pair| pair[0] == b'\r' && pair[1] != b'\n')
+        || has_bare_carriage_return(bytes)
         || bytes
             .windows(2)
             .any(|pair| pair[0] == b'\\' && matches!(pair[1], b' ' | b'\t' | b'u' | b'U'))
@@ -697,6 +697,15 @@ pub(super) fn supports_relocation(bytes: &[u8]) -> bool {
         analyze_spliced(spliced.as_bytes(), true, false),
         FileStaticAnalysis::Static(_)
     )
+}
+
+fn has_bare_carriage_return(bytes: &[u8]) -> bool {
+    // Clang treats a bare CR as a physical line break, including after a
+    // backslash. Let the compiler replay inputs outside our LF/CRLF model.
+    bytes.last() == Some(&b'\r')
+        || bytes
+            .windows(2)
+            .any(|pair| pair[0] == b'\r' && pair[1] != b'\n')
 }
 
 fn join_line_splices(text: &str) -> String {

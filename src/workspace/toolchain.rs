@@ -163,6 +163,12 @@ impl Toolchain {
     pub(crate) fn native_source_context(&self, context: ToolchainContext) -> ToolchainContext {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         if let Some(apple) = &self.apple {
+            if apple.supports_static_lookups() {
+                return context.with_apple_topology(
+                    &apple.sdk_settings(),
+                    closure::AppleTopologyMode::Fallback,
+                );
+            }
             return context.with_apple_sdk_settings(&apple.sdk_settings());
         }
         let _ = self;
@@ -175,7 +181,8 @@ impl Toolchain {
             && apple.supports_static_lookups()
         {
             let _phase = crate::metrics::phase("toolchain_identity");
-            return context.with_apple_topology(&apple.sdk_settings());
+            return context
+                .with_apple_topology(&apple.sdk_settings(), closure::AppleTopologyMode::Required);
         }
         let _ = self;
         context
@@ -464,6 +471,18 @@ impl Toolchain {
             let _ = context;
             false
         }
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) fn uses_installed_test_headers(&self, closures: &[DependencyClosure]) -> bool {
+        self.apple
+            .as_deref()
+            .and_then(apple::AppleProbe::installed_test_headers)
+            .is_some_and(|headers| {
+                closures
+                    .iter()
+                    .all(|closure| closure.uses_installed_test_headers(&headers))
+            })
     }
 
     pub(crate) fn consistent_compile_snapshot<'a>(

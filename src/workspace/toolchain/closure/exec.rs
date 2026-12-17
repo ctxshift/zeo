@@ -262,36 +262,11 @@ fn prove_compile_batch(
             dir_cache.insert(parent.to_path_buf(), resolved.clone());
             resolved
         };
-        if context.apple_topology
-            && !context.command_line_defines
-            && let Some(topology) = super::apple_topology::capture(
-                &source_file,
-                &files,
-                implicit_sdk_settings,
-                &context.include_roots,
-                &mut apple_scans,
-                &mut apple_topology,
-            )?
+        // Generated units require the Apple lookup proof. Native sources
+        // prefer the existing proof because it can travel between checkouts.
+        let witness = if context.command_line_defines
+            || context.apple_topology == super::AppleTopologyMode::Required
         {
-            static_captures += 1;
-            closures.push(Some(DependencyClosure {
-                schema: CLOSURE_SCHEMA.into(),
-                recipe: context.compile_recipe.clone(),
-                files,
-                searches: Vec::new(),
-                absent: Vec::new(),
-                present: Vec::new(),
-                compile_proof: Some(CompileProof::Apple {
-                    source: source_file,
-                    source_dir,
-                    topology,
-                }),
-            }));
-            continue;
-        }
-        // A generated Apple closure has to satisfy the Apple lookup proof
-        // before it can bypass replay, including when SDK metadata is implicit.
-        let witness = if context.command_line_defines || context.apple_topology {
             None
         } else if depfile_mode {
             let msvc_extensions = cfg!(windows)
@@ -318,6 +293,34 @@ fn prove_compile_batch(
                 &mut file_exists_cache,
             )?
         };
+        if witness.is_none()
+            && context.apple_topology != super::AppleTopologyMode::Disabled
+            && !context.command_line_defines
+            && let Some(topology) = super::apple_topology::capture(
+                &source_file,
+                &files,
+                implicit_sdk_settings,
+                &context.include_roots,
+                &mut apple_scans,
+                &mut apple_topology,
+            )?
+        {
+            static_captures += 1;
+            closures.push(Some(DependencyClosure {
+                schema: CLOSURE_SCHEMA.into(),
+                recipe: context.compile_recipe.clone(),
+                files,
+                searches: Vec::new(),
+                absent: Vec::new(),
+                present: Vec::new(),
+                compile_proof: Some(CompileProof::Apple {
+                    source: source_file,
+                    source_dir,
+                    topology,
+                }),
+            }));
+            continue;
+        }
         if let Some((searches, absent, present)) = witness {
             static_captures += 1;
             let compile_proof = if depfile_mode {

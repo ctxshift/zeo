@@ -33,6 +33,8 @@ Run the fixture from its directory with `zeo test`. Use `zeo test --list` to see
 
 An ordinary `zeo build` excludes named test bodies and sibling test files. `zeo test` writes executables and cache data under `build/tests/`. A failed compile never runs an older executable. A failing case reports its name, the failing expression's path and source excerpt when available, the last 64 KiB each of stdout and stderr (with a truncation notice for longer output), and a summary such as `1 passed; 2 failed`. `try` propagates a `Result<void, i32>` error after deferred cleanup. The fixture includes a tiny local `testing.expect` module so compiler tests stay self-contained. In hosted projects, declare the std dependency, write `use std;`, and call `try std.testing.expect(...)`.
 
+Native named tests in the same module can share a compiled harness. Each case runs in a fresh process, with up to `--jobs N` cases running concurrently. On Apple Silicon, a filtered run can reuse an existing module harness when Zeo verifies that the selected tests have equivalent execution and the same native build settings. Otherwise, Zeo builds the matching cases.
+
 When the default package has no tests and `tests/package.toml` exists, `zeo test` runs that sibling test package. This lets an HTTP command keep its WASI HTTP world separate from a CLI test world while retaining the usual root command. An explicit manifest path tests only that manifest; root tests take precedence over the sibling package.
 
 Bare `test.expect` is rejected like every unqualified intrinsic namespace. Use the fallible `std.testing.expect` helper with `try` so deferred cleanup runs on failure.

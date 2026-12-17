@@ -199,12 +199,52 @@ pub(crate) struct PreparedProject {
     semantic_state: Option<check::SemanticState>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BuildMode {
+    Build,
+    Test,
+    /// Validate a previously built harness without checking, compiling, or linking it again.
+    CachedOnly,
+}
+
 impl PreparedProject {
-    pub(crate) fn select_test(&mut self, name: &str) -> Result<(), crate::diagnostics::Failure> {
+    fn parse_for_tests(&mut self) -> Result<(), crate::diagnostics::Failure> {
         if !self.parsed {
             self.project.parse_cached(Some(&self.parse_cache))?;
             self.parsed = true;
         }
+        Ok(())
+    }
+
+    pub(crate) fn project_for_test_selection(
+        &self,
+        input: project::Input<'_>,
+        names: &[&str],
+    ) -> Result<Project, crate::diagnostics::Failure> {
+        // A cached source snapshot restores membership for checked IR reuse.
+        // Load the exact selection normally so inferred imports are present.
+        let mut project = Project::load_input(
+            input,
+            self.project.settings.clone(),
+            None,
+            Some(&self.parse_cache),
+        )?;
+        project.kind = self.project.kind;
+        if let [name] = names {
+            project.select_test(name)?;
+        } else {
+            project.select_test_harness(
+                &names
+                    .iter()
+                    .map(|name| (*name).to_owned())
+                    .collect::<Vec<_>>(),
+            )?;
+        }
+        Ok(project)
+    }
+
+    pub(crate) fn select_test(&mut self, name: &str) -> Result<(), crate::diagnostics::Failure> {
+        self.parse_for_tests()?;
         self.semantic_state = None;
         self.project.select_test(name)
     }
@@ -213,10 +253,7 @@ impl PreparedProject {
         &mut self,
         names: &[String],
     ) -> Result<(), crate::diagnostics::Failure> {
-        if !self.parsed {
-            self.project.parse_cached(Some(&self.parse_cache))?;
-            self.parsed = true;
-        }
+        self.parse_for_tests()?;
         self.semantic_state = None;
         self.project.select_test_harness(names)
     }
@@ -327,6 +364,13 @@ impl Cache {
         if let Ok(mut guard) = self.pinned.lock() {
             guard.insert(path.to_path_buf());
         }
+    }
+
+    pub(crate) fn start_build(&self) {
+        self.pinned
+            .lock()
+            .expect("build cache lock poisoned")
+            .clear();
     }
 
     pub(crate) fn prune_codegen(&self) {
@@ -446,6 +490,7 @@ impl Cache {
     pub fn checked(
         &self,
         prepared: &mut PreparedProject,
+        mode: BuildMode,
     ) -> Result<check::Program, crate::diagnostics::Failure> {
         let project = &prepared.project;
         self.observe(
@@ -479,6 +524,9 @@ impl Cache {
             self.report("check: reused; source membership, contents and compiler identity match");
             self.publish_source_manifest(prepared, &key, &digest)?;
             return Ok(program);
+        }
+        if mode == BuildMode::CachedOnly {
+            return Err("cached test harness requires checking".into());
         }
         if !prepared.parsed {
             prepared.project.parse_cached(Some(&prepared.parse_cache))?;
@@ -533,6 +581,7 @@ impl Cache {
         kind: crate::config::ArtifactKind,
         test_entry: Option<&str>,
         test_harness: &[String],
+        mode: BuildMode,
     ) -> Result<PreparedProject, crate::diagnostics::Failure> {
         let input_identity = Project::input_identity(input)?;
         let request = identity::source_request(
@@ -573,6 +622,9 @@ impl Cache {
                     semantic_state: None,
                 });
             }
+        }
+        if mode == BuildMode::CachedOnly {
+            return Err("cached test harness source snapshot is unavailable".into());
         }
         self.report("load: source manifest missing, invalid, or source graph changed");
         crate::metrics::count("source_manifest_misses", 1);
@@ -878,6 +930,7 @@ impl Cache {
         link_inputs: &[PathBuf],
         toolchain: &crate::toolchain::Toolchain,
         regenerate: &dyn Fn(&str) -> Result<String, String>,
+        mode: BuildMode,
         validate_native_sources: &native::ValidateNativeSources<'_>,
     ) -> Result<(), String> {
         let build_start = SystemTime::now();
@@ -890,6 +943,7 @@ impl Cache {
                 kind,
                 link_inputs,
                 toolchain,
+                mode,
             },
             |message| self.report(message),
             |item, inputs| self.observe(item, inputs),

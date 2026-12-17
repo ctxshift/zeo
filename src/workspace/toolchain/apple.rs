@@ -143,6 +143,21 @@ pub(super) struct AppleProbe {
     digests: Mutex<HashMap<PathBuf, (Stamp, String)>>,
 }
 
+pub(super) struct InstalledTestHeaders {
+    sdk_include: (PathBuf, PathBuf),
+    clang_include: (PathBuf, PathBuf),
+    sdk_settings: (PathBuf, PathBuf),
+}
+
+impl InstalledTestHeaders {
+    pub(super) fn contains(&self, path: &Path, target: &Path) -> bool {
+        [&self.sdk_include, &self.clang_include]
+            .into_iter()
+            .any(|(root, canonical)| path.starts_with(root) && target.starts_with(canonical))
+            || (path == self.sdk_settings.0 && target == self.sdk_settings.1)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct ProbeRecord {
     fingerprint: String,
@@ -495,6 +510,69 @@ impl AppleProbe {
 
     pub(super) fn sdk_settings(&self) -> PathBuf {
         self.sdk.join("SDKSettings.json")
+    }
+
+    pub(super) fn installed_test_headers(&self) -> Option<InstalledTestHeaders> {
+        // This is a narrower trust boundary than the native object cache: a
+        // valid custom toolchain closure can still change the test dispatcher.
+        if [
+            "CPATH",
+            "C_INCLUDE_PATH",
+            "SDKROOT",
+            "DEVELOPER_DIR",
+            "LIBRARY_PATH",
+        ]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+        {
+            return None;
+        }
+        let developer = developer_directory()?.canonicalize().ok()?;
+        let (sdks, clang) = if developer == Path::new("/Library/Developer/CommandLineTools") {
+            (developer.join("SDKs"), developer.join("usr/lib/clang"))
+        } else {
+            let app = developer.strip_prefix("/Applications").ok()?;
+            let app = Path::new(app.iter().next()?);
+            if app.extension()? != "app"
+                || developer
+                    != Path::new("/Applications")
+                        .join(app)
+                        .join("Contents/Developer")
+            {
+                return None;
+            }
+            (
+                developer.join("Platforms/MacOSX.platform/Developer/SDKs"),
+                developer.join("Toolchains/XcodeDefault.xctoolchain/usr/lib/clang"),
+            )
+        };
+        let sdk = self.sdk.canonicalize().ok()?;
+        let resource = self.runtime.ancestors().nth(3)?;
+        let canonical_resource = resource.canonicalize().ok()?;
+        if sdk.parent()? != sdks
+            || !sdk.file_name()?.to_str()?.starts_with("MacOSX")
+            || sdk.extension()? != "sdk"
+            || canonical_resource.parent()? != clang
+        {
+            return None;
+        }
+        let sdk_path = self.sdk.join("usr/include");
+        let sdk_include = sdk_path.canonicalize().ok()?;
+        let clang_path = resource.join("include");
+        let clang_include = clang_path.canonicalize().ok()?;
+        let settings_path = self.sdk_settings();
+        let sdk_settings = settings_path.canonicalize().ok()?;
+        if sdk_include != sdk.join("usr/include")
+            || clang_include != canonical_resource.join("include")
+            || sdk_settings != sdk.join("SDKSettings.json")
+        {
+            return None;
+        }
+        Some(InstalledTestHeaders {
+            sdk_include: (sdk_path, sdk_include),
+            clang_include: (clang_path, clang_include),
+            sdk_settings: (settings_path, sdk_settings),
+        })
     }
 
     pub(super) fn supports_static_lookups(&self) -> bool {

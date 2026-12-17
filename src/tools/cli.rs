@@ -3,6 +3,8 @@ mod driver;
 
 use crate::metrics;
 
+pub(crate) use driver::build_test;
+
 pub(crate) fn main() {
     if std::env::args_os().any(|arg| arg == "--timings") {
         metrics::enable();

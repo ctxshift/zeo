@@ -33,6 +33,7 @@ where
             profile_input,
             kind,
             debug_location,
+            mode,
         } = params;
         let apple_link = context.is_some_and(|ctx| toolchain.uses_apple_link_cache(ctx));
         let mut debug_map_inputs = Vec::new();
@@ -177,6 +178,9 @@ where
             }
             (linked.clone(), import_library)
         } else {
+            if mode == super::BuildMode::CachedOnly {
+                return Err("cached test harness requires linking".into());
+            }
             newly_linked = true;
             if link_cache_supported
                 && !archive

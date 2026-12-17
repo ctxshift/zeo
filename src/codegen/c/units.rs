@@ -12,6 +12,9 @@ pub struct Unit {
     pub dl: bool,
 }
 
+mod test_selection;
+pub(crate) use test_selection::equivalent_test_selection;
+
 impl Unit {
     pub fn digest(&self) -> String {
         self.cached_digest
@@ -869,6 +872,7 @@ pub fn emit(
     }).collect::<Result<Vec<_>, crate::diagnostics::Failure>>()?;
     if !program.test_cases.is_empty() {
         units.push(emit_test_harness_unit(
+            project,
             program,
             &base_input,
             &fn_sig_digests,
@@ -884,6 +888,7 @@ pub fn emit(
 }
 
 fn emit_test_harness_unit(
+    project: &crate::project::Project,
     program: &Program,
     base_input: &str,
     fn_sig_digests: &[String],
@@ -894,7 +899,9 @@ fn emit_test_harness_unit(
     use std::fmt::Write as _;
 
     let _unit_phase = crate::metrics::phase("emit_unit");
-    let identity = String::from("$test_harness");
+    let selection = crate::codec::digest(&(&project.entry, &project.test_harness))
+        .expect("test harness selection serializes");
+    let identity = format!("$test_harness:{selection}");
     let case_refs: Vec<_> = program
         .test_cases
         .iter()

@@ -8,6 +8,27 @@ use crate::{
 };
 use std::path::{Path, PathBuf};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct NativeBuildFeatures {
+    floating: bool,
+    threads: bool,
+    net: bool,
+    dl: bool,
+    aggressive_inlining: bool,
+}
+
+impl NativeBuildFeatures {
+    fn from_units(units: &[c::Unit]) -> Self {
+        Self {
+            floating: units.iter().any(|unit| unit.floating),
+            threads: units.iter().any(|unit| unit.threads),
+            net: units.iter().any(|unit| unit.net),
+            dl: units.iter().any(|unit| unit.dl),
+            aggressive_inlining: units.iter().any(|unit| unit.specialization || unit.threads),
+        }
+    }
+}
+
 pub(super) fn run() -> Result<(), diagnostics::Failure> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.first().and_then(|arg| arg.to_str()) {
@@ -153,6 +174,30 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         build_args(&args)?
     } else {
         args
+    };
+    compile(&args, None, None)
+}
+
+pub(crate) fn build_test(
+    args: &[std::ffi::OsString],
+    cache: &cache::Cache,
+    selection: Option<&[&str]>,
+) -> Result<(), diagnostics::Failure> {
+    cache.start_build();
+    compile(&build_args(args)?, Some(cache), selection)
+}
+
+fn compile(
+    args: &[std::ffi::OsString],
+    test_cache: Option<&cache::Cache>,
+    selection: Option<&[&str]>,
+) -> Result<(), diagnostics::Failure> {
+    let mode = if selection.is_some() {
+        cache::BuildMode::CachedOnly
+    } else if test_cache.is_some() {
+        cache::BuildMode::Test
+    } else {
+        cache::BuildMode::Build
     };
     if args.len() < 4 || args[2] != "-o" || (args[0] != "build" && args[0] != "emit-c") {
         let command = args.first().and_then(|arg| arg.to_str()).unwrap_or("build");
@@ -388,22 +433,25 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             return Err("--no-cache is not supported with TOML manifests".into());
         }
     }
-    let cache = if !no_cache && (args[0] == "build" || manifest.is_some()) {
-        let explain_mode = if !explain {
-            cache::ExplainMode::Off
-        } else if json_diagnostics() {
-            cache::ExplainMode::Stdout
+    let opened_cache =
+        if test_cache.is_none() && !no_cache && (args[0] == "build" || manifest.is_some()) {
+            let explain_mode = if !explain {
+                cache::ExplainMode::Off
+            } else if json_diagnostics() {
+                cache::ExplainMode::Stdout
+            } else {
+                cache::ExplainMode::Stderr
+            };
+            Some(cache::Cache::open(&cache_directory, explain_mode)?)
         } else {
-            cache::ExplainMode::Stderr
+            None
         };
-        Some(cache::Cache::open(&cache_directory, explain_mode)?)
-    } else {
-        None
-    };
+    let cache = test_cache.or(opened_cache.as_ref());
     let load_phase = metrics::phase("load");
     let mut prepared = None;
     let mut component_preparation = None;
     let mut plain_project = None;
+    let mut selected_project = None;
     let mut freestanding_graph = None;
     let mut native_sources = Vec::new();
     let mut cpp_sources = Vec::new();
@@ -457,7 +505,15 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
                 explicit_atomics,
             )?;
         }
-        build_steps::prepare(&mut graph, cache.as_ref().unwrap())?;
+        if mode == cache::BuildMode::CachedOnly
+            && graph
+                .packages
+                .values()
+                .any(|package| !package.manifest.build_steps.is_empty())
+        {
+            return Err("cached test harness requires build steps".into());
+        }
+        build_steps::prepare(&mut graph, cache.unwrap())?;
         let selected_platform = selected.map_or(
             config::Platform::Host,
             crate::workspace::config::Target::effective_platform,
@@ -469,16 +525,27 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             cpp_sources = graph.cpp_sources()?;
         }
         native_assets = graph.native_assets(selected_platform)?;
-        prepared = Some(cache.as_ref().unwrap().project(
-            match &test_module {
-                Some(module) => project::Input::TestModule(&graph, module),
-                None => project::Input::Target(&graph, &selected.unwrap().root_module),
-            },
+        if mode == cache::BuildMode::CachedOnly && !native_assets.is_empty() {
+            // A reference from an unselected case can pull a library member
+            // with startup effects into the full image.
+            return Err("cached test harness links native assets".into());
+        }
+        let input = match &test_module {
+            Some(module) => project::Input::TestModule(&graph, module),
+            None => project::Input::Target(&graph, &selected.unwrap().root_module),
+        };
+        let project = cache.unwrap().project(
+            input,
             comptime.clone(),
             selected.map_or(config::ArtifactKind::Executable, |selected| selected.kind),
             single_test,
             harness_tests,
-        )?);
+            mode,
+        )?;
+        if let Some(names) = selection {
+            selected_project = Some(project.project_for_test_selection(input, names)?);
+        }
+        prepared = Some(project);
         if let Some(target) =
             selected.filter(|target| target.effective_platform().is_freestanding_wasm())
         {
@@ -525,13 +592,14 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             );
         }
         comptime.apply_platform(selected_platform, explicit_pointer_bits, explicit_atomics)?;
-        if let Some(cache) = &cache {
+        if let Some(cache) = cache {
             prepared = Some(cache.project(
                 project::Input::Source(source_path),
                 comptime.clone(),
                 resolved_kind,
                 single_test,
                 harness_tests,
+                mode,
             )?);
         } else {
             let mut project = project::Project::load_input(
@@ -627,12 +695,12 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             return Err("output must differ from native source files".into());
         }
     }
-    if let Some(cache) = &cache {
+    if let Some(cache) = cache {
         cache.reset_summary();
     }
     let check_phase = metrics::phase("check");
-    let program = if let Some(cache) = &cache {
-        cache.checked(prepared.as_mut().unwrap())?
+    let program = if let Some(cache) = cache {
+        cache.checked(prepared.as_mut().unwrap(), mode)?
     } else {
         check::check(plain_project.as_ref().unwrap())?
     };
@@ -683,7 +751,7 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
                 &native_sources,
                 output,
                 &profile,
-                cache.as_ref().expect("manifest sources have a build cache"),
+                cache.expect("manifest sources have a build cache"),
             )?;
             return Ok(());
         } else {
@@ -714,7 +782,7 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
         profile.runtime_checks,
         profile.float_mode,
         args[0] == "build",
-        (args[0] == "build").then_some(cache.as_ref()).flatten(),
+        (args[0] == "build").then_some(cache).flatten(),
     )?;
     metrics::count("c_units", generated.len() as u64);
     metrics::count(
@@ -768,7 +836,7 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             output,
             &profile,
             project.settings.world.as_deref().unwrap(),
-            &cache,
+            cache,
             &regenerate,
             component_preparation
                 .as_ref()
@@ -790,16 +858,49 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             output,
             &profile,
             project.settings.platform,
-            &cache,
+            cache,
             &regenerate,
         )?;
         cache.explain_summary(output);
         return Ok(());
     }
-    let floating = generated.iter().any(|unit| unit.floating);
-    let threads = generated.iter().any(|unit| unit.threads);
-    let net = generated.iter().any(|unit| unit.net);
-    let dl = generated.iter().any(|unit| unit.dl);
+    let features = NativeBuildFeatures::from_units(&generated);
+    if mode == cache::BuildMode::CachedOnly
+        && (!project.cpp_bindings.is_empty() || !cpp_sources.is_empty())
+    {
+        return Err("cached test harness requires C++ compilation".into());
+    }
+    if let Some((selected, names)) = selected_project.as_ref().zip(selection) {
+        if !profile.runtime_checks || profile.optimized || profile.lto.is_enabled() {
+            return Err(
+                "cached test harness requires checked code without native optimization".into(),
+            );
+        }
+        let selected_program = check::check(selected)?;
+        if !c::equivalent_test_selection(&program, harness_tests, &selected_program, names) {
+            return Err(
+                "cached harness does not prove equivalent execution for this selection".into(),
+            );
+        }
+        let selected_units = c::emit(
+            &selected_program,
+            selected,
+            profile.runtime_checks,
+            profile.float_mode,
+            true,
+            None,
+        )?;
+        if features != NativeBuildFeatures::from_units(&selected_units) {
+            return Err("test selection changes the native compiler or linker flags".into());
+        }
+    }
+    let NativeBuildFeatures {
+        floating,
+        threads,
+        net,
+        dl,
+        aggressive_inlining,
+    } = features;
     let toolchain = crate::toolchain::Toolchain::new_cached(
         &profile,
         floating,
@@ -986,6 +1087,9 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
                 }
             }
             if !pending.is_empty() {
+                if mode == cache::BuildMode::CachedOnly {
+                    return Err("cached test harness requires C compilation".into());
+                }
                 let compile_inputs: Vec<_> = pending
                     .iter()
                     .map(|(index, source, _, _)| {
@@ -1251,11 +1355,7 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
     link_inputs.extend(native_assets);
     let toolchain = toolchain
         .with_cpp_linker(!project.cpp_bindings.is_empty() || !cpp_sources.is_empty())
-        .with_aggressive_inlining(
-            generated
-                .iter()
-                .any(|unit| unit.specialization || unit.threads),
-        );
+        .with_aggressive_inlining(aggressive_inlining);
     cache
         .build(
             &generated,
@@ -1265,6 +1365,7 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
             &link_inputs,
             &toolchain,
             &regenerate,
+            mode,
             &|captured, reused| {
                 if native_snapshots.is_empty() {
                     return Ok(());

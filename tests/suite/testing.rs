@@ -359,6 +359,265 @@ fn discovers_filters_and_reports_named_declarations() {
 }
 
 #[test]
+fn module_harnesses_keep_cases_isolated_and_filters_follow_edits() {
+    let trial = init_trial();
+    let manifest = trial.join("package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    fixture_write(
+        manifest,
+        text.replace(
+            "manifest-version = 1",
+            "manifest-version = 1\nnative-sources = ['src/counter.c']",
+        ),
+    )
+    .unwrap();
+    trial.write_file(
+        "src/counter.c",
+        "static int counter;\nint next(void) { return counter++; }\n",
+    );
+    let source = "extern C fn next() -> i32;\n\
+                  fn value() -> i32 { unsafe { return next(); } }\n\
+                  test \"first\" { try testing.expect(value() == 0); }\n\
+                  test \"second\" { try testing.expect(value() == 0); }\n";
+    let app = trial.join("src/app/main.zeo");
+    fixture_write(&app, source).unwrap();
+    std::fs::create_dir(trial.join("src/worker")).unwrap();
+    fixture_write(trial.join("src/worker/main.zeo"), source).unwrap();
+
+    let run = |filter: Option<&str>, summary: &str, success| {
+        let mut args = vec!["test", "--target", "app", "--jobs", "2"];
+        if let Some(filter) = filter {
+            args.extend(["--filter", filter]);
+        }
+        let result = trial.run(&args);
+        let output = String::from_utf8(result.stdout).unwrap();
+        assert_eq!(
+            result.status.success(),
+            success,
+            "{output}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(output.contains(summary), "{output}");
+        output
+    };
+    let selected = "app::main::second";
+    run(Some(selected), "1 passed; 0 failed", true);
+    run(None, "4 passed; 0 failed", true);
+    run(None, "4 passed; 0 failed", true);
+    let generated = trial.join("build/tests/.zeo-cache/generated");
+    let harnesses = std::fs::read_dir(generated)
+        .unwrap()
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .filter(|code| code.contains("ZEO_TEST_INDEX"))
+        .count();
+    assert_eq!(harnesses, 2);
+    let output = run(Some(selected), "1 passed; 0 failed", true);
+    assert!(output.contains("PASS app::main::second"), "{output}");
+    assert!(
+        !output.contains("::first") && !output.contains("worker::"),
+        "{output}"
+    );
+
+    trial.write_file(
+        "src/counter.c",
+        "static int counter = 1;\nint next(void) { return counter++; }\n",
+    );
+    let output = run(Some(selected), "0 passed; 1 failed", false);
+    assert!(
+        output.contains("FAIL app::main::second: propagated Result error"),
+        "{output}"
+    );
+
+    fixture_write(
+        app,
+        source
+            .replace(
+                "\"first\" { try testing.expect(value() == 0)",
+                "\"first\" { try testing.expect(1)",
+            )
+            .replace("value() == 0", "value() == 1"),
+    )
+    .unwrap();
+    run(Some(selected), "1 passed; 0 failed", true);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn warm_filters_preserve_selection_dependent_native_flags() {
+    let trial = init_trial();
+    let manifest = trial.join("package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    fixture_write(
+        manifest,
+        text.replace(
+            "manifest-version = 1",
+            "manifest-version = 1\nnative-sources = ['src/probe.c']",
+        ),
+    )
+    .unwrap();
+    trial.write_file(
+        "src/probe.c",
+        "static double mul_add(double a, double b, double c) { return a*b+c; }\n\
+         int separate_ops(void) {\n\
+           volatile double a = 0x1.0000002p0, b = 0x1.ffffffcp-1;\n\
+           return mul_add(a, b, -1.0) == 0.0;\n}\n",
+    );
+    fixture_write(
+        trial.join("src/app/main.zeo"),
+        "extern C fn separate_ops() -> i32;\n\
+         test \"selected native\" { unsafe { try testing.expect(separate_ops() == 1); } }\n\
+         test \"selected control\" { try testing.expect(true); }\n\
+         test \"other\" { try testing.expect(1.0 + 1.0 > 0.0); }\n",
+    )
+    .unwrap();
+    let run = |filter: Option<&str>, counts: &str, success: bool| {
+        let mut command = common::zeo_bin();
+        command
+            .env_clear()
+            .current_dir(&trial.0)
+            .env("CC", "/usr/bin/clang")
+            .env("PATH", "/usr/bin:/bin")
+            .args(["test", "--target", "app", "--jobs", "8"]);
+        if let Some(developer) = std::env::var_os("DEVELOPER_DIR") {
+            command.env("DEVELOPER_DIR", developer);
+        }
+        if let Some(filter) = filter {
+            command.args(["--filter", filter]);
+        }
+        let result = command.output().unwrap();
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert_eq!(
+            result.status.success(),
+            success,
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(stdout.contains(counts), "{stdout}");
+        if !success {
+            assert!(
+                stdout.contains("FAIL app::main::selected native: propagated Result error"),
+                "{stdout}"
+            );
+            assert!(!stdout.contains("::other"), "{stdout}");
+        }
+    };
+    let check_filters = || {
+        run(Some("selected native"), "0 passed; 1 failed", false);
+        run(Some("selected"), "1 passed; 1 failed", false);
+    };
+    check_filters();
+    run(None, "3 passed; 0 failed", true);
+    check_filters();
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn warm_filters_do_not_expose_harness_dispatch_to_native_initializers() {
+    let trial = init_trial();
+    let manifest = trial.join("package.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    fixture_write(
+        manifest,
+        text.replace(
+            "manifest-version = 1",
+            "manifest-version = 1\nnative-sources = ['src/probe.c']",
+        ),
+    )
+    .unwrap();
+    trial.write_file(
+        "src/probe.c",
+        "#include <stdlib.h>\n\
+         __attribute__((constructor)) static void startup(void) {\n\
+           if (getenv(\"ZEO_TEST_INDEX\")) _Exit(23);\n}\n",
+    );
+    fixture_write(
+        trial.join("src/app/main.zeo"),
+        "test \"selected\" { try testing.expect(true); }\n\
+         test \"other\" { try testing.expect(true); }\n",
+    )
+    .unwrap();
+    let run = |args: &[&str], counts: &str, success: bool| {
+        let mut command = common::zeo_bin();
+        command
+            .env_clear()
+            .current_dir(&trial.0)
+            .env("CC", "/usr/bin/clang")
+            .env("PATH", "/usr/bin:/bin")
+            .args(["test", "--target", "app"])
+            .args(args);
+        if let Some(developer) = std::env::var_os("DEVELOPER_DIR") {
+            command.env("DEVELOPER_DIR", developer);
+        }
+        let result = command.output().unwrap();
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert_eq!(
+            result.status.success(),
+            success,
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(stdout.contains(counts), "{stdout}");
+        if !success {
+            assert!(stdout.contains("runtime trap; exit 23"), "{stdout}");
+        }
+    };
+    run(&["--filter", "selected"], "1 passed; 0 failed", true);
+    run(&[], "0 passed; 2 failed", false);
+    run(&["--filter", "selected"], "1 passed; 0 failed", true);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn warm_filters_preserve_standalone_dispatch_with_custom_headers() {
+    let trial = init_trial();
+    trial.write_file(
+        "include/stdlib.h",
+        "#pragma clang system_header\n\
+         #ifndef TEST_CUSTOM_STDLIB_H\n\
+         #define TEST_CUSTOM_STDLIB_H\n\
+         #include_next <stdlib.h>\n\
+         static inline char *test_getenv(const char *key) { (void)key; return NULL; }\n\
+         #define getenv test_getenv\n\
+         #endif\n",
+    );
+    fixture_write(
+        trial.join("src/app/main.zeo"),
+        "test \"first\" { try testing.expect(true); }\n\
+         test \"selected\" { try testing.expect(true); }\n",
+    )
+    .unwrap();
+    let run = |args: &[&str], expected: &str, success: bool| {
+        let mut command = common::zeo_bin();
+        command
+            .env_clear()
+            .current_dir(&trial.0)
+            .env("CC", "/usr/bin/clang")
+            .env("PATH", "/usr/bin:/bin")
+            .env("CPATH", trial.join("include"))
+            .args(["test", "--target", "app", "--jobs", "8"])
+            .args(args);
+        if let Some(developer) = std::env::var_os("DEVELOPER_DIR") {
+            command.env("DEVELOPER_DIR", developer);
+        }
+        let result = command.output().unwrap();
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert_eq!(
+            result.status.success(),
+            success,
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(stdout.contains(expected), "{stdout}");
+        if !success {
+            assert!(stdout.contains("missing ZEO_TEST_INDEX"), "{stdout}");
+        }
+    };
+    run(&["--filter", "selected"], "1 passed; 0 failed", true);
+    run(&[], "0 passed; 2 failed", false);
+    run(&["--filter", "selected"], "1 passed; 0 failed", true);
+}
+
+#[test]
 fn legacy_test_expect_remains_a_compatibility_path() {
     let trial = init_trial();
     trial.add_test(

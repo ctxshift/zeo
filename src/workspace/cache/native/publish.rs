@@ -78,6 +78,13 @@ where
                 }
             }
         }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if self.mode == super::BuildMode::CachedOnly
+            && !std::fs::read(&executable)
+                .is_ok_and(|bytes| super::test_image::is_plain_executable(&bytes))
+        {
+            return Err("cached test image can observe harness startup or dispatch".into());
+        }
         for (path, expected) in debug_map_inputs {
             if debug_object_mtime(&path)? != expected {
                 return Err("native debug object timestamp changed during the build; retry".into());
@@ -133,6 +140,7 @@ where
                 .import_library()
                 .then_some(published_import_library.as_path()),
             prepared_pdb.as_ref(),
+            cfg!(unix) && self.mode != super::BuildMode::Build && !newly_linked,
         )?;
         (self.event)(Event::OutputPublished);
         Ok(())
@@ -262,15 +270,29 @@ fn publish_image(
     image: &Path,
     import: Option<&Path>,
     standalone_pdb: Option<&StandalonePdb<'_>>,
+    allow_unchanged: bool,
 ) -> Result<(), String> {
     let _phase = crate::metrics::phase("final_image_publish");
-    crate::metrics::count("final_image_publications", 1);
     let bytes = std::fs::read(image).map_err(|e| e.to_string())?;
-    crate::metrics::count("final_image_files", 1);
-    crate::metrics::count("final_image_bytes", bytes.len() as u64);
     let permissions = std::fs::metadata(image)
         .map_err(|e| e.to_string())?
         .permissions();
+    // A validated test image may already be present. Keep its file identity
+    // so warm runs can reuse the executable and the OS's launch preparation.
+    if allow_unchanged
+        && import.is_none()
+        && standalone_pdb.is_none()
+        && output
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions() == permissions)
+        && std::fs::read(output).is_ok_and(|existing| existing == bytes)
+    {
+        crate::metrics::count("final_image_reused_outputs", 1);
+        return Ok(());
+    }
+    crate::metrics::count("final_image_publications", 1);
+    crate::metrics::count("final_image_files", 1);
+    crate::metrics::count("final_image_bytes", bytes.len() as u64);
     let (previous_output, previous_pdb) = if let Some(pdb) = standalone_pdb {
         (
             read_optional_output(output)?,

@@ -1,5 +1,6 @@
 use crate::process_output::diagnostic_tail;
-use crate::{config, diagnostics, project, run_command, syntax};
+use crate::{cache, config, diagnostics, project, run_command, syntax, tools::cli};
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
@@ -66,7 +67,8 @@ enum TestOutcome {
     Passed,
     Failed {
         reason: String,
-        output: std::process::Output,
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
     },
 }
 
@@ -77,34 +79,50 @@ struct BuildContext<'a> {
     profile: &'a str,
     locked: bool,
     package_cache: Option<&'a Path>,
+    native_cache: OnceCell<Result<cache::Cache, String>>,
 }
 
-fn append_common_build_args(
-    build: &mut Command,
-    ctx: &BuildContext<'_>,
-    executable: &Path,
-    target: &str,
-    module: Option<&str>,
-) {
-    build
-        .arg("build")
-        .arg(ctx.manifest)
-        .arg("-o")
-        .arg(executable);
-    if let Some(module) = module {
-        build.arg("--test-module").arg(module);
-        if !target.is_empty() {
-            build.arg("--target").arg(target);
+impl BuildContext<'_> {
+    fn args(&self, executable: &Path, target: &str, module: Option<&str>) -> Vec<OsString> {
+        let mut args = vec![
+            "build".into(),
+            self.manifest.into(),
+            "-o".into(),
+            executable.into(),
+            "--profile".into(),
+            self.profile.into(),
+        ];
+        if let Some(module) = module {
+            args.extend(["--test-module".into(), module.into()]);
         }
-    } else {
-        build.arg("--target").arg(target);
+        if !target.is_empty() {
+            args.extend(["--target".into(), target.into()]);
+        }
+        if self.locked {
+            args.push("--locked".into());
+        }
+        if let Some(cache) = self.package_cache {
+            args.extend(["--package-cache".into(), cache.into()]);
+        }
+        args
     }
-    build.arg("--profile").arg(ctx.profile);
-    if ctx.locked {
-        build.arg("--locked");
-    }
-    if let Some(cache) = ctx.package_cache {
-        build.arg("--package-cache").arg(cache);
+
+    fn build_native_unit(
+        &self,
+        args: &[OsString],
+        selection: Option<&[&str]>,
+    ) -> Result<(), diagnostics::Failure> {
+        let cache = self
+            .native_cache
+            .get_or_init(|| {
+                cache::Cache::open(
+                    &self.output_directory.join(".zeo-cache"),
+                    cache::ExplainMode::Off,
+                )
+            })
+            .as_ref()
+            .map_err(String::as_str)?;
+        cli::build_test(args, cache, selection)
     }
 }
 
@@ -155,33 +173,69 @@ fn build_single(
         project::symbol(&case.label),
         artifact_extension(component)
     ));
-    let mut build = Command::new(ctx.compiler);
-    append_common_build_args(
-        &mut build,
-        ctx,
-        &executable,
-        &case.target,
-        case.module.as_deref(),
-    );
+    let mut args = ctx.args(&executable, &case.target, case.module.as_deref());
     if let Some(name) = &case.test_name {
-        build.arg("--test-name").arg(name);
+        args.extend(["--test-name".into(), name.into()]);
     }
-    let result =
-        bounded_output(&mut build).map_err(|error| format!("launch test build: {error}"))?;
-    if result.status.success() {
+    let failure = if !component && case.test_name.is_some() {
+        ctx.build_native_unit(&args, None).err().map(|error| {
+            let stderr =
+                diagnostic_tail(error.render().as_bytes()).expect("diagnostic bytes are readable");
+            (Vec::new(), stderr)
+        })
+    } else {
+        let output = bounded_output(Command::new(ctx.compiler).args(args))
+            .map_err(|error| format!("launch test build: {error}"))?;
+        (!output.status.success()).then_some((output.stdout, output.stderr))
+    };
+    if let Some((stdout, stderr)) = failure {
+        outcomes[orig_idx] = Some(TestOutcome::Failed {
+            reason: "compilation failed".to_owned(),
+            stdout,
+            stderr,
+        });
+    } else {
         queue.push(RunSpec {
             orig_idx,
             executable,
             component,
             harness_index: None,
         });
-    } else {
-        outcomes[orig_idx] = Some(TestOutcome::Failed {
-            reason: "compilation failed".to_owned(),
-            output: result,
-        });
     }
     Ok(())
+}
+
+fn build_harness(
+    ctx: &BuildContext<'_>,
+    batch: &TestBatch,
+    names: &[&str],
+    selection: Option<&[&str]>,
+) -> Option<PathBuf> {
+    let mut key = format!(
+        "harness\0{}\0{}",
+        batch.target,
+        batch.module.as_deref().unwrap_or("")
+    );
+    for name in names {
+        key.push('\0');
+        key.push_str(name);
+    }
+    let executable = ctx.output_directory.join(format!(
+        "{}{}",
+        project::symbol(&key),
+        artifact_extension(false)
+    ));
+    if selection.is_some() && !executable.is_file() {
+        return None;
+    }
+    let mut args = ctx.args(&executable, &batch.target, batch.module.as_deref());
+    args.push("--test-harness".into());
+    for name in names {
+        args.extend(["--test-name".into(), (*name).into()]);
+    }
+    ctx.build_native_unit(&args, selection)
+        .is_ok()
+        .then_some(executable)
 }
 
 fn classify_failure(case: &TestCase, result: &std::process::Output) -> String {
@@ -373,7 +427,20 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
         }
         .into());
     }
+    let mut unfiltered_units = BTreeMap::<_, Vec<_>>::new();
     if let Some(filter) = &filter {
+        if !list {
+            for case in &tests {
+                if case.target.is_empty()
+                    && let (Some(module), Some(name)) = (&case.module, &case.test_name)
+                {
+                    unfiltered_units
+                        .entry(module.clone())
+                        .or_default()
+                        .push(name.clone());
+                }
+            }
+        }
         tests.retain(|case| case.label.contains(filter));
         if tests.is_empty() {
             return Err(format!("no tests matched filter '{filter}'").into());
@@ -428,6 +495,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
         profile: &profile,
         locked,
         package_cache: package_cache.as_deref(),
+        native_cache: OnceCell::new(),
     };
     let is_component = |case: &TestCase| {
         package
@@ -470,54 +538,41 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
         )?;
     }
     for batch in batches {
-        let TestBatch {
-            target: group_target,
-            module: group_module,
-            indices,
-        } = batch;
-        if indices.len() == 1 {
-            let orig_idx = indices[0];
-            build_single(
-                &ctx,
-                &tests[orig_idx],
-                orig_idx,
-                false,
-                &mut queue,
-                &mut outcomes,
-            )?;
-            continue;
+        let names: Vec<_> = batch
+            .indices
+            .iter()
+            .map(|&index| tests[index].test_name.as_deref().unwrap())
+            .collect();
+        // A narrow filter can reuse the full module image after ordinary cache
+        // validation. On a miss, compile only the selected declarations.
+        if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            && let Some(all_names) = batch
+                .module
+                .as_ref()
+                .and_then(|module| unfiltered_units.get(module))
+            && all_names.len() > names.len()
+        {
+            let all_names: Vec<_> = all_names.iter().map(String::as_str).collect();
+            if let Some(executable) = build_harness(&ctx, &batch, &all_names, Some(&names)) {
+                for (&orig_idx, name) in batch.indices.iter().zip(&names) {
+                    let slot = all_names
+                        .iter()
+                        .position(|candidate| candidate == name)
+                        .unwrap();
+                    queue.push(RunSpec {
+                        orig_idx,
+                        executable: executable.clone(),
+                        component: false,
+                        harness_index: Some(slot),
+                    });
+                }
+                continue;
+            }
         }
-        let mut harness_key = format!(
-            "harness\0{group_target}\0{}",
-            group_module.as_deref().unwrap_or("")
-        );
-        for &idx in &indices {
-            harness_key.push('\0');
-            harness_key.push_str(tests[idx].test_name.as_deref().unwrap_or(""));
-        }
-        let executable = output_directory.join(format!(
-            "{}{}",
-            project::symbol(&harness_key),
-            artifact_extension(false)
-        ));
-        let mut build = Command::new(ctx.compiler);
-        append_common_build_args(
-            &mut build,
-            &ctx,
-            &executable,
-            &group_target,
-            group_module.as_deref(),
-        );
-        build.arg("--test-harness");
-        for &idx in &indices {
-            build
-                .arg("--test-name")
-                .arg(tests[idx].test_name.as_deref().unwrap());
-        }
-        let result =
-            bounded_output(&mut build).map_err(|error| format!("launch test build: {error}"))?;
-        if result.status.success() {
-            for (slot, &orig_idx) in indices.iter().enumerate() {
+        if names.len() > 1
+            && let Some(executable) = build_harness(&ctx, &batch, &names, None)
+        {
+            for (slot, &orig_idx) in batch.indices.iter().enumerate() {
                 queue.push(RunSpec {
                     orig_idx,
                     executable: executable.clone(),
@@ -526,7 +581,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
                 });
             }
         } else {
-            for orig_idx in indices {
+            for orig_idx in batch.indices {
                 build_single(
                     &ctx,
                     &tests[orig_idx],
@@ -538,6 +593,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
             }
         }
     }
+    drop(ctx);
     if !queue.is_empty() {
         let jobs = jobs.unwrap_or_else(|| {
             std::thread::available_parallelism()
@@ -577,7 +633,8 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
                                 } else {
                                     TestOutcome::Failed {
                                         reason: classify_failure(case, &result),
-                                        output: result,
+                                        stdout: result.stdout,
+                                        stderr: result.stderr,
                                     }
                                 };
                                 local.push((spec.orig_idx, outcome));
@@ -613,9 +670,13 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
                 passed += 1;
                 println!("PASS {}", case.label);
             }
-            TestOutcome::Failed { reason, output } => {
+            TestOutcome::Failed {
+                reason,
+                stdout,
+                stderr,
+            } => {
                 failed += 1;
-                report_failure(case, reason, output);
+                report_failure(case, reason, stdout, stderr);
             }
         }
     }
@@ -627,8 +688,8 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
     }
 }
 
-fn report_failure(case: &TestCase, reason: &str, output: &std::process::Output) {
-    let stderr = String::from_utf8_lossy(&output.stderr);
+fn report_failure(case: &TestCase, reason: &str, stdout: &[u8], stderr: &[u8]) {
+    let stderr = String::from_utf8_lossy(stderr);
     let site = stderr
         .lines()
         .find_map(|line| {
@@ -655,7 +716,7 @@ fn report_failure(case: &TestCase, reason: &str, output: &std::process::Output) 
             " ".repeat(site.2.saturating_sub(1).min(EXCERPT_COLUMNS))
         );
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(stdout);
     for (name, content) in [("stdout", stdout.as_ref()), ("stderr", stderr.as_ref())] {
         if !content.is_empty() {
             println!("  {name}:");

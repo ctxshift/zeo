@@ -22,7 +22,9 @@ mod vector;
 
 use units::{Features, collect_statements};
 pub use units::{Unit, emit};
-pub(crate) use units::{emit_type_definitions, freestanding_import_files};
+pub(crate) use units::{
+    emit_type_definitions, equivalent_test_selection, freestanding_import_files,
+};
 
 use types::{c_type, signature};
 

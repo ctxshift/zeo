@@ -1,0 +1,13 @@
+manifest-version = 1
+
+[package]
+name = "test-runner-bench"
+version = "0.1.0"
+source-root = "src"
+
+[targets.app]
+kind = "executable"
+root-module = "app"
+
+[dependencies]
+core = { registry = "zeo", package = "zeo-core", version = "0.2.7" }

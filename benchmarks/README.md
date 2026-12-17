@@ -137,6 +137,31 @@ wall time, source hashes, and compiler identity. It reports the third warm run
 at every size and the median, using ten warm restarts at 101 units by default.
 Compiler setup and executable execution are outside the build timings.
 
+## Native test scaling
+
+From the repository root, build the release compiler and run the benchmark on an
+otherwise idle host.
+
+```sh
+mise run build:release
+mise run toolchain -- python benchmarks/zeo_test_scaling.py --compiler target/release/zeo --output build/test-scaling --notes "Describe background load and power conditions"
+```
+
+On Windows use `target/release/zeo.exe`. The output directory must be new.
+The benchmark generates ten modules with ten `core.testing.expect` cases each.
+Before timing, `zeo fetch` validates the checked-in lockfile for `zeo-core` 0.2.7
+and downloads the package to an isolated store. Pass `--package-cache DIR` to
+reuse a store whose contents `zeo fetch` can verify against that lockfile.
+
+Every sample starts a fresh `zeo test --locked --profile debug --jobs 8` process.
+Wall time includes discovery, build and execution. The cold run starts with an
+empty build cache. Three warm full runs precede the first and two repeat
+`--filter mod_0_case_0` runs. The last full run follows one module edit that
+preserves the assertions. The benchmark verifies the exact 100 or one passing
+cases and checks the lockfile after every run. `summary.json` and the command
+logs retain individual timings, the warm median, input hashes and the final
+`workspace/build` footprint.
+
 ## Phase measurements
 
 `--timings` emits one `zeo.timings.v1` JSON record on stderr, including failures.

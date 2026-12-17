@@ -322,6 +322,62 @@ fn write_apple_search_package(workspace: &Workspace, program: &str, native_sourc
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
+fn apple_native_sdk_headers_reuse_lookup_proof_and_notice_shadowing() {
+    let workspace = Workspace::new("zeo-apple-native-lookups");
+    write_apple_search_package(
+        &workspace,
+        "extern C fn answer() -> i32;\nfn main() -> i32 { unsafe { return answer(); } }",
+        "#include <stdint.h>\n\
+         #if __has_include(<zeo_native_answer.h>)\n\
+         #include <zeo_native_answer.h>\n\
+         #else\n\
+         #define ZEO_ANSWER 42\n\
+         #endif\n\
+         int answer(void) { return (int32_t)ZEO_ANSWER; }\n",
+    );
+    let include = workspace.join("include");
+    std::fs::create_dir(&include).unwrap();
+    let build = |expected| apple_search_build(&workspace, "CPATH", include.as_os_str(), expected);
+    build(42);
+    let warm = build(42);
+    assert_eq!(warm["native_source_objects_reused"], 1, "{warm}");
+    assert_eq!(warm["links"], 0, "{warm}");
+    assert!(warm["dependency_validations"].is_null(), "{warm}");
+
+    workspace.write_file("include/zeo_native_answer.h", "#define ZEO_ANSWER 43\n");
+    let changed = build(43);
+    assert_eq!(changed["native_source_objects_compiled"], 1, "{changed}");
+    assert_eq!(build(43)["links"], 0);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn apple_native_carriage_return_splices_replay_header_lookups() {
+    let workspace = Workspace::new("zeo-apple-cr-splice");
+    write_apple_search_package(
+        &workspace,
+        "extern C fn answer() -> i32;\nfn main() -> i32 { unsafe { return answer(); } }",
+        "#if __has_include(<stdint.h>)\r#endif\r#if __has_inclu\\\rde(\"marker.h\")\r\
+         int answer(void) { return 43; }\r#else\rint answer(void) { return 42; }\r#endif\r",
+    );
+    let include = workspace.join("include");
+    std::fs::create_dir(&include).unwrap();
+    let build = |expected| apple_search_build(&workspace, "CPATH", include.as_os_str(), expected);
+    build(42);
+    let warm = build(42);
+    assert_eq!(warm["native_source_objects_reused"], 1, "{warm}");
+    assert!(
+        warm["dependency_validations"].as_u64().unwrap_or(0) > 0,
+        "{warm}"
+    );
+    workspace.write_file("include/marker.h", "");
+    let changed = build(43);
+    assert_eq!(changed["native_source_objects_compiled"], 1, "{changed}");
+    assert_eq!(build(43)["links"], 0);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
 fn apple_generated_units_share_lookup_validation() {
     use std::fmt::Write as _;
 
