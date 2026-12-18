@@ -105,6 +105,7 @@ To see how the return value reaches your shell, change `42` to `41` in [rectangl
 - Start with the [language tour](docs/language-tour.md) for functions, structs, enums, pattern matching, and error handling.
 - Learn how [ownership and memory](docs/memory-and-regions.md) work when a program borrows storage or releases a resource.
 - Explore [generics and compile-time execution](docs/generics-and-comptime.md), [async tasks](docs/async.md), and [runnable examples](examples/).
+- Try [source verification with Lean](docs/source-verification.md) to check a law about a runnable Zeo function.
 
 ## Project status
 

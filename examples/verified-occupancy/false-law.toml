@@ -1,0 +1,11 @@
+schema = 1
+
+[[law]]
+id = "arrival"
+source = "occupancy.zeo"
+function = "record_arrival"
+parameters = [{ name = "occupied", type = "u8" }]
+result = "u8"
+mode = "total"
+requires = "toInt occupied < 255"
+ensures = "toInt result = toInt occupied + 2"

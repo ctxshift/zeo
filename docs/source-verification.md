@@ -1,0 +1,165 @@
+# Check Zeo source laws with Lean
+
+Zeo can export a selected checked function and its callees to Lean, then check
+a proof of a separately written law. The shipped
+[occupancy example](../examples/verified-occupancy/src/app/occupancy.zeo)
+records one arrival in an unsigned 8-bit occupancy counter. When the
+counter is below 255, the function must finish successfully and increase it
+by exactly one. The proof covers every input satisfying that precondition.
+
+## Build and run the example
+
+From the root of a Zeo source checkout with [mise, Rust and a native C
+toolchain](contributing.md), build the compiler from the same revision as the
+example. These commands use the default Cargo output directory.
+
+```sh
+mise trust
+mise install rust
+mise run build:release
+```
+
+Put the resulting Zeo compiler first on `PATH`. Use
+`export PATH="$PWD/target/release:$PATH"` in a POSIX shell or
+`$env:PATH = "$PWD/target/release;$env:PATH"` in PowerShell. With
+`CARGO_TARGET_DIR` set, use that directory's `release` subdirectory instead.
+Run the program and the package's named boundary test from the repository root.
+Both commands work before installing Lean.
+
+```sh
+mise run toolchain -- zeo run examples/verified-occupancy/package.toml
+mise run toolchain -- zeo test examples/verified-occupancy/package.toml
+```
+
+The program returns exit 0 after checking arrivals at occupancies 0 and 254.
+The test runner reports one passing test. These runs exercise selected inputs
+through the native toolchain.
+
+## Export, supply a proof, and check it
+
+Run the following commands separately from the repository root. The package
+manifest runs the demo and its tests. The proof commands select the standalone
+source file, so `occupancy.zeo` is its logical source identity in the
+[law file](../examples/verified-occupancy/laws.toml).
+
+1. **Export.** Zeo resolves and checks the source, then translates the named
+   function and its reachable calls and value types. Export writes
+   `Model.lean`, `Obligations.lean`, `manifest.json`, and `report.json`.
+   Exit 0 and report state `exported` mean the files are ready to inspect.
+   This step works without Lean.
+
+   ```sh
+   zeo verify export examples/verified-occupancy/src/app/occupancy.zeo --laws examples/verified-occupancy/laws.toml -o target/occupancy-export
+   ```
+
+2. **Supply proof terms.** Export gives you the function and proposition to
+   work with. You construct the proof in Lean and can use tactics to fill in
+   steps. The example's handwritten [property proof](../examples/verified-occupancy/proofs/law-arrival.lean)
+   takes an arbitrary `occupied` and the precondition, then uses `omega` to
+   show that the mathematical sum fits in `u8`. It proposes the encoded sum as
+   the result, unfolds the generated function to prove that checked addition
+   returns it successfully, and uses the library's encoding lemma to prove the
+   postcondition. Read the generated names in `Model.lean` and
+   `Obligations.lean` when constructing or updating a proof. A separate
+   [witness](../examples/verified-occupancy/proofs/law-arrival.witness.lean)
+   supplies the input 0 and proves it satisfies the precondition.
+
+3. **Check.** Download the host archive from the
+   [official Lean 4.24.0 release](https://github.com/leanprover/lean4/releases/tag/v4.24.0)
+   and extract the complete distribution to a directory you control. On Windows
+   x64 use `lean-4.24.0-windows.zip` with SHA-256
+   `c2fcf1cba1089e526e184de2a6f6763a6e15596a2991f096dfacd4a6e3ce2cdd`.
+   Prepend its `bin` directory to `PATH`, keeping the bundled libraries in
+   place. `lean --version` should show 4.24.0 and commit
+   `797c613eb9b6d4ec95db23e3e00af9ac6657f24b`. The Zeo semantic library is
+   embedded in the compiler from the checkout you built. There are no external
+   Lake dependencies. For the library pin and maintainer checks, see the
+   [semantic library README](../verification/lean/README.md).
+
+   ```sh
+   zeo verify check examples/verified-occupancy/src/app/occupancy.zeo --laws examples/verified-occupancy/laws.toml --proofs examples/verified-occupancy/proofs -o target/occupancy-verified
+   ```
+
+   The checker regenerates the model from current inputs, elaborates each
+   property proof and precondition witness, and audits the Lean environment.
+   Expect exit 0, a `verified:` summary, and `state: "verified"` in
+   `target/occupancy-verified/report.json`.
+
+## Reproduce two failures
+
+The [wrong implementation](../examples/verified-occupancy/wrong/occupancy.zeo)
+returns the original count, so at input 0 it returns 0 where the law requires
+1. It has the same standalone filename and function signature as the correct
+source, so the same law selects it. The [false law](../examples/verified-occupancy/false-law.toml)
+requires an increase of two, so at input 0 the correct function returns 1 where
+that law requires 2.
+
+```sh
+zeo verify check examples/verified-occupancy/wrong/occupancy.zeo --laws examples/verified-occupancy/laws.toml --proofs examples/verified-occupancy/proofs -o target/occupancy-wrong
+zeo verify check examples/verified-occupancy/src/app/occupancy.zeo --laws examples/verified-occupancy/false-law.toml --proofs examples/verified-occupancy/proofs -o target/occupancy-false
+```
+
+Each check exits 1, diagnoses an error in `Proofs.lean`, and writes a
+`failed` report in its own output directory. The counterexamples explain why
+the propositions are false. In general, a failed proof means Lean could not
+check the supplied proof and may require a proof repair.
+
+## Review a verification change
+
+- **Law.** Check the root and signature, the input domain in `requires`, and
+  the property in `ensures`. A total law requires a successful return and the
+  postcondition for every admitted input. A conditional law constrains only
+  successful returns and permits checked failures. In this example, admitting
+  255 would make the total law false because `255 + 1` overflows.
+- **Witness and proof.** A witness establishes at least one admitted input.
+  Check independently that the precondition admits all the inputs callers
+  need. Confirm the theorem describes the actual selected definition under
+  the intended mode and review the proof terms before elaboration. Lean runs
+  as the invoking user in a trusted environment. Zeo checks theorem identities,
+  types and transitive assumptions. It rejects `sorry`, custom elaborators,
+  file-backed terms and axioms beyond `Classical.choice`, `Quot.sound` and
+  `propext` in the pinned Lean distribution.
+- **Evidence.** Inspect the report and manifest for selected functions, their
+  closure, law IDs and modes, effective profile and runtime-check policy,
+  host target and pointer width, and permitted and used axioms. Input hashes
+  cover Zeo's executable and export schema, loaded sources and compile-time
+  inputs, package resolution and lock inputs where applicable, laws, proof
+  terms, embedded semantic modules, the Lean installation files used, and the
+  generated artifacts. Zeo compares the live inputs with the captured
+  snapshot again before publishing success. If the inputs differ at that
+  comparison, verification fails. Zeo cannot detect edits restored before
+  the comparison or guarantee that inputs stay unchanged afterward. Rerun
+  the check after edits and keep the report with the matching artifacts.
+
+Use a dedicated output directory outside the inputs and dependencies. Check
+its report together with the command's exit status. A run in progress has
+state `in_progress`, which can persist after interruption. An operation
+failure exits 1 and records `failed` after taking ownership of the directory.
+Usage errors exit 2, and errors that prevent taking ownership can leave a
+previous report untouched. Missing proofs, missing or mismatched Lean,
+unsupported constructs, and incomplete checks prevent a new verified report.
+Files left by a previous or partial run can still be present.
+
+## Scope and trust
+
+Verification uses the checked semantics of a hosted native target on its
+host with runtime checks enabled. It supports booleans, fixed-width integers,
+plain structs and enums, local bindings and assignments, branching and
+pattern matching, and direct calls in an acyclic source-defined closure.
+Widths, signedness, and checked arithmetic failures are modeled explicitly.
+Unsupported operations reachable from the selected roots cause export to
+fail. This includes loops, recursion, allocation, references, raw pointers,
+resource ownership and cleanup, FFI, I/O, floats, target-sized integers, async
+and concurrency. Cross-target and Wasm verification are excluded. See
+[ADR 0043](adr/0043-checked-source-verification.md) for the exact allowlist.
+
+The guarantee concerns the reported source semantics, laws, assumptions and
+input snapshot. It relies on the Zeo checker, resolver and compile-time
+evaluation, the exporter and semantic library, input and assumption auditing,
+and the pinned Lean kernel and its trusted elaboration environment. Applying
+the source proof to a running binary additionally trusts C generation, the
+C compiler and linker, the ABI, runtime and execution environment.
+
+For focused compiler regression checks, run `mise run test:verify` with
+ordinary Zeo dependencies and `mise run test:verify-lean` with the pinned
+Lean installation on `PATH`.

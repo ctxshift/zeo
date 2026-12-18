@@ -28,6 +28,7 @@ Start with the [language tour](language-tour.md) to read and write Zeo, or read 
 ## CLI, tooling, and testing
 
 - [CLI, Profiles, and Packages](cli-and-packages.md) — commands, build profiles, `package.toml` manifests, lockfiles, and host/target rules
+- [Source Verification with Lean](source-verification.md) — export checked functions and laws, construct proofs, and verify them against current source inputs
 - [Host Build Steps](host-build-steps.md) — declarative pre-build and host artifact steps
 - [Proposed zeo-build SDK](zeo-build.md) — shared C and Wasm build tools for language frontends
 - [Toolchain Internals](toolchain-internals.md) — `wac` map patching, `wasi-sdk` command patching, and runtime bootstrap notes

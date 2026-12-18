@@ -1,0 +1,16 @@
+fn record_arrival(occupied: u8) -> u8 {
+    return occupied + 1;
+}
+
+fn main() -> i32 {
+    if record_arrival(0) == 1 && record_arrival(254) == 255 {
+        return 0;
+    }
+    return 1;
+}
+
+test "arrival fills the last slot" {
+    if record_arrival(254) != 255 {
+        return Result.Err(1);
+    }
+}

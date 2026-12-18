@@ -70,6 +70,7 @@ the [supported subset and runnable example](toolchain-internals.md#experimental-
 | `zeo init [DIRECTORY]` | Scaffold a default executable project or WASI component (`--template wasi-command\|wasi-http-command`) | â€” |
 | `zeo check` | Typecheck, check ownership/lifetimes, and validate modules | â€” |
 | `zeo lint` / `zeo fmt` | Run lint checks or format `.zeo` source files | â€” |
+| `zeo verify export` / `zeo verify check` | Export source laws or [check their proofs with Lean](source-verification.md) | `iteration` |
 | `zeo test` | Compile and run unit and integration tests | `debug` |
 | `zeo build` | Compile to native binary, library, or WASI component | `iteration` |
 | `zeo run` / `zeo serve` | Build and execute a binary or WASI HTTP component | `iteration` |
