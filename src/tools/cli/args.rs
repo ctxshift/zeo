@@ -21,6 +21,7 @@ Commands:
   component inspect     Show a built component's WIT imports, exports, and identity
   build [SOURCE]       Check, compile, and link a source or manifest target
   emit-c SOURCE -o OUT  Check and emit generated C without native compilation
+  verify export|check  Export checked laws or validate their proofs with Lean
   lock MANIFEST         Resolve a package dependency lockfile
   fetch [MANIFEST]      Install source archives and write package.lock
 

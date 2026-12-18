@@ -40,6 +40,40 @@ Use `target/release/zeo.exe` on Windows. The exporter writes models and a proven
 
 ## Check laws against generated Zeo definitions
 
+Use the CLI with the same source or package target you would pass to `zeo build`.
+Both commands default to the `iteration` profile and require checked, hosted
+native semantics. Use `--target` to select a package target and
+`--runtime-checks on` to override a profile that disables checks.
+
+```sh
+zeo verify export INPUT --laws LAWS.toml -o OUT
+zeo verify check INPUT --laws LAWS.toml --proofs DIR -o OUT
+```
+
+Use a dedicated output directory. Export writes `Model.lean`,
+`Obligations.lean`, `manifest.json`, and `report.json` with state `exported`.
+It works without a Lean installation. For checking, put the `bin` directory
+of the trusted Lean 4.24.0 distribution first on PATH. Zeo uses the
+distribution's bundled libraries and the semantic modules embedded in its own
+binary. It uses a private import directory and discards inherited Lean search
+paths. Verify only law and proof inputs you trust to elaborate locally.
+
+The checker regenerates the model and obligations, elaborates every proof and
+precondition witness, and checks the expected theorem identities and Lean
+assumptions. The report records the selected roots and laws, checked closure,
+resolved options, module and input hashes, trust boundaries, and axioms used
+by the checked theorems. A successful check sets the report state to
+`verified`. An operation error exits 1 and records `failed` when the output
+directory is usable. Invalid invocation syntax exits 2. A new operation
+replaces the prior report before loading inputs.
+
+The checker limits discovery and elaboration to 120 seconds in total and
+rejects subprocess output larger than 128 KiB per stream. Set
+`ZEO_VERIFY_TIMEOUT_MS` to a positive value up to 120000 to shorten the limit.
+Run `mise run test:verify` for no-Lean CLI coverage and
+`mise run test:verify-lean` to check proof success and rejection with the
+pinned distribution.
+
 The [law demo](tests/law-inputs/demo.toml) selects checked Zeo functions by logical source and declaration name. Each signature lists the argument types in order and the result type using the canonical spellings in ADR 0043. The law chooses unique ASCII identifier names for its Lean arguments. `result` is available in `ensures`. Each clause is one Lean term elaborated as `Prop`. The verifier reads each proof term from `law-<id>.lean` and its precondition witness from `law-<id>.witness.lean`. These terms can use Lean's `by` tactics.
 
 For a package target, use the complete logical source identity in the resolved project, including the package key. This also applies to the source portion of a named type such as `<logical-source>#Value`. Preserve package scopes and source filename punctuation. A type `Value` in a standalone `in#put.zeo` is written `in#put.zeo#Value`. Editable package keys are derived from the package name and its path relative to the root package, so moving an unchanged checkout preserves them. Published package keys include the registry and version in their identity. If resolution changes a key, update the law to select the intended source in the new graph.
@@ -57,4 +91,4 @@ lake env python check-laws.py
 
 The checks compile the generated model, obligations, and proofs as separate modules. The genuine proofs cover fixed-width arithmetic, a nullary function returning `void`, an enum selected by a multi-argument function, and a conditional law over checked division. Negative cases exercise a false postcondition, a changed Zeo implementation, an unsatisfiable precondition, an ill-typed clause, an unintended binder reference, and trailing input after a clause or proof term. A separate Lean proof refutes the total division law at the input that causes checked failure. The ordinary Rust tests cover bad signatures, unresolved roots, and missing proof inputs without invoking Lean.
 
-The Rust entry points are `Laws::parse`, `export_laws`, and `LawExport::proofs`. Export produces `Model.lean` and `Obligations.lean` without Lean or a proof directory. Given that export, proof collection produces `Proofs.lean` and retains the exact UTF-8 proof inputs. `LawExport::laws` lists the expected fully qualified proposition and theorem names. Full validation also requires snapshot and transitive assumption checks from ADR 0043.
+The Rust entry points are `Laws::parse`, `export_laws`, and `LawExport::proofs`. Export produces `Model.lean` and `Obligations.lean` without Lean or a proof directory. Given that export, proof collection produces `Proofs.lean` and retains the exact UTF-8 proof inputs. `LawExport::laws` lists the expected fully qualified proposition and theorem names. The complete input snapshot and live-input revalidation described in ADR 0043 remain follow-up work.

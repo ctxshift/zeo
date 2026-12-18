@@ -1,5 +1,6 @@
 use super::args::{TOP_HELP, build_args, command_help};
 use super::json_diagnostics;
+use super::verify::Verification;
 use crate::toolchain::{CrossTarget, DARWIN_UNDEFINED_SYMBOLS, darwin_undefined_symbol};
 use crate::{
     build_steps, c, cache, check, component_inspect, comptime, config, diagnostics, formatter,
@@ -29,8 +30,7 @@ impl NativeBuildFeatures {
     }
 }
 
-pub(super) fn run() -> Result<(), diagnostics::Failure> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+pub(super) fn run(args: Vec<std::ffi::OsString>) -> Result<(), diagnostics::Failure> {
     match args.first().and_then(|arg| arg.to_str()) {
         Some("--help" | "-h" | "help") if args.len() == 1 => {
             println!("{TOP_HELP}");
@@ -175,7 +175,14 @@ pub(super) fn run() -> Result<(), diagnostics::Failure> {
     } else {
         args
     };
-    compile(&args, None, None)
+    compile(&args, None, None, None)
+}
+
+pub(super) fn verify(
+    args: &[std::ffi::OsString],
+    verification: &mut Verification,
+) -> Result<(), diagnostics::Failure> {
+    compile(&build_args(args)?, None, None, Some(verification))
 }
 
 pub(crate) fn build_test(
@@ -184,13 +191,14 @@ pub(crate) fn build_test(
     selection: Option<&[&str]>,
 ) -> Result<(), diagnostics::Failure> {
     cache.start_build();
-    compile(&build_args(args)?, Some(cache), selection)
+    compile(&build_args(args)?, Some(cache), selection, None)
 }
 
 fn compile(
     args: &[std::ffi::OsString],
     test_cache: Option<&cache::Cache>,
     selection: Option<&[&str]>,
+    verification: Option<&mut Verification>,
 ) -> Result<(), diagnostics::Failure> {
     let mode = if selection.is_some() {
         cache::BuildMode::CachedOnly
@@ -378,6 +386,9 @@ fn compile(
         comptime.atomic32 = false;
     }
     comptime.validate()?;
+    if verification.is_some() && comptime.cross_native_target().is_some() {
+        return Err("Lean verification requires the hosted native target".into());
+    }
     let cross = if args[0] == "build" {
         comptime
             .cross_native_target()
@@ -429,6 +440,10 @@ fn compile(
         profile.incremental_link = incremental;
     }
     profile.validate_overrides()?;
+    if let Some(verification) = &verification {
+        Verification::require_runtime_checks(&profile)?;
+        cache_directory = verification.scratch().join("cache");
+    }
     if no_cache {
         if args[0] != "build" {
             return Err("--no-cache is only supported by build".into());
@@ -500,6 +515,9 @@ fn compile(
                 return Err("--platform conflicts with the selected manifest target".into());
             }
             comptime.select_target(selected, explicit_pointer_bits, explicit_atomics)?;
+            if verification.is_some() {
+                Verification::require_host(&comptime)?;
+            }
             if direct_wasm {
                 crate::codegen::direct_wasm::check_target(
                     selected.effective_platform(),
@@ -615,6 +633,9 @@ fn compile(
             );
         }
         comptime.apply_platform(selected_platform, explicit_pointer_bits, explicit_atomics)?;
+        if verification.is_some() {
+            Verification::require_host(&comptime)?;
+        }
         if let Some(cache) = cache {
             prepared = Some(cache.project(
                 project::Input::Source(source_path),
@@ -666,11 +687,13 @@ fn compile(
     if args[0] == "emit-c" && !link_inputs.is_empty() {
         return Err("--link-input is only supported by build".into());
     }
-    if args[0] == "build"
+    let windows_dll_build = verification.is_none()
+        && args[0] == "build"
         && cfg!(windows)
         && cross.is_none()
         && project.settings.platform == config::Platform::Host
-        && project.kind == config::ArtifactKind::SharedLibrary
+        && project.kind == config::ArtifactKind::SharedLibrary;
+    if windows_dll_build
         && output
             .extension()
             .is_none_or(|extension| extension != "dll")
@@ -680,12 +703,7 @@ fn compile(
         );
     }
     let mut destinations = vec![output.to_owned()];
-    if args[0] == "build"
-        && cfg!(windows)
-        && cross.is_none()
-        && project.settings.platform == config::Platform::Host
-        && project.kind == config::ArtifactKind::SharedLibrary
-    {
+    if windows_dll_build {
         destinations.push(output.with_extension("lib"));
     }
     let canonical_destinations: Vec<PathBuf> = destinations
@@ -735,6 +753,9 @@ fn compile(
         .map(|prepared| &prepared.project)
         .or(plain_project.as_ref())
         .unwrap();
+    if let Some(verification) = verification {
+        return verification.finish(project, &program, &profile, target.as_deref());
+    }
     if direct_wasm {
         use crate::codegen::direct_wasm::{LoweredProgram, OutputKind};
 

@@ -47,6 +47,14 @@ description = "Run Rust and end-to-end tests with the native toolchain configure
 run = "cargo test --locked"
 run_windows = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 cargo test --locked"
 
+[tasks."test:verify"]
+description = "Exercise verification CLI and failure handling without Lean"
+run = "mise run test -- --test verify_cli"
+
+[tasks."test:verify-lean"]
+description = "Check real Lean proofs through the CLI with the pinned installation on PATH"
+run = "mise run test -- --test verify_cli -- --ignored"
+
 [tasks."test:linux"]
 description = "Run Rust and end-to-end tests in Linux (WSL2 Ubuntu from Windows)"
 run = "cargo test --locked"

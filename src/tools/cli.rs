@@ -1,5 +1,6 @@
 mod args;
 mod driver;
+mod verify;
 
 use crate::metrics;
 
@@ -9,7 +10,12 @@ pub(crate) fn main() {
     if std::env::args_os().any(|arg| arg == "--timings") {
         metrics::enable();
     }
-    let result = driver::run();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let result = if args.first().is_some_and(|arg| arg == "verify") {
+        verify::run(&args[1..])
+    } else {
+        driver::run(args)
+    };
     metrics::finish(if result.is_ok() {
         metrics::Outcome::Success
     } else {
