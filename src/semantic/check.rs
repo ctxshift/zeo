@@ -97,6 +97,9 @@ struct Loop {
 
 pub(crate) type AbstractComptimeParams = HashMap<(usize, String), HashSet<String>>;
 
+#[cfg(feature = "host")]
+pub(crate) type CallTargets = BTreeMap<(usize, usize), std::collections::BTreeSet<(usize, usize)>>;
+
 struct Checker<'a> {
     statics: &'a [crate::statics::Static],
     asynchronous: bool,

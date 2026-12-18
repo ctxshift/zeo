@@ -104,6 +104,8 @@ compiler configures the native tools from an ordinary PowerShell session.
 
 - `zeo check package.toml` typechecks every manifest target without a C compiler
   or an executable output (`--target NAME` checks one target).
+  Add [`--emit-graph=json`](#inspect-module-and-call-boundaries) to inspect its
+  checked source from CI.
 - `zeo lint package.toml` adds warnings for trailing whitespace (`W0001`) and
   indentation tabs (`W0002`); `--deny-warnings` makes warnings fail CI. Both
   `check` and `lint` accept `--diagnostic-format=json`. Packages with
@@ -127,6 +129,111 @@ compiler configures the native tools from an ordinary PowerShell session.
 - `zeo build --explain` reports checking, generated C, object compilation/reuse,
   and linking/reuse with artifact paths and input reasons. `--cache-dir DIR`
   moves the persistent `.zeo-cache` directory without moving the executable.
+
+## Inspect module and call boundaries
+
+`zeo check package.toml --target app --emit-graph=json` writes one JSON document
+to stdout after all selected targets pass their usual checks. Omit `--target`
+to inspect all manifest targets, omit the input to use the current directory's
+`package.toml`, or pass a standalone source file or directory. Normal check
+options still apply, including `--locked` and target platform options. On failure,
+stdout is empty and diagnostics go to stderr. `--diagnostic-format=json` controls
+the format of those diagnostics independently.
+
+Graph inspection uses the same source loader, parser and semantic checker as
+`check`. It emits no generated C, objects or executable and requires no native
+code compilation. C and C++ header imports still require the normal header
+inspection tooling. Host build steps have the same limitations as ordinary
+`check`.
+
+Version 1 has a top-level `schema_version` integer and a `targets` array, ordered
+by target name. Each target is a separate graph with these fields.
+
+| Field | Contents |
+| --- | --- |
+| `name`, `entry` | The manifest target name (null for standalone input) and the entry module ID. |
+| `modules` | `id`, dotted module `path`, and sorted `files`. Use the opaque ID to join rows within a target. Package identities distinguish equally named modules in different packages. The standalone root has an empty path. Compiler and generated binding modules can have an empty file list. |
+| `imports` | Importing `module`, `kind` (`zeo`, `c`, or `cpp`), written module path or decoded header `path`, effective `alias`, resolved module ID `target`, and `span`. The span covers the path and alias, including their intervening text. The loader can also contribute a namespace-qualified module edge at the first use of that path. |
+| `symbols` | Source declaration `module`, `name`, `kind`, and name `span`. Kinds include functions, methods, records, enums, interfaces, tests, schemas, constants, statics, associated types and associated constants. `boundary` is `import` for `extern C`, `export` for `export C`, and null otherwise. `link_name` is the C symbol name for a C boundary and null otherwise. |
+| `calls` | Calling `module`, containing declaration name span `caller`, written `callee`, call `span`, `target` and `candidates`. Simple dotted callee names omit whitespace, comments and generic arguments. Grouped and computed callees use source text before the argument list. A call span includes the full callee, including any leading grouping, and ends after the closing parenthesis. |
+
+A span is `{file, line, column, end_line, end_column}`. Both endpoints use
+one-based lines and UTF-8 byte columns, with an exclusive end. A tab counts as
+one byte. Files are relative to the manifest directory or standalone source
+directory when their resolved paths are inside it. External dependencies use
+absolute paths. Windows paths use forward slashes and omit verbatim path
+prefixes. Modules are sorted by ID and each source row array is sorted by file
+and start/end position. Repeating a check on the same inputs produces the same
+rows. The graph uses the source read by the current check, including after edits
+that only move text.
+
+A uniquely resolved direct call has a `target` with `module`, `name`, `span`,
+`boundary` and `link_name`. These identify the original declaration through imports,
+aliases, method selection and generic specialization. Calls into synthetic
+bindings can name the target and boundary with a null declaration span.
+If different checked instantiations select multiple declarations for the same
+site, `target` is null and `candidates` contains those destinations. When the
+checker yields no source declaration, `target` is null and `candidates` is empty.
+Examples include indirect callback or dynamic dispatch, intrinsics, constructors,
+uninstantiated templates, and unselected compile-time branches. The graph inventories source call
+expressions, so it also includes calls that are folded at compile time. It does
+not model runtime reachability, implicit calls introduced by lowering, or every
+possible target of an indirect call.
+
+For example, run this Python script from a package root. It confines foreign
+declarations and header imports to `host.adapter`, keeps `domain.*` from
+importing the adapter, and requires direct calls to the C function `spawn_raw`
+to go through the adapter's `spawn_sanitized` wrapper. Set `adapter_file` to a
+source file in the root package's trusted adapter. Its path identifies the
+adapter even when a dependency uses the same dotted module path.
+
+```python
+import json
+import subprocess
+import sys
+
+graph = json.loads(subprocess.check_output(["zeo", "check", "--emit-graph=json"]))
+if graph["schema_version"] != 1:
+    sys.exit("unsupported Zeo inspection schema")
+
+adapter_file = "src/host/adapter/source.zeo"
+failed = False
+for target in graph["targets"]:
+    modules = {module["id"]: module["path"] for module in target["modules"]}
+    adapters = [module["id"] for module in target["modules"] if adapter_file in module["files"]]
+    if len(adapters) > 1:
+        sys.exit(f'{target["name"]}: ambiguous adapter source {adapter_file}')
+    adapter_id = next(iter(adapters), None)
+    wrappers = [
+        symbol["span"] for symbol in target["symbols"]
+        if symbol["module"] == adapter_id
+        and symbol["kind"] == "function" and symbol["name"] == "spawn_sanitized"
+    ]
+    violations = []
+    for edge in target["imports"]:
+        owner = edge["module"]
+        if edge["kind"] in {"c", "cpp"} and owner != adapter_id:
+            violations.append((edge, "foreign header import outside host.adapter"))
+        if (
+            adapter_id is not None
+            and edge["target"] == adapter_id
+            and modules[owner].startswith("domain.")
+        ):
+            violations.append((edge, "domain module depends on host.adapter"))
+    for symbol in target["symbols"]:
+        if symbol["boundary"] and symbol["module"] != adapter_id:
+            violations.append((symbol, "C declaration outside host.adapter"))
+    for call in target["calls"]:
+        destinations = [call["target"]] if call["target"] else call["candidates"]
+        if any(dest["boundary"] == "import" and dest["link_name"] == "spawn_raw"
+               for dest in destinations) and call["caller"] not in wrappers:
+            violations.append((call, "call spawn_sanitized instead of spawn_raw"))
+    for row, message in violations:
+        span = row["span"]
+        print(f'{span["file"]}:{span["line"]}:{span["column"]}: {message}', file=sys.stderr)
+        failed = True
+sys.exit(int(failed))
+```
 
 ## Directory modules
 

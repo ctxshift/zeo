@@ -29,6 +29,8 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
         tokens,
         index: 0,
         allow_struct_literal: true,
+        #[cfg(feature = "host")]
+        grouped_callee_starts: std::collections::BTreeMap::new(),
     };
     let mut functions = Vec::new();
     let mut tests = Vec::new();
@@ -662,6 +664,8 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
     }
     (
         Unit {
+            #[cfg(feature = "host")]
+            grouped_callee_starts: parser.grouped_callee_starts,
             tests,
             constants,
             statics,

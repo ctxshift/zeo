@@ -523,6 +523,17 @@ impl Checker<'_> {
         }
         let checked =
             self.call_arguments(arguments, &signature.parameters, None, Some(signature))?;
+        #[cfg(feature = "host")]
+        if !self.abstract_validation
+            && let Some(targets) = &self.project.call_targets
+        {
+            targets
+                .lock()
+                .expect("call targets lock poisoned")
+                .entry((self.file, offset))
+                .or_default()
+                .insert((signature.file, signature.offset));
+        }
         if let Some(task) = signature.task {
             return Ok(self.task_value(task, signature.id, checked));
         }

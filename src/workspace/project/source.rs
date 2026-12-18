@@ -92,6 +92,8 @@ impl CBackends {
 #[derive(Clone, Default)]
 pub struct Project {
     pub(crate) symbols: Option<std::sync::Arc<std::sync::Mutex<crate::symbols::Index>>>,
+    #[cfg(feature = "host")]
+    pub(crate) call_targets: Option<std::sync::Arc<std::sync::Mutex<crate::check::CallTargets>>>,
     pub settings: crate::comptime::config::Settings,
     pub kind: crate::config::ArtifactKind,
     pub entry: String,

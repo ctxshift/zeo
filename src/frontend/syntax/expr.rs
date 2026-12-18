@@ -52,6 +52,8 @@ impl Parser {
 
     fn prefix(&mut self) -> Result<Expression> {
         let token = self.take();
+        #[cfg(feature = "host")]
+        let grouped_start = (token.text == "(").then_some(token.offset);
         let mut expression = match token.text.as_str() {
             "closure" | "test" if self.at(".") => Expression {
                 token,
@@ -349,6 +351,10 @@ impl Parser {
                     }
                 }
                 token.end = self.expect(")")?.end;
+                #[cfg(feature = "host")]
+                if let Some(start) = grouped_start {
+                    self.grouped_callee_starts.insert(token.offset, start);
+                }
                 expression = Expression {
                     token,
                     kind: ExpressionKind::Call(Box::new(expression), arguments),

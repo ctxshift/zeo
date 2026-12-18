@@ -244,6 +244,7 @@ impl Project {
             .collect::<Option<Vec<_>>>()?;
         Some(Self {
             symbols: None,
+            call_targets: None,
             settings,
             kind,
             entry: snapshot.entry.clone(),

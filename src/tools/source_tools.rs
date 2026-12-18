@@ -3,6 +3,8 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+mod graph;
+
 pub(crate) fn run(
     command: &str,
     args: &[OsString],
@@ -12,6 +14,7 @@ pub(crate) fn run(
     let mut target = None;
     let mut locked = false;
     let mut deny_warnings = false;
+    let mut emit_graph = false;
     let mut single_threaded = false;
     let mut package_cache = None;
     let mut platform = None;
@@ -46,6 +49,8 @@ pub(crate) fn run(
             single_threaded = true;
         } else if args[index] == "--deny-warnings" && command == "lint" {
             deny_warnings = true;
+        } else if args[index] == "--emit-graph=json" && command == "check" {
+            emit_graph = true;
         } else if args[index] == "--diagnostic-format=json"
             || args[index] == "--diagnostic-format=human"
         {
@@ -79,6 +84,9 @@ pub(crate) fn run(
     let source = source.as_path();
     let mut warnings = diagnostics::Failure::default();
     let mut seen = BTreeSet::new();
+    let mut inspection = emit_graph
+        .then(|| graph::Inspection::new(source))
+        .transpose()?;
     if source
         .extension()
         .is_some_and(|extension| extension == "toml")
@@ -115,12 +123,16 @@ pub(crate) fn run(
                 None,
             )?;
             project.kind = selected.kind;
+            if inspection.is_some() {
+                graph::observe(&mut project);
+            }
             if !selected.is_integration_test(name) || !has_named_tests_without_main(&project) {
                 let program = check::check(&project)?;
                 if let Some(preparation) = &preparation {
                     preparation.export_adapters(&program, &project)?;
                 }
             }
+            let mut tests = None;
             if !selected.effective_platform().is_freestanding_wasm() {
                 let mut test_project = project::Project::load_input(
                     project::Input::TestModule(&graph, &selected.root_module),
@@ -129,7 +141,15 @@ pub(crate) fn run(
                     None,
                 )?;
                 test_project.kind = selected.kind;
-                check_named_tests(&test_project)?;
+                if inspection.is_some() {
+                    graph::observe(&mut test_project);
+                }
+                if check_named_tests(&test_project)? {
+                    tests = Some(test_project);
+                }
+            }
+            if let Some(inspection) = &mut inspection {
+                inspection.add(Some(name), tests.as_ref().unwrap_or(&project))?;
             }
             if command == "lint" {
                 collect_warnings(&project, &mut seen, &mut warnings);
@@ -144,12 +164,18 @@ pub(crate) fn run(
             return Err("WASI components require a manifest target with a pinned WIT world".into());
         }
         settings.apply_platform(selected_platform, explicit_pointer_bits, explicit_atomics)?;
-        let project =
+        let mut project =
             project::Project::load_input(project::Input::Source(source), settings, None, None)?;
+        if inspection.is_some() {
+            graph::observe(&mut project);
+        }
         if !has_named_tests_without_main(&project) {
             check::check(&project)?;
         }
         check_named_tests(&project)?;
+        if let Some(inspection) = &mut inspection {
+            inspection.add(None, &project)?;
+        }
         if command == "lint" {
             collect_warnings(&project, &mut seen, &mut warnings);
         }
@@ -163,6 +189,9 @@ pub(crate) fn run(
         } else {
             eprintln!("{}", warnings.render());
         }
+    }
+    if let Some(inspection) = inspection {
+        inspection.write(std::io::stdout().lock())?;
     }
     Ok(())
 }
@@ -183,15 +212,15 @@ fn has_named_tests_without_main(project: &project::Project) -> bool {
     has_tests && !has_main
 }
 
-fn check_named_tests(project: &project::Project) -> Result<(), diagnostics::Failure> {
+fn check_named_tests(project: &project::Project) -> Result<bool, diagnostics::Failure> {
     if project.settings.platform.is_freestanding_wasm() {
-        return Ok(());
+        return Ok(false);
     }
     let mut selected = project.clone();
     if selected.attach_all_tests() == 0 {
-        return Ok(());
+        return Ok(false);
     }
-    check::analyze_module(&selected, None).map(|_| ())
+    check::analyze_module(&selected, None).map(|_| true)
 }
 
 fn collect_warnings(

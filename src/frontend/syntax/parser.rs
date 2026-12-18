@@ -9,6 +9,8 @@ pub(super) struct Parser {
     pub(super) tokens: Vec<Token>,
     pub(super) index: usize,
     pub(super) allow_struct_literal: bool,
+    #[cfg(feature = "host")]
+    pub(super) grouped_callee_starts: std::collections::BTreeMap<usize, usize>,
 }
 
 impl Parser {

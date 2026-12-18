@@ -276,6 +276,10 @@ pub struct Constant {
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Unit {
+    // Inspection uses freshly parsed source. Keep this out of the semantic AST cache.
+    #[cfg(feature = "host")]
+    #[serde(skip)]
+    pub(crate) grouped_callee_starts: std::collections::BTreeMap<usize, usize>,
     pub tests: Vec<NamedTest>,
     pub constants: Vec<Constant>,
     pub statics: Vec<Static>,

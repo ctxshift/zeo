@@ -257,6 +257,7 @@ impl Project {
         let (cpp_cache, parse_cache) = caches;
         let mut project = Self {
             symbols: None,
+            call_targets: None,
             settings,
             kind: crate::config::ArtifactKind::default(),
             entry: module_key(&graph.root, module),
