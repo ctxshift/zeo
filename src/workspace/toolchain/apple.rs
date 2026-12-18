@@ -14,9 +14,10 @@ use zeo_build::native::{
     probe_depfile_driver,
 };
 
-const SCHEMA: &str = "apple-clang-probe-v7";
+const SCHEMA: &str = "apple-clang-probe-v8";
 const DEVELOPER_SELECTION: &str = "/var/db/xcode_select_link";
 const SYSTEM_VERSION: &str = "/System/Library/CoreServices/SystemVersion.plist";
+const XCRUN: &str = "/usr/bin/xcrun";
 const ENVIRONMENT: &[&str] = &[
     "CC",
     "PATH",
@@ -133,6 +134,7 @@ pub(super) struct AppleProbe {
     pub(super) driver: DriverProbe,
     key: String,
     artifact_scope: String,
+    shim_compiler: Option<PathBuf>,
     ld: PathBuf,
     sdk: PathBuf,
     runtime: PathBuf,
@@ -179,6 +181,7 @@ impl AppleProbe {
             },
             key: String::new(),
             artifact_scope: String::new(),
+            shim_compiler: None,
             ld: PathBuf::new(),
             sdk,
             runtime,
@@ -225,10 +228,7 @@ impl AppleProbe {
             .collect::<Result<Vec<_>, _>>()
             .ok()?;
         let developer = developer_directory()?;
-        let bins = [
-            developer.join("usr/bin"),
-            developer.join("Toolchains/XcodeDefault.xctoolchain/usr/bin"),
-        ];
+        let bins = developer_bins(&developer);
         let real_compiler = compiler.canonicalize().ok()?;
         if !matches!(compiler.to_str()?, "/usr/bin/cc" | "/usr/bin/clang")
             && !bins
@@ -314,7 +314,7 @@ impl AppleProbe {
             compiler.to_path_buf(),
             PathBuf::from(DEVELOPER_SELECTION),
             PathBuf::from(SYSTEM_VERSION),
-            PathBuf::from("/usr/bin/xcrun"),
+            PathBuf::from(XCRUN),
             developer.join("SDKs"),
             developer.join("Platforms/MacOSX.platform/Developer/SDKs"),
             PathBuf::from("/etc/clang"),
@@ -335,7 +335,7 @@ impl AppleProbe {
         }
         for bin in bins {
             paths.insert(bin.clone());
-            paths.extend(["clang", "ld", "ld-classic"].map(|name| bin.join(name)));
+            paths.extend(["cc", "clang", "ld", "ld-classic"].map(|name| bin.join(name)));
             let lib = bin.parent()?.join("lib");
             paths.extend(
                 [
@@ -377,6 +377,8 @@ impl AppleProbe {
             }
         }
         let before = watch(&paths, &search_paths)?;
+        let shim_compiler = resolve_shim_compiler(compiler);
+        paths.extend(shim_compiler.iter().cloned());
         let driver = probe_depfile_driver(compiler, false, &[]).ok()??;
         if driver.kind != DriverKind::Clang
             || !driver.version.starts_with("Apple clang version ")
@@ -470,6 +472,7 @@ impl AppleProbe {
             driver,
             key,
             artifact_scope,
+            shim_compiler,
             ld,
             sdk,
             runtime,
@@ -494,6 +497,7 @@ impl AppleProbe {
         let data = serde_json::to_vec(&(
             &self.artifact_scope,
             &self.driver,
+            &self.shim_compiler,
             &self.ld,
             &self.sdk,
             &self.runtime,
@@ -515,33 +519,35 @@ impl AppleProbe {
     pub(super) fn installed_test_headers(&self) -> Option<InstalledHeaders> {
         // This is a narrower trust boundary than the native object cache: a
         // valid custom toolchain closure can still change the test dispatcher.
-        if [
-            "CPATH",
-            "C_INCLUDE_PATH",
-            "SDKROOT",
-            "DEVELOPER_DIR",
-            "LIBRARY_PATH",
-        ]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+        if ["CPATH", "C_INCLUDE_PATH", "SDKROOT", "LIBRARY_PATH"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
         {
             return None;
         }
-        self.installed_headers()
+        self.installed_headers_at(Path::new("/"), &developer_directory()?, true)
     }
 
     pub(super) fn installed_headers(&self) -> Option<InstalledHeaders> {
-        let developer = developer_directory()?.canonicalize().ok()?;
-        let (sdks, clang) = if developer == Path::new("/Library/Developer/CommandLineTools") {
+        self.installed_headers_at(Path::new("/"), &developer_directory()?, false)
+    }
+
+    fn installed_headers_at(
+        &self,
+        root: &Path,
+        developer: &Path,
+        test_harness: bool,
+    ) -> Option<InstalledHeaders> {
+        let developer = developer.canonicalize().ok()?;
+        let clt = root.join("Library/Developer/CommandLineTools");
+        let applications = root.join("Applications");
+        let (sdks, clang) = if developer == clt {
             (developer.join("SDKs"), developer.join("usr/lib/clang"))
         } else {
-            let app = developer.strip_prefix("/Applications").ok()?;
+            let app = developer.strip_prefix(&applications).ok()?;
             let app = Path::new(app.iter().next()?);
             if app.extension()? != "app"
-                || developer
-                    != Path::new("/Applications")
-                        .join(app)
-                        .join("Contents/Developer")
+                || developer != applications.join(app).join("Contents/Developer")
             {
                 return None;
             }
@@ -550,13 +556,26 @@ impl AppleProbe {
                 developer.join("Toolchains/XcodeDefault.xctoolchain/usr/lib/clang"),
             )
         };
+        // Xcode can automatically select the CLT SDK. This does not change
+        // which installation must supply the selected compiler resources.
+        let clt_sdks = clt.join("SDKs");
+        let stock_sdk_root = |path: &Path| path == sdks || (test_harness && path == clt_sdks);
         let sdk = self.sdk.canonicalize().ok()?;
         let resource = self.runtime.ancestors().nth(3)?;
         let canonical_resource = resource.canonicalize().ok()?;
-        if sdk.parent()? != sdks
+        if !stock_sdk_root(sdk.parent()?)
             || !sdk.file_name()?.to_str()?.starts_with("MacOSX")
             || sdk.extension()? != "sdk"
             || canonical_resource.parent()? != clang
+        {
+            return None;
+        }
+        if test_harness
+            && (!stock_sdk_root(self.sdk.parent()?)
+                || resource.parent()? != clang
+                || self.runtime.canonicalize().ok()?
+                    != canonical_resource.join("lib/darwin/libclang_rt.osx.a")
+                || !self.uses_installed_tools(root, &developer))
         {
             return None;
         }
@@ -577,6 +596,33 @@ impl AppleProbe {
             clang_include: (clang_path, clang_include),
             sdk_settings: (settings_path, sdk_settings),
         })
+    }
+
+    fn uses_installed_tools(&self, root: &Path, developer: &Path) -> bool {
+        let bins = developer_bins(developer);
+        let in_bin = |path: &Path, name: &str| {
+            bins.iter().any(|bin| path == bin.join(name))
+                && path.canonicalize().is_ok_and(|target| {
+                    target.is_file()
+                        && target
+                            .parent()
+                            .is_some_and(|parent| bins.iter().any(|bin| parent == bin))
+                })
+        };
+        let compiler = &self.driver.compiler;
+        let installed_compiler = if ["usr/bin/cc", "usr/bin/clang"]
+            .iter()
+            .any(|name| *compiler == root.join(name))
+        {
+            compiler.canonicalize().as_ref().ok() == Some(compiler)
+                && self
+                    .shim_compiler
+                    .as_ref()
+                    .is_some_and(|selected| in_bin(selected, "clang") || in_bin(selected, "cc"))
+        } else {
+            in_bin(compiler, "clang")
+        };
+        installed_compiler && in_bin(&self.ld, "ld")
     }
 
     pub(super) fn supports_static_lookups(&self) -> bool {
@@ -634,6 +680,31 @@ fn watch(paths: &BTreeSet<PathBuf>, search_paths: &BTreeSet<PathBuf>) -> Option<
         .collect()
 }
 
+fn developer_bins(developer: &Path) -> [PathBuf; 2] {
+    [
+        developer.join("usr/bin"),
+        developer.join("Toolchains/XcodeDefault.xctoolchain/usr/bin"),
+    ]
+}
+
+fn resolve_shim_compiler(compiler: &Path) -> Option<PathBuf> {
+    if !matches!(compiler.to_str()?, "/usr/bin/cc" | "/usr/bin/clang") {
+        return None;
+    }
+    // The system launcher's path does not identify the tool xcrun selected.
+    let output = Command::new(XCRUN)
+        .arg("--find")
+        .arg(compiler.file_name()?)
+        .output()
+        .ok()?;
+    let selected = PathBuf::from(
+        std::str::from_utf8(&output.stdout)
+            .ok()?
+            .trim_end_matches('\n'),
+    );
+    (output.status.success() && selected.is_absolute()).then_some(selected)
+}
+
 fn developer_directory() -> Option<PathBuf> {
     if let Some(value) = std::env::var_os("DEVELOPER_DIR").filter(|value| !value.is_empty()) {
         let path = PathBuf::from(value);
@@ -682,4 +753,151 @@ pub(super) fn stable_since(path: &Path, started: SystemTime, ancestors: bool) ->
             .all(|value| optional_metadata(value).is_ok_and(|meta| meta.as_ref().is_none_or(old)))
     };
     check(path) && (!ancestors || path.ancestors().skip(1).all(check))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn cached_harness_headers_follow_stock_apple_layouts() {
+        let scratch = crate::Scratch(
+            std::env::temp_dir().join(format!("zeo-apple-layouts-{}", std::process::id())),
+        );
+        fs::create_dir(&scratch.0).unwrap();
+        let root = scratch.0.canonicalize().unwrap();
+        let clt = root.join("Library/Developer/CommandLineTools");
+        let xcode = root.join("Applications/Xcode.app/Contents/Developer");
+        let xcode_tools = xcode.join("Toolchains/XcodeDefault.xctoolchain");
+        let clt_sdks = clt.join("SDKs");
+        let make_file = |path: &Path| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, []).unwrap();
+        };
+        let make_sdk = |sdks: &Path| {
+            let sdk = sdks.join("MacOSX27.3.sdk");
+            make_file(&sdk.join("usr/include/stdlib.h"));
+            make_file(&sdk.join("SDKSettings.json"));
+            let alias = sdks.join("MacOSX.sdk");
+            symlink(sdk.file_name().unwrap(), &alias).unwrap();
+            (alias, sdk)
+        };
+        let (clt_sdk, canonical_sdk) = make_sdk(&clt_sdks);
+        let (xcode_sdk, _) = make_sdk(&xcode.join("Platforms/MacOSX.platform/Developer/SDKs"));
+        let make_probe = |tools: &Path, sdk: &Path| {
+            let clang = tools.join("usr/bin/clang");
+            let ld = tools.join("usr/bin/ld");
+            let resource = tools.join("usr/lib/clang/21");
+            let runtime = resource.join("lib/darwin/libclang_rt.osx.a");
+            for path in [&clang, &ld, &resource.join("include/stddef.h"), &runtime] {
+                make_file(path);
+            }
+            let mut probe = AppleProbe::with_test_link_paths(sdk.to_owned(), runtime);
+            probe.driver.compiler = clang;
+            probe.ld = ld;
+            probe
+        };
+        let clt_probe = make_probe(&clt, &clt_sdk);
+        let mut xcode_probe = make_probe(&xcode_tools, &xcode_sdk);
+        assert!(clt_probe.installed_headers_at(&root, &clt, true).is_some());
+        assert!(
+            xcode_probe
+                .installed_headers_at(&root, &xcode, true)
+                .is_some()
+        );
+
+        xcode_probe.sdk = clt_sdk.clone();
+        let installed = |probe: &AppleProbe| probe.installed_headers_at(&root, &xcode, true);
+        let headers = installed(&xcode_probe).unwrap();
+        assert!(headers.contains(
+            &clt_sdk.join("usr/include/stdlib.h"),
+            &canonical_sdk.join("usr/include/stdlib.h"),
+        ));
+        assert!(!headers.contains(
+            &clt_sdk.join("usr/include/stdlib.h"),
+            &root.join("custom/stdlib.h"),
+        ));
+        assert!(
+            xcode_probe
+                .installed_headers_at(&root, &clt, true)
+                .is_none()
+        );
+        assert!(
+            clt_probe
+                .installed_headers_at(&root, &xcode, true)
+                .is_none()
+        );
+
+        let (custom_sdk, _) = make_sdk(&clt.with_file_name("CommandLineTools-custom").join("SDKs"));
+        let escaped_sdk = clt_sdks.join("MacOSX-custom.sdk");
+        symlink(&custom_sdk, &escaped_sdk).unwrap();
+        for sdk in [custom_sdk, escaped_sdk, clt_sdks.join("missing.sdk")] {
+            xcode_probe.sdk = sdk;
+            assert!(installed(&xcode_probe).is_none());
+        }
+        xcode_probe.sdk = clt_sdk;
+
+        for path in [
+            canonical_sdk.join("usr/include"),
+            canonical_sdk.join("SDKSettings.json"),
+            xcode_probe.runtime.clone(),
+            xcode_probe.ld.clone(),
+            xcode_probe.driver.compiler.clone(),
+        ] {
+            let custom = root.join("custom").join(path.file_name().unwrap());
+            fs::create_dir_all(custom.parent().unwrap()).unwrap();
+            fs::rename(&path, &custom).unwrap();
+            symlink(&custom, &path).unwrap();
+            assert!(
+                installed(&xcode_probe).is_none(),
+                "accepted {}",
+                path.display()
+            );
+            fs::remove_file(&path).unwrap();
+            fs::rename(custom, path).unwrap();
+        }
+
+        let developer_alias = root.join("selected-developer");
+        symlink(&xcode, &developer_alias).unwrap();
+        assert!(
+            xcode_probe
+                .installed_headers_at(&root, &developer_alias, true)
+                .is_some()
+        );
+
+        let nested = root.join("Applications/Tools/Xcode.app/Contents/Developer");
+        let nested_probe = make_probe(
+            &nested.join("Toolchains/XcodeDefault.xctoolchain"),
+            &xcode_probe.sdk,
+        );
+        assert!(
+            nested_probe
+                .installed_headers_at(&root, &nested, true)
+                .is_none()
+        );
+
+        // The stock launcher must use the observed compiler, even when
+        // another Clang exists in one of the developer's other bin dirs.
+        make_file(&xcode.join("usr/bin/clang"));
+        let clang = xcode_tools.join("usr/bin/clang");
+        let cc = xcode_tools.join("usr/bin/cc");
+        symlink("clang", &cc).unwrap();
+        for (name, selected) in [("cc", cc), ("clang", clang.clone())] {
+            xcode_probe.driver.compiler = root.join("usr/bin").join(name);
+            make_file(&xcode_probe.driver.compiler);
+            xcode_probe.shim_compiler = None;
+            assert!(installed(&xcode_probe).is_none());
+            xcode_probe.shim_compiler = Some(selected);
+            assert!(installed(&xcode_probe).is_some());
+
+            let external = root.join("custom/shim-clang");
+            fs::rename(&clang, &external).unwrap();
+            assert!(installed(&xcode_probe).is_none());
+            symlink(&external, &clang).unwrap();
+            assert!(installed(&xcode_probe).is_none());
+            fs::remove_file(&clang).unwrap();
+            fs::rename(external, &clang).unwrap();
+        }
+    }
 }

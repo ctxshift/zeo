@@ -443,6 +443,80 @@ fn module_harnesses_keep_cases_isolated_and_filters_follow_edits() {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
+fn first_filter_respects_apple_developer_layout_with_automatic_and_explicit_selection() {
+    use std::path::Path;
+    use std::process::Command;
+
+    let selection = Command::new("/usr/bin/xcode-select")
+        .env_clear()
+        .arg("-p")
+        .output()
+        .unwrap();
+    assert!(selection.status.success(), "{selection:?}");
+    let selection = String::from_utf8(selection.stdout).unwrap();
+    let developer = Path::new(selection.trim()).canonicalize().unwrap();
+    let stock = developer == Path::new("/Library/Developer/CommandLineTools")
+        || (developer.ends_with("Contents/Developer")
+            && developer
+                .parent()
+                .and_then(Path::parent)
+                .is_some_and(|app| {
+                    app.parent() == Some(Path::new("/Applications"))
+                        && app.extension().is_some_and(|ext| ext == "app")
+                }));
+
+    for explicit in [false, true] {
+        let trial = init_trial();
+        fixture_write(
+            trial.join("src/app/main.zeo"),
+            "test \"first\" { try testing.expect(true); }\n\
+             test \"selected\" { try testing.expect(true); }\n",
+        )
+        .unwrap();
+        let run = |args: &[&str], summary: &str| {
+            let mut command = common::zeo_bin();
+            command
+                .env_clear()
+                .current_dir(&trial.0)
+                .env("CC", "/usr/bin/clang")
+                .env("PATH", "/usr/bin:/bin")
+                .args(["test", "--target", "app", "--profile", "debug"])
+                .args(args);
+            if explicit {
+                command.env("DEVELOPER_DIR", &developer);
+            }
+            let result = command.output().unwrap();
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success() && stdout.contains(summary),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        };
+        let images = || {
+            std::fs::read_dir(trial.join("build/tests"))
+                .unwrap()
+                .map(Result::unwrap)
+                .filter(|entry| entry.file_type().unwrap().is_file())
+                .map(|entry| (entry.file_name(), std::fs::read(entry.path()).unwrap()))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        run(&[], "2 passed; 0 failed");
+        let full = images();
+        assert_eq!(full.len(), 1);
+        run(&["--filter", "selected"], "1 passed; 0 failed");
+        let filtered = images();
+        assert_eq!(filtered.len(), if stock { 1 } else { 2 });
+        assert!(
+            full.iter()
+                .all(|(name, image)| filtered.get(name) == Some(image)),
+            "filter changed the full test image"
+        );
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
 fn warm_filters_preserve_selection_dependent_native_flags() {
     let trial = init_trial();
     let manifest = trial.join("package.toml");
