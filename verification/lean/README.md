@@ -37,3 +37,24 @@ mise run toolchain -- python verification/lean/check.py --zeo target/release/zeo
 ```
 
 Use `target/release/zeo.exe` on Windows. The exporter writes models and a provenance manifest under `target/lean-export-tests/`. The comparison checks the generated numeric witnesses against native execution and exercises records, variants, guarded matches, and early return. Its stress program covers twenty guarded literal arms, a hundred nested checked updates, and a thousand straight-line checked updates.
+
+## Check laws against generated Zeo definitions
+
+The [law demo](tests/law-inputs/demo.toml) selects checked Zeo functions by logical source and declaration name. Each signature lists the argument types in order and the result type using the canonical spellings in ADR 0043. The law chooses unique ASCII identifier names for its Lean arguments. `result` is available in `ensures`. Each clause is one Lean term elaborated as `Prop`. The verifier reads each proof term from `law-<id>.lean` and its precondition witness from `law-<id>.witness.lean`. These terms can use Lean's `by` tactics.
+
+For a package target, use the complete logical source identity in the resolved project, including the package key. This also applies to the source portion of a named type such as `<logical-source>#Value`. Preserve package scopes and source filename punctuation. A type `Value` in a standalone `in#put.zeo` is written `in#put.zeo#Value`. Editable package keys are derived from the package name and its path relative to the root package, so moving an unchanged checkout preserves them. Published package keys include the registry and version in their identity. If resolution changes a key, update the law to select the intended source in the new graph.
+
+Review the law and its proofs together. For a nullary function, the witness proves `requires` directly. For other functions, it proves that at least one argument list satisfies the precondition. Check that the precondition also includes the intended inputs and that the postcondition expresses the required result. Conditional laws constrain successful returns, so the demo's division law can hold even though the admitted input always fails. Total laws also require successful completion. Review the definitions and assumptions used in the law and proof under the trust contract in ADR 0043.
+
+From the repository root, use the pinned Lean toolchain and run the generated-law checks.
+
+```sh
+mise run test -- --lib verification::tests::law_tests::generate_law_models -- --ignored
+cd verification/lean
+lake build
+lake env python check-laws.py
+```
+
+The checks compile the generated model, obligations, and proofs as separate modules. The genuine proofs cover fixed-width arithmetic, a nullary function returning `void`, an enum selected by a multi-argument function, and a conditional law over checked division. Negative cases exercise a false postcondition, a changed Zeo implementation, an unsatisfiable precondition, an ill-typed clause, an unintended binder reference, and trailing input after a clause or proof term. A separate Lean proof refutes the total division law at the input that causes checked failure. The ordinary Rust tests cover bad signatures, unresolved roots, and missing proof inputs without invoking Lean.
+
+The Rust entry points are `Laws::parse`, `export_laws`, and `LawExport::proofs`. Export produces `Model.lean` and `Obligations.lean` without Lean or a proof directory. Given that export, proof collection produces `Proofs.lean` and retains the exact UTF-8 proof inputs. `LawExport::laws` lists the expected fully qualified proposition and theorem names. Full validation also requires snapshot and transitive assumption checks from ADR 0043.

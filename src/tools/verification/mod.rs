@@ -2,11 +2,13 @@
 mod closure;
 mod emit;
 mod integer;
+mod laws;
 mod lift;
 #[cfg(test)]
 mod tests;
 
 pub use crate::{check::Program, diagnostics::Failure, project::Project};
+pub use laws::{LawEntry, LawExport, LawMode, Laws, ProofExport, ProofInput, export_laws};
 
 use crate::{fingerprint, syntax};
 use serde::Serialize;

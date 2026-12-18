@@ -1,0 +1,19 @@
+fn bump(x: i8) -> i8 {
+    return x + 1;
+}
+
+enum Choice { Left, Right }
+
+fn choose(flag: bool, left: Choice, right: Choice) -> Choice {
+    return if flag {
+        left
+    } else {
+        right
+    };
+}
+
+fn done() -> void {}
+
+fn divide(x: i8) -> i8 {
+    return 1 / x;
+}

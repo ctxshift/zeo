@@ -19,9 +19,9 @@ FAILURES = {
 CHECKED = ["--profile", "iteration", "--runtime-checks", "on"]
 
 
-def run(command, cwd, log):
+def run(command, cwd, log, env=None):
     result = subprocess.run(
-        command, cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=120
+        command, cwd=cwd, env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=120
     )
     log.write_text(
         f"{subprocess.list2cmdline(command)}\nexit {result.returncode}\n"

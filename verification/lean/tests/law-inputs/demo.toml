@@ -1,0 +1,45 @@
+schema = 1
+
+[[law]]
+id = "bump"
+source = "input.zeo"
+function = "bump"
+parameters = [{ name = "x", type = "i8" }]
+result = "i8"
+mode = "total"
+requires = "toInt x < 127"
+ensures = "toInt result = toInt x + 1"
+
+[[law]]
+id = "choice"
+source = "input.zeo"
+function = "choose"
+parameters = [
+    { name = "Bool", type = "bool" },
+    { name = "left", type = "input.zeo#Choice" },
+    { name = "right", type = "input.zeo#Choice" },
+]
+result = "input.zeo#Choice"
+mode = "total"
+requires = "True /- Both choices are allowed. -/"
+ensures = "result = (if Bool then left else right)"
+
+[[law]]
+id = "done"
+source = "input.zeo"
+function = "done"
+parameters = []
+result = "void"
+mode = "total"
+requires = "True"
+ensures = 'result = () ∧ "quoted" = "quoted"'
+
+[[law]]
+id = "fails"
+source = "input.zeo"
+function = "divide"
+parameters = [{ name = "x", type = "i8" }]
+result = "i8"
+mode = "conditional"
+requires = "x = Word.ofInt (IntType.i 8) 0"
+ensures = "False"

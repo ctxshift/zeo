@@ -3,6 +3,9 @@ use crate::check;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "law_tests.rs"]
+mod law_tests;
+
 const OPTIONS: Options<'_> = Options {
     profile: "iteration",
     runtime_checks: true,
