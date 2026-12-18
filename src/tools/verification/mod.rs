@@ -1,0 +1,245 @@
+//! Deterministic, opt-in Lean export from the final checked program.
+mod closure;
+mod emit;
+mod integer;
+mod lift;
+#[cfg(test)]
+mod tests;
+
+pub use crate::{check::Program, diagnostics::Failure, project::Project};
+
+use crate::{fingerprint, syntax};
+use serde::Serialize;
+use std::{fmt::Write as _, path::Path};
+
+const NAMESPACE: &str = "ZeoGenerated";
+
+/// Selects a plain declaration by logical source identity and declaration name.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct Selector {
+    pub source: String,
+    pub declaration: String,
+}
+
+impl Selector {
+    #[must_use]
+    pub fn new(source: impl Into<String>, declaration: impl Into<String>) -> Self {
+        Self {
+            source: source.into(),
+            declaration: declaration.into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Options<'a> {
+    pub profile: &'a str,
+    pub runtime_checks: bool,
+}
+
+pub struct Export {
+    pub model: String,
+    pub manifest: Manifest,
+}
+
+#[derive(Serialize)]
+pub struct Manifest {
+    pub schema: &'static str,
+    pub state: &'static str,
+    pub roots: Vec<Selector>,
+    pub sources: Vec<SourceInput>,
+    pub functions: Vec<FunctionEntry>,
+    pub types: Vec<TypeEntry>,
+    pub configuration: Configuration,
+    pub model_sha256: String,
+}
+
+impl Manifest {
+    /// # Errors
+    /// Returns a serialization error if the manifest cannot be encoded as JSON.
+    pub fn json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self).map(|text| text + "\n")
+    }
+
+    #[must_use]
+    pub fn function(&self, selector: &Selector) -> Option<&FunctionEntry> {
+        self.functions
+            .iter()
+            .find(|entry| &entry.selector == selector)
+    }
+}
+
+#[derive(Serialize)]
+pub struct SourceInput {
+    pub logical: String,
+    pub sha256: String,
+}
+
+#[derive(Serialize)]
+pub struct Configuration {
+    pub zeo_version: &'static str,
+    pub target: String,
+    pub target_kind: crate::config::ArtifactKind,
+    pub profile: String,
+    pub runtime_checks: bool,
+    pub settings: crate::comptime::config::Settings,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Span {
+    pub source: String,
+    pub byte_start: usize,
+    pub byte_end: usize,
+}
+
+#[derive(Serialize)]
+pub struct FunctionEntry {
+    pub selector: Selector,
+    pub span: Span,
+    pub checked_index: usize,
+    pub checked_symbol: String,
+    pub lean_name: String,
+    pub parameters: Vec<Parameter>,
+    pub result: TypeRef,
+}
+
+#[derive(Serialize)]
+pub struct Parameter {
+    pub name: String,
+    pub binding: usize,
+    pub ty: TypeRef,
+}
+
+#[derive(Clone, Serialize)]
+pub struct TypeRef {
+    /// The type grammar shared with law signatures.
+    pub zeo: String,
+    pub lean: String,
+}
+
+#[derive(Serialize)]
+pub struct TypeEntry {
+    pub checked_key: String,
+    pub ty: TypeRef,
+    pub span: Option<Span>,
+    pub shape: TypeShape,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TypeShape {
+    Record { fields: Vec<FieldEntry> },
+    Enum { variants: Vec<VariantEntry> },
+    Option { element: TypeRef },
+    VariantPayload { fields: Vec<FieldEntry> },
+}
+
+#[derive(Serialize)]
+pub struct FieldEntry {
+    pub name: String,
+    pub lean_name: String,
+    pub ty: TypeRef,
+}
+
+#[derive(Serialize)]
+pub struct VariantEntry {
+    pub name: String,
+    pub lean_name: String,
+    pub payload: Option<TypeRef>,
+}
+
+/// Export the selected declarations and their checked dependency closure.
+///
+/// Pass the resolved project with the corresponding final result of
+/// [check][crate::check::check]. The caller owns loading, effective profile
+/// selection and artifact publication. The exporter neither runs Lean nor
+/// accesses the filesystem.
+///
+/// # Errors
+/// Returns a diagnostic for invalid configuration or selectors and for
+/// unsupported or unresolved reachable checked constructs.
+pub fn export(
+    project: &Project,
+    program: &Program,
+    roots: &[Selector],
+    options: Options<'_>,
+) -> Result<Export, Failure> {
+    let host = (std::env::consts::ARCH, std::env::consts::OS);
+    if project.settings.effective_native_target() != Some(host)
+        || u32::from(project.settings.pointer_bits) != usize::BITS
+    {
+        return Err("Lean export requires the hosted native target and its pointer width".into());
+    }
+    if !options.runtime_checks {
+        return Err("Lean export requires runtime checks to be enabled".into());
+    }
+    if roots.is_empty() {
+        return Err("select at least one Zeo declaration to export".into());
+    }
+    let mut roots = roots.to_vec();
+    roots.sort();
+    roots.dedup();
+    let closure = closure::Closure::resolve(project, program, &roots)?;
+    let model = emit::model(&closure)?;
+    let mut sources = project
+        .sources
+        .iter()
+        .map(|source| SourceInput {
+            logical: logical_source(source).into(),
+            sha256: fingerprint::bytes(source.text.as_bytes()),
+        })
+        .collect::<Vec<_>>();
+    sources.sort_by(|a, b| a.logical.cmp(&b.logical).then(a.sha256.cmp(&b.sha256)));
+    Ok(Export {
+        manifest: Manifest {
+            schema: "zeo-lean-export-v1",
+            state: "exported",
+            roots,
+            sources,
+            functions: closure.function_entries(),
+            types: closure.type_entries(),
+            configuration: Configuration {
+                zeo_version: env!("CARGO_PKG_VERSION"),
+                target: format!("{}-{}", host.0, host.1),
+                target_kind: project.kind,
+                profile: options.profile.into(),
+                runtime_checks: options.runtime_checks,
+                settings: project.settings.clone(),
+            },
+            model_sha256: fingerprint::bytes(model.as_bytes()),
+        },
+        model,
+    })
+}
+
+fn declaration_name(prefix: &str, selector: &Selector) -> String {
+    let mut name = format!("{NAMESPACE}.{prefix}_");
+    for part in [&selector.source, &selector.declaration] {
+        for byte in part.bytes() {
+            let _ = write!(name, "{byte:02x}");
+        }
+        name.push('_');
+    }
+    name
+}
+
+fn span(project: &Project, file: usize, token: &syntax::Token) -> Span {
+    Span {
+        source: logical_source(&project.sources[file]).into(),
+        byte_start: token.offset,
+        byte_end: token.end,
+    }
+}
+
+fn logical_source(source: &crate::project::Source) -> &str {
+    // Unpackaged root modules have an empty module key in the project loader.
+    source.logical.strip_prefix('/').unwrap_or(&source.logical)
+}
+
+fn locate(project: &Project, file: usize, offset: usize, message: String) -> Failure {
+    let diagnostic = syntax::Diagnostic::new(offset, message);
+    project.sources.get(file).map_or_else(
+        || Failure::from("unresolved checked source during Lean export"),
+        |source| Failure::source(diagnostic, Path::new(logical_source(source)), &source.text),
+    )
+}

@@ -1,7 +1,7 @@
 use super::ir::ArrayIndex;
 use super::{
-    Checker, Diagnostic, E, ExprBlock, Expression, ExpressionKind, Integer, Place, Result, Token,
-    Type, borrow, integer, syntax,
+    Checker, Diagnostic, E, ExprBlock, Expression, ExpressionKind, Integer, Place, Result,
+    Statement, Token, Type, borrow, integer, syntax,
 };
 use std::collections::BTreeSet;
 
@@ -546,10 +546,16 @@ impl Checker<'_> {
                             let (chosen_ir, chosen_exits) =
                                 self.block_expr(if taken { yes } else { no }, expected)?;
                             if !chosen_exits
-                                && chosen_ir.statements.is_empty()
+                                && Statement::runtime_is_empty(&chosen_ir.statements)
                                 && chosen_ir.cleanup.is_empty()
                                 && let Some(tail) = chosen_ir.tail
                             {
+                                // Preserve the folded tail's ordinary checked form. Record
+                                // the erased directives in its enclosing statement instead.
+                                if !self.checking_unreachable {
+                                    self.folded_verification_barriers
+                                        .extend(chosen_ir.statements);
+                                }
                                 return Ok(*tail);
                             }
                             let ty = if chosen_exits {
@@ -562,6 +568,7 @@ impl Checker<'_> {
                                 ty,
                                 kind: ExpressionKind::If {
                                     comptime: false,
+                                    selected: true,
                                     condition: Box::new(Expression {
                                         source_offset: None,
                                         ty: Type::Bool,
@@ -611,6 +618,7 @@ impl Checker<'_> {
                             ty,
                             kind: ExpressionKind::If {
                                 comptime: true,
+                                selected: false,
                                 condition: Box::new(condition),
                                 yes,
                                 no,
@@ -663,6 +671,7 @@ impl Checker<'_> {
                     ty,
                     ExpressionKind::If {
                         comptime: *comptime,
+                        selected: false,
                         condition: Box::new(condition),
                         yes: yes_ir,
                         no: no_ir,

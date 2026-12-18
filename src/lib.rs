@@ -21,6 +21,10 @@ mod semantic;
 pub(crate) mod symbols;
 #[cfg(feature = "host")]
 mod tools;
+#[cfg(feature = "host")]
+#[doc(hidden)]
+#[path = "tools/verification/mod.rs"]
+pub mod verification;
 mod workspace;
 
 #[cfg(feature = "host")]

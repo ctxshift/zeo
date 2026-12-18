@@ -381,7 +381,7 @@ impl Emitter<'_> {
                 let result = (!*diverges && expression.ty != Type::Void)
                     .then(|| self.storage(expression.ty));
                 if matches!(condition.kind, E::Bool(true))
-                    && no.statements.is_empty()
+                    && crate::check::Statement::runtime_is_empty(&no.statements)
                     && no.tail.is_none()
                     && no.cleanup.is_empty()
                 {
@@ -721,7 +721,7 @@ impl Emitter<'_> {
                 ));
                 String::new()
             }
-            E::ConvertedLiteral(mode, value, error) => {
+            E::ConvertedLiteral(mode, value, error, _) => {
                 let number = crate::arithmetic::convert::Number::from_type(value.ty).unwrap();
                 let value = self.expression(value);
                 let value = self.temporary(number.ty(), &value);

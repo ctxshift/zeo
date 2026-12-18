@@ -38,7 +38,8 @@ def require(result, exit_code, log):
 
 def run_checked(zeo, scratch, fixture, name, body):
     source = scratch / f"{name}.zeo"
-    source.write_text(f"{fixture}\nfn main() -> i32 {{\n{body}\n}}\n", encoding="utf-8")
+    text = fixture if body is None else f"{fixture}\nfn main() -> i32 {{\n{body}\n}}\n"
+    source.write_text(text, encoding="utf-8")
     c = source.with_suffix(".c")
     log = scratch / f"{name}-emit.log"
     require(run([zeo, "emit-c", source, "-o", c, *CHECKED], scratch, log), 0, log)
@@ -52,6 +53,7 @@ def run_checked(zeo, scratch, fixture, name, body):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zeo", required=True, type=Path)
+    parser.add_argument("--exported", type=Path, help="directory containing generated comparison models")
     args = parser.parse_args()
     zeo = args.zeo.resolve(strict=True)
     target = ROOT / "target"
@@ -71,7 +73,24 @@ def main():
     log = scratch / "laws.log"
     require(run(["lake", "env", "lean", "tests/Laws.lean"], PACKAGE, log), 0, log)
     log = scratch / "lean-witnesses.log"
-    lean = run(["lake", "env", "lean", "--run", "tests/Witnesses.lean"], PACKAGE, log)
+    witnesses = PACKAGE / "tests/Witnesses.lean"
+    if args.exported:
+        exported = args.exported.resolve(strict=True)
+        witnesses = exported / "Witnesses.lean"
+        control_log = scratch / "lean-control.log"
+        require(run(["lake", "env", "lean", exported / "Control.lean"], PACKAGE, control_log), 0, control_log)
+        result, control_log = run_checked(
+            zeo, scratch, (PACKAGE / "tests/export-control.zeo").read_text(encoding="utf-8"),
+            "control", None,
+        )
+        require(result, 0, control_log)
+        stress_log = scratch / "lean-stress.log"
+        require(run(["lake", "env", "lean", exported / "Stress.lean"], PACKAGE, stress_log), 0, stress_log)
+        result, stress_log = run_checked(
+            zeo, scratch, (exported / "Stress.zeo").read_text(encoding="utf-8"), "stress", None,
+        )
+        require(result, 0, stress_log)
+    lean = run(["lake", "env", "lean", "--run", witnesses], PACKAGE, log)
     require(lean, 0, log)
     cases = {}
     for line in lean.stdout.splitlines():

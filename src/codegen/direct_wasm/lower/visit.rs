@@ -21,7 +21,7 @@ pub(super) fn statements(body: &[S], visit: &mut impl FnMut(&Expression, Use)) -
     let mut size = body.len();
     for stmt in body {
         size += match stmt {
-            S::Block(body) => statements(body, visit),
+            S::Block(body) | S::Unsafe(body) => statements(body, visit),
             S::Expression(e) | S::Local(_, e) => expression(e, Use::Value, visit),
             S::Return { value, cleanup, .. } => {
                 value
@@ -47,7 +47,7 @@ pub(super) fn statements(body: &[S], visit: &mut impl FnMut(&Expression, Use)) -
             S::Match { value, arms, .. } => {
                 expression(value, Use::Value, visit) + match_arms(arms, visit)
             }
-            S::Uninitialized(..) | S::Break(_) | S::Continue(_) => 0,
+            S::Uninitialized(..) | S::Break(_) | S::Continue(_) | S::VerificationBarrier(..) => 0,
         };
     }
     size
@@ -130,7 +130,7 @@ fn expression(e: &Expression, usage: Use, visit: &mut impl FnMut(&Expression, Us
         | E::Not(inner)
         | E::TestExpect(inner, _)
         | E::Convert(_, _, inner)
-        | E::ConvertedLiteral(_, inner, _)
+        | E::ConvertedLiteral(_, inner, _, _)
         | E::Repeat(inner, _)
         | E::BorrowTemp(inner)
         | E::OrderTest(_, inner)

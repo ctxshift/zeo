@@ -1,0 +1,101 @@
+use intrinsic;
+
+struct Inner(i8, i8);
+struct Outer { inner: Inner, sum: i8 }
+enum Case { Empty, Named { value: i8 }, Positional(i8, i8) }
+
+fn read(value: Outer) -> i8 {
+    return value.sum;
+}
+
+fn choose(yes: bool) -> i8 {
+    const value: Outer;
+    if yes {
+        value.inner = Inner(1, 2);
+    } else {
+        value.inner = Inner(3, 4);
+    }
+    value.sum = value.inner.0 + value.inner.1;
+    return read(value);
+}
+
+fn change(value: Case) -> i8 {
+    var sum: i8 = 1;
+    const result: i8 = match value {
+        Case.Empty => { 3 }
+        Case.Named { value: x } if (if true { sum += 2; x < 0 } else { false }) => { x }
+        Case.Named { value: x } => { x + sum }
+        Case.Positional(x, y) => { x + y }
+    };
+    return result;
+}
+
+fn options(value: i8) -> i8 {
+    return match intrinsic.num.checked_add(value, 1) {
+        Option.Some(result) => { result }
+        Option.None => { -5 }
+    };
+}
+
+fn integer_pattern(value: i8) -> i8 {
+    return match value {
+        -1 => { 2 }
+        0 if false => { 3 }
+        _ => { 4 }
+    };
+}
+
+fn guard_updates(value: i8) -> i8 {
+    var total: i8 = 0;
+    return match value {
+        1 if (if true { total += 2; false } else { true }) => { -1 }
+        2 if (if true { total += 3; false } else { true }) => { -2 }
+        _ => { total }
+    };
+}
+
+fn merge_parts(yes: bool) -> i8 {
+    var value: Outer;
+    if yes {
+        value = Outer { inner: Inner(2, 3), sum: 0 };
+    } else {
+        value.inner.0 = 5;
+        value.inner.1 = 7;
+    }
+    value.sum = value.inner.0 + value.inner.1;
+    return read(value);
+}
+
+fn change_scrutinee(x: i8, b: bool) -> i8 {
+    var value = x;
+    var total: i8 = 0;
+    const result: i8 = match value {
+        1 if (if b { value = 2; total += 3; false } else { return 17; }) => { -1 }
+        2 if (if true { total += 6; b } else { false }) => { 12 }
+        _ => { value + total }
+    };
+    return result + total;
+}
+
+fn second(a: i8, b: i8) -> i8 {
+    _ = a;
+    return b;
+}
+
+fn early() -> i8 {
+    return second(if true { return 9; } else { return 10; }, 1 / 0);
+}
+
+fn main() -> i32 {
+    if choose(true) != 3 || choose(false) != 7 { return 1; }
+    if change(Case.Empty) != 3 || change(Case.Named { value: 4 }) != 7
+        || change(Case.Named { value: -2 }) != -2 || change(Case.Positional(5, 3)) != 8 { return 2; }
+    if options(3) != 4 || options(127) != -5 { return 3; }
+    if integer_pattern(-1) != 2 || integer_pattern(0) != 4 { return 4; }
+    if early() != 9 { return 5; }
+    if guard_updates(1) != 2 || guard_updates(2) != 3 || guard_updates(3) != 0 { return 6; }
+    if merge_parts(true) != 5 || merge_parts(false) != 12 { return 7; }
+    if change_scrutinee(1, true) != 8 || change_scrutinee(1, false) != 17 { return 8; }
+    if change_scrutinee(2, true) != 18 || change_scrutinee(2, false) != 14 { return 9; }
+    return 0;
+}

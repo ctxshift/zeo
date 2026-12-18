@@ -219,7 +219,7 @@ fn walk<'a>(statements: &'a [S], visit: &mut impl FnMut(Event<'a>)) {
                 expression(end, visit);
                 walk(body, visit);
             }
-            S::Block(body) => walk(body, visit),
+            S::Block(body) | S::Unsafe(body) => walk(body, visit),
             S::Match { value, arms, .. } => {
                 expression(value, visit);
                 for arm in arms {
@@ -232,7 +232,7 @@ fn walk<'a>(statements: &'a [S], visit: &mut impl FnMut(Event<'a>)) {
                     walk(&arm.body, visit);
                 }
             }
-            S::Break(_) | S::Continue(_) => {}
+            S::Break(_) | S::Continue(_) | S::VerificationBarrier(..) => {}
         }
     }
 }
@@ -257,7 +257,7 @@ fn expression<'a>(value: &'a Expression, visit: &mut impl FnMut(Event<'a>)) {
         | E::Deref(value)
         | E::Comptime(value, _)
         | E::Convert(_, _, value)
-        | E::ConvertedLiteral(_, value, _) => expression(value, visit),
+        | E::ConvertedLiteral(_, value, _, _) => expression(value, visit),
         E::View { data, .. } | E::OwnView { data, .. } => expression(data, visit),
         E::DynamicCall {
             view, arguments, ..

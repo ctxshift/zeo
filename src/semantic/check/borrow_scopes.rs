@@ -225,7 +225,7 @@ impl Checker<'_> {
             | ExpressionKind::Not(inner)
             | ExpressionKind::Unary(_, inner)
             | ExpressionKind::Convert(_, _, inner)
-            | ExpressionKind::ConvertedLiteral(_, inner, _)
+            | ExpressionKind::ConvertedLiteral(_, inner, _, _)
             | ExpressionKind::Comptime(inner, _)
             | ExpressionKind::TestExpect(inner, _)
             | ExpressionKind::Await(inner)
@@ -370,7 +370,9 @@ impl Checker<'_> {
                     self.collect_expression_reads(end, through, false, reads);
                     self.collect_statement_reads(body, through, reads);
                 }
-                Statement::Block(body) => self.collect_statement_reads(body, through, reads),
+                Statement::Block(body) | Statement::Unsafe(body) => {
+                    self.collect_statement_reads(body, through, reads);
+                }
                 Statement::Match { value, arms, .. } => {
                     self.collect_expression_reads(value, through, false, reads);
                     for arm in arms {
@@ -380,7 +382,10 @@ impl Checker<'_> {
                         self.collect_statement_reads(&arm.body, through, reads);
                     }
                 }
-                Statement::Uninitialized(_, _) | Statement::Break(_) | Statement::Continue(_) => {}
+                Statement::Uninitialized(_, _)
+                | Statement::Break(_)
+                | Statement::Continue(_)
+                | Statement::VerificationBarrier(..) => {}
             }
         }
     }

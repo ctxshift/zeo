@@ -139,7 +139,7 @@ impl Types {
             &owner.module
         };
         let key = if instance_args.is_empty() {
-            Key::from_hash(Sha256::digest(format!("record\0{identity}\0{name}").as_bytes()).into())
+            Key::declared(identity, name)
         } else {
             Key::from_hash(
                 Sha256::digest(serde_json::to_vec(&(identity, name, &instance_args)).unwrap())

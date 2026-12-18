@@ -26,3 +26,14 @@ mise run toolchain -- python verification/lean/check.py --zeo target/release/zeo
 On Windows, pass `target/release/zeo.exe`. The check runs the Lean proofs and evaluates the [Lean witnesses](tests/Witnesses.lean). It uses the resulting values and failure categories to check [matching Zeo programs](tests/witnesses.zeo) with runtime checks explicitly enabled. It retains the sources, emitted C, executables and logs under `target/lean-witnesses-*/`.
 
 The comparison covers the hosted native iteration profile. It tests selected boundaries and evaluation orders under that configuration. The model and proofs concern the source semantics defined in the package. Native agreement depends on Zeo's lowering, native toolchain and runtime.
+
+## Check generated models
+
+From the repository root, generate models through the Rust exporter and run them with the same pinned Lean toolchain.
+
+```sh
+mise run test -- --lib verification::tests::generate_comparison_models -- --ignored
+mise run toolchain -- python verification/lean/check.py --zeo target/release/zeo --exported target/lean-export-tests
+```
+
+Use `target/release/zeo.exe` on Windows. The exporter writes models and a provenance manifest under `target/lean-export-tests/`. The comparison checks the generated numeric witnesses against native execution and exercises records, variants, guarded matches, and early return. Its stress program covers twenty guarded literal arms, a hundred nested checked updates, and a thousand straight-line checked updates.

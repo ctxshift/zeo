@@ -239,7 +239,9 @@ impl Checker<'_> {
                     "comptime.eval expects one expression",
                 ));
             }
+            let barrier_base = self.folded_verification_barriers.len();
             let inner = self.expression_with(&arguments[0], expected)?;
+            self.folded_verification_barriers.truncate(barrier_base);
             if !crate::comptime::is_comptime_eval_type(self.types, inner.ty) {
                 return Err(Diagnostic::new(
                     offset,
@@ -836,7 +838,12 @@ impl Checker<'_> {
                     } else {
                         target.ty()
                     },
-                    kind: ExpressionKind::ConvertedLiteral(mode, Box::new(value), error),
+                    kind: ExpressionKind::ConvertedLiteral(
+                        mode,
+                        Box::new(value),
+                        error,
+                        !crate::arithmetic::float::is_literal(&spelling),
+                    ),
                 });
             }
             let value = self.expression(&args[1])?;

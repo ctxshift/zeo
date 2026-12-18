@@ -1,7 +1,8 @@
 //! Statement flow and definite initialization across structured exits.
 use super::{
     Arm, Binding, Checker, Diagnostic, ExprBlock, Expression, ExpressionKind, HashMap, Integer,
-    Loop, Result, ReturnMode, S, Statement, Token, Type, borrow, flow, liveness, places, syntax,
+    Loop, Result, ReturnMode, S, Statement, Token, Type, VerificationBarrier, borrow, flow,
+    liveness, places, syntax,
 };
 use std::collections::BTreeSet;
 
@@ -33,9 +34,11 @@ impl Checker<'_> {
         if let Some(taken) = self.try_eval_comptime_bool(condition)? {
             return Ok(ComptimeCondition::Known(taken));
         }
+        let barrier_base = self.folded_verification_barriers.len();
         let checked = self.condition(condition)?;
         match self.eval_comptime_expr(&checked) {
             ComptimeEval::Known(crate::constants::Data::Bool(taken)) => {
+                self.folded_verification_barriers.truncate(barrier_base);
                 Ok(ComptimeCondition::Known(taken))
             }
             ComptimeEval::Abstract if self.abstract_validation => {
@@ -220,6 +223,7 @@ impl Checker<'_> {
         let boundaries =
             liveness::boundaries(liveness, statements, &after_statements, &loop_frames);
         for (index, statement) in statements.iter().enumerate() {
+            let barrier_base = self.folded_verification_barriers.len();
             self.checking_unreachable = enclosing_unreachable || returns;
             self.live_names.clone_from(&boundaries[index + 1]);
             self.activate_borrows(&boundaries[index]);
@@ -236,6 +240,8 @@ impl Checker<'_> {
                     })
                     .collect::<Vec<_>>()
             });
+            // A diverging operand can erase a dispatch or tail-return directive.
+            let mut erased_directive = None;
             checked.push(match statement {
                 S::Unsafe(body) => {
                     self.unsafe_depth += 1;
@@ -243,7 +249,7 @@ impl Checker<'_> {
                     self.unsafe_depth -= 1;
                     let (body, body_returns) = result?;
                     exits = body_returns;
-                    Statement::Block(body)
+                    Statement::Unsafe(body)
                 }
                 S::Defer { token, error_only, body } => {
                     if *error_only
@@ -256,7 +262,7 @@ impl Checker<'_> {
                         ));
                     }
                     self.register_cleanup(body, *error_only)?;
-                    continue;
+                    Statement::VerificationBarrier(VerificationBarrier::Defer, token.offset)
                 }
                 S::Local {
                     name,
@@ -373,6 +379,7 @@ impl Checker<'_> {
                     self.pending_values.truncate(pending_depth);
                     self.temporary_loans.clear();
                     if checked.diverges() {
+                        erased_directive = Some((VerificationBarrier::TailReturn, token.offset));
                         Statement::Expression(checked)
                     } else {
                         self.check_pending_jump(0, "return")?;
@@ -697,6 +704,9 @@ impl Checker<'_> {
                         self.check_match(*dispatch, value, arms, None, true)?;
                     exits = match_exits;
                     if checked.diverges() {
+                        if *dispatch {
+                            erased_directive = Some((VerificationBarrier::Dispatch, value.token.offset));
+                        }
                         Statement::Expression(checked)
                     } else {
                         Statement::Match {
@@ -718,6 +728,20 @@ impl Checker<'_> {
                     Statement::Expression(checked)
                 }
             });
+            let statement_start = checked.len() - 1;
+            checked.splice(
+                statement_start..statement_start,
+                self.folded_verification_barriers.drain(barrier_base..),
+            );
+            if let Some((directive, offset)) = erased_directive {
+                checked.insert(
+                    checked.len() - 1,
+                    Statement::VerificationBarrier(directive, offset),
+                );
+            }
+            if matches!(statement, S::Defer { .. }) {
+                continue;
+            }
             self.pending_values.truncate(pending_depth);
             self.temporary_loans.clear();
             if let Some(lengths) = ignored_breaks {
@@ -736,19 +760,21 @@ impl Checker<'_> {
         }
         let mut checked_tail = None;
         if let Some(tail) = tail {
+            let barrier_base = self.folded_verification_barriers.len();
             self.checking_unreachable = enclosing_unreachable || returns;
             self.live_names = continuation.clone();
             self.activate_borrows(&after_statements);
-            let checked = self.expression_with(tail, expected)?;
+            let value = self.expression_with(tail, expected)?;
             self.pending_values.truncate(pending_depth);
             self.temporary_loans.clear();
             if !returns {
-                if checked.diverges() {
+                if value.diverges() {
                     exit_state = Some(self.flow.clone());
                     returns = true;
                 }
-                checked_tail = Some(Box::new(checked));
+                checked_tail = Some(Box::new(value));
             }
+            checked.extend(self.folded_verification_barriers.drain(barrier_base..));
         }
         // Unreachable syntax is still checked, but cannot establish facts on a
         // reachable exit (in particular, after break or continue).

@@ -99,6 +99,13 @@ pub enum ReturnMode {
     TailKeepFrame,
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum VerificationBarrier {
+    Defer,
+    Dispatch,
+    TailReturn,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Statement {
     Local(usize, Expression),
@@ -128,6 +135,10 @@ pub enum Statement {
     Continue(Option<usize>),
     Block(Vec<Statement>),
     Expression(Expression),
+    // Native lowering treats this as a lexical block.
+    Unsafe(Vec<Statement>),
+    // Source constructs whose native lowering may erase their identity.
+    VerificationBarrier(VerificationBarrier, usize),
     Match {
         dispatch: bool,
         #[serde(default)]
@@ -138,6 +149,13 @@ pub enum Statement {
 }
 
 impl Statement {
+    /// Verification provenance has no effect in the runtime statement stream.
+    pub(crate) fn runtime_is_empty(statements: &[Self]) -> bool {
+        statements
+            .iter()
+            .all(|statement| matches!(statement, Self::VerificationBarrier(..)))
+    }
+
     /// Include the first statement that cannot fall through, if one exists.
     pub(crate) fn reachable_prefix(statements: &[Self]) -> &[Self] {
         statements
@@ -154,7 +172,7 @@ impl Statement {
     fn exits_sequence(&self) -> bool {
         match self {
             Self::Return { .. } | Self::Break(_) | Self::Continue(_) => true,
-            Self::Block(body) => Self::sequence_exits(body),
+            Self::Block(body) | Self::Unsafe(body) => Self::sequence_exits(body),
             Self::If(_, yes, no) => Self::sequence_exits(yes) && Self::sequence_exits(no),
             Self::Expression(value) => value.diverges(),
             Self::Match { diverges, .. } => *diverges,
@@ -301,7 +319,12 @@ pub enum ExpressionKind {
     Numeric(String, Vec<Expression>),
     TestExpect(Box<Expression>, String),
     Convert(crate::arithmetic::convert::Mode, Number, Box<Expression>),
-    ConvertedLiteral(crate::arithmetic::convert::Mode, Box<Expression>, bool),
+    ConvertedLiteral(
+        crate::arithmetic::convert::Mode,
+        Box<Expression>,
+        bool,
+        bool,
+    ),
     Assign(Box<Expression>, Box<Expression>),
     CompoundAssign(String, Box<Expression>, Box<Expression>),
     Aggregate(Vec<(usize, Expression)>),
@@ -323,6 +346,9 @@ pub enum ExpressionKind {
     If {
         #[serde(default)]
         comptime: bool,
+        // The checker selected the first block at compile time. The second block is synthetic.
+        #[serde(default)]
+        selected: bool,
         condition: Box<Expression>,
         yes: ExprBlock,
         no: ExprBlock,

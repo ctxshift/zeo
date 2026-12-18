@@ -164,7 +164,8 @@ impl Lowerer<'_> {
     fn statements(&mut self, stmts: &[S]) -> Result<(), String> {
         for stmt in S::reachable_prefix(stmts) {
             match stmt {
-                S::Block(stmts) => self.statements(stmts)?,
+                S::Block(stmts) | S::Unsafe(stmts) => self.statements(stmts)?,
+                S::VerificationBarrier(..) => {}
                 S::Return {
                     value,
                     cleanup,
@@ -259,7 +260,7 @@ impl Lowerer<'_> {
                     self.expr(test)?;
                     self.push(I::If(Empty));
                     self.statements(yes)?;
-                    if !no.is_empty() {
+                    if !S::runtime_is_empty(no) {
                         self.push(I::Else);
                         self.statements(no)?;
                     }
@@ -448,11 +449,11 @@ impl Lowerer<'_> {
             E::Convert(mode, target, value) => {
                 self.convert_scalar(*mode, target.ty(), expr.ty, value)?;
             }
-            E::ConvertedLiteral(mode, value, error) if mode.checked() => {
+            E::ConvertedLiteral(mode, value, error, _) if mode.checked() => {
                 let slot = self.snapshot(value)?;
                 self.numeric_option(expr.ty, slot, None, *error)?;
             }
-            E::ConvertedLiteral(mode, value, error) => {
+            E::ConvertedLiteral(mode, value, error, _) => {
                 if *error && *mode == crate::arithmetic::convert::Mode::Assert {
                     self.push(I::Unreachable);
                 }

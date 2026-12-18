@@ -112,7 +112,8 @@ fn statements(program: &Program, body: &[S], pending: &mut Vec<usize>) -> bool {
                 && statements(program, yes, pending)
                 && statements(program, no, pending)
         }
-        S::Block(body) => statements(program, body, pending),
+        S::Block(body) | S::Unsafe(body) => statements(program, body, pending),
+        S::VerificationBarrier(..) => true,
         S::Local(_, value) | S::Expression(value) => expression(program, value, pending),
         _ => false,
     })

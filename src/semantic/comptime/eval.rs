@@ -169,7 +169,7 @@ impl Evaluator<'_> {
                     self.rewrite(end)?;
                     self.rewrite_statements(body)?;
                 }
-                S::Block(body) => self.rewrite_statements(body)?,
+                S::Block(body) | S::Unsafe(body) => self.rewrite_statements(body)?,
                 S::Match { value, arms, .. } => {
                     self.rewrite(value)?;
                     for arm in arms {
@@ -224,7 +224,7 @@ impl Evaluator<'_> {
             | E::Not(inner)
             | E::Unary(_, inner)
             | E::Convert(_, _, inner)
-            | E::ConvertedLiteral(_, inner, _)
+            | E::ConvertedLiteral(_, inner, _, _)
             | E::Repeat(inner, _)
             | E::Field(inner, _)
             | E::Borrow(inner)
@@ -335,7 +335,7 @@ impl Evaluator<'_> {
             E::Variant(tag, inner) if self.program.types.option_parts(expression.ty).is_some() => {
                 self.eval_variant(*tag, inner.as_deref(), locals)?
             }
-            E::ConvertedLiteral(mode, inner, error) => {
+            E::ConvertedLiteral(mode, inner, error, _) => {
                 let value = self.expression(inner, locals)?;
                 if mode.checked() {
                     Value::Option(if *error { None } else { Some(Box::new(value)) })
@@ -663,6 +663,9 @@ impl Evaluator<'_> {
         locals: &mut BTreeMap<usize, Value>,
     ) -> Result<Flow, String> {
         for statement in statements {
+            if matches!(statement, S::VerificationBarrier(..)) {
+                continue;
+            }
             self.tick()?;
             let flow = match statement {
                 S::Local(id, value) => {
@@ -670,7 +673,7 @@ impl Evaluator<'_> {
                     locals.insert(*id, value);
                     Flow::Next
                 }
-                S::Uninitialized(_, _) => Flow::Next,
+                S::Uninitialized(_, _) | S::VerificationBarrier(..) => Flow::Next,
                 S::Expression(value) => {
                     self.expression(value, locals)?;
                     Flow::Next
@@ -745,7 +748,7 @@ impl Evaluator<'_> {
                     }
                     result
                 }
-                S::Block(body) => self.statements(body, locals)?,
+                S::Block(body) | S::Unsafe(body) => self.statements(body, locals)?,
                 S::Break(None) => Flow::Break,
                 S::Continue(None) => Flow::Continue,
                 S::Break(Some(_)) | S::Continue(Some(_)) => {

@@ -104,7 +104,7 @@ pub fn evaluate(
 fn statements_contain_comptime(statements: &[S]) -> bool {
     statements.iter().any(|statement| match statement {
         S::Local(_, value) | S::Expression(value) => expression_contains_comptime(value),
-        S::Uninitialized(_, _) | S::Break(_) | S::Continue(_) => false,
+        S::Uninitialized(_, _) | S::Break(_) | S::Continue(_) | S::VerificationBarrier(..) => false,
         S::Return { value, cleanup, .. } => {
             value.as_ref().is_some_and(expression_contains_comptime)
                 || statements_contain_comptime(&cleanup.normal)
@@ -125,7 +125,7 @@ fn statements_contain_comptime(statements: &[S]) -> bool {
                 || expression_contains_comptime(end)
                 || statements_contain_comptime(body)
         }
-        S::Block(body) => statements_contain_comptime(body),
+        S::Block(body) | S::Unsafe(body) => statements_contain_comptime(body),
         S::Match { value, arms, .. } => {
             expression_contains_comptime(value)
                 || arms.iter().any(|arm| {
@@ -146,7 +146,7 @@ fn expression_contains_comptime(value: &Expression) -> bool {
         | E::Not(value)
         | E::Unary(_, value)
         | E::Convert(_, _, value)
-        | E::ConvertedLiteral(_, value, _)
+        | E::ConvertedLiteral(_, value, _, _)
         | E::Repeat(value, _)
         | E::Field(value, _)
         | E::Borrow(value)

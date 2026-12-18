@@ -1154,7 +1154,7 @@ pub(super) fn collect_statements(
                 collect_expression(end, calls, features);
                 collect_statements(body, calls, features);
             }
-            S::Block(body) => collect_statements(body, calls, features),
+            S::Block(body) | S::Unsafe(body) => collect_statements(body, calls, features),
             S::Match { value, arms, .. } => {
                 collect_expression(value, calls, features);
                 for arm in arms {
@@ -1398,7 +1398,7 @@ fn collect_expression(
                 collect_expression(arg, calls, features);
             }
         }
-        E::Convert(_, _, value) | E::ConvertedLiteral(_, value, _) => {
+        E::Convert(_, _, value) | E::ConvertedLiteral(_, value, _, _) => {
             features.conversions = true;
             collect_expression(value, calls, features);
         }
@@ -1473,7 +1473,7 @@ fn is_inline_eligible(program: &Program, id: usize) -> bool {
     function.inline
         && function.boundary.is_none()
         && function.task.is_none()
-        && !function.body.is_empty()
+        && !S::runtime_is_empty(&function.body)
         && !program.statics.iter().any(|value| value.initializer == id)
 }
 
@@ -1486,7 +1486,7 @@ fn collect_direct_inline_statements(
             S::Local(_, value) | S::Expression(value) => {
                 collect_direct_inline_expression(value, calls);
             }
-            S::Uninitialized(_, _) | S::Break(_) | S::Continue(_) => {}
+            S::Uninitialized(..) | S::Break(_) | S::Continue(_) | S::VerificationBarrier(..) => {}
             S::Return {
                 value,
                 cleanup,
@@ -1533,7 +1533,7 @@ fn collect_direct_inline_statements(
                 collect_direct_inline_expression(end, calls);
                 collect_direct_inline_statements(body, calls);
             }
-            S::Block(body) => collect_direct_inline_statements(body, calls),
+            S::Block(body) | S::Unsafe(body) => collect_direct_inline_statements(body, calls),
             S::Match { value, arms, .. } => {
                 collect_direct_inline_expression(value, calls);
                 for arm in arms {
@@ -1611,7 +1611,7 @@ fn collect_direct_inline_expression(
         | E::Unary(_, value)
         | E::TestExpect(value, _)
         | E::Convert(_, _, value)
-        | E::ConvertedLiteral(_, value, _)
+        | E::ConvertedLiteral(_, value, _, _)
         | E::Repeat(value, _)
         | E::Field(value, _)
         | E::Borrow(value)
@@ -1803,9 +1803,13 @@ fn hash_statements(
     type_digests: &std::collections::HashMap<crate::aggregate::Key, String>,
     statements: &[S],
 ) {
-    let _ = hasher.feed(&statements.len());
-    for statement in statements {
+    let runtime = statements
+        .iter()
+        .filter(|s| !matches!(s, S::VerificationBarrier(..)));
+    let _ = hasher.feed(&runtime.clone().count());
+    for statement in runtime {
         match statement {
+            S::VerificationBarrier(..) => {}
             S::Local(id, value) => {
                 hasher.update(&[0]);
                 let _ = hasher.feed(id);
@@ -1869,7 +1873,7 @@ fn hash_statements(
                 hasher.update(&[7]);
                 let _ = hasher.feed(label);
             }
-            S::Block(body) => {
+            S::Block(body) | S::Unsafe(body) => {
                 hasher.update(&[8]);
                 hash_statements(hasher, program, type_digests, body);
             }
@@ -2173,7 +2177,7 @@ fn hash_expression(
             let _ = hasher.feed(&(mode, num));
             hash_expression(hasher, program, type_digests, value);
         }
-        E::ConvertedLiteral(mode, value, flag) => {
+        E::ConvertedLiteral(mode, value, flag, _) => {
             hasher.update(&[35]);
             let _ = hasher.feed(&(mode, flag));
             hash_expression(hasher, program, type_digests, value);

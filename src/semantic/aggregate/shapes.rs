@@ -8,6 +8,10 @@ use std::fmt::Write as _;
 pub struct Key([u8; 32]);
 
 impl Key {
+    pub(crate) fn declared(identity: &str, name: &str) -> Self {
+        Self(Sha256::digest(format!("record\0{identity}\0{name}").as_bytes()).into())
+    }
+
     pub fn c_name(self) -> String {
         let mut name = String::with_capacity(9 + self.0.len() * 2);
         name.push_str("zeo_type_");

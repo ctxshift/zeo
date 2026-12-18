@@ -145,6 +145,7 @@ struct Checker<'a> {
     deferred_loan_start: Option<usize>,
     pending_values: Vec<(Type, usize)>,
     checking_unreachable: bool,
+    folded_verification_barriers: Vec<Statement>,
     unsafe_depth: usize,
     deferred_moves: Vec<ownership::Move>,
     lifetimes: lifetimes::Contract,

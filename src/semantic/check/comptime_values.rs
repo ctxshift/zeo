@@ -1,5 +1,7 @@
 //! Evaluate checked scalar expressions that must be known before lowering.
-use super::{Checker, Diagnostic, Expression, ExpressionKind as E, Result, Type, syntax};
+use super::{
+    Checker, Diagnostic, Expression, ExpressionKind as E, Result, Statement, Type, syntax,
+};
 use crate::constants::Data;
 use num_bigint::BigInt;
 
@@ -55,8 +57,8 @@ impl Checker<'_> {
                 no,
                 ..
             } if self.abstract_validation
-                && yes.statements.is_empty()
-                && no.statements.is_empty()
+                && Statement::runtime_is_empty(&yes.statements)
+                && Statement::runtime_is_empty(&no.statements)
                 && yes.cleanup.is_empty()
                 && no.cleanup.is_empty()
                 && matches!(self.eval_comptime_expr(condition), Abstract)

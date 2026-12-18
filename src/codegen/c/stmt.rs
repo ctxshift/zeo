@@ -48,6 +48,9 @@ fn jump_table_index_expr(value_ty: Type, subject: &str, min: i128) -> String {
 
 fn count_threadable_stmts(stmts: &[S], total: &mut usize) -> bool {
     for stmt in stmts {
+        if matches!(stmt, S::VerificationBarrier(..)) {
+            continue;
+        }
         *total += 1;
         if *total > 16 {
             return false;
@@ -58,7 +61,7 @@ fn count_threadable_stmts(stmts: &[S], total: &mut usize) -> bool {
                     return false;
                 }
             }
-            S::Block(inner) => {
+            S::Block(inner) | S::Unsafe(inner) => {
                 if !count_threadable_stmts(inner, total) {
                     return false;
                 }
@@ -66,7 +69,11 @@ fn count_threadable_stmts(stmts: &[S], total: &mut usize) -> bool {
             S::While { .. } | S::For { .. } | S::Match { .. } | S::Break(_) | S::Continue(_) => {
                 return false;
             }
-            S::Local(_, _) | S::Uninitialized(_, _) | S::Return { .. } | S::Expression(_) => {}
+            S::Local(_, _)
+            | S::Uninitialized(_, _)
+            | S::Return { .. }
+            | S::Expression(_)
+            | S::VerificationBarrier(..) => {}
         }
     }
     true
@@ -210,6 +217,7 @@ impl<'a> Emitter<'a> {
     pub(super) fn statements(&mut self, statements: &[S]) {
         for statement in S::reachable_prefix(statements) {
             match statement {
+                S::VerificationBarrier(..) => {}
                 S::Local(id, value) => {
                     let expression = self.expression(value);
                     self.local(*id, value.ty, Some(&expression));
@@ -415,7 +423,7 @@ impl<'a> Emitter<'a> {
                         self.line(&format!("goto zeo_continue_{id};"));
                     }
                 }
-                S::Block(body) => {
+                S::Block(body) | S::Unsafe(body) => {
                     self.line("{");
                     self.statements(body);
                     self.line("}");

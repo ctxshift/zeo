@@ -1551,7 +1551,7 @@ fn statements(
                 expression(value, comptime, program, observe_type, out, visit);
             }
             S::Uninitialized(_, ty) => observe_type(*ty, out),
-            S::Break(_) | S::Continue(_) => {}
+            S::Break(_) | S::Continue(_) | S::VerificationBarrier(..) => {}
             S::Return { value, cleanup, .. } => {
                 if let Some(value) = value {
                     expression(value, comptime, program, observe_type, out, visit);
@@ -1577,7 +1577,9 @@ fn statements(
                 expression(end, comptime, program, observe_type, out, visit);
                 statements(body, comptime, program, observe_type, out, visit);
             }
-            S::Block(body) => statements(body, comptime, program, observe_type, out, visit),
+            S::Block(body) | S::Unsafe(body) => {
+                statements(body, comptime, program, observe_type, out, visit);
+            }
             S::Match { value, arms, .. } => {
                 expression(value, comptime, program, observe_type, out, visit);
                 for arm in arms {
@@ -1675,7 +1677,7 @@ fn expression(
         | E::Not(value)
         | E::Unary(_, value)
         | E::Convert(_, _, value)
-        | E::ConvertedLiteral(_, value, _)
+        | E::ConvertedLiteral(_, value, _, _)
         | E::Repeat(value, _)
         | E::Field(value, _)
         | E::Borrow(value)
@@ -1832,6 +1834,11 @@ fn remap_and_rebase_statements(
 ) -> bool {
     for statement in body {
         match statement {
+            S::VerificationBarrier(_, offset) => {
+                if !shift_offset(offset, delta) {
+                    return false;
+                }
+            }
             S::Local(_, value) | S::Expression(value) => {
                 if !remap_and_rebase_expression(
                     value,
@@ -1939,7 +1946,7 @@ fn remap_and_rebase_statements(
                     return false;
                 }
             }
-            S::Block(body) => {
+            S::Block(body) | S::Unsafe(body) => {
                 if !remap_and_rebase_statements(
                     body,
                     previous_types,
@@ -2153,7 +2160,7 @@ fn remap_and_rebase_expression(
         | E::Not(inner)
         | E::Unary(_, inner)
         | E::Convert(_, _, inner)
-        | E::ConvertedLiteral(_, inner, _)
+        | E::ConvertedLiteral(_, inner, _, _)
         | E::Repeat(inner, _)
         | E::Field(inner, _)
         | E::Borrow(inner)

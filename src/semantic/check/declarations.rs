@@ -438,6 +438,7 @@ pub(super) fn check_expanded_collect(
                 deferred_loan_start: None,
                 pending_values: Vec::new(),
                 checking_unreachable: false,
+                folded_verification_barriers: Vec::new(),
                 unsafe_depth: 0,
                 deferred_moves: Vec::new(),
                 lifetimes: signature.lifetimes.clone(),
