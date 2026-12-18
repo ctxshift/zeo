@@ -1158,6 +1158,236 @@ fn reuses_editable_c_sources_across_checkouts_with_apple_debug_info() {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
+fn reuses_editable_common_source_with_apple_sdk_headers() {
+    let work = Workspace::new("zeo-native-sdk-checkouts");
+    for checkout in ["first", "second-checkout"] {
+        write_apple_sdk_checkout(
+            &work,
+            checkout,
+            "common-sources = ['src/native/Host.c']",
+            "[c]\ninclude-dirs = ['src/native']",
+            (
+                "Host.c",
+                "#include \"host.h\"\n#include <stdio.h>\nint val(void) { return VALUE + 0; }\n",
+            ),
+        );
+        work.write_file(
+            format!("{checkout}/src/native/host.h"),
+            "#define VALUE 42\n",
+        );
+    }
+    let build = |checkout, cache| build_editable_native_checkout(&work, checkout, cache, true);
+    let (cold, code, stderr) = build("first", "cache");
+    assert_eq!(code, Some(42), "{stderr}");
+    assert_eq!(cold["native_source_objects_compiled"], 1, "{stderr}");
+    std::fs::rename(work.join("first"), work.join("moved")).unwrap();
+    let check = |expected, hits, misses, links| {
+        let (counts, code, stderr) = build("second-checkout", "cache");
+        assert_eq!(code, Some(expected), "{stderr}");
+        assert_eq!(
+            counts["native_source_objects_reused"].as_u64().unwrap_or(0),
+            hits,
+            "{stderr}"
+        );
+        assert_eq!(
+            counts["native_source_objects_compiled"]
+                .as_u64()
+                .unwrap_or(0),
+            misses,
+            "{stderr}"
+        );
+        assert_eq!(counts["links"].as_u64().unwrap_or(0), links, "{stderr}");
+        counts
+    };
+    assert_eq!(check(42, 1, 0, 0)["reused_links"], 1);
+
+    let edit = |name: &str, from, to| {
+        let path = work.join("second-checkout/src/native").join(name);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let new = text.replace(from, to);
+        assert_ne!(text, new);
+        assert_eq!(text.len(), new.len());
+        let modified = path.metadata().unwrap().modified().unwrap();
+        std::fs::write(&path, new).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
+    };
+    edit("host.h", "42", "43");
+    check(43, 0, 1, 1);
+    edit("Host.c", "+ 0", "+ 1");
+    check(44, 0, 1, 1);
+    check(44, 1, 0, 0);
+    assert_eq!(build("second-checkout", "clean").1, Some(44));
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn revalidates_apple_sdk_lookups_in_relocated_c_include_roots() {
+    let work = Workspace::new("zeo-native-sdk-shadow");
+    for checkout in ["first", "second", "third"] {
+        write_apple_sdk_checkout(
+            &work,
+            checkout,
+            "",
+            "[c]\nsources = ['src/native/host.c']\ninclude-dirs = ['early', 'late']",
+            (
+                "host.c",
+                "#include <host.h>\n#include <stdio.h>\nint val(void) { return VALUE; }\n",
+            ),
+        );
+        std::fs::create_dir(work.join(checkout).join("early")).unwrap();
+        work.write_file(format!("{checkout}/late/host.h"), "#define VALUE 42\n");
+    }
+    let build = |checkout, cache| build_editable_native_checkout(&work, checkout, cache, true);
+    assert_eq!(build("first", "cache").1, Some(42));
+    std::fs::rename(work.join("first"), work.join("moved")).unwrap();
+    let (warm, code, stderr) = build("second", "cache");
+    assert_eq!(code, Some(42), "{stderr}");
+    assert_eq!(warm["native_source_objects_reused"], 1, "{stderr}");
+    assert_eq!(warm["reused_links"], 1, "{stderr}");
+
+    // These directories are outside source-root, so package path membership
+    // cannot detect the new earlier lookup or the missing selected header.
+    work.write_file("third/early/host.h", "#define VALUE 43\n");
+    let (shadow, code, stderr) = build("third", "cache");
+    assert_eq!(code, Some(43), "{stderr}");
+    assert_eq!(shadow["native_source_objects_compiled"], 1, "{stderr}");
+    assert_eq!(build("third", "clean").1, code);
+    std::fs::remove_file(work.join("third/early/host.h")).unwrap();
+    let (unshadowed, code, stderr) = build("third", "cache");
+    assert_eq!(code, Some(42), "{stderr}");
+    assert_eq!(unshadowed["native_source_objects_compiled"], 1, "{stderr}");
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn preserves_apple_sdk_source_paths_in_file_macros() {
+    let work = Workspace::new("zeo-native-sdk-file-macros");
+    for (name, expression) in [
+        ("file", "sizeof(__FILE__)"),
+        ("base", "sizeof(__BASE_FILE__)"),
+        ("builtin", "__builtin_strlen(__builtin_FILE()) + 1"),
+    ] {
+        let first = format!("{name}/first");
+        let second = format!("{name}/longer-second");
+        for checkout in [&first, &second] {
+            write_apple_sdk_checkout(
+                &work,
+                checkout,
+                "common-sources = ['src/native/Host.c']",
+                "",
+                (
+                    "Host.c",
+                    &format!(
+                        "#include <stdio.h>\nint val(void) {{ return ({expression}) % 200; }}\n"
+                    ),
+                ),
+            );
+        }
+        let build = |checkout, cache| build_editable_native_checkout(&work, checkout, cache, true);
+        let (_, first_code, _) = build(&first, "cache");
+        let (counts, second_code, stderr) = build(&second, "cache");
+        assert_ne!(first_code, second_code, "{stderr}");
+        assert_eq!(counts["native_source_objects_compiled"], 1, "{stderr}");
+        assert_eq!(build(&second, "clean").1, second_code);
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn keeps_apple_sdk_preprocessor_fallback_checkout_specific() {
+    let work = Workspace::new("zeo-native-sdk-preprocessor");
+    for checkout in ["first", "second"] {
+        write_apple_sdk_checkout(
+            &work,
+            checkout,
+            "common-sources = ['src/native/host.c']",
+            "",
+            (
+                "host.c",
+                "#define HEADER <stdio.h>\n#include HEADER\nint val(void) { return 42; }\n",
+            ),
+        );
+    }
+    let build = |checkout| build_editable_native_checkout(&work, checkout, "cache", true);
+    let (cold, code, stderr) = build("first");
+    assert_eq!(code, Some(42), "{stderr}");
+    assert_eq!(cold["native_source_objects_compiled"], 1, "{stderr}");
+    std::fs::rename(work.join("first"), work.join("moved")).unwrap();
+    let (relocated, code, stderr) = build("second");
+    assert_eq!(code, Some(42), "{stderr}");
+    assert_eq!(relocated["native_source_objects_compiled"], 1, "{stderr}");
+    let (warm, code, stderr) = build("second");
+    assert_eq!(code, Some(42), "{stderr}");
+    assert_eq!(warm["native_source_objects_reused"], 1, "{stderr}");
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn keeps_apple_sdk_objects_with_custom_assembler_headers_checkout_specific() {
+    let work = Workspace::new("zeo-native-sdk-assembler");
+    work.write_file(
+        "headers/host.h",
+        "#include <stdio.h>\n\
+         extern const unsigned char selected[];\n\
+         __asm__(\".data\\n.globl _selected\\n_selected:\\n.incbin \\\"asset.bin\\\"\\n.text\");\n",
+    );
+    for (checkout, asset) in [("first", "*"), ("second", "+")] {
+        write_apple_sdk_checkout(
+            &work,
+            checkout,
+            "common-sources = ['src/native/host.c']",
+            "",
+            (
+                "host.c",
+                "#include <host.h>\nint val(void) { return selected[0]; }\n",
+            ),
+        );
+        work.write_file(format!("{checkout}/src/native/asset.bin"), asset);
+    }
+    let build = |checkout, cache| {
+        build_editable_native_checkout_with(&work, checkout, cache, true, |command| {
+            command.env("CPATH", work.join("headers"));
+        })
+    };
+    assert_eq!(build("first", "cache").1, Some(42));
+    std::fs::rename(work.join("first"), work.join("moved")).unwrap();
+    let (counts, code, stderr) = build("second", "cache");
+    assert_eq!(code, Some(43), "{stderr}");
+    assert_eq!(counts["native_source_objects_compiled"], 1, "{stderr}");
+    assert_eq!(build("second", "clean").1, code);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn write_apple_sdk_checkout(
+    work: &Workspace,
+    checkout: &str,
+    common_sources: &str,
+    c_options: &str,
+    (filename, c_source): (&str, &str),
+) {
+    work.write_file(
+        format!("{checkout}/package.toml"),
+        &format!(
+            "manifest-version = 1\n{common_sources}\n\
+             [package]\nname = 'p7'\nversion = '0.1.0'\nsource-root = 'src'\n\
+             {c_options}\n[targets.app]\nkind = 'executable'\nroot-module = 'app'\n"
+        ),
+    );
+    work.write_file(
+        format!("{checkout}/src/app/main.zeo"),
+        "extern C fn val() -> i32; fn main() -> i32 { unsafe { return val(); } }",
+    );
+    work.write_file(format!("{checkout}/src/native/{filename}"), c_source);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
 fn relinks_external_debug_object_after_timestamp_change_in_no_debug_build() {
     let work = Workspace::new("zeo-external-debug-object");
     work.write_file("answer.c", "int answer(void) { return 42; }\n");
@@ -1231,7 +1461,7 @@ fn editable_c_sources_across_checkouts(debug_info: bool, from_checkout: bool) {
     let answer = "src/native/answer.h";
     let bonus = "src/native/bonus.c";
     let mut manifest = String::from(
-        "manifest-version = 1\ncommon-sources = ['src/native/answer.c']\n\
+        "manifest-version = 1\ncommon-sources = ['src/native/Answer.c']\n\
          [package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n\
          [c]\nsources = ['src/native/bonus.c']\ninclude-dirs = ['src/include']\n\
          [targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
@@ -1247,7 +1477,7 @@ fn editable_c_sources_across_checkouts(debug_info: bool, from_checkout: bool) {
              fn main() -> i32 { unsafe { return answer() + bonus(); } }\n",
         );
         work.write_file(
-            format!("{checkout}/src/native/answer.c"),
+            format!("{checkout}/src/native/Answer.c"),
             "#include \"answer.h\"\nint answer(void) { return ANSWER; }\n",
         );
         work.write_file(format!("{checkout}/{answer}"), "#define ANSWER 40\n");
@@ -1405,6 +1635,16 @@ fn build_editable_native_checkout(
     cache: &str,
     from_checkout: bool,
 ) -> (serde_json::Value, Option<i32>, String) {
+    build_editable_native_checkout_with(work, checkout, cache, from_checkout, |_| {})
+}
+
+fn build_editable_native_checkout_with(
+    work: &Workspace,
+    checkout: &str,
+    cache: &str,
+    from_checkout: bool,
+    prepare: impl FnOnce(&mut Command),
+) -> (serde_json::Value, Option<i32>, String) {
     let package = work.join(checkout);
     let output = package.join(format!("app{}", std::env::consts::EXE_SUFFIX));
     let (cwd, manifest, shared) = if from_checkout {
@@ -1432,6 +1672,7 @@ fn build_editable_native_checkout(
             command.env("DEVELOPER_DIR", developer);
         }
     }
+    prepare(&mut command);
     let build = command
         .current_dir(cwd)
         .arg("build")

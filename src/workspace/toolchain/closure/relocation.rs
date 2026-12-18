@@ -50,31 +50,64 @@ impl DependencyClosure {
         })
     }
 
-    pub(crate) fn supports_source_relocation(
+    pub(crate) fn portable_source(
         &self,
         root: &NativeSourceRoot,
         base: &ToolchainContext,
         context: &ToolchainContext,
-    ) -> bool {
-        self.recipe == context.compile_recipe
-            && self.relocate_source(root, root, base, context).is_some()
-            // A case-folded include in the old checkout may resolve
-            // differently on a case-sensitive checkout.
-            && self.files.iter().all(|file| {
-                relative_to(&root.0, &file.target)
-                    .is_none_or(|(suffix, _)| is_unambiguous_include_path(suffix))
-            })
-            && self
-                .files
-                .iter()
-                .chain(self.compile_proof.iter().map(proof_source))
-                .all(|file| {
-                    std::fs::read(&file.path).is_ok_and(|bytes| {
-                        crate::fingerprint::bytes(&bytes) == file.digest
-                            && (base.is_apple_sdk_settings(file, &bytes)
-                                || super::include_scan::supports_relocation(&bytes))
-                    })
-                })
+        installed_apple_header: &impl Fn(&Path, &Path) -> bool,
+    ) -> Option<Self> {
+        if self.recipe != context.compile_recipe {
+            return None;
+        }
+        // Header names must resolve on either filesystem, including when the
+        // original lookup folded case. The manifest names the source directly.
+        if self.files.iter().any(|header| {
+            relative_to(&root.0, &header.target)
+                .is_some_and(|(suffix, _)| !is_unambiguous_include_path(suffix))
+        }) {
+            return None;
+        }
+        let mut portable = self.clone();
+        let apple = matches!(self.compile_proof, Some(CompileProof::Apple { .. }));
+        let mut scans = Vec::new();
+        for file in self
+            .files
+            .iter()
+            .chain(self.compile_proof.iter().map(proof_source))
+        {
+            let local = relative_to(&root.0, &file.target);
+            let bytes = std::fs::read(&file.path).ok()?;
+            if crate::fingerprint::bytes(&bytes) != file.digest {
+                return None;
+            }
+            if base.is_apple_sdk_settings(file, &bytes) {
+                continue;
+            }
+            // Darwin's installed headers require the Apple lexer for SDK
+            // macros and declarations. Other headers can use extensions
+            // such as inline assembly to read files omitted from a depfile.
+            let apple_system_header =
+                apple && local.is_none() && installed_apple_header(&file.path, &file.target);
+            if !apple_system_header && !super::include_scan::supports_relocation(&bytes) {
+                return None;
+            }
+            if apple {
+                scans.push(super::include_scan::analyze_dependency_bytes(&bytes, true));
+            }
+        }
+        if let Some(CompileProof::Apple {
+            source, topology, ..
+        }) = portable.compile_proof.as_mut()
+        {
+            if super::include_scan::apple_closure_has_path_sensitive_uses(
+                &scans.iter().collect::<Vec<_>>(),
+            ) {
+                return None;
+            }
+            topology.make_portable(&context.include_roots, source, &root.0)?;
+        }
+        portable.relocate_source(root, root, base, context)
     }
 
     pub(crate) fn relocate_source(
@@ -124,7 +157,15 @@ impl DependencyClosure {
         let (source, dir) = match relocated.compile_proof.as_mut()? {
             CompileProof::Static { source, source_dir }
             | CompileProof::Depfile { source, source_dir } => (source, source_dir),
-            CompileProof::Apple { .. } | CompileProof::Preprocessor(_) => return None,
+            CompileProof::Apple {
+                source,
+                source_dir,
+                topology,
+            } => {
+                topology.relocate(from, to, relocate)?;
+                (source, source_dir)
+            }
+            CompileProof::Preprocessor(_) => return None,
         };
         relative_to(from, &source.path)?;
         relocate_pair(&mut source.path, &mut source.target)?;
@@ -147,7 +188,7 @@ impl DependencyClosure {
     }
 }
 
-fn relative_to<'a>(root: &PathIdentity, path: &'a Path) -> Option<(&'a Path, bool)> {
+pub(super) fn relative_to<'a>(root: &PathIdentity, path: &'a Path) -> Option<(&'a Path, bool)> {
     if let Some(suffix) = strip_root(path, &root.path) {
         is_relative(suffix).then_some((suffix, false))
     } else {

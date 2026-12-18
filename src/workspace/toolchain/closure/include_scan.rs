@@ -647,10 +647,14 @@ pub(super) fn analyze_dependency_file(
     apple: bool,
 ) -> Result<FileStaticAnalysis, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let Ok(text) = String::from_utf8(bytes) else {
-        return Ok(FileStaticAnalysis::Dynamic);
+    Ok(analyze_dependency_bytes(&bytes, apple))
+}
+
+pub(super) fn analyze_dependency_bytes(bytes: &[u8], apple: bool) -> FileStaticAnalysis {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return FileStaticAnalysis::Dynamic;
     };
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let bytes = text.as_bytes();
     if contains_trigraph(bytes)
         || has_bare_carriage_return(bytes)
@@ -661,10 +665,10 @@ pub(super) fn analyze_dependency_file(
                         && matches!(pair[1], b' ' | b'\t' | 0x0b | 0x0c | b'u' | b'U' | b'N')
                 })))
     {
-        return Ok(FileStaticAnalysis::Dynamic);
+        return FileStaticAnalysis::Dynamic;
     }
     let spliced = join_line_splices(text);
-    Ok(analyze_spliced(spliced.as_bytes(), false, apple))
+    analyze_spliced(spliced.as_bytes(), false, apple)
 }
 
 pub(super) fn supports_relocation(bytes: &[u8]) -> bool {
@@ -2093,6 +2097,21 @@ pub(super) fn closure_has_tainted_uses(
 
 pub(super) fn apple_closure_has_tainted_uses(analyses: &[&FileStaticAnalysis]) -> bool {
     has_tainted_uses(analyses, false, &["__DATE__", "__TIME__", "__has_embed"])
+}
+
+pub(super) fn apple_closure_has_path_sensitive_uses(analyses: &[&FileStaticAnalysis]) -> bool {
+    has_tainted_uses(
+        analyses,
+        false,
+        &[
+            "__FILE__",
+            "__FILE_NAME__",
+            "__BASE_FILE__",
+            "__builtin_FILE",
+            "__builtin_FILE_NAME",
+            "__builtin_source_location",
+        ],
+    )
 }
 
 fn has_tainted_uses<'a>(

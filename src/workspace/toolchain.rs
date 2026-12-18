@@ -232,6 +232,26 @@ impl Toolchain {
         context
     }
 
+    pub(crate) fn installed_apple_header_filter(&self) -> impl Fn(&Path, &Path) -> bool + use<> {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            let installed = self
+                .apple
+                .as_deref()
+                .and_then(apple::AppleProbe::installed_headers);
+            move |path, target| {
+                installed
+                    .as_ref()
+                    .is_some_and(|headers| headers.contains(path, target))
+            }
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            let _ = self;
+            |_, _| false
+        }
+    }
+
     pub(crate) fn generated_source_context(&self, context: ToolchainContext) -> ToolchainContext {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         if let Some(apple) = &self.apple

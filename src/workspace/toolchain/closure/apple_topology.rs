@@ -18,6 +18,8 @@ pub(super) struct AppleTopology {
     lookups: Lookups,
     digest: String,
     source_file: FileId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    editable_root: Option<PathIdentity>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -27,7 +29,12 @@ struct FileId(u64, u64, u32);
 enum Entry {
     Missing,
     Directory,
-    File { target: PathBuf, id: FileId },
+    File {
+        target: PathBuf,
+        id: FileId,
+        #[serde(skip)]
+        links: u64,
+    },
 }
 
 #[derive(Default)]
@@ -102,7 +109,7 @@ pub(super) fn capture(
     };
     let mut found = BTreeSet::new();
     for path in lookups.candidates(roots) {
-        if let Some(Entry::File { target, id }) = snapshot.entry(&path) {
+        if let Some(Entry::File { target, id, .. }) = snapshot.entry(&path) {
             if *id == source_file || Some(*id) == sdk_file {
                 return Ok(None);
             }
@@ -116,7 +123,44 @@ pub(super) fn capture(
         lookups,
         digest,
         source_file,
+        editable_root: None,
     }))
+}
+
+impl AppleTopology {
+    pub(super) fn make_portable(
+        &mut self,
+        roots: &[PathIdentity],
+        source: &FileDependency,
+        root: &PathIdentity,
+    ) -> Option<()> {
+        let mut snapshot = TopologySnapshot::default();
+        if self.editable_root.is_some() || !snapshot.validates(roots, source, self) {
+            return None;
+        }
+        self.digest = snapshot.portable_digest(roots, source, &self.lookups, root)?;
+        self.editable_root = Some(root.clone());
+        Some(())
+    }
+
+    pub(super) fn relocate(
+        &mut self,
+        from: &PathIdentity,
+        to: &PathIdentity,
+        relocate: impl Fn(&Path) -> Option<PathBuf>,
+    ) -> Option<()> {
+        if self.editable_root.as_ref()? != from {
+            return None;
+        }
+        self.lookups.quoted = self
+            .lookups
+            .quoted
+            .iter()
+            .map(|path| relocate(path))
+            .collect::<Option<_>>()?;
+        self.editable_root = Some(to.clone());
+        Some(())
+    }
 }
 
 fn add_lookups(lookups: &mut Lookups, data: &StaticAnalysisData, file: &FileDependency) {
@@ -182,7 +226,7 @@ impl TopologySnapshot {
         let mut directories = BTreeMap::new();
         for path in lookups.candidates(roots) {
             let entry = self.entry(&path)?;
-            if let Entry::File { target, id } = entry {
+            if let Entry::File { target, id, .. } = entry {
                 // Clang can omit later aliases of an opened file from a depfile.
                 // A different parent would introduce quoted lookups we didn't scan.
                 let parent = target.parent()?;
@@ -198,12 +242,91 @@ impl TopologySnapshot {
         Some(crate::fingerprint::bytes(&bytes))
     }
 
+    fn portable_digest(
+        &mut self,
+        roots: &[PathIdentity],
+        source: &FileDependency,
+        lookups: &Lookups,
+        root: &PathIdentity,
+    ) -> Option<String> {
+        let key = |path: &Path| {
+            super::relocation::relative_to(root, path)
+                .map_or_else(|| path.to_path_buf(), |(suffix, _)| suffix.to_path_buf())
+        };
+        let mut bytes = Vec::new();
+        serde_json::to_writer(&mut bytes, &("apple-editable-topology-v1", roots.len())).ok()?;
+        for include in roots {
+            let path = key(&include.path);
+            let target = key(&include.target);
+            if (!path.is_absolute() || !target.is_absolute())
+                && (path != target || exec::identity(&include.path).ok().as_ref() != Some(include))
+            {
+                return None;
+            }
+            serde_json::to_writer(&mut bytes, &(path, target)).ok()?;
+        }
+        for bundle in lookups.frameworks(roots) {
+            if !matches!(self.entry(&bundle)?, Entry::Missing) {
+                return None;
+            }
+        }
+        let Entry::File {
+            id: source_id,
+            links: 1,
+            ..
+        } = *self.entry(&source.path)?
+        else {
+            return None;
+        };
+        // Keep the ordering independent of where the checkout sorts among SDK
+        // roots. Local files may have new inodes, but may never introduce aliases.
+        let candidates = lookups
+            .candidates(roots)
+            .map(|path| (key(&path), path))
+            .collect::<BTreeSet<_>>();
+        let mut directories = BTreeMap::new();
+        for (key, path) in candidates {
+            let entry = self.entry(&path)?;
+            if let Entry::File { target, id, links } = entry {
+                let parent = target.parent()?;
+                if *id == source_id
+                    || directories
+                        .insert(*id, parent.to_path_buf())
+                        .is_some_and(|previous| previous != parent)
+                {
+                    return None;
+                }
+                if !key.is_absolute() {
+                    if *links != 1
+                        || target != &root.target.join(&key)
+                        || !super::relocation::is_unambiguous_include_path(&key)
+                    {
+                        return None;
+                    }
+                    serde_json::to_writer(&mut bytes, &(&key, "local-file", id.2)).ok()?;
+                    continue;
+                }
+                if super::relocation::relative_to(root, target).is_some() {
+                    return None;
+                }
+            }
+            serde_json::to_writer(&mut bytes, &(&key, entry)).ok()?;
+        }
+        Some(crate::fingerprint::bytes(&bytes))
+    }
+
     pub(super) fn validates(
         &mut self,
         roots: &[PathIdentity],
         source: &FileDependency,
         proof: &AppleTopology,
     ) -> bool {
+        if let Some(root) = &proof.editable_root {
+            return self
+                .portable_digest(roots, source, &proof.lookups, root)
+                .as_ref()
+                == Some(&proof.digest);
+        }
         matches!(
             self.entry(&source.path),
             Some(Entry::File { id, .. }) if *id == proof.source_file
@@ -224,6 +347,7 @@ fn read_entry(path: &Path) -> Option<Entry> {
             Some(Entry::File {
                 target,
                 id: file_id(&metadata)?,
+                links: link_count(&metadata),
             })
         }
         Err(error)
@@ -251,4 +375,15 @@ fn file_id(metadata: &std::fs::Metadata) -> Option<FileId> {
 #[cfg(not(unix))]
 fn file_id(_: &std::fs::Metadata) -> Option<FileId> {
     None
+}
+
+#[cfg(unix)]
+fn link_count(metadata: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    metadata.nlink()
+}
+
+#[cfg(not(unix))]
+fn link_count(_: &std::fs::Metadata) -> u64 {
+    0
 }

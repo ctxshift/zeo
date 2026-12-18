@@ -945,6 +945,7 @@ fn compile(
         let base_context = toolchain
             .context()?
             .map(|context| toolchain.native_source_context(context));
+        let installed_apple_header = toolchain.installed_apple_header_filter();
         let native_objects = cache.root.join("native-objects");
         std::fs::create_dir_all(&native_objects).map_err(|error| error.to_string())?;
         let obj_ext = if cfg!(windows) { "obj" } else { "o" };
@@ -1158,16 +1159,18 @@ fn compile(
                         if !closure.matches_source(&source.path, &source.file_hash) {
                             return Err("C source changed during the build; retry".into());
                         }
-                        let destination = portable.filter(|(_, root)| {
-                            base_context
-                                .as_ref()
-                                .zip(context)
-                                .is_some_and(|(base, ctx)| {
-                                    closure.supports_source_relocation(root, base, ctx)
-                                })
+                        let destination = portable.and_then(|(key, root)| {
+                            let (base, ctx) = base_context.as_ref().zip(context)?;
+                            let portable_closure = closure.portable_source(
+                                &root,
+                                base,
+                                ctx,
+                                &installed_apple_header,
+                            )?;
+                            Some((key, root, portable_closure))
                         });
-                        let (entry, root) = match destination {
-                            Some((key, root)) => (
+                        let (entry, root, portable_closure) = match destination {
+                            Some((key, root, portable_closure)) => (
                                 NativeSourceCacheEntry::new(
                                     &native_objects,
                                     key,
@@ -1175,8 +1178,9 @@ fn compile(
                                     debug_map.is_some(),
                                 ),
                                 Some(root),
+                                Some(portable_closure),
                             ),
-                            None => (physical, None),
+                            None => (physical, None, None),
                         };
                         if root.is_some()
                             || context.is_some_and(|ctx| toolchain.uses_apple_link_cache(ctx))
@@ -1195,7 +1199,7 @@ fn compile(
                         let record = NativeSourceRecord {
                             key: entry.key,
                             object_digest,
-                            closure,
+                            closure: portable_closure.unwrap_or(closure),
                             root,
                         };
                         crate::cache::publish(

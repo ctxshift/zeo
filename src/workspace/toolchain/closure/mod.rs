@@ -305,7 +305,7 @@ pub(crate) struct DependencyClosure {
 impl DependencyClosure {
     pub(super) fn uses_installed_test_headers(
         &self,
-        headers: &super::apple::InstalledTestHeaders,
+        headers: &super::apple::InstalledHeaders,
     ) -> bool {
         matches!(self.compile_proof, Some(CompileProof::Apple { .. }))
             && self

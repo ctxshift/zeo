@@ -262,8 +262,8 @@ fn prove_compile_batch(
             dir_cache.insert(parent.to_path_buf(), resolved.clone());
             resolved
         };
-        // Generated units require the Apple lookup proof. Native sources
-        // prefer the existing proof because it can travel between checkouts.
+        // Generated units require the Apple lookup proof. For native sources,
+        // try the narrower depfile proof before watching all Apple lookups.
         let witness = if context.command_line_defines
             || context.apple_topology == super::AppleTopologyMode::Required
         {

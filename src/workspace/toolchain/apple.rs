@@ -143,13 +143,13 @@ pub(super) struct AppleProbe {
     digests: Mutex<HashMap<PathBuf, (Stamp, String)>>,
 }
 
-pub(super) struct InstalledTestHeaders {
+pub(super) struct InstalledHeaders {
     sdk_include: (PathBuf, PathBuf),
     clang_include: (PathBuf, PathBuf),
     sdk_settings: (PathBuf, PathBuf),
 }
 
-impl InstalledTestHeaders {
+impl InstalledHeaders {
     pub(super) fn contains(&self, path: &Path, target: &Path) -> bool {
         [&self.sdk_include, &self.clang_include]
             .into_iter()
@@ -512,7 +512,7 @@ impl AppleProbe {
         self.sdk.join("SDKSettings.json")
     }
 
-    pub(super) fn installed_test_headers(&self) -> Option<InstalledTestHeaders> {
+    pub(super) fn installed_test_headers(&self) -> Option<InstalledHeaders> {
         // This is a narrower trust boundary than the native object cache: a
         // valid custom toolchain closure can still change the test dispatcher.
         if [
@@ -527,6 +527,10 @@ impl AppleProbe {
         {
             return None;
         }
+        self.installed_headers()
+    }
+
+    pub(super) fn installed_headers(&self) -> Option<InstalledHeaders> {
         let developer = developer_directory()?.canonicalize().ok()?;
         let (sdks, clang) = if developer == Path::new("/Library/Developer/CommandLineTools") {
             (developer.join("SDKs"), developer.join("usr/lib/clang"))
@@ -568,7 +572,7 @@ impl AppleProbe {
         {
             return None;
         }
-        Some(InstalledTestHeaders {
+        Some(InstalledHeaders {
             sdk_include: (sdk_path, sdk_include),
             clang_include: (clang_path, clang_include),
             sdk_settings: (settings_path, sdk_settings),
