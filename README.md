@@ -35,22 +35,22 @@ from the Actions tab.
 
 ## Quickstart
 
-Install Zeo 0.3.4 and its language server with [mise](https://mise.jdx.dev/getting-started.html):
+Install Zeo 0.3.5 and its language server with [mise](https://mise.jdx.dev/getting-started.html):
 
 ```sh
-mise use -g github:ctxshift/zeo@0.3.4
+mise use -g github:ctxshift/zeo@0.3.5
 mise which zeo
 mise exec -- zeo --version
 ```
 
 Run these commands outside the Zeo source checkout to avoid loading its contributor mise configuration. Activate mise in your shell to run `zeo` directly.
 
-For a manual installation, download the [Windows x64 ZIP](https://github.com/ctxshift/zeo/releases/download/v0.3.4/zeo-v0.3.4-windows-x64.zip),
-[Windows Arm64 ZIP](https://github.com/ctxshift/zeo/releases/download/v0.3.4/zeo-v0.3.4-windows-arm64.zip),
-[Linux x64 archive](https://github.com/ctxshift/zeo/releases/download/v0.3.4/zeo-v0.3.4-linux-x64.tar.gz) (Ubuntu 22.04 or compatible),
-[Linux arm64 archive](https://github.com/ctxshift/zeo/releases/download/v0.3.4/zeo-v0.3.4-linux-arm64.tar.gz) (Ubuntu 24.04 or compatible), or
-[Apple Silicon macOS archive](https://github.com/ctxshift/zeo/releases/download/v0.3.4/zeo-v0.3.4-macos-arm64.tar.gz).
-Compare the archive's SHA-256 hash with [SHA256SUMS](https://github.com/ctxshift/zeo/releases/download/v0.3.4/SHA256SUMS), extract it,
+For a manual installation, download the [Windows x64 ZIP](https://github.com/ctxshift/zeo/releases/download/v0.3.5/zeo-v0.3.5-windows-x64.zip),
+[Windows Arm64 ZIP](https://github.com/ctxshift/zeo/releases/download/v0.3.5/zeo-v0.3.5-windows-arm64.zip),
+[Linux x64 archive](https://github.com/ctxshift/zeo/releases/download/v0.3.5/zeo-v0.3.5-linux-x64.tar.gz) (Ubuntu 22.04 or compatible),
+[Linux arm64 archive](https://github.com/ctxshift/zeo/releases/download/v0.3.5/zeo-v0.3.5-linux-arm64.tar.gz) (Ubuntu 24.04 or compatible), or
+[Apple Silicon macOS archive](https://github.com/ctxshift/zeo/releases/download/v0.3.5/zeo-v0.3.5-macos-arm64.tar.gz).
+Compare the archive's SHA-256 hash with [SHA256SUMS](https://github.com/ctxshift/zeo/releases/download/v0.3.5/SHA256SUMS), extract it,
 and add the extracted `bin` directory to your PATH.
 
 Native programs need a C toolchain:
