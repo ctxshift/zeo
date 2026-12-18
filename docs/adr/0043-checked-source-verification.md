@@ -193,7 +193,7 @@ successful Lean process exit by itself is insufficient evidence.
 
 ## Commands, inputs, and guarantee
 
-The planned commands use the same input and native profile and target
+The commands use the same input and native profile and target
 selection as `zeo build`, including the default `iteration` profile.
 
 ```text
@@ -222,8 +222,7 @@ and search paths, and a documented trusted installation. Fail for missing or
 wrong Lean, unresolved or unpinned dependencies, invalid generated input,
 timeout, checker failure, or an incomplete audit. Use exit 0 for successful
 export or successful full validation as appropriate to the command, 1 for a
-failed operation and 2 for invalid CLI usage. Use distinct report states
-`exported`, `verified`, and `failed` with diagnostic detail on failure.
+failed operation and 2 for invalid CLI usage.
 
 Bind validation to an immutable snapshot of the complete consumed inputs. The
 manifest and report fingerprint logical identities and bytes of the relevant
@@ -241,6 +240,62 @@ request. Publish a `verified` report only after every selected law, witness,
 and trust check succeeds and the input identities still match. Report roots,
 closure, law IDs and modes, checked dependencies and options, fingerprints,
 and permitted and used assumptions.
+
+The output lock serializes runs using the same directory. Once work begins,
+`report.json` says `in_progress`. An interruption can leave that state on disk.
+A dedicated output directory must be separate from the declared inputs.
+Zeo checks the input, laws, proof directory and proof files, package cache,
+workspace lockfile, and compile-time files for overlap before replacing a
+report or cleaning up a previous workspace. An alias fails without updating
+the previous report. Keep imported project sources and dependencies outside
+the dedicated output tree as well.
+A failed run says `failed` and carries diagnostics. A completed export says
+`exported` and leaves proof checking to a later run. Use a `verified` report
+from a successful check together with its recorded manifest, model, and
+obligations digests. A report describes one run's inputs, so run the check
+again after edits. Artifact files can survive a failed or interrupted run.
+The report is the final publication step.
+
+The verifier holds the resolved Zeo sources and compile-time text in memory
+and feeds captured laws and proof terms to Lean. The project fingerprint
+covers all files loaded for the target, including code outside the selected
+functions, module membership and import resolution. Package provenance
+includes manifests, dependency edges, the workspace lockfile when present,
+and integrity-checked published payloads. Projects that need package build
+steps or C/C++ header imports require input capture beyond this workflow and
+are rejected. The verification command performs a fresh semantic check and
+uses no persistent verification cache.
+
+Use a trusted Zeo executable and a trusted official Lean distribution from
+the pinned version and commit. The first Lean installation on `PATH` must
+include its bundled libraries. Zeo takes a private copy of the checker,
+bundled native libraries, and compiled import and elaboration files.
+Verification needs scratch space for this copy in the output directory or,
+for paths containing a search-path separator, in the system temporary directory.
+The report records their SHA-256 digests by installation-relative path.
+The proof checker sees only the staged imports and bundled Lean library.
+An independent Lean invocation imports the compiled proof module and checks
+each generated theorem's origin, exact proposition, and transitive axioms.
+Proof inputs permit tactics from the trusted elaboration environment and
+reject custom elaborator terms, local Lean option changes, nested verifier
+elaboration, and file-backed syntax such as `include_str`, `bv_check`, and
+`bv_decide?`.
+The same syntax checks apply to law clauses and precondition witnesses before
+elaboration. A fact from an external file must be expressed in a captured
+law or proof input.
+
+The trusted environment includes the OS and its runtime libraries, the
+provenance of the installed tools, and exclusive control of the scratch
+workspace. The version probe identifies the pinned release and the
+fingerprints bind the bytes used. Authenticating the distribution is the
+operator's responsibility. Lean elaboration runs as the invoking user, so
+review laws and proof inputs before checking them. The syntax checks rely on
+the pinned parsers, macros, elaborators, and tactics to preserve this input
+boundary. They provide no operating-system sandbox. Live-input revalidation
+compares the captured contents and resolution with fresh observations
+before publication. It does not lock all source files against writers,
+detect edits already restored to the captured contents, or guarantee that
+inputs remain current after the comparison.
 
 **Guarantee.** Lean checked the reported propositions for the exported
 checked Zeo functions in the reported input snapshot and under the listed

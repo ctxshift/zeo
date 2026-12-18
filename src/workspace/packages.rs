@@ -15,6 +15,7 @@ pub struct Package {
 pub struct Graph {
     pub root: String,
     pub packages: BTreeMap<String, Package>,
+    pub(crate) lock_sha256: Option<String>,
 }
 
 pub struct NativeSource {
@@ -58,6 +59,10 @@ struct LockedPackage {
 
 impl Lock {
     pub(super) fn read(path: &Path) -> Result<Option<Self>, String> {
+        Ok(Self::read_with_digest(path)?.map(|(lock, _)| lock))
+    }
+
+    fn read_with_digest(path: &Path) -> Result<Option<(Self, String)>, String> {
         let text = match std::fs::read_to_string(path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             result => result.map_err(|error| format!("{}: {error}", path.display()))?,
@@ -67,7 +72,7 @@ impl Lock {
         if lock.lock_version != 1 {
             return Err(format!("{}: unsupported lock-version", path.display()));
         }
-        Ok(Some(lock))
+        Ok(Some((lock, fingerprint::bytes(text.as_bytes()))))
     }
 
     pub(super) fn registry_hash(
@@ -505,10 +510,11 @@ impl Graph {
             .ok_or_else(|| format!("{}: missing workspace directory", manifest.display()))?
             .to_owned();
         let lock_path = workspace.join("package.lock");
-        let saved = if !update || require_lock {
-            Lock::read(&lock_path)?
+        let (saved, lock_sha256) = if !update || require_lock {
+            Lock::read_with_digest(&lock_path)?
+                .map_or((None, None), |(lock, digest)| (Some(lock), Some(digest)))
         } else {
-            None
+            (None, None)
         };
         let root_manifest = Manifest::load(&manifest)?;
         if !update && saved.is_none() && (require_lock || !root_manifest.dependencies.is_empty()) {
@@ -523,12 +529,13 @@ impl Graph {
             graph: Graph {
                 root: String::new(),
                 packages: BTreeMap::new(),
+                lock_sha256,
             },
             records: BTreeMap::new(),
             visiting: BTreeSet::new(),
             visited: BTreeMap::new(),
         };
-        let root = resolver.package(&manifest, None)?;
+        let root = resolver.package(&manifest, None, Some(root_manifest))?;
         resolver.graph.root.clone_from(&root);
         let actual = Lock {
             lock_version: 1,
@@ -578,6 +585,7 @@ impl Resolver<'_> {
         &mut self,
         manifest_path: &Path,
         published: Option<(&str, &str, &str)>,
+        loaded: Option<Manifest>,
     ) -> Result<String, String> {
         let directory = manifest_path
             .parent()
@@ -613,7 +621,10 @@ impl Resolver<'_> {
             return Ok(id.clone());
         }
         self.visiting.insert(directory.clone());
-        let manifest = Manifest::load(manifest_path)?;
+        let manifest = match loaded {
+            Some(manifest) => manifest,
+            None => Manifest::load(manifest_path)?,
+        };
         let payload = if published.is_some() {
             Some(content_payload(&directory, &manifest)?)
         } else {
@@ -641,7 +652,7 @@ impl Resolver<'_> {
         let mut dependencies = BTreeMap::new();
         for (alias, dependency) in &manifest.dependencies {
             let child = if let Some(path) = &dependency.path {
-                self.package(&directory.join(path).join("package.toml"), None)?
+                self.package(&directory.join(path).join("package.toml"), None, None)?
             } else {
                 let registry = dependency.registry.as_deref().unwrap();
                 let name = dependency.package.as_deref().unwrap();
@@ -652,7 +663,7 @@ impl Resolver<'_> {
                     .join(name)
                     .join(version)
                     .join("package.toml");
-                self.package(&path, Some((registry, name, version)))?
+                self.package(&path, Some((registry, name, version)), None)?
             };
             dependencies.insert(alias.clone(), child);
         }

@@ -107,7 +107,7 @@ impl Project {
     ) -> Result<Self, Failure> {
         let (project, failure) = match input {
             Input::Source(path) => {
-                Self::capture_with_cache(path, &Disk, settings, cpp_cache, parse_cache)
+                Self::capture_with_cache(path, &Disk, settings, cpp_cache, parse_cache, false)
             }
             Input::Target(graph, module) | Input::TestModule(graph, module) => {
                 Self::capture_target_with_cache(
@@ -126,6 +126,51 @@ impl Project {
         } else {
             Err(failure)
         }
+    }
+
+    pub(crate) fn load_verification_input(
+        input: Input<'_>,
+        settings: Settings,
+    ) -> Result<Self, Failure> {
+        let (project, failure) = match input {
+            Input::Source(path) => {
+                Self::capture_with_cache(path, &Disk, settings, None, None, true)
+            }
+            Input::Target(graph, module) => Self::capture_target_with_cache(
+                graph,
+                module,
+                &Disk,
+                settings,
+                false,
+                (None, None),
+                true,
+            ),
+            Input::TestModule(..) => return Err("verification requires a build target".into()),
+        };
+        if !failure.diagnostics.is_empty() {
+            return Err(failure);
+        }
+        for source in &project.sources {
+            let import = source
+                .unit
+                .c_imports
+                .first()
+                .map(|import| import.alias.offset)
+                .or_else(|| {
+                    source
+                        .unit
+                        .cpp_imports
+                        .first()
+                        .map(|import| import.alias.offset)
+                });
+            if let Some(offset) = import {
+                return Err(source.diagnostic(syntax::Diagnostic::new(
+                    offset,
+                    "Lean verification cannot snapshot C or C++ header imports",
+                )));
+            }
+        }
+        Ok(project)
     }
 
     pub(crate) fn parse_cached(&mut self, parse_cache: Option<&ParseCache>) -> Result<(), Failure> {
@@ -159,7 +204,7 @@ impl Project {
     }
 
     pub(crate) fn capture_with(input: &Path, provider: &dyn SourceProvider) -> (Self, Failure) {
-        Self::capture_with_cache(input, provider, Settings::default(), None, None)
+        Self::capture_with_cache(input, provider, Settings::default(), None, None, false)
     }
 
     fn capture_with_cache(
@@ -168,6 +213,7 @@ impl Project {
         settings: Settings,
         cpp_cache: Option<&Path>,
         parse_cache: Option<&ParseCache>,
+        skip_foreign_imports: bool,
     ) -> (Self, Failure) {
         let root = if provider.is_dir(input) {
             input
@@ -187,7 +233,7 @@ impl Project {
                 graph: None,
                 provider,
                 include_sidecars: false,
-                skip_foreign_imports: false,
+                skip_foreign_imports,
                 cpp_cache,
                 parse_cache,
             },

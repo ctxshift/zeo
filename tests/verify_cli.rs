@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::{
     fs,
     path::Path,
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
 
@@ -234,12 +234,13 @@ runtime-checks = false
 }
 
 // Use an actual executable so PATH discovery and child I/O behave identically across hosts.
-const CHECKER_FIXTURE: &str = r#"
-use std::{env, fs, io::{self, Write}, process, thread, time::Duration};
+const CHECKER_FIXTURE: &str = r##"
+use std::{env, fs, io::{self, Write}, path::Path, process, thread, time::Duration};
 fn main() {
     let exe = env::current_exe().unwrap();
     let root = exe.parent().unwrap().parent().unwrap();
-    let mode = fs::read_to_string(root.join("mode")).unwrap();
+    let control = Path::new(env!("ZEO_TEST_CHECKER_CONTROL"));
+    let mode = fs::read_to_string(control.join("mode")).unwrap();
     let args: Vec<_> = env::args().skip(1).collect();
     if args == ["--version"] {
         match mode.as_str() {
@@ -253,26 +254,200 @@ fn main() {
     } else if mode == "failure" {
         eprintln!("fixture checker error");
         process::exit(7);
-    } else if mode == "incomplete" {
+    } else if mode != "no-artifact" {
         let index = args.iter().position(|arg| arg == "-o").unwrap();
-        fs::write(&args[index + 1], []).unwrap();
+        fs::write(&args[index + 1], "test checker artifact").unwrap();
+        let audit = r#"ZEO_VERIFY_AUDIT [["ZeoProofs.law_bump.property",[]],["ZeoProofs.law_bump.hasInput",[]]]"#;
+        if args.last().unwrap() == "Proofs.lean" && mode == "spoof-proof-output" {
+            println!("{audit}");
+        }
+        if args.last().unwrap() != "Audit.lean" {
+            return;
+        }
+        match mode.as_str() {
+            "partial" => println!(r#"ZEO_VERIFY_AUDIT [["ZeoProofs.law_bump.property",[]]]"#),
+            "wrong-theorem" => println!(r#"ZEO_VERIFY_AUDIT [["ZeoLaws.law_bump.property",[]],["ZeoProofs.law_bump.hasInput",[]]]"#),
+            "incomplete" | "spoof-proof-output" => {}
+            "alter-semantic-import" => {
+                fs::write("Zeo/Integer.olean", "changed semantics").unwrap();
+                println!("{audit}");
+            }
+            "hold" => {
+                fs::write(control.join("ready"), "").unwrap();
+                let deadline = std::time::Instant::now() + Duration::from_secs(15);
+                while !control.join("release").is_file() && std::time::Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                assert!(control.join("release").is_file());
+                println!("{audit}");
+            }
+            "mutate" => {
+                let output = env::current_dir().unwrap();
+                let report = fs::read_to_string(output.join("../../report.json")).unwrap();
+                assert!(report.contains(r#""state": "in_progress""#), "{report}");
+                let path = fs::read_to_string(control.join("mutate-path")).unwrap();
+                let text = fs::read(control.join("mutate-text")).unwrap();
+                fs::write(path, text).unwrap();
+                println!("{audit}");
+            }
+            _ => println!("{audit}"),
+        }
     }
 }
-"#;
+"##;
 
 fn mock_installation(ws: &Workspace) -> impl AsRef<Path> {
     let source = ws.write_file("checker.rs", CHECKER_FIXTURE);
-    ws.write_file("tool/lib/lean/Init.olean", "");
+    ws.write_file("tool/lib/lean/Init.olean", "test import");
     let bin = ws.join("tool/bin");
     fs::create_dir(&bin).unwrap();
     run(
         Command::new(option_env!("RUSTC").unwrap_or("rustc"))
+            .env("ZEO_TEST_CHECKER_CONTROL", ws.join("tool"))
             .arg(source)
             .arg("-o")
             .arg(bin.join(format!("lean{}", std::env::consts::EXE_SUFFIX))),
         0,
     );
     bin
+}
+
+#[test]
+fn rejects_comptime_inputs_aliasing_verifier_outputs() {
+    let ws = fixture();
+    let bin = mock_installation(&ws);
+    ws.write_file("tool/mode", "success");
+    ws.write_file("meta.txt", "ordinary input");
+    fs::create_dir(ws.join("alternate")).unwrap();
+    for action in ["export", "check"] {
+        let out = format!("{action}-out");
+        let absent = format!("{action}-absent");
+        let mut command = verify(&ws, action, "input.zeo", &absent);
+        command.env("PATH", bin.as_ref()).args([
+            "--comptime-input",
+            &format!("meta=alternate/../{absent}/report.json"),
+        ]);
+        let result = run(&mut command, 1);
+        assert!(String::from_utf8_lossy(&result.stderr).contains("aliases verification output"));
+        assert!(!ws.join(&absent).exists());
+
+        let attempt = |path: &str| {
+            let mut command = verify(&ws, action, "input.zeo", &out);
+            command
+                .env("PATH", bin.as_ref())
+                .args(["--comptime-input", path]);
+            command
+        };
+        run(&mut attempt("meta=meta.txt"), 0);
+        let report_path = ws.join(&out).join("report.json");
+        let previous = fs::read(&report_path).unwrap();
+        let staged_file = ws.write_file(format!("{out}/.zeo-verify/keep.txt"), "staged input");
+        let report_alias = if cfg!(windows) {
+            "REPORT.JSON"
+        } else {
+            "report.json"
+        };
+        for path in [
+            format!("meta=alternate/../{out}/./{report_alias}"),
+            format!("meta={out}/.zeo-verify/keep.txt"),
+            format!("meta={out}/manifest.json"),
+        ] {
+            let result = run(&mut attempt(&path), 1);
+            assert!(
+                String::from_utf8_lossy(&result.stderr).contains("aliases verification output")
+            );
+            assert_eq!(fs::read(&report_path).unwrap(), previous);
+            assert_eq!(fs::read_to_string(&staged_file).unwrap(), "staged input");
+        }
+        run(&mut attempt("meta=meta.txt"), 0);
+        assert!(!staged_file.exists());
+    }
+}
+
+#[test]
+fn rejects_other_inputs_aliasing_verifier_outputs() {
+    let ws = fixture();
+    run(&mut verify(&ws, "export", "input.zeo", "out"), 0);
+    let report_path = ws.join("out/report.json");
+    let previous = fs::read(&report_path).unwrap();
+    for (action, args) in [
+        ("export", vec!["out/report.json", "--laws", "laws.toml"]),
+        ("export", vec!["input.zeo", "--laws", "out/./report.json"]),
+        (
+            "check",
+            vec![
+                "input.zeo",
+                "--laws",
+                "laws.toml",
+                "--proofs",
+                "out/.zeo-verify/proofs",
+            ],
+        ),
+    ] {
+        let output = run(
+            zeo_bin()
+                .current_dir(&ws.0)
+                .args(["verify", action, "-o", "out"])
+                .args(args),
+            1,
+        );
+        assert!(String::from_utf8_lossy(&output.stderr).contains("aliases verification output"));
+        assert_eq!(fs::read(&report_path).unwrap(), previous);
+    }
+    fs::hard_link(&report_path, ws.join("proofs/law-bump.lean.hardlink")).unwrap();
+    fs::rename(
+        ws.join("proofs/law-bump.lean.hardlink"),
+        ws.join("proofs/law-bump.lean"),
+    )
+    .unwrap();
+    let output = run(&mut verify(&ws, "check", "input.zeo", "out"), 1);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("aliases verification output"));
+    assert_eq!(fs::read(&report_path).unwrap(), previous);
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn rejects_file_reads_and_nested_elaboration_in_verification_terms() {
+    let ws = fixture();
+    ws.write_file("flag.txt", "allowed");
+    ws.write_file(
+        "LawInput.lean",
+        include_str!("../verification/lean/Zeo/LawInput.lean"),
+    );
+    let lean = Command::new(format!("lean{}", std::env::consts::EXE_SUFFIX));
+    let command = || {
+        let mut cmd = Command::new(lean.get_program());
+        cmd.current_dir(&ws.0).env("LEAN_PATH", ".");
+        cmd
+    };
+    run(command().args(["-o", "LawInput.olean", "LawInput.lean"]), 0);
+    ws.write_file("Terms.lean", r#"
+import LawInput
+
+example : 1 + 1 = 2 := zeo_law_term% "ordinary tactic" "by omega"
+#check zeo_law_term% "./requires" "(include_str \"flag.txt\") = \"allowed\""
+#check zeo_law_term% "./ensures" "(zeo_law_term% \"./nested\" \"include_str \\\"flag.txt\\\"\" : String) = \"allowed\""
+example : True := zeo_law_term% "./proof" "by\n  let flag := include_str \"flag.txt\"\n  trivial"
+example : True := zeo_law_term% "./witness" "zeo_law_term% \"./nested\" \"by trivial\""
+example : True := zeo_law_term% "./certificate" "by bv_check \"flag.txt\""
+example : True := zeo_law_term% "./certificate output" "by bv_decide?"
+"#);
+    let output = run(command().arg("./Terms.lean"), 1);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for label in [
+        "./requires",
+        "./ensures",
+        "./proof",
+        "./witness",
+        "./certificate",
+        "./certificate output",
+    ] {
+        let expected = format!(
+            "{label}: verification terms cannot access external files or invoke nested verifier elaboration"
+        );
+        assert!(stdout.contains(&expected), "{stdout}");
+    }
+    assert!(!stdout.contains("ordinary tactic"), "{stdout}");
 }
 
 #[test]
@@ -285,6 +460,13 @@ fn bounds_checker_resources_and_fails_closed_on_process_errors() {
         ("output", "checker output exceeded"),
         ("failure", "fixture checker error"),
         ("incomplete", "did not return exactly one theorem audit"),
+        (
+            "spoof-proof-output",
+            "did not return exactly one theorem audit",
+        ),
+        ("partial", "did not include every expected theorem"),
+        ("wrong-theorem", "did not include every expected theorem"),
+        ("alter-semantic-import", "staged Lean import changed"),
         ("no-artifact", "without producing Zeo/Outcome.olean"),
     ] {
         ws.write_file("tool/mode", mode);
@@ -300,6 +482,254 @@ fn bounds_checker_resources_and_fails_closed_on_process_errors() {
             assert!(started.elapsed() < Duration::from_secs(15));
         }
     }
+}
+
+#[test]
+fn rejects_law_proof_comptime_and_installation_edits_during_validation() {
+    let ws = fixture();
+    let bin = mock_installation(&ws);
+    ws.write_file("mode.txt", "original");
+    let cases = [
+        ("input.zeo", SOURCE, "project inputs changed"),
+        ("laws.toml", LAWS, "law set changed"),
+        (
+            "proofs/law-bump.lean",
+            PROOF,
+            "proof input law-bump.lean changed",
+        ),
+        (
+            "proofs/law-bump.witness.lean",
+            WITNESS,
+            "proof input law-bump.witness.lean changed",
+        ),
+        ("mode.txt", "original", "comptime inputs changed"),
+        (
+            "tool/lib/lean/Init.olean",
+            "test import",
+            "Lean installation changed",
+        ),
+    ];
+    let check = || {
+        let mut command = verify(&ws, "check", "input.zeo", "out");
+        command
+            .env("PATH", bin.as_ref())
+            .args(["--comptime-input", "mode=mode.txt"]);
+        command
+    };
+    ws.write_file("tool/mode", "success");
+    run(&mut check(), 0);
+    let previous = report(&ws, "out", "verified");
+    assert_eq!(
+        previous["lean"]["installation_files"]["lib/lean/Init.olean"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    ws.write_file("tool/mode", "mutate");
+    for (path, original, message) in cases {
+        ws.write_file("tool/mutate-path", ws.join(path).to_str().unwrap());
+        ws.write_file("tool/mutate-text", &format!("{original}\n"));
+        let result = run(&mut check(), 1);
+        failed(&ws, "out", &result, message);
+        ws.write_file(path, original);
+    }
+    ws.write_file(
+        "tool/mutate-path",
+        ws.join("tool/lib/lean/New.olean").to_str().unwrap(),
+    );
+    let result = run(&mut check(), 1);
+    failed(&ws, "out", &result, "Lean installation changed");
+    let executable = bin
+        .as_ref()
+        .join(format!("lean{}", std::env::consts::EXE_SUFFIX));
+    let original = fs::read(&executable).unwrap();
+    ws.write_file("tool/mutate-path", executable.to_str().unwrap());
+    let result = run(&mut check(), 1);
+    failed(&ws, "out", &result, "Lean installation changed");
+    fs::write(executable, original).unwrap();
+
+    // A restart can reclaim an abandoned staging area and recomputes all inputs.
+    ws.write_file("out/.zeo-verify/abandoned", "interrupted attempt");
+    ws.write_file("tool/mode", "success");
+    ws.write_file("mode.txt", "changed");
+    run(check().args(["--profile", "shipping"]), 0);
+    let current = report(&ws, "out", "verified");
+    assert_ne!(
+        previous["inputs"]["comptime_input_sha256"],
+        current["inputs"]["comptime_input_sha256"]
+    );
+    assert_ne!(
+        previous["inputs"]["effective_profile"],
+        current["inputs"]["effective_profile"]
+    );
+    assert_ne!(
+        previous["lean"]["installation_files"],
+        current["lean"]["installation_files"]
+    );
+}
+
+#[test]
+fn serializes_attempts_and_withholds_success_while_checking() {
+    let ws = fixture();
+    let bin = mock_installation(&ws);
+    let check = || {
+        let mut command = verify(&ws, "check", "input.zeo", "out");
+        command.env("PATH", bin.as_ref());
+        command
+    };
+    ws.write_file("tool/mode", "success");
+    run(&mut check(), 0);
+    report(&ws, "out", "verified");
+
+    ws.write_file("tool/mode", "hold");
+    let child = check()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ws.join("tool/ready").is_file() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(ws.join("tool/ready").is_file());
+    let data = report(&ws, "out", "in_progress");
+    assert!(data["manifest_sha256"].is_null());
+    assert!(data["used_axioms"].is_null());
+    let out = run(&mut check(), 1);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot lock verification output"));
+    report(&ws, "out", "in_progress");
+    ws.write_file("tool/release", "");
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    report(&ws, "out", "verified");
+}
+
+#[test]
+fn rechecks_package_resolution_and_module_membership_before_success() {
+    let ws = fixture();
+    let bin = mock_installation(&ws);
+    let manifest = r#"
+manifest-version = 1
+[package]
+name = "verify-app"
+version = "0.1.0"
+source-root = "src"
+[targets.app]
+kind = "executable"
+root-module = "app"
+[dependencies.math]
+path = "../math"
+"#;
+    let dependency = r#"
+manifest-version = 1
+[package]
+name = "verify-math"
+version = "0.1.0"
+source-root = "src"
+"#;
+    let implementation = "pub fn next(x: i8) -> i8 { return x + 1; }";
+    ws.write_file("app/package.toml", manifest);
+    ws.write_file(
+        "app/src/app/main.zeo",
+        "use math; fn bump(x: i8) -> i8 { return math.next(x); } fn main() -> i32 { return 0; }",
+    );
+    ws.write_file("math/package.toml", dependency);
+    ws.write_file("math/src/increment.zeo", implementation);
+    run(
+        zeo_bin()
+            .current_dir(&ws.0)
+            .args(["lock", "app/package.toml"]),
+        0,
+    );
+    let graph = run(
+        zeo_bin()
+            .current_dir(&ws.0)
+            .args(["check", "app/package.toml", "--emit-graph=json"]),
+        0,
+    );
+    let graph: Value = serde_json::from_slice(&graph.stdout).unwrap();
+    let entry = graph["targets"][0]["entry"].as_str().unwrap();
+    ws.write_file(
+        "laws.toml",
+        &LAWS.replace("input.zeo", &format!("{entry}/main.zeo")),
+    );
+    let check = || {
+        let mut command = verify(&ws, "check", "app/package.toml", "out");
+        command.env("PATH", bin.as_ref()).arg("--locked");
+        command
+    };
+    ws.write_file("tool/mode", "success");
+    run(&mut check(), 0);
+    let previous = report(&ws, "out", "verified");
+    assert_eq!(
+        previous["inputs"]["project"]["packages"]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(previous["inputs"]["sources"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        previous["inputs"]["project"]["lock_sha256"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    let lock = fs::read_to_string(ws.join("app/package.lock")).unwrap();
+    ws.write_file("tool/mode", "mutate");
+    for (path, original, updated) in [
+        (
+            "app/package.toml",
+            manifest,
+            format!("{manifest}\n# edited"),
+        ),
+        (
+            "app/package.lock",
+            lock.as_str(),
+            format!("{lock}\n# edited"),
+        ),
+        (
+            "math/package.toml",
+            dependency,
+            format!("{dependency}\n# edited"),
+        ),
+        (
+            "math/src/increment.zeo",
+            implementation,
+            implementation.replace("+ 1", "+ 2"),
+        ),
+    ] {
+        ws.write_file("tool/mutate-path", ws.join(path).to_str().unwrap());
+        ws.write_file("tool/mutate-text", &updated);
+        let result = run(&mut check(), 1);
+        failed(&ws, "out", &result, "project inputs changed");
+        ws.write_file(path, original);
+    }
+    ws.write_file(
+        "tool/mutate-path",
+        ws.join("math/src/extra.zeo").to_str().unwrap(),
+    );
+    ws.write_file(
+        "tool/mutate-text",
+        "pub fn unused() -> bool { return true; }",
+    );
+    let result = run(&mut check(), 1);
+    failed(&ws, "out", &result, "project inputs changed");
+
+    ws.write_file("tool/mode", "success");
+    run(&mut check(), 0);
+    let current = report(&ws, "out", "verified");
+    assert_eq!(current["inputs"]["sources"].as_array().unwrap().len(), 3);
+    assert_ne!(
+        previous["inputs"]["project"]["source_snapshot_sha256"],
+        current["inputs"]["project"]["source_snapshot_sha256"]
+    );
 }
 
 #[test]
@@ -471,6 +901,18 @@ fn checks_real_proofs_and_rejects_invalid_laws_and_terms() {
     assert!(data["lean"]["version"].as_str().unwrap().contains("4.24.0"));
     assert_eq!(data["inputs"]["proofs"].as_array().unwrap().len(), 2);
     assert!(data["used_axioms"].is_array());
+    assert_eq!(
+        data["permitted_axioms"],
+        serde_json::json!(["Classical.choice", "Quot.sound", "propext"])
+    );
+    assert_eq!(
+        data["dependencies"]["embedded_modules"]["Zeo/Integer.lean"],
+        zeo_build::fingerprint::bytes(include_bytes!("../verification/lean/Zeo/Integer.lean"))
+    );
+    assert_eq!(
+        data["inputs"]["checker_modules"].as_object().unwrap().len(),
+        2
+    );
 
     let native_witness = WITNESS.replace("decide", "native_decide");
     for (laws, term, witness, message) in [
@@ -487,6 +929,7 @@ fn checks_real_proofs_and_rejects_invalid_laws_and_terms() {
             "Obligations.lean failed",
         ),
         (LAWS.into(), "sorry", WITNESS, "sorry"),
+        (LAWS.into(), "by exact sorryAx _ false", WITNESS, "sorry"),
         (
             LAWS.into(),
             PROOF,
@@ -505,6 +948,18 @@ fn checks_real_proofs_and_rejects_invalid_laws_and_terms() {
             WITNESS,
             "expected end of input",
         ),
+        (
+            LAWS.into(),
+            "True.intro\ntheorem ZeoProofs.law_bump.property : True := True.intro",
+            WITNESS,
+            "expected end of input",
+        ),
+        (
+            LAWS.into(),
+            "by\n  run_tac do\n    Lean.addDecl (.axiomDecl { name := `injected, levelParams := [], type := Lean.mkConst `False, isUnsafe := false })",
+            WITNESS,
+            "verification terms cannot run custom elaborators",
+        ),
     ] {
         ws.write_file("laws.toml", &laws);
         ws.write_file("proofs/law-bump.lean", term);
@@ -515,4 +970,20 @@ fn checks_real_proofs_and_rejects_invalid_laws_and_terms() {
     fs::remove_file(ws.join("proofs/law-bump.witness.lean")).unwrap();
     let result = run(&mut verify(&ws, "check", "input.zeo", out), 1);
     failed(&ws, out, &result, "cannot read proof law-bump.witness.lean");
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn rejects_axioms_reachable_only_through_theorem_types() {
+    let ws = shared_library_fixture();
+    let laws = fs::read_to_string(ws.join("laws.toml")).unwrap();
+    ws.write_file(
+        "laws.toml",
+        &laws.replace(
+            "result = ()",
+            "let hidden : (2 : Nat) = 2 := (by native_decide); hidden = hidden",
+        ),
+    );
+    let result = run(&mut verify(&ws, "check", "package.toml", "out"), 1);
+    failed(&ws, "out", &result, "depends on forbidden axiom");
 }

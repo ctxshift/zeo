@@ -1,6 +1,6 @@
 use super::args::{TOP_HELP, build_args, command_help};
 use super::json_diagnostics;
-use super::verify::Verification;
+use super::verify::{SourceRequest, Verification};
 use crate::toolchain::{CrossTarget, DARWIN_UNDEFINED_SYMBOLS, darwin_undefined_symbol};
 use crate::{
     build_steps, c, cache, check, component_inspect, comptime, config, diagnostics, formatter,
@@ -182,7 +182,7 @@ pub(super) fn verify(
     args: &[std::ffi::OsString],
     verification: &mut Verification,
 ) -> Result<(), diagnostics::Failure> {
-    compile(&build_args(args)?, None, None, Some(verification))
+    compile(args, None, None, Some(verification))
 }
 
 pub(crate) fn build_test(
@@ -238,7 +238,11 @@ fn compile(
     let mut direct_wasm = false;
     let mut emit_object = false;
     let mut link_inputs = Vec::new();
-    let mut profile_name = String::from("debug");
+    let mut profile_name = String::from(if verification.is_some() {
+        "iteration"
+    } else {
+        "debug"
+    });
     let mut runtime_checks = None;
     let mut float_mode_override = None;
     let mut linker_override = None;
@@ -246,6 +250,7 @@ fn compile(
     let mut incremental_link_override = None;
     let mut single_threaded = false;
     let mut comptime = comptime::config::Settings::default();
+    let mut verification_inputs = Vec::new();
     let mut index = 4;
     while index < args.len() {
         if let Some(
@@ -260,6 +265,9 @@ fn compile(
             && index + 1 < args.len()
         {
             comptime.option(flag, &args[index + 1])?;
+            if verification.is_some() && flag == "--comptime-input" {
+                verification_inputs.push(&args[index + 1]);
+            }
             index += 1;
         } else if args[index] == "--kind" && index + 1 < args.len() {
             index += 1;
@@ -440,9 +448,46 @@ fn compile(
         profile.incremental_link = incremental;
     }
     profile.validate_overrides()?;
-    if let Some(verification) = &verification {
+    if let Some(verification) = verification {
         Verification::require_runtime_checks(&profile)?;
-        cache_directory = verification.scratch().join("cache");
+        let mut kind = config::ArtifactKind::Executable;
+        if let Some(manifest) = &manifest {
+            if target.is_none() {
+                target = Some(super::args::default_build_target(manifest)?);
+            }
+            let selected = manifest.target(target.as_deref())?;
+            if platform.is_some_and(|platform| platform != selected.effective_platform()) {
+                return Err("--platform conflicts with the selected manifest target".into());
+            }
+            comptime.select_target(selected, explicit_pointer_bits, explicit_atomics)?;
+            kind = selected.kind;
+        } else {
+            if target.is_some() {
+                return Err("--target requires a TOML manifest".into());
+            }
+            if locked {
+                return Err("--locked requires a TOML manifest".into());
+            }
+            comptime.apply_platform(
+                platform.unwrap_or_default(),
+                explicit_pointer_bits,
+                explicit_atomics,
+            )?;
+        }
+        Verification::require_host(&comptime)?;
+        return verification.finish(
+            &SourceRequest {
+                path: source_path,
+                manifest: manifest.as_ref(),
+                package_cache: &package_cache,
+                locked,
+                target: target.as_deref(),
+                kind,
+                settings: comptime,
+                comptime_inputs: verification_inputs,
+            },
+            &profile,
+        );
     }
     if no_cache {
         if args[0] != "build" {
@@ -515,9 +560,6 @@ fn compile(
                 return Err("--platform conflicts with the selected manifest target".into());
             }
             comptime.select_target(selected, explicit_pointer_bits, explicit_atomics)?;
-            if verification.is_some() {
-                Verification::require_host(&comptime)?;
-            }
             if direct_wasm {
                 crate::codegen::direct_wasm::check_target(
                     selected.effective_platform(),
@@ -633,9 +675,6 @@ fn compile(
             );
         }
         comptime.apply_platform(selected_platform, explicit_pointer_bits, explicit_atomics)?;
-        if verification.is_some() {
-            Verification::require_host(&comptime)?;
-        }
         if let Some(cache) = cache {
             prepared = Some(cache.project(
                 project::Input::Source(source_path),
@@ -687,8 +726,7 @@ fn compile(
     if args[0] == "emit-c" && !link_inputs.is_empty() {
         return Err("--link-input is only supported by build".into());
     }
-    let windows_dll_build = verification.is_none()
-        && args[0] == "build"
+    let windows_dll_build = args[0] == "build"
         && cfg!(windows)
         && cross.is_none()
         && project.settings.platform == config::Platform::Host
@@ -753,9 +791,6 @@ fn compile(
         .map(|prepared| &prepared.project)
         .or(plain_project.as_ref())
         .unwrap();
-    if let Some(verification) = verification {
-        return verification.finish(project, &program, &profile, target.as_deref());
-    }
     if direct_wasm {
         use crate::codegen::direct_wasm::{LoweredProgram, OutputKind};
 

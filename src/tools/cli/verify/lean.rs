@@ -1,5 +1,5 @@
-use crate::fingerprint;
 use crate::verification::{LawExport, ProofExport};
+use crate::{Scratch, fingerprint};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -75,6 +75,7 @@ impl Dependencies {
 pub(super) struct Identity {
     version: String,
     executable_sha256: String,
+    installation_files: BTreeMap<String, String>,
 }
 
 pub(super) struct Checker {
@@ -83,6 +84,121 @@ pub(super) struct Checker {
     stage: PathBuf,
     deadline: Instant,
     timeout_ms: u64,
+    installation: PathBuf,
+    installed_paths: BTreeMap<String, PathBuf>,
+    _image: Scratch,
+}
+
+pub(super) struct Audit {
+    pub(super) modules: BTreeMap<&'static str, String>,
+    pub(super) used_axioms: BTreeSet<String>,
+}
+
+fn installed_executable() -> Result<PathBuf, String> {
+    std::env::var_os("PATH")
+        .iter()
+        .flat_map(std::env::split_paths)
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(|path| path.join(format!("lean{}", std::env::consts::EXE_SUFFIX)))
+        .find_map(|path| path.canonicalize().ok().filter(|p| p.is_file()))
+        .ok_or_else(|| {
+            format!(
+                "Lean {} is missing; add its installation bin directory to PATH",
+                PIN.trim().trim_start_matches("leanprover/lean4:v")
+            )
+        })
+}
+
+fn snapshot_directory(stage: &Path) -> Result<Scratch, String> {
+    let separator = if cfg!(windows) { b';' } else { b':' };
+    let safe_path = |path: &Path| !path.as_os_str().as_encoded_bytes().contains(&separator);
+    // The Windows loader cannot resolve Lean's DLLs from a delimiter-bearing
+    // executable directory. The module workspace itself can use such a path.
+    let path = if safe_path(stage) {
+        stage.join("install")
+    } else {
+        let temp = std::env::temp_dir()
+            .canonicalize()
+            .map_err(|error| error.to_string())?;
+        if !safe_path(&temp) {
+            return Err("Lean needs a temporary directory without a path-list separator".into());
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos();
+        temp.join(format!("zeo-lean-{}-{nonce}", std::process::id()))
+    };
+    fs::create_dir(&path)
+        .map_err(|error| format!("cannot create Lean installation snapshot: {error}"))?;
+    Ok(Scratch(path))
+}
+
+fn installation_files(root: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
+    fn scan(
+        root: &Path,
+        dir: &Path,
+        recurse: bool,
+        select: fn(&str) -> bool,
+        files: &mut BTreeMap<String, PathBuf>,
+    ) -> Result<(), String> {
+        for entry in
+            fs::read_dir(dir).map_err(|e| format!("Lean installation {}: {e}", dir.display()))?
+        {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            let kind = fs::symlink_metadata(&path)
+                .map_err(|e| e.to_string())?
+                .file_type();
+            if recurse && kind.is_dir() {
+                scan(root, &path, true, select, files)?;
+                continue;
+            }
+            if recurse && kind.is_symlink() && path.is_dir() {
+                return Err(format!(
+                    "Lean import tree contains a directory link: {}",
+                    path.display()
+                ));
+            }
+            let name = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_str()
+                .ok_or("Lean installation filenames must be UTF-8")?
+                .replace('\\', "/");
+            if !kind.is_dir() && select(&name) {
+                let resolved = path.canonicalize().map_err(|e| e.to_string())?;
+                if !resolved.is_file() {
+                    return Err(format!("unsupported Lean installation entry {name}"));
+                }
+                files.insert(name, resolved);
+            }
+        }
+        Ok(())
+    }
+
+    fn shared(name: &str) -> bool {
+        let name = name.rsplit('/').next().unwrap_or(name).to_ascii_lowercase();
+        [".dll", ".dylib", ".so"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
+            || name.contains(".so.")
+    }
+    let mut files = BTreeMap::new();
+    scan(root, &root.join("bin"), false, |_| true, &mut files)?;
+    scan(root, &root.join("lib"), false, shared, &mut files)?;
+    scan(
+        root,
+        &root.join("lib/lean"),
+        true,
+        |name| {
+            shared(name)
+                || [".olean", ".olean.private", ".olean.server", ".ir"]
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix))
+        },
+        &mut files,
+    )?;
+    Ok(files)
 }
 
 impl Checker {
@@ -96,35 +212,54 @@ impl Checker {
             Err(std::env::VarError::NotPresent) => DEFAULT_TIMEOUT_MS,
             Err(error) => return Err(format!("ZEO_VERIFY_TIMEOUT_MS: {error}")),
         };
-        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         let expected = PIN
             .trim()
             .strip_prefix("leanprover/lean4:v")
             .expect("pinned Lean version");
-        let executable = std::env::var_os("PATH")
-            .iter()
-            .flat_map(std::env::split_paths)
-            .filter(|path| !path.as_os_str().is_empty())
-            .map(|path| path.join(format!("lean{}", std::env::consts::EXE_SUFFIX)))
-            .find_map(|path| path.canonicalize().ok().filter(|p| p.is_file()))
-            .ok_or_else(|| {
-                format!("Lean {expected} is missing; add its installation bin directory to PATH")
-            })?;
-        let installation = executable.parent().and_then(Path::parent)
+        let installed = installed_executable()?;
+        let installation = installed.parent().and_then(Path::parent)
             .filter(|root| root.join("lib/lean/Init.olean").is_file())
-            .ok_or_else(|| format!("Lean {expected} requires an installation with bundled libraries; put its bin directory first on PATH"))?;
+            .ok_or_else(|| format!("Lean {expected} requires an installation with bundled libraries; put its bin directory first on PATH"))?
+            .to_owned();
         let stage = stage
             .canonicalize()
             .map_err(|error| format!("Lean workspace: {error}"))?;
+        let image = snapshot_directory(&stage)?;
+        let installed_paths = installation_files(&installation)?;
+        let mut installation_files = BTreeMap::new();
+        for (name, from) in &installed_paths {
+            let to = image.0.join(name);
+            fs::create_dir_all(to.parent().unwrap())
+                .and_then(|()| fs::copy(from, &to))
+                .map_err(|error| {
+                    format!("cannot snapshot Lean installation file {name}: {error}")
+                })?;
+            installation_files.insert(name.clone(), fingerprint::file(&to)?);
+        }
+        let executable_name = format!("bin/lean{}", std::env::consts::EXE_SUFFIX);
+        let executable_sha256 = installation_files
+            .get(&executable_name)
+            .ok_or("Lean executable disappeared from the installation")?
+            .clone();
+        let executable = image.0.join(executable_name);
+        let expected_lib = image
+            .0
+            .join("lib/lean")
+            .canonicalize()
+            .map_err(|error| format!("Lean libraries: {error}"))?;
         let mut checker = Self {
             identity: Identity {
                 version: String::new(),
-                executable_sha256: String::new(),
+                executable_sha256,
+                installation_files,
             },
-            executable: executable.clone(),
+            executable,
             stage,
-            deadline,
+            deadline: Instant::now() + Duration::from_millis(timeout_ms),
             timeout_ms,
+            installation,
+            installed_paths,
+            _image: image,
         };
         let version = checker
             .run("version probe", &["--version"])?
@@ -138,20 +273,10 @@ impl Checker {
                 "expected Lean {expected} ({COMMIT}), found {version:?}"
             ));
         }
-        checker.identity = Identity {
-            version,
-            executable_sha256: fingerprint::file(&executable)?,
-        };
+        checker.identity.version = version;
         // Check the import root independently of PATH and configuration inherited from the caller.
         let libdir = checker.run("library discovery", &["--print-libdir"])?;
-        if Path::new(libdir.trim()).canonicalize().ok()
-            != Some(
-                installation
-                    .join("lib/lean")
-                    .canonicalize()
-                    .map_err(|error| format!("Lean libraries: {error}"))?,
-            )
-        {
+        if Path::new(libdir.trim()).canonicalize().ok() != Some(expected_lib) {
             return Err(
                 "Lean reported a library directory outside the selected installation".into(),
             );
@@ -159,22 +284,58 @@ impl Checker {
         Ok(checker)
     }
 
-    pub(super) fn check(
-        &self,
-        export: &LawExport,
-        proofs: &ProofExport,
-    ) -> Result<BTreeSet<String>, String> {
+    pub(super) fn revalidate(&self) -> Result<(), String> {
+        let revalidate = || -> Result<bool, String> {
+            let executable = installed_executable()?;
+            let paths = installation_files(&self.installation)?;
+            if executable.parent().and_then(Path::parent) != Some(&self.installation)
+                || paths != self.installed_paths
+            {
+                return Ok(false);
+            }
+            for (name, path) in paths {
+                if fingerprint::file(&path)? != self.identity.installation_files[&name] {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        };
+        match revalidate() {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("Lean installation changed during verification; retry".into()),
+            Err(error) => Err(format!(
+                "Lean installation changed during verification; retry: {error}"
+            )),
+        }
+    }
+
+    pub(super) fn check(&self, export: &LawExport, proofs: &ProofExport) -> Result<Audit, String> {
         fs::create_dir(self.stage.join("Zeo"))
             .map_err(|error| format!("Lean workspace: {error}"))?;
+        let mut artifacts = BTreeMap::new();
         for (module, source) in SUPPORT.iter().copied().chain([
             ("Model", export.implementation.model.as_str()),
             ("Obligations", export.obligations.as_str()),
+            ("Proofs", proofs.lean.as_str()),
         ]) {
             self.compile(module, source)?;
+            let artifact = self.stage.join(format!("{module}.olean"));
+            artifacts.insert(artifact.clone(), fingerprint::file(&artifact)?);
         }
-        let (source, expected) = audit(export, proofs);
-        let output = self.compile("Proofs", &source)?;
-        read_audit(&output, &expected)
+        let (source, expected) = audit(export);
+        let output = self.compile("Audit", &source)?;
+        for (artifact, digest) in artifacts {
+            if fingerprint::file(&artifact)? != digest {
+                return Err("a staged Lean import changed during verification; retry".into());
+            }
+        }
+        Ok(Audit {
+            modules: BTreeMap::from([
+                ("Proofs.lean", fingerprint::bytes(proofs.lean.as_bytes())),
+                ("Audit.lean", fingerprint::bytes(source.as_bytes())),
+            ]),
+            used_axioms: read_audit(&output, &expected)?,
+        })
     }
 
     fn compile(&self, module: &str, source: &str) -> Result<String, String> {
@@ -193,7 +354,14 @@ impl Checker {
                 &input,
             ],
         )?;
-        if !self.stage.join(&artifact).is_file() {
+        if fs::read(self.stage.join(&input)).map_err(|error| error.to_string())?
+            != source.as_bytes()
+        {
+            return Err(format!(
+                "staged Lean input {input} changed during verification; retry"
+            ));
+        }
+        if !fs::metadata(self.stage.join(&artifact)).is_ok_and(|m| m.is_file() && m.len() > 0) {
             return Err(format!(
                 "Lean {input} returned success without producing {artifact}"
             ));
@@ -310,8 +478,8 @@ fn outcome(
     }
 }
 
-fn audit<'a>(export: &'a LawExport, proofs: &ProofExport) -> (String, BTreeSet<&'a str>) {
-    let mut source = proofs.lean.clone();
+fn audit(export: &LawExport) -> (String, BTreeSet<&str>) {
+    let mut source = String::from("import Proofs\n");
     source.push_str("\nopen Lean in\nrun_elab\n  let expected : List (Name × Name) := [\n");
     let mut names = BTreeSet::new();
     for law in export.laws() {
@@ -330,14 +498,26 @@ fn audit<'a>(export: &'a LawExport, proofs: &ProofExport) -> (String, BTreeSet<&
         source,
         "
   ]
+  let env ← getEnv
+  let some proofModule := env.getModuleIdx? `Proofs
+    | throwError \"missing Proofs module\"
+  let some obligationModule := env.getModuleIdx? `Obligations
+    | throwError \"missing Obligations module\"
   let mut audit : Array (String × Array String) := #[]
   for (theoremName, proposition) in expected do
-    let .thmInfo info ← getConstInfo theoremName
+    let some (.thmInfo info) := env.checked.get.find? theoremName
       | throwError \"expected checked theorem {{theoremName}}\"
+    unless env.getModuleIdxFor? theoremName == some proofModule
+        && env.getModuleIdxFor? proposition == some obligationModule do
+      throwError \"unexpected declaration origin for {{theoremName}} or {{proposition}}\"
     unless info.type == mkConst proposition do
       throwError \"unexpected type for {{theoremName}}\"
     let axioms ← collectAxioms theoremName
     audit := audit.push (theoremName.toString, axioms.map Name.toString)
+  for modIdx in [proofModule, obligationModule] do
+    for info in env.header.moduleData[modIdx.toNat]!.constants do
+      if let .axiomInfo assumption := info then
+        throwError \"generated module defines forbidden axiom {{assumption.name}}\"
   IO.println (\"{AUDIT_MARKER}\" ++ (toJson audit).compress)
 "
     );

@@ -4,7 +4,7 @@ use super::{
     Export, Failure, FunctionEntry, NAMESPACE, Options, Program, Project, Selector, export,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, fmt::Write as _, fs, path::Path};
+use std::{collections::BTreeSet, fmt::Write as _, fs, io, path::Path};
 
 /// A schema-checked law set. Resolve it against a checked project with [`export_laws`].
 #[derive(Debug, Deserialize)]
@@ -255,6 +255,13 @@ impl LawExport {
     /// # Errors
     /// Returns a diagnostic naming any missing, unreadable or empty proof input.
     pub fn proofs(&self, directory: &Path) -> Result<ProofExport, Failure> {
+        self.proofs_with(|filename| fs::read_to_string(directory.join(filename)))
+    }
+
+    pub(crate) fn proofs_with(
+        &self,
+        mut read: impl FnMut(&str) -> io::Result<String>,
+    ) -> Result<ProofExport, Failure> {
         let mut lean =
             String::from("import Obligations\n\nset_option autoImplicit false\nopen Zeo\n\n");
         let mut inputs = Vec::new();
@@ -271,7 +278,7 @@ impl LawExport {
                     &law.witness_proposition,
                 ),
             ] {
-                let text = fs::read_to_string(directory.join(&filename)).map_err(|error| {
+                let text = read(&filename).map_err(|error| {
                     Failure::from(format!(
                         "law {:?}: cannot read proof {filename}: {error}",
                         law.id

@@ -1,13 +1,16 @@
 mod lean;
+mod paths;
 
 use crate::verification::{Laws, Options, export_laws};
-use crate::{Scratch, check, comptime, config, diagnostics::Failure, fingerprint, project};
+use crate::{
+    Scratch, check, comptime, config, diagnostics::Failure, fingerprint, packages, project,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsString,
-    fs,
+    fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
 };
 
@@ -17,8 +20,17 @@ zeo verify check INPUT --laws LAWS.toml --proofs DIR -o OUT [OPTIONS]
 Export the checked model and law statements without Lean, or check each law
 and precondition witness with pinned Lean. OUT is a dedicated directory.
 Options: --target NAME, --profile NAME, --runtime-checks on|off,
---native-target ARCH-OS, --platform PLATFORM.";
-const REPORT_SCHEMA: &str = "zeo-verify-report-v1";
+--native-target ARCH-OS, --platform PLATFORM, --locked, --package-cache DIR,
+--comptime-input NAME=FILE, --comptime-steps N, --comptime-memory N, --comptime-ms N.";
+const REPORT_SCHEMA: &str = "zeo-verify-report-v2";
+const LOCK_NAME: &str = ".zeo-verify.lock";
+const STAGE_NAME: &str = ".zeo-verify";
+const ARTIFACTS: &[&str] = &[
+    "report.json",
+    "manifest.json",
+    "Model.lean",
+    "Obligations.lean",
+];
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -54,8 +66,12 @@ impl Args {
                 continue;
             }
             let flag = token.to_str().ok_or("option must be UTF-8")?;
-            if !seen.insert(flag) {
+            if flag != "--comptime-input" && !seen.insert(flag) {
                 return Err(format!("duplicate option {flag}"));
+            }
+            if flag == "--locked" {
+                build.push(token.clone());
+                continue;
             }
             let value = tokens
                 .next()
@@ -67,8 +83,10 @@ impl Args {
                 "--proofs" if matches!(action, Action::Check) => {
                     proofs = Some(PathBuf::from(value));
                 }
+                "--package-cache" => build.extend([token.clone(), value.clone()]),
                 "--target" | "--profile" | "--runtime-checks" | "--native-target"
-                | "--platform" => {
+                | "--platform" | "--comptime-input" | "--comptime-steps" | "--comptime-memory"
+                | "--comptime-ms" => {
                     let text = value
                         .to_str()
                         .ok_or_else(|| format!("{flag} must be UTF-8"))?;
@@ -95,7 +113,10 @@ impl Args {
         let input = input.ok_or("specify an input file or manifest")?;
         let output = output.ok_or("specify an output directory with -o OUT")?;
         let laws = laws.ok_or("specify a law set with --laws LAWS.toml")?;
-        build.extend([input.clone(), "-o".into(), output.clone().into_os_string()]);
+        build.splice(
+            1..1,
+            [input.clone(), "-o".into(), output.clone().into_os_string()],
+        );
         Ok(Self {
             action,
             build,
@@ -109,6 +130,7 @@ impl Args {
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum State {
+    InProgress,
     Failed,
     Exported,
     Verified,
@@ -120,6 +142,7 @@ struct Report {
     command: Action,
     state: State,
     inputs: Option<Value>,
+    manifest_sha256: Option<String>,
     dependencies: lean::Dependencies,
     lean: Option<lean::Identity>,
     permitted_axioms: &'static [&'static str],
@@ -135,9 +158,120 @@ struct OutputManifest<'a> {
     dependencies: &'a lean::Dependencies,
     effective_profile: &'a config::Profile,
     target_name: Option<&'a str>,
+    project: &'a ProjectIdentity,
+    comptime_input_sha256: BTreeMap<&'a str, String>,
     laws_sha256: String,
     obligations_sha256: String,
     zeo_executable_sha256: String,
+}
+
+pub(super) struct SourceRequest<'a> {
+    pub path: &'a Path,
+    pub manifest: Option<&'a config::Manifest>,
+    pub package_cache: &'a Path,
+    pub locked: bool,
+    pub target: Option<&'a str>,
+    pub kind: config::ArtifactKind,
+    pub settings: comptime::config::Settings,
+    pub comptime_inputs: Vec<&'a OsString>,
+}
+
+#[derive(Serialize, PartialEq, Eq)]
+struct ProjectIdentity {
+    resolution_sha256: String,
+    source_snapshot_sha256: String,
+    root_package: Option<String>,
+    lock_sha256: Option<String>,
+    packages: BTreeMap<String, PackageIdentity>,
+}
+
+#[derive(Serialize, PartialEq, Eq)]
+struct PackageIdentity {
+    manifest_sha256: String,
+    dependencies: BTreeMap<String, String>,
+    locked_payload: Option<BTreeMap<String, String>>,
+}
+
+impl SourceRequest<'_> {
+    fn capture(&self) -> Result<(project::Project, ProjectIdentity), Failure> {
+        let graph = self
+            .manifest
+            .map(|manifest| {
+                let graph =
+                    packages::Graph::load(self.path, self.package_cache, false, self.locked)?;
+                if graph.packages[&graph.root].manifest.fingerprint != manifest.fingerprint {
+                    return Err("root manifest changed during verification".into());
+                }
+                if graph
+                    .packages
+                    .values()
+                    .any(|package| !package.manifest.build_steps.is_empty())
+                {
+                    return Err("Lean verification cannot snapshot package build steps".into());
+                }
+                Ok::<_, String>(graph)
+            })
+            .transpose()?;
+        let input = match &graph {
+            Some(graph) => project::Input::Target(
+                graph,
+                &graph.packages[&graph.root]
+                    .manifest
+                    .target(self.target)?
+                    .root_module,
+            ),
+            None => project::Input::Source(self.path),
+        };
+        let mut project = project::Project::load_verification_input(input, self.settings.clone())?;
+        project.kind = self.kind;
+        let snapshot = project.snapshot()?;
+        let identity = ProjectIdentity {
+            resolution_sha256: fingerprint::bytes(&project::Project::input_identity(input)?),
+            source_snapshot_sha256: fingerprint::bytes(
+                &serde_json::to_vec(&snapshot).map_err(|error| error.to_string())?,
+            ),
+            root_package: graph.as_ref().map(|graph| graph.root.clone()),
+            lock_sha256: graph.as_ref().and_then(|graph| graph.lock_sha256.clone()),
+            packages: graph
+                .into_iter()
+                .flat_map(|graph| graph.packages)
+                .map(|(id, package)| {
+                    (
+                        id,
+                        PackageIdentity {
+                            manifest_sha256: package.manifest.fingerprint,
+                            dependencies: package.dependencies,
+                            locked_payload: package.payload,
+                        },
+                    )
+                })
+                .collect(),
+        };
+        Ok((project, identity))
+    }
+
+    fn revalidate(&self, expected: &ProjectIdentity) -> Result<(), Failure> {
+        let (_, current) = self.capture().map_err(|failure| {
+            let mut changed = Failure::from("project inputs changed during verification; retry");
+            changed.append(failure);
+            changed
+        })?;
+        if &current != expected {
+            return Err("project inputs changed during verification; retry".into());
+        }
+        let mut settings = comptime::config::Settings::default();
+        for input in &self.comptime_inputs {
+            settings
+                .option("--comptime-input", input)
+                .map_err(|error| {
+                    format!("comptime inputs changed during verification; retry: {error}")
+                })?;
+        }
+        if settings.inputs != self.settings.inputs {
+            return Err("comptime inputs changed during verification; retry".into());
+        }
+        Ok(())
+    }
 }
 
 pub(super) struct Verification {
@@ -146,6 +280,8 @@ pub(super) struct Verification {
     laws: PathBuf,
     proofs: Option<PathBuf>,
     report: Report,
+    // Drop the workspace before releasing the output lock.
+    _lock: File,
 }
 
 pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
@@ -159,84 +295,96 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
         eprintln!("error: {error}\n\n{HELP}");
         std::process::exit(2);
     });
-    let mut verification = Verification::open(args.action, args.output, args.laws, args.proofs)?;
+    let report_path = args.output.join("report.json");
+    let mut verification = Verification::open(&args)?;
     // Replace the previous report before loading inputs or running the checker.
-    verification.publish_report(Some(&Failure::from("verification did not complete")))?;
-    let result = super::driver::verify(&args.build, &mut verification);
-    verification.report.state = match (&result, args.action) {
-        (Ok(()), Action::Export) => State::Exported,
-        (Ok(()), Action::Check) => State::Verified,
-        (Err(_), _) => State::Failed,
-    };
-    if let Err(publication) = verification.publish_report(result.as_ref().err()) {
-        if let Err(mut failure) = result {
+    verification.publish_report(None)?;
+    if let Err(mut failure) = super::driver::verify(&args.build, &mut verification) {
+        verification.report.state = State::Failed;
+        verification.report.used_axioms = None;
+        verification.report.manifest_sha256 = None;
+        if let Err(publication) = verification.publish_report(Some(&failure)) {
             failure.append(publication);
-            return Err(failure);
         }
-        return Err(publication);
+        return Err(failure);
     }
-    result?;
     let status = match args.action {
         Action::Export => "exported (unchecked)",
         Action::Check => "verified",
     };
-    println!(
-        "{status}: {}",
-        verification.output.join("report.json").display()
-    );
+    println!("{status}: {}", report_path.display());
     Ok(())
 }
 
 impl Verification {
-    fn open(
-        action: Action,
-        output: PathBuf,
-        laws: PathBuf,
-        proofs: Option<PathBuf>,
-    ) -> Result<Self, Failure> {
-        fs::create_dir_all(&output)
-            .map_err(|error| format!("verification output {}: {error}", output.display()))?;
-        let stage = output.join(".zeo-verify");
-        fs::create_dir(&stage).map_err(|error| {
-            format!(
-                "cannot create verification workspace {}: {error}",
-                stage.display()
-            )
-        })?;
-        let stage = Scratch(stage);
+    fn open(args: &Args) -> Result<Self, Failure> {
+        paths::require_disjoint_inputs(args)?;
+        let output_existed = args.output.is_dir();
+        fs::create_dir_all(&args.output)
+            .map_err(|error| format!("verification output {}: {error}", args.output.display()))?;
+        if !output_existed {
+            // Once the directory exists, the filesystem can resolve additional
+            // spellings such as short names on Windows.
+            paths::require_disjoint_inputs(args)?;
+        }
+        let output = args
+            .output
+            .canonicalize()
+            .map_err(|error| error.to_string())?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(output.join(LOCK_NAME))
+            .map_err(|error| format!("verification output lock: {error}"))?;
+        lock.try_lock()
+            .map_err(|error| format!("cannot lock verification output: {error}"))?;
         let report = output.join("report.json");
         let owned = fs::symlink_metadata(&report).is_ok_and(|metadata| metadata.is_file())
             && fs::read(&report)
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .is_some_and(|report| report["schema"] == REPORT_SCHEMA);
+                .is_some_and(|report| {
+                    report["schema"] == REPORT_SCHEMA || report["schema"] == "zeo-verify-report-v1"
+                });
         for entry in
             fs::read_dir(&output).map_err(|error| format!("verification output: {error}"))?
         {
             let entry = entry.map_err(|error| format!("verification output: {error}"))?;
             let name = entry.file_name();
-            if name != ".zeo-verify"
+            if name != LOCK_NAME
                 && !(owned
-                    && matches!(
-                        name.to_str(),
-                        Some("Model.lean" | "Obligations.lean" | "manifest.json" | "report.json")
-                    ))
+                    && name
+                        .to_str()
+                        .is_some_and(|name| ARTIFACTS.contains(&name) || name == STAGE_NAME))
             {
                 return Err(
                     "verification output must be empty or dedicated to Zeo verification".into(),
                 );
             }
         }
+        let stage = output.join(STAGE_NAME);
+        if owned && let Ok(metadata) = fs::symlink_metadata(&stage) {
+            if !metadata.is_dir() || stage.canonicalize().ok().as_ref() != Some(&stage) {
+                return Err("invalid abandoned verification workspace".into());
+            }
+            fs::remove_dir_all(&stage)
+                .map_err(|error| format!("abandoned verification workspace: {error}"))?;
+        }
+        fs::create_dir(&stage)
+            .map_err(|error| format!("cannot create verification workspace: {error}"))?;
         Ok(Self {
             output,
-            stage,
-            laws,
-            proofs,
+            stage: Scratch(stage),
+            laws: args.laws.clone(),
+            proofs: args.proofs.clone(),
             report: Report {
                 schema: REPORT_SCHEMA,
-                command: action,
-                state: State::Failed,
+                command: args.action,
+                state: State::InProgress,
                 inputs: None,
+                manifest_sha256: None,
                 dependencies: lean::Dependencies::pinned(),
                 lean: None,
                 permitted_axioms: lean::PERMITTED_AXIOMS,
@@ -248,11 +396,8 @@ impl Verification {
                     "Native execution additionally relies on C lowering, toolchain, linker, ABI, runtime and execution environment",
                 ],
             },
+            _lock: lock,
         })
-    }
-
-    pub(super) fn scratch(&self) -> &Path {
-        &self.stage.0
     }
 
     pub(super) fn require_runtime_checks(profile: &config::Profile) -> Result<(), Failure> {
@@ -280,22 +425,33 @@ impl Verification {
 
     pub(super) fn finish(
         &mut self,
-        project: &project::Project,
-        program: &check::Program,
+        request: &SourceRequest<'_>,
         profile: &config::Profile,
-        target: Option<&str>,
     ) -> Result<(), Failure> {
-        let laws = fs::read_to_string(&self.laws)
+        let executable =
+            std::env::current_exe().map_err(|error| format!("Zeo build identity: {error}"))?;
+        let compiler_digest = fingerprint::file(&executable)?;
+        let (project, project_identity) = request.capture()?;
+        let (laws_path, laws) = read_text(&self.laws)
             .map_err(|error| format!("cannot read law set {}: {error}", self.laws.display()))?;
-        let export = export_laws(
-            project,
-            program,
+        let program = check::check(&project)?;
+        let mut export = export_laws(
+            &project,
+            &program,
             &Laws::parse(&laws)?,
             Options {
                 profile: &profile.name,
                 runtime_checks: profile.runtime_checks,
             },
         )?;
+        // The report records digests of user-supplied comptime text.
+        export
+            .implementation
+            .manifest
+            .configuration
+            .settings
+            .inputs
+            .clear();
         let executable =
             std::env::current_exe().map_err(|error| format!("Zeo build identity: {error}"))?;
         let manifest = OutputManifest {
@@ -303,20 +459,29 @@ impl Verification {
             laws: export.laws(),
             dependencies: &self.report.dependencies,
             effective_profile: profile,
-            target_name: target,
+            target_name: request.target,
+            project: &project_identity,
+            comptime_input_sha256: request
+                .settings
+                .inputs
+                .iter()
+                .map(|(name, text)| (name.as_str(), fingerprint::bytes(text.as_bytes())))
+                .collect(),
             laws_sha256: fingerprint::bytes(laws.as_bytes()),
             obligations_sha256: fingerprint::bytes(export.obligations.as_bytes()),
-            zeo_executable_sha256: fingerprint::file(&executable)?,
+            zeo_executable_sha256: compiler_digest.clone(),
         };
         self.report.inputs = Some(
             serde_json::to_value(&manifest)
                 .map_err(|error| format!("cannot serialize verification manifest: {error}"))?,
         );
-        self.publish("Model.lean", &export.implementation.model)?;
-        self.publish("Obligations.lean", &export.obligations)?;
-        self.publish("manifest.json", &json_text(&manifest)?)?;
-        if let Some(directory) = &self.proofs {
-            let proofs = export.proofs(directory)?;
+        let checked = if let Some(directory) = &self.proofs {
+            let mut proof_paths = BTreeMap::new();
+            let proofs = export.proofs_with(|filename| {
+                let (path, text) = read_text(&directory.join(filename))?;
+                proof_paths.insert(filename.to_owned(), path);
+                Ok(text)
+            })?;
             self.report.inputs.as_mut().unwrap()["proofs"] = json!(proofs.inputs.iter().map(|proof| {
                 json!({"filename": proof.filename, "sha256": fingerprint::bytes(proof.text.as_bytes())})
             }).collect::<Vec<_>>());
@@ -324,20 +489,67 @@ impl Verification {
             fs::create_dir(&stage)
                 .map_err(|error| format!("cannot create Lean workspace: {error}"))?;
             let checker = lean::Checker::discover(&stage)?;
+            let identity_sha256 = fingerprint::bytes(
+                &serde_json::to_vec(&checker.identity).map_err(|error| error.to_string())?,
+            );
+            self.report.inputs.as_mut().unwrap()["lean_installation_sha256"] =
+                json!(identity_sha256);
             self.report.lean = Some(checker.identity.clone());
-            self.report.used_axioms = Some(checker.check(&export, &proofs)?);
+            let audit = checker.check(&export, &proofs)?;
+            self.report.inputs.as_mut().unwrap()["checker_modules"] = json!(audit.modules);
+            self.report.used_axioms = Some(audit.used_axioms);
+            Some((checker, directory, proofs, proof_paths))
+        } else {
+            None
+        };
+        let manifest_text = json_text(self.report.inputs.as_ref().unwrap())?;
+        self.report.manifest_sha256 = Some(fingerprint::bytes(manifest_text.as_bytes()));
+        self.publish("Model.lean", &export.implementation.model)?;
+        self.publish("Obligations.lean", &export.obligations)?;
+        self.publish("manifest.json", &manifest_text)?;
+        self.report.state = if checked.is_some() {
+            State::Verified
+        } else {
+            State::Exported
+        };
+        self.write_report(None)?;
+        if let Some((checker, directory, proofs, proof_paths)) = checked {
+            checker.revalidate()?;
+            for proof in proofs.inputs {
+                if !matches!(read_text(&directory.join(&proof.filename)), Ok((path, text))
+                    if path == proof_paths[&proof.filename] && text == proof.text)
+                {
+                    return Err(format!(
+                        "proof input {} changed during verification; retry",
+                        proof.filename
+                    )
+                    .into());
+                }
+            }
         }
-        Ok(())
+        if fingerprint::file(&executable)? != compiler_digest {
+            return Err("Zeo executable changed during verification; retry".into());
+        }
+        if !matches!(read_text(&self.laws), Ok((path, text)) if path == laws_path && text == laws) {
+            return Err("law set changed during verification; retry".into());
+        }
+        request.revalidate(&project_identity)?;
+        self.publish_staged("report.json")
     }
 
     fn publish_report(&self, failure: Option<&Failure>) -> Result<(), Failure> {
+        self.write_report(failure)?;
+        self.publish_staged("report.json")
+    }
+
+    fn write_report(&self, failure: Option<&Failure>) -> Result<(), Failure> {
         #[derive(Serialize)]
         struct ResultReport<'a> {
             #[serde(flatten)]
             report: &'a Report,
             failure: Option<&'a Failure>,
         }
-        self.publish(
+        self.stage_artifact(
             "report.json",
             &json_text(&ResultReport {
                 report: &self.report,
@@ -347,11 +559,25 @@ impl Verification {
     }
 
     fn publish(&self, name: &str, text: &str) -> Result<(), Failure> {
-        let staged = self.stage.0.join(name);
-        fs::write(&staged, text)
-            .and_then(|()| fs::rename(&staged, self.output.join(name)))
+        self.stage_artifact(name, text)?;
+        self.publish_staged(name)
+    }
+
+    fn stage_artifact(&self, name: &str, text: &str) -> Result<(), Failure> {
+        fs::write(self.stage.0.join(name), text)
+            .map_err(|error| format!("cannot stage verification artifact {name}: {error}").into())
+    }
+
+    fn publish_staged(&self, name: &str) -> Result<(), Failure> {
+        fs::rename(self.stage.0.join(name), self.output.join(name))
             .map_err(|error| format!("cannot publish verification artifact {name}: {error}").into())
     }
+}
+
+fn read_text(path: &Path) -> std::io::Result<(PathBuf, String)> {
+    let path = path.canonicalize()?;
+    let text = fs::read_to_string(&path)?;
+    Ok((path, text))
 }
 
 fn json_text(value: &impl Serialize) -> Result<String, Failure> {

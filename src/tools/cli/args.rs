@@ -226,7 +226,9 @@ pub(super) fn build_args(args: &[OsString]) -> Result<Vec<OsString>, diagnostics
     Ok(normalized)
 }
 
-fn default_build_target(manifest: &config::Manifest) -> Result<String, diagnostics::Failure> {
+pub(super) fn default_build_target(
+    manifest: &config::Manifest,
+) -> Result<String, diagnostics::Failure> {
     let ordinary: Vec<_> = manifest
         .targets
         .iter()
