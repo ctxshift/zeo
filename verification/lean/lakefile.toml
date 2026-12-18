@@ -1,0 +1,5 @@
+name = "zeo-semantics"
+defaultTargets = ["Zeo"]
+
+[[lean_lib]]
+name = "Zeo"

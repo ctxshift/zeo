@@ -1,0 +1,337 @@
+use intrinsic;
+
+fn signed_one_bit() -> i128 {
+    const a: i1 = -1;
+    return intrinsic.num.assert_exact(i128, a % a);
+}
+
+fn signed_one_bit_division() -> i128 {
+    const a: i1 = -1;
+    return intrinsic.num.assert_exact(i128, a / a);
+}
+
+fn unsigned_one_bit() -> i128 {
+    const a: u1 = 1;
+    return intrinsic.num.assert_exact(i128, intrinsic.num.wrapping_add(a, a));
+}
+
+fn unsigned_one_bit_negation() -> i128 {
+    const a: u1 = 1;
+    return intrinsic.num.assert_exact(i128, -a);
+}
+
+fn signed_narrow_division() -> i128 {
+    const a: i7 = -7;
+    return intrinsic.num.assert_exact(i128, a / 2);
+}
+
+fn signed_narrow_remainder() -> i128 {
+    const a: i7 = -7;
+    return intrinsic.num.assert_exact(i128, a % 2);
+}
+
+fn signed_negative_divisor() -> i128 {
+    const a: i7 = 7;
+    return intrinsic.num.assert_exact(i128, a / -2);
+}
+
+fn unsigned_narrow_underflow() -> i128 {
+    const a: u7 = 0;
+    return intrinsic.num.assert_exact(i128, a - 1);
+}
+
+fn signed_narrow_saturating_mul() -> i128 {
+    const a: i7 = -40;
+    return intrinsic.num.assert_exact(i128, intrinsic.num.saturating_mul(a, 2));
+}
+
+fn signed_narrow_wrapping_neg() -> i128 {
+    const a: i7 = -64;
+    return intrinsic.num.assert_exact(i128, intrinsic.num.wrapping_neg(a));
+}
+
+fn signed_narrow_bitwise() -> i128 {
+    const a: i7 = 2;
+    return intrinsic.num.assert_exact(i128, ((~a) ^ 3) & (-64 | 15));
+}
+
+fn signed_narrow_comparisons() -> i128 {
+    const a: i7 = -1;
+    const b: i7 = 1;
+    if a < b && a <= a && b > a && a >= a && a != b && a == a {
+        return 1;
+    }
+    return 0;
+}
+
+fn signed_64_min_remainder() -> i128 {
+    const a: i64 = -9223372036854775808;
+    return intrinsic.num.assert_exact(i128, a % -1);
+}
+
+fn signed_64_min_wrapping_div() -> i128 {
+    const a: i64 = -9223372036854775808;
+    return intrinsic.num.assert_exact(i128, intrinsic.num.wrapping_div(a, -1));
+}
+
+fn signed_64_min_saturating_div() -> i128 {
+    const a: i64 = -9223372036854775808;
+    return intrinsic.num.assert_exact(i128, intrinsic.num.saturating_div(a, -1));
+}
+
+fn unsigned_64_wrapping_add() -> i128 {
+    const a: u64 = 18446744073709551615;
+    return intrinsic.num.assert_exact(i128, intrinsic.num.wrapping_add(a, 1));
+}
+
+fn signed_65_min_division() -> i128 {
+    const a: i65 = -18446744073709551616;
+    return intrinsic.num.assert_exact(i128, a / -1);
+}
+
+fn signed_65_min_remainder() -> i128 {
+    const a: i65 = -18446744073709551616;
+    return intrinsic.num.assert_exact(i128, a % -1);
+}
+
+fn signed_65_min_wrapping_div() -> i128 {
+    const a: i65 = -18446744073709551616;
+    return intrinsic.num.assert_exact(i128, intrinsic.num.wrapping_div(a, -1));
+}
+
+fn signed_65_min_saturating_div() -> i128 {
+    const a: i65 = -18446744073709551616;
+    return intrinsic.num.assert_exact(i128, intrinsic.num.saturating_div(a, -1));
+}
+
+fn signed_65_arithmetic_right() -> i128 {
+    const a: i65 = -3;
+    const n: u64 = 1;
+    return intrinsic.num.assert_exact(i128, a >> n);
+}
+
+fn unsigned_65_logical_right() -> i128 {
+    const a: u65 = 18446744073709551616;
+    const n: i7 = 1;
+    return intrinsic.num.assert_exact(i128, a >> n);
+}
+
+fn signed_128_valid_shift() -> i128 {
+    const a: i128 = -1;
+    const n: u7 = 127;
+    return a << n;
+}
+
+fn signed_128_shift_overflow() -> i128 {
+    const a: i128 = 1;
+    const n: u7 = 127;
+    return a << n;
+}
+
+fn signed_128_negative_shift() -> i128 {
+    const a: i128 = 1;
+    const n: i65 = -1;
+    return intrinsic.num.wrapping_shl(a, n);
+}
+
+fn unsigned_128_large_shift() -> i128 {
+    const a: u128 = 0;
+    const n: u128 = 128;
+    return intrinsic.num.assert_exact(i128, intrinsic.num.saturating_shr(a, n));
+}
+
+fn unsigned_128_huge_shift() -> i128 {
+    const a: u128 = 0;
+    const n: u128 = 340282366920938463463374607431768211455;
+    return intrinsic.num.assert_exact(i128, a << n);
+}
+
+fn unsigned_128_remainder_zero_divisor() -> i128 {
+    const a: u128 = 5;
+    return intrinsic.num.assert_exact(i128, intrinsic.num.wrapping_rem(a, 0));
+}
+
+fn signed_narrow_divide_zero() -> i128 {
+    const a: i7 = -1;
+    return intrinsic.num.assert_exact(i128, intrinsic.num.saturating_div(a, 0));
+}
+
+fn checked_none_value() -> i128 {
+    const a: i7 = 63;
+    const result = intrinsic.num.checked_add(a, 1);
+    return intrinsic.num.assert_exact(i128, intrinsic.num.value_or(result, 39));
+}
+
+fn checked_div_min_none() -> i128 {
+    const a: i65 = -18446744073709551616;
+    if intrinsic.num.is_ok(intrinsic.num.checked_div(a, -1)) {
+        return 0;
+    }
+    return 1;
+}
+
+fn checked_shift_none() -> i128 {
+    const a: i7 = 1;
+    const n: i65 = -1;
+    if intrinsic.num.is_ok(intrinsic.num.checked_shl(a, n)) {
+        return 0;
+    }
+    return 1;
+}
+
+fn checked_neg_some() -> i128 {
+    const a: i7 = -1;
+    return intrinsic.num.assert_exact(i128, intrinsic.num.value_or(intrinsic.num.checked_neg(a), 0));
+}
+
+fn exact_wide_some() -> i128 {
+    const a: u64 = 18446744073709551615;
+    const result = intrinsic.num.exact(i65, a);
+    return intrinsic.num.assert_exact(i128, intrinsic.num.value_or(result, 0));
+}
+
+fn exact_narrow_none() -> i128 {
+    const a: i65 = -1;
+    if intrinsic.num.is_ok(intrinsic.num.exact(u7, a)) {
+        return 0;
+    }
+    return 1;
+}
+
+fn asserted_conversion() -> i128 {
+    const a: i128 = 128;
+    return intrinsic.num.assert_exact(i128, intrinsic.num.assert_exact(u7, a));
+}
+
+fn asserted_conversion_ok() -> i128 {
+    const a: i7 = -1;
+    return intrinsic.num.assert_exact(i128, a);
+}
+
+fn truncate_sign_extension() -> i128 {
+    const a: i7 = -1;
+    return intrinsic.num.assert_exact(i128, intrinsic.num.truncate(u65, a));
+}
+
+fn truncate_narrow_signed() -> i128 {
+    const a: u128 = 340282366920938463463374607431768211455;
+    return intrinsic.num.assert_exact(i128, intrinsic.num.truncate(i7, a));
+}
+
+fn folded_exact_none() -> i128 {
+    if intrinsic.num.is_ok(intrinsic.num.exact(u7, 128)) {
+        return 0;
+    }
+    return 1;
+}
+
+fn divide(a: i7) -> i7 {
+    return 1 / a;
+}
+
+fn bump(a: i7) -> i7 {
+    return a + 1;
+}
+
+fn second(a: i7, b: i7) -> i7 {
+    _ = a;
+    return b;
+}
+
+fn short_circuit() -> i128 {
+    const left = false && divide(0) == 0;
+    const right = true || divide(0) == 0;
+    if !left && right {
+        return 1;
+    }
+    return 0;
+}
+
+fn eager_fallback() -> i128 {
+    const a: i7 = 2;
+    const result = intrinsic.num.exact(i7, a);
+    return intrinsic.num.assert_exact(i128, intrinsic.num.value_or(result, divide(0)));
+}
+
+fn checked_argument_failure() -> i128 {
+    const result = intrinsic.num.checked_div(bump(63), 0);
+    return intrinsic.num.assert_exact(i128, intrinsic.num.value_or(result, 0));
+}
+
+fn first_argument_failure() -> i128 {
+    return intrinsic.num.assert_exact(i128, second(divide(0), bump(63)));
+}
+
+struct Point {
+    x: i7,
+    y: i7,
+}
+
+enum Reading {
+    Missing,
+    Number(i7),
+    PointValue { point: Point },
+}
+
+fn read_reading(input: Reading) -> i7 {
+    var point: Point;
+    point.x = 3;
+    point.y = bump(point.x);
+    var guard_updates: i7 = 0;
+    match input {
+        Reading.Missing => {
+        }
+        Reading.Number(payload) if (if true {
+            guard_updates = 1;
+            payload < 0
+        } else {
+            false
+        }) => { return payload; }
+        Reading.Number(_) => {
+            const payload: i7 = 9;
+            point.y += payload;
+        }
+        Reading.PointValue { point: value } => { point = value; }
+    }
+    return point.y + guard_updates;
+}
+
+fn guarded_scope() -> i128 {
+    return intrinsic.num.assert_exact(i128, read_reading(Reading.Number(5)));
+}
+
+fn guarded_return() -> i128 {
+    return intrinsic.num.assert_exact(i128, read_reading(Reading.Number(-2)));
+}
+
+fn record_payload() -> i128 {
+    const point = Point { x: 20, y: 21 };
+    return intrinsic.num.assert_exact(i128, read_reading(Reading.PointValue { point: point }));
+}
+
+fn failed_guard() -> i128 {
+    match Reading.Number(0) {
+        Reading.Number(n) if divide(n) == 0 => { return 1; }
+        Reading.Number(_) => { return 2; }
+        _ => { return 3; }
+    }
+}
+
+fn early_return() -> i128 {
+    return intrinsic.num.assert_exact(i128, divide(if true {
+        return 17;
+    } else {
+        0
+    }));
+}
+
+fn rhs_before_destination() -> i128 {
+    var value: i7 = 3;
+    value += if true {
+        value = 10;
+        2
+    } else {
+        0
+    };
+    return intrinsic.num.assert_exact(i128, value);
+}
