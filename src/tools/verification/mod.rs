@@ -9,6 +9,7 @@ mod tests;
 
 pub use crate::{check::Program, diagnostics::Failure, project::Project};
 pub use laws::{LawEntry, LawExport, LawMode, Laws, ProofExport, ProofInput, export_laws};
+pub(crate) use laws::{PROOF_HEADER, ProofTarget};
 
 use crate::{fingerprint, syntax};
 use serde::Serialize;

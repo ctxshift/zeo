@@ -1,5 +1,6 @@
 mod lean;
 mod paths;
+mod suggest;
 
 use crate::verification::{Laws, Options, export_laws};
 use crate::{
@@ -16,9 +17,10 @@ use std::{
 
 const HELP: &str = "zeo verify export INPUT --laws LAWS.toml -o OUT [OPTIONS]
 zeo verify check INPUT --laws LAWS.toml --proofs DIR -o OUT [OPTIONS]
+zeo verify suggest INPUT --laws LAWS.toml -o OUT [OPTIONS]
 
-Export the checked model and law statements without Lean, or check each law
-and precondition witness with pinned Lean. OUT is a dedicated directory.
+Export the checked model and law statements without Lean, check proofs with
+pinned Lean, or search for candidate proof terms. OUT is a dedicated directory.
 Options: --target NAME, --profile NAME, --runtime-checks on|off,
 --native-target ARCH-OS, --platform PLATFORM, --locked, --package-cache DIR,
 --comptime-input NAME=FILE, --comptime-steps N, --comptime-memory N, --comptime-ms N.";
@@ -37,6 +39,7 @@ const ARTIFACTS: &[&str] = &[
 enum Action {
     Export,
     Check,
+    Suggest,
 }
 
 struct Args {
@@ -52,7 +55,8 @@ impl Args {
         let (action, rest) = match args.split_first() {
             Some((action, rest)) if action == "export" => (Action::Export, rest),
             Some((action, rest)) if action == "check" => (Action::Check, rest),
-            _ => return Err("expected verify export or verify check".into()),
+            Some((action, rest)) if action == "suggest" => (Action::Suggest, rest),
+            _ => return Err("expected verify export, verify check or verify suggest".into()),
         };
         let mut build = vec!["build".into()];
         let (mut input, mut output, mut laws, mut proofs) = (None, None, None, None);
@@ -134,6 +138,8 @@ enum State {
     Failed,
     Exported,
     Verified,
+    Candidates,
+    Incomplete,
 }
 
 #[derive(Serialize)]
@@ -149,6 +155,8 @@ struct Report {
     used_axioms: Option<BTreeSet<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     theorem_axioms: Option<BTreeMap<String, BTreeSet<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    suggestions: Option<suggest::Suggestions>,
     trusted_boundaries: &'static [&'static str],
 }
 
@@ -288,7 +296,7 @@ pub(super) struct Verification {
 
 pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
     if matches!(args, [flag] if flag == "--help" || flag == "-h")
-        || matches!(args, [action, flag] if (action == "export" || action == "check") && (flag == "--help" || flag == "-h"))
+        || matches!(args, [action, flag] if (action == "export" || action == "check" || action == "suggest") && (flag == "--help" || flag == "-h"))
     {
         println!("{HELP}");
         return Ok(());
@@ -306,6 +314,7 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
         verification.report.used_axioms = None;
         verification.report.theorem_axioms = None;
         verification.report.manifest_sha256 = None;
+        verification.report.suggestions = None;
         if let Err(publication) = verification.publish_report(Some(&failure)) {
             failure.append(publication);
         }
@@ -314,6 +323,22 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
     let status = match args.action {
         Action::Export => "exported (unchecked)",
         Action::Check => "verified",
+        Action::Suggest => {
+            let suggestions = verification.report.suggestions.as_ref().unwrap();
+            println!(
+                "candidates: {} solved, {} remaining ({})",
+                suggestions.solved.len(),
+                suggestions.remaining.len(),
+                report_path.display()
+            );
+            if let Some(error) = &suggestions.error {
+                return Err(error.clone().into());
+            }
+            if !suggestions.remaining.is_empty() {
+                return Err("proof search left obligations unresolved".into());
+            }
+            return Ok(());
+        }
     };
     println!("{status}: {}", report_path.display());
     Ok(())
@@ -344,23 +369,26 @@ impl Verification {
         lock.try_lock()
             .map_err(|error| format!("cannot lock verification output: {error}"))?;
         let report = output.join("report.json");
-        let owned = fs::symlink_metadata(&report).is_ok_and(|metadata| metadata.is_file())
-            && fs::read(&report)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .is_some_and(|report| {
-                    report["schema"] == REPORT_SCHEMA || report["schema"] == "zeo-verify-report-v1"
-                });
+        let previous = fs::symlink_metadata(&report)
+            .is_ok_and(|metadata| metadata.is_file())
+            .then(|| fs::read(&report).ok())
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .filter(|report| {
+                report["schema"] == REPORT_SCHEMA || report["schema"] == "zeo-verify-report-v1"
+            });
         for entry in
             fs::read_dir(&output).map_err(|error| format!("verification output: {error}"))?
         {
             let entry = entry.map_err(|error| format!("verification output: {error}"))?;
             let name = entry.file_name();
             if name != LOCK_NAME
-                && !(owned
-                    && name
-                        .to_str()
-                        .is_some_and(|name| ARTIFACTS.contains(&name) || name == STAGE_NAME))
+                && !(previous.is_some()
+                    && name.to_str().is_some_and(|name| {
+                        ARTIFACTS.contains(&name)
+                            || name == STAGE_NAME
+                            || name == suggest::DIRECTORY
+                    }))
             {
                 return Err(
                     "verification output must be empty or dedicated to Zeo verification".into(),
@@ -368,12 +396,21 @@ impl Verification {
             }
         }
         let stage = output.join(STAGE_NAME);
-        if owned && let Ok(metadata) = fs::symlink_metadata(&stage) {
-            if !metadata.is_dir() || stage.canonicalize().ok().as_ref() != Some(&stage) {
-                return Err("invalid abandoned verification workspace".into());
+        if let Some(previous) = &previous {
+            for name in [STAGE_NAME, suggest::DIRECTORY] {
+                let path = output.join(name);
+                if let Ok(metadata) = fs::symlink_metadata(&path) {
+                    if !metadata.is_dir() || path.canonicalize().ok().as_ref() != Some(&path) {
+                        return Err(format!("invalid verification directory {name}").into());
+                    }
+                    if name == suggest::DIRECTORY {
+                        suggest::require_unedited(&path, previous)?;
+                    }
+                    fs::remove_dir_all(&path).map_err(|error| {
+                        format!("cannot clear verification directory {name}: {error}")
+                    })?;
+                }
             }
-            fs::remove_dir_all(&stage)
-                .map_err(|error| format!("abandoned verification workspace: {error}"))?;
         }
         fs::create_dir(&stage)
             .map_err(|error| format!("cannot create verification workspace: {error}"))?;
@@ -393,6 +430,7 @@ impl Verification {
                 permitted_axioms: lean::PERMITTED_AXIOMS,
                 used_axioms: None,
                 theorem_axioms: None,
+                suggestions: None,
                 trusted_boundaries: &[
                     "Zeo project loading, resolution, checking and compile-time evaluation",
                     "Zeo Lean exporter, semantics library and proof validation",
@@ -479,16 +517,26 @@ impl Verification {
             serde_json::to_value(&manifest)
                 .map_err(|error| format!("cannot serialize verification manifest: {error}"))?,
         );
-        let checked = if let Some(directory) = &self.proofs {
+        let snapshot = suggest::snapshot(self.report.inputs.as_ref().unwrap())
+            .map_err(|error| format!("cannot fingerprint verification inputs: {error}"))?;
+        let proofs = if let Some(directory) = &self.proofs {
             let mut proof_paths = BTreeMap::new();
             let proofs = export.proofs_with(|filename| {
                 let (path, text) = read_text(&directory.join(filename))?;
+                suggest::require_current(&text, &snapshot)?;
                 proof_paths.insert(filename.to_owned(), path);
                 Ok(text)
             })?;
             self.report.inputs.as_mut().unwrap()["proofs"] = json!(proofs.inputs.iter().map(|proof| {
                 json!({"filename": proof.filename, "sha256": fingerprint::bytes(proof.text.as_bytes())})
             }).collect::<Vec<_>>());
+            Some((directory, proofs, proof_paths))
+        } else {
+            None
+        };
+        let checker = if matches!(self.report.command, Action::Export) {
+            None
+        } else {
             let stage = self.stage.0.join("lean");
             fs::create_dir(&stage)
                 .map_err(|error| format!("cannot create Lean workspace: {error}"))?;
@@ -499,28 +547,57 @@ impl Verification {
             self.report.inputs.as_mut().unwrap()["lean_installation_sha256"] =
                 json!(identity_sha256);
             self.report.lean = Some(checker.identity.clone());
-            let audit = checker.check(&export, &proofs)?;
+            Some(checker)
+        };
+        if let Some((_, proofs, _)) = &proofs {
+            let checker = checker.as_ref().unwrap();
+            let audit = checker.check(&export, proofs)?;
             self.report.inputs.as_mut().unwrap()["checker_modules"] = json!(audit.modules);
             self.report.used_axioms =
                 Some(audit.theorem_axioms.values().flatten().cloned().collect());
             self.report.theorem_axioms = Some(audit.theorem_axioms);
-            Some((checker, directory, proofs, proof_paths))
-        } else {
-            None
-        };
+        }
+        if matches!(self.report.command, Action::Suggest) {
+            self.report.suggestions = Some(suggest::search(
+                checker.as_ref().unwrap(),
+                &export,
+                snapshot,
+                &self.stage.0.join(suggest::DIRECTORY),
+            )?);
+        }
         let manifest_text = json_text(self.report.inputs.as_ref().unwrap())?;
         self.report.manifest_sha256 = Some(fingerprint::bytes(manifest_text.as_bytes()));
         self.publish("Model.lean", &export.implementation.model)?;
         self.publish("Obligations.lean", &export.obligations)?;
         self.publish("manifest.json", &manifest_text)?;
-        self.report.state = if checked.is_some() {
-            State::Verified
-        } else {
-            State::Exported
+        let search_failure = self
+            .report
+            .suggestions
+            .as_ref()
+            .and_then(|suggestions| suggestions.error.as_ref())
+            .map(|error| Failure::from(error.clone()));
+        self.report.state = match self.report.command {
+            Action::Check => State::Verified,
+            Action::Export => State::Exported,
+            Action::Suggest if search_failure.is_some() => State::Failed,
+            Action::Suggest
+                if self
+                    .report
+                    .suggestions
+                    .as_ref()
+                    .unwrap()
+                    .remaining
+                    .is_empty() =>
+            {
+                State::Candidates
+            }
+            Action::Suggest => State::Incomplete,
         };
-        self.write_report(None)?;
-        if let Some((checker, directory, proofs, proof_paths)) = checked {
+        self.write_report(search_failure.as_ref())?;
+        if let Some(checker) = checker {
             checker.revalidate()?;
+        }
+        if let Some((directory, proofs, proof_paths)) = proofs {
             for proof in proofs.inputs {
                 if !matches!(read_text(&directory.join(&proof.filename)), Ok((path, text))
                     if path == proof_paths[&proof.filename] && text == proof.text)
@@ -540,6 +617,9 @@ impl Verification {
             return Err("law set changed during verification; retry".into());
         }
         request.revalidate(&project_identity)?;
+        if matches!(self.report.command, Action::Suggest) {
+            self.publish_staged(suggest::DIRECTORY)?;
+        }
         self.publish_staged("report.json")
     }
 

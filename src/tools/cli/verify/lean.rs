@@ -1,4 +1,5 @@
-use crate::verification::{LawExport, ProofExport};
+use super::suggest::SEARCH_EXHAUSTED;
+use crate::verification::{LawEntry, LawExport, ProofExport, ProofTarget};
 use crate::{Scratch, fingerprint};
 use serde::Serialize;
 use std::{
@@ -57,6 +58,7 @@ pub(super) const PERMITTED_AXIOMS: &[&str] = &["Classical.choice", "Quot.sound",
 const AUDIT_MARKER: &str = "ZEO_VERIFY_AUDIT ";
 const DEFAULT_TIMEOUT_MS: u64 = 120_000;
 const OUTPUT_LIMIT: u64 = 128 * 1024;
+pub(super) const SEARCH_HEARTBEATS: u32 = 200_000;
 
 #[derive(Serialize)]
 pub(super) struct Dependencies {
@@ -322,37 +324,91 @@ impl Checker {
     }
 
     pub(super) fn check(&self, export: &LawExport, proofs: &ProofExport) -> Result<Audit, String> {
+        let artifacts = self.prepare(export)?;
+        let (source, expected) = audit(export.laws().iter().flat_map(LawEntry::proof_targets));
+        self.compile("Proofs", &proofs.lean)?;
+        let theorem_axioms = self.audit_proofs(artifacts, &source, &expected)?;
+        Ok(Audit {
+            modules: BTreeMap::from([
+                ("Proofs.lean", fingerprint::bytes(proofs.lean.as_bytes())),
+                ("Audit.lean", fingerprint::bytes(source.as_bytes())),
+            ]),
+            theorem_axioms,
+        })
+    }
+
+    pub(super) fn prepare(&self, export: &LawExport) -> Result<BTreeMap<PathBuf, String>, String> {
         fs::create_dir(self.stage.join("Zeo"))
             .map_err(|error| format!("Lean workspace: {error}"))?;
         let mut artifacts = BTreeMap::new();
         for (module, source) in SUPPORT.iter().copied().chain([
             ("Model", export.implementation.model.as_str()),
             ("Obligations", export.obligations.as_str()),
-            ("Proofs", proofs.lean.as_str()),
         ]) {
             self.compile(module, source)?;
             let artifact = self.stage.join(format!("{module}.olean"));
             artifacts.insert(artifact.clone(), fingerprint::file(&artifact)?);
         }
-        let (source, expected) = audit(export);
-        let output = self.compile("Audit", &source)?;
+        Ok(artifacts)
+    }
+
+    pub(super) fn probe(
+        &self,
+        target: ProofTarget<'_>,
+        text: &str,
+        artifacts: &BTreeMap<PathBuf, String>,
+    ) -> Result<Option<BTreeSet<String>>, String> {
+        let mut proofs = crate::verification::PROOF_HEADER.to_owned();
+        let _ = writeln!(proofs, "set_option maxHeartbeats {SEARCH_HEARTBEATS}");
+        target.render(&mut proofs, text);
+        let theorem = target.theorem.to_owned();
+        let (source, expected) = audit([target]);
+        if let Err(error) = self.compile("Proofs", &proofs) {
+            let mut errors = error
+                .lines()
+                .filter(|line| line.contains(": error:") || line.contains(": error("));
+            if error.starts_with("Lean Proofs.lean failed (")
+                && errors.next().is_some_and(|line| {
+                    line.starts_with("Proofs.lean:")
+                        && line
+                            .split_once(": error: ")
+                            .is_some_and(|(_, message)| message == SEARCH_EXHAUSTED)
+                })
+                && errors.next().is_none()
+            {
+                return Ok(None);
+            }
+            return Err(error);
+        }
+        let mut axioms = self.audit_proofs(artifacts.clone(), &source, &expected)?;
+        Ok(Some(axioms.remove(&theorem).expect("audited theorem")))
+    }
+
+    fn audit_proofs(
+        &self,
+        mut artifacts: BTreeMap<PathBuf, String>,
+        source: &str,
+        expected: &BTreeSet<&str>,
+    ) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+        let artifact = self.stage.join("Proofs.olean");
+        artifacts.insert(artifact.clone(), fingerprint::file(&artifact)?);
+        let output = self.compile("Audit", source)?;
         for (artifact, digest) in artifacts {
             if fingerprint::file(&artifact)? != digest {
                 return Err("a staged Lean import changed during verification; retry".into());
             }
         }
-        Ok(Audit {
-            modules: BTreeMap::from([
-                ("Proofs.lean", fingerprint::bytes(proofs.lean.as_bytes())),
-                ("Audit.lean", fingerprint::bytes(source.as_bytes())),
-            ]),
-            theorem_axioms: read_audit(&output, &expected)?,
-        })
+        read_audit(&output, expected)
     }
 
     fn compile(&self, module: &str, source: &str) -> Result<String, String> {
         let input = format!("{module}.lean");
         let artifact = format!("{module}.olean");
+        match fs::remove_file(self.stage.join(&artifact)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("Lean output {artifact}: {error}")),
+        }
         fs::write(self.stage.join(&input), source)
             .map_err(|error| format!("Lean input {input}: {error}"))?;
         let output = self.run(
@@ -490,18 +546,21 @@ fn outcome(
     }
 }
 
-fn audit(export: &LawExport) -> (String, BTreeSet<&str>) {
+fn audit<'a>(targets: impl IntoIterator<Item = ProofTarget<'a>>) -> (String, BTreeSet<&'a str>) {
     let mut source = String::from("import Proofs\n");
     source.push_str("\nopen Lean in\nrun_elab\n  let expected : List (Name × Name) := [\n");
     let mut names = BTreeSet::new();
-    for law in export.laws() {
-        for (_, theorem, proposition) in law.proof_targets() {
-            if !names.is_empty() {
-                source.push_str(",\n");
-            }
-            let _ = write!(source, "    (`{theorem}, `{proposition})");
-            names.insert(theorem);
+    for ProofTarget {
+        theorem,
+        proposition,
+        ..
+    } in targets
+    {
+        if !names.is_empty() {
+            source.push_str(",\n");
         }
+        let _ = write!(source, "    (`{theorem}, `{proposition})");
+        names.insert(theorem);
     }
     let _ = writeln!(
         source,

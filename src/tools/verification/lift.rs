@@ -193,7 +193,7 @@ impl Definitions {
             // Keep both elaboration and evaluation on the same graph of calls.
             let _ = write!(
                 out,
-                "@[noinline] private def {root}{}",
+                "@[noinline, zeo_model_unfold] private def {root}{}",
                 self.symbols[name.0].spelling
             );
             self.parameters(&mut out, captured.iter().chain(&helper.parameters).copied());
@@ -228,7 +228,7 @@ impl Definitions {
         if !Self::captures(body, parameters, &lifted).is_empty() {
             return Err("unbound values in a generated function");
         }
-        let _ = write!(out, "def {root}");
+        let _ = write!(out, "@[zeo_model_unfold] def {root}");
         self.parameters(&mut out, parameters.iter().copied());
         self.write_body(&mut out, outcome, body, root, &lifted);
         Ok(out)

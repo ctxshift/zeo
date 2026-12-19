@@ -260,13 +260,19 @@ selection as `zeo build`, including the default `iteration` profile.
 ```text
 zeo verify export INPUT --laws LAWS.toml -o OUT [--target NAME] [--profile NAME] [--runtime-checks on|off]
 zeo verify check INPUT --laws LAWS.toml --proofs DIR -o OUT [--target NAME] [--profile NAME] [--runtime-checks on|off]
+zeo verify suggest INPUT --laws LAWS.toml -o OUT [--target NAME] [--profile NAME] [--runtime-checks on|off]
 ```
 
 `export` writes the model, obligations, source provenance and a JSON manifest to a
 dedicated output directory without invoking Lean. `check` regenerates those
 artifacts from current inputs in an isolated validation directory, discovers
 the pinned Lean installation, checks all obligations, and writes a structured
-report in JSON. These commands require the effective runtime policy to enable
+report in JSON. `suggest` checks individual bounded proof recipes in the same
+kernel and assumption audit and publishes solved and remaining obligations.
+The generated proof terms bind to the exported inputs and can be reviewed
+and replayed by `check`, which alone verifies the full set. See the
+[proof candidate workflow](../source-verification.md#generate-proof-candidates-locally)
+for scope and limits. These commands require the effective runtime policy to enable
 checks (see [ADR 0035](0035-explicit-unchecked-builds.md)). Reject a selected
 profile or override that leaves checks disabled. Optimization with checks
 enabled is compatible.

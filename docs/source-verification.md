@@ -85,6 +85,59 @@ source file, so `occupancy.zeo` is its logical source identity in the
    Expect exit 0, a `verified:` summary, and `state: "verified"` in
    `target/occupancy-verified/report.json`.
 
+## Generate proof candidates locally
+
+From a clean checkout, build Zeo and put the pinned Lean distribution on
+`PATH` as above. With the Rust dependencies and Lean already installed, the
+following commands work offline. They use the checked-in occupancy source
+and law, with the handwritten proofs kept in their original directory.
+
+```sh
+cargo build --release --locked --offline --bin zeo
+zeo verify suggest examples/verified-occupancy/src/app/occupancy.zeo --laws examples/verified-occupancy/laws.toml -o target/occupancy-suggestions
+zeo verify check examples/verified-occupancy/src/app/occupancy.zeo --laws examples/verified-occupancy/laws.toml --proofs target/occupancy-suggestions/candidates -o target/occupancy-suggested-check
+```
+
+Expect two solved obligations, a property and a precondition witness. Review
+the `candidates/law-arrival.lean` and `candidates/law-arrival.witness.lean`
+terms alongside the generated model and law statements before checking them.
+Each term describes a bounded Lean tactic recipe. For a partial result, copy
+the terms you want into your own proof directory and supply handwritten terms
+for the remaining filenames. Keep candidate files in the command's output
+directory as generated. If you edit them there, Zeo preserves your edits
+and requires a different output directory for the next run.
+
+`suggest` writes a report with state `candidates` and exits 0 when it solves
+every obligation. It exits 1 with state `incomplete` when search finishes
+with obligations remaining. An operation or checker error gives state
+`failed`. In each published search result, `suggestions.solved` lists the
+audited theorem, file, term digest and axioms, and `suggestions.remaining`
+lists each unfinished obligation and its reason. Failure to find a proof
+does not refute the law. Run `check` on the complete proof directory for a
+`verified` report.
+
+Search tries up to 32 obligations in export order and supports up to four
+`bool`, fixed-width integer or `usize` parameters. It splits Boolean inputs,
+simplifies straight-line computations and branches, and uses Lean's
+`omega` tactic for linear integer bounds and postconditions. For witnesses
+it tries up to 32 input tuples drawn from `false` and `true`, and from the
+word encodings of 0, 1 and -1. Loop and recursion certificates and their
+properties still need handwritten terms. Each search probe has 200,000 Lean
+heartbeats, and Lean subprocesses share the verifier's wall-time budget.
+`ZEO_VERIFY_TIMEOUT_MS` can reduce that budget from 120,000 ms down to 1 ms.
+Installation snapshotting and final input checks run outside that budget.
+
+The candidate header binds a term to the logical source and law content,
+package manifests and lock inputs, effective configuration, generated
+model and obligations, and embedded Lean support. `check` rejects a
+generated term whose header no longer matches, including copies with leading
+whitespace, a UTF-8 BOM or comments. Keep exactly one `-- zeo-candidate-v1`
+header in a generated term. Duplicate, malformed and unknown-version headers
+are errors. Handwritten terms can omit the header. `check` re-elaborates
+every term with the current pinned Lean installation and verifies each theorem's
+identity and transitive axioms. The search adds no trusted oracle or
+external service. Ordinary builds and `verify export` still work without Lean.
+
 ## Reproduce two failures
 
 The [wrong implementation](../examples/verified-occupancy/wrong/occupancy.zeo)

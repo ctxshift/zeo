@@ -1,4 +1,4 @@
-use super::{ARTIFACTS, Args, LOCK_NAME, STAGE_NAME};
+use super::{ARTIFACTS, Args, LOCK_NAME, STAGE_NAME, suggest};
 use crate::diagnostics::Failure;
 use same_file::Handle;
 use std::{
@@ -112,8 +112,10 @@ fn overlaps(input: &Path, output: &Path) -> io::Result<bool> {
     // An input can resolve outside the output through a link inside the stage
     // that would be removed along with an abandoned workspace.
     let stage = output.join(STAGE_NAME);
+    let candidates = output.join(suggest::DIRECTORY);
     for ancestor in std::path::absolute(input)?.ancestors() {
-        if within(&location(ancestor)?, &stage) {
+        let ancestor = location(ancestor)?;
+        if within(&ancestor, &stage) || within(&ancestor, &candidates) {
             return Ok(true);
         }
     }

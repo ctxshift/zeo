@@ -257,6 +257,29 @@ pub struct CertificateEntry {
     pub theorem: String,
 }
 
+pub(crate) struct ProofTarget<'a> {
+    pub filename: String,
+    pub theorem: &'a str,
+    pub proposition: &'a str,
+}
+
+impl ProofTarget<'_> {
+    pub(crate) fn render(&self, out: &mut String, text: &str) {
+        let term = term_input(
+            &self.filename,
+            text.strip_prefix('\u{feff}').unwrap_or(text),
+        );
+        let _ = writeln!(
+            out,
+            "theorem {} : _root_.{} :=\n  {term}\n",
+            self.theorem, self.proposition
+        );
+    }
+}
+
+pub(crate) const PROOF_HEADER: &str =
+    "import Obligations\n\nset_option autoImplicit false\nopen Zeo\n\n";
+
 impl LawEntry {
     fn new(law: &Law) -> Self {
         let id = &law.id;
@@ -279,7 +302,7 @@ impl LawEntry {
         }
     }
 
-    pub(crate) fn proof_targets(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+    pub(crate) fn proof_targets(&self) -> impl Iterator<Item = ProofTarget<'_>> {
         self.loop_proof
             .iter()
             .map(|proof| (".loop", proof.theorem.as_str(), proof.proposition.as_str()))
@@ -298,6 +321,11 @@ impl LawEntry {
                     self.witness_proposition.as_str(),
                 ),
             ])
+            .map(|(suffix, theorem, proposition)| ProofTarget {
+                filename: format!("law-{}{suffix}.lean", self.id),
+                theorem,
+                proposition,
+            })
     }
 }
 
@@ -333,13 +361,12 @@ impl LawExport {
         &self,
         mut read: impl FnMut(&str) -> io::Result<String>,
     ) -> Result<ProofExport, Failure> {
-        let mut lean =
-            String::from("import Obligations\n\nset_option autoImplicit false\nopen Zeo\n\n");
+        let mut lean = String::from(PROOF_HEADER);
         let mut inputs = Vec::new();
         for law in &self.laws {
-            for (suffix, theorem, proposition) in law.proof_targets() {
-                let filename = format!("law-{}{suffix}.lean", law.id);
-                let text = read(&filename).map_err(|error| {
+            for target in law.proof_targets() {
+                let filename = &target.filename;
+                let text = read(filename).map_err(|error| {
                     Failure::from(format!(
                         "law {:?}: cannot read proof {filename}: {error}",
                         law.id
@@ -348,12 +375,11 @@ impl LawExport {
                 if text.trim().is_empty() {
                     return Err(format!("law {:?}: empty proof {filename}", law.id).into());
                 }
-                let term = term_input(&filename, &text);
-                let _ = writeln!(
-                    lean,
-                    "theorem {theorem} : _root_.{proposition} :=\n  {term}\n"
-                );
-                inputs.push(ProofInput { filename, text });
+                target.render(&mut lean, &text);
+                inputs.push(ProofInput {
+                    filename: target.filename,
+                    text,
+                });
             }
         }
         Ok(ProofExport { lean, inputs })

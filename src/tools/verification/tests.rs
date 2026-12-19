@@ -473,7 +473,7 @@ fn nested_and_guarded_continuations_use_shared_definitions() {
         let (project, program) = source(&text);
         let body = export_one(&project, &program, "f").unwrap().model;
         assert!(!body.contains("have _step"));
-        assert!(body.contains("@[noinline] private def"));
+        assert!(body.contains("@[noinline, zeo_model_unfold] private def"));
         assert!(!body.contains('\u{1f}'));
     }
 }

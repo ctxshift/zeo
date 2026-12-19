@@ -25,6 +25,19 @@ ensures = "toInt result = toInt x + 1"
 "#;
 const PROOF: &str = include_str!("../verification/lean/tests/law-inputs/law-bump.lean");
 const WITNESS: &str = include_str!("../verification/lean/tests/law-inputs/law-bump.witness.lean");
+const ROUTE_SOURCE: &str =
+    "fn route(x: i8, up: bool) -> i8 { if up { return x + 1; } return x - 1; }";
+const ROUTE_LAW: &str = r#"
+[[law]]
+id = "route"
+source = "input.zeo"
+function = "route"
+parameters = [{name = "x", type = "i8"}, {name = "up", type = "bool"}]
+result = "i8"
+mode = "total"
+requires = "if up then toInt x < 127 else -128 < toInt x"
+ensures = "toInt result = (if up then toInt x + 1 else toInt x - 1)"
+"#;
 
 fn fixture() -> Workspace {
     let ws = Workspace::new("zeo-verify");
@@ -266,6 +279,10 @@ fn main() {
             return;
         }
         match mode.as_str() {
+            "suggest-audit-error" => {
+                eprintln!("Audit.lean:1:1: error: zeo suggestion search exhausted");
+                process::exit(1);
+            }
             "partial" => println!(r#"ZEO_VERIFY_AUDIT [["ZeoProofs.law_bump.property",[]]]"#),
             "wrong-theorem" => println!(r#"ZEO_VERIFY_AUDIT [["ZeoLaws.law_bump.property",[]],["ZeoProofs.law_bump.hasInput",[]]]"#),
             "incomplete" | "spoof-proof-output" => {}
@@ -483,6 +500,160 @@ fn bounds_checker_resources_and_fails_closed_on_process_errors() {
             assert!(started.elapsed() < Duration::from_secs(15));
         }
     }
+    ws.write_file("tool/mode", "timeout");
+    let result = run(
+        verify(&ws, "suggest", "input.zeo", "out")
+            .env("PATH", bin.as_ref())
+            .env("ZEO_VERIFY_TIMEOUT_MS", "1000"),
+        1,
+    );
+    failed(&ws, "out", &result, "timed out");
+    assert!(!ws.join("out/candidates").exists());
+
+    ws.write_file("tool/mode", "suggest-audit-error");
+    let result = run(
+        verify(&ws, "suggest", "input.zeo", "out").env("PATH", bin.as_ref()),
+        1,
+    );
+    failed(&ws, "out", &result, "Lean Audit.lean failed");
+    assert_eq!(
+        report(&ws, "out", "failed")["suggestions"]["remaining"][0]["reason"],
+        "checker failed"
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn suggests_bounded_proofs_and_reports_partial_progress() {
+    let ws = fixture();
+    let source = format!("{SOURCE}\n{ROUTE_SOURCE}\n");
+    ws.source(&source);
+    let laws = format!("{LAWS}\n{ROUTE_LAW}");
+    ws.write_file("laws.toml", &laws);
+    run(&mut verify(&ws, "suggest", "input.zeo", "out"), 0);
+    let suggestions = report(&ws, "out", "candidates");
+    assert_eq!(
+        suggestions["suggestions"]["solved"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(
+        suggestions["suggestions"]["remaining"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        fs::read_to_string(ws.join("proofs/law-bump.lean")).unwrap(),
+        PROOF
+    );
+
+    let check = |proofs: &str, output: &str| {
+        let mut command = zeo_bin();
+        command.current_dir(&ws.0).args([
+            "verify",
+            "check",
+            "input.zeo",
+            "--laws",
+            "laws.toml",
+            "--proofs",
+            proofs,
+            "-o",
+            output,
+        ]);
+        command
+    };
+    for file in fs::read_dir(ws.join("out/candidates")).unwrap() {
+        let file = file.unwrap();
+        let term = fs::read_to_string(file.path()).unwrap();
+        ws.write_file(
+            Path::new("copied").join(file.file_name()),
+            &format!("\u{feff}\n/- reviewed copy -/\n\n{term}"),
+        );
+    }
+    run(&mut check("copied", "checked"), 0);
+    assert_eq!(
+        report(&ws, "checked", "verified")["theorem_axioms"]
+            .as_object()
+            .unwrap()
+            .len(),
+        4
+    );
+
+    ws.source(&format!("{source}// edited\n"));
+    let result = run(&mut check("out/candidates", "checked"), 1);
+    failed(&ws, "checked", &result, "stale candidate");
+
+    ws.source(&source);
+    ws.write_file(
+        "laws.toml",
+        &laws.replacen("toInt x < 127", "toInt x < 126", 1),
+    );
+    let result = run(&mut check("copied", "checked"), 1);
+    failed(&ws, "checked", &result, "stale candidate");
+
+    let laws = laws.replace("toInt x < 127\"", "False\"").replace(
+        "then toInt x + 1 else toInt x - 1",
+        "then toInt x - 1 else toInt x + 1",
+    );
+    ws.write_file("laws.toml", &laws);
+    run(&mut verify(&ws, "suggest", "input.zeo", "out"), 1);
+    let partial = report(&ws, "out", "incomplete");
+    assert_eq!(
+        partial["suggestions"]["solved"].as_array().unwrap().len(),
+        2
+    );
+    let remaining: Vec<_> = partial["suggestions"]["remaining"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["filename"].as_str().unwrap())
+        .collect();
+    assert_eq!(remaining, ["law-bump.witness.lean", "law-route.lean"]);
+    assert!(!ws.join("out/candidates/law-bump.witness.lean").exists());
+    assert!(!ws.join("out/candidates/law-route.lean").exists());
+
+    ws.write_file("out/candidates/law-route.witness.lean", "sorry\n");
+    let output = run(&mut verify(&ws, "suggest", "input.zeo", "out"), 1);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("edited or unrecognized files"));
+    assert_eq!(
+        fs::read_to_string(ws.join("out/candidates/law-route.witness.lean")).unwrap(),
+        "sorry\n"
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn conditional_search_failure_leaves_later_obligations_eligible() {
+    let ws = fixture();
+    ws.source(&format!("{SOURCE}\n{ROUTE_SOURCE}\n"));
+    let conditional = LAWS
+        .replace("mode = \"total\"", "mode = \"conditional\"")
+        .replace("toInt x < 127", "True");
+    ws.write_file("laws.toml", &format!("{conditional}\n{ROUTE_LAW}"));
+
+    run(&mut verify(&ws, "suggest", "input.zeo", "out"), 1);
+    let data = report(&ws, "out", "incomplete");
+    assert_eq!(
+        data["suggestions"]["remaining"],
+        serde_json::json!([{
+            "theorem": "ZeoProofs.law_bump.property",
+            "filename": "law-bump.lean",
+            "reason": "no proof found"
+        }])
+    );
+    for proof in [
+        "law-bump.witness.lean",
+        "law-route.lean",
+        "law-route.witness.lean",
+    ] {
+        assert!(
+            ws.join("out/candidates").join(proof).is_file(),
+            "missing {proof}"
+        );
+    }
+    assert_eq!(data["suggestions"]["solved"].as_array().unwrap().len(), 3);
+    assert!(!ws.join("out/candidates/law-bump.lean").exists());
 }
 
 #[test]
