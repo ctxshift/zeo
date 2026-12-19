@@ -286,6 +286,15 @@ translation audit are separate. External `--laws` runs check the laws supplied
 on that invocation. Run `--contracts` separately to check native clauses and
 caller obligations.
 
+## Qualify the verification layouts together
+
+The [compiler parity package](../examples/verified-parity/README.md) combines
+native contracts, inline and paired laws, and cross-module law targets.
+Its replay checks a native build and tests without Lean, compares production
+C with the proof inputs removed, and checks the full proof suite and two
+negative controls with pinned Lean. It reports source proof and translation
+coverage separately.
+
 ## Generate proof candidates locally
 
 From a clean checkout, build Zeo and put the pinned Lean distribution on

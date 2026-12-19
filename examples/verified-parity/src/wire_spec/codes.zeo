@@ -1,0 +1,7 @@
+pub fn false_code() -> u2 {
+    return 1;
+}
+
+pub fn true_code() -> u2 {
+    return 2;
+}

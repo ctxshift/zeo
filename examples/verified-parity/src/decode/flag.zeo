@@ -1,0 +1,3 @@
+pub fn flag(code: u2) -> bool {
+    return code == 2;
+}

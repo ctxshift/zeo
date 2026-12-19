@@ -1,0 +1,50 @@
+use decode;
+use encode;
+
+const EARLY_RESULT: u8 = 17;
+
+private fn return_before_bounds(selected: bool) -> u8 {
+    const values: [u8; 1] = [1];
+    const out_of_bounds: usize = 1;
+    const array: [[u8; 2]; 2] = [
+        [
+            if selected {
+                return EARLY_RESULT;
+            } else {
+                return 0;
+            },
+            values[out_of_bounds],
+        ],
+        [values[out_of_bounds], values[out_of_bounds]],
+    ];
+    const row = array[1];
+    return row[0];
+}
+
+fn main() -> i32 {
+    if decode.flag(encode.flag(false)) || !decode.flag(encode.flag(true)) {
+        return 1;
+    }
+    if return_before_bounds(true) != EARLY_RESULT || return_before_bounds(false) != 0 {
+        return 2;
+    }
+    return 0;
+}
+
+test "public flag round trip" {
+    if decode.flag(encode.flag(false)) || !decode.flag(encode.flag(true)) {
+        return Result.Err(1);
+    }
+}
+
+test "returning array takes the true branch" {
+    if return_before_bounds(true) != EARLY_RESULT {
+        return Result.Err(1);
+    }
+}
+
+test "returning array takes the false branch" {
+    if return_before_bounds(false) != 0 {
+        return Result.Err(1);
+    }
+}

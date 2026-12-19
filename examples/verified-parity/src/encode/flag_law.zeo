@@ -1,0 +1,1 @@
+law paired_true_bit() ensures(bit(true) == 1);

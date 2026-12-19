@@ -137,6 +137,19 @@ fn package_examples_have_clean_diagnostics() {
         let mut client = Client::initialize(json!({"rootUri":uri.as_str(),"capabilities":{}}));
         let mut sources = Vec::new();
         zeo_sources(&package, &mut sources);
+        let manifest: toml::Value =
+            toml::from_str(&std::fs::read_to_string(package.join("package.toml")).unwrap())
+                .unwrap();
+        if let Some(targets) = manifest.get("law-targets").and_then(toml::Value::as_table) {
+            // Normal LSP sessions resolve production modules. Verification
+            // opens the separately selected law target roots through its CLI.
+            let source_root = package.join(manifest["package"]["source-root"].as_str().unwrap());
+            for target in targets.values() {
+                let directory =
+                    source_root.join(target["root-module"].as_str().unwrap().replace('.', "/"));
+                sources.retain(|path| !path.starts_with(&directory));
+            }
+        }
         assert!(!sources.is_empty(), "{}", package.display());
         for path in sources {
             check_document(&mut client, &path, false);

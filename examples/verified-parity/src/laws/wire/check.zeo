@@ -1,0 +1,5 @@
+use decode;
+use encode;
+use wire_spec;
+
+law flag_wire_codes() ensures(encode.flag(false) == wire_spec.false_code() && encode.flag(true) == wire_spec.true_code() && !decode.flag(wire_spec.false_code()) && decode.flag(wire_spec.true_code()));
