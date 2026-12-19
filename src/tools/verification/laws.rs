@@ -2,7 +2,7 @@
 
 use super::{
     Export, Failure, FunctionEntry, LoopEntry, NAMESPACE, Options, Program, Project, Selector,
-    export, locate, logical_source,
+    export_implementation, locate, logical_source,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fmt::Write as _, fs, io, path::Path};
@@ -28,6 +28,13 @@ struct Law {
     ensures: String,
     #[serde(rename = "loop")]
     while_loop: Option<LoopClause>,
+    recursion: Option<RecursionClause>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecursionClause {
+    measure: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -175,6 +182,13 @@ impl Law {
                 return Err(self.error("loop invariant and measure must each contain a Lean term"));
             }
         }
+        if self
+            .recursion
+            .as_ref()
+            .is_some_and(|clause| clause.measure.trim().is_empty())
+        {
+            return Err(self.error("recursion measure must contain a Lean term"));
+        }
         Ok(())
     }
 
@@ -232,11 +246,13 @@ pub struct LawEntry {
     pub theorem: String,
     pub witness_theorem: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub loop_proof: Option<LoopProofEntry>,
+    pub loop_proof: Option<CertificateEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recursion_proof: Option<CertificateEntry>,
 }
 
 #[derive(Serialize)]
-pub struct LoopProofEntry {
+pub struct CertificateEntry {
     pub proposition: String,
     pub theorem: String,
 }
@@ -252,9 +268,13 @@ impl LawEntry {
             witness_proposition: format!("ZeoLaws.law_{id}.hasInput"),
             theorem: format!("ZeoProofs.law_{id}.property"),
             witness_theorem: format!("ZeoProofs.law_{id}.hasInput"),
-            loop_proof: law.while_loop.as_ref().map(|_| LoopProofEntry {
+            loop_proof: law.while_loop.as_ref().map(|_| CertificateEntry {
                 proposition: format!("ZeoLaws.law_{id}.loopValid"),
                 theorem: format!("ZeoProofs.law_{id}.loopValid"),
+            }),
+            recursion_proof: law.recursion.as_ref().map(|_| CertificateEntry {
+                proposition: format!("ZeoLaws.law_{id}.recursionValid"),
+                theorem: format!("ZeoProofs.law_{id}.recursionValid"),
             }),
         }
     }
@@ -263,6 +283,13 @@ impl LawEntry {
         self.loop_proof
             .iter()
             .map(|proof| (".loop", proof.theorem.as_str(), proof.proposition.as_str()))
+            .chain(self.recursion_proof.iter().map(|proof| {
+                (
+                    ".recursion",
+                    proof.theorem.as_str(),
+                    proof.proposition.as_str(),
+                )
+            }))
             .chain([
                 ("", self.theorem.as_str(), self.proposition.as_str()),
                 (
@@ -345,7 +372,7 @@ pub fn export_laws(
     options: Options<'_>,
 ) -> Result<LawExport, Failure> {
     let roots: Vec<_> = laws.law.iter().map(Law::selector).collect();
-    let implementation = export(project, program, &roots, options)?;
+    let implementation = export_implementation(project, program, &roots, options, true)?;
     let mut obligations = String::from(
         "import Model\nimport Zeo.LawInput\n\nset_option autoImplicit false\nopen Zeo\n\n",
     );
@@ -380,6 +407,24 @@ pub fn export_laws(
                 ));
             }
             (Some(_), None) => return Err(law.error("[law.loop] requires a checked while loop")),
+            _ => {}
+        }
+        match (&law.recursion, &function.recursion) {
+            (None, Some(recursion)) => {
+                let file = program.functions[function.checked_index].file;
+                return Err(locate(
+                    project,
+                    file,
+                    recursion.call_offsets[0],
+                    format!(
+                        "law {:?}: direct recursion requires a [law.recursion] measure",
+                        law.id
+                    ),
+                ));
+            }
+            (Some(_), None) => {
+                return Err(law.error("[law.recursion] requires a checked self call"));
+            }
             _ => {}
         }
         render_law(&mut obligations, law, function, &entry);
@@ -465,6 +510,32 @@ def {namespace}.post : {domain}({result}) → Prop :=
             loop_entry,
             proof,
         );
+    } else if let (Some(clause), Some(proof)) = (&law.recursion, &entry.recursion_proof) {
+        let measure = term_input(
+            &format!("law {} recursion measure", law.id),
+            &clause.measure,
+        );
+        let _ = writeln!(
+            out,
+            "\
+def {namespace}.measure : {domain}Nat :=
+  {pre_lambda}{measure}
+
+def {namespace}.body ({packaged} : {args_type}) : Zeo.Recursion.Step ({args_type}) ({result}) ({result}) :=
+  _root_.{implementation}{args}
+
+def {valid} : Prop :=
+  Zeo.Recursion.Valid _root_.{namespace}.body ({precondition})
+    (fun ({packaged} : {args_type}) => _root_.{namespace}.measure{args})
+
+def {property} : Prop :=
+  Zeo.Recursion.Satisfies {mode} _root_.{namespace}.body
+    ({precondition})
+    (fun ({packaged} : {args_type}) result => _root_.{namespace}.post{args} result)
+",
+            valid = proof.proposition,
+            property = entry.proposition,
+        );
     } else {
         let _ = writeln!(
             out,
@@ -503,7 +574,7 @@ fn render_loop(
     function: &FunctionEntry,
     clause: &LoopClause,
     loop_entry: &LoopEntry,
-    proof: &LoopProofEntry,
+    proof: &CertificateEntry,
 ) {
     let invariant = term_input(&format!("law {} loop invariant", law.id), &clause.invariant);
     let measure = term_input(&format!("law {} loop measure", law.id), &clause.measure);

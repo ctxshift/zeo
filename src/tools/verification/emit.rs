@@ -203,10 +203,33 @@ impl<'a, 'p> Emitter<'a, 'p> {
     }
 
     fn outcome_type(&self) -> String {
-        format!(
-            "Zeo.Outcome {}",
-            self.ty(self.closure.program.functions[self.index].result)
-        )
+        self.computation_type(&self.ty(self.closure.program.functions[self.index].result))
+    }
+
+    fn recursive(&self) -> bool {
+        self.closure.recursive_calls.contains_key(&self.index)
+    }
+
+    fn computation_type(&self, value: &str) -> String {
+        if self.recursive() {
+            let function = &self.closure.program.functions[self.index];
+            let args = function
+                .parameters
+                .iter()
+                .map(|&(_, ty)| self.ty(ty))
+                .collect::<Vec<_>>();
+            let domain = if args.is_empty() {
+                "Unit".into()
+            } else {
+                args.join(" × ")
+            };
+            format!(
+                "Zeo.Recursion.Step ({domain}) {} {value}",
+                self.ty(function.result)
+            )
+        } else {
+            format!("Zeo.Outcome {value}")
+        }
     }
 
     fn value(&mut self, stem: &str, ty: Type) -> Name {
@@ -242,10 +265,25 @@ impl<'a, 'p> Emitter<'a, 'p> {
         store: Store,
         next: &Continuation<'_, 'a, 'p>,
     ) -> Result<String> {
+        let bind = if self.recursive() {
+            "Zeo.Recursion.Step.fromOutcome"
+        } else {
+            "Zeo.Outcome.bind"
+        };
+        self.bind_result(ty, &format!("{bind} ({term})"), store, next)
+    }
+
+    fn bind_result(
+        &mut self,
+        ty: Type,
+        application: &str,
+        store: Store,
+        next: &Continuation<'_, 'a, 'p>,
+    ) -> Result<String> {
         let name = self.value("value", ty);
         let body = next(self, store, name.to_string())?;
         Ok(format!(
-            "Zeo.Outcome.bind ({term}) fun {} =>\n{}",
+            "{application} fun {} =>\n{}",
             name.binder(),
             indented(&body)
         ))
@@ -483,6 +521,18 @@ impl<'a, 'p> Emitter<'a, 'p> {
                 })
             }),
             E::Call(index, args) => self.operands(args, store, &|emitter, store, terms| {
+                if *index == emitter.index {
+                    let offset = expression
+                        .source_offset
+                        .expect("validated recursive call offset");
+                    let arguments = match terms.as_slice() {
+                        [] => "()".into(),
+                        [argument] => argument.clone(),
+                        _ => format!("⟨{}⟩", terms.join(", ")),
+                    };
+                    let call = format!("Zeo.Recursion.Step.call {offset} {arguments}");
+                    return emitter.bind_result(ty, &call, store, next);
+                }
                 let name = emitter.closure.function_name(*index);
                 emitter.fallible(ty, &format!("{name} {}", terms.join(" ")), store, next)
             }),

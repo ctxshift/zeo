@@ -132,7 +132,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
         self.definitions.define(entry, Vec::new(), body);
         self.definitions.type_region(
             entry,
-            format!("Zeo.Outcome (Sum {} ({payload_type}))", self.ty(result)),
+            self.computation_type(&format!("(Sum {} ({payload_type}))", self.ty(result))),
         );
         Ok(Region {
             entry,
@@ -170,6 +170,19 @@ impl<'a, 'p> Emitter<'a, 'p> {
             "returned",
             self.closure.program.functions[self.index].result,
         );
+        if self.recursive() {
+            let matched = format!(
+                "fun\n| .inl {} => {}\n| .inr {} =>\n{}",
+                returned.binder(),
+                self.return_to.success(&returned.to_string()),
+                payload.binder(),
+                indented(&body),
+            );
+            return Ok(format!(
+                "Zeo.Recursion.Step.bind ({} ()) ({matched})",
+                region.entry,
+            ));
+        }
         let failure = self.definitions.value("failure", "Zeo.Failure".into());
         Ok(format!(
             "match {} () with\n| .failed {} => .failed {failure}\n| .ok (.inl {}) => {}\n| .ok (.inr {}) =>\n{}",

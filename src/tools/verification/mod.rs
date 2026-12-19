@@ -105,6 +105,14 @@ pub struct FunctionEntry {
     pub result: TypeRef,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub while_loop: Option<LoopEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recursion: Option<RecursionEntry>,
+}
+
+#[derive(Serialize)]
+pub struct RecursionEntry {
+    pub call_offsets: Vec<usize>,
+    pub stack_assumption: &'static str,
 }
 
 #[derive(Serialize)]
@@ -203,6 +211,16 @@ pub fn export(
     roots: &[Selector],
     options: Options<'_>,
 ) -> Result<Export, Failure> {
+    export_implementation(project, program, roots, options, false)
+}
+
+fn export_implementation(
+    project: &Project,
+    program: &Program,
+    roots: &[Selector],
+    options: Options<'_>,
+    with_laws: bool,
+) -> Result<Export, Failure> {
     let host = (std::env::consts::ARCH, std::env::consts::OS);
     if project.settings.effective_native_target() != Some(host)
         || u32::from(project.settings.pointer_bits) != usize::BITS
@@ -219,6 +237,14 @@ pub fn export(
     roots.sort();
     roots.dedup();
     let closure = closure::Closure::resolve(project, program, &roots)?;
+    if !with_laws && let Some((&index, offsets)) = closure.recursive_calls.iter().next() {
+        return Err(locate(
+            project,
+            program.functions[index].file,
+            *offsets.first().expect("checked recursive call"),
+            "direct recursion requires a [law.recursion] measure".into(),
+        ));
+    }
     let (model, mut loops) = emit::model(&closure)?;
     let mut functions = closure.function_entries();
     for function in &mut functions {

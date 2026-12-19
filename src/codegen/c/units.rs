@@ -1178,7 +1178,8 @@ fn collect_expression(
     features: &mut Features,
 ) {
     features.observe(expression.ty);
-    features.located_panic |= expression.source_offset.is_some();
+    features.located_panic |=
+        expression.source_offset.is_some() && !matches!(expression.kind, E::Call(..));
     match &expression.kind {
         E::Static(id) => {
             features.statics.insert(*id);

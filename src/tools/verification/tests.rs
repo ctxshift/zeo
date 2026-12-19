@@ -194,7 +194,10 @@ fn rejects_reachable_effects_and_recursive_calls() {
             "dispatch match",
         ),
         ("fn root(x: isize) -> isize { return x; }", "isize"),
-        ("fn root() -> i8 { return root(); }", "recursive call cycle"),
+        (
+            "fn root() -> i8 { return root(); }",
+            "requires a [law.recursion] measure",
+        ),
         (
             "fn root() -> i8 { return helper(); } fn helper() -> i8 { return root(); }",
             "input.zeo#root -> input.zeo#helper -> input.zeo#root",

@@ -540,7 +540,7 @@ impl Checker<'_> {
             return Ok(self.task_value(task, signature.id, checked));
         }
         Ok(Expression {
-            source_offset: None,
+            source_offset: Some(callee.token.offset),
             ty: signature.result,
             kind: ExpressionKind::Call(signature.id, checked),
         })

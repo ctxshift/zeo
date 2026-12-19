@@ -1,0 +1,14 @@
+schema = 1
+
+[[law]]
+id = "odd"
+source = "parity.zeo"
+function = "odd"
+parameters = [{ name = "n", type = "u8" }]
+result = "bool"
+mode = "total"
+requires = "True"
+ensures = "result = decide (toInt n % 2 = 1)"
+
+[law.recursion]
+measure = "(toInt n).toNat"

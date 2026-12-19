@@ -213,7 +213,7 @@ pub struct Arm {
 pub struct Expression {
     pub ty: Type,
     pub kind: ExpressionKind,
-    /// Zeo byte offset used to attribute runtime checks in this expression.
+    /// Zeo byte offset for direct calls and expressions with located runtime checks.
     #[serde(default)]
     pub source_offset: Option<usize>,
 }

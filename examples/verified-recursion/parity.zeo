@@ -1,0 +1,21 @@
+use intrinsic;
+
+fn odd(n: u8) -> bool {
+    if n <= 0 {
+        return false;
+    }
+    return !odd(n - 1);
+}
+
+fn main() -> i32 {
+    for n in 0..64 {
+        const input: u8 = intrinsic.num.assert_exact(u8, n);
+        if odd(input) != (input % 2 == 1) {
+            return 1;
+        }
+    }
+    if !odd(255) {
+        return 1;
+    }
+    return 0;
+}

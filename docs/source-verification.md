@@ -160,6 +160,41 @@ initialized header slots across the back edge and passes the updated state
 on a false guard to the suffix. Early returns and checked failures bypass
 the suffix. Lean models finite evaluation without a fuel limit.
 
+## Verify direct recursion
+
+The [parity example](../examples/verified-recursion/parity.zeo) returns false
+at zero and negates the result of a recursive call on `n - 1` otherwise.
+Its total law proves that the function returns successfully and reports
+whether `n` is odd for every `u8` input.
+
+```sh
+zeo verify check examples/verified-recursion/parity.zeo --laws examples/verified-recursion/laws.toml --proofs examples/verified-recursion/proofs -o target/parity-check
+mise run toolchain -- zeo run examples/verified-recursion/parity.zeo --runtime-checks on
+```
+
+For each law on a directly recursive root, add `[law.recursion]` with a
+`measure` term of type `Nat` over the law arguments. Supply a proof of
+`ZeoLaws.law_<id>.recursionValid` in `law-<id>.recursion.lean` alongside the
+property and witness. The certificate shows that each reached self call
+satisfies `requires` and has a smaller measure than the current activation's
+entry arguments. The generated body suspends at the checked call after its
+arguments succeed. A successful callee resumes the suspended computation.
+A failed callee propagates its failure immediately. The manifest records
+the checked call offsets in `functions[].recursion` and names the certificate
+in `laws[].recursion_proof`.
+
+The certificate is required for conditional and total laws. Checked argument
+underflow ends evaluation with a failure before the call, which a conditional
+law may permit. A total law must exclude that failure for every admitted
+input. The current subset admits self calls within selected loop-free functions
+and calls to eligible acyclic helpers. Export rejects mutual recursion and
+calls into another recursive function.
+
+The measure proves mathematical termination of the model. Native execution
+requires enough stack for all active calls. The proof makes no guarantee
+about stack size or tail-call optimization. The native parity demo exercises
+inputs 0 through 63 and 255 with runtime checks enabled.
+
 ## Verify a first-match search
 
 The [sequence example](../examples/verified-sequences/search.zeo) searches a
@@ -211,7 +246,7 @@ for the bounds and provenance contract.
   closure, law IDs and modes, effective profile and runtime-check policy,
   host target and pointer width, and permitted and used axioms. The
   `theorem_axioms` field lists the assumptions of each audited theorem,
-  including the loop certificate and precondition witness. Input hashes
+  including any loop or recursion certificate and the precondition witness. Input hashes
   cover Zeo's executable and export schema, loaded sources and compile-time
   inputs, package resolution and lock inputs where applicable, laws, proof
   terms, embedded semantic modules, the Lean installation files used, and the
@@ -236,10 +271,11 @@ Verification uses the checked semantics of a hosted native target on its
 host with runtime checks enabled. It supports booleans, fixed-width integers,
 `usize`, fixed arrays, read-only slices, plain structs and enums, local
 bindings and assignments, branching and pattern matching, and direct calls
-in an acyclic source-defined closure.
+in the supported source-defined closure, including the direct recursion
+described above.
 Widths, signedness, and checked arithmetic failures are modeled explicitly.
 Unsupported operations reachable from the selected roots cause export to
-fail. This includes control flow outside the subset above, recursion,
+fail. This includes control flow outside the subset above, mutual recursion,
 allocation, general references, raw pointers, resource ownership and cleanup, FFI,
 I/O, floats, `isize`, async and concurrency. Cross-target and
 Wasm verification are excluded. See

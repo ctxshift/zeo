@@ -34,6 +34,7 @@ pub(super) struct Closure<'a> {
     pub program: &'a Program,
     pub functions: Vec<usize>,
     pub types: Vec<Key>,
+    pub recursive_calls: BTreeMap<usize, BTreeSet<usize>>,
     definitions: BTreeMap<Key, &'a Definition>,
     declarations: BTreeMap<(usize, usize), &'a syntax::Function>,
     type_origins: BTreeMap<Key, Origin<'a>>,
@@ -67,6 +68,7 @@ impl<'a> Closure<'a> {
             program,
             functions: Vec::new(),
             types: Vec::new(),
+            recursive_calls: BTreeMap::new(),
             definitions,
             declarations: BTreeMap::new(),
             type_origins: BTreeMap::new(),
@@ -261,7 +263,10 @@ impl<'a> Closure<'a> {
                 .chain([index])
                 .map(|i| self.checked_name(i))
                 .collect::<Vec<_>>();
-            return Err(self.error(format!("recursive call cycle {}", chain.join(" -> "))));
+            return Err(self.error(format!(
+                "unsupported mutual recursion in recursive call cycle {}",
+                chain.join(" -> ")
+            )));
         }
         self.active_calls.push(index);
         let previous = std::mem::replace(&mut self.at, f.offset);
@@ -545,6 +550,10 @@ impl<'a> Closure<'a> {
                         .collect(),
                     result: self.type_ref(f.result),
                     while_loop: None,
+                    recursion: self.recursive_calls.get(&index).map(|calls| super::RecursionEntry {
+                        call_offsets: calls.iter().copied().collect(),
+                        stack_assumption: "native execution requires enough stack for all active calls",
+                    }),
                 }
             })
             .collect()
@@ -786,11 +795,28 @@ impl Closure<'_> {
                 }
             }
             E::Call(index, args) => {
-                self.visit_function(*index)?;
+                let self_call = self.active_calls.last() == Some(index);
+                if !self_call {
+                    self.visit_function(*index)?;
+                }
                 let f = &self.program.functions[*index];
                 if emit::split_loop(S::reachable_prefix(&f.body)).is_some() {
                     return Err(self.error(format!(
                         "calls to functions with loops are unsupported: {}",
+                        self.checked_name(*index)
+                    )));
+                }
+                if self_call {
+                    let offset = value
+                        .source_offset
+                        .ok_or_else(|| self.error("recursive call has no checked source offset"))?;
+                    self.recursive_calls
+                        .entry(*index)
+                        .or_default()
+                        .insert(offset);
+                } else if self.recursive_calls.contains_key(index) {
+                    return Err(self.error(format!(
+                        "calls into recursive functions are unsupported: {}",
                         self.checked_name(*index)
                     )));
                 }

@@ -16,6 +16,8 @@ Import `Zeo` and open the `Zeo` namespace to use the model.
 - `Law.Satisfies` defines the conditional and total obligations. Use the separate `Law.HasInput` obligation to prove that the precondition can hold. Use ordered products for multiple arguments and `Unit` for a nullary function. [Law examples](tests/Laws.lean) include a total law, a witness for its precondition, and a checked failure that refutes a total law.
 - `Loop.Plan` holds the generated prefix, guard and body step, and false-guard continuation. `Loop.Plan.runs` relates an input to its finite outcome. `Loop.Valid` certifies invariant initialization and preservation and strict decrease on each back edge. `Loop.Valid.converges` derives a finite outcome using the certificate and an outcome predicate for terminal steps. See the [counting proof](../../examples/verified-loops/proofs/law-count.lean).
 
+- `Recursion.Step` suspends the generated body at a checked self call and resumes it only after a successful result. `Recursion.Evaluates` relates a suspended computation to its finite outcome. `Recursion.Valid.terminates` uses a certificate of domain preservation and strict decrease to derive a finite outcome. See the [parity proof](../../examples/verified-recursion/proofs/law-odd.lean) and [decrease certificate](../../examples/verified-recursion/proofs/law-odd.recursion.lean).
+
 ## Reproduce the checks
 
 From this directory, run `lake build` with the pinned Lean toolchain on PATH or selected by Elan. To also compare the model with hosted native execution, run the following from the repository root with Python 3 on PATH.

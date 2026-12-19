@@ -110,7 +110,7 @@ fn exports_checked_inputs_without_lean_and_distinguishes_failures() {
             .as_object()
             .unwrap()
             .len(),
-        8
+        9
     );
     for path in ["Model.lean", "Obligations.lean", "manifest.json"] {
         assert!(ws.join("out").join(path).is_file());
@@ -989,6 +989,342 @@ fn rejects_axioms_reachable_only_through_theorem_types() {
     failed(&ws, "out", &result, "depends on forbidden axiom");
 }
 
+const PARITY: &str = include_str!("../examples/verified-recursion/parity.zeo");
+const PARITY_LAWS: &str = include_str!("../examples/verified-recursion/laws.toml");
+const PARITY_CERTIFICATE: &str =
+    include_str!("../examples/verified-recursion/proofs/law-odd.recursion.lean");
+const PARITY_PROPERTY: &str = include_str!("../examples/verified-recursion/proofs/law-odd.lean");
+const PARITY_WITNESS: &str =
+    include_str!("../examples/verified-recursion/proofs/law-odd.witness.lean");
+
+fn recursion_fixture() -> Workspace {
+    let ws = Workspace::new("zeo-verify-recursion");
+    ws.write_file("parity.zeo", PARITY);
+    ws.write_file("laws.toml", PARITY_LAWS);
+    ws.write_file("proofs/law-odd.recursion.lean", PARITY_CERTIFICATE);
+    ws.write_file("proofs/law-odd.lean", PARITY_PROPERTY);
+    ws.write_file("proofs/law-odd.witness.lean", PARITY_WITNESS);
+    ws
+}
+
+#[test]
+fn recursion_export_records_self_calls_and_rejects_missing_measure_or_unsupported_edges() {
+    let ws = recursion_fixture();
+    fs::create_dir(ws.join("empty-path")).unwrap();
+    run(
+        verify(&ws, "export", "parity.zeo", "out").env("PATH", ws.join("empty-path")),
+        0,
+    );
+    let data = report(&ws, "out", "exported");
+    let recursion = &data["inputs"]["functions"][0]["recursion"];
+    assert_eq!(
+        recursion["call_offsets"],
+        serde_json::json!([PARITY.find("odd(n - 1)").unwrap()])
+    );
+    assert!(
+        recursion["stack_assumption"]
+            .as_str()
+            .unwrap()
+            .contains("stack")
+    );
+    assert_eq!(
+        data["inputs"]["laws"][0]["recursion_proof"]["theorem"],
+        "ZeoProofs.law_odd.recursionValid"
+    );
+
+    let no_measure = PARITY_LAWS.split("[law.recursion]").next().unwrap();
+    ws.write_file("laws.toml", no_measure);
+    let result = run(&mut verify(&ws, "export", "parity.zeo", "out"), 1);
+    failed(
+        &ws,
+        "out",
+        &result,
+        "direct recursion requires a [law.recursion] measure",
+    );
+    assert!(String::from_utf8_lossy(&result.stderr).contains("parity.zeo:7:13:"));
+
+    ws.write_file("laws.toml", PARITY_LAWS);
+    ws.write_file(
+        "parity.zeo",
+        &format!(
+            "{}\nfn hop(x: u8) -> bool {{ return odd(x); }}",
+            PARITY.replace("!odd(n - 1)", "!hop(n - 1)")
+        ),
+    );
+    let result = run(&mut verify(&ws, "export", "parity.zeo", "out"), 1);
+    failed(
+        &ws,
+        "out",
+        &result,
+        "recursive call cycle parity.zeo#odd -> parity.zeo#hop -> parity.zeo#odd",
+    );
+
+    ws.write_file(
+        "parity.zeo",
+        &format!("{PARITY}\nfn hop(x: u8) -> bool {{ return odd(x); }}"),
+    );
+    ws.write_file(
+        "laws.toml",
+        &no_measure.replace("function = \"odd\"", "function = \"hop\""),
+    );
+    let result = run(&mut verify(&ws, "export", "parity.zeo", "out"), 1);
+    failed(
+        &ws,
+        "out",
+        &result,
+        "calls into recursive functions are unsupported",
+    );
+}
+
+#[test]
+fn checked_native_parity_matches_the_proved_law_on_bounded_inputs() {
+    let ws = recursion_fixture();
+    let exe = ws.join(format!("parity{}", std::env::consts::EXE_SUFFIX));
+    run(
+        zeo_bin()
+            .current_dir(&ws.0)
+            .args(["build", "parity.zeo", "--runtime-checks", "on", "-o"])
+            .arg(&exe),
+        0,
+    );
+    run(&mut Command::new(exe), 0);
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn audits_recursion_certificate_property_and_witness_and_rejects_missing_certificate() {
+    let ws = recursion_fixture();
+    run(&mut verify(&ws, "check", "parity.zeo", "out"), 0);
+    let data = report(&ws, "out", "verified");
+    let audit = data["theorem_axioms"].as_object().unwrap();
+    assert_eq!(audit.len(), 3);
+    for theorem in ["recursionValid", "property", "hasInput"] {
+        assert!(audit[&format!("ZeoProofs.law_odd.{theorem}")].is_array());
+    }
+    let proof = &data["inputs"]["proofs"][0];
+    assert_eq!(proof["filename"], "law-odd.recursion.lean");
+    assert_eq!(
+        proof["sha256"],
+        zeo_build::fingerprint::bytes(PARITY_CERTIFICATE.as_bytes())
+    );
+    assert_eq!(
+        data["dependencies"]["embedded_modules"]["Zeo/Recursion.lean"],
+        zeo_build::fingerprint::bytes(include_bytes!("../verification/lean/Zeo/Recursion.lean"))
+    );
+
+    fs::remove_file(ws.join("proofs/law-odd.recursion.lean")).unwrap();
+    let result = run(&mut verify(&ws, "check", "parity.zeo", "out"), 1);
+    failed(
+        &ws,
+        "out",
+        &result,
+        "cannot read proof law-odd.recursion.lean",
+    );
+    assert!(report(&ws, "out", "failed")["manifest_sha256"].is_null());
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn rejects_a_nondecreasing_self_call_and_underflow_in_a_total_law() {
+    let ws = recursion_fixture();
+    ws.write_file("parity.zeo", &PARITY.replace("odd(n - 1)", "odd(n)"));
+    ws.write_file(
+        "laws.toml",
+        &PARITY_LAWS
+            .replace("mode = \"total\"", "mode = \"conditional\"")
+            .replace("result = decide (toInt n % 2 = 1)", "True"),
+    );
+    ws.write_file("proofs/law-odd.lean", "by intro _ _ _ _; trivial");
+    ws.write_file(
+        "proofs/law-odd.recursion.lean",
+        r"
+by
+  have refutation : ¬ZeoLaws.law_odd.recursionValid := by
+    intro valid
+    let one := Word.ofInt (IntType.u 8) 1
+    have reached := valid one trivial
+    change Recursion.Decreases _ _ _ one (.call _ one fun value => .ok (!value)) at reached
+    cases reached with
+    | call _ smaller _ => exact Nat.lt_irrefl _ smaller
+  exact refutation
+",
+    );
+    let result = run(&mut verify(&ws, "check", "parity.zeo", "out"), 1);
+    failed(&ws, "out", &result, "Lean Proofs.lean failed");
+    let diagnostic = report(&ws, "out", "failed")["failure"].to_string();
+    assert!(
+        diagnostic.contains("¬ZeoLaws.law_odd.recursionValid"),
+        "{diagnostic}"
+    );
+    assert_eq!(diagnostic.matches("error:").count(), 1, "{diagnostic}");
+
+    ws.write_file(
+        "parity.zeo",
+        "fn odd(n: u8) -> bool { if n <= 0 { return !odd(n - 1); } return true; }\n\
+         fn main() -> i32 { return 0; }",
+    );
+    let laws = PARITY_LAWS.replace(
+        "requires = \"True\"",
+        "requires = \"n = Word.ofInt (IntType.u 8) 0\"",
+    );
+    ws.write_file("laws.toml", &laws);
+    ws.write_file(
+        "proofs/law-odd.witness.lean",
+        "by exact ⟨Word.ofInt (IntType.u 8) 0, rfl⟩",
+    );
+    ws.write_file(
+        "proofs/law-odd.recursion.lean",
+        r"
+by
+  intro n allowed
+  change n = Word.ofInt (IntType.u 8) 0 at allowed
+  subst n
+  exact .failed
+",
+    );
+    ws.write_file(
+        "proofs/law-odd.lean",
+        r"
+by
+  have refutation : ¬ZeoLaws.law_odd.property := by
+    intro law
+    let zero := Word.ofInt (IntType.u 8) 0
+    obtain ⟨result, evaluated, _⟩ := law zero rfl
+    have failed : Recursion.Evaluates ZeoLaws.law_odd.body (ZeoLaws.law_odd.body zero)
+        (.failed .integerOverflow) := .failed
+    cases evaluated.deterministic failed
+  exact refutation
+",
+    );
+    let result = run(&mut verify(&ws, "check", "parity.zeo", "out"), 1);
+    failed(&ws, "out", &result, "Lean Proofs.lean failed");
+    let diagnostic = report(&ws, "out", "failed")["failure"].to_string();
+    assert!(
+        diagnostic.contains("¬ZeoLaws.law_odd.property"),
+        "{diagnostic}"
+    );
+    assert_eq!(diagnostic.matches("error:").count(), 1, "{diagnostic}");
+
+    ws.write_file(
+        "laws.toml",
+        &laws.replace("mode = \"total\"", "mode = \"conditional\""),
+    );
+    ws.write_file(
+        "proofs/law-odd.lean",
+        r"
+by
+  intro n result allowed evaluated
+  change n = Word.ofInt (IntType.u 8) 0 at allowed
+  subst n
+  have failed : Recursion.Evaluates ZeoLaws.law_odd.body
+      (ZeoLaws.law_odd.body (Word.ofInt (IntType.u 8) 0)) (.failed .integerOverflow) := .failed
+  cases evaluated.deterministic failed
+",
+    );
+    run(&mut verify(&ws, "check", "parity.zeo", "out"), 0);
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn recursive_calls_preserve_argument_callee_and_continuation_failure_order() {
+    let ws = Workspace::new("zeo-verify-recursion-order");
+    let source = r"
+fn route(n: u2, flag: bool) -> bool {
+    const divisor: u2 = if flag { 1 } else { 0 };
+    if n == 0 { return 1 / divisor == 1; }
+    if n == 2 { return route(n - 3, 1 / divisor == 1); }
+    const values: [bool; 2] = [route(n - 1, flag), n + 3 == 0];
+    return values[0];
+}
+";
+    ws.write_file(
+        "ordered.zeo",
+        &format!("{source}\nfn main() -> i32 {{ return 0; }}"),
+    );
+    ws.write_file("laws.toml", r#"
+schema = 1
+[[law]]
+id = "route"
+source = "ordered.zeo"
+function = "route"
+parameters = [{ name = "n", type = "u2" }, { name = "flag", type = "bool" }]
+result = "bool"
+mode = "conditional"
+requires = "n = Word.ofInt (IntType.u 2) 0 ∨ n = Word.ofInt (IntType.u 2) 1 ∨ n = Word.ofInt (IntType.u 2) 2"
+ensures = "result = true"
+[law.recursion]
+measure = "(toInt n).toNat"
+"#);
+    ws.write_file(
+        "proofs/law-route.witness.lean",
+        "by exact ⟨(Word.ofInt (IntType.u 2) 0, true), Or.inl rfl⟩",
+    );
+    ws.write_file("proofs/law-route.recursion.lean", r"
+by
+  let body := ZeoLaws.law_route.body
+  let zero := Word.ofInt (IntType.u 2) 0
+  rintro ⟨n, flag⟩ (rfl | rfl | rfl)
+  · cases flag
+    · exact .failed
+    · exact .ok
+  · cases flag
+    · refine .call (Or.inl rfl) (by decide) ?_
+      intro _ evaluated
+      have failed : Recursion.Evaluates body (body (zero, false)) (.failed .divisionByZero) := .failed
+      cases evaluated.deterministic failed
+    · exact .call (Or.inl rfl) (by decide) (fun _ _ => .failed)
+  · cases flag <;> exact .failed
+");
+    ws.write_file("proofs/law-route.lean", r"
+by
+  let body := ZeoLaws.law_route.body
+  let zero := Word.ofInt (IntType.u 2) 0
+  rintro ⟨n, flag⟩ result (rfl | rfl | rfl) evaluated
+  · cases flag
+    · have expected : Recursion.Evaluates body (body (zero, false)) (.failed .divisionByZero) := .failed
+      cases evaluated.deterministic expected
+    · have expected : Recursion.Evaluates body (body (zero, true)) (.ok true) := .ok
+      cases Outcome.ok.inj (evaluated.deterministic expected)
+      rfl
+  · let one := Word.ofInt (IntType.u 2) 1
+    cases flag
+    · have expected : Recursion.Evaluates body (body (one, false)) (.failed .divisionByZero) :=
+        .callFailed .failed
+      cases evaluated.deterministic expected
+    · have expected : Recursion.Evaluates body (body (one, true)) (.failed .integerOverflow) :=
+        .callOk .ok .failed
+      cases evaluated.deterministic expected
+  · let two := Word.ofInt (IntType.u 2) 2
+    cases flag
+    · have expected : Recursion.Evaluates body (body (two, false)) (.failed .integerOverflow) := .failed
+      cases evaluated.deterministic expected
+    · have expected : Recursion.Evaluates body (body (two, true)) (.failed .integerOverflow) := .failed
+      cases evaluated.deterministic expected
+");
+    run(&mut verify(&ws, "check", "ordered.zeo", "out"), 0);
+
+    for (args, diagnostic) in [
+        ("1, false", "division by zero"),
+        ("1, true", "integer overflow"),
+        ("2, false", "integer overflow"),
+    ] {
+        ws.write_file(
+            "ordered.zeo",
+            &format!("{source}\nfn main() -> i32 {{ _ = route({args}); return 0; }}"),
+        );
+        let exe = ws.join(format!("ordered{}", std::env::consts::EXE_SUFFIX));
+        run(
+            zeo_bin()
+                .current_dir(&ws.0)
+                .args(["build", "ordered.zeo", "--runtime-checks", "on", "-o"])
+                .arg(&exe),
+            0,
+        );
+        let failed = run(&mut Command::new(exe), 101);
+        assert!(String::from_utf8_lossy(&failed.stderr).contains(diagnostic));
+    }
+}
+
 const COUNT: &str = include_str!("../examples/verified-loops/count.zeo");
 const COUNT_LAWS: &str = include_str!("../examples/verified-loops/laws.toml");
 const COUNT_CERTIFICATE: &str =
@@ -1065,7 +1401,7 @@ fn loop_diagnostics_retain_declaration_fallback_and_complete_cycles() {
         (
             "count",
             "",
-            "recursive call cycle count.zeo#count -> count.zeo#count",
+            "calls to functions with loops are unsupported: count.zeo#count",
         ),
         (
             "hop",

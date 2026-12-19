@@ -37,6 +37,10 @@ const SUPPORT: &[(&str, &str)] = &[
         include_str!("../../../../verification/lean/Zeo/Loop.lean"),
     ),
     (
+        "Zeo/Recursion",
+        include_str!("../../../../verification/lean/Zeo/Recursion.lean"),
+    ),
+    (
         "Zeo/Sequence",
         include_str!("../../../../verification/lean/Zeo/Sequence.lean"),
     ),

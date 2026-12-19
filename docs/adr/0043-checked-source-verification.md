@@ -46,10 +46,11 @@ unconditional exit may be omitted. Use checked reachability such as
 `Statement::reachable_prefix`, without adding runtime value analysis. Visit
 statements, tail expressions, and cleanup slots of expression blocks and arms.
 Check type shapes and call edges even if the offending code is in a dependency
-package. Reject a call cycle, including self recursion, and report its call
-chain. Reject a recursive type graph, unresolved body or type, and every
-unsupported reachable construct with a source diagnostic and the path from a
-root when it is transitive. Do not replace excluded code with Lean axioms,
+package. Direct self calls in a loop-free law root require a recursion
+certificate. Reject any other call cycle and report its chain. Reject calls
+into another recursive function, a recursive type graph, an unresolved body
+or type, and every unsupported reachable construct with a source diagnostic
+and the path from a root when it is transitive. Do not replace excluded code with Lean axioms,
 uninterpreted symbols, or dummy values. Emit dependencies before their users
 with deterministic ordering of otherwise unrelated declarations.
 
@@ -73,9 +74,9 @@ The [language tour](../language-tour.md) describes the surrounding Zeo language.
 | Branches and returns | Ordinary `If` and `Match`, as statements and expressions, ordinary value or unit `Return` with empty cleanup, unit fallthrough, and expression statements or `Discard` of supported operations. Only the chosen branch executes. Keep outer local updates, drop branch-local bindings on exit, and propagate early returns through nested blocks. |
 | Loops | One reachable top-level `While` per law root. Generate a preheader, a checked guard and body step, and a continuation for a false guard. Carry initialized locals and record fields at the header and the state produced by a false guard at exit. Discard body-local bindings on the implicit back edge. Preserve ordinary early returns and checked failures throughout. Reject additional or nested loops, `For`, explicit `Break` or `Continue`, and calls into a function with a loop. |
 | Patterns | Plain enum or built-in `Option` unit, positional and named variants, checked integer literals or constants in `Arm.literal`, and `_`. Evaluate the scrutinee once. Test arms in source order, bind copies of the selected payload fields, and then evaluate the guard. False guards continue with the same scrutinee and any updates to outer locals. A failed guard propagates failure. Use the checker's exhaustiveness rules. Exclude `dispatch match`. |
-| Calls | Direct `Call` to a checked, source-defined synchronous function with a body, supported signature, empty cleanup, and an acyclic supported closure. Include otherwise eligible file-private, module, public, and inline functions. Exclude tail-return directives, foreign boundaries, raw callbacks, dynamic dispatch, closures, async and task calls, generic specializations, and generated functions that remain reachable. |
+| Calls | Direct `Call` to a checked, source-defined synchronous function with a body, supported signature, empty cleanup, and a supported closure. A selected loop-free root may call itself directly under a recursion certificate. Include otherwise eligible file-private, module, public, and inline functions. Exclude tail-return directives, foreign boundaries, raw callbacks, dynamic dispatch, closures, async and task calls, generic specializations, and generated functions that remain reachable. |
 | Compile-time inputs | Use resolved constant values and branches already substituted or selected by the normal checker. Record their source and configuration inputs even if no runtime edge survives. Reject residual `Comptime` nodes and reachable generated or interop bodies. Where the checker erases a distinction needed by the allowlist, retain checked provenance or reject the ambiguous form. |
-| Excluded shapes and effects | Float and `isize`, structural tuple values, text, mutable slices, other borrow or reference forms, raw pointers, representation attributes, resource owners, `defer` and `errdefer`, typed `Result` and `Try`, static storage, unsafe blocks and calls, allocation, FFI, I/O, test operations, interior mutability, async, concurrency, and recursive calls. |
+| Excluded shapes and effects | Float and `isize`, structural tuple values, text, mutable slices, other borrow or reference forms, raw pointers, representation attributes, resource owners, `defer` and `errdefer`, typed `Result` and `Try`, static storage, unsafe blocks and calls, allocation, FFI, I/O, test operations, interior mutability, async, concurrency, and mutual recursion. |
 
 Evaluate ordinary operands, call arguments, and checked constructor operands
 in checked IR order, left to right, as C lowering does. Stop at the first
@@ -84,10 +85,11 @@ operand, argument, or arm exits the enclosing Zeo function. A return from a
 callee supplies a value to its caller. A failure inside a callee propagates to
 its caller. A translation can sequence state and use distinct internal exits
 for continuation, early return, and failure, then seal both successful exits at
-the function boundary. Without a loop, each accepted evaluation terminates in
-the model. For a loop, an inductive evaluation relation follows back edges
-until a terminal step. A separate certificate proves existence of a finite
-evaluation for every admissible input. Two finite derivations for the same
+the function boundary. Without loops or recursion, each accepted evaluation
+terminates in the model. For a loop or recursive root, an inductive evaluation
+relation follows checked transitions until a terminal step. A separate
+certificate proves existence of a finite evaluation for every admissible input.
+Two finite derivations for the same
 input have the same outcome. An unsupported transition or an absent proof
 cannot supply an outcome.
 
@@ -215,6 +217,20 @@ this measure to prove termination. The law modes use the same postconditions
 and quantify over the outcomes of the generated finite evaluation relation.
 A certificate may allow a terminal checked failure. The property of a
 total law must exclude such failures for all admissible inputs.
+
+Every law on a directly recursive root supplies a `[law.recursion]` table
+in schema 1. Its `measure` is a `Nat` term over the law's arguments. The
+generated body suspends only at resolved self calls after evaluating their
+arguments in checked order. It records each call's source offset. The
+`law-<id>.recursion.lean` term proves that every reached call preserves
+`requires` and strictly decreases the measure relative to the calling
+activation's entry arguments. The continuation is checked for every actual
+successful callee result. A checked argument or callee failure prevents
+resumption. The Lean semantics give a unique finite outcome under the
+certificate by well-founded induction. A total property additionally
+requires success. Native execution assumes sufficient stack for all active
+calls. The measure establishes mathematical termination without a native
+stack bound or an optimization guarantee.
 
 Generate implementations and elaborate law statements in reserved namespaces
 before loading any proof terms. Reject invalid or duplicate law IDs before reading proof files.
@@ -399,8 +415,8 @@ fn main() -> i32 {
 
 This source can be checked and run with Zeo. A law can select `count_down`
 directly with a loop certificate. Export rejects the call from `with_loop`
-even when the caller always passes zero. It also rejects the recursive
-cycle from `recursive` and the type of `index_value`.
+even when the caller always passes zero. It also rejects a law on `recursive`
+without a recursion measure and the type of `index_value`.
 
 ```zeo
 fn count_down(n: u8) -> u8 {
