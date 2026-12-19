@@ -76,6 +76,17 @@ fn report(ws: &Workspace, directory: &str, state: &str) -> Value {
     let report: Value =
         serde_json::from_slice(&fs::read(ws.join(directory).join("report.json")).unwrap()).unwrap();
     assert_eq!(report["state"], state, "{report:#}");
+    if state == "verified" {
+        let mut expected = std::collections::BTreeSet::new();
+        for field in ["theorem_axioms", "translation_theorem_axioms"] {
+            for axioms in report[field].as_object().unwrap().values() {
+                for axiom in axioms.as_array().unwrap() {
+                    expected.insert(axiom.as_str().unwrap());
+                }
+            }
+        }
+        assert_eq!(report["used_axioms"], serde_json::json!(expected));
+    }
     report
 }
 
@@ -123,7 +134,7 @@ fn exports_checked_inputs_without_lean_and_distinguishes_failures() {
             .as_object()
             .unwrap()
             .len(),
-        9
+        10
     );
     for path in ["Model.lean", "Obligations.lean", "manifest.json"] {
         assert!(ws.join("out").join(path).is_file());
@@ -143,6 +154,256 @@ fn exports_checked_inputs_without_lean_and_distinguishes_failures() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("--runtime-checks expects on or off"));
     assert!(!ws.join("unused").exists());
     run(zeo_bin().args(["verify", "--help"]), 0);
+}
+
+const TRANSLATION_SOURCE: &str = include_str!("../verification/lean/tests/checked-ir.zeo");
+const TRANSLATION_LAW: &str = r#"
+schema = 1
+[[law]]
+id = "route"
+source = "input.zeo"
+function = "route"
+parameters = [{name = "x", type = "i3"}, {name = "flag", type = "bool"}, {name = "mode", type = "u2"}]
+result = "i3"
+mode = "conditional"
+requires = "True"
+ensures = "True"
+"#;
+
+#[test]
+fn exports_independent_coverage_and_binds_configuration() {
+    let ws = fixture();
+    ws.source(TRANSLATION_SOURCE);
+    ws.write_file(
+        "laws.toml",
+        &format!(
+            "{TRANSLATION_LAW}\n[[law]]\nid = \"wide\"\nsource = \"input.zeo\"\n\
+            function = \"wide_caller\"\nparameters = []\nresult = \"u16\"\n\
+            mode = \"conditional\"\nrequires = \"True\"\nensures = \"True\"\n"
+        ),
+    );
+    run(&mut verify(&ws, "export", "input.zeo", "out"), 0);
+    let first = report(&ws, "out", "exported");
+    let coverage = &first["inputs"]["translation_validation"];
+    assert!(first["translation_theorem_axioms"].is_null());
+    assert_eq!(coverage["covered"].as_array().unwrap().len(), 8);
+    assert_eq!(coverage["covered"][7]["input_bits"], 6);
+    assert_eq!(coverage["uncovered"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        coverage["uncovered"][0]["function"]["declaration"],
+        "wide_input"
+    );
+    assert_eq!(
+        coverage["uncovered"][0]["reason"],
+        "input width 16 exceeds 8-bit domain"
+    );
+    assert_eq!(
+        coverage["uncovered"][1]["reason"],
+        "uncovered callee input.zeo#wide_input"
+    );
+    for (name, digest) in coverage["artifact_sha256"].as_object().unwrap() {
+        assert_eq!(
+            zeo_build::fingerprint::file(&ws.join("out").join(name)).unwrap(),
+            digest.as_str().unwrap()
+        );
+    }
+    let ir = fs::read_to_string(ws.join("out/CheckedIR.lean")).unwrap();
+    assert!(ir.starts_with("import Zeo.CheckedIR\n"));
+    assert!(ir.contains(&format!("(some ⟨{}, false⟩)", usize::BITS)));
+    run(
+        verify(&ws, "export", "input.zeo", "out").args([
+            "--profile",
+            "shipping",
+            "--runtime-checks",
+            "on",
+        ]),
+        0,
+    );
+    let second = report(&ws, "out", "exported");
+    assert_eq!(
+        second["inputs"]["model_sha256"],
+        first["inputs"]["model_sha256"]
+    );
+    assert_eq!(
+        second["inputs"]["translation_validation"]["artifact_sha256"],
+        coverage["artifact_sha256"]
+    );
+    assert_ne!(second["manifest_sha256"], first["manifest_sha256"]);
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn certifies_actual_exports_and_rejects_semantic_mutations() {
+    let ws = fixture();
+    ws.source(TRANSLATION_SOURCE);
+    ws.write_file("laws.toml", TRANSLATION_LAW);
+    ws.write_file(
+        "proofs/law-route.lean",
+        "by\n  intro args result allowed computed\n  exact True.intro\n",
+    );
+    ws.write_file(
+        "proofs/law-route.witness.lean",
+        "⟨⟨Word.ofInt (IntType.i 3) 0, false, Word.ofInt (IntType.u 2) 0⟩, True.intro⟩\n",
+    );
+    run(&mut verify(&ws, "check", "input.zeo", "out"), 0);
+    let evidence = report(&ws, "out", "verified");
+    let functions = evidence["inputs"]["functions"].as_array().unwrap();
+    let named = |name: &str| {
+        functions
+            .iter()
+            .find(|entry| entry["selector"]["declaration"] == name)
+            .unwrap()
+    };
+    let lean_name = |name| named(name)["lean_name"].as_str().unwrap();
+    let covered = evidence["inputs"]["translation_validation"]["covered"]
+        .as_array()
+        .unwrap();
+    let audited = evidence["translation_theorem_axioms"].as_object().unwrap();
+    assert_eq!(audited.len(), 8);
+    assert!(
+        covered
+            .iter()
+            .all(|entry| audited.contains_key(entry["theorem"].as_str().unwrap()))
+    );
+
+    // Replay the published proofs against each independently recompiled
+    // mutation. In every case the modified model and proposition elaborate.
+    let dir = ws.join("out");
+    let compile = |module: &str, expected| {
+        run(
+            Command::new(format!("lean{}", std::env::consts::EXE_SUFFIX))
+                .current_dir(&dir)
+                .env("LEAN_PATH", ".")
+                .args(["-o", &format!("{module}.olean"), &format!("{module}.lean")]),
+            expected,
+        )
+    };
+    let semantics = Path::new(env!("CARGO_MANIFEST_DIR")).join("verification/lean");
+    fs::create_dir(dir.join("Zeo")).unwrap();
+    for module in [
+        "Zeo/Outcome",
+        "Zeo/Eval",
+        "Zeo/Integer",
+        "Zeo/Law",
+        "Zeo/Loop",
+        "Zeo/Recursion",
+        "Zeo/Sequence",
+        "Zeo",
+        "Zeo/CheckedIR",
+    ] {
+        let file = format!("{module}.lean");
+        fs::copy(semantics.join(&file), dir.join(&file)).unwrap();
+        compile(module, 0);
+    }
+    compile("CheckedIR", 0);
+    let model = fs::read_to_string(dir.join("Model.lean")).unwrap();
+    let proofs = fs::read_to_string(dir.join("EquivalenceProofs.lean")).unwrap();
+    let replace = |from: &str, to: &str| {
+        assert_eq!(model.matches(from).count(), 1, "mutation target {from}");
+        model.replace(from, to)
+    };
+    let guarded = lean_name("guarded");
+    let model_mutations = [
+        (
+            "route",
+            "7 true 0",
+            replace("Zeo.Word.lt ", "unsignedLt ").replacen(
+                "import Zeo\n",
+                "import Zeo\ndef unsignedLt {t : Zeo.IntType} (a b : Zeo.Word t) : Bool :=\n  a.bits.toNat < b.bits.toNat\n",
+                1,
+            ),
+        ),
+        (
+            "choose",
+            "0 true",
+            // The first call appears in choose; ordered keeps its original callee.
+            model.replacen(
+                &format!("bind ({} ", lean_name("lower")),
+                &format!("bind ({} ", lean_name("upper")),
+                1,
+            )
+        ),
+        (
+            "guarded",
+            "0 true",
+            // Let the second guard win first when flag is true.
+            replace(
+                &format!("  {guarded}_step2 _arg0 _arg1\n"),
+                &format!("  if _arg1 then .ok _arg0 else {guarded}_step2 _arg0 _arg1\n"),
+            )
+        ),
+        (
+            "guarded",
+            "0 true",
+            // Evaluate the checked update but pass the old local to the next arm.
+            replace("_value22 _slot15 _slot16 _value21", "_value22 _slot15 _slot16 _slot17")
+        ),
+        (
+            "ordered",
+            "0",
+            replace("Zeo.Word.binary .trap .div ", "wrongFailure ")
+                .replacen(
+                    "import Zeo\n",
+                    "import Zeo\ndef wrongFailure {t : Zeo.IntType} (_ _ : Zeo.Word t) : Zeo.Outcome (Zeo.Word t) :=\n  .failed .integerOverflow\n",
+                    1,
+                )
+        ),
+    ];
+    for (name, witness, mutated) in model_mutations {
+        assert_ne!(
+            zeo_build::fingerprint::bytes(mutated.as_bytes()),
+            evidence["inputs"]["model_sha256"].as_str().unwrap()
+        );
+        ws.write_file("out/Model.lean", &mutated);
+        compile("Model", 0);
+        compile("Equivalence", 0);
+        let index = named(name)["checked_index"].as_u64().unwrap();
+        ws.write_file(
+            "out/Counterexample.lean",
+            &format!(
+                "import Equivalence\nexample : ¬ ZeoEquivalence.f_{index} := by\n  \
+                 intro agreement\n  exact (of_decide_eq_false rfl) (agreement {witness})\n"
+            ),
+        );
+        compile("Counterexample", 0);
+        let rejected = compile("EquivalenceProofs", 1);
+        let stdout = String::from_utf8_lossy(&rejected.stdout);
+        let line = proofs
+            .lines()
+            .position(|line| line.starts_with(&format!("theorem ZeoEquivalenceProofs.f_{index} :")))
+            .unwrap()
+            + 1;
+        assert!(
+            stdout.contains(&format!("EquivalenceProofs.lean:{line}:")),
+            "{stdout}"
+        );
+    }
+    ws.write_file("out/Model.lean", &model);
+    compile("Model", 0);
+    let ir = fs::read_to_string(dir.join("CheckedIR.lean")).unwrap();
+    let host_shift = format!("(.binary .shl (some ⟨{}, false⟩)", usize::BITS);
+    assert_eq!(ir.matches(&host_shift).count(), 1);
+    let narrowed = ir.replace(&host_shift, "(.binary .shl (some ⟨31, false⟩)");
+    assert_ne!(
+        zeo_build::fingerprint::bytes(narrowed.as_bytes()),
+        evidence["inputs"]["translation_validation"]["artifact_sha256"]["CheckedIR.lean"]
+            .as_str()
+            .unwrap()
+    );
+    ws.write_file("out/CheckedIR.lean", &narrowed);
+    compile("CheckedIR", 0);
+    compile("Equivalence", 0);
+    let index = named("pointer_width")["checked_index"].as_u64().unwrap();
+    ws.write_file(
+        "out/Counterexample.lean",
+        &format!(
+            "import Equivalence\nexample : ¬ ZeoEquivalence.f_{index} := \
+             by unfold ZeoEquivalence.f_{index}; decide +kernel\n"
+        ),
+    );
+    compile("Counterexample", 0);
+    let rejected = compile("EquivalenceProofs", 1);
+    assert!(String::from_utf8_lossy(&rejected.stdout).contains("EquivalenceProofs.lean:"));
 }
 
 #[test]
@@ -274,6 +535,22 @@ fn main() {
         let audit = r#"ZEO_VERIFY_AUDIT [["ZeoProofs.law_bump.property",[]],["ZeoProofs.law_bump.hasInput",[]]]"#;
         if args.last().unwrap() == "Proofs.lean" && mode == "spoof-proof-output" {
             println!("{audit}");
+        }
+        if args.last().unwrap() == "EquivalenceAudit.lean" {
+            let source = fs::read_to_string("EquivalenceAudit.lean").unwrap();
+            let axioms = if mode == "translation-forbidden-axiom" { r#""sorryAx""# } else { "" };
+            if mode == "alter-ir-import" {
+                fs::write("CheckedIR.olean", "changed checked IR").unwrap();
+            }
+            if mode == "alter-model-import" {
+                fs::write("Model.olean", "changed exported model").unwrap();
+            }
+            let rows: Vec<_> = source.lines().filter_map(|line| {
+                let name = line.trim().strip_prefix("(`")?.split_once(',')?.0;
+                Some(format!(r#"["{name}",[{axioms}]]"#))
+            }).collect();
+            println!("ZEO_VERIFY_AUDIT [{}]", rows.join(","));
+            return;
         }
         if args.last().unwrap() != "Audit.lean" {
             return;
@@ -485,6 +762,12 @@ fn bounds_checker_resources_and_fails_closed_on_process_errors() {
         ("partial", "did not include every expected theorem"),
         ("wrong-theorem", "did not include every expected theorem"),
         ("alter-semantic-import", "staged Lean import changed"),
+        ("alter-ir-import", "staged Lean import changed"),
+        ("alter-model-import", "staged Lean import changed"),
+        (
+            "translation-forbidden-axiom",
+            "depends on forbidden axiom sorryAx",
+        ),
         ("no-artifact", "without producing Zeo/Outcome.olean"),
     ] {
         ws.write_file("tool/mode", mode);

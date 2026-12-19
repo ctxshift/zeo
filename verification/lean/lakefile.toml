@@ -3,4 +3,4 @@ defaultTargets = ["Zeo"]
 
 [[lean_lib]]
 name = "Zeo"
-globs = ["Zeo", "Zeo.LawInput"]
+globs = ["Zeo", "Zeo.LawInput", "Zeo.CheckedIR"]

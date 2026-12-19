@@ -1,6 +1,7 @@
 //! Deterministic, opt-in Lean export from the final checked program.
 mod closure;
 mod emit;
+mod equivalence;
 mod integer;
 mod laws;
 mod lift;
@@ -8,6 +9,7 @@ mod lift;
 mod tests;
 
 pub use crate::{check::Program, diagnostics::Failure, project::Project};
+pub(crate) use equivalence::{Covered, Equivalence, Uncovered};
 pub use laws::{LawEntry, LawExport, LawMode, Laws, ProofExport, ProofInput, export_laws};
 pub(crate) use laws::{PROOF_HEADER, ProofTarget};
 

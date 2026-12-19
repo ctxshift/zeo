@@ -1,0 +1,51 @@
+fn lower(x: i3) -> i3 { return x - 1; }
+
+fn upper(x: i3) -> i3 { return x + 1; }
+
+fn choose(x: i3, flag: bool) -> i3 {
+    if flag { return lower(x); }
+    return upper(x);
+}
+
+fn guarded(x: i3, flag: bool) -> i3 {
+    var total: i3;
+    total = x;
+    return match x {
+        _ if (if flag { total += 1; false } else { false }) => { 0 }
+        _ if flag => { total }
+        _ => { x }
+    };
+}
+
+fn second(a: i3, b: i3) -> i3 {
+    _ = a;
+    return b;
+}
+
+fn ordered(x: i3) -> i3 {
+    return second(lower(x), x / (x - x));
+}
+
+fn pointer_width() -> usize {
+    const one: usize = 1;
+    return one << 31;
+}
+
+fn route(x: i3, flag: bool, mode: u2) -> i3 {
+    if mode == 0 && x < 0 { return choose(x, flag); }
+    if mode == 1 { return guarded(x, flag); }
+    if mode == 2 { return ordered(x); }
+    if pointer_width() > 0 { return 1; }
+    return 0;
+}
+
+fn wide_input(value: u16) -> u16 { return value; }
+
+fn wide_caller() -> u16 { return wide_input(0); }
+
+fn main() -> i32 {
+    if route(-2, true, 0) != -3 { return 1; }
+    if route(0, true, 1) != 1 { return 2; }
+    if route(0, false, 3) != 1 { return 3; }
+    return 0;
+}

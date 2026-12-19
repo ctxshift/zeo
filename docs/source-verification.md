@@ -318,6 +318,51 @@ previous report untouched. Missing proofs, missing or mismatched Lean,
 unsupported constructs, and incomplete checks prevent a new verified report.
 Files left by a previous or partial run can still be present.
 
+## Check the translation of scalar definitions
+
+`zeo verify check` also checks an equivalence certificate for each covered
+exported function, including covered transitive callees. The certificate
+compares the function in `Model.lean` with a separate operational interpreter
+running the checked bodies in `CheckedIR.lean`. Lean checks equality of
+successful values and checked failure reasons for **every** input in the
+function's finite domain, independently of any law precondition. Kernel
+reduction checks the exhaustive decision. The theorem and its transitive
+axioms appear in `translation_theorem_axioms`. The source-law audit is
+reported separately in `theorem_axioms`.
+
+The translation check admits up to eight bits of scalar parameters in total.
+Each Boolean contributes one bit and each integer contributes its full
+logical width. Results and intermediate integers can use all checked widths,
+including the recorded target width for `usize`. The fragment covers
+ordinary Boolean and integer operators, typed literals, scoped scalar locals,
+assignment and compound assignment, returns, expression blocks, conditionals,
+ordered scalar match arms with guards, and acyclic calls to covered functions.
+The interpreter evaluates operands and arguments from left to right, evaluates
+a compound assignment's right-hand side before reading the destination,
+retains updates from a false guard, short-circuits Boolean operators, and
+propagates failures and early returns.
+
+The manifest lists `translation_validation.covered` and
+`translation_validation.uncovered` for the entire exported closure. The
+interpreter excludes aggregates, conversions, numeric intrinsics, loops,
+recursion, cleanup, and bodies larger than 192 checked nodes. A
+function that calls an uncovered function is also uncovered. An uncovered
+function can still have a checked source law. An empty translation audit
+means the run certified zero definitions. Export and proof suggestion
+generate the translation artifacts without certifying them.
+
+Keep `CheckedIR.lean`, `Equivalence.lean`, and `EquivalenceProofs.lean` with
+the same report, manifest, and `Model.lean`. Compare their digests with
+`translation_validation.artifact_sha256` and `model_sha256`, and compare
+the manifest with the report's `manifest_sha256`. Rerun verification when
+any input or configuration changes. The manifest pins the effective target,
+profile, runtime checks, interpreter, Lean installation and other inputs
+alongside those artifacts. The certificate trusts the final checked program,
+its independent serialization, the interpreter's rules, the observation
+adapter and the pinned Lean checking and audit environment. This check covers
+the checked IR to Lean stage. Native lowering and execution remain separate
+trusted stages.
+
 ## Scope and trust
 
 Verification uses the checked semantics of a hosted native target on its

@@ -32,6 +32,9 @@ const ARTIFACTS: &[&str] = &[
     "manifest.json",
     "Model.lean",
     "Obligations.lean",
+    "CheckedIR.lean",
+    "Equivalence.lean",
+    "EquivalenceProofs.lean",
 ];
 
 #[derive(Clone, Copy, Serialize)]
@@ -156,6 +159,8 @@ struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     theorem_axioms: Option<BTreeMap<String, BTreeSet<String>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    translation_theorem_axioms: Option<BTreeMap<String, BTreeSet<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     suggestions: Option<suggest::Suggestions>,
     trusted_boundaries: &'static [&'static str],
 }
@@ -173,6 +178,16 @@ struct OutputManifest<'a> {
     laws_sha256: String,
     obligations_sha256: String,
     zeo_executable_sha256: String,
+    translation_validation: TranslationManifest<'a>,
+}
+
+#[derive(Serialize)]
+struct TranslationManifest<'a> {
+    schema: &'static str,
+    covered: &'a [crate::verification::Covered],
+    uncovered: &'a [crate::verification::Uncovered],
+    artifact_sha256: BTreeMap<&'static str, String>,
+    trusted_boundaries: &'static [&'static str],
 }
 
 pub(super) struct SourceRequest<'a> {
@@ -313,6 +328,7 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
         verification.report.state = State::Failed;
         verification.report.used_axioms = None;
         verification.report.theorem_axioms = None;
+        verification.report.translation_theorem_axioms = None;
         verification.report.manifest_sha256 = None;
         verification.report.suggestions = None;
         if let Err(publication) = verification.publish_report(Some(&failure)) {
@@ -430,6 +446,7 @@ impl Verification {
                 permitted_axioms: lean::PERMITTED_AXIOMS,
                 used_axioms: None,
                 theorem_axioms: None,
+                translation_theorem_axioms: None,
                 suggestions: None,
                 trusted_boundaries: &[
                     "Zeo project loading, resolution, checking and compile-time evaluation",
@@ -496,6 +513,11 @@ impl Verification {
             .clear();
         let executable =
             std::env::current_exe().map_err(|error| format!("Zeo build identity: {error}"))?;
+        let translation_artifacts = [
+            ("CheckedIR.lean", export.equivalence.ir.as_str()),
+            ("Equivalence.lean", export.equivalence.obligations.as_str()),
+            ("EquivalenceProofs.lean", export.equivalence.proofs.as_str()),
+        ];
         let manifest = OutputManifest {
             export: &export.implementation.manifest,
             laws: export.laws(),
@@ -512,6 +534,20 @@ impl Verification {
             laws_sha256: fingerprint::bytes(laws.as_bytes()),
             obligations_sha256: fingerprint::bytes(export.obligations.as_bytes()),
             zeo_executable_sha256: compiler_digest.clone(),
+            translation_validation: TranslationManifest {
+                schema: "zeo-checked-ir-equivalence-v1",
+                covered: &export.equivalence.covered,
+                uncovered: &export.equivalence.uncovered,
+                artifact_sha256: translation_artifacts
+                    .iter()
+                    .map(|&(name, source)| (name, fingerprint::bytes(source.as_bytes())))
+                    .collect(),
+                trusted_boundaries: &[
+                    "Final Zeo checked program and independent IR serialization",
+                    "Independent scalar interpreter and typed observation of the exported definition",
+                    "Lean kernel, bundled libraries, trusted elaboration environment and dependency audit",
+                ],
+            },
         };
         self.report.inputs = Some(
             serde_json::to_value(&manifest)
@@ -551,10 +587,20 @@ impl Verification {
         };
         if let Some((_, proofs, _)) = &proofs {
             let checker = checker.as_ref().unwrap();
-            let audit = checker.check(&export, proofs)?;
+            let (audit, equivalence) = checker.check(&export, proofs)?;
             self.report.inputs.as_mut().unwrap()["checker_modules"] = json!(audit.modules);
-            self.report.used_axioms =
-                Some(audit.theorem_axioms.values().flatten().cloned().collect());
+            self.report.inputs.as_mut().unwrap()["translation_checker_modules"] =
+                json!(equivalence.modules);
+            self.report.used_axioms = Some(
+                audit
+                    .theorem_axioms
+                    .values()
+                    .chain(equivalence.theorem_axioms.values())
+                    .flatten()
+                    .cloned()
+                    .collect(),
+            );
+            self.report.translation_theorem_axioms = Some(equivalence.theorem_axioms);
             self.report.theorem_axioms = Some(audit.theorem_axioms);
         }
         if matches!(self.report.command, Action::Suggest) {
@@ -567,9 +613,14 @@ impl Verification {
         }
         let manifest_text = json_text(self.report.inputs.as_ref().unwrap())?;
         self.report.manifest_sha256 = Some(fingerprint::bytes(manifest_text.as_bytes()));
-        self.publish("Model.lean", &export.implementation.model)?;
-        self.publish("Obligations.lean", &export.obligations)?;
-        self.publish("manifest.json", &manifest_text)?;
+        let artifacts = translation_artifacts.into_iter().chain([
+            ("Model.lean", export.implementation.model.as_str()),
+            ("Obligations.lean", export.obligations.as_str()),
+            ("manifest.json", manifest_text.as_str()),
+        ]);
+        for (name, text) in artifacts.clone() {
+            self.publish(name, text)?;
+        }
         let search_failure = self
             .report
             .suggestions
@@ -617,6 +668,14 @@ impl Verification {
             return Err("law set changed during verification; retry".into());
         }
         request.revalidate(&project_identity)?;
+        for (name, text) in artifacts {
+            if fingerprint::file(&self.output.join(name))? != fingerprint::bytes(text.as_bytes()) {
+                return Err(format!(
+                    "verification artifact {name} changed before publication; retry"
+                )
+                .into());
+            }
+        }
         if matches!(self.report.command, Action::Suggest) {
             self.publish_staged(suggest::DIRECTORY)?;
         }

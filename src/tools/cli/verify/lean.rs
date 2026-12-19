@@ -53,6 +53,10 @@ const SUPPORT: &[(&str, &str)] = &[
         "Zeo/LawInput",
         include_str!("../../../../verification/lean/Zeo/LawInput.lean"),
     ),
+    (
+        "Zeo/CheckedIR",
+        include_str!("../../../../verification/lean/Zeo/CheckedIR.lean"),
+    ),
 ];
 pub(super) const PERMITTED_AXIOMS: &[&str] = &["Classical.choice", "Quot.sound", "propext"];
 const AUDIT_MARKER: &str = "ZEO_VERIFY_AUDIT ";
@@ -323,16 +327,64 @@ impl Checker {
         }
     }
 
-    pub(super) fn check(&self, export: &LawExport, proofs: &ProofExport) -> Result<Audit, String> {
+    pub(super) fn check(
+        &self,
+        export: &LawExport,
+        proofs: &ProofExport,
+    ) -> Result<(Audit, Audit), String> {
         let artifacts = self.prepare(export)?;
-        let (source, expected) = audit(export.laws().iter().flat_map(LawEntry::proof_targets));
+        let (source, expected) = audit(
+            export.laws().iter().flat_map(LawEntry::proof_targets),
+            "Proofs",
+            "Obligations",
+        );
         self.compile("Proofs", &proofs.lean)?;
-        let theorem_axioms = self.audit_proofs(artifacts, &source, &expected)?;
-        Ok(Audit {
+        let theorem_axioms =
+            self.audit_proofs(artifacts.clone(), "Proofs", "Audit", &source, &expected)?;
+        let laws = Audit {
             modules: BTreeMap::from([
                 ("Proofs.lean", fingerprint::bytes(proofs.lean.as_bytes())),
                 ("Audit.lean", fingerprint::bytes(source.as_bytes())),
             ]),
+            theorem_axioms,
+        };
+        let equivalence = self.check_equivalence(&export.equivalence, artifacts)?;
+        Ok((laws, equivalence))
+    }
+
+    fn check_equivalence(
+        &self,
+        equivalence: &crate::verification::Equivalence,
+        mut artifacts: BTreeMap<PathBuf, String>,
+    ) -> Result<Audit, String> {
+        if equivalence.covered.is_empty() {
+            return Ok(Audit {
+                modules: BTreeMap::new(),
+                theorem_axioms: BTreeMap::new(),
+            });
+        }
+        for (module, source) in [
+            ("CheckedIR", equivalence.ir.as_str()),
+            ("Equivalence", equivalence.obligations.as_str()),
+        ] {
+            self.compile(module, source)?;
+            let artifact = self.stage.join(format!("{module}.olean"));
+            artifacts.insert(artifact.clone(), fingerprint::file(&artifact)?);
+        }
+        self.compile("EquivalenceProofs", &equivalence.proofs)?;
+        let (source, expected) = audit(equivalence.targets(), "EquivalenceProofs", "Equivalence");
+        let theorem_axioms = self.audit_proofs(
+            artifacts,
+            "EquivalenceProofs",
+            "EquivalenceAudit",
+            &source,
+            &expected,
+        )?;
+        Ok(Audit {
+            modules: BTreeMap::from([(
+                "EquivalenceAudit.lean",
+                fingerprint::bytes(source.as_bytes()),
+            )]),
             theorem_axioms,
         })
     }
@@ -362,7 +414,7 @@ impl Checker {
         let _ = writeln!(proofs, "set_option maxHeartbeats {SEARCH_HEARTBEATS}");
         target.render(&mut proofs, text);
         let theorem = target.theorem.to_owned();
-        let (source, expected) = audit([target]);
+        let (source, expected) = audit([target], "Proofs", "Obligations");
         if let Err(error) = self.compile("Proofs", &proofs) {
             let mut errors = error
                 .lines()
@@ -380,19 +432,22 @@ impl Checker {
             }
             return Err(error);
         }
-        let mut axioms = self.audit_proofs(artifacts.clone(), &source, &expected)?;
+        let mut axioms =
+            self.audit_proofs(artifacts.clone(), "Proofs", "Audit", &source, &expected)?;
         Ok(Some(axioms.remove(&theorem).expect("audited theorem")))
     }
 
     fn audit_proofs(
         &self,
         mut artifacts: BTreeMap<PathBuf, String>,
+        proof_module: &str,
+        audit_module: &str,
         source: &str,
         expected: &BTreeSet<&str>,
     ) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
-        let artifact = self.stage.join("Proofs.olean");
+        let artifact = self.stage.join(format!("{proof_module}.olean"));
         artifacts.insert(artifact.clone(), fingerprint::file(&artifact)?);
-        let output = self.compile("Audit", source)?;
+        let output = self.compile(audit_module, source)?;
         for (artifact, digest) in artifacts {
             if fingerprint::file(&artifact)? != digest {
                 return Err("a staged Lean import changed during verification; retry".into());
@@ -546,8 +601,12 @@ fn outcome(
     }
 }
 
-fn audit<'a>(targets: impl IntoIterator<Item = ProofTarget<'a>>) -> (String, BTreeSet<&'a str>) {
-    let mut source = String::from("import Proofs\n");
+fn audit<'a>(
+    targets: impl IntoIterator<Item = ProofTarget<'a>>,
+    proofs: &str,
+    obligations: &str,
+) -> (String, BTreeSet<&'a str>) {
+    let mut source = format!("import {proofs}\n");
     source.push_str("\nopen Lean in\nrun_elab\n  let expected : List (Name × Name) := [\n");
     let mut names = BTreeSet::new();
     for ProofTarget {
@@ -567,10 +626,10 @@ fn audit<'a>(targets: impl IntoIterator<Item = ProofTarget<'a>>) -> (String, BTr
         "
   ]
   let env ← getEnv
-  let some proofModule := env.getModuleIdx? `Proofs
-    | throwError \"missing Proofs module\"
-  let some obligationModule := env.getModuleIdx? `Obligations
-    | throwError \"missing Obligations module\"
+  let some proofModule := env.getModuleIdx? `{proofs}
+    | throwError \"missing {proofs} module\"
+  let some obligationModule := env.getModuleIdx? `{obligations}
+    | throwError \"missing {obligations} module\"
   let mut audit : Array (String × Array String) := #[]
   for (theoremName, proposition) in expected do
     let some (.thmInfo info) := env.checked.get.find? theoremName

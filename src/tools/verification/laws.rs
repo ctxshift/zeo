@@ -233,6 +233,7 @@ pub struct LawExport {
     pub implementation: Export,
     /// Write to `Obligations.lean`. Imports `Model` and the pinned term elaborator.
     pub obligations: String,
+    pub(crate) equivalence: super::Equivalence,
     laws: Vec<LawEntry>,
 }
 
@@ -456,9 +457,11 @@ pub fn export_laws(
         render_law(&mut obligations, law, function, &entry);
         entries.push(entry);
     }
+    let equivalence = super::equivalence::generate(program, &implementation.manifest.functions);
     Ok(LawExport {
         implementation,
         obligations,
+        equivalence,
         laws: entries,
     })
 }

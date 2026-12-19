@@ -57,7 +57,8 @@ zeo verify check INPUT --laws LAWS.toml --proofs DIR -o OUT
 ```
 
 Use a dedicated output directory. Export writes `Model.lean`,
-`Obligations.lean`, `manifest.json`, and `report.json` with state `exported`.
+`Obligations.lean`, the independent translation artifacts, `manifest.json`,
+and `report.json` with state `exported`.
 It works without a Lean installation. For checking, put the `bin` directory
 of the trusted Lean 4.24.0 distribution first on PATH. Zeo uses the
 distribution's bundled libraries and the semantic modules embedded in its own
@@ -66,7 +67,9 @@ paths. Verify only law and proof inputs you trust to elaborate locally.
 
 The checker regenerates the model and obligations, elaborates every proof and
 precondition witness, and checks the expected theorem identities and Lean
-assumptions. The report records the selected roots and laws, checked closure,
+assumptions. It also checks the [scalar translation certificates](../../docs/source-verification.md#check-the-translation-of-scalar-definitions)
+against `Zeo.CheckedIR`, whose interpreter imports no exporter semantics.
+The report records the selected roots and laws, checked closure,
 resolved options, module and input hashes, trust boundaries, and axioms used
 by the checked theorems. A successful check sets the report state to
 `verified`. An operation error exits 1 and records `failed` when the output
