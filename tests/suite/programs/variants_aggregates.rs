@@ -1007,6 +1007,57 @@ fn enforces_structured_visibility_across_modules() {
 }
 
 #[test]
+fn native_array_element_returns_before_later_elements() {
+    assert_native_array_returns(
+        "[if n == 1 { return 17; } else { return 0; }, values[index]]",
+        "[values[index], values[index]]",
+    );
+}
+
+#[test]
+fn native_array_repeat_returns_before_later_elements() {
+    assert_native_array_returns(
+        "[if n == 1 { return 17; } else { return 0; }; 2]",
+        "[values[index], values[index]]",
+    );
+}
+
+#[test]
+fn native_array_repeat_after_early_return_compiles() {
+    assert_native_array_returns(
+        "[if n == 1 { return 17; } else { return 0; }, values[index]]",
+        "[if n == 1 { return 17; } else { return 0; }; 2]",
+    );
+}
+
+fn assert_native_array_returns(first_row: &str, second_row: &str) {
+    let workspace = Workspace::new("zeo-array-element-return");
+    let source = workspace.source(&format!(
+        r"
+fn probe(n: u8) -> u8 {{
+    const values: [u8; 1] = [1];
+    const index: usize = 1;
+    const array: [[u8; 2]; 2] = [{first_row}, {second_row}];
+    const row = array[1];
+    return row[0];
+}}
+fn main() -> i32 {{
+    if probe(1) != 17 {{ return 1; }}
+    if probe(2) != 0 {{ return 2; }}
+    return 0;
+}}
+",
+    ));
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(0));
+}
+
+#[test]
 fn guards_structured_indices_and_can_omit_dynamic_checks() {
     let workspace = Workspace::new("zeo-programs");
     for (ty, index) in [

@@ -446,6 +446,10 @@ impl Emitter<'_> {
                 }
                 for (i, field) in fields {
                     let value = self.expression(field);
+                    if value.is_empty() {
+                        // A diverging field emits control flow without a value to store.
+                        continue;
+                    }
                     let member = if array {
                         format!("items[{i}]")
                     } else {
@@ -458,6 +462,9 @@ impl Emitter<'_> {
             E::Repeat(value, length) => {
                 let result = self.storage(expression.ty);
                 let initial = self.expression(value);
+                if initial.is_empty() {
+                    return result;
+                }
                 let initial = self.temporary(value.ty, &initial);
                 if *length == 0 {
                     self.line(&format!("{result}.zeo_empty = 0;"));
