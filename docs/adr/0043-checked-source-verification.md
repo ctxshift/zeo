@@ -421,6 +421,12 @@ C lowering, the C compiler and linker, ABI, runtime, and execution environment
 to preserve those semantics. The theorem does not certify a native binary,
 foreign caller, machine resource bound, or adequacy of the specification.
 
+The optional [C translation validation](../source-verification.md#validate-selected-emitted-c-functions)
+compares actual emitted function definitions against the checked program over
+a bounded scalar domain. It records coverage and artifact digests separately
+from Lean's audits. It trusts the reviewed C helper contracts and leaves
+native compilation and execution trusted.
+
 ## Examples and qualification
 
 Both `bump` and `reading` are eligible as roots in this source. The conditional

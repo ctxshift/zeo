@@ -52,6 +52,9 @@ pub(super) fn require_disjoint_inputs(args: &Args) -> Result<(), Failure> {
         check(package_cache.unwrap_or(&default_cache))?;
     }
     check(&args.laws)?;
+    if let Some(input) = &args.c_input {
+        check(input)?;
+    }
     for pair in options.windows(2) {
         if pair[0] == "--comptime-input"
             && let Some((_, path)) = pair[1].to_str().and_then(|value| value.split_once('='))

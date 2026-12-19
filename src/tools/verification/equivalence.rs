@@ -31,8 +31,8 @@ pub(crate) struct Covered {
 
 #[derive(Serialize)]
 pub(crate) struct Uncovered {
-    function: Selector,
-    reason: String,
+    pub(super) function: Selector,
+    pub(super) reason: String,
 }
 
 impl Equivalence {

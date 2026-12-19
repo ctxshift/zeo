@@ -24,7 +24,7 @@ fn directory() -> (PathBuf, crate::Scratch) {
     (path.clone(), crate::Scratch(path))
 }
 
-fn source(text: &str) -> (Project, Program) {
+pub(super) fn source(text: &str) -> (Project, Program) {
     let (path, _scratch) = directory();
     let input = path.join("input.zeo");
     std::fs::write(

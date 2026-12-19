@@ -394,6 +394,71 @@ adapter and the pinned Lean checking and audit environment. This check covers
 the checked IR to Lean stage. Native lowering and execution remain separate
 trusted stages.
 
+## Validate selected emitted C functions
+
+Add `--validate-c` to `zeo verify export` or `zeo verify check` to compare
+selected checked functions with their definitions in the C artifact. The
+pass uses the ordinary `emit-c` lowering on the same checked program used
+for Lean export. It runs without Lean in `verify export`. For standalone
+sources, `emit-c` defaults to `debug` and verification defaults to
+`iteration`. Use the same source path and specify the same profile for
+both commands so the emitted bytes match.
+
+```sh
+zeo emit-c input.zeo -o input.c --profile iteration
+zeo verify export input.zeo --laws laws.toml -o evidence --profile iteration --validate-c --c-input input.c
+```
+
+Without `--c-input` the verifier checks the freshly emitted bytes directly.
+With it the verifier compares the supplied definitions and requires the
+complete file to match the current emission byte for byte. It rereads the
+supplied file before publishing success. Keep `Emitted.c` with the report
+and manifest. `inputs.c_translation_validation` records each covered
+function and the number of checked inputs, reasons for uncovered functions,
+the C file digest, the reviewed runtime envelope digest, and each covered
+function's checked IR digest. The surrounding manifest binds those results
+to the target, profile, runtime checks, compiler, and source snapshot.
+An empty `covered` list records zero C validations. The source-law and
+IR-to-Lean audits retain their own coverage and status.
+
+Reusing an output directory without `--validate-c` can leave an earlier
+`Emitted.c` in place. If the current report omits
+`inputs.c_translation_validation`, the run performed no C validation.
+
+The pilot requires one standalone source, the default hosted target on
+x86-64 or AArch64 Windows, Linux, or macOS, and runtime checks enabled. It
+admits Boolean and fixed integer parameters totaling up to eight bits.
+Results and local values may use Boolean or fixed integer types up to 32
+bits. The checked fragment covers literals, local reads and initialized
+bindings, comparisons, Boolean short circuiting, `+ - * / %`, blocks,
+statement conditionals, ordinary returns, and discarded values. It
+requires a final explicit return and excludes calls, mutation of Zeo
+bindings, and indirect storage. The IR and C bodies have size limits.
+The translation unit must use the reviewed scalar runtime envelope.
+Additional C preprocessor directives and runtime features can put the
+whole artifact outside the pilot.
+
+For every admitted input, the pass compares either the returned value or
+the first checked trap reason, independent of law preconditions. The C
+evaluation models scalar promotions and conversions, lexical storage and
+initialization, and sequenced statements and branches. It rejects reached
+undefined behavior, such as signed arithmetic overflow, an invalid raw
+division, an uninitialized read, or falling through a non-void function.
+Out-of-range conversions to signed C integers and unsupported C constructs
+also prevent validation. The helper contracts cover the checked narrow
+integer calculation, status check, and signed decoding. The pass pins the
+emitted helper definitions and preprocessor envelope by digest. It observes
+the trap reason independently of the diagnostic path and line number.
+
+The C result relies on the checked program, the two scalar evaluators, the
+C subset parser, the reviewed helper contracts, and the hosted C11 headers
+and ABI. The ABI assumes eight-bit bytes, 32-bit `int`, two's complement,
+and exact-width `stdint.h` types. It assumes the normal host preprocessor
+environment with no overrides of standard headers or macros. Compilation
+of the C, build-specific lowering and linkage, the linker, and the native
+execution environment remain trusted. The evidence covers the reported
+functions in `Emitted.c` and their exhaustive scalar input domains.
+
 ## Scope and trust
 
 Verification uses the checked semantics of a hosted native target on its

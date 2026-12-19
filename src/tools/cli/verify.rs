@@ -1,4 +1,5 @@
 mod lean;
+mod native_c;
 mod paths;
 mod suggest;
 
@@ -23,7 +24,8 @@ Export the checked model and law statements without Lean, check proofs with
 pinned Lean, or search for candidate proof terms. OUT is a dedicated directory.
 Options: --target NAME, --profile NAME, --runtime-checks on|off,
 --native-target ARCH-OS, --platform PLATFORM, --locked, --package-cache DIR,
---comptime-input NAME=FILE, --comptime-steps N, --comptime-memory N, --comptime-ms N.";
+--comptime-input NAME=FILE, --comptime-steps N, --comptime-memory N, --comptime-ms N,
+--validate-c [--c-input FILE] (export and check).";
 const REPORT_SCHEMA: &str = "zeo-verify-report-v2";
 const LOCK_NAME: &str = ".zeo-verify.lock";
 const STAGE_NAME: &str = ".zeo-verify";
@@ -35,6 +37,7 @@ const ARTIFACTS: &[&str] = &[
     "CheckedIR.lean",
     "Equivalence.lean",
     "EquivalenceProofs.lean",
+    "Emitted.c",
 ];
 
 #[derive(Clone, Copy, Serialize)]
@@ -51,6 +54,8 @@ struct Args {
     output: PathBuf,
     laws: PathBuf,
     proofs: Option<PathBuf>,
+    validate_c: bool,
+    c_input: Option<PathBuf>,
 }
 
 impl Args {
@@ -63,6 +68,8 @@ impl Args {
         };
         let mut build = vec!["build".into()];
         let (mut input, mut output, mut laws, mut proofs) = (None, None, None, None);
+        let mut validate_c = false;
+        let mut c_input = None;
         let mut seen = BTreeSet::new();
         let mut tokens = rest.iter();
         while let Some(token) = tokens.next() {
@@ -80,6 +87,10 @@ impl Args {
                 build.push(token.clone());
                 continue;
             }
+            if flag == "--validate-c" && !matches!(action, Action::Suggest) {
+                validate_c = true;
+                continue;
+            }
             let value = tokens
                 .next()
                 .filter(|v| !v.to_string_lossy().starts_with('-'));
@@ -87,6 +98,9 @@ impl Args {
             match flag {
                 "-o" => output = Some(PathBuf::from(value)),
                 "--laws" => laws = Some(PathBuf::from(value)),
+                "--c-input" if !matches!(action, Action::Suggest) => {
+                    c_input = Some(PathBuf::from(value));
+                }
                 "--proofs" if matches!(action, Action::Check) => {
                     proofs = Some(PathBuf::from(value));
                 }
@@ -117,6 +131,9 @@ impl Args {
         if matches!(action, Action::Check) && proofs.is_none() {
             return Err("verify check requires --proofs DIR".into());
         }
+        if c_input.is_some() && !validate_c {
+            return Err("--c-input requires --validate-c".into());
+        }
         let input = input.ok_or("specify an input file or manifest")?;
         let output = output.ok_or("specify an output directory with -o OUT")?;
         let laws = laws.ok_or("specify a law set with --laws LAWS.toml")?;
@@ -130,6 +147,8 @@ impl Args {
             output,
             laws,
             proofs,
+            validate_c,
+            c_input,
         })
     }
 }
@@ -179,6 +198,8 @@ struct OutputManifest<'a> {
     obligations_sha256: String,
     zeo_executable_sha256: String,
     translation_validation: TranslationManifest<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    c_translation_validation: Option<&'a crate::verification::native_c::Evidence>,
 }
 
 #[derive(Serialize)]
@@ -304,6 +325,8 @@ pub(super) struct Verification {
     stage: Scratch,
     laws: PathBuf,
     proofs: Option<PathBuf>,
+    validate_c: bool,
+    c_input: Option<PathBuf>,
     report: Report,
     // Drop the workspace before releasing the output lock.
     _lock: File,
@@ -435,6 +458,8 @@ impl Verification {
             stage: Scratch(stage),
             laws: args.laws.clone(),
             proofs: args.proofs.clone(),
+            validate_c: args.validate_c,
+            c_input: args.c_input.clone(),
             report: Report {
                 schema: REPORT_SCHEMA,
                 command: args.action,
@@ -503,6 +528,19 @@ impl Verification {
                 runtime_checks: profile.runtime_checks,
             },
         )?;
+        let c_validation = self
+            .validate_c
+            .then(|| {
+                native_c::Validation::run(
+                    request,
+                    &project,
+                    &program,
+                    profile,
+                    &export.implementation.manifest.functions,
+                    self.c_input.as_deref(),
+                )
+            })
+            .transpose()?;
         // The report records digests of user-supplied comptime text.
         export
             .implementation
@@ -548,6 +586,7 @@ impl Verification {
                     "Lean kernel, bundled libraries, trusted elaboration environment and dependency audit",
                 ],
             },
+            c_translation_validation: c_validation.as_ref().map(|c| &c.evidence),
         };
         self.report.inputs = Some(
             serde_json::to_value(&manifest)
@@ -613,11 +652,18 @@ impl Verification {
         }
         let manifest_text = json_text(self.report.inputs.as_ref().unwrap())?;
         self.report.manifest_sha256 = Some(fingerprint::bytes(manifest_text.as_bytes()));
-        let artifacts = translation_artifacts.into_iter().chain([
-            ("Model.lean", export.implementation.model.as_str()),
-            ("Obligations.lean", export.obligations.as_str()),
-            ("manifest.json", manifest_text.as_str()),
-        ]);
+        let artifacts = translation_artifacts
+            .into_iter()
+            .chain([
+                ("Model.lean", export.implementation.model.as_str()),
+                ("Obligations.lean", export.obligations.as_str()),
+                ("manifest.json", manifest_text.as_str()),
+            ])
+            .chain(
+                c_validation
+                    .as_ref()
+                    .map(|c| ("Emitted.c", c.source.as_str())),
+            );
         for (name, text) in artifacts.clone() {
             self.publish(name, text)?;
         }
@@ -668,6 +714,9 @@ impl Verification {
             return Err("law set changed during verification; retry".into());
         }
         request.revalidate(&project_identity)?;
+        if let Some(c) = &c_validation {
+            c.revalidate(self.c_input.as_deref())?;
+        }
         for (name, text) in artifacts {
             if fingerprint::file(&self.output.join(name))? != fingerprint::bytes(text.as_bytes()) {
                 return Err(format!(

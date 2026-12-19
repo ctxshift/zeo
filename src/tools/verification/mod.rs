@@ -5,6 +5,8 @@ mod equivalence;
 mod integer;
 mod laws;
 mod lift;
+#[cfg(feature = "host")]
+pub(crate) mod native_c;
 #[cfg(test)]
 mod tests;
 

@@ -17,10 +17,10 @@ const INTEGER_BOUNDS: &str = "IntType.Fits, IntType.lower, IntType.upper, IntTyp
 pub(super) fn snapshot(inputs: &Value) -> Result<String, serde_json::Error> {
     let mut inputs = inputs.clone();
     // Equivalent compiler builds can replay candidates from the same export.
-    inputs
-        .as_object_mut()
-        .unwrap()
-        .remove("zeo_executable_sha256");
+    let fields = inputs.as_object_mut().unwrap();
+    fields.remove("zeo_executable_sha256");
+    // Optional C evidence does not change the source proof obligations.
+    fields.remove("c_translation_validation");
     // These two live-revalidation digests include absolute paths. The portable
     // export still binds source bytes, logical identities and package manifests.
     if let Some(project) = inputs["project"].as_object_mut() {

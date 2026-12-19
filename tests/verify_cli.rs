@@ -157,6 +157,88 @@ fn exports_checked_inputs_without_lean_and_distinguishes_failures() {
 }
 
 const TRANSLATION_SOURCE: &str = include_str!("../verification/lean/tests/checked-ir.zeo");
+
+#[test]
+fn validates_current_emitted_c_and_rejects_stale_c_without_lean() {
+    let ws = fixture();
+    run(
+        zeo_bin().current_dir(&ws.0).args([
+            "emit-c",
+            "input.zeo",
+            "-o",
+            "input.c",
+            "--profile",
+            "iteration",
+        ]),
+        0,
+    );
+    let export = || {
+        let mut cmd = verify(&ws, "export", "input.zeo", "out");
+        cmd.env("PATH", ws.join("empty-path"))
+            .args(["--validate-c", "--c-input", "input.c"]);
+        cmd
+    };
+    run(&mut export(), 0);
+    let data = report(&ws, "out", "exported");
+    assert!(data["lean"].is_null());
+    assert!(data["theorem_axioms"].is_null());
+    assert!(data["translation_theorem_axioms"].is_null());
+    let evidence = &data["inputs"]["c_translation_validation"];
+    assert_eq!(evidence["covered"][0]["function"]["declaration"], "bump");
+    assert_eq!(evidence["covered"][0]["inputs_checked"], 256);
+    assert_eq!(data["inputs"]["configuration"]["runtime_checks"], true);
+    assert_eq!(data["inputs"]["effective_profile"]["name"], "iteration");
+    let current = fs::read_to_string(ws.join("input.c")).unwrap();
+    assert_eq!(
+        fs::read(ws.join("out/Emitted.c")).unwrap(),
+        current.as_bytes()
+    );
+    assert_eq!(
+        evidence["c_sha256"],
+        zeo_build::fingerprint::file(&ws.join("out/Emitted.c")).unwrap()
+    );
+    assert_eq!(
+        data["manifest_sha256"],
+        zeo_build::fingerprint::file(&ws.join("out/manifest.json")).unwrap()
+    );
+
+    ws.write_file(
+        "input.c",
+        &current.replacen("zeo_calculate(0,", "zeo_calculate(1,", 1),
+    );
+    let changed = run(&mut export(), 1);
+    failed(&ws, "out", &changed, "outcome mismatch");
+    ws.write_file("input.c", &current);
+    ws.source(&SOURCE.replace("return 0", "return 1"));
+    let stale = run(&mut export(), 1);
+    failed(&ws, "out", &stale, "stale C validation artifact");
+    let unchecked = run(export().args(["--runtime-checks", "off"]), 1);
+    failed(&ws, "out", &unchecked, "runtime checks to be enabled");
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn reports_c_translation_separately_from_both_lean_audits() {
+    let ws = fixture();
+    run(
+        verify(&ws, "check", "input.zeo", "out").arg("--validate-c"),
+        0,
+    );
+    let data = report(&ws, "out", "verified");
+    assert_eq!(data["theorem_axioms"].as_object().unwrap().len(), 2);
+    assert_eq!(
+        data["translation_theorem_axioms"]
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        data["inputs"]["c_translation_validation"]["covered"][0]["inputs_checked"],
+        256
+    );
+}
+
 const TRANSLATION_LAW: &str = r#"
 schema = 1
 [[law]]
@@ -286,6 +368,7 @@ fn certifies_actual_exports_and_rejects_semantic_mutations() {
         "Zeo/Integer",
         "Zeo/Law",
         "Zeo/Loop",
+        "Zeo/Memory",
         "Zeo/Recursion",
         "Zeo/Sequence",
         "Zeo",
