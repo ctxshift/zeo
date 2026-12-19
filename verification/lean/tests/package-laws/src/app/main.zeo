@@ -1,0 +1,21 @@
+use decode;
+use encode;
+
+private fn round_trip(value: bool) -> bool {
+    return decode.flag(encode.flag(value));
+}
+
+law inline_true() ensures(round_trip(true));
+
+test "ordinary round trip" {
+    if !round_trip(true) || round_trip(false) {
+        return Result.Err(1);
+    }
+}
+
+fn main() -> i32 {
+    if round_trip(true) && !round_trip(false) {
+        return 0;
+    }
+    return 1;
+}

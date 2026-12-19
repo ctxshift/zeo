@@ -220,6 +220,17 @@ membership before publishing success. Require the on-disk filename for
 standalone source-law inputs. Reject distinct module names resolving to a
 single source directory in a source-law run.
 
+Package manifests may declare verification-only `[law-targets.NAME]`
+modules. Their roots are distinct from one another and from build and
+integration-test roots, including through filesystem aliases. Sources in
+these modules contain laws and explicit imports and use normal cross-module
+public visibility without a paired-file grant. Load the selected law roots
+in the same project as their implementation closure. The package suite
+combines the declared targets with discovered inline and paired laws, while
+a named law target selects its own declarations. Snapshot the loaded roots and
+their closure together and reject duplicate file identity before proof export.
+Ordinary package builds and test discovery skip law target roots and imports.
+
 Use versioned TOML for an external law set. Each law has a unique identifier matching
 `[a-z][a-z0-9_]{0,63}`, a root selector, an ordered argument list and result
 type, an explicit mode, and separate Lean `Prop` terms for `requires` and

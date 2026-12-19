@@ -1,0 +1,10 @@
+private fn encode_flag(value: bool) -> u8 {
+    if value {
+        return 1;
+    }
+    return 0;
+}
+
+pub fn flag(value: bool) -> u8 {
+    return encode_flag(value);
+}

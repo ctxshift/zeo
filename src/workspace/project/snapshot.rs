@@ -201,9 +201,34 @@ impl Project {
                 return None;
             }
         }
+        let mut law_roots = BTreeMap::new();
+        if let Input::Target(graph, _) | Input::TestModule(graph, _) = input {
+            for (id, package) in &graph.packages {
+                if !package.manifest.law_targets.is_empty() {
+                    let source_root = package
+                        .directory
+                        .join(&package.manifest.package.source_root);
+                    law_roots.insert(id.as_str(), package.manifest.law_directories(&source_root));
+                }
+            }
+        }
         let mut seen = vec![false; snapshot.sources.len()];
         let mut covered = BTreeSet::new();
         for proof in &snapshot.proofs {
+            // Filesystem aliases can enter a law root without changing any
+            // cached path, module membership or source bytes.
+            if let Some(roots) = proof
+                .module
+                .rsplit_once(':')
+                .and_then(|(id, _)| law_roots.get(id))
+                && (super::in_law_directory(&proof.directory, roots)
+                    || proof
+                        .members
+                        .iter()
+                        .any(|path| super::in_law_directory(path, roots)))
+            {
+                return None;
+            }
             let members = snapshot.modules.get(&proof.module)?;
             if !covered.insert(&proof.module) || members.len() != proof.members.len() {
                 return None;

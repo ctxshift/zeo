@@ -451,10 +451,35 @@ fn compile(
     if let Some(verification) = verification {
         Verification::require_runtime_checks(&profile)?;
         let mut kind = config::ArtifactKind::Executable;
-        if let Some(manifest) = &manifest {
-            if target.is_none() {
-                target = Some(super::args::default_build_target(manifest)?);
-            }
+        let package_laws = target.is_none()
+            && verification.discovers_source_laws()
+            && manifest
+                .as_ref()
+                .is_some_and(|manifest| !manifest.law_targets.is_empty());
+        if let Some(manifest) = &manifest
+            && target.is_none()
+            && (!package_laws
+                || manifest
+                    .targets
+                    .iter()
+                    .any(|(name, target)| !target.is_integration_test(name)))
+        {
+            target = Some(super::args::default_build_target(manifest)?);
+        }
+        let law_target = manifest.as_ref().is_some_and(|manifest| {
+            target
+                .as_ref()
+                .is_some_and(|name| manifest.law_targets.contains_key(name))
+        });
+        if law_target && !verification.discovers_source_laws() {
+            return Err(
+                "law targets require source-law verification without --laws or --contracts".into(),
+            );
+        }
+        if let Some(manifest) = &manifest
+            && !law_target
+            && target.is_some()
+        {
             let selected = manifest.target(target.as_deref())?;
             if platform.is_some_and(|platform| platform != selected.effective_platform()) {
                 return Err("--platform conflicts with the selected manifest target".into());
@@ -462,10 +487,10 @@ fn compile(
             comptime.select_target(selected, explicit_pointer_bits, explicit_atomics)?;
             kind = selected.kind;
         } else {
-            if target.is_some() {
+            if manifest.is_none() && target.is_some() {
                 return Err("--target requires a TOML manifest".into());
             }
-            if locked {
+            if manifest.is_none() && locked {
                 return Err("--locked requires a TOML manifest".into());
             }
             comptime.apply_platform(
@@ -473,6 +498,9 @@ fn compile(
                 explicit_pointer_bits,
                 explicit_atomics,
             )?;
+            if manifest.is_some() {
+                kind = config::ArtifactKind::StaticLibrary;
+            }
         }
         Verification::require_host(&comptime)?;
         return verification.finish(
@@ -482,6 +510,7 @@ fn compile(
                 package_cache: &package_cache,
                 locked,
                 target: target.as_deref(),
+                package_laws,
                 kind,
                 settings: comptime,
                 comptime_inputs: verification_inputs,

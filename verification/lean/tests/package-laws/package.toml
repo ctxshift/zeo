@@ -1,0 +1,16 @@
+manifest-version = 1
+
+[package]
+name = "law-layouts"
+version = "0.1.0"
+source-root = "src"
+
+[targets.app]
+kind = "executable"
+root-module = "app"
+
+[law-targets.serialization]
+root-module = "laws.serialization"
+
+[law-targets.arithmetic]
+root-module = "laws.arithmetic"

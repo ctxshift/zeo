@@ -11,7 +11,7 @@ mod source;
 mod standalone;
 
 #[cfg(feature = "host")]
-pub(crate) use loader::ParseCache;
+pub(crate) use loader::{ParseCache, in_law_directory};
 #[cfg(feature = "host")]
 pub(crate) use snapshot::{Input, Snapshot};
 #[cfg(feature = "host")]

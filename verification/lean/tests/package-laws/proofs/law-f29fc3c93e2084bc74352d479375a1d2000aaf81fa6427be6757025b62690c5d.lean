@@ -1,0 +1,3 @@
+by
+  unfold ZeoLaws.law_f29fc3c93e2084bc74352d479375a1d2000aaf81fa6427be6757025b62690c5d.property
+  rfl

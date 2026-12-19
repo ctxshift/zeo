@@ -348,6 +348,10 @@ cross-unit-inlining = "explicit"
 lto = "off"
 ```
 
+Declare verification-only suites under
+[`[law-targets.NAME]`](source-verification.md#check-cross-module-properties-in-package-law-targets).
+These suites use their own root modules and are selected by `zeo verify`.
+
 | Profile | Optimization | Debug information | Cross-unit optimization |
 | --- | --- | --- | --- |
 | `debug` | `/Od` or `-O0` | On | Separate units, LTO off |

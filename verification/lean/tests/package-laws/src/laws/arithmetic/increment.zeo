@@ -1,0 +1,3 @@
+use arithmetic;
+
+law twice_from_zero() ensures(arithmetic.increment(arithmetic.increment(0)) == 2);

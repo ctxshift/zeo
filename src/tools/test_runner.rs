@@ -398,10 +398,12 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), diagnostics::Failure> {
                 "select a manifest target with --target NAME to run WASI unit tests".into(),
             );
         }
+        let source_root = directory.join(&package.package.source_root);
         let mut units = discover_units(
-            &directory.join(&package.package.source_root),
+            &source_root,
             &package.package.name,
             &excluded,
+            &package.law_directories(&source_root),
         )?;
         if let Some(name) = unit_target
             .filter(|name| package.targets[*name].kind == config::ArtifactKind::Component)
@@ -821,11 +823,15 @@ fn discover_units(
     source_root: &Path,
     package: &str,
     excluded: &[String],
+    law_roots: &[PathBuf],
 ) -> Result<Vec<TestCase>, diagnostics::Failure> {
     let mut pending = vec![source_root.to_path_buf()];
     let mut cases = Vec::new();
     let mut names = BTreeMap::new();
     while let Some(directory) = pending.pop() {
+        if crate::project::in_law_directory(&directory, law_roots) {
+            continue;
+        }
         let relative = directory.strip_prefix(source_root).unwrap_or(&directory);
         let module = relative.to_string_lossy().replace('\\', "/");
         if excluded
@@ -864,6 +870,7 @@ fn discover_units(
             }
             if path.extension().is_none_or(|extension| extension != "zeo")
                 || crate::project::is_law_sidecar(&path)
+                || crate::project::in_law_directory(&path, law_roots)
             {
                 continue;
             }

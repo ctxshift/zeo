@@ -27,7 +27,8 @@ zeo verify check INPUT --contracts [--total] --proofs DIR -o OUT [OPTIONS]
 
 Export the checked model and law statements without Lean, check proofs with
 pinned Lean, or search for candidate proof terms. OUT is a dedicated directory.
-Export and check discover inline and paired Zeo laws by default.
+Export and check discover inline and paired Zeo laws and declared package law targets.
+Use --target NAME to select one build or law target.
 Options: --target NAME, --profile NAME, --runtime-checks on|off,
 --native-target ARCH-OS, --platform PLATFORM, --locked, --package-cache DIR,
 --comptime-input NAME=FILE, --comptime-steps N, --comptime-memory N, --comptime-ms N,
@@ -283,6 +284,7 @@ pub(super) struct SourceRequest<'a> {
     pub package_cache: &'a Path,
     pub locked: bool,
     pub target: Option<&'a str>,
+    pub package_laws: bool,
     pub kind: config::ArtifactKind,
     pub settings: comptime::config::Settings,
     pub comptime_inputs: Vec<&'a OsString>,
@@ -324,18 +326,40 @@ impl SourceRequest<'_> {
                 Ok::<_, String>(graph)
             })
             .transpose()?;
-        let input = match &graph {
-            Some(graph) => project::Input::Target(
-                graph,
-                &graph.packages[&graph.root]
-                    .manifest
-                    .target(self.target)?
-                    .root_module,
-            ),
-            None => project::Input::Source(self.path),
+        let mut law_roots = Vec::new();
+        let mut inline = true;
+        let input = if let Some(graph) = &graph {
+            let manifest = &graph.packages[&graph.root].manifest;
+            if self.package_laws {
+                law_roots.extend(
+                    manifest
+                        .law_targets
+                        .values()
+                        .map(|target| target.root_module.as_str()),
+                );
+            }
+            let primary = match self.target {
+                Some(name) => match manifest.law_targets.get(name) {
+                    Some(target) => {
+                        inline = false;
+                        law_roots.push(target.root_module.as_str());
+                        &target.root_module
+                    }
+                    None => &manifest.target(Some(name))?.root_module,
+                },
+                None => law_roots[0],
+            };
+            project::Input::Target(graph, primary)
+        } else {
+            project::Input::Source(self.path)
         };
-        let mut project =
-            project::Project::load_verification_input(input, self.settings.clone(), source_laws)?;
+        let mut project = project::Project::load_verification_input(
+            input,
+            self.settings.clone(),
+            source_laws,
+            inline,
+            &law_roots,
+        )?;
         project.kind = self.kind;
         let snapshot = project.snapshot()?;
         let identity = ProjectIdentity {
@@ -456,6 +480,10 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
 }
 
 impl Verification {
+    pub(super) fn discovers_source_laws(&self) -> bool {
+        self.laws.is_none() && !self.contracts
+    }
+
     fn open(args: &Args) -> Result<Self, Failure> {
         paths::require_disjoint_inputs(args)?;
         let output_existed = args.output.is_dir();
@@ -592,7 +620,7 @@ impl Verification {
         let executable =
             std::env::current_exe().map_err(|error| format!("Zeo build identity: {error}"))?;
         let compiler_digest = fingerprint::file(&executable)?;
-        let source_laws = self.laws.is_none() && !self.contracts;
+        let source_laws = self.discovers_source_laws();
         let (project, project_identity) = request.capture(source_laws)?;
         let law_input = self
             .laws
@@ -602,7 +630,17 @@ impl Verification {
                     .map_err(|error| format!("cannot read law set {}: {error}", path.display()))
             })
             .transpose()?;
-        let program = check::check(&project)?;
+        let law_only = request
+            .manifest
+            .is_some_and(|manifest| match request.target {
+                Some(name) => manifest.law_targets.contains_key(name),
+                None => request.package_laws,
+            });
+        let program = if law_only {
+            check::analyze_module(&project, None)?
+        } else {
+            check::check(&project)?
+        };
         let options = Options {
             profile: &profile.name,
             runtime_checks: profile.runtime_checks,

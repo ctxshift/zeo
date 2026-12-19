@@ -160,6 +160,52 @@ Ordinary compilation and test discovery skip paired files and their imports.
 contracts respectively. See the [paired law fixture](../verification/lean/tests/paired-laws/README.md)
 for a checked example and a false-property control.
 
+## Check cross-module properties in package law targets
+
+Declare each suite in `package.toml` and give it its own module under
+`source-root`. These declarations use `source-root = "src"`.
+
+```toml
+[law-targets.serialization]
+root-module = "laws.serialization"
+
+[law-targets.arithmetic]
+root-module = "laws.arithmetic"
+```
+
+Place `.zeo` files directly in each module directory. Each target needs at
+least one law. The files can contain laws and imports. A property spanning
+two modules imports both modules explicitly and calls their public functions.
+
+```zeo
+use decode;
+use encode;
+
+law flag_round_trip(value: bool) ensures(decode.flag(encode.flag(value)) == value);
+```
+
+Give law targets distinct names and nonoverlapping roots. The verifier rejects
+roots shared with or nested under another target root, and catches filesystem
+aliases that would load a source more than once. Use ordinary `.zeo` names in
+a law target and reserve the `_law.zeo` suffix for paired laws beside
+implementation files.
+
+On a package with law targets, `zeo verify export package.toml -o OUT` and
+`zeo verify check package.toml --proofs DIR -o OUT` select the package suite.
+The suite combines the declared law targets and the inline and paired laws
+in the loaded package modules, starting from the usual default build target
+when the package has one. If build targets have no default, select a named
+target. Use `--target serialization` to check only the
+serialization laws, or `--target app` to check the inline and paired laws
+for that build target. Proof IDs stay the same when selecting an individual
+target. A package with law targets alone can verify without a build target.
+
+Ordinary package checks, builds, and tests skip law target directories and
+their imports. A production module cannot import a law target. Export
+works without Lean, and checking proofs uses the pinned Lean version.
+See the [package law fixture](../verification/lean/tests/package-laws/README.md)
+for commands and expected counts.
+
 ## Check native function contracts
 
 Place an optional `requires(...)` and an optional `ensures(...)` after a

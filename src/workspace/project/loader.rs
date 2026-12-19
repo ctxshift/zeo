@@ -8,7 +8,7 @@ use crate::comptime::config::Settings;
 use crate::diagnostics::Failure;
 use crate::syntax::{self, Diagnostic};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 const PARSED_AST_SCHEMA: &str = "zeo-parsed-ast-v3";
@@ -107,10 +107,13 @@ fn law_file_declarations_only(unit: &syntax::Unit) -> bool {
 }
 
 #[derive(Clone, Copy)]
-enum LoadMode {
+enum LoadMode<'a> {
     Build,
     SourcesOnly,
-    SourceLaws,
+    SourceLaws {
+        inline: bool,
+        targets: &'a [&'a str],
+    },
 }
 
 pub(super) struct Loader<'a> {
@@ -118,15 +121,16 @@ pub(super) struct Loader<'a> {
     pub(super) graph: Option<&'a crate::packages::Graph>,
     pub(super) provider: &'a dyn SourceProvider,
     pub(super) include_sidecars: bool,
-    mode: LoadMode,
+    mode: LoadMode<'a>,
     law_directories: RefCell<BTreeMap<PathBuf, String>>,
+    law_files: RefCell<HashMap<same_file::Handle, PathBuf>>,
     cpp_cache: Option<&'a Path>,
     parse_cache: Option<&'a ParseCache>,
 }
 
 impl Loader<'_> {
     pub(super) fn includes_laws(&self, package: &str) -> bool {
-        matches!(self.mode, LoadMode::SourceLaws)
+        matches!(self.mode, LoadMode::SourceLaws { inline: true, .. })
             && self.graph.is_none_or(|graph| graph.root == package)
     }
 }
@@ -170,9 +174,14 @@ impl Project {
         input: Input<'_>,
         settings: Settings,
         source_laws: bool,
+        inline: bool,
+        law_targets: &[&str],
     ) -> Result<Self, Failure> {
         let mode = if source_laws {
-            LoadMode::SourceLaws
+            LoadMode::SourceLaws {
+                inline,
+                targets: law_targets,
+            }
         } else {
             LoadMode::SourcesOnly
         };
@@ -264,7 +273,7 @@ impl Project {
         settings: Settings,
         cpp_cache: Option<&Path>,
         parse_cache: Option<&ParseCache>,
-        mode: LoadMode,
+        mode: LoadMode<'_>,
     ) -> (Self, Failure) {
         let root = if provider.is_dir(input) {
             input
@@ -286,6 +295,7 @@ impl Project {
                 include_sidecars: false,
                 mode,
                 law_directories: RefCell::default(),
+                law_files: RefCell::default(),
                 cpp_cache,
                 parse_cache,
             },
@@ -350,7 +360,7 @@ impl Project {
         settings: Settings,
         include_sidecars: bool,
         caches: (Option<&Path>, Option<&ParseCache>),
-        mode: LoadMode,
+        mode: LoadMode<'_>,
     ) -> (Self, Failure) {
         let (cpp_cache, parse_cache) = caches;
         let mut project = Self {
@@ -372,23 +382,26 @@ impl Project {
             missing_modules: BTreeSet::new(),
         };
         let root = &graph.packages[&graph.root].directory;
-        let result = project.load_module(
-            &Loader {
-                root,
-                graph: Some(graph),
-                provider,
-                include_sidecars,
-                mode,
-                law_directories: RefCell::default(),
-                cpp_cache,
-                parse_cache,
-            },
-            &graph.root,
-            module,
-            None,
-            None,
-            &mut BTreeSet::new(),
-        );
+        let loader = Loader {
+            root,
+            graph: Some(graph),
+            provider,
+            include_sidecars,
+            mode,
+            law_directories: RefCell::default(),
+            law_files: RefCell::default(),
+            cpp_cache,
+            parse_cache,
+        };
+        let roots: &[_] = match mode {
+            LoadMode::SourceLaws { targets, .. } => targets,
+            _ => &[],
+        };
+        let result = std::iter::once(module)
+            .chain(roots.iter().copied())
+            .try_for_each(|root| {
+                project.load_module(&loader, &graph.root, root, None, None, &mut BTreeSet::new())
+            });
         let mut failure = result.err().unwrap_or_default();
         if matches!(mode, LoadMode::Build)
             && failure.diagnostics.is_empty()
@@ -418,16 +431,13 @@ impl Project {
             cpp_cache,
             parse_cache: _,
             law_directories: _,
+            law_files: _,
         } = *loader;
         let skip_foreign_imports = !matches!(mode, LoadMode::Build);
         let key = module_key(package, module);
         if visiting.contains(&key) {
             return Err(format!("module import cycle involving '{module}'").into());
         }
-        if self.modules.contains_key(&key) {
-            return Ok(());
-        }
-        visiting.insert(key.clone());
         let source_root = graph.map_or_else(
             || root.to_owned(),
             |graph| {
@@ -439,11 +449,40 @@ impl Project {
         let directory = generated
             .cloned()
             .unwrap_or_else(|| source_root.join(module.replace('.', "/")));
-        let include_laws = loader.includes_laws(package) && generated.is_none();
+        let module_directory = source_root.join(module.replace('.', "/"));
+        let law_roots = graph.map_or_else(Vec::new, |graph| {
+            graph.packages[package]
+                .manifest
+                .law_directories(&source_root)
+        });
+        let law_target = import_site.is_none()
+            && generated.is_none()
+            && graph.is_some_and(|graph| graph.root == package)
+            && matches!(mode, LoadMode::SourceLaws { targets, .. } if targets.contains(&module));
+        if !law_target && in_law_directory(&module_directory, &law_roots) {
+            let message = format!("module '{module}' belongs to a verification-only law target");
+            return Err(match import_site {
+                Some((file, offset, _)) => {
+                    self.sources[file].diagnostic(Diagnostic::new(offset, message).code("E0204"))
+                }
+                None => message.into(),
+            });
+        }
+        if self.modules.contains_key(&key) {
+            return Ok(());
+        }
+        visiting.insert(key.clone());
+        let include_paired = !law_target && loader.includes_laws(package) && generated.is_none();
+        let include_laws = law_target || include_paired;
         let include_test_sources =
             include_sidecars && graph.is_some_and(|graph| package == graph.root);
         let selected_source = |path: &Path| {
-            is_ordinary_source(path, include_test_sources) || (include_laws && is_law_sidecar(path))
+            if law_target {
+                !super::source::is_sidecar(path)
+            } else {
+                is_ordinary_source(path, include_test_sources)
+                    || (include_paired && is_law_sidecar(path))
+            }
         };
         let mut paths = if let Some(path) = single {
             let resolved = provider
@@ -529,7 +568,10 @@ impl Project {
                 format!("{}: {e}", directory.display()).into()
             })?
         };
-        if include_laws && single.is_none() {
+        if matches!(mode, LoadMode::SourceLaws { .. })
+            && graph.is_none_or(|graph| package == graph.root)
+            && single.is_none()
+        {
             let resolved = directory
                 .canonicalize()
                 .map_err(|e| format!("{}: {e}", directory.display()))?;
@@ -597,7 +639,7 @@ impl Project {
         });
         let implementation_names: BTreeSet<_> = paths
             .iter()
-            .filter(|path| include_laws && is_ordinary_source(path, false))
+            .filter(|path| include_paired && is_ordinary_source(path, false))
             .filter_map(|path| path.file_name().map(std::ffi::OsStr::to_owned))
             .collect();
         let mut members = Vec::new();
@@ -606,9 +648,40 @@ impl Project {
             if failures.diagnostics.len() == crate::diagnostics::LIMIT {
                 break;
             }
+            if !law_target && in_law_directory(&path, &law_roots) {
+                return Err(format!(
+                    "{}: source belongs to a verification-only law target",
+                    path.display()
+                )
+                .into());
+            }
+            if matches!(mode, LoadMode::SourceLaws { .. }) {
+                let identity = same_file::Handle::from_path(&path)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                if let Some(previous) = loader.law_files.borrow_mut().insert(identity, path.clone())
+                {
+                    return Err(format!(
+                        "duplicate source discovery: '{}' and '{}' refer to the same file",
+                        previous.display(),
+                        path.display()
+                    )
+                    .into());
+                }
+            }
             let text = provider
                 .read(&path)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
+            if law_target && is_law_sidecar(&path) {
+                failures.append(Failure::source(
+                    Diagnostic::new(
+                        0,
+                        "law target sources cannot use the paired _law.zeo suffix",
+                    ),
+                    &path,
+                    &text,
+                ));
+                continue;
+            }
             if is_law_sidecar(&path)
                 && law_implementation_name(&path).is_none_or(|expected| {
                     !implementation_names.contains(std::ffi::OsStr::new(&expected))
@@ -650,12 +723,13 @@ impl Project {
                 }
             }
             let (mut unit, errors) = parse_unit(&text, loader.parse_cache);
-            if is_law_sidecar(&path) && !law_file_declarations_only(&unit) {
-                failures.append(Failure::source(
-                    Diagnostic::new(0, "paired law files may contain only laws and imports"),
-                    &path,
-                    &text,
-                ));
+            if (law_target || is_law_sidecar(&path)) && !law_file_declarations_only(&unit) {
+                let message = if law_target {
+                    "law target sources may contain only laws and imports"
+                } else {
+                    "paired law files may contain only laws and imports"
+                };
+                failures.append(Failure::source(Diagnostic::new(0, message), &path, &text));
             }
             if include_laws {
                 unit.functions.extend(unit.laws.iter().flat_map(|law| {
@@ -815,6 +889,9 @@ impl Project {
             }
             let explicit = self.sources[file].unit.imports.clone();
             self.load_imports(loader, package, module, file, &explicit, visiting)?;
+            if law_target {
+                continue;
+            }
             let inferred = super::source::package_namespace_imports(
                 &self.sources[file],
                 loader,
@@ -833,6 +910,18 @@ impl Project {
                 }
                 self.load_imports(loader, package, module, file, &inferred, visiting)?;
             }
+        }
+        if !include_laws && matches!(mode, LoadMode::SourceLaws { inline: false, .. }) {
+            for &file in &members {
+                self.sources[file].unit.laws.clear();
+            }
+        }
+        if law_target
+            && members
+                .iter()
+                .all(|&file| self.sources[file].unit.laws.is_empty())
+        {
+            return Err(format!("law target module '{module}' has no law declarations").into());
         }
         visiting.remove(&key);
         self.modules.insert(key, members);
@@ -931,4 +1020,17 @@ impl Project {
         }
         Ok(())
     }
+}
+
+pub(crate) fn in_law_directory(path: &Path, roots: &[PathBuf]) -> bool {
+    if roots.is_empty() {
+        return false;
+    }
+    let canonical = path.canonicalize().ok();
+    roots.iter().any(|root| {
+        path.starts_with(root)
+            || canonical
+                .as_ref()
+                .is_some_and(|path| root.canonicalize().is_ok_and(|root| path.starts_with(root)))
+    })
 }

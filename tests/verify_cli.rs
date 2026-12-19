@@ -677,6 +677,365 @@ fn paired_laws_check_with_inline_laws_and_reject_a_false_paired_property() {
     }
 }
 
+const LAW_TARGET_PACKAGE: &str =
+    include_str!("../verification/lean/tests/package-laws/package.toml");
+const ROUND_TRIP: &str = "src/laws/serialization/roundtrip.zeo";
+
+fn package_law_fixture() -> Workspace {
+    let ws = Workspace::new("zeo-package-laws");
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("verification/lean/tests/package-laws");
+    for path in [
+        "package.toml",
+        "src/app/main.zeo",
+        "src/app/main_law.zeo",
+        "src/encode/encode.zeo",
+        "src/decode/decode.zeo",
+        "src/arithmetic/arithmetic.zeo",
+        "src/laws/arithmetic/increment.zeo",
+        ROUND_TRIP,
+    ] {
+        let text = fs::read_to_string(fixture.join(path)).unwrap();
+        ws.write_file(path, &text.replace("\r\n", "\n").replace('\n', "\r\n"));
+    }
+    let proofs = fixture.join("proofs");
+    for proof in fs::read_dir(proofs).unwrap() {
+        let proof = proof.unwrap();
+        ws.write_file(
+            Path::new("proofs").join(proof.file_name()),
+            &fs::read_to_string(proof.path()).unwrap(),
+        );
+    }
+    ws
+}
+
+fn assert_package_laws(result: &Value, expected: &[&str]) {
+    let laws = result["inputs"]["laws"].as_array().unwrap();
+    let names: Vec<_> = laws
+        .iter()
+        .map(|law| law["selector"]["declaration"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, expected);
+}
+
+#[test]
+fn package_law_targets_select_and_discover_each_layout_once() {
+    let ws = package_law_fixture();
+    run(
+        inline_verify(&ws, "export", "package.toml", "suite").env("PATH", ""),
+        0,
+    );
+    let suite = report(&ws, "suite", "exported");
+    assert_package_laws(
+        &suite,
+        &[
+            "inline_true",
+            "paired_false",
+            "twice_from_zero",
+            "flag_round_trip",
+        ],
+    );
+    for (target, expected) in [
+        ("serialization", &["flag_round_trip"][..]),
+        ("arithmetic", &["twice_from_zero"][..]),
+        ("app", &["inline_true", "paired_false"][..]),
+    ] {
+        run(
+            inline_verify(&ws, "export", "package.toml", target)
+                .env("PATH", "")
+                .args(["--target", target]),
+            0,
+        );
+        let selected = report(&ws, target, "exported");
+        assert_package_laws(&selected, expected);
+        for law in selected["inputs"]["laws"].as_array().unwrap() {
+            assert!(suite["inputs"]["laws"].as_array().unwrap().contains(law));
+        }
+    }
+
+    let (package, targets) = LAW_TARGET_PACKAGE.split_once("[targets.app]").unwrap();
+    let (_, laws) = targets.split_once("[law-targets.serialization]").unwrap();
+    ws.write_file(
+        "package.toml",
+        &format!("{package}[law-targets.serialization]{laws}"),
+    );
+    run(
+        inline_verify(&ws, "export", "package.toml", "laws-only").env("PATH", ""),
+        0,
+    );
+    assert_package_laws(
+        &report(&ws, "laws-only", "exported"),
+        &["twice_from_zero", "flag_round_trip"],
+    );
+}
+
+#[test]
+fn package_law_targets_require_explicit_imports_and_public_declarations() {
+    let ws = package_law_fixture();
+    for (text, message) in [
+        (
+            "use encode;\r\nlaw hidden() ensures(encode.encode_flag(false) == 0);",
+            "only public functions",
+        ),
+        ("law missing() ensures(decode.flag(1));", "decode"),
+        (
+            "use laws.arithmetic;\r\nlaw sibling() ensures(true);",
+            "verification-only law target",
+        ),
+        (
+            "pub fn helper() -> bool { return true; }\r\nlaw helper_law() ensures(helper());",
+            "may contain only laws and imports",
+        ),
+    ] {
+        ws.write_file(ROUND_TRIP, text);
+        let output = run(
+            inline_verify(&ws, "export", "package.toml", "out")
+                .args(["--target", "serialization"])
+                .env("PATH", ""),
+            1,
+        );
+        failed(&ws, "out", &output, message);
+        assert!(String::from_utf8_lossy(&output.stderr).contains("roundtrip.zeo:"));
+    }
+    for mode in ["--contracts", "--laws"] {
+        let mut command = inline_verify(&ws, "export", "package.toml", "out");
+        command.args(["--target", "serialization", mode]);
+        if mode == "--laws" {
+            command.arg("external.toml");
+        }
+        let output = run(&mut command, 1);
+        failed(
+            &ws,
+            "out",
+            &output,
+            "law targets require source-law verification",
+        );
+    }
+}
+
+#[test]
+fn package_law_targets_reject_overlaps_and_duplicate_files() {
+    let ws = package_law_fixture();
+    for module in [
+        "laws.serialization",
+        "laws",
+        "laws.serialization.nested",
+        "app",
+    ] {
+        ws.write_file(
+            "package.toml",
+            &LAW_TARGET_PACKAGE.replace("\"laws.arithmetic\"", &format!("\"{module}\"")),
+        );
+        let output = run(&mut inline_verify(&ws, "export", "package.toml", "out"), 1);
+        failed(&ws, "out", &output, "overlaps target");
+    }
+    if cfg!(windows) {
+        ws.write_file(
+            "package.toml",
+            &LAW_TARGET_PACKAGE.replace("\"laws.arithmetic\"", "\"Laws.Serialization\""),
+        );
+        let output = run(&mut inline_verify(&ws, "export", "package.toml", "out"), 1);
+        failed(&ws, "out", &output, "overlaps target");
+    }
+    ws.write_file("package.toml", LAW_TARGET_PACKAGE);
+    fs::hard_link(
+        ws.join(ROUND_TRIP),
+        ws.join("src/laws/arithmetic/alias.zeo"),
+    )
+    .unwrap();
+    let output = run(&mut inline_verify(&ws, "export", "package.toml", "out"), 1);
+    failed(&ws, "out", &output, "duplicate source discovery");
+}
+
+#[test]
+fn package_law_targets_reject_inline_and_paired_file_aliases_in_build_target_selection() {
+    for alias in ["second.zeo", "first_law.zeo"] {
+        let ws = package_law_fixture();
+        ws.write_file("src/app/first.zeo", "law duplicate() ensures(true);\r\n");
+        fs::hard_link(ws.join("src/app/first.zeo"), ws.join("src/app").join(alias)).unwrap();
+
+        for target in [None, Some("app")] {
+            let mut command = inline_verify(&ws, "export", "package.toml", "out");
+            command.env("PATH", "");
+            if let Some(target) = target {
+                command.args(["--target", target]);
+            }
+            let output = run(&mut command, 1);
+            failed(&ws, "out", &output, "duplicate source discovery");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains("first.zeo") && stderr.contains(alias));
+        }
+
+        run(
+            inline_verify(&ws, "export", "package.toml", "isolated")
+                .env("PATH", "")
+                .args(["--target", "serialization"]),
+            0,
+        );
+        assert_package_laws(&report(&ws, "isolated", "exported"), &["flag_round_trip"]);
+        run(
+            zeo_bin().current_dir(&ws.0).env("PATH", "").args([
+                "emit-c",
+                "package.toml",
+                "-o",
+                "ordinary-c",
+                "--target",
+                "app",
+            ]),
+            0,
+        );
+    }
+}
+
+#[test]
+fn source_laws_reject_file_aliases_without_package_law_targets() {
+    let ws = Workspace::new("zeo-source-law-aliases");
+    ws.write_file("package.toml", PAIRED_PACKAGE);
+    ws.write_file("src/app/main.zeo", "fn main() -> i32 { return 0; }\r\n");
+    ws.write_file("src/app/first.zeo", "law duplicate() ensures(true);\r\n");
+    fs::hard_link(
+        ws.join("src/app/first.zeo"),
+        ws.join("src/app/first_law.zeo"),
+    )
+    .unwrap();
+
+    for input in ["package.toml", "src/app"] {
+        let output = run(
+            inline_verify(&ws, "export", input, "out").env("PATH", ""),
+            1,
+        );
+        failed(&ws, "out", &output, "duplicate source discovery");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("first.zeo") && stderr.contains("first_law.zeo"));
+    }
+}
+
+#[test]
+#[cfg(any(unix, windows))]
+fn package_law_targets_recheck_directory_aliases_on_a_warm_build() {
+    let ws = package_law_fixture();
+    ws.write_file(
+        "src/app/main.zeo",
+        "use arithmetic;\r\nfn main() -> i32 { _ = arithmetic.increment(0); return 0; }\r\n",
+    );
+    let emit = |output: &str| {
+        let mut cmd = zeo_bin();
+        cmd.current_dir(&ws.0)
+            .env("PATH", "")
+            .args(["emit-c", "package.toml", "-o", output]);
+        cmd
+    };
+    run(&mut emit("cold-c"), 0);
+
+    let laws = ws.join("src").join("laws");
+    let law_root = laws.join("serialization");
+    fs::rename(&law_root, laws.join("original")).unwrap();
+    let arithmetic = ws.join("src").join("arithmetic");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(arithmetic, &law_root).unwrap();
+    #[cfg(windows)]
+    run(
+        Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .args([&law_root, &arithmetic]),
+        0,
+    );
+
+    let output = run(&mut emit("warm-c"), 1);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("verification-only law target"));
+}
+
+#[test]
+fn package_law_targets_stay_out_of_ordinary_build_and_test_without_lean() {
+    let ws = package_law_fixture();
+    // Both discovery and checking would fail if ordinary commands opened this source.
+    ws.write_file(
+        ROUND_TRIP,
+        "use missing_proof_dependency;\r\ninvalid syntax",
+    );
+    let lean_exe = format!("lean{}", std::env::consts::EXE_SUFFIX);
+    let native_path = std::env::join_paths(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|dir| !dir.join(&lean_exe).is_file()),
+    )
+    .unwrap();
+    let ordinary = |args: &[&str]| {
+        let mut cmd = zeo_bin();
+        cmd.current_dir(&ws.0).env("PATH", &native_path).args(args);
+        cmd
+    };
+    run(&mut ordinary(&["check", "package.toml"]), 0);
+    run(
+        &mut ordinary(&["build", "package.toml", "-o", "ordinary.exe"]),
+        0,
+    );
+    run(&mut Command::new(ws.join("ordinary.exe")), 0);
+    let tested = run(&mut ordinary(&["test", "package.toml"]), 0);
+    assert!(String::from_utf8_lossy(&tested.stdout).contains("1 passed"));
+    run(
+        &mut ordinary(&["emit-c", "package.toml", "-o", "ordinary-c"]),
+        0,
+    );
+    let units: Vec<_> = fs::read_dir(ws.join("ordinary-c"))
+        .unwrap()
+        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+    assert!(!units.is_empty());
+    for unit in units {
+        for proof_only in [
+            "roundtrip.zeo",
+            "main_law.zeo",
+            "increment",
+            "flag_round_trip",
+            "$law_",
+        ] {
+            assert!(!unit.contains(proof_only), "{proof_only}");
+        }
+    }
+    ws.write_file(
+        "src/app/main.zeo",
+        "use laws.serialization;\r\nfn main() -> i32 { return 0; }",
+    );
+    let output = run(&mut ordinary(&["check", "package.toml"]), 1);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("verification-only law target"));
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn package_law_targets_check_the_suite_and_reject_a_broken_round_trip() {
+    let ws = package_law_fixture();
+    run(&mut inline_verify(&ws, "check", "package.toml", "out"), 0);
+    let result = report(&ws, "out", "verified");
+    assert_package_laws(
+        &result,
+        &[
+            "inline_true",
+            "paired_false",
+            "twice_from_zero",
+            "flag_round_trip",
+        ],
+    );
+    assert_eq!(result["theorem_axioms"].as_object().unwrap().len(), 8);
+    run(
+        inline_verify(&ws, "check", "package.toml", "selected").args(["--target", "serialization"]),
+        0,
+    );
+    let result = report(&ws, "selected", "verified");
+    assert_package_laws(&result, &["flag_round_trip"]);
+    assert_eq!(result["theorem_axioms"].as_object().unwrap().len(), 2);
+
+    ws.write_file(
+        "src/decode/decode.zeo",
+        "pub fn flag(byte: u8) -> bool { return byte != 1; }\r\n",
+    );
+    let output = run(
+        inline_verify(&ws, "check", "package.toml", "selected").args(["--target", "serialization"]),
+        1,
+    );
+    failed(&ws, "selected", &output, "unresolved law property");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("roundtrip.zeo:"));
+}
+
 fn native_contracts(ws: &Workspace, action: &str, output: &str) -> Command {
     let mut cmd = zeo_bin();
     cmd.current_dir(&ws.0)

@@ -26,7 +26,8 @@ both relevant source locations when available. A test source cannot pair to a
 generated or dependency-owned source, or to a verification-only `_law.zeo` file.
 
 `zeo test` discovers unit tests in distinct local source files beneath the
-package source root, excluding integration target modules. Test names
+package source root, excluding integration and verification-only law target
+directories. Test names
 include the package, module, source, and declaration name, so filters and
 listings identify one case even when several targets import the same module.
 `zeo check` and editor analysis validate test bodies in their test context.

@@ -314,9 +314,76 @@ impl Manifest {
                 }
             }
         }
+        self.validate_law_targets(root)?;
         crate::build_steps::validate(self)?;
         for name in self.profiles.keys() {
             self.profile(name)?;
+        }
+        Ok(())
+    }
+
+    fn validate_law_targets(&self, root: Option<&Path>) -> Result<(), String> {
+        if self.law_targets.is_empty() {
+            return Ok(());
+        }
+        let source_root = root.map(|root| root.join(&self.package.source_root));
+        let canonical_root = source_root
+            .as_ref()
+            .and_then(|root| root.canonicalize().ok());
+        let module_directory = |module: &str| {
+            source_root
+                .as_ref()?
+                .join(module.replace('.', "/"))
+                .canonicalize()
+                .ok()
+        };
+        let mut roots: Vec<_> = self
+            .targets
+            .iter()
+            .map(|(name, target)| {
+                let module = target.root_module.as_str();
+                (name, module, module_directory(module))
+            })
+            .collect();
+        for (name, target) in &self.law_targets {
+            if self.targets.contains_key(name) {
+                return Err(format!(
+                    "law target '{name}' shares a name with a build target"
+                ));
+            }
+            let module = target.root_module.as_str();
+            let path = module_path(module)?;
+            if path.as_os_str().is_empty() {
+                return Err(format!(
+                    "law target '{name}' requires a distinct, nonempty root-module"
+                ));
+            }
+            let directory = module_directory(module);
+            if let (Some(directory), Some(root)) = (&directory, &canonical_root)
+                && (directory == root || !directory.starts_with(root) || !directory.is_dir())
+            {
+                return Err(format!(
+                    "law target '{name}' must resolve to a directory beneath source-root"
+                ));
+            }
+            let spelling = source_key(&path, cfg!(windows));
+            for (other, other_module, other_directory) in &roots {
+                let other_spelling = source_key(&module_path(other_module)?, cfg!(windows));
+                if spelling.starts_with(&other_spelling)
+                    || other_spelling.starts_with(&spelling)
+                    || other_directory
+                        .as_ref()
+                        .zip(directory.as_ref())
+                        .is_some_and(|(left, right)| {
+                            left.starts_with(right) || right.starts_with(left)
+                        })
+                {
+                    return Err(format!(
+                        "law target '{name}' root-module '{module}' overlaps target '{other}' root-module '{other_module}'"
+                    ));
+                }
+            }
+            roots.push((name, module, directory));
         }
         Ok(())
     }

@@ -22,6 +22,8 @@ pub struct Manifest {
     #[serde(default)]
     pub targets: BTreeMap<String, Target>,
     #[serde(default)]
+    pub law_targets: BTreeMap<String, LawTarget>,
+    #[serde(default)]
     profiles: BTreeMap<String, ProfileOverrides>,
     #[serde(default)]
     pub build_steps: BTreeMap<String, crate::build_steps::Step>,
@@ -218,6 +220,12 @@ pub struct Target {
     pub integration_test: bool,
     #[serde(default)]
     pub single_threaded: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct LawTarget {
+    pub root_module: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -559,6 +567,13 @@ impl Manifest {
         } else {
             Err("select a manifest target with --target NAME".into())
         }
+    }
+
+    pub(crate) fn law_directories(&self, source_root: &Path) -> Vec<PathBuf> {
+        self.law_targets
+            .values()
+            .map(|target| source_root.join(target.root_module.replace('.', "/")))
+            .collect()
     }
 }
 

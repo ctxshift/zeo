@@ -1,0 +1,4 @@
+use decode;
+use encode;
+
+law flag_round_trip(value: bool) ensures(decode.flag(encode.flag(value)) == value);
