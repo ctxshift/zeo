@@ -110,10 +110,10 @@ impl<'a, 'p> Emitter<'a, 'p> {
         finish.lower(self, &|emitter, store, value| {
             let mut values = vec![value.expect("array region result")];
             let mut types = vec![array_type.clone()];
-            for local in store.values() {
+            for (&id, local) in &store {
                 for (path, slot) in &local.slots {
                     values.push(slot.clone());
-                    types.push(emitter.ty(emitter.path_type(local.ty, path)?));
+                    types.push(emitter.slot_type(id, local.ty, path)?);
                 }
             }
             let payload = if values.len() == 1 {

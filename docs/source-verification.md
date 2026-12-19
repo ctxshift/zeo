@@ -280,6 +280,37 @@ operations that expose pointer identity or writable aliases. See
 [the sequence rules](adr/0043-checked-source-verification.md#sequences-validity-and-checked-bounds)
 for the bounds and provenance contract.
 
+## Verify a borrowed update
+
+The [borrow example](../examples/verified-borrows/update.zeo) updates an owned
+two-element array through a moved mutable borrow. The total law covers every
+initial array and increment whose addition at index zero fits in `u8`. It
+proves that the original owner is still readable, the first element increased
+by the increment, and the other element and independent input are unchanged.
+Two shared aliases read the final contents after the mutable borrow ends.
+
+```sh
+zeo verify export examples/verified-borrows/update.zeo --laws examples/verified-borrows/laws.toml -o target/borrow-export
+zeo verify check examples/verified-borrows/update.zeo --laws examples/verified-borrows/laws.toml --proofs examples/verified-borrows/proofs -o target/borrow-check
+mise run toolchain -- zeo run examples/verified-borrows/update.zeo --runtime-checks on
+```
+
+The manifest's `functions[].local_borrows` lists the checked binding, owner
+and access mode, and the source binding of each move or shared copy. The
+generated function uses an owner-indexed Lean allocation. A write changes its
+contents and keeps its owner index. The checked Zeo program establishes which
+owner and loan are live at each use. The proof is audited under
+`theorem_axioms`. This function appears in `translation_validation.uncovered`.
+
+Zeo rejects conflicting aliases, escaping stack borrows, use after move and
+double release of a resource before export. Checked native bounds or integer
+overflow end the process with status 101. The corresponding Lean outcomes
+end the modeled invocation before the failing update commits or a later
+statement runs. Owning resources, explicit cleanup, unsafe raw pointers and
+foreign operations are outside the borrowed-storage model. See
+[the local borrow rules](adr/0043-checked-source-verification.md#local-borrows-and-stack-storage)
+for the admitted operations and trust boundary.
+
 ## Review a verification change
 
 - **Law.** Check the root and signature, the input domain in `requires`, and
@@ -367,14 +398,15 @@ trusted stages.
 
 Verification uses the checked semantics of a hosted native target on its
 host with runtime checks enabled. It supports booleans, fixed-width integers,
-`usize`, fixed arrays, read-only slices, plain structs and enums, local
+`usize`, fixed arrays, read-only slices, local borrows of scalar and fixed
+scalar array storage, plain structs and enums, local
 bindings and assignments, branching and pattern matching, and direct calls
 in the supported source-defined closure, including the direct recursion
 described above.
 Widths, signedness, and checked arithmetic failures are modeled explicitly.
 Unsupported operations reachable from the selected roots cause export to
 fail. This includes control flow outside the subset above, mutual recursion,
-allocation, general references, raw pointers, resource ownership and cleanup, FFI,
+heap allocation, general references, raw pointers, resource ownership and explicit cleanup, FFI,
 I/O, floats, `isize`, async and concurrency. Cross-target and
 Wasm verification are excluded. See
 [ADR 0043](adr/0043-checked-source-verification.md) for the exact allowlist.

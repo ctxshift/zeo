@@ -57,7 +57,15 @@ pub(super) fn generate(program: &Program, entries: &[FunctionEntry]) -> Equivale
     let mut uncovered = Vec::new();
     for entry in entries {
         let index = entry.checked_index;
-        let body = serialize(&program.functions[index]).and_then(|body| {
+        let body = if entry.local_borrows.is_empty() {
+            serialize(&program.functions[index])
+        } else {
+            Err(
+                "local borrow and owned storage effects are outside scalar translation coverage"
+                    .into(),
+            )
+        };
+        let body = body.and_then(|body| {
             // The exported closure lists callees ahead of their callers. A
             // self edge and any edge outside independent coverage fail here.
             if let Some(callee) = body

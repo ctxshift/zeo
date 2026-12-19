@@ -131,18 +131,6 @@ fn project(value: &str, path: &[usize]) -> String {
     term
 }
 
-pub(super) fn place(expression: &Expression) -> Option<(usize, Vec<usize>)> {
-    match &expression.kind {
-        E::Local(id) => Some((*id, Vec::new())),
-        E::Field(base, field) => {
-            let (id, mut path) = place(base)?;
-            path.push(*field);
-            Some((id, path))
-        }
-        _ => None,
-    }
-}
-
 pub(super) fn shared_array_borrow(reference: &Expression) -> Option<&Expression> {
     match &reference.kind {
         E::Reference(inner, _) if inner.ty == reference.ty => shared_array_borrow(inner),
@@ -152,13 +140,39 @@ pub(super) fn shared_array_borrow(reference: &Expression) -> Option<&Expression>
 }
 
 impl<'a, 'p> Emitter<'a, 'p> {
+    fn place(&self, value: &Expression) -> Option<(usize, Vec<usize>)> {
+        self.closure.place(self.index, value)
+    }
+
+    fn borrowed_owner(&self, id: usize) -> bool {
+        self.closure.borrowed_owner(self.index, id)
+    }
+
+    fn allocate(&self, id: usize, value: String) -> String {
+        if self.borrowed_owner(id) {
+            format!("(Zeo.Memory.Allocation.create {id} {value})")
+        } else {
+            value
+        }
+    }
+
+    fn slot_type(&self, id: usize, ty: Type, path: &[usize]) -> Result<String> {
+        let ty = self.ty(self.path_type(ty, path)?);
+        Ok(if self.borrowed_owner(id) {
+            debug_assert!(path.is_empty());
+            format!("(Zeo.Memory.Allocation {id} {ty})")
+        } else {
+            ty
+        })
+    }
+
     fn parameters(&mut self) -> (Vec<Name>, Store) {
         let mut parameters = Vec::new();
         let mut store = Store::new();
         for &(id, ty) in &self.closure.program.functions[self.index].parameters {
             let name = self.value("arg", ty);
             parameters.push(name);
-            store.insert(id, Local::ready(ty, name.to_string()));
+            store.insert(id, Local::ready(ty, self.allocate(id, name.to_string())));
         }
         (parameters, store)
     }
@@ -337,8 +351,17 @@ impl<'a, 'p> Emitter<'a, 'p> {
         more: &Continuation<'_, 'a, 'p, ()>,
     ) -> Result<String> {
         match stmt {
+            S::Local(id, _) if self.closure.local_borrow(self.index, *id).is_some() => {
+                let loan = self
+                    .closure
+                    .local_borrow(self.index, *id)
+                    .expect("local borrow");
+                // The loan carries a checked slot identity, never a copy of its contents.
+                self.read(&store, loan.owner, &[])?;
+                more(self, store, ())
+            }
             S::Local(id, value) => self.expression(value, store, &|emitter, mut store, term| {
-                store.insert(*id, Local::ready(value.ty, term));
+                store.insert(*id, Local::ready(value.ty, emitter.allocate(*id, term)));
                 more(emitter, store, ())
             }),
             S::Uninitialized(id, ty) => {
@@ -440,8 +463,8 @@ impl<'a, 'p> Emitter<'a, 'p> {
             E::Void => next(self, store, "()".into()),
             E::Bool(value) => self.pure(ty, if *value { "true" } else { "false" }, store, next),
             E::Integer(value) => self.pure(ty, &integer::literal(ty, value), store, next),
-            E::Local(_) | E::Field(..) if place(expression).is_some() => {
-                let (id, path) = place(expression).expect("resolved place");
+            E::Local(_) | E::Field(..) | E::Deref(_) if self.place(expression).is_some() => {
+                let (id, path) = self.place(expression).expect("resolved place");
                 let term = self.read(&store, id, &path)?;
                 self.pure(ty, &term, store, next)
             }
@@ -457,7 +480,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
                         next,
                     )
                 };
-                if let Some((id, path)) = place(base) {
+                if let Some((id, path)) = self.place(base) {
                     // Native place lowering evaluates the index before loading the element.
                     self.expression(index, store, &|emitter, store, index| {
                         let array = emitter.read(&store, id, &path)?;
@@ -589,8 +612,9 @@ impl<'a, 'p> Emitter<'a, 'p> {
                 if let E::Index(base, index, _) = &lhs.kind {
                     return self.array_assignment(expression, base, index, rhs, store, next);
                 }
-                let (id, path) =
-                    place(lhs).ok_or_else(|| self.error("unresolved assignment destination"))?;
+                let (id, path) = self
+                    .place(lhs)
+                    .ok_or_else(|| self.error("unresolved assignment destination"))?;
                 self.expression(rhs, store, &|emitter, store, rhs| {
                     let commit = |emitter: &mut Self, mut store, value| {
                         emitter.write_place(&mut store, id, &path, value)?;
@@ -663,7 +687,8 @@ impl<'a, 'p> Emitter<'a, 'p> {
         store: Store,
         next: &Continuation<'_, 'a, 'p>,
     ) -> Result<String> {
-        let (id, path) = place(base)
+        let (id, path) = self
+            .place(base)
             .ok_or_else(|| self.error("unresolved owned array assignment destination"))?;
         let (element, _) = self
             .closure
@@ -808,10 +833,10 @@ impl Continuations {
                 parameters.push(name);
                 (ty, name)
             });
-            for local in store.values_mut() {
+            for (&id, local) in &mut store {
                 for (path, term) in &mut local.slots {
-                    let ty = emitter.path_type(local.ty, path)?;
-                    let name = emitter.value("slot", ty);
+                    let ty = emitter.slot_type(id, local.ty, path)?;
+                    let name = emitter.definitions.value("slot", ty);
                     parameters.push(name);
                     *term = name.to_string();
                 }
@@ -861,7 +886,7 @@ impl Continuations {
             for (&id, (ty, paths)) in &projections {
                 let mut slots = BTreeMap::new();
                 for path in paths {
-                    slots.insert(path.clone(), emitter.read(&entry.store, id, path)?);
+                    slots.insert(path.clone(), emitter.read_path(&entry.store[&id], path)?);
                 }
                 store.insert(id, Local { ty: *ty, slots });
             }
@@ -1112,7 +1137,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
             } else {
                 project(payload, &[field])
             };
-            scoped.insert(id, Local::ready(ty, term));
+            scoped.insert(id, Local::ready(ty, self.allocate(id, term)));
         }
         let leave = |mut state: Store| {
             for &(id, ..) in &arm.bindings {
@@ -1165,7 +1190,13 @@ impl<'a, 'p> Emitter<'a, 'p> {
         let local = store
             .get(&id)
             .ok_or_else(|| self.error("unresolved local binding"))?;
-        self.read_path(local, path)
+        let value = self.read_path(local, path)?;
+        Ok(if self.borrowed_owner(id) {
+            debug_assert!(path.is_empty());
+            format!("({value}.contents)")
+        } else {
+            value
+        })
     }
 
     fn read_path(&self, local: &Local, path: &[usize]) -> Result<String> {
@@ -1206,10 +1237,15 @@ impl<'a, 'p> Emitter<'a, 'p> {
             .iter_mut()
             .find(|(prefix, _)| path.starts_with(prefix))
         {
-            *slot = update(slot, &path[prefix.len()..], value);
+            *slot = if self.borrowed_owner(id) {
+                debug_assert!(path.is_empty());
+                format!("(Zeo.Memory.Allocation.replace {slot} {value})")
+            } else {
+                update(slot, &path[prefix.len()..], value)
+            };
         } else {
             local.slots.retain(|child, _| !child.starts_with(path));
-            local.slots.insert(path.to_vec(), value);
+            local.slots.insert(path.to_vec(), self.allocate(id, value));
         }
         Ok(())
     }

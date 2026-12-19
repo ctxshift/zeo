@@ -1,6 +1,6 @@
 use super::{
-    Failure, FieldEntry, FunctionEntry, NAMESPACE, Parameter, Program, Project, Selector,
-    TypeEntry, TypeRef, TypeShape, VariantEntry, declaration_name, emit, integer, locate,
+    Failure, FieldEntry, FunctionEntry, LocalBorrow, NAMESPACE, Parameter, Program, Project,
+    Selector, TypeEntry, TypeRef, TypeShape, VariantEntry, declaration_name, emit, integer, locate,
     logical_source, span,
 };
 use crate::aggregate::{Definition, EnumerationKind, Key, Shape};
@@ -11,6 +11,7 @@ use crate::check::{
 use crate::syntax::{self, Visibility};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod borrows;
 mod sequences;
 use sequences::ArrayAccesses;
 
@@ -35,6 +36,8 @@ pub(super) struct Closure<'a> {
     pub functions: Vec<usize>,
     pub types: Vec<Key>,
     pub recursive_calls: BTreeMap<usize, BTreeSet<usize>>,
+    local_borrows: BTreeMap<usize, BTreeMap<usize, LocalBorrow>>,
+    borrowed_owners: BTreeMap<usize, BTreeSet<usize>>,
     definitions: BTreeMap<Key, &'a Definition>,
     declarations: BTreeMap<(usize, usize), &'a syntax::Function>,
     type_origins: BTreeMap<Key, Origin<'a>>,
@@ -69,6 +72,8 @@ impl<'a> Closure<'a> {
             functions: Vec::new(),
             types: Vec::new(),
             recursive_calls: BTreeMap::new(),
+            local_borrows: BTreeMap::new(),
+            borrowed_owners: BTreeMap::new(),
             definitions,
             declarations: BTreeMap::new(),
             type_origins: BTreeMap::new(),
@@ -317,6 +322,11 @@ impl<'a> Closure<'a> {
             self.statements(body)?;
         }
         self.check_array_accesses()?;
+        if self.local_borrows.contains_key(&index)
+            && (emit::split_loop(body).is_some() || self.recursive_calls.contains_key(&index))
+        {
+            return Err(self.error("local borrows in loop or recursive functions are unsupported"));
+        }
         self.array_accesses = caller_accesses;
         self.at = previous;
         self.active_calls.pop();
@@ -554,6 +564,8 @@ impl<'a> Closure<'a> {
                         call_offsets: calls.iter().copied().collect(),
                         stack_assumption: "native execution requires enough stack for all active calls",
                     }),
+                    local_borrows: self.local_borrows.get(&index)
+                        .map(|loans| loans.values().copied().collect()).unwrap_or_default(),
                 }
             })
             .collect()
@@ -643,6 +655,9 @@ impl Closure<'_> {
     fn statements(&mut self, body: &[S]) -> Result<(), Failure> {
         for stmt in S::reachable_prefix(body) {
             match stmt {
+                S::Local(id, value) if self.reference_parts(value.ty).is_some() => {
+                    self.borrow_binding(*id, value)?;
+                }
                 S::Local(_, value) | S::Expression(value) => self.expression(value)?,
                 S::Uninitialized(_, ty) => self.visit_value_type(*ty)?,
                 S::Return {
@@ -955,6 +970,12 @@ impl Closure<'_> {
             {
                 self.expression(inner)?;
             }
+            E::Deref(reference)
+                if self
+                    .resolve_borrow(*self.active_calls.last().unwrap(), reference)
+                    .is_some_and(|loan| {
+                        self.reference_parts(reference.ty) == Some((value.ty, loan.exclusive))
+                    }) => {}
             E::Borrow(..)
             | E::BorrowTemp(..)
             | E::Deref(..)

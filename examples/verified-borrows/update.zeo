@@ -1,0 +1,31 @@
+struct Snapshot {
+    data: [u8; 2],
+    unrelated: u8,
+    observed: u8,
+    shared_other: u8,
+}
+
+fn update(initial: [u8; 2], index: usize, delta: u8, unrelated: u8) -> Snapshot {
+    var data = initial;
+    {
+        const loan = &mut data;
+        const writer = move loan;
+        (*writer)[index] += delta;
+    }
+    const first = &data;
+    const second = first;
+    return Snapshot {
+        data: data,
+        unrelated: unrelated,
+        observed: (*second)[0],
+        shared_other: (*first)[1],
+    };
+}
+
+fn main() -> i32 {
+    const snapshot = update([10, 42], 0, 5, 7);
+    if snapshot.data[0] == 15 && snapshot.data[1] == 42 && snapshot.unrelated == 7 && snapshot.observed == 15 && snapshot.shared_other == 42 {
+        return 0;
+    }
+    return 1;
+}

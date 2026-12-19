@@ -93,6 +93,7 @@ impl Closure<'_> {
                 | E::Call(..)
                 | E::If { .. }
                 | E::Match { .. }
+                | E::Deref(_)
         ) {
             return Err(
                 self.error("array indexing requires an owned local, plain field or array value")
@@ -112,7 +113,19 @@ impl Closure<'_> {
             E::Index(base, ..) => base,
             _ => destination,
         };
-        let (binding, _) = emit::place(base).ok_or_else(|| {
+        let function = *self.active_calls.last().expect("current function");
+        let mut root = base;
+        while let E::Field(parent, _) = &root.kind {
+            root = parent;
+        }
+        if let E::Deref(reference) = &root.kind
+            && !self
+                .resolve_borrow(function, reference)
+                .is_some_and(|loan| loan.exclusive)
+        {
+            return Err(self.error("borrowed writes require an exclusive local borrow"));
+        }
+        let (binding, _) = self.place(function, base).ok_or_else(|| {
             self.error("assignment requires an owned local, its plain struct field or an array element of either")
         })?;
         self.array_accesses.written.insert(binding);

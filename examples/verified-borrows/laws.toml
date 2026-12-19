@@ -1,0 +1,24 @@
+schema = 1
+
+[[law]]
+id = "update"
+source = "update.zeo"
+function = "update"
+parameters = [
+  { name = "initial", type = "[u8; 2]" },
+  { name = "index", type = "usize" },
+  { name = "delta", type = "u8" },
+  { name = "unrelated", type = "u8" },
+]
+result = "update.zeo#Snapshot"
+mode = "total"
+requires = """
+toInt index = 0 ∧
+∃ old untouched, initial.items = [old, untouched] ∧ toInt old + toInt delta ≤ 255
+"""
+ensures = """
+∃ old untouched updated, initial.items = [old, untouched] ∧
+  result.field_0.items = [updated, untouched] ∧
+  toInt updated = toInt old + toInt delta ∧
+  result.field_1 = unrelated ∧ result.field_2 = updated ∧ result.field_3 = untouched
+"""

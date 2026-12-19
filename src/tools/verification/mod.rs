@@ -110,6 +110,17 @@ pub struct FunctionEntry {
     pub while_loop: Option<LoopEntry>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recursion: Option<RecursionEntry>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub local_borrows: Vec<LocalBorrow>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub struct LocalBorrow {
+    pub binding: usize,
+    pub owner: usize,
+    pub exclusive: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<usize>,
 }
 
 #[derive(Serialize)]

@@ -70,13 +70,14 @@ The [language tour](../language-tour.md) describes the surrounding Zeo language.
 | Numeric options | Allow the compiler's `EnumerationKind::Option` for supported payloads and model `Some` and `None` as ordinary values. Identify the built-in by resolved shape. A user declaration named `Option` follows the plain enum rule. |
 | Fixed arrays | Model owned `[T; N]` values as finite sequences of exactly `N` supported owned values. Evaluate literal elements in checked IR order and place them at their checked positions. Evaluate a repeat operand once, even at length zero. Read an initialized local array, an array field of a local or materialized plain record, or an array produced by a literal, repeat, call or branch. Update one element of an initialized local array or its plain array field, including supported compound assignments. To project through further indices, first bind the intermediate array. |
 | Read-only slices | Model direct `Slice<T>` parameters and local values as finite sequences with length representable by `usize`. Admit direct shared borrows of named local or parameter arrays in `mem.slice_from_array`, and read-only `mem.subslice`, `mem.len`, and indexing. Reject writes to a borrowed backing binding anywhere in the same function. Views can be copied and passed to eligible calls. Exclude returning views, storing them in aggregates, reassigning view bindings, constructing them through pointers or mutable slices, and borrowing other places or temporaries. |
+| Local borrows | Admit local shared and exclusive references to whole initialized named scalars and fixed arrays of scalars. Allow local shared copies, local moves of exclusive references, dereference reads, and exclusive writes through dereference or one fixed array index. See the storage and lifetime rules below. |
 | Bindings and assignment | `Local`, checked `Uninitialized`, and lexical `Block`. Bindings, copies, and scoped shadowing use resolved binding IDs. Use a local store or equivalent functional updates. Track initialization at statically selected struct fields, allowing reads of initialized fields and whole-value reads only once the whole value is initialized. Uninitialized storage has no value or default. `Assign` and supported `CompoundAssign` update a local or a statically selected chain of its plain struct fields where the checker permits the write, including first writes to uninitialized `const` storage. Evaluate the right-hand side before accessing the destination or reading its old value for a compound assignment. Commit the update only on success. |
 | Branches and returns | Ordinary `If` and `Match`, as statements and expressions, ordinary value or unit `Return` with empty cleanup, unit fallthrough, and expression statements or `Discard` of supported operations. Only the chosen branch executes. Keep outer local updates, drop branch-local bindings on exit, and propagate early returns through nested blocks. |
 | Loops | One reachable top-level `While` per law root. Generate a preheader, a checked guard and body step, and a continuation for a false guard. Carry initialized locals and record fields at the header and the state produced by a false guard at exit. Discard body-local bindings on the implicit back edge. Preserve ordinary early returns and checked failures throughout. Reject additional or nested loops, `For`, explicit `Break` or `Continue`, and calls into a function with a loop. |
 | Patterns | Plain enum or built-in `Option` unit, positional and named variants, checked integer literals or constants in `Arm.literal`, and `_`. Evaluate the scrutinee once. Test arms in source order, bind copies of the selected payload fields, and then evaluate the guard. False guards continue with the same scrutinee and any updates to outer locals. A failed guard propagates failure. Use the checker's exhaustiveness rules. Exclude `dispatch match`. |
 | Calls | Direct `Call` to a checked, source-defined synchronous function with a body, supported signature, empty cleanup, and a supported closure. A selected loop-free root may call itself directly under a recursion certificate. Include otherwise eligible file-private, module, public, and inline functions. Exclude tail-return directives, foreign boundaries, raw callbacks, dynamic dispatch, closures, async and task calls, generic specializations, and generated functions that remain reachable. |
 | Compile-time inputs | Use resolved constant values and branches already substituted or selected by the normal checker. Record their source and configuration inputs even if no runtime edge survives. Reject residual `Comptime` nodes and reachable generated or interop bodies. Where the checker erases a distinction needed by the allowlist, retain checked provenance or reject the ambiguous form. |
-| Excluded shapes and effects | Float and `isize`, structural tuple values, text, mutable slices, other borrow or reference forms, raw pointers, representation attributes, resource owners, `defer` and `errdefer`, typed `Result` and `Try`, static storage, unsafe blocks and calls, allocation, FFI, I/O, test operations, interior mutability, async, concurrency, and mutual recursion. |
+| Excluded shapes and effects | Float and `isize`, structural tuple values, text, mutable slices, other borrow or reference forms, raw pointers, representation attributes, resource owners, `defer` and `errdefer`, typed `Result` and `Try`, static storage, unsafe blocks and calls, heap and region allocation, FFI, I/O, test operations, interior mutability, async, concurrency, and mutual recursion. |
 
 Evaluate ordinary operands, call arguments, and checked constructor operands
 in checked IR order, left to right, as C lowering does. Stop at the first
@@ -116,6 +117,51 @@ evaluates the right hand side first, then the destination index, then checks
 bounds before reading the old element for a compound operation or committing
 an update. Ordinary checked failure propagation and total-law success
 obligations apply to these operations.
+
+## Local borrows and stack storage
+
+Each invocation has its own store. An initialized named owned binding used
+as a borrow origin has a live allocation indexed by its checked binding ID.
+Owned arguments enter as value copies. Distinct owner bindings within an
+invocation have distinct storage. No native address or layout is modeled.
+Plain scalar and scalar array values do not carry interior mutability,
+destructors, or resource obligations. The model includes only reads and
+writes for which the checked program establishes live, initialized storage.
+
+A direct shared borrow permits reads and can be copied into another local.
+All shared aliases of one owner read the same contents, and no overlapping
+write is permitted while a shared loan is live. An exclusive borrow permits
+reads and writes and excludes access through conflicting loans and the owner
+for the live part of the loan. Moving it to a second local transfers the
+right to access the same storage and invalidates the moved-from local.
+Ownership of the storage stays with its original binding. The Zeo borrow
+and flow checker establishes exclusivity, validity after moves, and loan
+lifetimes, including last use before the end of a lexical scope. The
+exporter admits only direct checked provenance for these loans and uses
+the resolved owner binding for each dereference. It keeps lease identities
+in the manifest and specializes them away in Lean.
+
+The Lean store distinguishes live allocations by owner index. A borrowed
+write replaces the contents of that slot and passes every unrelated slot
+through unchanged. A checked assignment evaluates the right-hand side first,
+then the index if present. Bounds and compound arithmetic must succeed
+before replacement. Ordinary scope exit drops local allocations, and a
+return drops the activation store after computing its value. Checked failure
+discards the activation with the first failure reason, without unwinding.
+There is no modeled release code in this fragment. Zeo's ordinary ownership
+checker separately rejects double release of a designated resource by
+rejecting consumption of its moved binding.
+
+The subset excludes reference parameters and results, escaping or
+reassigned reference bindings, references in aggregates, reborrows, and
+borrows of fields, array elements, temporaries or static storage. It
+excludes local borrows inside functions with loops or recursion. Calls to
+acyclic functions may use ordinary owned values, and each callee gets its
+own frame. Raw pointers, foreign effects and explicit resource cleanup
+remain outside the model. Source laws over this fragment trust the normal
+Zeo ownership and borrow analysis and the exporter's mapping from checked
+loans to owner slots. The scalar translation interpreter excludes these
+functions.
 
 ## Numeric results and checked failures
 

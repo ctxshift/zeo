@@ -134,7 +134,7 @@ fn exports_checked_inputs_without_lean_and_distinguishes_failures() {
             .as_object()
             .unwrap()
             .len(),
-        10
+        11
     );
     for path in ["Model.lean", "Obligations.lean", "manifest.json"] {
         assert!(ws.join("out").join(path).is_file());
@@ -2199,6 +2199,186 @@ by
 
 const SEARCH: &str = include_str!("../examples/verified-sequences/search.zeo");
 const SEARCH_LAWS: &str = include_str!("../examples/verified-sequences/laws.toml");
+const BORROW_UPDATE: &str = include_str!("../examples/verified-borrows/update.zeo");
+const BORROW_LAWS: &str = include_str!("../examples/verified-borrows/laws.toml");
+
+#[test]
+fn borrowed_update_exports_without_lean_and_runs_with_checks() {
+    let ws = Workspace::new("zeo-verify-borrow");
+    ws.write_file("update.zeo", BORROW_UPDATE);
+    ws.write_file("laws.toml", BORROW_LAWS);
+    fs::create_dir(ws.join("empty-path")).unwrap();
+    run(
+        verify(&ws, "export", "update.zeo", "out").env("PATH", ws.join("empty-path")),
+        0,
+    );
+    let data = report(&ws, "out", "exported");
+    let loans = data["inputs"]["functions"][0]["local_borrows"]
+        .as_array()
+        .unwrap();
+    assert_eq!(loans.len(), 4);
+    assert!(loans.iter().all(|loan| loan["owner"] == loans[0]["owner"]));
+    assert_eq!(loans[0]["exclusive"], true);
+    assert_eq!(loans[1]["exclusive"], true);
+    assert_eq!(loans[1]["from"], loans[0]["binding"]);
+    assert_eq!(loans[2]["exclusive"], false);
+    assert_eq!(loans[3]["exclusive"], false);
+    assert_eq!(loans[3]["from"], loans[2]["binding"]);
+    let translation = &data["inputs"]["translation_validation"];
+    assert_eq!(translation["covered"], serde_json::json!([]));
+    assert!(
+        translation["uncovered"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("local borrow")
+    );
+    sequence_native(&ws, "update.zeo", 0);
+
+    let implementation = BORROW_UPDATE.split_once("\nfn main()").unwrap().0;
+    for (index, expected) in [(2, "array index out of bounds"), (0, "integer overflow")] {
+        ws.write_file(
+            "update.zeo",
+            &format!("{implementation}\nfn main() -> i32 {{ _ = update([255, 42], {index}, 1, 7); return 0; }}"),
+        );
+        let result = sequence_native(&ws, "update.zeo", 101);
+        assert!(String::from_utf8_lossy(&result.stderr).contains(expected));
+    }
+}
+
+#[test]
+fn borrowed_verification_rejects_invalid_loans_and_unmodeled_effects() {
+    let ws = Workspace::new("zeo-verify-borrow-reject");
+    ws.write_file(
+        "laws.toml",
+        r#"
+schema = 1
+[[law]]
+id = "borrow"
+source = "input.zeo"
+function = "borrow"
+parameters = []
+result = "u8"
+mode = "total"
+requires = "True"
+ensures = "True"
+"#,
+    );
+    for (body, reason) in [
+        (
+            "var cell: u8 = 0; const a = &mut cell; const b = &cell; *a = 1; return *b;",
+            "live borrow",
+        ),
+        (
+            "var cell: u8 = 0; const a = &mut cell; const b = move a; *a = 1; return *b;",
+            "moved value",
+        ),
+        (
+            "var cell: u8 = 0; var loan = &cell; { var inner: u8 = 1; loan = &inner; } return *loan;",
+            "outlive",
+        ),
+        (
+            "var heap = intrinsic.mem.heap(); intrinsic.mem.end(move heap); intrinsic.mem.end(move heap); return 0;",
+            "moved value",
+        ),
+    ] {
+        ws.source(&format!(
+            "use intrinsic; fn borrow() -> u8 {{ {body} }} fn main() -> i32 {{ return 0; }}"
+        ));
+        let diagnosis = run(zeo_bin().current_dir(&ws.0).args(["check", "input.zeo"]), 1);
+        let stderr = String::from_utf8_lossy(&diagnosis.stderr);
+        assert!(stderr.contains(reason), "expected {reason:?}: {stderr}");
+        let result = run(&mut verify(&ws, "export", "input.zeo", "out"), 1);
+        failed(&ws, "out", &result, reason);
+    }
+    for (source, reason) in [
+        (
+            "use intrinsic; fn borrow() -> u8 { unsafe { _ = intrinsic.mem.raw_ptr_null(u8); } return 0; }",
+            "unsafe blocks",
+        ),
+        ("extern C fn borrow() -> u8;", "foreign function boundaries"),
+        (
+            "fn borrow() -> u8 { var cell: u8 = 0; const a = &mut cell; const b = &mut *a; *b = 1; return cell; }",
+            "named owned binding",
+        ),
+    ] {
+        ws.source(&format!("{source} fn main() -> i32 {{ return 0; }}"));
+        run(zeo_bin().current_dir(&ws.0).args(["check", "input.zeo"]), 0);
+        let result = run(&mut verify(&ws, "export", "input.zeo", "out"), 1);
+        failed(&ws, "out", &result, reason);
+    }
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn audits_borrowed_frame_law_and_checked_failures() {
+    let ws = Workspace::new("zeo-verify-borrow-proof");
+    let mut source = BORROW_UPDATE.to_owned();
+    let mut laws = BORROW_LAWS.to_owned();
+    for (name, index, failure) in [
+        ("bounds", 2, "arrayIndexOutOfBounds"),
+        ("overflow", 0, "integerOverflow"),
+    ] {
+        writeln!(
+            source,
+            "fn {name}() -> Snapshot {{ return update([255, 42], {index}, 1, 7); }}"
+        )
+        .unwrap();
+        write!(
+            laws,
+            r#"
+[[law]]
+id = "{name}"
+source = "update.zeo"
+function = "{name}"
+parameters = []
+result = "update.zeo#Snapshot"
+mode = "conditional"
+requires = "True"
+ensures = "False"
+"#
+        )
+        .unwrap();
+        ws.write_file(format!("proofs/law-{name}.witness.lean"), "True.intro");
+        ws.write_file(
+            format!("proofs/law-{name}.lean"),
+            &format!(
+                "by
+  rintro ⟨⟩ out _ completed
+  change ZeoLaws.law_{name}.run () = .ok out at completed
+  have trapped : ZeoLaws.law_{name}.run () = .failed .{failure} := rfl
+  rw [trapped] at completed
+  cases completed"
+            ),
+        );
+    }
+    ws.write_file("update.zeo", &source);
+    ws.write_file("laws.toml", &laws);
+    ws.write_file(
+        "proofs/law-update.lean",
+        include_str!("../examples/verified-borrows/proofs/law-update.lean"),
+    );
+    ws.write_file(
+        "proofs/law-update.witness.lean",
+        include_str!("../examples/verified-borrows/proofs/law-update.witness.lean"),
+    );
+    run(&mut verify(&ws, "check", "update.zeo", "out"), 0);
+    let evidence = report(&ws, "out", "verified");
+    assert_eq!(
+        evidence["dependencies"]["embedded_modules"]["Zeo/Memory.lean"],
+        zeo_build::fingerprint::bytes(include_bytes!("../verification/lean/Zeo/Memory.lean"))
+    );
+    assert_eq!(
+        evidence["translation_theorem_axioms"],
+        serde_json::json!({})
+    );
+    for law in ["update", "bounds", "overflow"] {
+        for theorem in ["property", "hasInput"] {
+            assert!(
+                evidence["theorem_axioms"][format!("ZeoProofs.law_{law}.{theorem}")].is_array()
+            );
+        }
+    }
+}
 
 fn sequence_native(ws: &Workspace, filename: &str, expected: i32) -> Output {
     let exe = ws.join(format!("sequence{}", std::env::consts::EXE_SUFFIX));
@@ -2309,7 +2489,7 @@ fn rejects_unmodeled_slice_provenance_and_mutation() {
         ),
         (
             "const values: [u8; 2] = [1; 2]; const alias = &values; const view = intrinsic.mem.slice_from_array(alias); return view[0];",
-            "unsupported type",
+            "direct shared borrow",
         ),
     ] {
         ws.source(&format!(
