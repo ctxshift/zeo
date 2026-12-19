@@ -1,4 +1,4 @@
-use super::suggest::SEARCH_EXHAUSTED;
+use super::{backend, suggest::SEARCH_EXHAUSTED};
 use crate::verification::{LawEntry, LawExport, ProofExport, ProofTarget};
 use crate::{Scratch, fingerprint};
 use serde::Serialize;
@@ -389,6 +389,23 @@ impl Checker {
                 "EquivalenceAudit.lean",
                 fingerprint::bytes(source.as_bytes()),
             )]),
+            theorem_axioms,
+        })
+    }
+
+    pub(super) fn check_backend(&self, backend: &backend::Backend) -> Result<Audit, String> {
+        let mut imports = BTreeMap::new();
+        for (module, source) in backend.modules() {
+            self.compile(module, source)?;
+            let artifact = self.stage.join(format!("{module}.olean"));
+            imports.insert(artifact.clone(), fingerprint::file(&artifact)?);
+        }
+        let (source, expected) = audit(backend::targets(), backend::PROOFS, backend::OBLIGATIONS);
+        let source = format!("import Lean\n{source}");
+        let theorem_axioms =
+            self.audit_proofs(imports, backend::PROOFS, "BackendAudit", &source, &expected)?;
+        Ok(Audit {
+            modules: BTreeMap::from([("BackendAudit.lean", fingerprint::bytes(source.as_bytes()))]),
             theorem_axioms,
         })
     }

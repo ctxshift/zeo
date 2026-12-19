@@ -52,7 +52,7 @@ pub(super) fn require_disjoint_inputs(args: &Args) -> Result<(), Failure> {
         check(package_cache.unwrap_or(&default_cache))?;
     }
     check(&args.laws)?;
-    if let Some(input) = &args.c_input {
+    for input in [&args.c_input, &args.backend_input].into_iter().flatten() {
         check(input)?;
     }
     for pair in options.windows(2) {

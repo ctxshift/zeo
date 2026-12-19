@@ -78,8 +78,16 @@ fn report(ws: &Workspace, directory: &str, state: &str) -> Value {
     assert_eq!(report["state"], state, "{report:#}");
     if state == "verified" {
         let mut expected = std::collections::BTreeSet::new();
-        for field in ["theorem_axioms", "translation_theorem_axioms"] {
-            for axioms in report[field].as_object().unwrap().values() {
+        for field in [
+            "theorem_axioms",
+            "translation_theorem_axioms",
+            "backend_theorem_axioms",
+        ] {
+            for axioms in report[field]
+                .as_object()
+                .into_iter()
+                .flat_map(serde_json::Map::values)
+            {
                 for axiom in axioms.as_array().unwrap() {
                     expected.insert(axiom.as_str().unwrap());
                 }
@@ -237,6 +245,154 @@ fn reports_c_translation_separately_from_both_lean_audits() {
         data["inputs"]["c_translation_validation"]["covered"][0]["inputs_checked"],
         256
     );
+}
+
+const BACKEND_SOURCE: &str = include_str!("../verification/lean/tests/backend/input.zeo");
+
+fn backend_fixture() -> Workspace {
+    let ws = Workspace::new("zeo-verify-backend");
+    ws.source(BACKEND_SOURCE);
+    ws.write_file(
+        "laws.toml",
+        include_str!("../verification/lean/tests/backend/laws.toml"),
+    );
+    ws.write_file(
+        "proofs/law-mix.lean",
+        include_str!("../verification/lean/tests/backend/proofs/law-mix.lean"),
+    );
+    ws.write_file(
+        "proofs/law-mix.witness.lean",
+        include_str!("../verification/lean/tests/backend/proofs/law-mix.witness.lean"),
+    );
+    fs::create_dir(ws.join("empty-path")).unwrap();
+    ws
+}
+
+#[test]
+fn backend_rejects_unsupported_inputs_before_lean() {
+    let ws = backend_fixture();
+    let check = || {
+        let mut cmd = verify(&ws, "check", "input.zeo", "out");
+        cmd.env("PATH", ws.join("empty-path"))
+            .arg("--prove-backend");
+        cmd
+    };
+    for body in [
+        "return x + 1;",
+        "return x ^ x;",
+        "const y: u32 = x; return y;",
+        "if x == 0 { return 0; } return x;",
+    ] {
+        ws.source(&BACKEND_SOURCE.replace("return ((x & 4294967040) | 18) ^ 2147483648;", body));
+        let output = run(&mut check(), 1);
+        failed(&ws, "out", &output, "x86-64 backend supports only");
+        assert!(!ws.join("out/Function.x64.bin").exists());
+    }
+    let output = run(
+        verify(&ws, "export", "input.zeo", "unused").arg("--prove-backend"),
+        2,
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--prove-backend requires verify check")
+    );
+    ws.source(BACKEND_SOURCE);
+    let output = run(check().args(["--backend-input", "out/Function.x64.bin"]), 1);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("aliases verification output"));
+    let output = run(&mut check(), 1);
+    failed(&ws, "out", &output, "Lean 4.24.0 is missing");
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn backend_accepts_current_source_candidates_and_rejects_stale_ones() {
+    let ws = Workspace::new("zeo-backend-candidates");
+    let source = "fn mix(x: u32) -> u32 { return x; }\nfn main() -> i32 { return 0; }\n";
+    ws.source(source);
+    ws.write_file(
+        "laws.toml",
+        r#"schema = 1
+[[law]]
+id = "mix"
+source = "input.zeo"
+function = "mix"
+parameters = [{ name = "x", type = "u32" }]
+result = "u32"
+mode = "total"
+requires = "True"
+ensures = "True"
+"#,
+    );
+    run(&mut verify(&ws, "suggest", "input.zeo", "suggestions"), 0);
+    fs::rename(ws.join("suggestions/candidates"), ws.join("proofs")).unwrap();
+    run(&mut verify(&ws, "check", "input.zeo", "ordinary"), 0);
+    let ordinary = report(&ws, "ordinary", "verified");
+    let mut check = verify(&ws, "check", "input.zeo", "backend");
+    check.arg("--prove-backend");
+    run(&mut check, 0);
+    let backend = report(&ws, "backend", "verified");
+    assert_eq!(ordinary["theorem_axioms"], backend["theorem_axioms"]);
+    assert_eq!(
+        backend["backend_theorem_axioms"].as_object().unwrap().len(),
+        2
+    );
+    assert_eq!(
+        backend["inputs"]["backend_preservation"]["artifact_bytes"],
+        3
+    );
+    ws.source(&source.replace("return x;", "return x ^ 1;"));
+    let result = run(&mut check, 1);
+    failed(&ws, "backend", &result, "stale candidate");
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn proves_exact_x86_64_bytes_and_rejects_mutated_instruction() {
+    let ws = backend_fixture();
+    let mut check = verify(&ws, "check", "input.zeo", "out");
+    check.arg("--prove-backend");
+    run(&mut check, 0);
+    let data = report(&ws, "out", "verified");
+    let evidence = &data["inputs"]["backend_preservation"];
+    assert_eq!(evidence["function"]["declaration"], "mix");
+    assert_eq!(evidence["input_bits"], 32);
+    assert_eq!(evidence["artifact_bytes"], 18);
+    assert_eq!(data["backend_theorem_axioms"].as_object().unwrap().len(), 2);
+    assert_eq!(data["theorem_axioms"].as_object().unwrap().len(), 2);
+    assert!(
+        data["translation_theorem_axioms"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(data["inputs"]["c_translation_validation"].is_null());
+    let digests = evidence["artifact_sha256"].as_object().unwrap();
+    assert_eq!(digests.len(), 4);
+    for (name, digest) in digests {
+        assert_eq!(
+            *digest,
+            zeo_build::fingerprint::file(&ws.join("out").join(name)).unwrap()
+        );
+    }
+    let mut bytes = fs::read(ws.join("out/Function.x64.bin")).unwrap();
+    assert_eq!(
+        bytes,
+        [
+            0x89, 0xc8, 0x25, 0x00, 0xff, 0xff, 0xff, 0x0d, 0x12, 0x00, 0x00, 0x00, 0x35, 0x00,
+            0x00, 0x00, 0x80, 0xc3
+        ]
+    );
+    let mut supplied = verify(&ws, "check", "input.zeo", "replay");
+    supplied.args(["--prove-backend", "--backend-input", "supplied.bin"]);
+    fs::write(ws.join("supplied.bin"), &bytes).unwrap();
+    run(&mut supplied, 0);
+    let replayed = report(&ws, "replay", "verified");
+    assert_eq!(replayed["inputs"]["backend_preservation"], *evidence);
+
+    bytes[2] = 0x35; // XOR EAX, imm32 in place of AND EAX, imm32.
+    fs::write(ws.join("supplied.bin"), &bytes).unwrap();
+    let output = run(&mut supplied, 1);
+    failed(&ws, "replay", &output, "Lean BackendProofs.lean failed");
+    assert!(report(&ws, "replay", "failed")["backend_theorem_axioms"].is_null());
 }
 
 const TRANSLATION_LAW: &str = r#"

@@ -459,6 +459,107 @@ of the C, build-specific lowering and linkage, the linker, and the native
 execution environment remain trusted. The evidence covers the reported
 functions in `Emitted.c` and their exhaustive scalar input domains.
 
+## Prove a restricted x86-64 backend
+
+Add `--prove-backend` to `zeo verify check` to emit and verify a raw
+x86-64 leaf function. The proof covers one selected function and all
+2³² input words. The run also checks the supplied source laws through
+the ordinary workflow.
+
+From the repository root, with the pinned Lean installation on `PATH`:
+
+```sh
+zeo verify check verification/lean/tests/backend/input.zeo \
+  --laws verification/lean/tests/backend/laws.toml \
+  --proofs verification/lean/tests/backend/proofs \
+  --profile iteration --prove-backend -o backend-evidence
+```
+
+The selected `mix` function emits these 18 bytes in `Function.x64.bin`:
+
+```text
+89 c8 25 00 ff ff ff 0d 12 00 00 00 35 00 00 00 80 c3
+```
+
+To replay a captured artifact, copy it outside the output directory and
+pass `--backend-input FILE` with a dedicated output directory. For a
+negative control, change the byte at offset 2 from `25` to `35` in the
+copy. This replaces AND with XOR. The supplied bytes reach Lean, which
+rejects the encoding theorem. As a source negative control, changing
+the body to `return x + 1;` fails fragment admission before Lean starts.
+Treat only a successful report with `backend_theorem_axioms` and the
+matching artifact digests as evidence. Files from an earlier check
+can survive a failed run or a check without `--prove-backend`.
+
+### Checked fragment and target model
+
+The backend requires one distinct law root. It reads the resolved root
+from the final checked program using the ordinary verifier configuration,
+which requires a hosted profile with runtime checks enabled. The target
+of this proof is separately fixed to x86-64 long mode, independent of the
+host running Lean. The checked function has one `u32` parameter and a
+`u32` result. Its body is a single ordinary return with empty cleanup.
+The returned expression starts with the parameter or a `u32` literal,
+then applies up to 64 left-associated `&`, `|` or `^` operations, each with
+a `u32` literal on the right. The admission check uses resolved binding IDs,
+types, operators and checked literal values. Calls, other statements,
+foreign boundaries, and other operations are outside the fragment.
+Every admitted expression returns normally. The model has no source
+trap case because these bitwise operations are total at width 32.
+
+The artifact contains a single function starting at byte zero and ending
+at its near return. It has no container header, relocation, symbol table,
+external reference or embedded data. Each write to EAX zero-extends into
+RAX. The modeled result is the low 32 bits. The machine tracks the
+remaining instruction bytes, read-only ECX and the accumulator EAX.
+
+| Bytes in memory order | Modeled instruction |
+| --- | --- |
+| `89 c8` | `MOV EAX, ECX` |
+| `b8 imm32` | `MOV EAX, imm32` |
+| `25 imm32` | `AND EAX, imm32` |
+| `0d imm32` | `OR EAX, imm32` |
+| `35 imm32` | `XOR EAX, imm32` |
+| `c3` | `RET`, with no more bytes in the artifact |
+
+Immediates are little-endian. The machine consumes each full instruction
+in sequence. Missing, truncated, unsupported or trailing instructions
+result in a failed model execution. The proof quantifies over all initial
+ECX and EAX values and shows a successful return of the checked IR
+evaluation. Arithmetic flags and any timing, resource or side-channel
+observations are outside the model.
+
+### Evidence and execution assumptions
+
+`X64Machine.lean` defines the restricted IR, its value semantics, the
+byte-level machine, and the generic lowering theorem. `Backend.lean`
+contains the serialized checked expression and every byte captured for the
+artifact. In `BackendProofs.lean`, Lean checks byte-for-byte equality with
+the proved lowering by kernel reduction, then instantiates preservation
+for those bytes. The independent audit checks each theorem's origin, exact
+proposition and transitive axioms. `inputs.backend_preservation` records
+the selector, checked function identity and digest, target, convention,
+coverage and file digests alongside the effective source configuration.
+Keep all four files with the matching report and manifest. The source-law
+and bounded scalar translation audits and the optional C validation are
+separate results. A `u32` parameter exceeds each scalar validation pass's
+eight-bit input limit.
+
+The proof trusts the final Zeo checked program, fragment admission and
+serialization, the correspondence between the model and these x86-64
+instruction encodings and effects, and the pinned Lean environment and
+audit. To apply it to live execution, load the exact bytes unchanged in
+executable memory and enter at byte zero in x86-64 long mode. The caller
+places the argument in ECX, supplies a valid stack and near return address
+under the process's execution policy, reads EAX on return, and treats
+flags and RAX as clobbered. The model abstracts the stack read and transfer
+to the caller at RET. It assumes valid instruction fetches, immutable code
+during the call, and no external fault or interference. Linking or
+embedding must preserve the proved bytes and entry point. The proof
+covers the raw function and leaves loaders, linkers, foreign callers, OS
+and processor execution trusted. Ordinary builds continue through their
+configured backends and work without Lean.
+
 ## Scope and trust
 
 Verification uses the checked semantics of a hosted native target on its

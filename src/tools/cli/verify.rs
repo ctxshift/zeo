@@ -1,3 +1,4 @@
+mod backend;
 mod lean;
 mod native_c;
 mod paths;
@@ -25,7 +26,8 @@ pinned Lean, or search for candidate proof terms. OUT is a dedicated directory.
 Options: --target NAME, --profile NAME, --runtime-checks on|off,
 --native-target ARCH-OS, --platform PLATFORM, --locked, --package-cache DIR,
 --comptime-input NAME=FILE, --comptime-steps N, --comptime-memory N, --comptime-ms N,
---validate-c [--c-input FILE] (export and check).";
+--validate-c [--c-input FILE] (export and check),
+--prove-backend [--backend-input FILE] (check, restricted x86-64 leaf).";
 const REPORT_SCHEMA: &str = "zeo-verify-report-v2";
 const LOCK_NAME: &str = ".zeo-verify.lock";
 const STAGE_NAME: &str = ".zeo-verify";
@@ -38,6 +40,10 @@ const ARTIFACTS: &[&str] = &[
     "Equivalence.lean",
     "EquivalenceProofs.lean",
     "Emitted.c",
+    backend::BINARY,
+    "X64Machine.lean",
+    "Backend.lean",
+    "BackendProofs.lean",
 ];
 
 #[derive(Clone, Copy, Serialize)]
@@ -56,6 +62,8 @@ struct Args {
     proofs: Option<PathBuf>,
     validate_c: bool,
     c_input: Option<PathBuf>,
+    prove_backend: bool,
+    backend_input: Option<PathBuf>,
 }
 
 impl Args {
@@ -70,6 +78,8 @@ impl Args {
         let (mut input, mut output, mut laws, mut proofs) = (None, None, None, None);
         let mut validate_c = false;
         let mut c_input = None;
+        let mut prove_backend = false;
+        let mut backend_input = None;
         let mut seen = BTreeSet::new();
         let mut tokens = rest.iter();
         while let Some(token) = tokens.next() {
@@ -91,6 +101,13 @@ impl Args {
                 validate_c = true;
                 continue;
             }
+            if flag == "--prove-backend" {
+                if !matches!(action, Action::Check) {
+                    return Err("--prove-backend requires verify check".into());
+                }
+                prove_backend = true;
+                continue;
+            }
             let value = tokens
                 .next()
                 .filter(|v| !v.to_string_lossy().starts_with('-'));
@@ -101,6 +118,7 @@ impl Args {
                 "--c-input" if !matches!(action, Action::Suggest) => {
                     c_input = Some(PathBuf::from(value));
                 }
+                "--backend-input" => backend_input = Some(PathBuf::from(value)),
                 "--proofs" if matches!(action, Action::Check) => {
                     proofs = Some(PathBuf::from(value));
                 }
@@ -134,6 +152,9 @@ impl Args {
         if c_input.is_some() && !validate_c {
             return Err("--c-input requires --validate-c".into());
         }
+        if backend_input.is_some() && !prove_backend {
+            return Err("--backend-input requires --prove-backend".into());
+        }
         let input = input.ok_or("specify an input file or manifest")?;
         let output = output.ok_or("specify an output directory with -o OUT")?;
         let laws = laws.ok_or("specify a law set with --laws LAWS.toml")?;
@@ -149,6 +170,8 @@ impl Args {
             proofs,
             validate_c,
             c_input,
+            prove_backend,
+            backend_input,
         })
     }
 }
@@ -180,6 +203,8 @@ struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     translation_theorem_axioms: Option<BTreeMap<String, BTreeSet<String>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    backend_theorem_axioms: Option<BTreeMap<String, BTreeSet<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     suggestions: Option<suggest::Suggestions>,
     trusted_boundaries: &'static [&'static str],
 }
@@ -200,6 +225,8 @@ struct OutputManifest<'a> {
     translation_validation: TranslationManifest<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     c_translation_validation: Option<&'a crate::verification::native_c::Evidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backend_preservation: Option<&'a backend::Evidence>,
 }
 
 #[derive(Serialize)]
@@ -327,6 +354,8 @@ pub(super) struct Verification {
     proofs: Option<PathBuf>,
     validate_c: bool,
     c_input: Option<PathBuf>,
+    prove_backend: bool,
+    backend_input: Option<PathBuf>,
     report: Report,
     // Drop the workspace before releasing the output lock.
     _lock: File,
@@ -352,6 +381,7 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
         verification.report.used_axioms = None;
         verification.report.theorem_axioms = None;
         verification.report.translation_theorem_axioms = None;
+        verification.report.backend_theorem_axioms = None;
         verification.report.manifest_sha256 = None;
         verification.report.suggestions = None;
         if let Err(publication) = verification.publish_report(Some(&failure)) {
@@ -460,6 +490,8 @@ impl Verification {
             proofs: args.proofs.clone(),
             validate_c: args.validate_c,
             c_input: args.c_input.clone(),
+            prove_backend: args.prove_backend,
+            backend_input: args.backend_input.clone(),
             report: Report {
                 schema: REPORT_SCHEMA,
                 command: args.action,
@@ -472,6 +504,7 @@ impl Verification {
                 used_axioms: None,
                 theorem_axioms: None,
                 translation_theorem_axioms: None,
+                backend_theorem_axioms: None,
                 suggestions: None,
                 trusted_boundaries: &[
                     "Zeo project loading, resolution, checking and compile-time evaluation",
@@ -541,6 +574,16 @@ impl Verification {
                 )
             })
             .transpose()?;
+        let backend = self
+            .prove_backend
+            .then(|| {
+                backend::Backend::lower(
+                    &program,
+                    &export.implementation.manifest,
+                    self.backend_input.as_deref(),
+                )
+            })
+            .transpose()?;
         // The report records digests of user-supplied comptime text.
         export
             .implementation
@@ -587,6 +630,7 @@ impl Verification {
                 ],
             },
             c_translation_validation: c_validation.as_ref().map(|c| &c.evidence),
+            backend_preservation: backend.as_ref().map(|backend| &backend.evidence),
         };
         self.report.inputs = Some(
             serde_json::to_value(&manifest)
@@ -627,6 +671,12 @@ impl Verification {
         if let Some((_, proofs, _)) = &proofs {
             let checker = checker.as_ref().unwrap();
             let (audit, equivalence) = checker.check(&export, proofs)?;
+            if let Some(backend) = &backend {
+                let backend_audit = checker.check_backend(backend)?;
+                self.report.inputs.as_mut().unwrap()["backend_checker_modules"] =
+                    json!(backend_audit.modules);
+                self.report.backend_theorem_axioms = Some(backend_audit.theorem_axioms);
+            }
             self.report.inputs.as_mut().unwrap()["checker_modules"] = json!(audit.modules);
             self.report.inputs.as_mut().unwrap()["translation_checker_modules"] =
                 json!(equivalence.modules);
@@ -635,6 +685,12 @@ impl Verification {
                     .theorem_axioms
                     .values()
                     .chain(equivalence.theorem_axioms.values())
+                    .chain(
+                        self.report
+                            .backend_theorem_axioms
+                            .iter()
+                            .flat_map(BTreeMap::values),
+                    )
                     .flatten()
                     .cloned()
                     .collect(),
@@ -664,8 +720,17 @@ impl Verification {
                     .as_ref()
                     .map(|c| ("Emitted.c", c.source.as_str())),
             );
-        for (name, text) in artifacts.clone() {
-            self.publish(name, text)?;
+        let artifacts = artifacts
+            .map(|(name, text)| (name, text.as_bytes()))
+            .chain(backend.iter().flat_map(backend::Backend::artifacts))
+            .chain(
+                backend
+                    .iter()
+                    .map(|backend| (backend::BINARY, backend.bytes.as_slice())),
+            );
+        for (name, bytes) in artifacts.clone() {
+            self.stage_artifact(name, bytes)?;
+            self.publish_staged(name)?;
         }
         let search_failure = self
             .report
@@ -717,8 +782,11 @@ impl Verification {
         if let Some(c) = &c_validation {
             c.revalidate(self.c_input.as_deref())?;
         }
-        for (name, text) in artifacts {
-            if fingerprint::file(&self.output.join(name))? != fingerprint::bytes(text.as_bytes()) {
+        if let Some(backend) = &backend {
+            backend.revalidate(self.backend_input.as_deref())?;
+        }
+        for (name, bytes) in artifacts {
+            if fingerprint::file(&self.output.join(name))? != fingerprint::bytes(bytes) {
                 return Err(format!(
                     "verification artifact {name} changed before publication; retry"
                 )
@@ -752,13 +820,8 @@ impl Verification {
         )
     }
 
-    fn publish(&self, name: &str, text: &str) -> Result<(), Failure> {
-        self.stage_artifact(name, text)?;
-        self.publish_staged(name)
-    }
-
-    fn stage_artifact(&self, name: &str, text: &str) -> Result<(), Failure> {
-        fs::write(self.stage.0.join(name), text)
+    fn stage_artifact(&self, name: &str, bytes: impl AsRef<[u8]>) -> Result<(), Failure> {
+        fs::write(self.stage.0.join(name), bytes)
             .map_err(|error| format!("cannot stage verification artifact {name}: {error}").into())
     }
 

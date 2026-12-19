@@ -1,0 +1,11 @@
+schema = 1
+
+[[law]]
+id = "mix"
+source = "input.zeo"
+function = "mix"
+parameters = [{ name = "x", type = "u32" }]
+result = "u32"
+mode = "total"
+requires = "True"
+ensures = "result = Word.bitXor (Word.bitOr (Word.bitAnd x (Word.ofInt (IntType.u 32) 4294967040)) (Word.ofInt (IntType.u 32) 18)) (Word.ofInt (IntType.u 32) 2147483648)"

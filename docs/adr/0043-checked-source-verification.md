@@ -427,6 +427,13 @@ a bounded scalar domain. It records coverage and artifact digests separately
 from Lean's audits. It trusts the reviewed C helper contracts and leaves
 native compilation and execution trusted.
 
+The optional [restricted x86-64 backend](../source-verification.md#prove-a-restricted-x86-64-backend)
+adds a separate Lean audit for one raw leaf function. It binds the
+checked function and concrete instruction bytes to a symbolic preservation
+theorem over the entire admitted input domain. The target and calling
+convention are explicit. Loading and executing the bytes under that
+convention are assumptions outside the source-law and backend proofs.
+
 ## Examples and qualification
 
 Both `bump` and `reading` are eligible as roots in this source. The conditional

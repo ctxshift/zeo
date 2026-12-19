@@ -19,8 +19,9 @@ pub(super) fn snapshot(inputs: &Value) -> Result<String, serde_json::Error> {
     // Equivalent compiler builds can replay candidates from the same export.
     let fields = inputs.as_object_mut().unwrap();
     fields.remove("zeo_executable_sha256");
-    // Optional C evidence does not change the source proof obligations.
+    // Optional translation evidence does not change the source proof obligations.
     fields.remove("c_translation_validation");
+    fields.remove("backend_preservation");
     // These two live-revalidation digests include absolute paths. The portable
     // export still binds source bytes, logical identities and package manifests.
     if let Some(project) = inputs["project"].as_object_mut() {
