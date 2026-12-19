@@ -160,6 +160,38 @@ initialized header slots across the back edge and passes the updated state
 on a false guard to the suffix. Early returns and checked failures bypass
 the suffix. Lean models finite evaluation without a fuel limit.
 
+## Verify a first-match search
+
+The [sequence example](../examples/verified-sequences/search.zeo) searches a
+read-only byte slice. Its total law proves that a returned index is in
+bounds, matches the needle, and has no earlier match. A `None` result proves
+absence throughout the view. The invariant records the unmatched prefix and
+the measure counts the remaining elements. The proof includes empty slices
+and duplicates. For a subrange, the index is relative to the view's start.
+
+```sh
+zeo verify check examples/verified-sequences/search.zeo --laws examples/verified-sequences/laws.toml --proofs examples/verified-sequences/proofs -o target/search-check
+mise run toolchain -- zeo run examples/verified-sequences/search.zeo --runtime-checks on
+```
+
+The native example exercises a duplicate match, a subrange containing
+duplicates, an empty subrange at the end, and an absent needle. In law
+signatures use the checked type spellings from the export manifest, such as
+`[u8; 5]`, `Slice<u8>`, and `usize`. Lean exposes the sequence as `items`
+and the slice length as `length`. The manifest records the target pointer
+width used by `usize` and slice lengths. Each read-only slice shape records
+the caller's storage assumption. Total laws must exclude inputs that reach
+an out-of-bounds access or subrange.
+
+Slice parameters assume valid initialized storage that remains live and
+unchanged during the call. Overlapping read-only views are allowed. Local
+views must originate in a shared borrow of a named owned array that the
+reachable function never writes, or in a supported incoming view. The
+exporter rejects views that escape through results or aggregates and
+operations that expose pointer identity or writable aliases. See
+[the sequence rules](adr/0043-checked-source-verification.md#sequences-validity-and-checked-bounds)
+for the bounds and provenance contract.
+
 ## Review a verification change
 
 - **Law.** Check the root and signature, the input domain in `requires`, and
@@ -202,13 +234,14 @@ Files left by a previous or partial run can still be present.
 
 Verification uses the checked semantics of a hosted native target on its
 host with runtime checks enabled. It supports booleans, fixed-width integers,
-plain structs and enums, local bindings and assignments, branching and
-pattern matching, and direct calls in an acyclic source-defined closure.
+`usize`, fixed arrays, read-only slices, plain structs and enums, local
+bindings and assignments, branching and pattern matching, and direct calls
+in an acyclic source-defined closure.
 Widths, signedness, and checked arithmetic failures are modeled explicitly.
 Unsupported operations reachable from the selected roots cause export to
 fail. This includes control flow outside the subset above, recursion,
-allocation, references, raw pointers, resource ownership and cleanup, FFI,
-I/O, floats, target-sized integers, async and concurrency. Cross-target and
+allocation, general references, raw pointers, resource ownership and cleanup, FFI,
+I/O, floats, `isize`, async and concurrency. Cross-target and
 Wasm verification are excluded. See
 [ADR 0043](adr/0043-checked-source-verification.md) for the exact allowlist.
 

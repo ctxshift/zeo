@@ -5,6 +5,9 @@ inductive Failure where
   | divisionByZero
   | invalidShiftCount
   | numericConversionFailed
+  | arrayIndexOutOfBounds
+  | sliceIndexOutOfBounds
+  | subsliceOutOfBounds
   deriving DecidableEq, Repr
 
 inductive Outcome (α : Type) where

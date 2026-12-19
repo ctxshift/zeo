@@ -1,0 +1,27 @@
+schema = 1
+
+[[law]]
+id = "search"
+source = "search.zeo"
+function = "first_match"
+parameters = [{ name = "view", type = "Slice<u8>" }, { name = "needle", type = "u8" }]
+result = "Option<usize>"
+mode = "total"
+requires = "True"
+ensures = """
+match result with
+| some index =>
+  let i := (toInt index).toNat
+  i < view.length ∧ view.items[i]? = some needle ∧
+    ∀ j < i, view.items[j]? ≠ some needle
+| none => ∀ j < view.length, view.items[j]? ≠ some needle
+"""
+
+[law.loop]
+invariant = """
+state.slot_0 = view ∧ state.slot_1 = needle ∧
+  state.slot_2 = view.lengthWord (by decide) ∧
+  (toInt state.slot_3).toNat ≤ view.length ∧
+  ∀ j < (toInt state.slot_3).toNat, view.items[j]? ≠ some needle
+"""
+measure = "view.length - (toInt state.slot_3).toNat"

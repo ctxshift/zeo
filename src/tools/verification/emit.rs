@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+mod arrays;
 mod loops;
 pub(super) use loops::split_loop;
 
@@ -34,7 +35,9 @@ pub(super) fn model(closure: &Closure<'_>) -> Result<(String, BTreeMap<usize, su
                     out.push('\n');
                 }
             }
-            TypeShape::Option { .. } => continue,
+            TypeShape::Option { .. }
+            | TypeShape::Array { .. }
+            | TypeShape::ReadOnlySlice { .. } => continue,
         }
         out.push_str("  deriving DecidableEq, Repr\n\n");
     }
@@ -90,13 +93,14 @@ enum ReturnTo {
     Function,
     LoopStart,
     LoopStep,
+    ArrayRegion,
 }
 
 impl ReturnTo {
     fn success(&self, term: &str) -> String {
         match self {
             Self::Function => format!(".ok {term}"),
-            Self::LoopStart => format!(".ok (.inl {term})"),
+            Self::LoopStart | Self::ArrayRegion => format!(".ok (.inl {term})"),
             Self::LoopStep => format!(".ok (.returned {term})"),
         }
     }
@@ -135,6 +139,14 @@ pub(super) fn place(expression: &Expression) -> Option<(usize, Vec<usize>)> {
             path.push(*field);
             Some((id, path))
         }
+        _ => None,
+    }
+}
+
+pub(super) fn shared_array_borrow(reference: &Expression) -> Option<&Expression> {
+    match &reference.kind {
+        E::Reference(inner, _) if inner.ty == reference.ty => shared_array_borrow(inner),
+        E::Borrow(base) => Some(base),
         _ => None,
     }
 }
@@ -208,13 +220,19 @@ impl<'a, 'p> Emitter<'a, 'p> {
         store: Store,
         next: &Continuation<'_, 'a, 'p>,
     ) -> Result<String> {
-        let name = self.value("value", ty);
+        self.pure_typed(&self.ty(ty), term, store, next)
+    }
+
+    fn pure_typed(
+        &mut self,
+        ty: &str,
+        term: &str,
+        store: Store,
+        next: &Continuation<'_, 'a, 'p>,
+    ) -> Result<String> {
+        let name = self.definitions.value("value", ty.to_owned());
         let body = next(self, store, name.to_string())?;
-        Ok(format!(
-            "let {} : {} := {term}\n{body}",
-            name.binder(),
-            self.ty(ty)
-        ))
+        Ok(format!("let {} : {ty} := {term}\n{body}", name.binder()))
     }
 
     fn fallible(
@@ -392,6 +410,41 @@ impl<'a, 'p> Emitter<'a, 'p> {
             E::Field(base, index) => self.expression(base, store, &|emitter, store, value| {
                 emitter.pure(ty, &project(&value, &[*index]), store, next)
             }),
+            E::Index(base, index, _) => {
+                let read = |emitter: &mut Self, store, array, index| {
+                    emitter.fallible(
+                        ty,
+                        &format!("Zeo.FixedArray.get {array} (Zeo.toInt {index})"),
+                        store,
+                        next,
+                    )
+                };
+                if let Some((id, path)) = place(base) {
+                    // Native place lowering evaluates the index before loading the element.
+                    self.expression(index, store, &|emitter, store, index| {
+                        let array = emitter.read(&store, id, &path)?;
+                        read(emitter, store, array, index)
+                    })
+                } else {
+                    self.expression(base, store, &|emitter, store, array| {
+                        emitter.expression(index, store, &|emitter, store, index| {
+                            read(emitter, store, array.clone(), index)
+                        })
+                    })
+                }
+            }
+            E::SliceIndex(base, index) => self.expression(base, store, &|emitter, store, slice| {
+                emitter.expression(index, store, &|emitter, store, index| {
+                    emitter.fallible(
+                        ty,
+                        &format!("Zeo.ReadOnlySlice.get {slice} (Zeo.toInt {index})"),
+                        store,
+                        next,
+                    )
+                })
+            }),
+            E::Memory(op, args) => self.sequence_operation(*op, args, ty, store, next),
+            E::Reference(inner, _) => self.expression(inner, store, next),
             E::Discard(inner) => self.expression(inner, store, &|emitter, store, _| {
                 next(emitter, store, "()".into())
             }),
@@ -483,6 +536,9 @@ impl<'a, 'p> Emitter<'a, 'p> {
                 })
             }
             E::Assign(lhs, rhs) | E::CompoundAssign(_, lhs, rhs) => {
+                if let E::Index(base, index, _) = &lhs.kind {
+                    return self.array_assignment(expression, base, index, rhs, store, next);
+                }
                 let (id, path) =
                     place(lhs).ok_or_else(|| self.error("unresolved assignment destination"))?;
                 self.expression(rhs, store, &|emitter, store, rhs| {
@@ -506,10 +562,22 @@ impl<'a, 'p> Emitter<'a, 'p> {
                 })
             }
             E::Aggregate(fields) => {
-                self.constructor_operands(fields, store, &|emitter, store, values| {
-                    emitter.pure(ty, &emitter.record(ty, &values), store, next)
-                })
+                if let Some((element, _)) = self.closure.array_parts(ty) {
+                    self.array_elements(fields, element, store, next)
+                } else {
+                    self.constructor_operands(fields, store, &|emitter, store, values| {
+                        emitter.pure(ty, &emitter.record(ty, &values), store, next)
+                    })
+                }
             }
+            E::Repeat(value, length) => self.expression(value, store, &|emitter, store, value| {
+                emitter.pure(
+                    ty,
+                    &format!("Zeo.FixedArray.replicate {value} {length}"),
+                    store,
+                    next,
+                )
+            }),
             E::Variant(tag, payload) => self.variant(ty, *tag, payload.as_deref(), store, next),
             E::If {
                 condition,
@@ -535,6 +603,103 @@ impl<'a, 'p> Emitter<'a, 'p> {
             _ => Err(self.error("unsupported checked expression after dependency discovery")),
         }
     }
+
+    fn array_assignment(
+        &mut self,
+        assignment: &Expression,
+        base: &Expression,
+        index: &Expression,
+        rhs: &Expression,
+        store: Store,
+        next: &Continuation<'_, 'a, 'p>,
+    ) -> Result<String> {
+        let (id, path) = place(base)
+            .ok_or_else(|| self.error("unresolved owned array assignment destination"))?;
+        let (element, _) = self
+            .closure
+            .array_parts(base.ty)
+            .expect("validated owned array");
+        self.expression(rhs, store, &|emitter, store, value| {
+            emitter.expression(index, store, &|emitter, store, index| {
+                let array = emitter.read(&store, id, &path)?;
+                let index = format!("(Zeo.toInt {index})");
+                let commit = |emitter: &mut Self, store, updated| {
+                    emitter.fallible(
+                        base.ty,
+                        &format!("Zeo.FixedArray.set {array} {index} {updated}"),
+                        store,
+                        &|emitter, mut store, result| {
+                            emitter.write_place(&mut store, id, &path, result)?;
+                            next(emitter, store, "()".into())
+                        },
+                    )
+                };
+                if let E::CompoundAssign(op, ..) = &assignment.kind {
+                    emitter.fallible(
+                        element,
+                        &format!("Zeo.FixedArray.get {array} {index}"),
+                        store,
+                        &|emitter, store, old| {
+                            emitter.operation(
+                                element,
+                                integer::binary(op, element, &old, &value),
+                                store,
+                                &commit,
+                            )
+                        },
+                    )
+                } else {
+                    commit(emitter, store, value.clone())
+                }
+            })
+        })
+    }
+
+    fn sequence_operation(
+        &mut self,
+        op: crate::memory::Operation,
+        args: &[Expression],
+        ty: Type,
+        store: Store,
+        next: &Continuation<'_, 'a, 'p>,
+    ) -> Result<String> {
+        use crate::memory::Operation as Op;
+        match (op, args) {
+            (Op::SliceFromArray { .. }, [reference]) => {
+                let Some(base) = shared_array_borrow(reference) else {
+                    return Err(self.error("unresolved read-only slice provenance"));
+                };
+                self.expression(base, store, &|emitter, store, array| {
+                    emitter.pure(
+                        ty,
+                        &format!("Zeo.ReadOnlySlice.ofArray {array} (by decide)"),
+                        store,
+                        next,
+                    )
+                })
+            }
+            (Op::Length, [slice]) => self.expression(slice, store, &|emitter, store, slice| {
+                emitter.pure(
+                    ty,
+                    &format!("Zeo.ReadOnlySlice.lengthWord {slice} (by decide)"),
+                    store,
+                    next,
+                )
+            }),
+            (Op::Subslice, _) => self.operands(args, store, &|emitter, store, terms| {
+                emitter.fallible(
+                    ty,
+                    &format!(
+                        "Zeo.ReadOnlySlice.sub {} (Zeo.toInt {}).toNat (Zeo.toInt {}).toNat",
+                        terms[0], terms[1], terms[2]
+                    ),
+                    store,
+                    next,
+                )
+            }),
+            _ => Err(self.error("unsupported memory operation after dependency discovery")),
+        }
+    }
 }
 
 type Block<'a> = (&'a [S], Option<&'a Expression>);
@@ -549,23 +714,33 @@ struct PendingContinuation {
     name: Name,
     parameters: Vec<Name>,
     store: Store,
-    value: Option<(Type, Name)>,
+    value: Option<(String, Name)>,
 }
 
 impl Continuations {
     fn call(
         &self,
         emitter: &mut Emitter<'_, '_>,
-        mut store: Store,
+        store: Store,
         value: Option<(Type, &str)>,
+    ) -> Result<String> {
+        let value = value.map(|(ty, term)| (emitter.ty(ty), term));
+        self.call_typed(emitter, store, value)
+    }
+
+    fn call_typed(
+        &self,
+        emitter: &mut Emitter<'_, '_>,
+        mut store: Store,
+        value: Option<(String, &str)>,
     ) -> Result<String> {
         let paths: ReadyPaths = store
             .iter()
             .flat_map(|(&id, local)| local.slots.keys().map(move |path| (id, path.clone())))
             .collect();
         let arguments: Vec<_> = value
-            .into_iter()
-            .map(|(_, value)| value.to_owned())
+            .iter()
+            .map(|(_, value)| (*value).to_owned())
             .chain(
                 store
                     .values()
@@ -579,7 +754,7 @@ impl Continuations {
             let name = emitter.definitions.continuation();
             let mut parameters = Vec::new();
             let value = value.map(|(ty, _)| {
-                let name = emitter.value("result", ty);
+                let name = emitter.definitions.value("result", ty.clone());
                 parameters.push(name);
                 (ty, name)
             });
@@ -641,10 +816,10 @@ impl Continuations {
                 store.insert(id, Local { ty: *ty, slots });
             }
             let value = entry.value.map(|(ty, name)| (ty, name.to_string()));
-            let call = shared.call(
+            let call = shared.call_typed(
                 emitter,
                 store,
-                value.as_ref().map(|(ty, name)| (*ty, name.as_str())),
+                value.as_ref().map(|(ty, name)| (ty.clone(), name.as_str())),
             )?;
             emitter
                 .definitions

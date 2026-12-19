@@ -3,6 +3,7 @@ mod common;
 use common::{Workspace, zeo_bin};
 use serde_json::Value;
 use std::{
+    fmt::Write as _,
     fs,
     path::Path,
     process::{Command, Output, Stdio},
@@ -109,7 +110,7 @@ fn exports_checked_inputs_without_lean_and_distinguishes_failures() {
             .as_object()
             .unwrap()
             .len(),
-        7
+        8
     );
     for path in ["Model.lean", "Obligations.lean", "manifest.json"] {
         assert!(ws.join("out").join(path).is_file());
@@ -1404,4 +1405,458 @@ by
         0,
     );
     run(&mut Command::new(exe), 0);
+}
+
+const SEARCH: &str = include_str!("../examples/verified-sequences/search.zeo");
+const SEARCH_LAWS: &str = include_str!("../examples/verified-sequences/laws.toml");
+
+fn sequence_native(ws: &Workspace, filename: &str, expected: i32) -> Output {
+    let exe = ws.join(format!("sequence{}", std::env::consts::EXE_SUFFIX));
+    run(
+        zeo_bin()
+            .current_dir(&ws.0)
+            .args(["build", filename, "--runtime-checks", "on", "-o"])
+            .arg(&exe),
+        0,
+    );
+    run(&mut Command::new(exe), expected)
+}
+
+#[test]
+fn sequence_search_native_and_export_agree_on_the_signature() {
+    let ws = Workspace::new("zeo-verify-search");
+    ws.write_file("search.zeo", SEARCH);
+    ws.write_file("laws.toml", SEARCH_LAWS);
+    run(&mut verify(&ws, "export", "search.zeo", "out"), 0);
+    let data = report(&ws, "out", "exported");
+    let function = &data["inputs"]["functions"][0];
+    assert_eq!(function["parameters"][0]["ty"]["zeo"], "Slice<u8>");
+    assert_eq!(function["result"]["zeo"], "Option<usize>");
+    let types = data["inputs"]["types"].as_array().unwrap();
+    let shape = &types
+        .iter()
+        .find(|ty| ty["ty"]["zeo"] == "Slice<u8>")
+        .unwrap()["shape"];
+    assert_eq!(shape["kind"], "read_only_slice");
+    assert!(
+        shape["input_assumption"]
+            .as_str()
+            .unwrap()
+            .contains("live and unchanged")
+    );
+    assert_eq!(
+        function["while_loop"]["header_slots"][3]["ty"]["zeo"],
+        "usize"
+    );
+    ws.write_file("laws.toml", &SEARCH_LAWS.replace("Slice<u8>", "Slice<u16>"));
+    let wrong = run(&mut verify(&ws, "export", "search.zeo", "out"), 1);
+    failed(&ws, "out", &wrong, "has checked type");
+    sequence_native(&ws, "search.zeo", 0);
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn verifies_total_first_match_and_audits_sequence_inputs() {
+    let ws = Workspace::new("zeo-verify-search");
+    ws.write_file("search.zeo", SEARCH);
+    ws.write_file("laws.toml", SEARCH_LAWS);
+    for (name, proof) in [
+        (
+            "law-search.lean",
+            include_str!("../examples/verified-sequences/proofs/law-search.lean"),
+        ),
+        (
+            "law-search.loop.lean",
+            include_str!("../examples/verified-sequences/proofs/law-search.loop.lean"),
+        ),
+        (
+            "law-search.witness.lean",
+            include_str!("../examples/verified-sequences/proofs/law-search.witness.lean"),
+        ),
+    ] {
+        ws.write_file(format!("proofs/{name}"), proof);
+    }
+    run(&mut verify(&ws, "check", "search.zeo", "out"), 0);
+    let data = report(&ws, "out", "verified");
+    assert_eq!(
+        data["dependencies"]["embedded_modules"]["Zeo/Sequence.lean"],
+        zeo_build::fingerprint::bytes(include_bytes!("../verification/lean/Zeo/Sequence.lean"))
+    );
+    for theorem in ["property", "hasInput", "loopValid"] {
+        assert!(data["theorem_axioms"][format!("ZeoProofs.law_search.{theorem}")].is_array());
+    }
+}
+
+const SEQUENCE_LAW: &str = r#"
+schema = 1
+[[law]]
+id = "sequence"
+source = "input.zeo"
+function = "sequence"
+parameters = []
+result = "u8"
+mode = "total"
+requires = "True"
+ensures = "toInt result = 17"
+"#;
+
+#[test]
+fn rejects_unmodeled_slice_provenance_and_mutation() {
+    let ws = Workspace::new("zeo-verify-sequence-reject");
+    ws.write_file("laws.toml", SEQUENCE_LAW);
+    for (body, reason) in [
+        (
+            "const view = intrinsic.mem.slice_from_array(&STATIC_VALUES); return view[0];",
+            "direct shared borrow",
+        ),
+        (
+            "var values: [u8; 2] = [1; 2]; const view = intrinsic.mem.slice_mut_from_array(&mut values); return view[0];",
+            "unsupported type",
+        ),
+        (
+            "var values: [u8; 2] = [1; 2]; { const view = intrinsic.mem.slice_from_array(&values); _ = view[0]; } values[0] = 2; return values[0];",
+            "backing array must remain unchanged",
+        ),
+        (
+            "const values: [u8; 2] = [1; 2]; const alias = &values; const view = intrinsic.mem.slice_from_array(alias); return view[0];",
+            "unsupported type",
+        ),
+    ] {
+        ws.source(&format!(
+            "use intrinsic; static STATIC_VALUES: [u8; 2] = [1, 2]; fn sequence() -> u8 {{ {body} }} fn main() -> i32 {{ return 0; }}"
+        ));
+        run(zeo_bin().current_dir(&ws.0).args(["check", "input.zeo"]), 0);
+        let result = run(&mut verify(&ws, "export", "input.zeo", "out"), 1);
+        failed(&ws, "out", &result, reason);
+        assert!(String::from_utf8_lossy(&result.stderr).contains("input.zeo:1:"));
+    }
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn verifies_owned_updates_and_refutes_out_of_range_total_laws() {
+    let ws = Workspace::new("zeo-verify-sequence-bounds");
+    ws.write_file("laws.toml", SEQUENCE_LAW);
+    ws.write_file("proofs/law-sequence.witness.lean", "True.intro");
+    let source = |body, main| {
+        format!("use intrinsic; fn sequence() -> u8 {{ {body} }} fn main() -> i32 {{ {main} }}")
+    };
+    ws.source(&source(
+        "const initial: [u8; 3] = [8, 10, 12]; var copy = initial; copy[1] += 7; const view = intrinsic.mem.slice_from_array(&initial); const middle = intrinsic.mem.subslice(view, 1, 2); return copy[1] + middle[0] - 10;",
+        "if sequence() == 17 { return 0; } return 2;",
+    ));
+    ws.write_file(
+        "proofs/law-sequence.lean",
+        "by rintro ⟨⟩ _; exact ⟨Word.ofInt _ 17, rfl, rfl⟩",
+    );
+    run(&mut verify(&ws, "check", "input.zeo", "out"), 0);
+    report(&ws, "out", "verified");
+    sequence_native(&ws, "input.zeo", 0);
+
+    ws.source("fn rewrite(a: [u8; 3]) -> [u8; 3] { var copy = a; copy[1] = 17; return copy; } fn main() -> i32 { return 0; }");
+    ws.write_file(
+        "laws.toml",
+        r#"
+schema = 1
+[[law]]
+id = "sequence"
+source = "input.zeo"
+function = "rewrite"
+parameters = [{ name = "a", type = "[u8; 3]" }]
+result = "[u8; 3]"
+mode = "total"
+requires = "True"
+ensures = "result.items = a.items.set 1 (Word.ofInt _ 17)"
+"#,
+    );
+    ws.write_file(
+        "proofs/law-sequence.witness.lean",
+        "⟨FixedArray.replicate (Word.ofInt _ 0) 3, trivial⟩",
+    );
+    ws.write_file(
+        "proofs/law-sequence.lean",
+        "by intro a _; exact ⟨⟨a.items.set 1 (Word.ofInt _ 17), by simp [a.size_eq]⟩, rfl, rfl⟩",
+    );
+    run(&mut verify(&ws, "check", "input.zeo", "out"), 0);
+    let data = report(&ws, "out", "verified");
+    assert_eq!(data["inputs"]["functions"][0]["result"]["zeo"], "[u8; 3]");
+
+    ws.write_file("laws.toml", SEQUENCE_LAW);
+    ws.write_file("proofs/law-sequence.witness.lean", "True.intro");
+
+    for (body, failure, panic) in [
+        (
+            "var values: [u8; 2] = [1; 2]; const index: i16 = -1; values[index] = 17; return values[0];",
+            "arrayIndexOutOfBounds",
+            "array index out of bounds",
+        ),
+        (
+            "const values: [u8; 0] = []; const index: u128 = 0; return values[index];",
+            "arrayIndexOutOfBounds",
+            "array index out of bounds",
+        ),
+        (
+            "const values: [u8; 2] = [1; 2]; const view = intrinsic.mem.slice_from_array(&values); return intrinsic.mem.subslice(view, 2, 0)[0];",
+            "sliceIndexOutOfBounds",
+            "slice index out of bounds",
+        ),
+        (
+            "const values: [u8; 2] = [1; 2]; const view = intrinsic.mem.slice_from_array(&values); return intrinsic.mem.subslice(view, 1, 2)[0];",
+            "subsliceOutOfBounds",
+            "subslice out of bounds",
+        ),
+    ] {
+        ws.source(&source(body, "_ = sequence(); return 0;"));
+        ws.write_file(
+            "proofs/law-sequence.lean",
+            &format!(
+                r"
+by
+  have refutation : ¬ZeoLaws.law_sequence.property := by
+    intro total
+    obtain ⟨result, returned, _⟩ := total () trivial
+    change Outcome.failed .{failure} = .ok result at returned
+    cases returned
+  exact refutation
+"
+            ),
+        );
+        let result = run(&mut verify(&ws, "check", "input.zeo", "out"), 1);
+        failed(&ws, "out", &result, "Lean Proofs.lean failed");
+        let diagnostic = report(&ws, "out", "failed")["failure"].to_string();
+        assert!(
+            diagnostic.contains("¬ZeoLaws.law_sequence.property"),
+            "{diagnostic}"
+        );
+        assert_eq!(diagnostic.matches("error:").count(), 1, "{diagnostic}");
+        let native = sequence_native(&ws, "input.zeo", 101);
+        assert!(String::from_utf8_lossy(&native.stderr).contains(panic));
+    }
+}
+
+fn large_array_fixture() -> Workspace {
+    let ws = Workspace::new("zeo-verify-large-array");
+    let mut source = String::new();
+    for length in [256, 2048] {
+        let items = vec!["17"; length].join(", ");
+        writeln!(
+            source,
+            "fn literal_{length}() -> u8 {{ const a: [u8; {length}] = [{items}]; return a[0]; }}"
+        )
+        .unwrap();
+    }
+    source.push_str(
+        "struct Record { a: [u8; 2], }\n\
+         fn make() -> Record { return Record { a: [17, 18] }; }\n\
+         fn read_field() -> u8 { return make().a[0]; }\n",
+    );
+    let mut items = ["0"; 32];
+    items[15] = "if true { n = 17; n } else { 0 }";
+    items[16] = "if true { n += 1; n } else { 0 }";
+    writeln!(
+        source,
+        "fn ordered() -> u8 {{\n\
+         var n: u8 = 0; const a: [u8; 32] = [{}];\n\
+         if a[15] == 17 && a[16] == 18 && n == 18 {{ return 17; }} return 0;\n}}",
+        items.join(", ")
+    )
+    .unwrap();
+    items[15] = "if true { i += 1; 0 } else { 0 }";
+    items[16] = "backing[i]";
+    items[17] = "if true { return 17; } else { 0 }";
+    writeln!(
+        source,
+        "fn first_failure() -> u8 {{\n\
+         var i: usize = 0; const backing: [u8; 1] = [7];\n\
+         const a: [u8; 32] = [{}]; return a[0];\n}}",
+        items.join(", ")
+    )
+    .unwrap();
+    source.push_str(
+        "fn main() -> i32 {\n\
+         if literal_256() == 17 && literal_2048() == 17 && read_field() == 17 && ordered() == 17 {\n\
+         return 0; } return 1;\n}\n",
+    );
+    write_array_fixture(
+        &ws,
+        &source,
+        &[
+            "literal_256",
+            "literal_2048",
+            "read_field",
+            "ordered",
+            "first_failure",
+        ],
+    );
+    ws
+}
+
+fn write_array_fixture(ws: &Workspace, source: &str, roots: &[&str]) {
+    ws.source(source);
+    let failure_source = format!(
+        "{}fn main() -> i32 {{ _ = first_failure(); return 0; }}",
+        source.split("fn main()").next().unwrap()
+    );
+    ws.write_file("failure.zeo", &failure_source);
+
+    let mut laws = String::from("schema = 1\n");
+    for &name in roots {
+        let failure = name == "first_failure";
+        let mode = if failure { "conditional" } else { "total" };
+        writeln!(
+            laws,
+            r#"
+[[law]]
+id = "{name}"
+source = "input.zeo"
+function = "{name}"
+parameters = []
+result = "u8"
+mode = "{mode}"
+requires = "True"
+ensures = "toInt result = 17"
+"#
+        )
+        .unwrap();
+        let property = if failure {
+            "by\n  rintro ⟨⟩ result _ returned\n  change Outcome.failed .arrayIndexOutOfBounds = .ok result at returned\n  cases returned"
+        } else {
+            "by rintro ⟨⟩ _; exact ⟨Word.ofInt _ 17, rfl, rfl⟩"
+        };
+        ws.write_file(format!("proofs/law-{name}.lean"), property);
+        ws.write_file(format!("proofs/law-{name}.witness.lean"), "True.intro");
+    }
+    ws.write_file("laws.toml", &laws);
+}
+
+#[test]
+fn exports_large_array_literals_with_checked_native_parity() {
+    let ws = large_array_fixture();
+    run(&mut verify(&ws, "export", "input.zeo", "out"), 0);
+    assert_eq!(
+        report(&ws, "out", "exported")["inputs"]["laws"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    sequence_native(&ws, "input.zeo", 0);
+    let failure = sequence_native(&ws, "failure.zeo", 101);
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("array index out of bounds"));
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn checks_large_array_literals_with_pinned_lean() {
+    let ws = large_array_fixture();
+    run(&mut verify(&ws, "check", "input.zeo", "out"), 0);
+    assert_eq!(
+        report(&ws, "out", "verified")["theorem_axioms"]
+            .as_object()
+            .unwrap()
+            .len(),
+        10
+    );
+}
+
+fn nested_array_fixture() -> Workspace {
+    let ws = Workspace::new("zeo-verify-nested-array");
+    let row = format!("[{}]", ["17"; 16].join(", "));
+    let plane = format!("[{}]", [row.as_str(); 16].join(", "));
+    let mut source = String::new();
+    for depth in [2, 8] {
+        let cube = vec![plane.as_str(); depth].join(", ");
+        writeln!(
+            source,
+            "fn cube_{depth}() -> u8 {{\n\
+             const a: [[[u8; 16]; 16]; {depth}] = [{cube}];\n\
+             const plane = a[0]; const row = plane[0]; return row[0];\n}}"
+        )
+        .unwrap();
+    }
+    let call_row = format!("[{}]", ["get()"; 16].join(", "));
+    writeln!(
+        source,
+        "fn get() -> u8 {{ return 17; }}\n\
+         fn grid() -> u8 {{ const a: [[u8; 16]; 16] = [{}];\n\
+         const row = a[0]; return row[0]; }}",
+        [call_row.as_str(); 16].join(", ")
+    )
+    .unwrap();
+    source.push_str(
+        r"
+fn keep(row: [u8; 2]) -> [u8; 2] { return row; }
+
+fn ordered() -> u8 {
+    var n: u8 = 0;
+    const a: [[u8; 2]; 2] = [keep([if true { n = 16; n } else { 0 }, n]),
+                             [if true { n += 1; n } else { 0 }, n]];
+    const left = a[0];
+    const right = a[1];
+    if left[1] == 16 && right[1] == 17 && n == 17 { return 17; }
+    return 0;
+}
+
+fn early_return() -> u8 {
+    const i: usize = 1;
+    const backing: [u8; 1] = [7];
+    const a: [[u8; 2]; 2] = [keep([0, if true { return 17; } else { 0 }]),
+                             [backing[i], 0]];
+    const row = a[0];
+    return row[0];
+}
+
+fn first_failure() -> u8 {
+    var i: usize = 0;
+    const backing: [u8; 1] = [7];
+    const a: [[u8; 2]; 2] = [keep([if true { i += 1; 0 } else { 0 }, 0]),
+                             [backing[i], if true { return 17; } else { 0 }]];
+    const row = a[0];
+    return row[0];
+}
+
+fn main() -> i32 {
+    if cube_2() == 17 && cube_8() == 17 && grid() == 17 &&
+        ordered() == 17 && early_return() == 17 { return 0; }
+    return 1;
+}
+",
+    );
+    write_array_fixture(
+        &ws,
+        &source,
+        &[
+            "cube_2",
+            "cube_8",
+            "grid",
+            "ordered",
+            "early_return",
+            "first_failure",
+        ],
+    );
+    ws
+}
+
+#[test]
+fn exports_nested_array_literals_with_checked_native_parity() {
+    let ws = nested_array_fixture();
+    run(&mut verify(&ws, "export", "input.zeo", "out"), 0);
+    report(&ws, "out", "exported");
+    sequence_native(&ws, "input.zeo", 0);
+    let failure = sequence_native(&ws, "failure.zeo", 101);
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("array index out of bounds"));
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn checks_nested_array_literals_with_pinned_lean() {
+    let ws = nested_array_fixture();
+    run(&mut verify(&ws, "check", "input.zeo", "out"), 0);
+    assert_eq!(
+        report(&ws, "out", "verified")["theorem_axioms"]
+            .as_object()
+            .unwrap()
+            .len(),
+        12
+    );
 }

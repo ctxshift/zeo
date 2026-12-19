@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
+use std::rc::Rc;
 
 const MARKER: char = '\u{1f}';
 
@@ -34,6 +35,7 @@ struct Symbol {
 struct Helper {
     parameters: Vec<Name>,
     body: String,
+    outcome: Option<Rc<str>>,
 }
 
 enum Piece<'a> {
@@ -72,7 +74,22 @@ impl Definitions {
     }
 
     pub fn define(&mut self, name: Name, parameters: Vec<Name>, body: String) {
-        self.helpers.insert(name, Helper { parameters, body });
+        self.helpers.insert(
+            name,
+            Helper {
+                parameters,
+                body,
+                outcome: None,
+            },
+        );
+    }
+
+    pub fn type_region(&mut self, entry: Name, outcome: String) {
+        let outcome = Rc::<str>::from(outcome);
+        for (_, helper) in self.helpers.range_mut(entry..) {
+            // Nested regions have already assigned their own outcome type.
+            helper.outcome.get_or_insert_with(|| Rc::clone(&outcome));
+        }
     }
 
     fn dependencies(&self, code: &str) -> BTreeSet<Name> {
@@ -183,7 +200,13 @@ impl Definitions {
             if helper.parameters.is_empty() {
                 out.push_str(" (_ : Unit)");
             }
-            self.write_body(&mut out, outcome, &helper.body, root, &lifted);
+            self.write_body(
+                &mut out,
+                helper.outcome.as_deref().unwrap_or(outcome),
+                &helper.body,
+                root,
+                &lifted,
+            );
             lifted.insert(name, captured);
             for caller in callers.remove(&name).into_iter().flatten() {
                 let remaining = waiting.get_mut(&caller).expect("known caller");

@@ -193,7 +193,7 @@ fn rejects_reachable_effects_and_recursive_calls() {
              fn root() -> i8 { dispatch match take(if true { return 1; } else { return 2; }) { _ => { return 3; } } }",
             "dispatch match",
         ),
-        ("fn root(x: usize) -> usize { return x; }", "usize"),
+        ("fn root(x: isize) -> isize { return x; }", "isize"),
         ("fn root() -> i8 { return root(); }", "recursive call cycle"),
         (
             "fn root() -> i8 { return helper(); } fn helper() -> i8 { return root(); }",

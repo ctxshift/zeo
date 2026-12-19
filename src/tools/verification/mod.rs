@@ -151,10 +151,26 @@ pub struct TypeEntry {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TypeShape {
-    Record { fields: Vec<FieldEntry> },
-    Enum { variants: Vec<VariantEntry> },
-    Option { element: TypeRef },
-    VariantPayload { fields: Vec<FieldEntry> },
+    Record {
+        fields: Vec<FieldEntry>,
+    },
+    Enum {
+        variants: Vec<VariantEntry>,
+    },
+    Option {
+        element: TypeRef,
+    },
+    Array {
+        element: TypeRef,
+        length: usize,
+    },
+    ReadOnlySlice {
+        element: TypeRef,
+        input_assumption: &'static str,
+    },
+    VariantPayload {
+        fields: Vec<FieldEntry>,
+    },
 }
 
 #[derive(Serialize)]
@@ -219,7 +235,7 @@ pub fn export(
     sources.sort_by(|a, b| a.logical.cmp(&b.logical).then(a.sha256.cmp(&b.sha256)));
     Ok(Export {
         manifest: Manifest {
-            schema: "zeo-lean-export-v1",
+            schema: "zeo-lean-export-v2",
             state: "exported",
             roots,
             sources,

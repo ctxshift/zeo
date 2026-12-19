@@ -60,20 +60,22 @@ an explicit rule below to be exported. Types are checked wherever they occur,
 including types of discarded expressions and intermediate results.
 The [language tour](../language-tour.md) describes the surrounding Zeo language.
 
-| Construct | First-release rule |
+| Construct | Verification rule |
 | --- | --- |
-| Scalars | Allow `bool`, fixed-width integers (`i1` through `i128` and `u1` through `u128` with `Integer.index == false`), and `void` as a result or internal unit value. Use the checked integer literal string and logical width. Ordinary out-of-range literals are Zeo diagnostics. |
+| Scalars | Allow `bool`, fixed-width integers (`i1` through `i128` and `u1` through `u128`), `usize` at the recorded hosted native pointer width, and `void` as a result or internal unit value. Use the checked integer literal string and logical width. Ordinary out-of-range literals are Zeo diagnostics. |
 | Boolean and integer comparisons | Allow Boolean `!`, `&&`, `\|\|`, `==`, and `!=`, and integer `==`, `!=`, `<`, `<=`, `>`, and `>=` on equally typed operands. Compare numeric values in the operand's signedness. The right operand of a logical operator runs only when needed. |
 | Numeric operations | Fixed-width integer `+ - * / %`, unary `-` and `~`, `& \| ^ << >>`, and integer-only `std.num` operations listed below. Other `Numeric` names and types are excluded. |
 | Plain records and enums | Non-resource, default-representation named structs (including tuple structs) and enums with recursively supported fields and payloads. Construct by checked field or variant identity. Struct field projection reads a value. Enum payloads are read only via pattern binding. The anonymous record or tuple used internally to represent a named or positional enum payload is permitted in that role. Lean records and inductives represent logical values independent of C layout and tag encoding. |
 | Numeric options | Allow the compiler's `EnumerationKind::Option` for supported payloads and model `Some` and `None` as ordinary values. Identify the built-in by resolved shape. A user declaration named `Option` follows the plain enum rule. |
+| Fixed arrays | Model owned `[T; N]` values as finite sequences of exactly `N` supported owned values. Evaluate literal elements in checked IR order and place them at their checked positions. Evaluate a repeat operand once, even at length zero. Read an initialized local array, an array field of a local or materialized plain record, or an array produced by a literal, repeat, call or branch. Update one element of an initialized local array or its plain array field, including supported compound assignments. To project through further indices, first bind the intermediate array. |
+| Read-only slices | Model direct `Slice<T>` parameters and local values as finite sequences with length representable by `usize`. Admit direct shared borrows of named local or parameter arrays in `mem.slice_from_array`, and read-only `mem.subslice`, `mem.len`, and indexing. Reject writes to a borrowed backing binding anywhere in the same function. Views can be copied and passed to eligible calls. Exclude returning views, storing them in aggregates, reassigning view bindings, constructing them through pointers or mutable slices, and borrowing other places or temporaries. |
 | Bindings and assignment | `Local`, checked `Uninitialized`, and lexical `Block`. Bindings, copies, and scoped shadowing use resolved binding IDs. Use a local store or equivalent functional updates. Track initialization at statically selected struct fields, allowing reads of initialized fields and whole-value reads only once the whole value is initialized. Uninitialized storage has no value or default. `Assign` and supported `CompoundAssign` update a local or a statically selected chain of its plain struct fields where the checker permits the write, including first writes to uninitialized `const` storage. Evaluate the right-hand side before accessing the destination or reading its old value for a compound assignment. Commit the update only on success. |
 | Branches and returns | Ordinary `If` and `Match`, as statements and expressions, ordinary value or unit `Return` with empty cleanup, unit fallthrough, and expression statements or `Discard` of supported operations. Only the chosen branch executes. Keep outer local updates, drop branch-local bindings on exit, and propagate early returns through nested blocks. |
 | Loops | One reachable top-level `While` per law root. Generate a preheader, a checked guard and body step, and a continuation for a false guard. Carry initialized locals and record fields at the header and the state produced by a false guard at exit. Discard body-local bindings on the implicit back edge. Preserve ordinary early returns and checked failures throughout. Reject additional or nested loops, `For`, explicit `Break` or `Continue`, and calls into a function with a loop. |
 | Patterns | Plain enum or built-in `Option` unit, positional and named variants, checked integer literals or constants in `Arm.literal`, and `_`. Evaluate the scrutinee once. Test arms in source order, bind copies of the selected payload fields, and then evaluate the guard. False guards continue with the same scrutinee and any updates to outer locals. A failed guard propagates failure. Use the checker's exhaustiveness rules. Exclude `dispatch match`. |
 | Calls | Direct `Call` to a checked, source-defined synchronous function with a body, supported signature, empty cleanup, and an acyclic supported closure. Include otherwise eligible file-private, module, public, and inline functions. Exclude tail-return directives, foreign boundaries, raw callbacks, dynamic dispatch, closures, async and task calls, generic specializations, and generated functions that remain reachable. |
 | Compile-time inputs | Use resolved constant values and branches already substituted or selected by the normal checker. Record their source and configuration inputs even if no runtime edge survives. Reject residual `Comptime` nodes and reachable generated or interop bodies. Where the checker erases a distinction needed by the allowlist, retain checked provenance or reject the ambiguous form. |
-| Excluded shapes and effects | Float and target-dependent integers including `isize` and `usize`, structural tuple and array values, indexing, text, slices, borrow or reference forms, raw pointers, representation attributes, resource owners, `defer` and `errdefer`, typed `Result` and `Try`, static storage, unsafe blocks and calls, allocation, FFI, I/O, test operations, interior mutability, async, concurrency, and recursive calls. |
+| Excluded shapes and effects | Float and `isize`, structural tuple values, text, mutable slices, other borrow or reference forms, raw pointers, representation attributes, resource owners, `defer` and `errdefer`, typed `Result` and `Try`, static storage, unsafe blocks and calls, allocation, FFI, I/O, test operations, interior mutability, async, concurrency, and recursive calls. |
 
 Evaluate ordinary operands, call arguments, and checked constructor operands
 in checked IR order, left to right, as C lowering does. Stop at the first
@@ -88,6 +90,30 @@ until a terminal step. A separate certificate proves existence of a finite
 evaluation for every admissible input. Two finite derivations for the same
 input have the same outcome. An unsupported transition or an absent proof
 cannot supply an outcome.
+
+## Sequences, validity and checked bounds
+
+An incoming read-only slice denotes the contents of initialized, live
+storage valid for every element in its length. Callers must keep those
+contents stable throughout the verified invocation. Read-only inputs may
+overlap when they observe the same stable storage. An owned array argument
+is a value copy, whose updates cannot change caller storage. Local slice
+construction uses a direct shared borrow and the exporter checks that no
+assignment in the reachable function writes to the backing binding. The
+normal Zeo checker supplies lifetime and initialization checks. The Lean
+model omits addresses, provenance tags and invalid external descriptors
+from the domain.
+
+An array index must satisfy `0 <= index < N`. A failed read or write
+produces `arrayIndexOutOfBounds`. A slice index must be less than its length
+or produces `sliceIndexOutOfBounds`. A subslice requires `start <= length`
+and `count <= length - start`. A failed subrange produces
+`subsliceOutOfBounds`. A subslice uses indices relative to its new start.
+An empty view at the end is valid and has no valid index. Array assignment
+evaluates the right hand side first, then the destination index, then checks
+bounds before reading the old element for a compound operation or committing
+an update. Ordinary checked failure propagation and total-law success
+obligations apply to these operations.
 
 ## Numeric results and checked failures
 
@@ -114,7 +140,8 @@ the rules to resolved operations, including equivalent calls through
 | `std.num.is_ok`, `std.num.value_or` | For supported numeric options, test the variant or select the payload/fallback. Both operands of `value_or` evaluate eagerly in order, including on `Some`. |
 
 Each complete modeled execution has an explicit outcome, either `ok value` or
-`failed reason`. The reason is one of the four failure categories above.
+`failed reason`. The reason identifies an arithmetic, conversion or bounds
+failure defined in this ADR.
 `ok None` is an ordinary successful return. Preserve the first failure even
 though a conditional law may leave it unconstrained. The
 [narrow](../../src/codegen/runtime/integer.c),
@@ -148,9 +175,11 @@ requires = "toInt x < 127"
 ensures = "toInt result = toInt x + 1"
 ```
 
-Type names are `bool`, `void`, fixed-width names such as `i8`, declared type
-identities `<logical-source>#<declaration>` and built-in `Option<T>` with that
-same type grammar recursively. Resolve type names and check the complete
+Type names are `bool`, `void`, fixed-width names such as `i8`, `usize`,
+declared type identities `<logical-source>#<declaration>`, and the canonical
+spellings `Option<T>`, `[T; N]`, and `Slice<T>` for supported shapes. The
+element type uses the same grammar recursively within the allowlist. Resolve
+type names and check the complete
 signature, including parameter order and result, against the checked function.
 Argument names introduce unique Lean binders in signature order. Reserve
 `result` for the postcondition's value binder. Elaborate `requires` with the
@@ -228,9 +257,9 @@ enabled is compatible.
 For the first release use the hosted native C backend on the host target.
 Reject cross-target and Wasm modes. Record resolved target tuple and pointer
 width, target kind, Zeo version/build identity, and effective configuration.
-The admitted runtime values are target-independent. Source selection and
-compile-time evaluation can still depend on target settings, so verification
-is scoped to the selected configuration.
+`usize` and the maximum slice length use the recorded pointer width. Source
+selection and compile-time evaluation can also depend on target settings,
+so verification is scoped to the selected configuration.
 
 Pin Lean and the full semantic library and proof import closure by reviewed
 versions and contents. Run the checker with bounded time, controlled imports
@@ -393,7 +422,7 @@ fn recursive(n: u8) -> u8 {
     return recursive(n - 1);
 }
 
-fn index_value(n: usize) -> usize {
+fn index_value(n: isize) -> isize {
     return n;
 }
 

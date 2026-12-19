@@ -11,6 +11,9 @@ use crate::check::{
 use crate::syntax::{self, Visibility};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod sequences;
+use sequences::ArrayAccesses;
+
 #[derive(Clone, Copy)]
 pub(super) struct Origin<'a> {
     pub file: usize,
@@ -39,6 +42,7 @@ pub(super) struct Closure<'a> {
     active_types: Vec<Key>,
     visited_calls: BTreeSet<usize>,
     visited_types: BTreeSet<Key>,
+    array_accesses: ArrayAccesses,
     at: usize,
 }
 
@@ -71,6 +75,7 @@ impl<'a> Closure<'a> {
             active_types: Vec::new(),
             visited_calls: BTreeSet::new(),
             visited_types: BTreeSet::new(),
+            array_accesses: ArrayAccesses::default(),
             at: 0,
         };
         let mut sources = BTreeSet::new();
@@ -293,9 +298,10 @@ impl<'a> Closure<'a> {
             return Err(self.error("missing checked function body"));
         }
         for &(_, ty) in &f.parameters {
-            self.visit_type(ty)?;
+            self.visit_value_type(ty)?;
         }
         self.visit_type(f.result)?;
+        let caller_accesses = std::mem::take(&mut self.array_accesses);
         let body = S::reachable_prefix(&f.body);
         if let Some((before, condition, loop_body, after)) = emit::split_loop(body) {
             self.statements(before)?;
@@ -305,6 +311,8 @@ impl<'a> Closure<'a> {
         } else {
             self.statements(body)?;
         }
+        self.check_array_accesses()?;
+        self.array_accesses = caller_accesses;
         self.at = previous;
         self.active_calls.pop();
         self.functions.push(index);
@@ -364,6 +372,7 @@ impl<'a> Closure<'a> {
                 bits: 1..=128,
                 ..
             }) => return Ok(()),
+            Type::Integer(_) if self.is_size(ty) => return Ok(()),
             Type::Integer(_) | Type::Float(_) => {
                 return Err(self.error(format!(
                     "unsupported type '{}'; use bool or a fixed-width integer",
@@ -372,6 +381,11 @@ impl<'a> Closure<'a> {
             }
             Type::Aggregate(key) => key,
         };
+        if self.slice_element(ty).is_some() {
+            return Err(self.error(
+                "read-only slices are supported as direct parameters and local values only",
+            ));
+        }
         self.visit_aggregate(key, None)
     }
 
@@ -382,13 +396,14 @@ impl<'a> Closure<'a> {
             .ok_or_else(|| self.error(format!("unresolved checked type {}", key.c_name())))?;
         let origin = self.type_origins.get(&key).copied();
         let option = self.option_element(Type::Aggregate(key));
+        let array = self.array_parts(Type::Aggregate(key));
         if definition.representation.is_some() {
             return Err(self.error(format!(
                 "representation attributes on '{}' are unsupported",
                 definition.name
             )));
         }
-        if origin.is_none() && payload.is_none() && option.is_none() {
+        if origin.is_none() && payload.is_none() && option.is_none() && array.is_none() {
             return Err(self.error(format!(
                 "unsupported type '{}'; expected a plain declared struct, enum or built-in Option",
                 definition.name
@@ -402,6 +417,8 @@ impl<'a> Closure<'a> {
         }
         self.active_types.push(key);
         if let Some(element) = option {
+            self.visit_type(element)?;
+        } else if let Some((element, _)) = array {
             self.visit_type(element)?;
         } else {
             match (&definition.shape, origin, payload) {
@@ -471,6 +488,21 @@ impl<'a> Closure<'a> {
                     (
                         format!("Option<{}>", element.zeo),
                         format!("(Option {})", element.lean),
+                    )
+                } else if let Some((element, length)) = self.array_parts(ty) {
+                    let element = self.type_ref(element);
+                    (
+                        format!("[{}; {length}]", element.zeo),
+                        format!("(Zeo.FixedArray {} {length})", element.lean),
+                    )
+                } else if let Some(element) = self.slice_element(ty) {
+                    let element = self.type_ref(element);
+                    (
+                        format!("Slice<{}>", element.zeo),
+                        format!(
+                            "(Zeo.ReadOnlySlice {} {})",
+                            element.lean, self.project.settings.pointer_bits
+                        ),
                     )
                 } else if let Some(origin) = self.type_origins.get(&key) {
                     let selector = origin.selector(self.project);
@@ -577,6 +609,14 @@ impl<'a> Closure<'a> {
                     } => TypeShape::Option {
                         element: self.type_ref(self.option_element(ty).expect("resolved Option")),
                     },
+                    Shape::Array { element, length } => TypeShape::Array {
+                        element: self.type_ref(*element),
+                        length: *length,
+                    },
+                    _ if self.slice_element(ty).is_some() => TypeShape::ReadOnlySlice {
+                        element: self.type_ref(self.slice_element(ty).expect("resolved slice")),
+                        input_assumption: "The caller supplies a valid view of initialized storage that remains live and unchanged throughout the call.",
+                    },
                     _ => unreachable!("validated shape"),
                 };
                 TypeEntry {
@@ -595,7 +635,7 @@ impl Closure<'_> {
         for stmt in S::reachable_prefix(body) {
             match stmt {
                 S::Local(_, value) | S::Expression(value) => self.expression(value)?,
-                S::Uninitialized(_, ty) => self.visit_type(*ty)?,
+                S::Uninitialized(_, ty) => self.visit_value_type(*ty)?,
                 S::Return {
                     value,
                     cleanup,
@@ -721,7 +761,7 @@ impl Closure<'_> {
     fn expression(&mut self, value: &Expression) -> Result<(), Failure> {
         let previous = self.at;
         self.at = value.source_offset.unwrap_or(previous);
-        self.visit_type(value.ty)?;
+        self.visit_value_type(value.ty)?;
         self.expression_kind(value)?;
         self.at = previous;
         Ok(())
@@ -802,9 +842,7 @@ impl Closure<'_> {
             E::Assign(place, rhs) | E::CompoundAssign(_, place, rhs) => {
                 self.expression(rhs)?;
                 self.expression(place)?;
-                if emit::place(place).is_none() {
-                    return Err(self.error("assignment requires a local or its plain struct field"));
-                }
+                self.sequence_assignment(place)?;
                 if let E::CompoundAssign(op, ..) = &value.kind
                     && !(matches!(place.ty, Type::Integer(_))
                         && integer::binary_allowed(op, place.ty, rhs.ty))
@@ -812,7 +850,13 @@ impl Closure<'_> {
                     return Err(self.error(format!("unsupported compound operator '{op}'")));
                 }
             }
-            E::Aggregate(fields) => self.aggregate(value.ty, fields)?,
+            E::Aggregate(fields) => {
+                if let Some((element, length)) = self.array_parts(value.ty) {
+                    self.array_literal(fields, element, length)?;
+                } else {
+                    self.aggregate(value.ty, fields)?;
+                }
+            }
             E::Field(inner, index) => {
                 self.expression(inner)?;
                 if self
@@ -864,8 +908,26 @@ impl Closure<'_> {
             E::Float(_) => return Err(self.error("floating literals are unsupported")),
             E::String(_) => return Err(self.error("text values are unsupported")),
             E::Try(..) => return Err(self.error("typed Result and try are unsupported")),
-            E::Repeat(..) | E::Index(..) | E::SliceIndex(..) | E::RawPtrIndex(..) => {
-                return Err(self.error("arrays and indexing are unsupported"));
+            E::Repeat(element, length) => {
+                if self.array_parts(value.ty) != Some((element.ty, *length)) {
+                    return Err(self.error("unresolved checked array repeat"));
+                }
+                self.expression(element)?;
+            }
+            E::Index(base, index, site) => self.array_index(base, index, site, value.ty)?,
+            E::SliceIndex(base, index) => {
+                if self.slice_element(base.ty) != Some(value.ty) || !self.is_size(index.ty) {
+                    return Err(self.error("expected an immutable checked slice and a usize index"));
+                }
+                self.expression(base)?;
+                self.expression(index)?;
+            }
+            E::RawPtrIndex(..) => return Err(self.error("raw pointer indexing is unsupported")),
+            // The checker attaches loan metadata to slice-valued expressions.
+            E::Reference(inner, _)
+                if inner.ty == value.ty && self.slice_element(value.ty).is_some() =>
+            {
+                self.expression(inner)?;
             }
             E::Borrow(..)
             | E::BorrowTemp(..)
@@ -896,12 +958,8 @@ impl Closure<'_> {
             E::CallbackCall { .. } | E::FunctionPointer(_) | E::PointerSentinel(_) => {
                 return Err(self.error("raw pointers and foreign callbacks are unsupported"));
             }
-            E::Memory(..)
-            | E::Interior(..)
-            | E::HostOs(..)
-            | E::Net(..)
-            | E::TestExpect(..)
-            | E::OrderTest(..) => {
+            E::Memory(op, arguments) => self.sequence_operation(*op, arguments, value.ty)?,
+            E::Interior(..) | E::HostOs(..) | E::Net(..) | E::TestExpect(..) | E::OrderTest(..) => {
                 return Err(self.error("memory, interior mutability, I/O, test and ordering primitives are unsupported"));
             }
         }
