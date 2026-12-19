@@ -370,11 +370,24 @@ pub(super) fn check_expanded_collect(
                 if project.sources[other_file].module == source.module {
                     if !private
                         || other_file == file
-                        || crate::project::paired_unit_test(project, file, other_file)
+                        || crate::project::paired_private_access(project, file, other_file)
                     {
                         visible.insert(other.name.text.clone(), signatures[id].clone());
                     } else {
-                        forbidden.insert(other.name.text.clone(), (format!("function '{}' is not visible: file-private functions can only be called from their defining file or its paired _test.zeo unit test; move this test next to the declaration or expose a public API for integration tests", other.name.text), other_file, other.name.offset, "private function declared here".into()));
+                        let hint = if crate::project::is_law_sidecar(&source.path) {
+                            "move the law to the defining file or its paired _law.zeo file"
+                        } else {
+                            "file-private functions can only be called from their defining file or its paired _test.zeo unit test; move this test next to the declaration or expose a public API for integration tests"
+                        };
+                        forbidden.insert(
+                            other.name.text.clone(),
+                            (
+                                format!("function '{}' is not visible: {hint}", other.name.text),
+                                other_file,
+                                other.name.offset,
+                                "private function declared here".into(),
+                            ),
+                        );
                     }
                 }
                 for import in &source.unit.imports {

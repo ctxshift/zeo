@@ -73,7 +73,7 @@ pub(crate) fn lookup_declaration<'a>(
             } else {
                 declaration.visibility() != Visibility::Private
                     || other_file == file
-                    || crate::project::paired_unit_test(project, file, other_file)
+                    || crate::project::paired_private_access(project, file, other_file)
             };
             if visible {
                 candidates.push((other_file, declaration));
@@ -304,7 +304,7 @@ impl Types {
                                 d.name().text == name
                                     && (d.visibility() != Visibility::Private
                                         || other_file == file
-                                        || crate::project::paired_unit_test(
+                                        || crate::project::paired_private_access(
                                             project, file, other_file,
                                         ))
                             })

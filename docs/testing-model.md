@@ -23,7 +23,7 @@ module visibility still applies to other declarations in that module. Imports
 from other modules and packages still require `pub` exports. Missing pairs,
 duplicate candidate names, and duplicate qualified test names are errors with
 both relevant source locations when available. A test source cannot pair to a
-generated or dependency-owned source.
+generated or dependency-owned source, or to a verification-only `_law.zeo` file.
 
 `zeo test` discovers unit tests in distinct local source files beneath the
 package source root, excluding integration target modules. Test names

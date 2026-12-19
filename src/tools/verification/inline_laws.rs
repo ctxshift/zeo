@@ -13,27 +13,28 @@ pub(crate) fn export_inline_laws(
     options: Options<'_>,
     root_package: Option<&str>,
 ) -> Result<LawExport, Failure> {
-    let declarations: BTreeMap<_, _> = project
-        .sources
-        .iter()
-        .enumerate()
-        .filter(|(_, source)| {
-            root_package.is_none_or(|package| {
-                source
-                    .module
-                    .rsplit_once(':')
-                    .is_some_and(|(owner, _)| owner == package)
-            })
+    let sources = project.sources.iter().enumerate().filter(|(_, source)| {
+        root_package.is_none_or(|package| {
+            source
+                .module
+                .rsplit_once(':')
+                .is_some_and(|(owner, _)| owner == package)
         })
-        .flat_map(|(file, source)| {
-            source.unit.laws.iter().map(move |law| {
-                (
-                    Selector::new(logical_source(source), &law.name.text),
-                    (file, law),
+    });
+    let mut declarations = BTreeMap::new();
+    for (file, source) in sources {
+        for law in &source.unit.laws {
+            let selector = Selector::new(logical_source(source), &law.name.text);
+            if let Some((previous_file, previous)) = declarations.insert(selector, (file, law)) {
+                let diagnostic = crate::syntax::Diagnostic::new(
+                    law.name.offset,
+                    format!("duplicate law identity '{}'", law.name.text),
                 )
-            })
-        })
-        .collect();
+                .related(project.sources[previous_file].label(previous.name.offset, "first law"));
+                return Err(source.diagnostic(diagnostic));
+            }
+        }
+    }
     if declarations.is_empty() {
         return Err("no inline law declarations in the selected Zeo sources".into());
     }

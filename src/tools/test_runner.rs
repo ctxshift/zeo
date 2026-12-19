@@ -751,6 +751,7 @@ fn discover(
         .into_iter()
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|extension| extension == "zeo"))
+        .filter(|path| !crate::project::is_law_sidecar(path))
         .collect();
     paths.sort();
     let mut names = BTreeMap::new();
@@ -841,8 +842,16 @@ fn discover_units(
             .collect::<std::io::Result<Vec<_>>>()
             .map_err(|error| format!("{}: {error}", directory.display()))?;
         entries.sort_by_key(std::fs::DirEntry::path);
-        let filenames: std::collections::BTreeSet<_> =
-            entries.iter().map(std::fs::DirEntry::file_name).collect();
+        let filenames: std::collections::BTreeSet<_> = entries
+            .iter()
+            .filter(|entry| {
+                let path = entry.path();
+                path.extension().is_some_and(|extension| extension == "zeo")
+                    && crate::project::is_ordinary_source(&path, false)
+                    && path.is_file()
+            })
+            .map(std::fs::DirEntry::file_name)
+            .collect();
         for entry in entries {
             let path = entry.path();
             if path.is_dir() {
@@ -853,7 +862,9 @@ fn discover_units(
                 }
                 continue;
             }
-            if path.extension().is_none_or(|extension| extension != "zeo") {
+            if path.extension().is_none_or(|extension| extension != "zeo")
+                || crate::project::is_law_sidecar(&path)
+            {
                 continue;
             }
             let stem = path
@@ -862,7 +873,7 @@ fn discover_units(
                 .to_string_lossy();
             if let Some(pair) = stem.strip_suffix("_test") {
                 let expected = format!("{pair}.zeo");
-                if pair.ends_with("_test") || !filenames.contains(std::ffi::OsStr::new(&expected)) {
+                if !filenames.contains(std::ffi::OsStr::new(&expected)) {
                     return Err(format!(
                         "{}: unit-test sidecar needs paired implementation file {} in the same directory",
                         path.display(),
@@ -935,6 +946,7 @@ fn source_location(directory: &Path, source_root: &Path, module: &str) -> PathBu
                 .filter_map(Result::ok)
                 .map(|entry| entry.path())
                 .filter(|path| path.extension().is_some_and(|extension| extension == "zeo"))
+                .filter(|path| !crate::project::is_law_sidecar(path))
                 .collect();
             files.sort();
             files.into_iter().next()

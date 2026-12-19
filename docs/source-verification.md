@@ -1,7 +1,7 @@
 # Check Zeo source laws with Lean
 
 Zeo can export checked functions and their callees to Lean, then check proofs
-of inline laws, external laws, or function contracts. The shipped
+of inline and paired laws, external laws, or function contracts. The shipped
 [occupancy example](../examples/verified-occupancy/src/app/occupancy.zeo)
 records one arrival in an unsigned 8-bit occupancy counter. When the
 counter is below 255, the function must finish successfully and increase it
@@ -135,6 +135,30 @@ The [fixture controls](../verification/lean/tests/inline-laws/README.md) cover
 false properties, an empty domain, and checked failures in both predicates.
 Use `--laws` for external law files or `--contracts` for native function
 contracts. Each invocation checks the selected declaration form.
+
+## Move laws beside their implementation
+
+Put larger law suites in a sibling named `<stem>_law.zeo`. For example,
+`math_law.zeo` pairs with `math.zeo` when both files are in the same directory.
+The names must match exactly, including case on Windows. A paired law file
+can contain law declarations and imports. Its laws can call private functions
+in the paired implementation. Other files in the module retain ordinary
+module visibility, and imports from other modules or packages require
+`pub` declarations.
+
+Run the default `zeo verify` commands on the implementation file or package
+target. Use the exact on-disk filename for a standalone input and its
+sibling. A package target discovers paired files in its loaded root-package
+modules and reports any missing implementation there. Verification rejects
+two module names that resolve to the same source directory. Inline and paired
+laws are checked together once per declaration. Law names are unique within the
+declaring file, and the proof IDs use that file's logical identity. Renaming the pair changes the
+paired file's proof IDs. Re-export to obtain the new IDs.
+
+Ordinary compilation and test discovery skip paired files and their imports.
+`--laws` and `--contracts` continue to select external laws and native
+contracts respectively. See the [paired law fixture](../verification/lean/tests/paired-laws/README.md)
+for a checked example and a false-property control.
 
 ## Check native function contracts
 

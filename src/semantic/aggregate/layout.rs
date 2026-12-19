@@ -466,7 +466,7 @@ impl Types {
                     })?;
                 if (*owner != file
                     && field.visibility == Visibility::Private
-                    && !crate::project::paired_unit_test(project, file, *owner))
+                    && !crate::project::paired_private_access(project, file, *owner))
                     || (project.sources[*owner].module != project.sources[file].module
                         && field.visibility != Visibility::Public)
                 {

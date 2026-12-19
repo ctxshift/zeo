@@ -16,7 +16,7 @@ pub(crate) use loader::ParseCache;
 pub(crate) use snapshot::{Input, Snapshot};
 #[cfg(feature = "host")]
 pub(crate) use source::CBackends;
-pub(crate) use source::paired_unit_test;
 #[cfg(feature = "host")]
-pub(crate) use source::{Disk, SourceProvider, lexical_key};
+pub(crate) use source::{Disk, SourceProvider, is_ordinary_source, lexical_key};
 pub use source::{Project, Source, symbol, visible};
+pub(crate) use source::{is_law_sidecar, paired_private_access};

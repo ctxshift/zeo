@@ -335,6 +335,348 @@ fn inline_laws_check_symmetry_identity_and_reject_false_or_vacuous_claims() {
     }
 }
 
+const PAIRED_IMPLEMENTATION: &str =
+    include_str!("../verification/lean/tests/paired-laws/input.zeo");
+const PAIRED_LAW: &str = include_str!("../verification/lean/tests/paired-laws/input_law.zeo");
+const PAIRED_PACKAGE: &str = r#"
+manifest-version = 1
+[package]
+name = "paired-laws"
+version = "0.1.0"
+source-root = "src"
+[targets.app]
+kind = "executable"
+root-module = "app"
+"#;
+
+fn paired_law_fixture() -> Workspace {
+    let ws = Workspace::new("zeo-paired-laws");
+    ws.source(
+        &PAIRED_IMPLEMENTATION
+            .replace("\r\n", "\n")
+            .replace('\n', "\r\n"),
+    );
+    ws.write_file(
+        "input_law.zeo",
+        &PAIRED_LAW.replace("\r\n", "\n").replace('\n', "\r\n"),
+    );
+    let proofs =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("verification/lean/tests/paired-laws/proofs");
+    for proof in fs::read_dir(proofs).unwrap() {
+        let proof = proof.unwrap();
+        ws.write_file(
+            Path::new("proofs").join(proof.file_name()),
+            &fs::read_to_string(proof.path()).unwrap(),
+        );
+    }
+    ws
+}
+
+#[test]
+fn paired_laws_discover_and_validate_in_the_selected_module() {
+    let ws = Workspace::new("zeo-paired-law-package");
+    ws.write_file("package.toml", PAIRED_PACKAGE);
+    ws.write_file("src/app/input.zeo", PAIRED_IMPLEMENTATION);
+    ws.write_file(
+        "src/app/other.zeo",
+        "private fn enabled() -> bool { return false; }\n\
+         private fn hidden() -> bool { return true; }\n\
+         fn shared() -> bool { return true; }\n\
+         test \"ordinary\" {}",
+    );
+    ws.write_file(
+        "src/helpers/helpers.zeo",
+        "pub fn exposed() -> bool { return true; }\n\
+         fn internal() -> bool { return true; }",
+    );
+    // The same simple name is legal in two declaring files.
+    let paired =
+        "use helpers;\nlaw enabled_inline() ensures(enabled() && shared() && helpers.exposed());";
+    ws.write_file("src/app/input_law.zeo", paired);
+    let export = || {
+        let mut cmd = inline_verify(&ws, "export", "package.toml", "out");
+        cmd.env("PATH", "");
+        cmd
+    };
+    run(&mut export(), 0);
+    let exported = report(&ws, "out", "exported");
+    let laws = exported["inputs"]["laws"].as_array().unwrap();
+    assert_eq!(laws.len(), 2);
+    assert_ne!(laws[0]["id"], laws[1]["id"]);
+    for (law, file) in laws.iter().zip(["/input.zeo", "/input_law.zeo"]) {
+        assert_eq!(law["selector"]["declaration"], "enabled_inline");
+        assert!(law["selector"]["source"].as_str().unwrap().ends_with(file));
+    }
+    let enabled: Vec<_> = exported["inputs"]["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|func| func["selector"]["declaration"] == "enabled")
+        .collect();
+    assert_eq!(enabled.len(), 1);
+    assert!(
+        enabled[0]["selector"]["source"]
+            .as_str()
+            .unwrap()
+            .ends_with("/input.zeo")
+    );
+
+    for (text, message) in [
+        (
+            "law wrong_file() ensures(hidden());",
+            "function 'hidden' is not visible",
+        ),
+        (
+            "use helpers; law wrong_module() ensures(helpers.internal());",
+            "only public functions",
+        ),
+        (
+            "law repeat() ensures(true);\r\nlaw repeat() ensures(true);",
+            "duplicate law 'repeat'",
+        ),
+        (
+            "fn shared() -> bool { return false; }",
+            "may contain only laws and imports",
+        ),
+    ] {
+        ws.write_file("src/app/input_law.zeo", text);
+        let output = run(&mut export(), 1);
+        failed(&ws, "out", &output, message);
+        assert!(String::from_utf8_lossy(&output.stderr).contains("input_law.zeo:"));
+    }
+
+    ws.write_file("src/app/input_law.zeo", "use nonexistent; invalid syntax");
+    let ordinary = |args: &[&str]| {
+        let mut cmd = zeo_bin();
+        cmd.current_dir(&ws.0).env("PATH", "").args(args);
+        cmd
+    };
+    run(&mut ordinary(&["check", "package.toml"]), 0);
+    let listed = run(&mut ordinary(&["test", "--list", "package.toml"]), 0);
+    assert!(String::from_utf8_lossy(&listed.stdout).contains("ordinary"));
+    run(
+        &mut ordinary(&["emit-c", "package.toml", "-o", "ordinary-c"]),
+        0,
+    );
+    let units: Vec<_> = fs::read_dir(ws.join("ordinary-c"))
+        .unwrap()
+        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+    assert!(!units.is_empty());
+    assert!(units.iter().all(|c| !c.contains("input_law.zeo")
+        && !c.contains("$law_")
+        && !c.contains("nonexistent")));
+
+    let native_path = std::env::var_os("PATH").unwrap_or_default();
+    let lean_exe = format!("lean{}", std::env::consts::EXE_SUFFIX);
+    let native_path = std::env::join_paths(
+        std::env::split_paths(&native_path).filter(|dir| !dir.join(&lean_exe).is_file()),
+    )
+    .unwrap();
+    run(
+        ordinary(&["build", "package.toml", "-o", "ordinary.exe"]).env("PATH", native_path),
+        0,
+    );
+    run(&mut Command::new(ws.join("ordinary.exe")), 0);
+
+    ws.write_file("src/app/input_law.zeo", paired);
+    for (moved, expected) in [
+        ("src/app/orphan_law.zeo", "'orphan.zeo'"),
+        ("src/app/Input_law.zeo", "'Input.zeo'"),
+    ] {
+        // Move through a different basename for case-insensitive filesystems.
+        let original = ws.join("src/app/input_law.zeo");
+        let temporary = ws.join("src/app/swap");
+        fs::rename(&original, &temporary).unwrap();
+        fs::rename(&temporary, ws.join(moved)).unwrap();
+        let output = run(&mut export(), 1);
+        failed(&ws, "out", &output, expected);
+        assert!(String::from_utf8_lossy(&output.stderr).contains("same directory with exact case"));
+        fs::rename(ws.join(moved), &temporary).unwrap();
+        fs::rename(&temporary, &original).unwrap();
+    }
+    fs::rename(ws.join("src/app/input.zeo"), ws.join("src/app/moved.zeo")).unwrap();
+    let output = run(&mut export(), 1);
+    failed(&ws, "out", &output, "requires 'input.zeo'");
+    fs::rename(
+        ws.join("src/app/input_law.zeo"),
+        ws.join("src/app/moved_law.zeo"),
+    )
+    .unwrap();
+    run(&mut export(), 0);
+    let renamed = report(&ws, "out", "exported");
+    let renamed = renamed["inputs"]["laws"].as_array().unwrap();
+    assert_eq!(renamed.len(), 2);
+    for (before, after) in laws.iter().zip(renamed) {
+        assert_ne!(before["id"], after["id"]);
+        assert!(
+            after["selector"]["source"]
+                .as_str()
+                .unwrap()
+                .contains("/moved")
+        );
+    }
+}
+
+#[test]
+fn paired_laws_reject_standalone_case_mismatches() {
+    let ws = paired_law_fixture();
+    if ws.join("Input.zeo").is_file() {
+        let output = run(
+            inline_verify(&ws, "export", "Input.zeo", "out").env("PATH", ""),
+            1,
+        );
+        failed(&ws, "out", &output, "use the exact on-disk filename");
+    }
+    run(
+        inline_verify(&ws, "export", "input.zeo", "out").env("PATH", ""),
+        0,
+    );
+    assert_eq!(
+        report(&ws, "out", "exported")["inputs"]["laws"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    fs::rename(ws.join("input_law.zeo"), ws.join("temporary")).unwrap();
+    fs::rename(ws.join("temporary"), ws.join("Input_law.zeo")).unwrap();
+    let output = run(
+        inline_verify(&ws, "export", "input.zeo", "out").env("PATH", ""),
+        1,
+    );
+    failed(&ws, "out", &output, "same directory with exact case");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Input_law.zeo"));
+}
+
+#[test]
+fn paired_laws_reject_production_inputs_under_alternate_spellings() {
+    let ws = Workspace::new("zeo-paired-law-input-alias");
+    ws.write_file("demo.zeo", "fn main() -> i32 { return 0; }");
+    ws.write_file("demo_law.zeo", "fn main() -> i32 { return 37; }");
+    let cli = |args: &[&str]| {
+        let mut cmd = zeo_bin();
+        cmd.current_dir(&ws.0).args(args);
+        cmd
+    };
+    for input in ["demo_law.zeo", "demo_LAW.zeo", "DEMO_LAW.ZEO"] {
+        if !ws.join(input).is_file() {
+            continue;
+        }
+        for args in [
+            &["check", input][..],
+            &["emit-c", input, "-o", "side.c"],
+            &["build", input, "-o", "side.exe"],
+        ] {
+            let output = run(&mut cli(args), 1);
+            assert!(String::from_utf8_lossy(&output.stderr).contains("paired law file"));
+        }
+        assert!(!ws.join("side.c").exists());
+        assert!(!ws.join("side.exe").exists());
+    }
+    if ws.join("Demo.zeo").is_file() {
+        run(&mut cli(&["check", "Demo.zeo"]), 0);
+
+        // A cached ordinary file can become a paired law through a case-only rename.
+        ws.write_file("cached_LAW.zeo", "fn main() -> i32 { return 0; }");
+        run(
+            &mut cli(&["build", "cached_LAW.zeo", "-o", "cached.exe"]),
+            0,
+        );
+        fs::rename(ws.join("cached_LAW.zeo"), ws.join("temporary")).unwrap();
+        fs::rename(ws.join("temporary"), ws.join("cached_law.zeo")).unwrap();
+        let output = run(&mut cli(&["build", "cached_LAW.zeo", "-o", "side.exe"]), 1);
+        assert!(String::from_utf8_lossy(&output.stderr).contains("paired law file"));
+        assert!(!ws.join("side.exe").exists());
+    }
+}
+
+#[test]
+fn paired_laws_distinguish_module_names_by_resolved_directory() {
+    let ws = Workspace::new("zeo-paired-law-module-alias");
+    ws.write_file("package.toml", PAIRED_PACKAGE);
+    ws.write_file(
+        "src/app/main.zeo",
+        "use Lib; use lib; fn main() -> i32 { return 0; }",
+    );
+    ws.write_file(
+        "src/lib/library.zeo",
+        "private fn enabled() -> bool { return true; }",
+    );
+    ws.write_file(
+        "src/lib/library_law.zeo",
+        "law enabled() ensures(enabled());",
+    );
+    let mut export = inline_verify(&ws, "export", "package.toml", "out");
+    export.env("PATH", "");
+    if ws.join("src/Lib").is_dir() {
+        let output = run(&mut export, 1);
+        failed(&ws, "out", &output, "resolve to the same directory");
+    } else {
+        ws.write_file(
+            "src/Lib/library.zeo",
+            "private fn enabled() -> bool { return true; }",
+        );
+        ws.write_file(
+            "src/Lib/library_law.zeo",
+            "law enabled() ensures(enabled());",
+        );
+        run(&mut export, 0);
+        let result = report(&ws, "out", "exported");
+        let laws = result["inputs"]["laws"].as_array().unwrap();
+        assert_eq!(laws.len(), 2);
+        assert_ne!(laws[0]["id"], laws[1]["id"]);
+    }
+}
+
+#[test]
+fn paired_laws_are_not_unit_test_implementations() {
+    let ws = Workspace::new("zeo-paired-law-test-pair");
+    ws.write_file("package.toml", PAIRED_PACKAGE);
+    ws.write_file("src/app/input.zeo", PAIRED_IMPLEMENTATION);
+    ws.write_file("src/app/input_law_test.zeo", "test \"invalid pair\" {}");
+    for with_law in [false, true] {
+        if with_law {
+            ws.write_file("src/app/input_law.zeo", PAIRED_LAW);
+        }
+        for args in [
+            &["test", "package.toml", "--list"][..],
+            &["test", "package.toml"],
+        ] {
+            let output = run(zeo_bin().current_dir(&ws.0).args(args), 1);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains("unit-test sidecar needs paired implementation file"),
+                "{stderr}"
+            );
+            assert!(stderr.contains("input_law.zeo"), "{stderr}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn paired_laws_check_with_inline_laws_and_reject_a_false_paired_property() {
+    let ws = paired_law_fixture();
+    run(&mut inline_verify(&ws, "check", "input.zeo", "out"), 0);
+    let verified = report(&ws, "out", "verified");
+    assert_eq!(verified["inputs"]["laws"].as_array().unwrap().len(), 2);
+    assert_eq!(verified["theorem_axioms"].as_object().unwrap().len(), 4);
+
+    ws.write_file(
+        "input_law.zeo",
+        "law enabled_paired() ensures(!enabled());\r\n",
+    );
+    let output = run(&mut inline_verify(&ws, "check", "input.zeo", "out"), 1);
+    failed(&ws, "out", &output, "unresolved law property");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("input_law.zeo:") && error.contains("enabled_paired"));
+    if ws.join("Input.zeo").is_file() {
+        let output = run(&mut inline_verify(&ws, "check", "Input.zeo", "out"), 1);
+        failed(&ws, "out", &output, "use the exact on-disk filename");
+    }
+}
+
 fn native_contracts(ws: &Workspace, action: &str, output: &str) -> Command {
     let mut cmd = zeo_bin();
     cmd.current_dir(&ws.0)
@@ -1388,6 +1730,16 @@ fn main() {
             return;
         }
         match mode.as_str() {
+            "rename-law" => {
+                let law = control.parent().unwrap().join("input_law.zeo");
+                fs::rename(&law, law.with_file_name("moved_law.zeo")).unwrap();
+                let source = fs::read_to_string("Audit.lean").unwrap();
+                let rows: Vec<_> = source.lines().filter_map(|line| {
+                    let name = line.trim().strip_prefix("(`")?.split_once(',')?.0;
+                    Some(format!(r#"["{name}",[]]"#))
+                }).collect();
+                println!("ZEO_VERIFY_AUDIT [{}]", rows.join(","));
+            }
             "suggest-audit-error" => {
                 eprintln!("Audit.lean:1:1: error: zeo suggestion search exhausted");
                 process::exit(1);
@@ -1437,6 +1789,27 @@ fn mock_installation(ws: &Workspace) -> impl AsRef<Path> {
         0,
     );
     bin
+}
+
+#[test]
+fn paired_laws_recheck_standalone_discovery_before_publishing_success() {
+    let ws = paired_law_fixture();
+    let bin = mock_installation(&ws);
+    ws.write_file("tool/mode", "rename-law");
+    let output = run(
+        inline_verify(&ws, "check", "input.zeo", "out").env("PATH", bin.as_ref()),
+        1,
+    );
+    failed(&ws, "out", &output, "project inputs changed");
+    assert!(ws.join("moved_law.zeo").is_file());
+    run(
+        inline_verify(&ws, "export", "input.zeo", "out").env("PATH", ""),
+        0,
+    );
+    let current = report(&ws, "out", "exported");
+    let laws = current["inputs"]["laws"].as_array().unwrap();
+    assert_eq!(laws.len(), 1);
+    assert_eq!(laws[0]["selector"]["source"], "input.zeo");
 }
 
 #[test]

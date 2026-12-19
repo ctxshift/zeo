@@ -713,7 +713,7 @@ impl Expansion {
             }
             Visibility::Private => {
                 caller_file == impl_file
-                    || crate::project::paired_unit_test(&self.project, caller_file, impl_file)
+                    || crate::project::paired_private_access(&self.project, caller_file, impl_file)
             }
         }
     }

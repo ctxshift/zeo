@@ -1,0 +1,12 @@
+private fn enabled() -> bool {
+    return true;
+}
+
+law enabled_inline() ensures(enabled());
+
+fn main() -> i32 {
+    if enabled() {
+        return 0;
+    }
+    return 1;
+}

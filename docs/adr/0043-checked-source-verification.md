@@ -211,7 +211,14 @@ closure. The optional `requires` must return a Boolean for every input. A
 successful true precondition requires `ensures` to return true successfully.
 The checker also requires a witness admitted by `requires`. Proof terms remain
 separate Lean inputs. Only verification loads dependencies inferred from inline
-law references.
+law references. Default source verification also loads sibling `<stem>_law.zeo`
+files beside their exact-case `<stem>.zeo` implementations. A paired file
+contains laws and imports and can access its implementation's file-private
+declarations. Names outside the pair follow ordinary visibility. Include
+the declaring source in each law identity and revalidate paired file
+membership before publishing success. Require the on-disk filename for
+standalone source-law inputs. Reject distinct module names resolving to a
+single source directory in a source-law run.
 
 Use versioned TOML for an external law set. Each law has a unique identifier matching
 `[a-z][a-z0-9_]{0,63}`, a root selector, an ordered argument list and result

@@ -1,4 +1,4 @@
-use super::source::{Disk, SourceProvider, is_sidecar, stable_path};
+use super::source::{Disk, SourceProvider, is_law_sidecar, is_ordinary_source, stable_path};
 use super::{CBackends, Project, Source};
 use crate::syntax;
 use serde::{Deserialize, Serialize};
@@ -86,7 +86,7 @@ impl MissingModule {
         match provider.files(&self.directory) {
             Ok(files) => Ok(!files
                 .iter()
-                .any(|path| self.include_sidecars || !is_sidecar(path))),
+                .any(|path| is_ordinary_source(path, self.include_sidecars))),
             Err(error)
                 if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
             {
@@ -183,6 +183,19 @@ impl Project {
         settings: crate::comptime::config::Settings,
         kind: crate::config::ArtifactKind,
     ) -> Option<Self> {
+        if let Input::Source(path) = input
+            && !Disk.is_dir(path)
+            && is_law_sidecar(&Disk.resolve_standalone(path).ok()?)
+        {
+            return None;
+        }
+        if snapshot
+            .sources
+            .iter()
+            .any(|source| is_law_sidecar(&source.validation_path))
+        {
+            return None;
+        }
         for probe in &snapshot.missing_modules {
             if !probe.is_missing(&Disk).ok()? {
                 return None;
@@ -204,9 +217,7 @@ impl Project {
             }
             if proof.enumerate {
                 let mut actual = Disk.files(&proof.directory).ok()?;
-                if !proof.include_sidecars {
-                    actual.retain(|path| !is_sidecar(path));
-                }
+                actual.retain(|path| is_ordinary_source(path, proof.include_sidecars));
                 actual.sort();
                 if actual != proof.members {
                     return None;

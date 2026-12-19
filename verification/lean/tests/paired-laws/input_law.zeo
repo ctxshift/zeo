@@ -1,0 +1,1 @@
+law enabled_paired() ensures(enabled());

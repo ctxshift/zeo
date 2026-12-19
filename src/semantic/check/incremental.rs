@@ -213,7 +213,7 @@ impl Plan {
                 .filter(|&caller| {
                     invalid_files
                         .iter()
-                        .any(|&owner| crate::project::paired_unit_test(project, caller, owner))
+                        .any(|&owner| crate::project::paired_private_access(project, caller, owner))
                 })
                 .collect();
             invalid_files.extend(extra_paired);

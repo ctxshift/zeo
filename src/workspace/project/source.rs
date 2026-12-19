@@ -30,6 +30,9 @@ pub(crate) trait SourceProvider {
     fn read(&self, path: &Path) -> std::io::Result<String>;
     fn files(&self, directory: &Path) -> std::io::Result<Vec<PathBuf>>;
     fn is_dir(&self, path: &Path) -> bool;
+    fn resolve_standalone(&self, path: &Path) -> std::io::Result<PathBuf> {
+        Ok(path.to_owned())
+    }
 }
 
 #[cfg(feature = "host")]
@@ -53,6 +56,9 @@ impl SourceProvider for Disk {
     }
     fn is_dir(&self, path: &Path) -> bool {
         path.is_dir()
+    }
+    fn resolve_standalone(&self, path: &Path) -> std::io::Result<PathBuf> {
+        path.canonicalize()
     }
 }
 
@@ -315,6 +321,26 @@ pub(super) fn is_sidecar(path: &Path) -> bool {
         .is_some_and(|stem| stem.to_string_lossy().ends_with("_test"))
 }
 
+pub(crate) fn is_law_sidecar(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "zeo")
+        && path
+            .file_stem()
+            .is_some_and(|stem| stem.to_string_lossy().ends_with("_law"))
+}
+
+pub(super) fn law_implementation_name(path: &std::path::Path) -> Option<String> {
+    if !is_law_sidecar(path) {
+        return None;
+    }
+    let stem = path.file_stem()?.to_str()?.strip_suffix("_law")?;
+    Some(format!("{stem}.zeo"))
+}
+
+#[cfg(feature = "host")]
+pub(crate) fn is_ordinary_source(path: &Path, include_test_sources: bool) -> bool {
+    !is_law_sidecar(path) && (include_test_sources || !is_sidecar(path))
+}
+
 #[cfg(feature = "host")]
 pub(super) fn stable_path(path: &Path) -> Result<PathBuf, String> {
     std::path::absolute(path).map_err(|error| error.to_string())
@@ -339,27 +365,29 @@ pub fn visible(
             && source.module == target.module
             && (visibility != syntax::Visibility::Private
                 || caller == owner
-                || paired_unit_test(project, caller, owner))
+                || paired_private_access(project, caller, owner))
     }
 }
 
-pub(crate) fn paired_unit_test(project: &Project, caller: usize, owner: usize) -> bool {
+pub(crate) fn paired_private_access(project: &Project, caller: usize, owner: usize) -> bool {
     let test = &project.sources[caller];
     let implementation = &project.sources[owner];
-    test.module == implementation.module
-        && test.path.parent() == implementation.path.parent()
-        && test
-            .path
+    if test.module != implementation.module || test.path.parent() != implementation.path.parent() {
+        return false;
+    }
+    let expected = if is_law_sidecar(&test.path) {
+        law_implementation_name(&test.path)
+    } else {
+        test.path
             .file_stem()
             .and_then(|stem| stem.to_str())
             .and_then(|stem| stem.strip_suffix("_test"))
             .filter(|stem| !stem.is_empty() && !stem.ends_with("_test"))
-            .is_some_and(|stem| {
-                implementation
-                    .path
-                    .file_name()
-                    .is_some_and(|name| name == std::ffi::OsStr::new(&format!("{stem}.zeo")))
-            })
+            .map(|stem| format!("{stem}.zeo"))
+    };
+    expected.is_some_and(|expected| {
+        implementation.path.file_name() == Some(std::ffi::OsStr::new(&expected))
+    })
 }
 
 #[cfg(feature = "host")]

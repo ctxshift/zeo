@@ -27,7 +27,7 @@ zeo verify check INPUT --contracts [--total] --proofs DIR -o OUT [OPTIONS]
 
 Export the checked model and law statements without Lean, check proofs with
 pinned Lean, or search for candidate proof terms. OUT is a dedicated directory.
-Export and check discover inline Zeo laws by default.
+Export and check discover inline and paired Zeo laws by default.
 Options: --target NAME, --profile NAME, --runtime-checks on|off,
 --native-target ARCH-OS, --platform PLATFORM, --locked, --package-cache DIR,
 --comptime-input NAME=FILE, --comptime-steps N, --comptime-memory N, --comptime-ms N,
@@ -305,7 +305,7 @@ struct PackageIdentity {
 }
 
 impl SourceRequest<'_> {
-    fn capture(&self, inline_laws: bool) -> Result<(project::Project, ProjectIdentity), Failure> {
+    fn capture(&self, source_laws: bool) -> Result<(project::Project, ProjectIdentity), Failure> {
         let graph = self
             .manifest
             .map(|manifest| {
@@ -335,7 +335,7 @@ impl SourceRequest<'_> {
             None => project::Input::Source(self.path),
         };
         let mut project =
-            project::Project::load_verification_input(input, self.settings.clone(), inline_laws)?;
+            project::Project::load_verification_input(input, self.settings.clone(), source_laws)?;
         project.kind = self.kind;
         let snapshot = project.snapshot()?;
         let identity = ProjectIdentity {
@@ -363,8 +363,8 @@ impl SourceRequest<'_> {
         Ok((project, identity))
     }
 
-    fn revalidate(&self, expected: &ProjectIdentity, inline_laws: bool) -> Result<(), Failure> {
-        let (_, current) = self.capture(inline_laws).map_err(|failure| {
+    fn revalidate(&self, expected: &ProjectIdentity, source_laws: bool) -> Result<(), Failure> {
+        let (_, current) = self.capture(source_laws).map_err(|failure| {
             let mut changed = Failure::from("project inputs changed during verification; retry");
             changed.append(failure);
             changed
@@ -592,8 +592,8 @@ impl Verification {
         let executable =
             std::env::current_exe().map_err(|error| format!("Zeo build identity: {error}"))?;
         let compiler_digest = fingerprint::file(&executable)?;
-        let inline_laws = self.laws.is_none() && !self.contracts;
-        let (project, project_identity) = request.capture(inline_laws)?;
+        let source_laws = self.laws.is_none() && !self.contracts;
+        let (project, project_identity) = request.capture(source_laws)?;
         let law_input = self
             .laws
             .as_ref()
@@ -846,7 +846,7 @@ impl Verification {
         {
             return Err("law set changed during verification; retry".into());
         }
-        request.revalidate(&project_identity, inline_laws)?;
+        request.revalidate(&project_identity, source_laws)?;
         if let Some(c) = &c_validation {
             c.revalidate(self.c_input.as_deref())?;
         }
