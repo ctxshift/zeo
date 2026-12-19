@@ -1,0 +1,32 @@
+schema = 1
+
+[[law]]
+id = "clamp"
+source = "algorithms.zeo"
+function = "clamp"
+parameters = [{ name = "value", type = "i32" }, { name = "lower", type = "i32" }, { name = "upper", type = "i32" }]
+result = "i32"
+mode = "total"
+requires = "toInt lower ≤ toInt upper"
+# The generated function in the last conjunct is the same checked clamp, reapplied.
+ensures = """
+toInt result = min (toInt upper) (max (toInt lower) (toInt value)) ∧
+toInt lower ≤ toInt result ∧ toInt result ≤ toInt upper ∧
+ZeoGenerated.fn_616c676f726974686d732e7a656f_636c616d70_ result lower upper = .ok result
+"""
+
+[[law]]
+id = "average"
+source = "algorithms.zeo"
+function = "average"
+parameters = [{ name = "left", type = "u32" }, { name = "right", type = "u32" }]
+result = "u32"
+mode = "total"
+requires = "True"
+# The generated function in the last conjunct is the same checked average with swapped inputs.
+ensures = """
+toInt result = (toInt left + toInt right) / 2 ∧
+min (toInt left) (toInt right) ≤ toInt result ∧
+toInt result ≤ max (toInt left) (toInt right) ∧
+ZeoGenerated.fn_616c676f726974686d732e7a656f_61766572616765_ right left = .ok result
+"""

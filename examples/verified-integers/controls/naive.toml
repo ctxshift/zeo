@@ -1,0 +1,11 @@
+schema = 1
+
+[[law]]
+id = "naive"
+source = "naive.zeo"
+function = "naive_average"
+parameters = [{ name = "left", type = "u32" }, { name = "right", type = "u32" }]
+result = "u32"
+mode = "conditional"
+requires = "True"
+ensures = "toInt result = (toInt left + toInt right) / 2"

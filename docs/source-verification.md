@@ -104,6 +104,14 @@ Each check exits 1, diagnoses an error in `Proofs.lean`, and writes a
 the propositions are false. In general, a failed proof means Lean could not
 check the supplied proof and may require a proof repair.
 
+## Verify signed clamp and unsigned average
+
+The [verified integer examples](../examples/verified-integers/README.md) add
+total laws for signed clamp and overflow-safe unsigned average. Their driver
+also checks how a conditional law admits the overflowing naive average and
+how the verifier rejects that total law, a wrong clamp boundary and an empty
+precondition.
+
 ## Review a verification change
 
 - **Law.** Check the root and signature, the input domain in `requires`, and

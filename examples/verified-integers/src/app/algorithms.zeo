@@ -1,0 +1,66 @@
+pub fn clamp(value: i32, lower: i32, upper: i32) -> i32 {
+    if value < lower {
+        return lower;
+    }
+    if value > upper {
+        return upper;
+    }
+    return value;
+}
+
+fn average_ordered(lower: u32, upper: u32) -> u32 {
+    return lower + (upper - lower) / 2;
+}
+
+pub fn average(left: u32, right: u32) -> u32 {
+    if left <= right {
+        return average_ordered(left, right);
+    }
+    return average_ordered(right, left);
+}
+
+fn main() -> i32 {
+    if clamp(2147483647, -10, 5) == 5 && average(4294967295, 4294967295) == 4294967295 {
+        return 0;
+    }
+    return 1;
+}
+
+test "clamp handles signed extremes and both bounds" {
+    if clamp(-2147483648, -10, 5) != -10 || clamp(2147483647, -10, 5) != 5 {
+        return Result.Err(1);
+    }
+    if clamp(-10, -10, 5) != -10 || clamp(5, -10, 5) != 5 || clamp(0, -10, 5) != 0 {
+        return Result.Err(2);
+    }
+    if clamp(2147483647, -2147483648, 2147483647) != 2147483647 {
+        return Result.Err(3);
+    }
+}
+
+test "clamp handles a single-point interval and is idempotent" {
+    if clamp(-2147483648, -3, -3) != -3 || clamp(2147483647, -3, -3) != -3 {
+        return Result.Err(1);
+    }
+    if clamp(clamp(6, -10, 5), -10, 5) != 5 {
+        return Result.Err(2);
+    }
+}
+
+test "average handles extremes without overflowing" {
+    if average(0, 0) != 0 || average(4294967295, 4294967295) != 4294967295 {
+        return Result.Err(1);
+    }
+    if average(0, 4294967295) != 2147483647 || average(4294967295, 0) != 2147483647 {
+        return Result.Err(2);
+    }
+}
+
+test "average rounds down and is symmetric" {
+    if average(4294967295, 4294967294) != 4294967294 || average(4294967294, 4294967295) != 4294967294 {
+        return Result.Err(1);
+    }
+    if average(2, 4) != 3 || average(1, 4) != 2 {
+        return Result.Err(2);
+    }
+}
