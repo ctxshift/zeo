@@ -4,6 +4,8 @@ mod closure;
 mod contracts;
 mod emit;
 mod equivalence;
+#[cfg(feature = "host")]
+mod inline_laws;
 mod integer;
 mod laws;
 mod lift;
@@ -16,6 +18,8 @@ pub use crate::{check::Program, diagnostics::Failure, project::Project};
 #[cfg(feature = "host")]
 pub(crate) use contracts::{Obligation as ContractObligation, export_contracts};
 pub(crate) use equivalence::{Covered, Equivalence, Uncovered};
+#[cfg(feature = "host")]
+pub(crate) use inline_laws::export_inline_laws;
 pub use laws::{LawEntry, LawExport, LawMode, Laws, ProofExport, ProofInput, export_laws};
 pub(crate) use laws::{PROOF_HEADER, ProofTarget};
 

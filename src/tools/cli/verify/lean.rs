@@ -344,11 +344,16 @@ impl Checker {
     ) -> Result<(Audit, Audit), Failure> {
         let artifacts = self.prepare(export)?;
         let (source, expected) = audit(export.proof_targets(), "Proofs", "Obligations");
-        if export.contracts.is_empty() {
+        if export.contracts.is_empty()
+            && !export
+                .laws()
+                .iter()
+                .any(crate::verification::LawEntry::is_inline)
+        {
             self.compile("Proofs", &proofs.lean)?;
         } else {
             self.compile_module("Proofs", &proofs.lean, &["--json"])
-                .map_err(|error| contract_proof_failure(&error, export, proofs, project))?;
+                .map_err(|error| source_proof_failure(&error, export, proofs, project))?;
         }
         let theorem_axioms =
             self.audit_proofs(artifacts.clone(), "Proofs", "Audit", &source, &expected)?;
@@ -618,7 +623,7 @@ struct LeanMessage {
     data: String,
 }
 
-fn contract_proof_failure(
+fn source_proof_failure(
     error: &str,
     export: &LawExport,
     proofs: &ProofExport,
@@ -626,6 +631,7 @@ fn contract_proof_failure(
 ) -> Failure {
     let mut rendered = String::new();
     let mut unresolved = BTreeSet::new();
+    let mut unresolved_laws = BTreeSet::new();
     let lines: Vec<_> = proofs.lean.lines().collect();
     for line in error.lines() {
         let Ok(message) = serde_json::from_str::<LeanMessage>(line) else {
@@ -650,19 +656,38 @@ fn contract_proof_failure(
         } else {
             ""
         };
-        for (index, contract) in export.contracts.iter().enumerate() {
-            let target = contract.target();
-            if message.file_name == target.filename
+        let matches = |target: &crate::verification::ProofTarget<'_>| {
+            message.file_name == target.filename
                 || generated_line.starts_with(&format!("theorem {} ", target.theorem))
                 || generated_line.starts_with(&format!("  zeo_law_term% \"{}\" ", target.filename))
-            {
+        };
+        for (index, contract) in export.contracts.iter().enumerate() {
+            if matches(&contract.target()) {
                 unresolved.insert(index);
+            }
+        }
+        for (index, law) in export
+            .laws()
+            .iter()
+            .enumerate()
+            .filter(|(_, law)| law.is_inline())
+        {
+            for target in law.proof_targets().filter(matches) {
+                unresolved_laws.insert((index, target.filename));
             }
         }
     }
     let mut failure = Failure::from(rendered.trim_end().to_owned());
     for index in unresolved {
         failure.append(export.contracts[index].diagnostic(project));
+    }
+    for (index, filename) in unresolved_laws {
+        let detail = if filename.ends_with(".witness.lean") {
+            "unresolved input witness"
+        } else {
+            "unresolved law property"
+        };
+        failure.append(export.laws()[index].proof_failure(Some(project), &filename, detail));
     }
     failure
 }

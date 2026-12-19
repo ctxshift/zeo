@@ -1,0 +1,5 @@
+law empty_domain() requires(false) ensures(false);
+
+fn main() -> i32 {
+    return 0;
+}

@@ -1,0 +1,5 @@
+private struct Agreement {
+    holds: bool,
+}
+
+law agreement() ensures(Agreement { holds: true }.holds);

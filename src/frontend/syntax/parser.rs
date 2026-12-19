@@ -2,7 +2,8 @@ use super::lexer::{decode_string, is_identifier};
 use super::{
     Arm, AssociatedConstant, AssociatedType, Block, CImport, ContractClause, CppExceptionMapping,
     CppImport, CppMemberSelection, CppSelection, CppSignature, Diagnostic, Expression, Function,
-    GenericParameter, PatternBindings, Result, Statement, Token, TypeExpr, TypeKind, Visibility,
+    GenericParameter, LawDeclaration, PatternBindings, Result, Statement, Token, TypeExpr,
+    TypeKind, Visibility,
 };
 
 pub(super) struct Parser {
@@ -592,6 +593,55 @@ impl Parser {
         Ok(AssociatedConstant { name, ty, value })
     }
 
+    pub(super) fn law(&mut self) -> Result<LawDeclaration> {
+        let start = self.expect("law")?.offset;
+        let name = self.name()?;
+        let parameters = self.parameters()?;
+        let requires = if self.at("requires") {
+            let keyword = self.take();
+            Some(self.predicate_clause(keyword, Self::expression_allow_struct)?)
+        } else {
+            None
+        };
+        let keyword = self.expect("ensures")?;
+        let ensures = self.predicate_clause(keyword, Self::expression_allow_struct)?;
+        let end = self.expect(";")?.end;
+        Ok(LawDeclaration {
+            name,
+            parameters,
+            requires,
+            ensures,
+            start,
+            end,
+        })
+    }
+
+    fn parameters(&mut self) -> Result<Vec<(Token, TypeExpr)>> {
+        self.expect("(")?;
+        let mut parameters = Vec::new();
+        while !self.at(")") {
+            let name = self.name()?;
+            self.expect(":")?;
+            parameters.push((name, self.type_expr()?));
+            if !self.comma()? {
+                break;
+            }
+        }
+        self.expect(")")?;
+        Ok(parameters)
+    }
+
+    fn predicate_clause(
+        &mut self,
+        keyword: Token,
+        expression: fn(&mut Self) -> Result<Expression>,
+    ) -> Result<ContractClause> {
+        self.expect("(")?;
+        let predicate = expression(self)?;
+        self.expect(")")?;
+        Ok(ContractClause { keyword, predicate })
+    }
+
     pub(super) fn function(
         &mut self,
         visibility: Visibility,
@@ -631,17 +681,7 @@ impl Parser {
                 "async interface requirements and foreign imports are not supported",
             ));
         }
-        self.expect("(")?;
-        let mut parameters = Vec::new();
-        while !self.at(")") {
-            let name = self.name()?;
-            self.expect(":")?;
-            parameters.push((name, self.type_expr()?));
-            if !self.comma()? {
-                break;
-            }
-        }
-        self.expect(")")?;
+        let parameters = self.parameters()?;
         self.expect("->")?;
         let result = self.type_expr()?;
         let mut outlives = Vec::new();
@@ -682,10 +722,7 @@ impl Parser {
                 )
                 .end(keyword.end));
             }
-            self.expect("(")?;
-            let predicate = self.expression_no_struct()?;
-            self.expect(")")?;
-            contracts.push(ContractClause { keyword, predicate });
+            contracts.push(self.predicate_clause(keyword, Self::expression_no_struct)?);
         }
         let signature_only = requirement && self.at(";");
         let generator = if generated {

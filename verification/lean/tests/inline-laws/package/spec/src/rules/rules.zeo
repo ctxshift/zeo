@@ -1,0 +1,5 @@
+pub fn proof_helper(value: u8) -> u8 {
+    return value;
+}
+
+law dependency_law() ensures(unresolved_proof_reference());

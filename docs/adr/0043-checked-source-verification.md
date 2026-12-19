@@ -204,7 +204,16 @@ backend-specific traps are outside the theorem statement.
 
 ## Laws and proofs
 
-Use versioned TOML for the law set. Each law has a unique identifier matching
+An [inline law](../source-verification.md#check-inline-laws) declares universally
+quantified parameters and checked Zeo predicates in one source file. Verification
+resolves those predicates in the file's normal scope and exports their call
+closure. The optional `requires` must return a Boolean for every input. A
+successful true precondition requires `ensures` to return true successfully.
+The checker also requires a witness admitted by `requires`. Proof terms remain
+separate Lean inputs. Only verification loads dependencies inferred from inline
+law references.
+
+Use versioned TOML for an external law set. Each law has a unique identifier matching
 `[a-z][a-z0-9_]{0,63}`, a root selector, an ordered argument list and result
 type, an explicit mode, and separate Lean `Prop` terms for `requires` and
 `ensures`. The following law selects `bump` in `safe_inc.zeo`.

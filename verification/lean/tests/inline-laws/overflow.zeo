@@ -1,0 +1,9 @@
+private fn increment(x: u8) -> u8 {
+    return x + 1;
+}
+
+law both_calls_fail() ensures(increment(255) == increment(255));
+
+fn main() -> i32 {
+    return 0;
+}

@@ -1,0 +1,5 @@
+law false_property() ensures(false);
+
+fn main() -> i32 {
+    return 0;
+}

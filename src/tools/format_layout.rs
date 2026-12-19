@@ -369,6 +369,9 @@ fn inline_space(
     if before == "{" && current == "}" {
         return false;
     }
+    if before == ")" && matches!(current, "requires" | "ensures") {
+        return true;
+    }
     if current == "(" {
         return matches!(
             before,

@@ -113,6 +113,228 @@ fn failed(ws: &Workspace, directory: &str, output: &Output, message: &str) {
 const NATIVE_CONTRACTS: &str =
     include_str!("../verification/lean/tests/native-contracts/input.zeo");
 
+fn inline_fixtures() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("verification/lean/tests/inline-laws")
+}
+
+fn inline_verify(ws: &Workspace, action: &str, input: &str, output: &str) -> Command {
+    let mut cmd = zeo_bin();
+    cmd.current_dir(&ws.0)
+        .env_remove("ZEO_VERIFY_TIMEOUT_MS")
+        .args(["verify", action, input, "-o", output]);
+    if action == "check" {
+        cmd.args(["--proofs", "proofs"]);
+    }
+    cmd
+}
+
+#[test]
+fn inline_laws_discover_deterministically_and_keep_law_dependencies_out_of_builds() {
+    let ws = Workspace::new("zeo-inline-law-package");
+    for file in [
+        "app/package.toml",
+        "app/src/app/main.zeo",
+        "app/src/app/second.zeo",
+        "spec/package.toml",
+        "spec/src/rules/rules.zeo",
+    ] {
+        ws.write_file(
+            file,
+            &fs::read_to_string(inline_fixtures().join("package").join(file)).unwrap(),
+        );
+    }
+    run(
+        zeo_bin()
+            .current_dir(&ws.0)
+            .env("PATH", "")
+            .args(["lock", "app/package.toml"]),
+        0,
+    );
+    for output in ["first", "second"] {
+        run(
+            inline_verify(&ws, "export", "app/package.toml", output).env("PATH", ""),
+            0,
+        );
+    }
+    let manifest = report(&ws, "first", "exported");
+    assert_eq!(
+        manifest["inputs"]["laws"],
+        report(&ws, "second", "exported")["inputs"]["laws"]
+    );
+    let laws = manifest["inputs"]["laws"].as_array().unwrap();
+    assert_eq!(laws.len(), 2);
+    assert_ne!(laws[0]["id"], laws[1]["id"]);
+    assert!(
+        laws.iter()
+            .all(|law| law["selector"]["declaration"] == "agreement")
+    );
+    for artifact in ["Model.lean", "Obligations.lean"] {
+        assert_eq!(
+            fs::read(ws.join("first").join(artifact)).unwrap(),
+            fs::read(ws.join("second").join(artifact)).unwrap()
+        );
+    }
+    assert!(
+        manifest["inputs"]["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["selector"]["declaration"] == "proof_helper")
+    );
+
+    ws.write_file(
+        "spec/src/rules/rules.zeo",
+        "pub fn proof_helper(value: u8) -> u8 { return true; }",
+    );
+    let dependency_failure = run(
+        inline_verify(&ws, "export", "app/package.toml", "changed").env("PATH", ""),
+        1,
+    );
+    failed(&ws, "changed", &dependency_failure, "rules.zeo");
+    run(
+        zeo_bin()
+            .current_dir(&ws.0)
+            .env("PATH", "")
+            .args(["check", "app/package.toml"]),
+        0,
+    );
+    run(
+        zeo_bin().current_dir(&ws.0).env("PATH", "").args([
+            "emit-c",
+            "app/package.toml",
+            "-o",
+            "ordinary-c",
+        ]),
+        0,
+    );
+    let units: Vec<_> = fs::read_dir(ws.join("ordinary-c"))
+        .unwrap()
+        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+    assert!(!units.is_empty());
+    assert!(
+        units.iter().all(|c| !c.contains("rules.zeo")
+            && !c.contains("proof_helper")
+            && !c.contains("$law_"))
+    );
+    run(
+        zeo_bin()
+            .current_dir(&ws.0)
+            .args(["build", "app/package.toml", "-o", "ordinary.exe"]),
+        0,
+    );
+    run(&mut Command::new(ws.join("ordinary.exe")), 0);
+}
+
+#[test]
+fn inline_laws_format_and_report_source_errors() {
+    let ws = Workspace::new("zeo-inline-law-diagnostics");
+    ws.source("law law(x:bool)requires(x)ensures(x);\r\nfn main()->i32{return 0;}\r\n");
+    let fmt = || {
+        let mut cmd = zeo_bin();
+        cmd.current_dir(&ws.0).args(["fmt", "input.zeo"]);
+        cmd
+    };
+    run(fmt().arg("--check"), 1);
+    run(&mut fmt(), 0);
+    let formatted = fs::read_to_string(ws.join("input.zeo")).unwrap();
+    assert!(
+        formatted.starts_with("law law(x: bool) requires(x) ensures(x);\r\n"),
+        "{formatted:?}"
+    );
+    run(fmt().arg("--check"), 0);
+    assert_eq!(fs::read_to_string(ws.join("input.zeo")).unwrap(), formatted);
+
+    for (source, message) in [
+        ("law missing(x: bool) requires(x);", "expected 'ensures'"),
+        (
+            "law again() ensures(true);\nlaw again() ensures(true);",
+            "duplicate law 'again'",
+        ),
+        ("law bad() ensures(123);", "bool"),
+        (
+            "use helpers; law bad() ensures(helpers.hidden());",
+            "hidden",
+        ),
+    ] {
+        ws.source(&format!("{source}\nfn main() -> i32 {{ return 0; }}"));
+        ws.write_file(
+            "helpers/helper.zeo",
+            "private fn hidden() -> bool { return true; }",
+        );
+        let output = run(
+            inline_verify(&ws, "export", "input.zeo", "rejected").env("PATH", ""),
+            1,
+        );
+        failed(&ws, "rejected", &output, message);
+        assert!(String::from_utf8_lossy(&output.stderr).contains("input.zeo:"));
+    }
+
+    ws.source(&fs::read_to_string(inline_fixtures().join("effect.zeo")).unwrap());
+    let output = run(
+        inline_verify(&ws, "export", "input.zeo", "effect").env("PATH", ""),
+        1,
+    );
+    failed(&ws, "effect", &output, "static storage is unsupported");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("input.zeo:3:"));
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn inline_laws_check_symmetry_identity_and_reject_false_or_vacuous_claims() {
+    let ws = Workspace::new("zeo-inline-law-lean");
+    let fixtures = inline_fixtures();
+    for path in fs::read_dir(fixtures.join("proofs")).unwrap() {
+        let path = path.unwrap();
+        ws.write_file(
+            Path::new("proofs").join(path.file_name()),
+            &fs::read_to_string(path.path()).unwrap(),
+        );
+    }
+    for file in [
+        "input.zeo",
+        "false.zeo",
+        "empty.zeo",
+        "overflow.zeo",
+        "partial_domain.zeo",
+    ] {
+        let source = fs::read_to_string(fixtures.join(file)).unwrap();
+        ws.write_file(file, &source.replace("\r\n", "\n").replace('\n', "\r\n"));
+    }
+    run(&mut inline_verify(&ws, "check", "input.zeo", "passed"), 0);
+    let verified = report(&ws, "passed", "verified");
+    assert_eq!(verified["theorem_axioms"].as_object().unwrap().len(), 4);
+    for (file, name, message) in [
+        ("false.zeo", "false_property", "unresolved law property"),
+        ("empty.zeo", "empty_domain", "unresolved input witness"),
+        ("overflow.zeo", "both_calls_fail", "unresolved law property"),
+        (
+            "partial_domain.zeo",
+            "partial_domain",
+            "unresolved law property",
+        ),
+    ] {
+        let output = run(&mut inline_verify(&ws, "check", file, name), 1);
+        failed(&ws, name, &output, message);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("{file}:")) && stderr.contains(name),
+            "{stderr}"
+        );
+        assert_eq!(
+            stderr.contains("unresolved input witness"),
+            file == "empty.zeo"
+        );
+        assert_eq!(
+            stderr.contains("unresolved law property"),
+            file != "empty.zeo"
+        );
+        if file == "partial_domain.zeo" {
+            assert!(stderr.contains("partial_domain.zeo:5:5:"), "{stderr}");
+        }
+    }
+}
+
 fn native_contracts(ws: &Workspace, action: &str, output: &str) -> Command {
     let mut cmd = zeo_bin();
     cmd.current_dir(&ws.0)

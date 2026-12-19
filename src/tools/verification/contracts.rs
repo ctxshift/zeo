@@ -271,13 +271,13 @@ pub(crate) fn export_contracts(
     })
 }
 
-struct Signature {
+pub(super) struct Signature {
     binders: String,
-    arguments: String,
+    pub(super) arguments: String,
 }
 
 impl Signature {
-    fn new(function: &FunctionEntry) -> Self {
+    pub(super) fn new(function: &FunctionEntry) -> Self {
         let mut binders = String::new();
         let mut arguments = String::new();
         for (index, parameter) in function.parameters.iter().enumerate() {
@@ -287,7 +287,7 @@ impl Signature {
         Self { binders, arguments }
     }
 
-    fn quantify(&self, quantifier: &str, body: &str) -> String {
+    pub(super) fn quantify(&self, quantifier: &str, body: &str) -> String {
         if self.binders.is_empty() {
             body.into()
         } else {

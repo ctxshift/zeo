@@ -114,6 +114,13 @@ pub struct Project {
 }
 
 impl Source {
+    #[cfg(feature = "host")]
+    pub(super) fn is_law_offset(&self, byte: usize) -> bool {
+        let laws = &self.unit.laws;
+        let next = laws.partition_point(|law| law.end <= byte);
+        laws.get(next).is_some_and(|law| law.start <= byte)
+    }
+
     pub fn diagnostic(&self, error: Diagnostic) -> Failure {
         let mut failure = Failure::source(error, &self.path, &self.text);
         if !self.import_labels.is_empty() {
@@ -398,14 +405,12 @@ pub(super) fn library_intrinsic_namespace(
 #[cfg(feature = "host")]
 pub(super) fn package_namespace_imports(
     source: &Source,
-    graph: Option<&crate::packages::Graph>,
+    loader: &super::loader::Loader<'_>,
     package: &str,
-    provider: &dyn SourceProvider,
-    include_sidecars: bool,
     module_statics: &BTreeSet<String>,
     missing_modules: &mut BTreeSet<super::snapshot::MissingModule>,
 ) -> Vec<syntax::Import> {
-    let Some(graph) = graph else {
+    let Some(graph) = loader.graph else {
         return Vec::new();
     };
     let namespaces: Vec<_> = source
@@ -423,6 +428,7 @@ pub(super) fn package_namespace_imports(
         return Vec::new();
     };
     let local_values = super::local_value_paths::local_value_offsets(source, module_statics);
+    let include_laws = loader.includes_laws(package);
     let mut imports = BTreeMap::new();
     for (namespace, dependency_id) in namespaces {
         let dependency = &graph.packages[dependency_id];
@@ -433,6 +439,7 @@ pub(super) fn package_namespace_imports(
             if token.text != namespace.alias.text
                 || (index > 0 && matches!(tokens[index - 1].text.as_str(), "." | "use"))
                 || local_values.contains(&token.offset)
+                || (!include_laws && source.is_law_offset(token.offset))
             {
                 continue;
             }
@@ -470,9 +477,9 @@ pub(super) fn package_namespace_imports(
                 }
                 let probe = super::snapshot::MissingModule {
                     directory: source_root.join(module.replace('.', "/")),
-                    include_sidecars: include_sidecars && dependency_id == graph.root,
+                    include_sidecars: loader.include_sidecars && dependency_id == graph.root,
                 };
-                if matches!(probe.is_missing(provider), Ok(false)) {
+                if matches!(probe.is_missing(loader.provider), Ok(false)) {
                     Some((module, length))
                 } else {
                     missing_modules.insert(probe);

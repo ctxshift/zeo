@@ -1,7 +1,7 @@
 # Check Zeo source laws with Lean
 
-Zeo can export a selected checked function and its callees to Lean, then check
-a proof of a separately written law. The shipped
+Zeo can export checked functions and their callees to Lean, then check proofs
+of inline laws, external laws, or function contracts. The shipped
 [occupancy example](../examples/verified-occupancy/src/app/occupancy.zeo)
 records one arrival in an unsigned 8-bit occupancy counter. When the
 counter is below 255, the function must finish successfully and increase it
@@ -84,6 +84,57 @@ source file, so `occupancy.zeo` is its logical source identity in the
    property proof and precondition witness, and audits the Lean environment.
    Expect exit 0, a `verified:` summary, and `state: "verified"` in
    `target/occupancy-verified/report.json`.
+
+## Check inline laws
+
+Declare a named property in the same source file as its implementation.
+For example, the [safe average fixture](../verification/lean/tests/inline-laws/input.zeo)
+checks symmetry across all `u32` pairs and identity when the arguments are equal.
+
+```zeo
+law average_symmetry(left: u32, right: u32) ensures(average(left, right) == average(right, left));
+
+law average_identity(left: u32, right: u32) requires(left == right) ensures(average(left, right) == left);
+```
+
+The verifier quantifies over the typed parameters. The optional `requires`
+must evaluate successfully on every input. An omitted `requires` admits every
+input. For each admitted input, `ensures` must successfully evaluate to `true`.
+Arithmetic, argument evaluation, and short circuiting follow the checked Zeo
+model. A failure in either predicate makes the corresponding obligation fail.
+Every law also needs a witness that its domain admits an input.
+
+Both predicates resolve names and calls in the declaring file, including
+same-file `private` functions and normal imports. The verifier checks the
+clauses and their call closure using the [supported checked subset](adr/0043-checked-source-verification.md#supported-checked-constructs).
+Inline laws support acyclic call closures. Unsupported effects such as access
+to static storage produce a Zeo source diagnostic. Names are unique within a
+file. Discovery orders laws by logical source and declaration name in the
+loaded standalone sources or the selected target's loaded root-package sources.
+
+Ordinary builds parse the declaration and omit its predicates from semantic
+checking, import inference, and code generation. Predicate references alone
+do not load submodules from a package namespace in an ordinary build. Existing
+explicit imports and package manifest dependencies follow normal loading rules.
+Ordinary builds and `zeo verify export` need no Lean installation.
+
+```sh
+zeo verify export verification/lean/tests/inline-laws/input.zeo -o target/inline-export
+zeo verify check verification/lean/tests/inline-laws/input.zeo \
+  --proofs verification/lean/tests/inline-laws/proofs -o target/inline-checked
+```
+
+In `manifest.json`, each `laws` entry lists the logical source, name, clause
+locations, proof ID, and two Lean propositions. The ID is derived from the
+logical source and name, so it is stable across predicate edits and line-ending
+changes. Put Lean proof terms in `law-<id>.lean` and `law-<id>.witness.lean`.
+`Obligations.lean` exposes the checked predicates as `ensures` and, when present,
+`requires` in each law's namespace. `verify check` uses the pinned Lean
+installation and audits both theorems before publishing a verified result.
+The [fixture controls](../verification/lean/tests/inline-laws/README.md) cover
+false properties, an empty domain, and checked failures in both predicates.
+Use `--laws` for external law files or `--contracts` for native function
+contracts. Each invocation checks the selected declaration form.
 
 ## Check native function contracts
 

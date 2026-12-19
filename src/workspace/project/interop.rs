@@ -220,7 +220,11 @@ impl Project {
             tokens
                 .windows(3)
                 .enumerate()
-                .filter(|(_, tokens)| tokens[0].text == import.alias.text && tokens[1].text == ".")
+                .filter(|(_, tokens)| {
+                    tokens[0].text == import.alias.text
+                        && tokens[1].text == "."
+                        && !source.is_law_offset(tokens[0].offset)
+                })
                 .filter(|(_, tokens)| {
                     !(tokens[2].text == "CppExceptionMessage"
                         && exceptions.message == ExceptionMessage::Capture)

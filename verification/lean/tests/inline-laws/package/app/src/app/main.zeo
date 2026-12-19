@@ -1,0 +1,11 @@
+use spec;
+
+private fn mirror(value: u8) -> u8 {
+    return value;
+}
+
+law agreement(value: u8) ensures(mirror(value) == spec.rules.proof_helper(value));
+
+fn main() -> i32 {
+    return 0;
+}

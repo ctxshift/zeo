@@ -1,0 +1,18 @@
+private fn ordered_average(lower: u32, upper: u32) -> u32 {
+    return lower + (upper - lower) / 2;
+}
+
+private fn average(left: u32, right: u32) -> u32 {
+    if left <= right {
+        return ordered_average(left, right);
+    }
+    return ordered_average(right, left);
+}
+
+law average_symmetry(left: u32, right: u32) ensures(average(left, right) == average(right, left));
+
+law average_identity(left: u32, right: u32) requires(left == right) ensures(average(left, right) == left);
+
+fn main() -> i32 {
+    return 0;
+}

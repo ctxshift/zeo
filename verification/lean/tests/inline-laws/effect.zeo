@@ -1,0 +1,7 @@
+static reading: i32 = 1;
+
+law depends_on_storage() ensures(reading == 1);
+
+fn main() -> i32 {
+    return 0;
+}

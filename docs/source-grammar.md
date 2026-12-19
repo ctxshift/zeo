@@ -9,6 +9,7 @@ Source files are UTF-8, with an optional leading BOM (`U+FEFF`). Whitespace sepa
 - **Identifiers**: `[A-Za-z_][A-Za-z0-9_]*`, case-sensitive, excluding reserved keywords.
 - **Reserved keywords**: `fn`, `const`, `var`, `return`, `if`, `else`, `while`, `break`, `continue`, `true`, `false`, `pub`, `private`, `use`, `cpp`, `import`, `from`, `as`, `type`, `static`, `mut`, `resource`, `struct`, `enum`, `interface`, `impl`, `for`, `in`, `comptime`, `unsafe`, `async`, `where`, `extern`, `yield`, `match`, `defer`, `errdefer`, `move`, `try`, `await`, `ref`, `dyn`, `closure`.
   - `yield` is a reserved keyword not currently active in statements.
+  - `law`, `requires`, and `ensures` are contextual keywords in law declarations. The clause keywords also appear in function contracts.
   - `c`, `export`, `repr`, `local`, `portable`, `inline`, `test`, `own`, `macro`, `C`, `packed`, `align`, `dispatch` (before `match`), and `tail` (before `return`) are contextual keywords recognized in their declaration, statement, or expression positions.
   - `comptime`, `test`, and `closure` are permitted as segment names after `.` in qualified paths and field accesses (for example, `std.comptime.eval` or `std.closure.call`).
 - **Lifetimes**: `'name` (`'` followed by `[A-Za-z_][A-Za-z0-9_]*`). Also used as loop labels (`'label: while ...`, `'label: for ...`, `break 'label;`, `continue 'label;`).
@@ -30,13 +31,16 @@ Source files are UTF-8, with an optional leading BOM (`U+FEFF`). Whitespace sepa
 
 ```ebnf
 unit            = top_item* ;
-top_item        = import_decl | c_import | cpp_import | test_decl |
+top_item        = import_decl | c_import | cpp_import | test_decl | law_decl |
                   visibility? (const_decl | static_decl | schema_decl |
                   comptime_struct | comptime_fn | foreign_decl |
                   struct_decl | enum_decl | interface_decl | impl_decl |
                   fn_decl) ;
 
 import_decl     = "use" path ("as" name)? ";" ;
+law_decl        = "law" name "(" list(parameter) ")"
+                  ("requires" "(" expression ")")?
+                  "ensures" "(" expression ")" ";" ;
 c_import        = "c" "import" name "from" string "{" c_selection+ "}" ;
 c_selection     = "macro"? name ("as" name)? ";" ;
 cpp_import      = "cpp" "import" name "from" string
@@ -108,6 +112,7 @@ where_clause    = "where" lifetime ":" lifetime ("," lifetime ":" lifetime)* ;
 
 Notes on declarations:
 
+- An inline `law` has a file-local name and typed parameters. `zeo verify` resolves its predicates as Boolean expressions in the declaring file. See [inline verification](source-verification.md#check-inline-laws) for the checked semantics and proof workflow.
 - `extern C fn ...;` requires a semicolon without a body; `export C fn ... { ... }` requires a body block. Neither allows generic parameters or `inline`.
 - `repr(C, align(N))` requires `N` to be a decimal power of two up to `8192`. `packed` and `align(N)` cannot be combined. `repr(transparent)` requires a struct with exactly one field and cannot be combined with `C` options.
 - `derive(Eq, Ord)` applies only to non-resource `struct` and `enum` declarations (`repr` and `derive` may appear in either order before `struct`).

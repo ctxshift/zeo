@@ -1,0 +1,9 @@
+private fn increment(x: u8) -> u8 {
+    return x + 1;
+}
+
+law partial_domain(skip: bool) requires(skip || increment(255) == 0) ensures(true);
+
+fn main() -> i32 {
+    return 0;
+}

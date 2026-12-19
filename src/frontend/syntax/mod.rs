@@ -45,6 +45,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
     };
     let mut functions = Vec::new();
     let mut tests = Vec::new();
+    let mut laws: Vec<LawDeclaration> = Vec::new();
     let mut constants = Vec::new();
     let mut statics = Vec::new();
     let mut imports = Vec::new();
@@ -88,6 +89,21 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                 };
                 parser.expect(";")?;
                 imports.push(Import { path, alias });
+                return Ok(());
+            }
+            if parser.at("law") {
+                let law = parser.law()?;
+                if laws
+                    .iter()
+                    .any(|earlier| earlier.name.text == law.name.text)
+                {
+                    return Err(Diagnostic::new(
+                        law.name.offset,
+                        format!("duplicate law '{}'", law.name.text),
+                    )
+                    .end(law.name.end));
+                }
+                laws.push(law);
                 return Ok(());
             }
             if parser.at("test") {
@@ -666,6 +682,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                 && !parser.at("fn")
                 && !parser.at("inline")
                 && !parser.at("test")
+                && !parser.at("law")
                 && !parser.at("pub")
                 && !parser.at("private")
                 && !parser.at("struct")
@@ -683,6 +700,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
             #[cfg(feature = "host")]
             grouped_callee_starts: parser.grouped_callee_starts,
             tests,
+            laws,
             constants,
             statics,
             runtime_implementations: Vec::new(),

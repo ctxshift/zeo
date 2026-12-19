@@ -41,6 +41,59 @@ pub struct ContractClause {
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct LawDeclaration {
+    pub name: Token,
+    pub parameters: Vec<(Token, TypeExpr)>,
+    pub requires: Option<ContractClause>,
+    pub ensures: ContractClause,
+    pub start: usize,
+    pub end: usize,
+}
+
+#[cfg(feature = "host")]
+impl LawDeclaration {
+    pub(crate) fn predicate_function(&self, clause: &ContractClause) -> Function {
+        Function {
+            asynchronous: false,
+            portable: false,
+            inline: false,
+            boundary: None,
+            link_name: None,
+            unsafe_call: false,
+            name: Token {
+                text: self.predicate_name(clause),
+                ..clause.keyword.clone()
+            },
+            visibility: Visibility::Private,
+            parameters: self.parameters.clone(),
+            result: TypeExpr {
+                token: Token {
+                    text: "bool".into(),
+                    ..clause.keyword.clone()
+                },
+                kind: TypeKind::Name,
+            },
+            contracts: Vec::new(),
+            body: vec![Statement::Return(
+                clause.keyword.clone(),
+                Some(clause.predicate.clone()),
+            )],
+            lifetimes: Vec::new(),
+            outlives: Vec::new(),
+            generics: Vec::new(),
+            signature_only: false,
+            associated_constant: false,
+            methods: Vec::new(),
+            generator: None,
+        }
+    }
+
+    pub(crate) fn predicate_name(&self, clause: &ContractClause) -> String {
+        format!("$law_{}_{}", clause.keyword.text, self.name.text)
+    }
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct NamedTest {
     pub name: String,
     pub offset: usize,
@@ -289,6 +342,7 @@ pub struct Unit {
     #[serde(skip)]
     pub(crate) grouped_callee_starts: std::collections::BTreeMap<usize, usize>,
     pub tests: Vec<NamedTest>,
+    pub laws: Vec<LawDeclaration>,
     pub constants: Vec<Constant>,
     pub statics: Vec<Static>,
     pub runtime_implementations: Vec<RuntimeImplementation>,

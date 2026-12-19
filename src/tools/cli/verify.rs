@@ -4,7 +4,7 @@ mod native_c;
 mod paths;
 mod suggest;
 
-use crate::verification::{Laws, Options, export_contracts, export_laws};
+use crate::verification::{Laws, Options, export_contracts, export_inline_laws, export_laws};
 use crate::{
     Scratch, check, comptime, config, diagnostics::Failure, fingerprint, packages, project,
 };
@@ -17,7 +17,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const HELP: &str = "zeo verify export INPUT --laws LAWS.toml -o OUT [OPTIONS]
+const HELP: &str = "zeo verify export INPUT -o OUT [OPTIONS]
+zeo verify check INPUT --proofs DIR -o OUT [OPTIONS]
+zeo verify export INPUT --laws LAWS.toml -o OUT [OPTIONS]
 zeo verify check INPUT --laws LAWS.toml --proofs DIR -o OUT [OPTIONS]
 zeo verify suggest INPUT --laws LAWS.toml -o OUT [OPTIONS]
 zeo verify export INPUT --contracts [--total] -o OUT [OPTIONS]
@@ -25,6 +27,7 @@ zeo verify check INPUT --contracts [--total] --proofs DIR -o OUT [OPTIONS]
 
 Export the checked model and law statements without Lean, check proofs with
 pinned Lean, or search for candidate proof terms. OUT is a dedicated directory.
+Export and check discover inline Zeo laws by default.
 Options: --target NAME, --profile NAME, --runtime-checks on|off,
 --native-target ARCH-OS, --platform PLATFORM, --locked, --package-cache DIR,
 --comptime-input NAME=FILE, --comptime-steps N, --comptime-memory N, --comptime-ms N,
@@ -61,6 +64,7 @@ struct Args {
     build: Vec<OsString>,
     output: PathBuf,
     laws: Option<PathBuf>,
+    contracts: bool,
     total: bool,
     proofs: Option<PathBuf>,
     validate_c: bool,
@@ -176,7 +180,12 @@ impl Args {
             );
         }
         if !contracts && laws.is_none() {
-            return Err("specify a law set with --laws LAWS.toml or select --contracts".into());
+            if matches!(action, Action::Suggest) || prove_backend {
+                return Err("proof search and backend proof require --laws LAWS.toml".into());
+            }
+            if validate_c {
+                return Err("C validation requires --laws LAWS.toml or --contracts".into());
+            }
         }
         if total && !contracts {
             return Err("--total requires --contracts".into());
@@ -190,6 +199,7 @@ impl Args {
             build,
             output,
             laws,
+            contracts,
             total,
             proofs,
             validate_c,
@@ -295,7 +305,7 @@ struct PackageIdentity {
 }
 
 impl SourceRequest<'_> {
-    fn capture(&self) -> Result<(project::Project, ProjectIdentity), Failure> {
+    fn capture(&self, inline_laws: bool) -> Result<(project::Project, ProjectIdentity), Failure> {
         let graph = self
             .manifest
             .map(|manifest| {
@@ -324,7 +334,8 @@ impl SourceRequest<'_> {
             ),
             None => project::Input::Source(self.path),
         };
-        let mut project = project::Project::load_verification_input(input, self.settings.clone())?;
+        let mut project =
+            project::Project::load_verification_input(input, self.settings.clone(), inline_laws)?;
         project.kind = self.kind;
         let snapshot = project.snapshot()?;
         let identity = ProjectIdentity {
@@ -352,8 +363,8 @@ impl SourceRequest<'_> {
         Ok((project, identity))
     }
 
-    fn revalidate(&self, expected: &ProjectIdentity) -> Result<(), Failure> {
-        let (_, current) = self.capture().map_err(|failure| {
+    fn revalidate(&self, expected: &ProjectIdentity, inline_laws: bool) -> Result<(), Failure> {
+        let (_, current) = self.capture(inline_laws).map_err(|failure| {
             let mut changed = Failure::from("project inputs changed during verification; retry");
             changed.append(failure);
             changed
@@ -380,6 +391,7 @@ pub(super) struct Verification {
     output: PathBuf,
     stage: Scratch,
     laws: Option<PathBuf>,
+    contracts: bool,
     total: bool,
     proofs: Option<PathBuf>,
     validate_c: bool,
@@ -517,6 +529,7 @@ impl Verification {
             output,
             stage: Scratch(stage),
             laws: args.laws.clone(),
+            contracts: args.contracts,
             total: args.total,
             proofs: args.proofs.clone(),
             validate_c: args.validate_c,
@@ -529,7 +542,7 @@ impl Verification {
                 state: State::InProgress,
                 inputs: None,
                 manifest_sha256: None,
-                dependencies: lean::Dependencies::pinned(args.laws.is_none()),
+                dependencies: lean::Dependencies::pinned(args.contracts),
                 lean: None,
                 permitted_axioms: lean::PERMITTED_AXIOMS,
                 used_axioms: None,
@@ -579,7 +592,8 @@ impl Verification {
         let executable =
             std::env::current_exe().map_err(|error| format!("Zeo build identity: {error}"))?;
         let compiler_digest = fingerprint::file(&executable)?;
-        let (project, project_identity) = request.capture()?;
+        let inline_laws = self.laws.is_none() && !self.contracts;
+        let (project, project_identity) = request.capture(inline_laws)?;
         let law_input = self
             .laws
             .as_ref()
@@ -595,8 +609,15 @@ impl Verification {
         };
         let mut export = if let Some((_, laws)) = &law_input {
             export_laws(&project, &program, &Laws::parse(laws)?, options)?
-        } else {
+        } else if self.contracts {
             export_contracts(&project, &program, options, self.total)?
+        } else {
+            export_inline_laws(
+                &project,
+                &program,
+                options,
+                project_identity.root_package.as_deref(),
+            )?
         };
         let c_validation = self
             .validate_c
@@ -640,7 +661,7 @@ impl Verification {
             export: &export.implementation.manifest,
             laws: export.laws(),
             contracts: &export.contracts,
-            contract_mode: law_input.is_none().then_some(if self.total {
+            contract_mode: self.contracts.then_some(if self.total {
                 "total"
             } else {
                 "conditional"
@@ -825,7 +846,7 @@ impl Verification {
         {
             return Err("law set changed during verification; retry".into());
         }
-        request.revalidate(&project_identity)?;
+        request.revalidate(&project_identity, inline_laws)?;
         if let Some(c) = &c_validation {
             c.revalidate(self.c_input.as_deref())?;
         }

@@ -249,9 +249,18 @@ pub struct LawEntry {
     pub theorem: String,
     pub witness_theorem: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) inline: Option<InlineSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub loop_proof: Option<CertificateEntry>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recursion_proof: Option<CertificateEntry>,
+}
+
+#[derive(Serialize)]
+pub(super) struct InlineSource {
+    pub(super) name: super::Span,
+    pub(super) requires: Option<super::Span>,
+    pub(super) ensures: super::Span,
 }
 
 #[derive(Serialize)]
@@ -294,6 +303,7 @@ impl LawEntry {
             witness_proposition: format!("ZeoLaws.law_{id}.hasInput"),
             theorem: format!("ZeoProofs.law_{id}.property"),
             witness_theorem: format!("ZeoProofs.law_{id}.hasInput"),
+            inline: None,
             loop_proof: law.while_loop.as_ref().map(|_| CertificateEntry {
                 proposition: format!("ZeoLaws.law_{id}.loopValid"),
                 theorem: format!("ZeoProofs.law_{id}.loopValid"),
@@ -303,6 +313,42 @@ impl LawEntry {
                 theorem: format!("ZeoProofs.law_{id}.recursionValid"),
             }),
         }
+    }
+
+    pub(crate) fn proof_failure(
+        &self,
+        project: Option<&Project>,
+        filename: &str,
+        message: &str,
+    ) -> Failure {
+        let name = if self.inline.is_some() {
+            &self.selector.declaration
+        } else {
+            &self.id
+        };
+        let description = format!("law {name:?}: {message}");
+        if let (Some(project), Some(source)) = (project, &self.inline) {
+            let span = if filename.ends_with(".witness.lean") {
+                source.requires.as_ref().unwrap_or(&source.ensures)
+            } else if source.requires.is_some() {
+                &source.name
+            } else {
+                &source.ensures
+            };
+            if let Some(file) = project
+                .sources
+                .iter()
+                .position(|src| super::logical_source(src) == span.source)
+            {
+                return super::locate(project, file, span.byte_start, description);
+            }
+        }
+        description.into()
+    }
+
+    #[cfg(feature = "host")]
+    pub(crate) fn is_inline(&self) -> bool {
+        self.inline.is_some()
     }
 
     pub(crate) fn proof_targets(&self) -> impl Iterator<Item = ProofTarget<'_>> {
@@ -345,7 +391,7 @@ pub struct ProofInput {
 }
 
 impl LawExport {
-    /// The expected proposition and theorem identities, in law ID order.
+    /// The expected proposition and theorem identities, in discovery order.
     #[must_use]
     pub fn laws(&self) -> &[LawEntry] {
         &self.laws
@@ -382,13 +428,18 @@ impl LawExport {
             for target in law.proof_targets() {
                 let filename = &target.filename;
                 let text = read(filename).map_err(|error| {
-                    Failure::from(format!(
-                        "law {:?}: cannot read proof {filename}: {error}",
-                        law.id
-                    ))
+                    law.proof_failure(
+                        project,
+                        filename,
+                        &format!("cannot read proof {filename}: {error}"),
+                    )
                 })?;
                 if text.trim().is_empty() {
-                    return Err(format!("law {:?}: empty proof {filename}", law.id).into());
+                    return Err(law.proof_failure(
+                        project,
+                        filename,
+                        &format!("empty proof {filename}"),
+                    ));
                 }
                 target.render(&mut lean, &text);
                 inputs.push(ProofInput {

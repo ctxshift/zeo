@@ -9,7 +9,7 @@ use crate::syntax::{self, Diagnostic};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-const PARSED_AST_SCHEMA: &str = "zeo-parsed-ast-v2";
+const PARSED_AST_SCHEMA: &str = "zeo-parsed-ast-v3";
 
 #[derive(Clone)]
 pub(crate) struct ParseCache {
@@ -88,14 +88,28 @@ fn parse_unit(text: &str, parse_cache: Option<&ParseCache>) -> (syntax::Unit, Ve
     (unit, errors)
 }
 
-struct Loader<'a> {
+#[derive(Clone, Copy)]
+enum LoadMode {
+    Build,
+    SourcesOnly,
+    InlineLaws,
+}
+
+pub(super) struct Loader<'a> {
     root: &'a Path,
-    graph: Option<&'a crate::packages::Graph>,
-    provider: &'a dyn SourceProvider,
-    include_sidecars: bool,
-    skip_foreign_imports: bool,
+    pub(super) graph: Option<&'a crate::packages::Graph>,
+    pub(super) provider: &'a dyn SourceProvider,
+    pub(super) include_sidecars: bool,
+    mode: LoadMode,
     cpp_cache: Option<&'a Path>,
     parse_cache: Option<&'a ParseCache>,
+}
+
+impl Loader<'_> {
+    pub(super) fn includes_laws(&self, package: &str) -> bool {
+        matches!(self.mode, LoadMode::InlineLaws)
+            && self.graph.is_none_or(|graph| graph.root == package)
+    }
 }
 
 impl Project {
@@ -106,9 +120,14 @@ impl Project {
         parse_cache: Option<&ParseCache>,
     ) -> Result<Self, Failure> {
         let (project, failure) = match input {
-            Input::Source(path) => {
-                Self::capture_with_cache(path, &Disk, settings, cpp_cache, parse_cache, false)
-            }
+            Input::Source(path) => Self::capture_with_cache(
+                path,
+                &Disk,
+                settings,
+                cpp_cache,
+                parse_cache,
+                LoadMode::Build,
+            ),
             Input::Target(graph, module) | Input::TestModule(graph, module) => {
                 Self::capture_target_with_cache(
                     graph,
@@ -117,7 +136,7 @@ impl Project {
                     settings,
                     matches!(input, Input::TestModule(..)),
                     (cpp_cache, parse_cache),
-                    false,
+                    LoadMode::Build,
                 )
             }
         };
@@ -131,10 +150,16 @@ impl Project {
     pub(crate) fn load_verification_input(
         input: Input<'_>,
         settings: Settings,
+        inline_laws: bool,
     ) -> Result<Self, Failure> {
+        let mode = if inline_laws {
+            LoadMode::InlineLaws
+        } else {
+            LoadMode::SourcesOnly
+        };
         let (project, failure) = match input {
             Input::Source(path) => {
-                Self::capture_with_cache(path, &Disk, settings, None, None, true)
+                Self::capture_with_cache(path, &Disk, settings, None, None, mode)
             }
             Input::Target(graph, module) => Self::capture_target_with_cache(
                 graph,
@@ -143,7 +168,7 @@ impl Project {
                 settings,
                 false,
                 (None, None),
-                true,
+                mode,
             ),
             Input::TestModule(..) => return Err("verification requires a build target".into()),
         };
@@ -204,7 +229,14 @@ impl Project {
     }
 
     pub(crate) fn capture_with(input: &Path, provider: &dyn SourceProvider) -> (Self, Failure) {
-        Self::capture_with_cache(input, provider, Settings::default(), None, None, false)
+        Self::capture_with_cache(
+            input,
+            provider,
+            Settings::default(),
+            None,
+            None,
+            LoadMode::Build,
+        )
     }
 
     fn capture_with_cache(
@@ -213,7 +245,7 @@ impl Project {
         settings: Settings,
         cpp_cache: Option<&Path>,
         parse_cache: Option<&ParseCache>,
-        skip_foreign_imports: bool,
+        mode: LoadMode,
     ) -> (Self, Failure) {
         let root = if provider.is_dir(input) {
             input
@@ -233,7 +265,7 @@ impl Project {
                 graph: None,
                 provider,
                 include_sidecars: false,
-                skip_foreign_imports,
+                mode,
                 cpp_cache,
                 parse_cache,
             },
@@ -270,7 +302,7 @@ impl Project {
             Settings::default(),
             include_sidecars,
             (None, None),
-            false,
+            LoadMode::Build,
         )
     }
 
@@ -287,7 +319,7 @@ impl Project {
             Settings::default(),
             include_sidecars,
             (None, None),
-            true,
+            LoadMode::SourcesOnly,
         )
     }
 
@@ -298,7 +330,7 @@ impl Project {
         settings: Settings,
         include_sidecars: bool,
         caches: (Option<&Path>, Option<&ParseCache>),
-        skip_foreign_imports: bool,
+        mode: LoadMode,
     ) -> (Self, Failure) {
         let (cpp_cache, parse_cache) = caches;
         let mut project = Self {
@@ -326,7 +358,7 @@ impl Project {
                 graph: Some(graph),
                 provider,
                 include_sidecars,
-                skip_foreign_imports,
+                mode,
                 cpp_cache,
                 parse_cache,
             },
@@ -337,7 +369,7 @@ impl Project {
             &mut BTreeSet::new(),
         );
         let mut failure = result.err().unwrap_or_default();
-        if !skip_foreign_imports
+        if matches!(mode, LoadMode::Build)
             && failure.diagnostics.is_empty()
             && !project.cpp_bindings.is_empty()
             && let Err(error) = crate::cpp_import::group_adapters(&project.cpp_bindings)
@@ -361,10 +393,11 @@ impl Project {
             graph,
             provider,
             include_sidecars,
-            skip_foreign_imports,
+            mode,
             cpp_cache,
             parse_cache: _,
         } = *loader;
+        let skip_foreign_imports = !matches!(mode, LoadMode::Build);
         let key = module_key(package, module);
         if visiting.contains(&key) {
             return Err(format!("module import cycle involving '{module}'").into());
@@ -488,7 +521,15 @@ impl Project {
                     .into());
                 }
             }
-            let (unit, errors) = parse_unit(&text, loader.parse_cache);
+            let (mut unit, errors) = parse_unit(&text, loader.parse_cache);
+            if loader.includes_laws(package) {
+                unit.functions.extend(unit.laws.iter().flat_map(|law| {
+                    law.requires
+                        .iter()
+                        .chain([&law.ensures])
+                        .map(|clause| law.predicate_function(clause))
+                }));
+            }
             let invalid_syntax = !errors.is_empty();
             for error in errors {
                 failures.append(Failure::source(error, &path, &text));
@@ -641,10 +682,8 @@ impl Project {
             self.load_imports(loader, package, module, file, &explicit, visiting)?;
             let inferred = super::source::package_namespace_imports(
                 &self.sources[file],
-                graph,
+                loader,
                 package,
-                provider,
-                include_sidecars,
                 &module_statics,
                 &mut self.missing_modules,
             );
