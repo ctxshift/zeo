@@ -234,7 +234,9 @@ pub struct LawExport {
     /// Write to `Obligations.lean`. Imports `Model` and the pinned term elaborator.
     pub obligations: String,
     pub(crate) equivalence: super::Equivalence,
-    laws: Vec<LawEntry>,
+    pub(super) laws: Vec<LawEntry>,
+    #[cfg(feature = "host")]
+    pub(crate) contracts: Vec<super::contracts::Obligation>,
 }
 
 #[derive(Serialize)]
@@ -349,17 +351,29 @@ impl LawExport {
         &self.laws
     }
 
+    #[cfg(feature = "host")]
+    pub(crate) fn proof_targets(&self) -> impl Iterator<Item = ProofTarget<'_>> {
+        self.laws.iter().flat_map(LawEntry::proof_targets).chain(
+            self.contracts
+                .iter()
+                .map(super::contracts::Obligation::target),
+        )
+    }
+
     /// Read a proof and precondition witness for every generated law. The returned
     /// source still requires Lean elaboration and a transitive assumption audit.
     ///
     /// # Errors
     /// Returns a diagnostic naming any missing, unreadable or empty proof input.
     pub fn proofs(&self, directory: &Path) -> Result<ProofExport, Failure> {
-        self.proofs_with(|filename| fs::read_to_string(directory.join(filename)))
+        self.proofs_with(None, |filename| {
+            fs::read_to_string(directory.join(filename))
+        })
     }
 
     pub(crate) fn proofs_with(
         &self,
+        project: Option<&Project>,
         mut read: impl FnMut(&str) -> io::Result<String>,
     ) -> Result<ProofExport, Failure> {
         let mut lean = String::from(PROOF_HEADER);
@@ -382,6 +396,25 @@ impl LawExport {
                     text,
                 });
             }
+        }
+        #[cfg(feature = "host")]
+        for contract in &self.contracts {
+            let target = contract.target();
+            let text = read(&target.filename).map_err(|error| {
+                contract.proof_input_failure(
+                    project,
+                    &format!("cannot read proof {}: {error}", target.filename),
+                )
+            })?;
+            if text.trim().is_empty() {
+                return Err(contract
+                    .proof_input_failure(project, &format!("empty proof {}", target.filename)));
+            }
+            target.render(&mut lean, &text);
+            inputs.push(ProofInput {
+                filename: target.filename,
+                text,
+            });
         }
         Ok(ProofExport { lean, inputs })
     }
@@ -463,6 +496,8 @@ pub fn export_laws(
         obligations,
         equivalence,
         laws: entries,
+        #[cfg(feature = "host")]
+        contracts: Vec::new(),
     })
 }
 

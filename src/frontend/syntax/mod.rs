@@ -10,6 +10,17 @@ pub(crate) use lexer::{decode_byte_character, decode_string, lex};
 
 use parser::Parser;
 
+fn reject_non_plain_contracts(function: &Function) -> Result<()> {
+    if let Some(clause) = function.contracts.first() {
+        return Err(Diagnostic::new(
+            clause.keyword.offset,
+            "contracts require a plain Zeo function",
+        )
+        .end(clause.keyword.end));
+    }
+    Ok(())
+}
+
 pub(crate) fn decode_utf8_string(token: &Token, label: &str) -> Result<String> {
     let bytes = decode_string(token)?;
     String::from_utf8(bytes).map_err(|_| {
@@ -155,6 +166,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                         outlives: Vec::new(),
                         generics: Vec::new(),
                         signature_only: false,
+                        contracts: Vec::new(),
                         associated_constant: false,
                         methods: Vec::new(),
                         generator: None,
@@ -222,6 +234,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                     outlives: Vec::new(),
                     generics: Vec::new(),
                     signature_only: false,
+                    contracts: Vec::new(),
                     associated_constant: false,
                     methods: Vec::new(),
                     generator: None,
@@ -268,6 +281,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                 parser.expect("C")?;
                 let mut function =
                     parser.function(visibility, boundary == Boundary::Import, false)?;
+                reject_non_plain_contracts(&function)?;
                 if function.inline {
                     return Err(Diagnostic::new(
                         function.name.offset,
@@ -620,7 +634,9 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                                 },
                             ));
                         }
-                        methods.push(parser.function(method_visibility, false, false)?);
+                        let method = parser.function(method_visibility, false, false)?;
+                        reject_non_plain_contracts(&method)?;
+                        methods.push(method);
                     }
                 }
                 parser.expect("}")?;

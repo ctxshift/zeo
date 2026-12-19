@@ -1,0 +1,35 @@
+fn clamp(
+    value: i32,
+    lower: i32,
+    upper: i32,
+) -> i32 requires(lower <= upper) ensures(lower <= result && result <= upper) {
+    if value < lower {
+        return lower;
+    }
+    if value > upper {
+        return upper;
+    }
+    return value;
+}
+
+fn bump(value: i32) -> i32 ensures(result == value + 1) {
+    return value + 1;
+}
+
+fn positive(value: i32) -> i32 requires(value > 0) {
+    return value;
+}
+
+fn guarded(value: i32) -> i32 {
+    if value > 0 {
+        return positive(value);
+    }
+    return 0;
+}
+
+fn main() -> i32 {
+    if guarded(1) == 1 {
+        return 0;
+    }
+    return 1;
+}

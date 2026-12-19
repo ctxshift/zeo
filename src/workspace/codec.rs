@@ -1280,6 +1280,11 @@ mod tests {
                     bits: 32,
                     index: false,
                 }),
+                contracts: vec![crate::check::Contract {
+                    kind: crate::check::ContractKind::Ensures,
+                    offset: 24,
+                    predicate: crate::check::ContractExpression::Boolean(true),
+                }],
                 body: vec![Statement::Return {
                     value: Some(Expression {
                         source_offset: None,
@@ -1307,19 +1312,32 @@ mod tests {
         assert_eq!(decoded.functions.len(), 1);
         assert_eq!(decoded.functions[0].symbol, "main");
         assert!(decoded.functions[0].inline);
+        assert!(matches!(
+            decoded.functions[0].contracts.as_slice(),
+            [crate::check::Contract {
+                kind: crate::check::ContractKind::Ensures,
+                offset: 24,
+                predicate: crate::check::ContractExpression::Boolean(true),
+            }]
+        ));
         assert!(decoded.dispatch_bindings.is_empty());
         assert_eq!(
             digest(&program).unwrap(),
             crate::fingerprint::bytes(&encoded)
         );
 
-        let (unit, errors) =
-            crate::syntax::parse_recover("pub fn main(x: i32) -> i32 { return x + 1; }");
+        let (unit, errors) = crate::syntax::parse_recover(
+            "pub fn main(x: i32) -> i32 ensures(result == x + 1) { return x + 1; }",
+        );
         assert!(errors.is_empty());
         let unit_bytes = to_vec(&unit).unwrap();
         let decoded_unit: crate::syntax::Unit = from_slice(&unit_bytes).unwrap();
         assert_eq!(decoded_unit.functions.len(), 1);
         assert_eq!(decoded_unit.functions[0].name.text, "main");
+        assert_eq!(
+            decoded_unit.functions[0].contracts[0].keyword.text,
+            "ensures"
+        );
         assert_eq!(
             digest(&unit).unwrap(),
             crate::fingerprint::bytes(&unit_bytes)

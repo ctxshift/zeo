@@ -4,7 +4,7 @@ mod native_c;
 mod paths;
 mod suggest;
 
-use crate::verification::{Laws, Options, export_laws};
+use crate::verification::{Laws, Options, export_contracts, export_laws};
 use crate::{
     Scratch, check, comptime, config, diagnostics::Failure, fingerprint, packages, project,
 };
@@ -20,6 +20,8 @@ use std::{
 const HELP: &str = "zeo verify export INPUT --laws LAWS.toml -o OUT [OPTIONS]
 zeo verify check INPUT --laws LAWS.toml --proofs DIR -o OUT [OPTIONS]
 zeo verify suggest INPUT --laws LAWS.toml -o OUT [OPTIONS]
+zeo verify export INPUT --contracts [--total] -o OUT [OPTIONS]
+zeo verify check INPUT --contracts [--total] --proofs DIR -o OUT [OPTIONS]
 
 Export the checked model and law statements without Lean, check proofs with
 pinned Lean, or search for candidate proof terms. OUT is a dedicated directory.
@@ -58,7 +60,8 @@ struct Args {
     action: Action,
     build: Vec<OsString>,
     output: PathBuf,
-    laws: PathBuf,
+    laws: Option<PathBuf>,
+    total: bool,
     proofs: Option<PathBuf>,
     validate_c: bool,
     c_input: Option<PathBuf>,
@@ -80,6 +83,8 @@ impl Args {
         let mut c_input = None;
         let mut prove_backend = false;
         let mut backend_input = None;
+        let mut contracts = false;
+        let mut total = false;
         let mut seen = BTreeSet::new();
         let mut tokens = rest.iter();
         while let Some(token) = tokens.next() {
@@ -95,6 +100,14 @@ impl Args {
             }
             if flag == "--locked" {
                 build.push(token.clone());
+                continue;
+            }
+            if flag == "--contracts" {
+                contracts = true;
+                continue;
+            }
+            if flag == "--total" {
+                total = true;
                 continue;
             }
             if flag == "--validate-c" && !matches!(action, Action::Suggest) {
@@ -157,7 +170,17 @@ impl Args {
         }
         let input = input.ok_or("specify an input file or manifest")?;
         let output = output.ok_or("specify an output directory with -o OUT")?;
-        let laws = laws.ok_or("specify a law set with --laws LAWS.toml")?;
+        if contracts && (laws.is_some() || matches!(action, Action::Suggest) || prove_backend) {
+            return Err(
+                "--contracts is for export and check, without --laws or --prove-backend".into(),
+            );
+        }
+        if !contracts && laws.is_none() {
+            return Err("specify a law set with --laws LAWS.toml or select --contracts".into());
+        }
+        if total && !contracts {
+            return Err("--total requires --contracts".into());
+        }
         build.splice(
             1..1,
             [input.clone(), "-o".into(), output.clone().into_os_string()],
@@ -167,6 +190,7 @@ impl Args {
             build,
             output,
             laws,
+            total,
             proofs,
             validate_c,
             c_input,
@@ -214,12 +238,17 @@ struct OutputManifest<'a> {
     #[serde(flatten)]
     export: &'a crate::verification::Manifest,
     laws: &'a [crate::verification::LawEntry],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    contracts: &'a [crate::verification::ContractObligation],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    contract_mode: Option<&'static str>,
     dependencies: &'a lean::Dependencies,
     effective_profile: &'a config::Profile,
     target_name: Option<&'a str>,
     project: &'a ProjectIdentity,
     comptime_input_sha256: BTreeMap<&'a str, String>,
-    laws_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    laws_sha256: Option<String>,
     obligations_sha256: String,
     zeo_executable_sha256: String,
     translation_validation: TranslationManifest<'a>,
@@ -350,7 +379,8 @@ impl SourceRequest<'_> {
 pub(super) struct Verification {
     output: PathBuf,
     stage: Scratch,
-    laws: PathBuf,
+    laws: Option<PathBuf>,
+    total: bool,
     proofs: Option<PathBuf>,
     validate_c: bool,
     c_input: Option<PathBuf>,
@@ -487,6 +517,7 @@ impl Verification {
             output,
             stage: Scratch(stage),
             laws: args.laws.clone(),
+            total: args.total,
             proofs: args.proofs.clone(),
             validate_c: args.validate_c,
             c_input: args.c_input.clone(),
@@ -498,7 +529,7 @@ impl Verification {
                 state: State::InProgress,
                 inputs: None,
                 manifest_sha256: None,
-                dependencies: lean::Dependencies::pinned(),
+                dependencies: lean::Dependencies::pinned(args.laws.is_none()),
                 lean: None,
                 permitted_axioms: lean::PERMITTED_AXIOMS,
                 used_axioms: None,
@@ -549,18 +580,24 @@ impl Verification {
             std::env::current_exe().map_err(|error| format!("Zeo build identity: {error}"))?;
         let compiler_digest = fingerprint::file(&executable)?;
         let (project, project_identity) = request.capture()?;
-        let (laws_path, laws) = read_text(&self.laws)
-            .map_err(|error| format!("cannot read law set {}: {error}", self.laws.display()))?;
+        let law_input = self
+            .laws
+            .as_ref()
+            .map(|path| {
+                read_text(path)
+                    .map_err(|error| format!("cannot read law set {}: {error}", path.display()))
+            })
+            .transpose()?;
         let program = check::check(&project)?;
-        let mut export = export_laws(
-            &project,
-            &program,
-            &Laws::parse(&laws)?,
-            Options {
-                profile: &profile.name,
-                runtime_checks: profile.runtime_checks,
-            },
-        )?;
+        let options = Options {
+            profile: &profile.name,
+            runtime_checks: profile.runtime_checks,
+        };
+        let mut export = if let Some((_, laws)) = &law_input {
+            export_laws(&project, &program, &Laws::parse(laws)?, options)?
+        } else {
+            export_contracts(&project, &program, options, self.total)?
+        };
         let c_validation = self
             .validate_c
             .then(|| {
@@ -602,6 +639,12 @@ impl Verification {
         let manifest = OutputManifest {
             export: &export.implementation.manifest,
             laws: export.laws(),
+            contracts: &export.contracts,
+            contract_mode: law_input.is_none().then_some(if self.total {
+                "total"
+            } else {
+                "conditional"
+            }),
             dependencies: &self.report.dependencies,
             effective_profile: profile,
             target_name: request.target,
@@ -612,7 +655,9 @@ impl Verification {
                 .iter()
                 .map(|(name, text)| (name.as_str(), fingerprint::bytes(text.as_bytes())))
                 .collect(),
-            laws_sha256: fingerprint::bytes(laws.as_bytes()),
+            laws_sha256: law_input
+                .as_ref()
+                .map(|(_, laws)| fingerprint::bytes(laws.as_bytes())),
             obligations_sha256: fingerprint::bytes(export.obligations.as_bytes()),
             zeo_executable_sha256: compiler_digest.clone(),
             translation_validation: TranslationManifest {
@@ -640,7 +685,7 @@ impl Verification {
             .map_err(|error| format!("cannot fingerprint verification inputs: {error}"))?;
         let proofs = if let Some(directory) = &self.proofs {
             let mut proof_paths = BTreeMap::new();
-            let proofs = export.proofs_with(|filename| {
+            let proofs = export.proofs_with(Some(&project), |filename| {
                 let (path, text) = read_text(&directory.join(filename))?;
                 suggest::require_current(&text, &snapshot)?;
                 proof_paths.insert(filename.to_owned(), path);
@@ -670,7 +715,7 @@ impl Verification {
         };
         if let Some((_, proofs, _)) = &proofs {
             let checker = checker.as_ref().unwrap();
-            let (audit, equivalence) = checker.check(&export, proofs)?;
+            let (audit, equivalence) = checker.check(&export, proofs, &project)?;
             if let Some(backend) = &backend {
                 let backend_audit = checker.check_backend(backend)?;
                 self.report.inputs.as_mut().unwrap()["backend_checker_modules"] =
@@ -775,7 +820,9 @@ impl Verification {
         if fingerprint::file(&executable)? != compiler_digest {
             return Err("Zeo executable changed during verification; retry".into());
         }
-        if !matches!(read_text(&self.laws), Ok((path, text)) if path == laws_path && text == laws) {
+        if let (Some(input), Some((laws_path, laws))) = (&self.laws, law_input)
+            && !matches!(read_text(input), Ok((path, text)) if path == laws_path && text == laws)
+        {
             return Err("law set changed during verification; retry".into());
         }
         request.revalidate(&project_identity)?;

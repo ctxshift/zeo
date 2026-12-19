@@ -110,6 +110,377 @@ fn failed(ws: &Workspace, directory: &str, output: &Output, message: &str) {
     assert!(report["used_axioms"].is_null());
 }
 
+const NATIVE_CONTRACTS: &str =
+    include_str!("../verification/lean/tests/native-contracts/input.zeo");
+
+fn native_contracts(ws: &Workspace, action: &str, output: &str) -> Command {
+    let mut cmd = zeo_bin();
+    cmd.current_dir(&ws.0)
+        .env_remove("ZEO_VERIFY_TIMEOUT_MS")
+        .args(["verify", action, "input.zeo", "--contracts", "-o", output]);
+    if action == "check" {
+        cmd.args(["--proofs", "proofs"]);
+    }
+    cmd
+}
+
+#[test]
+fn native_contracts_export_with_source_locations_and_without_lean() {
+    let ws = Workspace::new("zeo-native-contract-export");
+    ws.source(NATIVE_CONTRACTS);
+    run(native_contracts(&ws, "export", "out").env("PATH", ""), 0);
+    let export = report(&ws, "out", "exported");
+    assert_eq!(export["inputs"]["contract_mode"], "conditional");
+    assert_eq!(export["inputs"]["laws"], serde_json::json!([]));
+    assert!(export["used_axioms"].is_null());
+    let entries = export["inputs"]["contracts"].as_array().unwrap();
+    assert_eq!(entries.len(), 7);
+    let call = entries
+        .iter()
+        .find(|entry| entry["kind"] == "caller_precondition")
+        .unwrap();
+    assert_eq!(call["selector"]["declaration"], "guarded");
+    assert_eq!(call["callee"]["declaration"], "positive");
+    assert_eq!(
+        call["span"]["byte_start"],
+        NATIVE_CONTRACTS.find("positive(value);").unwrap()
+    );
+    let obligations = fs::read_to_string(ws.join("out/Obligations.lean")).unwrap();
+    assert!(obligations.contains("≠ .unmet"));
+    assert!(obligations.contains("| .failed _ => True"));
+
+    run(
+        native_contracts(&ws, "export", "total")
+            .args(["--total"])
+            .env("PATH", ""),
+        0,
+    );
+    let export = report(&ws, "total", "exported");
+    assert_eq!(export["inputs"]["contract_mode"], "total");
+    assert_eq!(export["inputs"]["contracts"].as_array().unwrap().len(), 6);
+    let obligations = fs::read_to_string(ws.join("total/Obligations.lean")).unwrap();
+    assert!(obligations.contains("| .failed _ => False"));
+}
+
+#[test]
+fn native_contracts_format_and_typecheck_without_lean() {
+    let ws = Workspace::new("zeo-native-contract-check");
+    let check = || {
+        let mut cmd = zeo_bin();
+        cmd.current_dir(&ws.0)
+            .env("PATH", "")
+            .args(["check", "input.zeo"]);
+        cmd
+    };
+    let fmt = || {
+        let mut cmd = zeo_bin();
+        cmd.current_dir(&ws.0)
+            .env("PATH", "")
+            .args(["fmt", "input.zeo"]);
+        cmd
+    };
+    ws.source("fn main() ->i32 ensures (result == 0){return 0;}\n");
+    run(fmt().arg("--check"), 1);
+    run(&mut fmt(), 0);
+    let formatted = fs::read(ws.join("input.zeo")).unwrap();
+    run(fmt().arg("--check"), 0);
+    assert_eq!(fs::read(ws.join("input.zeo")).unwrap(), formatted);
+    run(&mut check(), 0);
+    for (source, diagnostic) in [
+        (
+            "fn main() -> i32 requires(result == 0) { return 0; }",
+            "'result' is only available in ensures clauses",
+        ),
+        (
+            "fn f() -> void ensures(result == 0) {}",
+            "'result' requires a non-void return type",
+        ),
+        (
+            "fn f(x: i32) -> i32 requires(x + 1) { return x; }",
+            "contract predicate must be boolean",
+        ),
+        (
+            "fn f(x: i32) -> i32 ensures(result == local) { const local = x; return local; }",
+            "contract references must name a parameter or the successful result",
+        ),
+        (
+            "fn f(x: i32) -> i32 requires(x == true) { return x; }",
+            "unsupported operator or operand types",
+        ),
+        (
+            "fn f(x: i32) -> i32 requires(x > 0) requires(x < 10) { return x; }",
+            "duplicate 'requires' clause",
+        ),
+    ] {
+        if source.starts_with("fn main") {
+            ws.source(source);
+        } else {
+            ws.source(&format!("{source}\nfn main() -> i32 {{ return 0; }}"));
+        }
+        let output = run(&mut check(), 1);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(diagnostic),
+            "expected {diagnostic:?} for {source:?}: {stderr}"
+        );
+    }
+    ws.source("fn requires(ensures: i32) -> i32 { return ensures; } fn main() -> i32 { return requires(0); }");
+    run(&mut check(), 0);
+}
+
+#[test]
+fn missing_native_proofs_point_to_their_source_clauses_and_calls() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("verification/lean/tests/native-contracts/proofs");
+    for (suffix, empty, line, column) in [
+        ("call0.lean", false, 25, 16),
+        ("706f736974697665_requires.lean", true, 19, 32),
+    ] {
+        let ws = Workspace::new("zeo-missing-native-proof");
+        ws.source(NATIVE_CONTRACTS);
+        for proof in fs::read_dir(&fixtures).unwrap() {
+            let proof = proof.unwrap();
+            let filename = proof.file_name();
+            if !filename.to_string_lossy().ends_with(suffix) {
+                ws.write_file(
+                    Path::new("proofs").join(filename),
+                    &fs::read_to_string(proof.path()).unwrap(),
+                );
+            } else if empty {
+                ws.write_file(Path::new("proofs").join(filename), "");
+            }
+        }
+        let output = run(native_contracts(&ws, "check", "out").env("PATH", ""), 1);
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains(&format!("input.zeo:{line}:{column}:"))
+        );
+        let checked = report(&ws, "out", "failed");
+        let primary = &checked["failure"]["diagnostics"][0]["primary"];
+        assert_eq!(primary["path"], "input.zeo");
+        assert_eq!(primary["line"], line);
+        assert_eq!(primary["column"], column);
+        assert!(checked["used_axioms"].is_null());
+    }
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn native_contract_observer_preserves_a_checked_failure_in_a_call_argument() {
+    let ws = Workspace::new("zeo-native-contract-trap");
+    ws.source(
+        r"
+fn positive(value: i32) -> i32 requires(value > 0) { return value; }
+fn trapped(value: i32) -> i32 {
+    const values: [i32; 2] = [positive(value / 0), 0];
+    return values[1];
+}
+fn main() -> i32 { return 0; }
+",
+    );
+    ws.write_file(
+        "proofs/contract-696e7075742e7a656f_706f736974697665_requires.lean",
+        include_str!("../verification/lean/tests/native-contracts/proofs/contract-696e7075742e7a656f_706f736974697665_requires.lean"),
+    );
+    ws.write_file(
+        "proofs/contract-696e7075742e7a656f_74726170706564_call0.lean",
+        r"
+by
+  intro value _
+  have zero : toInt (Word.ofInt (IntType.i 32) 0) = 0 := by decide
+  have traps : ZeoGenerated.fn_696e7075742e7a656f_74726170706564_.contractCall0 value =
+      .failed .divisionByZero := by
+    simp [zeo_model, Word.binary, zero]
+  rw [traps]
+  exact fun impossible => nomatch impossible
+",
+    );
+    run(&mut native_contracts(&ws, "check", "out"), 0);
+    assert_eq!(
+        report(&ws, "out", "verified")["theorem_axioms"]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn legacy_laws_can_match_every_checked_failure_explicitly() {
+    let ws = fixture();
+    ws.source("fn main() -> i32 { return 0; }");
+    ws.write_file(
+        "laws.toml",
+        r#"
+schema = 1
+[[law]]
+id = "categorized"
+source = "input.zeo"
+function = "main"
+parameters = []
+result = "i32"
+mode = "total"
+requires = "True"
+ensures = '''
+match ZeoGenerated.fn_696e7075742e7a656f_6d61696e_ with
+| .ok value => value = result
+| .failed .integerOverflow | .failed .divisionByZero
+| .failed .invalidShiftCount | .failed .numericConversionFailed => False
+| .failed .arrayIndexOutOfBounds | .failed .sliceIndexOutOfBounds
+| .failed .subsliceOutOfBounds => False'''
+"#,
+    );
+    ws.write_file(
+        "proofs/law-categorized.lean",
+        "by rintro ⟨⟩ _; exact ⟨_, rfl, rfl⟩",
+    );
+    ws.write_file("proofs/law-categorized.witness.lean", "True.intro");
+    run(&mut verify(&ws, "check", "input.zeo", "out"), 0);
+    assert_eq!(
+        report(&ws, "out", "verified")["theorem_axioms"]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn native_contract_rejects_sorry_at_the_guarded_call() {
+    rejects_caller_placeholder("by sorry");
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn native_contract_rejects_padded_sorry_at_the_guarded_call() {
+    rejects_caller_placeholder(
+        "by\n  -- an incomplete proof for a caller precondition is not a valid proof of this proposition\n  sorry",
+    );
+}
+
+fn rejects_caller_placeholder(term: &str) {
+    let ws = Workspace::new("zeo-native-contract-placeholder");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("verification/lean/tests/native-contracts/proofs");
+    for proof in fs::read_dir(fixtures).unwrap() {
+        let proof = proof.unwrap();
+        let filename = proof.file_name();
+        let text = if filename.to_string_lossy().ends_with("_call0.lean") {
+            term.to_owned()
+        } else {
+            fs::read_to_string(proof.path()).unwrap()
+        };
+        ws.write_file(Path::new("proofs").join(filename), &text);
+    }
+    ws.source(NATIVE_CONTRACTS);
+    let output = run(&mut native_contracts(&ws, "check", "out"), 1);
+    failed(
+        &ws,
+        "out",
+        &output,
+        "verification terms cannot use sorry, admit or sorryAx",
+    );
+    let checked = report(&ws, "out", "failed");
+    let localized: Vec<_> = checked["failure"]["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|diagnostic| !diagnostic["primary"].is_null())
+        .collect();
+    let [caller] = localized.as_slice() else {
+        panic!("expected one source diagnostic: {checked:#}");
+    };
+    assert_eq!(
+        caller["message"],
+        "unresolved caller precondition for 'guarded' calling 'input.zeo#positive'"
+    );
+    assert_eq!(caller["primary"]["path"], "input.zeo");
+    assert_eq!(caller["primary"]["line"], 25);
+    assert_eq!(caller["primary"]["column"], 16);
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn native_contracts_check_real_proofs_and_reject_unresolved_obligations() {
+    let ws = Workspace::new("zeo-native-contract-lean");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("verification/lean/tests/native-contracts/proofs");
+    for proof in fs::read_dir(fixtures).unwrap() {
+        let proof = proof.unwrap();
+        ws.write_file(
+            Path::new("proofs").join(proof.file_name()),
+            &fs::read_to_string(proof.path()).unwrap(),
+        );
+    }
+    ws.source(NATIVE_CONTRACTS);
+    run(&mut native_contracts(&ws, "check", "conditional"), 0);
+    let checked = report(&ws, "conditional", "verified");
+    assert_eq!(checked["theorem_axioms"].as_object().unwrap().len(), 7);
+    assert!(
+        checked["translation_theorem_axioms"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+
+    let output = run(
+        native_contracts(&ws, "check", "total-fails").arg("--total"),
+        1,
+    );
+    failed(
+        &ws,
+        "total-fails",
+        &output,
+        "unresolved successful execution satisfying ensures for 'bump'",
+    );
+
+    let total = NATIVE_CONTRACTS.replace("\r\n", "\n").replace(
+        "fn bump(value: i32) -> i32 ensures(result == value + 1) {\n    return value + 1;\n}\n",
+        "",
+    );
+    assert!(!total.contains("fn bump("));
+    ws.source(&total);
+    run(native_contracts(&ws, "check", "total").arg("--total"), 0);
+    let checked = report(&ws, "total", "verified");
+    assert_eq!(checked["inputs"]["contract_mode"], "total");
+    assert_eq!(checked["theorem_axioms"].as_object().unwrap().len(), 5);
+
+    for (old, new, diagnostic) in [
+        (
+            "return value + 1;",
+            "return value + 2;",
+            "unresolved ensures on successful returns for 'bump'",
+        ),
+        (
+            "requires(value > 0)",
+            "requires(value > 2_147_483_647)",
+            "unresolved requires must admit an input for 'positive'",
+        ),
+        (
+            "if value > 0 {",
+            "if value >= 0 {",
+            "unresolved caller precondition for 'guarded' calling 'input.zeo#positive'",
+        ),
+    ] {
+        ws.source(&NATIVE_CONTRACTS.replace(old, new));
+        let output = run(&mut native_contracts(&ws, "check", "negative"), 1);
+        failed(&ws, "negative", &output, diagnostic);
+        if old.starts_with("if ") {
+            let checked = report(&ws, "negative", "failed");
+            let names: Vec<_> = checked["failure"]["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| !item["primary"].is_null())
+                .map(|item| item["message"].as_str().unwrap())
+                .collect();
+            assert_eq!(names, [diagnostic]);
+        }
+    }
+}
+
 #[test]
 fn exports_checked_inputs_without_lean_and_distinguishes_failures() {
     let ws = fixture();

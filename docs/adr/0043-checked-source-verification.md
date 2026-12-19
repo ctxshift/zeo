@@ -300,6 +300,21 @@ successful Lean process exit by itself is insufficient evidence.
 
 ## Commands, inputs, and guarantee
 
+Native `requires` and `ensures` clauses supplement external laws on plain
+synchronous functions with Boolean and integer signatures. The checked
+predicates use mathematical integer values and have no native evaluation
+side effects. `verify --contracts` exports a satisfying-input obligation for
+each requirement and a successful-return property for each guarantee.
+Conditional guarantees require a successful-input witness. `--total`
+requires all admitted inputs to return successfully. Each direct caller
+obligation observes one call in a separate translation of the checked body,
+after argument evaluation, and rules out an unmet requirement. The observer
+uses a separate result type that preserves successful returns and each
+ordinary checked failure. The theorem audit checks the exact generated
+propositions.
+See [native function contracts](../source-verification.md#check-native-function-contracts)
+for the syntax, proof workflow, and supported scope.
+
 The commands use the same input and native profile and target
 selection as `zeo build`, including the default `iteration` profile.
 

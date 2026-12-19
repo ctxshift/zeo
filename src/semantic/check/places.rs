@@ -682,7 +682,7 @@ pub(super) fn edit_distance(left: &str, right: &str) -> usize {
     row[right.len()]
 }
 
-pub(crate) fn integer(text: &str, offset: usize, ty: Integer) -> Result<String> {
+pub(super) fn integer_parts(text: &str, offset: usize) -> Result<(bool, u32, &str)> {
     let (negative, digits) = text
         .strip_prefix('-')
         .map_or((false, text), |digits| (true, digits));
@@ -703,6 +703,11 @@ pub(crate) fn integer(text: &str, offset: usize, ty: Integer) -> Result<String> 
     {
         return Err(Diagnostic::new(offset, "malformed integer literal"));
     }
+    Ok((negative, radix, digits))
+}
+
+pub(crate) fn integer(text: &str, offset: usize, ty: Integer) -> Result<String> {
+    let (negative, radix, digits) = integer_parts(text, offset)?;
     let outside = || {
         Diagnostic::new(
             offset,

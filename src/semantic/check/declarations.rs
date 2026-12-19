@@ -352,6 +352,7 @@ pub(super) fn check_expanded_collect(
                     generated: function.generator.is_some(),
                     parameters,
                     result: signature.result,
+                    contracts: Vec::new(),
                     body: Vec::new(),
                 });
             }
@@ -497,6 +498,8 @@ pub(super) fn check_expanded_collect(
                 }
                 parameters.push((id, ty));
             }
+            let contracts =
+                super::contracts::check(function, &signature.parameters, signature.result)?;
             let (body, returns) = if function.signature_only {
                 (Vec::new(), true)
             } else {
@@ -536,6 +539,7 @@ pub(super) fn check_expanded_collect(
                 generated: function.generator.is_some(),
                 parameters,
                 result: signature.result,
+                contracts,
                 body,
             })
         })()

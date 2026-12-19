@@ -162,4 +162,7 @@ def main : IO Unit :=
       | .failed .divisionByZero => "division by zero"
       | .failed .invalidShiftCount => "invalid shift count"
       | .failed .numericConversionFailed => "numeric conversion failed"
+      | .failed .arrayIndexOutOfBounds => "array index out of bounds"
+      | .failed .sliceIndexOutOfBounds => "slice index out of bounds"
+      | .failed .subsliceOutOfBounds => "subslice out of bounds"
     IO.println s!"{name}\t{text}"

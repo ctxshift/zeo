@@ -88,6 +88,8 @@ pub struct Function {
     pub generated: bool,
     pub parameters: Vec<(usize, Type)>,
     pub result: Type,
+    #[serde(default)]
+    pub contracts: Vec<super::Contract>,
     pub body: Vec<Statement>,
 }
 

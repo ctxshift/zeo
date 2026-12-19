@@ -12,6 +12,7 @@ mod cleanup;
 mod closures;
 mod completion;
 mod comptime_values;
+mod contracts;
 mod cpu;
 mod declarations;
 mod deferred_specializations;
@@ -45,9 +46,12 @@ mod vector;
 
 use crate::syntax::{self, Diagnostic, ExpressionKind as E, Result, Statement as S, Token};
 
+pub use contracts::{Contract, ContractExpression, ContractKind};
 pub(crate) use declarations::ResolvedSignature;
 use declarations::{Signature, check_expanded_collect};
 pub(crate) use incremental::SemanticState;
+#[cfg(feature = "host")]
+pub(crate) use incremental::references_function;
 #[cfg(feature = "host")]
 pub(crate) use incremental::{ContractFingerprint, UnitState, edge_list_digest, shape_children};
 pub use ir::*;

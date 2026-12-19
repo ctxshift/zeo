@@ -845,6 +845,7 @@ fn constant_function(
         parameters: Vec::new(),
         result: ty.clone(),
         signature_only: value.is_none(),
+        contracts: Vec::new(),
         associated_constant: true,
         body: value.map_or_else(Vec::new, |value| {
             vec![S::Return(token.clone(), Some(value))]

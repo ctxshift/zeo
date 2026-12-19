@@ -6,7 +6,7 @@ use crate::aggregate::{EnumerationKind, Shape};
 use crate::arithmetic::convert::Mode;
 use crate::check::{Arm, Expression, ExpressionKind as E, Statement as S, Type};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 mod arrays;
@@ -48,6 +48,7 @@ pub(super) fn model(closure: &Closure<'_>) -> Result<(String, BTreeMap<usize, su
             index,
             definitions: Definitions::default(),
             return_to: ReturnTo::Function,
+            probes: None,
         };
         let function = &closure.program.functions[index];
         if let Some(parts) = split_loop(S::reachable_prefix(&function.body)) {
@@ -55,7 +56,7 @@ pub(super) fn model(closure: &Closure<'_>) -> Result<(String, BTreeMap<usize, su
             out.push_str(&model);
             loops.insert(index, entry);
         } else {
-            out.push_str(&emitter.function()?);
+            out.push_str(&emitter.function(&closure.function_name(index))?);
         }
     }
     Ok((out, loops))
@@ -87,6 +88,52 @@ struct Emitter<'a, 'p> {
     index: usize,
     definitions: Definitions,
     return_to: ReturnTo,
+    probes: Option<ProbeMode<'a>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) struct CallSite {
+    pub offset: usize,
+    pub callee: usize,
+}
+
+enum ProbeMode<'a> {
+    Discover(&'a RefCell<BTreeSet<CallSite>>),
+    Check(CallSite),
+}
+
+/// Emit one observation for each direct call. Each observation changes only
+/// that call, so another missing precondition cannot hide a later violation.
+pub(super) fn probes(
+    closure: &Closure<'_>,
+    index: usize,
+) -> Result<Vec<(CallSite, String, String)>> {
+    let sites = RefCell::new(BTreeSet::new());
+    let mut emitter = Emitter {
+        closure,
+        index,
+        definitions: Definitions::default(),
+        return_to: ReturnTo::Function,
+        probes: Some(ProbeMode::Discover(&sites)),
+    };
+    emitter.function(&closure.function_name(index))?;
+    sites
+        .into_inner()
+        .into_iter()
+        .enumerate()
+        .map(|(ordinal, site)| {
+            let name = format!("{}.contractCall{ordinal}", closure.function_name(index));
+            let mut emitter = Emitter {
+                closure,
+                index,
+                definitions: Definitions::default(),
+                return_to: ReturnTo::Function,
+                probes: Some(ProbeMode::Check(site)),
+            };
+            let body = emitter.function(&name)?;
+            Ok((site, name, body))
+        })
+        .collect()
 }
 
 enum ReturnTo {
@@ -185,7 +232,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
         }
     }
 
-    fn function(&mut self) -> Result<String> {
+    fn function(&mut self, name: &str) -> Result<String> {
         let (parameters, store) = self.parameters();
         let body = self.statements(
             &self.closure.program.functions[self.index].body,
@@ -193,12 +240,7 @@ impl<'a, 'p> Emitter<'a, 'p> {
             &|emitter, _, ()| emitter.fallthrough(),
         )?;
         self.definitions
-            .render(
-                &self.closure.function_name(self.index),
-                &self.outcome_type(),
-                &parameters,
-                &body,
-            )
+            .render(name, &self.outcome_type(), &parameters, &body)
             .map_err(|error| self.error(error))
     }
 
@@ -242,8 +284,17 @@ impl<'a, 'p> Emitter<'a, 'p> {
                 self.ty(function.result)
             )
         } else {
-            format!("Zeo.Outcome {value}")
+            let outcome = if self.observing_call() {
+                "Zeo.ContractObservation"
+            } else {
+                "Zeo.Outcome"
+            };
+            format!("{outcome} {value}")
         }
+    }
+
+    fn observing_call(&self) -> bool {
+        matches!(self.probes, Some(ProbeMode::Check(_)))
     }
 
     fn value(&mut self, stem: &str, ty: Type) -> Name {
@@ -281,6 +332,8 @@ impl<'a, 'p> Emitter<'a, 'p> {
     ) -> Result<String> {
         let bind = if self.recursive() {
             "Zeo.Recursion.Step.fromOutcome"
+        } else if self.observing_call() {
+            "Zeo.ContractObservation.bindOutcome"
         } else {
             "Zeo.Outcome.bind"
         };
@@ -557,7 +610,32 @@ impl<'a, 'p> Emitter<'a, 'p> {
                     return emitter.bind_result(ty, &call, store, next);
                 }
                 let name = emitter.closure.function_name(*index);
-                emitter.fallible(ty, &format!("{name} {}", terms.join(" ")), store, next)
+                let args = terms.join(" ");
+                let call = format!("{name} {args}");
+                if let Some(mode) = &emitter.probes
+                    && emitter.closure.program.functions[*index]
+                        .contracts
+                        .iter()
+                        .any(|clause| clause.kind == crate::check::ContractKind::Requires)
+                {
+                    let site = CallSite {
+                        offset: expression.source_offset.ok_or_else(|| {
+                            emitter.error("contract call must have a checked source location")
+                        })?,
+                        callee: *index,
+                    };
+                    match mode {
+                        ProbeMode::Discover(sites) => {
+                            sites.borrow_mut().insert(site);
+                        }
+                        ProbeMode::Check(selected) if *selected == site => {
+                            let met = emitter.fallible(ty, &call, store, next)?;
+                            return Ok(branch(&format!("{name}.pre {args}"), &met, ".unmet"));
+                        }
+                        ProbeMode::Check(_) => {}
+                    }
+                }
+                emitter.fallible(ty, &call, store, next)
             }),
             E::Numeric(name, args) => self.operands(args, store, &|emitter, store, terms| {
                 let arguments: Vec<_> = terms.iter().map(String::as_str).collect();

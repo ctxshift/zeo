@@ -1,7 +1,7 @@
 use super::{backend, suggest::SEARCH_EXHAUSTED};
-use crate::verification::{LawEntry, LawExport, ProofExport, ProofTarget};
-use crate::{Scratch, fingerprint};
-use serde::Serialize;
+use crate::verification::{LawExport, ProofExport, ProofTarget};
+use crate::{Scratch, diagnostics::Failure, fingerprint, project::Project};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
@@ -16,6 +16,10 @@ use std::{
 
 const PIN: &str = include_str!("../../../../verification/lean/lean-toolchain");
 const COMMIT: &str = "797c613eb9b6d4ec95db23e3e00af9ac6657f24b";
+const CONTRACT_OBSERVATION: (&str, &str) = (
+    "Zeo/ContractObservation",
+    include_str!("../../../../verification/lean/Zeo/ContractObservation.lean"),
+);
 const SUPPORT: &[(&str, &str)] = &[
     (
         "Zeo/Outcome",
@@ -76,12 +80,13 @@ pub(super) struct Dependencies {
 }
 
 impl Dependencies {
-    pub(super) fn pinned() -> Self {
+    pub(super) fn pinned(native_contracts: bool) -> Self {
         Self {
             toolchain: PIN.trim(),
             lean_commit: COMMIT,
             embedded_modules: SUPPORT
                 .iter()
+                .chain(native_contracts.then_some(&CONTRACT_OBSERVATION))
                 .map(|(module, source)| {
                     (
                         format!("{module}.lean"),
@@ -335,14 +340,16 @@ impl Checker {
         &self,
         export: &LawExport,
         proofs: &ProofExport,
-    ) -> Result<(Audit, Audit), String> {
+        project: &Project,
+    ) -> Result<(Audit, Audit), Failure> {
         let artifacts = self.prepare(export)?;
-        let (source, expected) = audit(
-            export.laws().iter().flat_map(LawEntry::proof_targets),
-            "Proofs",
-            "Obligations",
-        );
-        self.compile("Proofs", &proofs.lean)?;
+        let (source, expected) = audit(export.proof_targets(), "Proofs", "Obligations");
+        if export.contracts.is_empty() {
+            self.compile("Proofs", &proofs.lean)?;
+        } else {
+            self.compile_module("Proofs", &proofs.lean, &["--json"])
+                .map_err(|error| contract_proof_failure(&error, export, proofs, project))?;
+        }
         let theorem_axioms =
             self.audit_proofs(artifacts.clone(), "Proofs", "Audit", &source, &expected)?;
         let laws = Audit {
@@ -414,10 +421,15 @@ impl Checker {
         fs::create_dir(self.stage.join("Zeo"))
             .map_err(|error| format!("Lean workspace: {error}"))?;
         let mut artifacts = BTreeMap::new();
-        for (module, source) in SUPPORT.iter().copied().chain([
-            ("Model", export.implementation.model.as_str()),
-            ("Obligations", export.obligations.as_str()),
-        ]) {
+        for (module, source) in SUPPORT
+            .iter()
+            .copied()
+            .chain((!export.contracts.is_empty()).then_some(CONTRACT_OBSERVATION))
+            .chain([
+                ("Model", export.implementation.model.as_str()),
+                ("Obligations", export.obligations.as_str()),
+            ])
+        {
             self.compile(module, source)?;
             let artifact = self.stage.join(format!("{module}.olean"));
             artifacts.insert(artifact.clone(), fingerprint::file(&artifact)?);
@@ -478,6 +490,15 @@ impl Checker {
     }
 
     fn compile(&self, module: &str, source: &str) -> Result<String, String> {
+        self.compile_module(module, source, &[])
+    }
+
+    fn compile_module(
+        &self,
+        module: &str,
+        source: &str,
+        options: &[&str],
+    ) -> Result<String, String> {
         let input = format!("{module}.lean");
         let artifact = format!("{module}.olean");
         match fs::remove_file(self.stage.join(&artifact)) {
@@ -487,17 +508,16 @@ impl Checker {
         }
         fs::write(self.stage.join(&input), source)
             .map_err(|error| format!("Lean input {input}: {error}"))?;
-        let output = self.run(
+        let mut args = options.to_vec();
+        args.extend([
+            "-E",
+            "hasSorry",
+            "-DElab.async=false",
+            "-o",
+            &artifact,
             &input,
-            &[
-                "-E",
-                "hasSorry",
-                "-DElab.async=false",
-                "-o",
-                &artifact,
-                &input,
-            ],
-        )?;
+        ]);
+        let output = self.run(&input, &args)?;
         if fs::read(self.stage.join(&input)).map_err(|error| error.to_string())?
             != source.as_bytes()
         {
@@ -581,6 +601,70 @@ impl Checker {
         }
         result
     }
+}
+
+#[derive(Deserialize)]
+struct LeanPosition {
+    line: usize,
+    column: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LeanMessage {
+    file_name: String,
+    pos: LeanPosition,
+    severity: String,
+    data: String,
+}
+
+fn contract_proof_failure(
+    error: &str,
+    export: &LawExport,
+    proofs: &ProofExport,
+    project: &Project,
+) -> Failure {
+    let mut rendered = String::new();
+    let mut unresolved = BTreeSet::new();
+    let lines: Vec<_> = proofs.lean.lines().collect();
+    for line in error.lines() {
+        let Ok(message) = serde_json::from_str::<LeanMessage>(line) else {
+            let _ = writeln!(rendered, "{line}");
+            continue;
+        };
+        let _ = writeln!(
+            rendered,
+            "{}:{}:{}: {}: {}",
+            message.file_name, message.pos.line, message.pos.column, message.severity, message.data
+        );
+        if message.severity != "error" {
+            continue;
+        }
+        let generated_line = if message.file_name == "Proofs.lean" {
+            message
+                .pos
+                .line
+                .checked_sub(1)
+                .and_then(|index| lines.get(index).copied())
+                .unwrap_or("")
+        } else {
+            ""
+        };
+        for (index, contract) in export.contracts.iter().enumerate() {
+            let target = contract.target();
+            if message.file_name == target.filename
+                || generated_line.starts_with(&format!("theorem {} ", target.theorem))
+                || generated_line.starts_with(&format!("  zeo_law_term% \"{}\" ", target.filename))
+            {
+                unresolved.insert(index);
+            }
+        }
+    }
+    let mut failure = Failure::from(rendered.trim_end().to_owned());
+    for index in unresolved {
+        failure.append(export.contracts[index].diagnostic(project));
+    }
+    failure
 }
 
 enum Stream {

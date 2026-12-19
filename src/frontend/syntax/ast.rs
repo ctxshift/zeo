@@ -21,6 +21,8 @@ pub struct Function {
     pub visibility: Visibility,
     pub parameters: Vec<(Token, TypeExpr)>,
     pub result: TypeExpr,
+    #[serde(default)]
+    pub contracts: Vec<ContractClause>,
     pub body: Vec<Statement>,
     pub lifetimes: Vec<Token>,
     pub outlives: Vec<(Token, Token)>,
@@ -30,6 +32,12 @@ pub struct Function {
     pub associated_constant: bool,
     pub methods: Vec<Method>,
     pub generator: Option<Expression>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct ContractClause {
+    pub keyword: Token,
+    pub predicate: Expression,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]

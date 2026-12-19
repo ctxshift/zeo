@@ -109,11 +109,11 @@ impl BuildSummary {
 }
 
 const LEGACY_CHECKED_SCHEMA: &str = "zeo-checked-artifact-v4";
-const CHECKED_INDEX_SCHEMA: &str = "zeo-checked-index-v3";
-const CHECKED_UNIT_SCHEMA: &str = "zeo-checked-unit-v3";
+const CHECKED_INDEX_SCHEMA: &str = "zeo-checked-index-v4";
+const CHECKED_UNIT_SCHEMA: &str = "zeo-checked-unit-v4";
 const SOURCE_MANIFEST_SCHEMA: &str = "zeo-source-manifest-v6";
-const SEMANTIC_MANIFEST_SCHEMA: &str = "zeo-semantic-manifest-v6";
-const SEMANTIC_UNIT_SCHEMA: &str = "zeo-semantic-unit-v3";
+const SEMANTIC_MANIFEST_SCHEMA: &str = "zeo-semantic-manifest-v7";
+const SEMANTIC_UNIT_SCHEMA: &str = "zeo-semantic-unit-v4";
 const CODEGEN_SCHEMA: &str = "zeo-codegen-unit-v3";
 const WASM_COMPONENT_SCHEMA: &str = "zeo-wasm-component-v1";
 

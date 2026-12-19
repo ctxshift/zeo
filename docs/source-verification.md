@@ -85,6 +85,86 @@ source file, so `occupancy.zeo` is its logical source identity in the
    Expect exit 0, a `verified:` summary, and `state: "verified"` in
    `target/occupancy-verified/report.json`.
 
+## Check native function contracts
+
+Place an optional `requires(...)` and an optional `ensures(...)` after a
+plain synchronous function’s return type. Clauses can refer to the original
+arguments by name. In `ensures`, `result` names the value on a successful
+return. A void function has no result value.
+
+```zeo
+fn clamp(value: i32, lower: i32, upper: i32) -> i32
+    requires(lower <= upper)
+    ensures(lower <= result && result <= upper) {
+    if value < lower {
+        return lower;
+    }
+    if value > upper {
+        return upper;
+    }
+    return value;
+}
+```
+
+Contracts accept Boolean and integer parameters and results. In a predicate,
+integer arguments and results denote their signed or unsigned numeric values
+at the checked target width. Integer literals, unary minus, and `+ - *` use
+unbounded mathematical integers. Integer comparisons and Boolean connectives
+produce Boolean predicates. Compare integers of different widths directly in
+this mathematical domain. Contract expressions cannot call functions or refer
+to body locals. A function with an `ensures` clause reserves the parameter name
+`result` for its result binder.
+
+Function bodies and call arguments still execute with Zeo’s checked machine
+arithmetic. For example, `ensures(result == value + 1)` describes the
+mathematical successor. On maximal `i32`, a body that returns `value + 1`
+traps. The conditional obligation permits that trap, and the total obligation
+requires a successful result for every input satisfying the explicit
+precondition. Ordinary compilation typechecks the clauses and erases them.
+Native execution adds no contract checks or optimizer assumptions and needs
+no Lean installation.
+
+From the repository root, export the checked predicates and obligations.
+Then put pinned Lean on `PATH` and check the supplied proof terms.
+
+```sh
+zeo verify export verification/lean/tests/native-contracts/input.zeo \
+  --contracts -o contract-export
+zeo verify check verification/lean/tests/native-contracts/input.zeo \
+  --contracts --proofs verification/lean/tests/native-contracts/proofs \
+  -o contract-evidence
+```
+
+For a new contract, use the `contracts` entries in `manifest.json` to find
+the proof filenames, propositions in `Obligations.lean`, and source
+locations. Put one Lean term per expected filename in the proof directory.
+An explicit `requires` needs a concrete satisfying input. In conditional
+mode, an `ensures` also needs one successful execution under its
+precondition. Add `--total` to both commands to require successful execution
+under each annotated function’s precondition. Total mode needs only the
+precondition witness and the total property. The example’s clamp proof works
+in either mode. Its increment proof succeeds only in conditional mode.
+
+The verifier selects annotated functions and checked callers that reference
+functions with explicit requirements. At each supported direct call site the
+caller obligation observes the ordinary checked path through argument
+evaluation, then checks the callee’s requirement on the values actually
+passed. Each obligation assumes only the caller’s explicit requirement.
+Guards, short-circuiting, earlier returns and checked failures affect which
+paths reach a call. Each call is observed independently. The example checks
+`positive(value)` under the guard `value > 0`. Change the guard to
+`value >= 0` to make its caller obligation unresolved.
+
+With `--contracts`, the verifier admits acyclic checked bodies in the supported
+export subset. It reports unsupported callers and dependencies as errors.
+Caller coverage is limited to the loaded target’s final checked program.
+A Lean failure or missing proof leaves the run unverified. Use the report
+state and audited theorem names as evidence of a successful check. The
+regular Lean deadline and output limits apply. The theorem audit and bounded
+translation audit are separate. External `--laws` runs check the laws supplied
+on that invocation. Run `--contracts` separately to check native clauses and
+caller obligations.
+
 ## Generate proof candidates locally
 
 From a clean checkout, build Zeo and put the pinned Lean distribution on

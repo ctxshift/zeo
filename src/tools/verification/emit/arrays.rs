@@ -184,8 +184,13 @@ impl<'a, 'p> Emitter<'a, 'p> {
             ));
         }
         let failure = self.definitions.value("failure", "Zeo.Failure".into());
+        let unmet = if self.observing_call() {
+            "\n| .unmet => .unmet"
+        } else {
+            ""
+        };
         Ok(format!(
-            "match {} () with\n| .failed {} => .failed {failure}\n| .ok (.inl {}) => {}\n| .ok (.inr {}) =>\n{}",
+            "match {} () with{unmet}\n| .failed {} => .failed {failure}\n| .ok (.inl {}) => {}\n| .ok (.inr {}) =>\n{}",
             region.entry,
             failure.binder(),
             returned.binder(),

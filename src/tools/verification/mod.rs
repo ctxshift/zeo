@@ -1,5 +1,7 @@
 //! Deterministic, opt-in Lean export from the final checked program.
 mod closure;
+#[cfg(feature = "host")]
+mod contracts;
 mod emit;
 mod equivalence;
 mod integer;
@@ -11,6 +13,8 @@ pub(crate) mod native_c;
 mod tests;
 
 pub use crate::{check::Program, diagnostics::Failure, project::Project};
+#[cfg(feature = "host")]
+pub(crate) use contracts::{Obligation as ContractObligation, export_contracts};
 pub(crate) use equivalence::{Covered, Equivalence, Uncovered};
 pub use laws::{LawEntry, LawExport, LawMode, Laws, ProofExport, ProofInput, export_laws};
 pub(crate) use laws::{PROOF_HEADER, ProofTarget};
@@ -237,6 +241,18 @@ fn export_implementation(
     options: Options<'_>,
     with_laws: bool,
 ) -> Result<Export, Failure> {
+    let (roots, closure) = resolve_export(project, program, roots, options, with_laws)?;
+    let (model, loops) = emit::model(&closure)?;
+    Ok(render_export(&closure, roots, options, model, loops))
+}
+
+fn resolve_export<'a>(
+    project: &'a Project,
+    program: &'a Program,
+    roots: &[Selector],
+    options: Options<'_>,
+    with_laws: bool,
+) -> Result<(Vec<Selector>, closure::Closure<'a>), Failure> {
     let host = (std::env::consts::ARCH, std::env::consts::OS);
     if project.settings.effective_native_target() != Some(host)
         || u32::from(project.settings.pointer_bits) != usize::BITS
@@ -261,7 +277,18 @@ fn export_implementation(
             "direct recursion requires a [law.recursion] measure".into(),
         ));
     }
-    let (model, mut loops) = emit::model(&closure)?;
+    Ok((roots, closure))
+}
+
+fn render_export(
+    closure: &closure::Closure<'_>,
+    roots: Vec<Selector>,
+    options: Options<'_>,
+    model: String,
+    mut loops: std::collections::BTreeMap<usize, LoopEntry>,
+) -> Export {
+    let project = closure.project;
+    let host = (std::env::consts::ARCH, std::env::consts::OS);
     let mut functions = closure.function_entries();
     for function in &mut functions {
         function.while_loop = loops.remove(&function.checked_index);
@@ -275,7 +302,7 @@ fn export_implementation(
         })
         .collect::<Vec<_>>();
     sources.sort_by(|a, b| a.logical.cmp(&b.logical).then(a.sha256.cmp(&b.sha256)));
-    Ok(Export {
+    Export {
         manifest: Manifest {
             schema: "zeo-lean-export-v2",
             state: "exported",
@@ -294,7 +321,7 @@ fn export_implementation(
             model_sha256: fingerprint::bytes(model.as_bytes()),
         },
         model,
-    })
+    }
 }
 
 fn declaration_name(prefix: &str, selector: &Selector) -> String {

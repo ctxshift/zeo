@@ -1,7 +1,7 @@
 use super::lexer::{decode_string, is_identifier};
 use super::{
-    Arm, AssociatedConstant, AssociatedType, Block, CImport, CppExceptionMapping, CppImport,
-    CppMemberSelection, CppSelection, CppSignature, Diagnostic, Expression, Function,
+    Arm, AssociatedConstant, AssociatedType, Block, CImport, ContractClause, CppExceptionMapping,
+    CppImport, CppMemberSelection, CppSelection, CppSignature, Diagnostic, Expression, Function,
     GenericParameter, PatternBindings, Result, Statement, Token, TypeExpr, TypeKind, Visibility,
 };
 
@@ -657,6 +657,36 @@ impl Parser {
                 self.take();
             }
         }
+        let mut contracts: Vec<ContractClause> = Vec::new();
+        while self.at("requires") || self.at("ensures") {
+            let keyword = self.take();
+            if requirement
+                || generated
+                || asynchronous
+                || !generics.is_empty()
+                || !lifetimes.is_empty()
+            {
+                return Err(Diagnostic::new(
+                    keyword.offset,
+                    "contracts require a plain synchronous function with a body",
+                )
+                .end(keyword.end));
+            }
+            if contracts
+                .iter()
+                .any(|clause| clause.keyword.text == keyword.text)
+            {
+                return Err(Diagnostic::new(
+                    keyword.offset,
+                    format!("duplicate '{}' clause", keyword.text),
+                )
+                .end(keyword.end));
+            }
+            self.expect("(")?;
+            let predicate = self.expression_no_struct()?;
+            self.expect(")")?;
+            contracts.push(ContractClause { keyword, predicate });
+        }
         let signature_only = requirement && self.at(";");
         let generator = if generated {
             self.expect("=")?;
@@ -685,6 +715,7 @@ impl Parser {
             visibility,
             parameters,
             result,
+            contracts,
             body,
             lifetimes,
             outlives,

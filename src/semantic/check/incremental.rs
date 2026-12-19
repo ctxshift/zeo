@@ -1537,6 +1537,24 @@ pub(crate) fn dependencies(program: &Program, function: &Function) -> Vec<Edge> 
     found.into_iter().collect()
 }
 
+#[cfg(feature = "host")]
+pub(crate) fn references_function(
+    program: &Program,
+    caller: &Function,
+    targets: &BTreeSet<usize>,
+) -> bool {
+    let mut references = false;
+    statements(
+        &caller.body,
+        false,
+        program,
+        &mut |_, _| {},
+        &mut BTreeSet::new(),
+        &mut |id, _, _| references |= targets.contains(&id),
+    );
+    references
+}
+
 fn statements(
     body: &[S],
     comptime: bool,

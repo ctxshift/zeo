@@ -9,7 +9,7 @@ use crate::syntax::{self, Diagnostic};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-const PARSED_AST_SCHEMA: &str = "zeo-parsed-ast-v1";
+const PARSED_AST_SCHEMA: &str = "zeo-parsed-ast-v2";
 
 #[derive(Clone)]
 pub(crate) struct ParseCache {

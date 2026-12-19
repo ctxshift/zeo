@@ -51,7 +51,9 @@ pub(super) fn require_disjoint_inputs(args: &Args) -> Result<(), Failure> {
         let default_cache = source.with_file_name(".zeo-packages");
         check(package_cache.unwrap_or(&default_cache))?;
     }
-    check(&args.laws)?;
+    if let Some(laws) = &args.laws {
+        check(laws)?;
+    }
     for input in [&args.c_input, &args.backend_input].into_iter().flatten() {
         check(input)?;
     }
@@ -73,10 +75,10 @@ pub(super) fn require_disjoint_inputs(args: &Args) -> Result<(), Failure> {
                     if path
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("lean"))
-                        && entry
-                            .file_name()
-                            .to_str()
-                            .is_some_and(|name| name.to_ascii_lowercase().starts_with("law-"))
+                        && entry.file_name().to_str().is_some_and(|name| {
+                            let name = name.to_ascii_lowercase();
+                            name.starts_with("law-") || name.starts_with("contract-")
+                        })
                     {
                         check(&path)?;
                     }
