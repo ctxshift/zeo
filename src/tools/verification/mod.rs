@@ -103,6 +103,27 @@ pub struct FunctionEntry {
     pub lean_name: String,
     pub parameters: Vec<Parameter>,
     pub result: TypeRef,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub while_loop: Option<LoopEntry>,
+}
+
+#[derive(Serialize)]
+pub struct LoopEntry {
+    pub condition_offset: usize,
+    pub header_type: String,
+    pub exit_type: String,
+    pub header_slots: Vec<LoopSlot>,
+    pub exit_slots: Vec<LoopSlot>,
+    pub step: String,
+    pub finish: String,
+}
+
+#[derive(Serialize)]
+pub struct LoopSlot {
+    pub binding: usize,
+    pub field_path: Vec<usize>,
+    pub lean_name: String,
+    pub ty: TypeRef,
 }
 
 #[derive(Serialize)]
@@ -182,7 +203,11 @@ pub fn export(
     roots.sort();
     roots.dedup();
     let closure = closure::Closure::resolve(project, program, &roots)?;
-    let model = emit::model(&closure)?;
+    let (model, mut loops) = emit::model(&closure)?;
+    let mut functions = closure.function_entries();
+    for function in &mut functions {
+        function.while_loop = loops.remove(&function.checked_index);
+    }
     let mut sources = project
         .sources
         .iter()
@@ -198,7 +223,7 @@ pub fn export(
             state: "exported",
             roots,
             sources,
-            functions: closure.function_entries(),
+            functions,
             types: closure.type_entries(),
             configuration: Configuration {
                 zeo_version: env!("CARGO_PKG_VERSION"),

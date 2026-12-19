@@ -296,7 +296,15 @@ impl<'a> Closure<'a> {
             self.visit_type(ty)?;
         }
         self.visit_type(f.result)?;
-        self.statements(&f.body)?;
+        let body = S::reachable_prefix(&f.body);
+        if let Some((before, condition, loop_body, after)) = emit::split_loop(body) {
+            self.statements(before)?;
+            self.expression(condition)?;
+            self.statements(loop_body)?;
+            self.statements(after)?;
+        } else {
+            self.statements(body)?;
+        }
         self.at = previous;
         self.active_calls.pop();
         self.functions.push(index);
@@ -504,6 +512,7 @@ impl<'a> Closure<'a> {
                         })
                         .collect(),
                     result: self.type_ref(f.result),
+                    while_loop: None,
                 }
             })
             .collect()
@@ -618,8 +627,18 @@ impl Closure<'_> {
                     }
                     self.match_arms(value, arms)?;
                 }
-                S::While { .. } | S::For { .. } | S::Break(_) | S::Continue(_) => {
-                    return Err(self.error("loops and loop control are unsupported"));
+                S::While { condition, .. } => {
+                    self.at = condition.source_offset.unwrap_or(self.at);
+                    return Err(
+                        self.error("only one top-level while loop is supported per law root")
+                    );
+                }
+                S::For { start, .. } => {
+                    self.at = start.source_offset.unwrap_or(self.at);
+                    return Err(self.error("for loops are unsupported"));
+                }
+                S::Break(_) | S::Continue(_) => {
+                    return Err(self.error("break and continue are unsupported in verified loops"));
                 }
                 S::Unsafe(_) => return Err(self.error("unsafe blocks are unsupported")),
                 S::VerificationBarrier(reason, offset) => {
@@ -628,6 +647,9 @@ impl Closure<'_> {
                         VerificationBarrier::Defer => "defer and errdefer are unsupported",
                         VerificationBarrier::Dispatch => "dispatch match is unsupported",
                         VerificationBarrier::TailReturn => "tail-return directives are unsupported",
+                        VerificationBarrier::LoopControl => {
+                            "break and continue are unsupported in verified loops"
+                        }
                     }));
                 }
             }
@@ -725,10 +747,16 @@ impl Closure<'_> {
             }
             E::Call(index, args) => {
                 self.visit_function(*index)?;
+                let f = &self.program.functions[*index];
+                if emit::split_loop(S::reachable_prefix(&f.body)).is_some() {
+                    return Err(self.error(format!(
+                        "calls to functions with loops are unsupported: {}",
+                        self.checked_name(*index)
+                    )));
+                }
                 for argument in args {
                     self.expression(argument)?;
                 }
-                let f = &self.program.functions[*index];
                 if args.len() > f.parameters.len()
                     || (args.len() != f.parameters.len() && !args.iter().any(Expression::diverges))
                 {

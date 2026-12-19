@@ -104,6 +104,7 @@ pub enum VerificationBarrier {
     Defer,
     Dispatch,
     TailReturn,
+    LoopControl,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

@@ -112,6 +112,54 @@ also checks how a conditional law admits the overflowing naive average and
 how the verifier rejects that total law, a wrong clamp boundary and an empty
 precondition.
 
+## Verify a counting loop
+
+The [counting example](../examples/verified-loops/count.zeo) proves that
+`count(limit, stop)` returns the smaller of its two arguments for every pair
+of `u8` values. The function either reaches `limit` and leaves through the
+false guard or returns early at `stop`.
+
+```sh
+zeo verify export examples/verified-loops/count.zeo --laws examples/verified-loops/laws.toml -o target/count-export
+zeo verify check examples/verified-loops/count.zeo --laws examples/verified-loops/laws.toml --proofs examples/verified-loops/proofs -o target/count-check
+zeo run examples/verified-loops/count.zeo --runtime-checks on
+```
+
+The law schema is still 1. Add a `[law.loop]` table to each law that selects
+a function with a supported `while`. Supply an `invariant` of type `Prop`
+and a `measure` of type `Nat`. Each term can use the original law arguments
+and a reserved `state` binder for the generated loop header. Read
+`functions[].while_loop` in the export manifest to find the generated state
+types, fields, step, and continuation. For a loop root, the function
+entry's `lean_name` identifies its prefix. Slot names use checked binding IDs
+and an optional record field path. They can change when the Zeo source
+changes. The example's invariant
+relates the stored parameters to the original arguments and bounds the
+counter. Its measure is the distance from the counter to the limit.
+
+Add a term in `law-<id>.loop.lean` that proves both fields of the generated
+`ZeoLaws.law_<id>.loopValid` obligation. `entry` establishes the invariant
+when the generated prefix reaches the header. `backEdge` proves that every
+generated transition from an invariant state back to the header preserves
+the invariant and strictly decreases the measure. This certificate is
+required for conditional and total laws. Keep the ordinary property and
+precondition witness files as well. The property proof can use the checked
+`ZeoProofs.law_<id>.loopValid` theorem and `Loop.Valid.converges` to reason
+about the prefix and the finite terminal edges. A total law must establish
+that every admitted execution returns successfully and satisfies its
+postcondition. A conditional loop law proves termination under the
+precondition and allows checked failures.
+
+The current subset admits one top-level `while` per selected function with
+supported pure code in its guard, body, prefix, and suffix. Branches and
+ordinary early returns work inside the guard and body. The checker rejects
+explicit `break` and `continue` (including labeled jumps), `for`, nested
+or additional loops, and calls to loop-containing functions. Calls to
+eligible acyclic loop-free functions are supported. The model carries
+initialized header slots across the back edge and passes the updated state
+on a false guard to the suffix. Early returns and checked failures bypass
+the suffix. Lean models finite evaluation without a fuel limit.
+
 ## Review a verification change
 
 - **Law.** Check the root and signature, the input domain in `requires`, and
@@ -129,7 +177,9 @@ precondition.
   `propext` in the pinned Lean distribution.
 - **Evidence.** Inspect the report and manifest for selected functions, their
   closure, law IDs and modes, effective profile and runtime-check policy,
-  host target and pointer width, and permitted and used axioms. Input hashes
+  host target and pointer width, and permitted and used axioms. The
+  `theorem_axioms` field lists the assumptions of each audited theorem,
+  including the loop certificate and precondition witness. Input hashes
   cover Zeo's executable and export schema, loaded sources and compile-time
   inputs, package resolution and lock inputs where applicable, laws, proof
   terms, embedded semantic modules, the Lean installation files used, and the
@@ -156,9 +206,10 @@ plain structs and enums, local bindings and assignments, branching and
 pattern matching, and direct calls in an acyclic source-defined closure.
 Widths, signedness, and checked arithmetic failures are modeled explicitly.
 Unsupported operations reachable from the selected roots cause export to
-fail. This includes loops, recursion, allocation, references, raw pointers,
-resource ownership and cleanup, FFI, I/O, floats, target-sized integers, async
-and concurrency. Cross-target and Wasm verification are excluded. See
+fail. This includes control flow outside the subset above, recursion,
+allocation, references, raw pointers, resource ownership and cleanup, FFI,
+I/O, floats, target-sized integers, async and concurrency. Cross-target and
+Wasm verification are excluded. See
 [ADR 0043](adr/0043-checked-source-verification.md) for the exact allowlist.
 
 The guarantee concerns the reported source semantics, laws, assumptions and

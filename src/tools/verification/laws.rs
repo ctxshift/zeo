@@ -1,7 +1,8 @@
 //! Bind reviewed law inputs to the exported signatures before rendering Lean.
 
 use super::{
-    Export, Failure, FunctionEntry, NAMESPACE, Options, Program, Project, Selector, export,
+    Export, Failure, FunctionEntry, LoopEntry, NAMESPACE, Options, Program, Project, Selector,
+    export, locate, logical_source,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fmt::Write as _, fs, io, path::Path};
@@ -25,6 +26,15 @@ struct Law {
     mode: LawMode,
     requires: String,
     ensures: String,
+    #[serde(rename = "loop")]
+    while_loop: Option<LoopClause>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LoopClause {
+    invariant: String,
+    measure: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -157,6 +167,14 @@ impl Law {
         if self.requires.trim().is_empty() || self.ensures.trim().is_empty() {
             return Err(self.error("requires and ensures must each contain a Lean term"));
         }
+        if let Some(clause) = &self.while_loop {
+            if names.contains("state") {
+                return Err(self.error("state is reserved for the loop header binder"));
+            }
+            if clause.invariant.trim().is_empty() || clause.measure.trim().is_empty() {
+                return Err(self.error("loop invariant and measure must each contain a Lean term"));
+            }
+        }
         Ok(())
     }
 
@@ -213,6 +231,14 @@ pub struct LawEntry {
     pub witness_proposition: String,
     pub theorem: String,
     pub witness_theorem: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loop_proof: Option<LoopProofEntry>,
+}
+
+#[derive(Serialize)]
+pub struct LoopProofEntry {
+    pub proposition: String,
+    pub theorem: String,
 }
 
 impl LawEntry {
@@ -226,7 +252,25 @@ impl LawEntry {
             witness_proposition: format!("ZeoLaws.law_{id}.hasInput"),
             theorem: format!("ZeoProofs.law_{id}.property"),
             witness_theorem: format!("ZeoProofs.law_{id}.hasInput"),
+            loop_proof: law.while_loop.as_ref().map(|_| LoopProofEntry {
+                proposition: format!("ZeoLaws.law_{id}.loopValid"),
+                theorem: format!("ZeoProofs.law_{id}.loopValid"),
+            }),
         }
+    }
+
+    pub(crate) fn proof_targets(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+        self.loop_proof
+            .iter()
+            .map(|proof| (".loop", proof.theorem.as_str(), proof.proposition.as_str()))
+            .chain([
+                ("", self.theorem.as_str(), self.proposition.as_str()),
+                (
+                    ".witness",
+                    self.witness_theorem.as_str(),
+                    self.witness_proposition.as_str(),
+                ),
+            ])
     }
 }
 
@@ -266,18 +310,8 @@ impl LawExport {
             String::from("import Obligations\n\nset_option autoImplicit false\nopen Zeo\n\n");
         let mut inputs = Vec::new();
         for law in &self.laws {
-            for (filename, theorem, proposition) in [
-                (
-                    format!("law-{}.lean", law.id),
-                    &law.theorem,
-                    &law.proposition,
-                ),
-                (
-                    format!("law-{}.witness.lean", law.id),
-                    &law.witness_theorem,
-                    &law.witness_proposition,
-                ),
-            ] {
+            for (suffix, theorem, proposition) in law.proof_targets() {
+                let filename = format!("law-{}{suffix}.lean", law.id);
                 let text = read(&filename).map_err(|error| {
                     Failure::from(format!(
                         "law {:?}: cannot read proof {filename}: {error}",
@@ -328,6 +362,26 @@ pub fn export_laws(
                 ))
             })?;
         law.check_signature(function)?;
+        match (&law.while_loop, &function.while_loop) {
+            (None, Some(loop_entry)) => {
+                let file = project
+                    .sources
+                    .iter()
+                    .position(|source| logical_source(source) == law.source)
+                    .expect("resolved function source");
+                return Err(locate(
+                    project,
+                    file,
+                    loop_entry.condition_offset,
+                    format!(
+                        "law {:?}: while loop requires a [law.loop] invariant and measure",
+                        law.id
+                    ),
+                ));
+            }
+            (Some(_), None) => return Err(law.error("[law.loop] requires a checked while loop")),
+            _ => {}
+        }
         render_law(&mut obligations, law, function, &entry);
         entries.push(entry);
     }
@@ -392,7 +446,29 @@ def {namespace}.pre : {domain}Prop :=
 
 def {namespace}.post : {domain}({result}) → Prop :=
   fun {binders}result => {post}
-
+"
+    );
+    if let (Some(clause), Some(loop_entry), Some(proof)) =
+        (&law.while_loop, &function.while_loop, &entry.loop_proof)
+    {
+        render_loop(
+            out,
+            &namespace,
+            &binders,
+            &domain,
+            &args_type,
+            &args,
+            &precondition,
+            law,
+            function,
+            clause,
+            loop_entry,
+            proof,
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "\
 def {namespace}.run ({packaged} : {args_type}) : Zeo.Outcome ({result}) :=
   _root_.{implementation}{args}
 
@@ -400,12 +476,70 @@ def {property} : Prop :=
   Zeo.Law.Satisfies {mode} _root_.{namespace}.run
     ({precondition})
     (fun ({packaged} : {args_type}) result => _root_.{namespace}.post{args} result)
-
-def {witness_name} : Prop :=
-  {witness}
 ",
-        property = entry.proposition,
-        witness_name = entry.witness_proposition,
+            property = entry.proposition,
+        );
+    }
+    let _ = writeln!(
+        out,
+        "def {} : Prop :=\n  {witness}\n",
+        entry.witness_proposition
+    );
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "share the same parameter packaging as the law"
+)]
+fn render_loop(
+    out: &mut String,
+    namespace: &str,
+    binders: &str,
+    domain: &str,
+    args_type: &str,
+    args: &str,
+    precondition: &str,
+    law: &Law,
+    function: &FunctionEntry,
+    clause: &LoopClause,
+    loop_entry: &LoopEntry,
+    proof: &LoopProofEntry,
+) {
+    let invariant = term_input(&format!("law {} loop invariant", law.id), &clause.invariant);
+    let measure = term_input(&format!("law {} loop measure", law.id), &clause.measure);
+    let result = &function.result.lean;
+    let mode = law.mode.lean();
+    let id = &law.id;
+    let _ = writeln!(
+        out,
+        "\
+def {namespace}.invariant : {domain}{header} → Prop :=
+  fun {binders}state => {invariant}
+
+def {namespace}.measure : {domain}{header} → Nat :=
+  fun {binders}state => {measure}
+
+def {namespace}.plan : Zeo.Loop.Plan ({args_type}) {header} {exit} ({result}) where
+  start := fun {packaged} => _root_.{implementation}{args}
+  step := _root_.{step}
+  finish := _root_.{finish}
+
+def {valid} : Prop :=
+  Zeo.Loop.Valid _root_.{namespace}.plan ({precondition})
+    (fun {packaged} state => _root_.{namespace}.invariant{args} state)
+    (fun {packaged} state => _root_.{namespace}.measure{args} state)
+
+def ZeoLaws.law_{id}.property : Prop :=
+  Zeo.Loop.Satisfies {mode} _root_.{namespace}.plan ({precondition})
+    (fun {packaged} result => _root_.{namespace}.post{args} result)
+",
+        header = loop_entry.header_type,
+        exit = loop_entry.exit_type,
+        implementation = function.lean_name,
+        step = loop_entry.step,
+        finish = loop_entry.finish,
+        valid = proof.proposition,
+        packaged = if args.is_empty() { "_args" } else { "args" },
     );
 }
 

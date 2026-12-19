@@ -671,6 +671,7 @@ impl Checker<'_> {
                         if is_break { "break" } else { "continue" },
                     )?;
                     let mut cleanup = self.exit_cleanup(depth, false)?;
+                    cleanup.insert(0, Statement::VerificationBarrier(VerificationBarrier::LoopControl, token.offset));
                     self.check_exit_obligations(scope_depth)?;
                     if is_break {
                         self.check_loop_break_borrows(target_idx, token.offset)?;

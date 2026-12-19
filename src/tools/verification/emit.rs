@@ -9,9 +9,12 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+mod loops;
+pub(super) use loops::split_loop;
+
 type Result<T> = std::result::Result<T, Failure>;
 
-pub(super) fn model(closure: &Closure<'_>) -> Result<String> {
+pub(super) fn model(closure: &Closure<'_>) -> Result<(String, BTreeMap<usize, super::LoopEntry>)> {
     let mut out = String::from("import Zeo\n\n");
     for entry in closure.type_entries() {
         match entry.shape {
@@ -35,15 +38,24 @@ pub(super) fn model(closure: &Closure<'_>) -> Result<String> {
         }
         out.push_str("  deriving DecidableEq, Repr\n\n");
     }
+    let mut loops = BTreeMap::new();
     for &index in &closure.functions {
         let mut emitter = Emitter {
             closure,
             index,
             definitions: Definitions::default(),
+            return_to: ReturnTo::Function,
         };
-        out.push_str(&emitter.function()?);
+        let function = &closure.program.functions[index];
+        if let Some(parts) = split_loop(S::reachable_prefix(&function.body)) {
+            let (model, entry) = emitter.loop_function(parts)?;
+            out.push_str(&model);
+            loops.insert(index, entry);
+        } else {
+            out.push_str(&emitter.function()?);
+        }
     }
-    Ok(out)
+    Ok((out, loops))
 }
 
 // Each binding maps disjoint field paths to values. An empty path denotes an
@@ -71,6 +83,23 @@ struct Emitter<'a, 'p> {
     closure: &'a Closure<'p>,
     index: usize,
     definitions: Definitions,
+    return_to: ReturnTo,
+}
+
+enum ReturnTo {
+    Function,
+    LoopStart,
+    LoopStep,
+}
+
+impl ReturnTo {
+    fn success(&self, term: &str) -> String {
+        match self {
+            Self::Function => format!(".ok {term}"),
+            Self::LoopStart => format!(".ok (.inl {term})"),
+            Self::LoopStep => format!(".ok (.returned {term})"),
+        }
+    }
 }
 
 fn indented(term: &str) -> String {
@@ -111,22 +140,32 @@ pub(super) fn place(expression: &Expression) -> Option<(usize, Vec<usize>)> {
 }
 
 impl<'a, 'p> Emitter<'a, 'p> {
-    fn function(&mut self) -> Result<String> {
-        let function = &self.closure.program.functions[self.index];
+    fn parameters(&mut self) -> (Vec<Name>, Store) {
         let mut parameters = Vec::new();
         let mut store = Store::new();
-        for &(id, ty) in &function.parameters {
+        for &(id, ty) in &self.closure.program.functions[self.index].parameters {
             let name = self.value("arg", ty);
             parameters.push(name);
             store.insert(id, Local::ready(ty, name.to_string()));
         }
-        let body = self.statements(&function.body, store, &|emitter, _, ()| {
-            if function.result == Type::Void {
-                Ok(".ok ()".into())
-            } else {
-                Err(emitter.error("non-unit function can fall through"))
-            }
-        })?;
+        (parameters, store)
+    }
+
+    fn fallthrough(&self) -> Result<String> {
+        if self.closure.program.functions[self.index].result == Type::Void {
+            Ok(self.return_to.success("()"))
+        } else {
+            Err(self.error("non-unit function can fall through"))
+        }
+    }
+
+    fn function(&mut self) -> Result<String> {
+        let (parameters, store) = self.parameters();
+        let body = self.statements(
+            &self.closure.program.functions[self.index].body,
+            store,
+            &|emitter, _, ()| emitter.fallthrough(),
+        )?;
         self.definitions
             .render(
                 &self.closure.function_name(self.index),
@@ -262,8 +301,10 @@ impl<'a, 'p> Emitter<'a, 'p> {
             }
             S::Return {
                 value: Some(value), ..
-            } => self.expression(value, store, &|_, _, term| Ok(format!(".ok {term}"))),
-            S::Return { value: None, .. } => Ok(".ok ()".into()),
+            } => self.expression(value, store, &|emitter, _, term| {
+                Ok(emitter.return_to.success(&term))
+            }),
+            S::Return { value: None, .. } => Ok(self.return_to.success("()")),
             S::Block(block) => self.block(block, None, store, &|emitter, store, _| {
                 more(emitter, store, ())
             }),

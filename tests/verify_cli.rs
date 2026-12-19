@@ -109,7 +109,7 @@ fn exports_checked_inputs_without_lean_and_distinguishes_failures() {
             .as_object()
             .unwrap()
             .len(),
-        6
+        7
     );
     for path in ["Model.lean", "Obligations.lean", "manifest.json"] {
         assert!(ws.join("out").join(path).is_file());
@@ -986,4 +986,422 @@ fn rejects_axioms_reachable_only_through_theorem_types() {
     );
     let result = run(&mut verify(&ws, "check", "package.toml", "out"), 1);
     failed(&ws, "out", &result, "depends on forbidden axiom");
+}
+
+const COUNT: &str = include_str!("../examples/verified-loops/count.zeo");
+const COUNT_LAWS: &str = include_str!("../examples/verified-loops/laws.toml");
+const COUNT_CERTIFICATE: &str =
+    include_str!("../examples/verified-loops/proofs/law-count.loop.lean");
+const COUNT_PROPERTY: &str = include_str!("../examples/verified-loops/proofs/law-count.lean");
+const COUNT_WITNESS: &str =
+    include_str!("../examples/verified-loops/proofs/law-count.witness.lean");
+
+fn loop_fixture() -> Workspace {
+    let ws = Workspace::new("zeo-verify-loop");
+    ws.write_file("count.zeo", COUNT);
+    ws.write_file("laws.toml", COUNT_LAWS);
+    ws.write_file("proofs/law-count.loop.lean", COUNT_CERTIFICATE);
+    ws.write_file("proofs/law-count.lean", COUNT_PROPERTY);
+    ws.write_file("proofs/law-count.witness.lean", COUNT_WITNESS);
+    ws
+}
+
+#[test]
+fn while_export_requires_evidence_and_rejects_unsupported_control_with_source_locations() {
+    let ws = loop_fixture();
+    let no_loop_clause = COUNT_LAWS.split("[law.loop]").next().unwrap();
+    ws.write_file("laws.toml", no_loop_clause);
+    let result = run(&mut verify(&ws, "export", "count.zeo", "out"), 1);
+    failed(
+        &ws,
+        "out",
+        &result,
+        "requires a [law.loop] invariant and measure",
+    );
+    assert!(String::from_utf8_lossy(&result.stderr).contains("count.zeo:3:"));
+
+    ws.write_file("laws.toml", COUNT_LAWS);
+    run(&mut verify(&ws, "export", "count.zeo", "out"), 0);
+    let data = report(&ws, "out", "exported");
+    let model = &data["inputs"]["functions"][0]["while_loop"];
+    assert_eq!(model["header_slots"][2]["lean_name"], "slot_2");
+    assert_eq!(model["header_slots"][2]["ty"]["zeo"], "u8");
+    assert_eq!(
+        data["inputs"]["laws"][0]["loop_proof"]["theorem"],
+        "ZeoProofs.law_count.loopValid"
+    );
+    for (jump, message) in [
+        ("break;", "break and continue are unsupported"),
+        ("continue;", "break and continue are unsupported"),
+        ("while index < stop { index += 1; }", "one top-level while"),
+    ] {
+        ws.write_file("count.zeo", &COUNT.replace("index += 1;", jump));
+        let result = run(&mut verify(&ws, "export", "count.zeo", "out"), 1);
+        failed(&ws, "out", &result, message);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(stderr.contains("count.zeo:7:"), "{stderr}");
+    }
+}
+
+#[test]
+fn loop_diagnostics_retain_declaration_fallback_and_complete_cycles() {
+    let ws = loop_fixture();
+    for (statement, message) in [
+        ("for n in 0..2 { _ = n; }", "for loops are unsupported"),
+        ("while false {}", "one top-level while"),
+        ("unsafe {}", "unsafe blocks are unsupported"),
+    ] {
+        ws.write_file("count.zeo", &COUNT.replace("index += 1;", statement));
+        let result = run(&mut verify(&ws, "export", "count.zeo", "out"), 1);
+        failed(&ws, "out", &result, message);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            stderr.contains("count.zeo:1:") || stderr.contains("count.zeo:7:"),
+            "{stderr}"
+        );
+    }
+    for (callee, body, message) in [
+        (
+            "count",
+            "",
+            "recursive call cycle count.zeo#count -> count.zeo#count",
+        ),
+        (
+            "hop",
+            "return count(x, y);",
+            "recursive call cycle count.zeo#count -> count.zeo#hop -> count.zeo#count",
+        ),
+        (
+            "hop",
+            "while false {} return x;",
+            "calls to functions with loops are unsupported: count.zeo#hop",
+        ),
+    ] {
+        let mut source = COUNT.replace("index += 1;", &format!("return {callee}(limit, stop);"));
+        if !body.is_empty() {
+            use std::fmt::Write as _;
+            writeln!(source, "\nfn hop(x: u8, y: u8) -> u8 {{ {body} }}").unwrap();
+        }
+        ws.write_file("count.zeo", &source);
+        let result = run(&mut verify(&ws, "export", "count.zeo", "out"), 1);
+        failed(&ws, "out", &result, message);
+    }
+}
+
+#[test]
+fn checked_native_count_matches_proved_boundary_results() {
+    let ws = loop_fixture();
+    let exe = ws.join(format!("count{}", std::env::consts::EXE_SUFFIX));
+    run(
+        zeo_bin()
+            .current_dir(&ws.0)
+            .args(["build", "count.zeo", "--runtime-checks", "on", "-o"])
+            .arg(&exe),
+        0,
+    );
+    run(&mut Command::new(exe), 0);
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn audits_loop_certificate_property_and_witness_and_invalidates_stale_evidence() {
+    let ws = loop_fixture();
+    run(&mut verify(&ws, "check", "count.zeo", "out"), 0);
+    let data = report(&ws, "out", "verified");
+    let audit = data["theorem_axioms"].as_object().unwrap();
+    let theorems = [
+        "ZeoProofs.law_count.loopValid",
+        "ZeoProofs.law_count.property",
+        "ZeoProofs.law_count.hasInput",
+    ];
+    assert_eq!(audit.len(), theorems.len());
+    for theorem in theorems {
+        assert!(audit[theorem].is_array(), "{audit:?}");
+    }
+    let proof = &data["inputs"]["proofs"][0];
+    assert_eq!(proof["filename"], "law-count.loop.lean");
+    assert_eq!(
+        proof["sha256"],
+        zeo_build::fingerprint::bytes(COUNT_CERTIFICATE.as_bytes())
+    );
+
+    ws.write_file(
+        "laws.toml",
+        &COUNT_LAWS.replace(
+            "(toInt limit - toInt state.slot_2).toNat",
+            "(fun (_ : (2 : Nat) = 2) => (toInt limit - toInt state.slot_2).toNat) (by native_decide)",
+        ),
+    );
+    let result = run(&mut verify(&ws, "check", "count.zeo", "out"), 1);
+    failed(&ws, "out", &result, "depends on forbidden axiom");
+
+    ws.write_file("laws.toml", COUNT_LAWS);
+    fs::remove_file(ws.join("proofs/law-count.loop.lean")).unwrap();
+    let result = run(&mut verify(&ws, "check", "count.zeo", "out"), 1);
+    failed(&ws, "out", &result, "cannot read proof law-count.loop.lean");
+    assert!(report(&ws, "out", "failed")["manifest_sha256"].is_null());
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn rejects_provably_broken_loop_invariant_and_nondecreasing_edge() {
+    let ws = loop_fixture();
+    let count = COUNT.split("fn main()").next().unwrap().replace("u8", "u2")
+        + "fn main() -> i32 { return 0; }";
+    let stuttering = count.replace("index += 1;", "index += 0;");
+    let laws = COUNT_LAWS
+        .replace("u8", "u2")
+        .replace("total", "conditional")
+        .replace("toInt result = min (toInt limit) (toInt stop)", "True");
+    ws.write_file(
+        "proofs/law-count.lean",
+        "by rintro _ _ _ _; exact True.intro",
+    );
+    ws.write_file(
+        "proofs/law-count.witness.lean",
+        &COUNT_WITNESS.replace("u 8", "u 2"),
+    );
+    for (source, laws, successor, contradiction) in [
+        (
+            count.as_str(),
+            laws.replace("toInt state.slot_2 ≤ toInt limit", "toInt state.slot_2 = 0"),
+            "one",
+            "have : (1 : Int) = 0 := preserved.2.2.1\n    omega",
+        ),
+        (
+            stuttering.as_str(),
+            laws.clone(),
+            "zero",
+            "exact Nat.lt_irrefl _ smaller",
+        ),
+    ] {
+        ws.write_file("count.zeo", source);
+        ws.write_file("laws.toml", &laws);
+        ws.write_file(
+            "proofs/law-count.loop.lean",
+            &format!(
+                r"
+by
+  have refutation : ¬ZeoLaws.law_count.loopValid := by
+    intro valid
+    let zero := Word.ofInt (IntType.u 2) 0
+    let one := Word.ofInt (IntType.u 2) 1
+    let two := Word.ofInt (IntType.u 2) 2
+    have entered : ZeoLaws.law_count.invariant two two ⟨two, two, zero⟩ :=
+      valid.entry (two, two) ⟨two, two, zero⟩ trivial rfl
+    have edge : ZeoLaws.law_count.plan.advance ⟨two, two, zero⟩ = .inl ⟨two, two, {successor}⟩ := rfl
+    obtain ⟨preserved, smaller⟩ := valid.backEdge (two, two) _ _ trivial entered edge
+    {contradiction}
+  exact refutation
+"
+            ),
+        );
+        let result = run(&mut verify(&ws, "check", "count.zeo", "out"), 1);
+        failed(&ws, "out", &result, "Lean Proofs.lean failed");
+        let diagnostic = report(&ws, "out", "failed")["failure"].to_string();
+        assert!(
+            diagnostic.contains("¬ZeoLaws.law_count.loopValid"),
+            "{diagnostic}"
+        );
+        assert_eq!(diagnostic.matches("error:").count(), 1, "{diagnostic}");
+    }
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn overflowing_loop_step_has_a_checked_failure_that_refutes_totality() {
+    let ws = loop_fixture();
+    ws.write_file(
+        "count.zeo",
+        r"
+fn count(limit: u2, stop: u2) -> u2 {
+    _ = stop;
+    var index: u2 = 3;
+    while index == limit { index += 1; }
+    return index;
+}
+
+fn main() -> i32 {
+    _ = count(3, 0);
+    return 0;
+}
+",
+    );
+    ws.write_file(
+        "laws.toml",
+        r#"
+schema = 1
+[[law]]
+id = "count"
+source = "count.zeo"
+function = "count"
+parameters = [{ name = "limit", type = "u2" }, { name = "stop", type = "u2" }]
+result = "u2"
+mode = "total"
+requires = "limit = Word.ofInt (IntType.u 2) 3 ∧ stop = Word.ofInt (IntType.u 2) 0"
+ensures = "True"
+[law.loop]
+invariant = "state.slot_0 = limit ∧ state.slot_1 = stop ∧ state.slot_2 = Word.ofInt (IntType.u 2) 3"
+measure = "0"
+"#,
+    );
+    ws.write_file(
+        "proofs/law-count.witness.lean",
+        "⟨(Word.ofInt (IntType.u 2) 3, Word.ofInt (IntType.u 2) 0), rfl, rfl⟩",
+    );
+    ws.write_file(
+        "proofs/law-count.loop.lean",
+        r"
+by
+  constructor
+  · rintro ⟨limit, stop⟩ state _ entered
+    have start : ZeoLaws.law_count.plan.start (limit, stop) =
+        .ok (.inr ⟨limit, stop, Word.ofInt (IntType.u 2) 3⟩) := rfl
+    rw [start] at entered
+    cases entered
+    exact ⟨rfl, rfl, rfl⟩
+  · rintro ⟨limit, stop⟩ ⟨bound, cutoff, index⟩ next allowed inv edge
+    change limit = Word.ofInt (IntType.u 2) 3 ∧ stop = Word.ofInt (IntType.u 2) 0 at allowed
+    change bound = limit ∧ cutoff = stop ∧ index = Word.ofInt (IntType.u 2) 3 at inv
+    obtain ⟨rfl, rfl, rfl⟩ := inv
+    obtain ⟨rfl, rfl⟩ := allowed
+    change Sum.inr (Outcome.failed .integerOverflow) = Sum.inl next at edge
+    cases edge
+",
+    );
+    ws.write_file(
+        "proofs/law-count.lean",
+        r"
+by
+  have refutation : ¬ZeoLaws.law_count.property := by
+    intro total
+    let max := Word.ofInt (IntType.u 2) 3
+    let zero := Word.ofInt (IntType.u 2) 0
+    let plan := ZeoLaws.law_count.plan
+    have step : plan.advance ⟨max, zero, max⟩ = .inr (.failed .integerOverflow) := rfl
+    have failed : plan.runs (max, zero) (.failed .integerOverflow) := Loop.Evaluates.done step
+    obtain ⟨result, ran, _⟩ := total (max, zero) ⟨rfl, rfl⟩
+    cases plan.deterministic failed ran
+  exact refutation
+",
+    );
+    let result = run(&mut verify(&ws, "check", "count.zeo", "out"), 1);
+    failed(&ws, "out", &result, "Lean Proofs.lean failed");
+    let diagnostic = report(&ws, "out", "failed")["failure"].to_string();
+    assert!(
+        diagnostic.contains("¬ZeoLaws.law_count.property"),
+        "{diagnostic}"
+    );
+    assert_eq!(diagnostic.matches("error:").count(), 1, "{diagnostic}");
+
+    ws.write_file(
+        "laws.toml",
+        &fs::read_to_string(ws.join("laws.toml"))
+            .unwrap()
+            .replace("total", "conditional"),
+    );
+    ws.write_file(
+        "proofs/law-count.lean",
+        r"
+by
+  rintro ⟨limit, stop⟩ result ⟨rfl, rfl⟩ ran
+  let plan := ZeoLaws.law_count.plan
+  let max := Word.ofInt (IntType.u 2) 3
+  let zero := Word.ofInt (IntType.u 2) 0
+  have step : plan.advance ⟨max, zero, max⟩ = .inr (.failed .integerOverflow) := rfl
+  have failed : plan.runs (max, zero) (.failed .integerOverflow) := Loop.Evaluates.done step
+  cases plan.deterministic failed ran
+",
+    );
+    run(&mut verify(&ws, "check", "count.zeo", "out"), 0);
+    report(&ws, "out", "verified");
+
+    let exe = ws.join(format!("count{}", std::env::consts::EXE_SUFFIX));
+    run(
+        zeo_bin()
+            .current_dir(&ws.0)
+            .args(["build", "count.zeo", "--runtime-checks", "on", "-o"])
+            .arg(&exe),
+        0,
+    );
+    let failed_native = run(&mut Command::new(exe), 101);
+    assert!(String::from_utf8_lossy(&failed_native.stderr).contains("integer overflow"));
+}
+
+#[test]
+#[ignore = "requires the pinned Lean installation on PATH, run with mise run test:verify-lean"]
+fn loop_guard_can_initialize_storage_used_after_a_false_test() {
+    let ws = loop_fixture();
+    ws.write_file(
+        "count.zeo",
+        r"
+fn count() -> bool {
+    var carried: bool;
+    var flag: bool = false;
+    while if true { carried = flag; !flag } else { carried = false; false } {
+        flag = true;
+    }
+    return carried;
+}
+fn main() -> i32 { if count() { return 0; } return 1; }
+",
+    );
+    ws.write_file(
+        "laws.toml",
+        r#"
+schema = 1
+[[law]]
+id = "count"
+source = "count.zeo"
+function = "count"
+parameters = []
+result = "bool"
+mode = "total"
+requires = "True"
+ensures = "result = true"
+[law.loop]
+invariant = "True"
+measure = "if state.slot_1 then 0 else 1"
+"#,
+    );
+    ws.write_file("proofs/law-count.witness.lean", "trivial");
+    ws.write_file(
+        "proofs/law-count.loop.lean",
+        r"
+by
+  let plan := ZeoLaws.law_count.plan
+  constructor
+  · intros; trivial
+  · rintro ⟨⟩ ⟨flag⟩ next _ _ edge
+    cases flag
+    · change Sum.inl ⟨true⟩ = Sum.inl next at edge
+      cases edge
+      exact ⟨trivial, by decide⟩
+    · change Sum.inr (Outcome.ok true) = Sum.inl next at edge
+      cases edge
+",
+    );
+    ws.write_file(
+        "proofs/law-count.lean",
+        r"
+by
+  rintro ⟨⟩ _
+  exact ⟨true, Loop.Evaluates.again rfl (Loop.Evaluates.done rfl), rfl⟩
+",
+    );
+    run(&mut verify(&ws, "check", "count.zeo", "out"), 0);
+    let data = report(&ws, "out", "verified");
+    let model = &data["inputs"]["functions"][0]["while_loop"];
+    assert_eq!(model["header_slots"].as_array().unwrap().len(), 1);
+    assert_eq!(model["exit_slots"].as_array().unwrap().len(), 2);
+
+    let exe = ws.join(format!("count{}", std::env::consts::EXE_SUFFIX));
+    run(
+        zeo_bin()
+            .current_dir(&ws.0)
+            .args(["build", "count.zeo", "--runtime-checks", "on", "-o"])
+            .arg(&exe),
+        0,
+    );
+    run(&mut Command::new(exe), 0);
 }

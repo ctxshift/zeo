@@ -147,6 +147,8 @@ struct Report {
     lean: Option<lean::Identity>,
     permitted_axioms: &'static [&'static str],
     used_axioms: Option<BTreeSet<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    theorem_axioms: Option<BTreeMap<String, BTreeSet<String>>>,
     trusted_boundaries: &'static [&'static str],
 }
 
@@ -302,6 +304,7 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
     if let Err(mut failure) = super::driver::verify(&args.build, &mut verification) {
         verification.report.state = State::Failed;
         verification.report.used_axioms = None;
+        verification.report.theorem_axioms = None;
         verification.report.manifest_sha256 = None;
         if let Err(publication) = verification.publish_report(Some(&failure)) {
             failure.append(publication);
@@ -389,6 +392,7 @@ impl Verification {
                 lean: None,
                 permitted_axioms: lean::PERMITTED_AXIOMS,
                 used_axioms: None,
+                theorem_axioms: None,
                 trusted_boundaries: &[
                     "Zeo project loading, resolution, checking and compile-time evaluation",
                     "Zeo Lean exporter, semantics library and proof validation",
@@ -497,7 +501,9 @@ impl Verification {
             self.report.lean = Some(checker.identity.clone());
             let audit = checker.check(&export, &proofs)?;
             self.report.inputs.as_mut().unwrap()["checker_modules"] = json!(audit.modules);
-            self.report.used_axioms = Some(audit.used_axioms);
+            self.report.used_axioms =
+                Some(audit.theorem_axioms.values().flatten().cloned().collect());
+            self.report.theorem_axioms = Some(audit.theorem_axioms);
             Some((checker, directory, proofs, proof_paths))
         } else {
             None

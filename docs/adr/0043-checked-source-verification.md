@@ -69,10 +69,11 @@ The [language tour](../language-tour.md) describes the surrounding Zeo language.
 | Numeric options | Allow the compiler's `EnumerationKind::Option` for supported payloads and model `Some` and `None` as ordinary values. Identify the built-in by resolved shape. A user declaration named `Option` follows the plain enum rule. |
 | Bindings and assignment | `Local`, checked `Uninitialized`, and lexical `Block`. Bindings, copies, and scoped shadowing use resolved binding IDs. Use a local store or equivalent functional updates. Track initialization at statically selected struct fields, allowing reads of initialized fields and whole-value reads only once the whole value is initialized. Uninitialized storage has no value or default. `Assign` and supported `CompoundAssign` update a local or a statically selected chain of its plain struct fields where the checker permits the write, including first writes to uninitialized `const` storage. Evaluate the right-hand side before accessing the destination or reading its old value for a compound assignment. Commit the update only on success. |
 | Branches and returns | Ordinary `If` and `Match`, as statements and expressions, ordinary value or unit `Return` with empty cleanup, unit fallthrough, and expression statements or `Discard` of supported operations. Only the chosen branch executes. Keep outer local updates, drop branch-local bindings on exit, and propagate early returns through nested blocks. |
+| Loops | One reachable top-level `While` per law root. Generate a preheader, a checked guard and body step, and a continuation for a false guard. Carry initialized locals and record fields at the header and the state produced by a false guard at exit. Discard body-local bindings on the implicit back edge. Preserve ordinary early returns and checked failures throughout. Reject additional or nested loops, `For`, explicit `Break` or `Continue`, and calls into a function with a loop. |
 | Patterns | Plain enum or built-in `Option` unit, positional and named variants, checked integer literals or constants in `Arm.literal`, and `_`. Evaluate the scrutinee once. Test arms in source order, bind copies of the selected payload fields, and then evaluate the guard. False guards continue with the same scrutinee and any updates to outer locals. A failed guard propagates failure. Use the checker's exhaustiveness rules. Exclude `dispatch match`. |
 | Calls | Direct `Call` to a checked, source-defined synchronous function with a body, supported signature, empty cleanup, and an acyclic supported closure. Include otherwise eligible file-private, module, public, and inline functions. Exclude tail-return directives, foreign boundaries, raw callbacks, dynamic dispatch, closures, async and task calls, generic specializations, and generated functions that remain reachable. |
 | Compile-time inputs | Use resolved constant values and branches already substituted or selected by the normal checker. Record their source and configuration inputs even if no runtime edge survives. Reject residual `Comptime` nodes and reachable generated or interop bodies. Where the checker erases a distinction needed by the allowlist, retain checked provenance or reject the ambiguous form. |
-| Excluded shapes and effects | Float and target-dependent integers including `isize` and `usize`, structural tuple and array values, indexing, text, slices, borrow or reference forms, raw pointers, representation attributes, resource owners, `defer` and `errdefer`, typed `Result` and `Try`, static storage, unsafe blocks and calls, allocation, FFI, I/O, test operations, interior mutability, async and concurrency. Reject `While`, `For`, `Break`, `Continue`, and recursive calls. |
+| Excluded shapes and effects | Float and target-dependent integers including `isize` and `usize`, structural tuple and array values, indexing, text, slices, borrow or reference forms, raw pointers, representation attributes, resource owners, `defer` and `errdefer`, typed `Result` and `Try`, static storage, unsafe blocks and calls, allocation, FFI, I/O, test operations, interior mutability, async, concurrency, and recursive calls. |
 
 Evaluate ordinary operands, call arguments, and checked constructor operands
 in checked IR order, left to right, as C lowering does. Stop at the first
@@ -81,9 +82,12 @@ operand, argument, or arm exits the enclosing Zeo function. A return from a
 callee supplies a value to its caller. A failure inside a callee propagates to
 its caller. A translation can sequence state and use distinct internal exits
 for continuation, early return, and failure, then seal both successful exits at
-the function boundary. No loop, recursion, or opaque external computation is
-available in this subset. Each accepted evaluation therefore terminates in the
-model, including evaluations that end in failure.
+the function boundary. Without a loop, each accepted evaluation terminates in
+the model. For a loop, an inductive evaluation relation follows back edges
+until a terminal step. A separate certificate proves existence of a finite
+evaluation for every admissible input. Two finite derivations for the same
+input have the same outcome. An unsupported transition or an absent proof
+cannot supply an outcome.
 
 ## Numeric results and checked failures
 
@@ -109,7 +113,7 @@ the rules to resolved operations, including equivalent calls through
 | Folded integer conversions | `ConvertedLiteral` uses the checked destination value and error flag, with the same `Option`, failure, or plain value interpretation as its mode. Admit only when checked provenance identifies an integer source spelling and supported integer destination. The payload's destination type alone cannot distinguish a floating literal. Exclude rounding conversions and floating literals. |
 | `std.num.is_ok`, `std.num.value_or` | For supported numeric options, test the variant or select the payload/fallback. Both operands of `value_or` evaluate eagerly in order, including on `Some`. |
 
-The exported function's result is an explicit outcome, either `ok value` or
+Each complete modeled execution has an explicit outcome, either `ok value` or
 `failed reason`. The reason is one of the four failure categories above.
 `ok None` is an ordinary successful return. Preserve the first failure even
 though a conditional law may leave it unconstrained. The
@@ -170,6 +174,18 @@ Reviewers still need to check that the precondition covers the intended input
 domain, the postcondition expresses the intended property, and the mode
 requires the desired absence of failure. A proof can only establish its
 generated proposition.
+
+Every law on a loop root also supplies `[law.loop]` in schema 1. The
+`invariant` and `measure` terms have types `Prop` and `Nat`, respectively,
+and can refer to the original arguments and the generated `state` at the
+header. The `law-<id>.loop.lean` term proves that the actual prefix establishes
+the invariant under `requires` when it enters the loop, and that each actual
+back edge from a state satisfying the invariant preserves it and strictly
+decreases the measure. The Lean semantics use well-founded induction on
+this measure to prove termination. The law modes use the same postconditions
+and quantify over the outcomes of the generated finite evaluation relation.
+A certificate may allow a terminal checked failure. The property of a
+total law must exclude such failures for all admissible inputs.
 
 Generate implementations and elaborate law statements in reserved namespaces
 before loading any proof terms. Reject invalid or duplicate law IDs before reading proof files.
@@ -352,9 +368,10 @@ fn main() -> i32 {
 }
 ```
 
-This source can be checked and run with Zeo. Export rejects `with_loop`
-through `count_down` even when the caller always passes zero, rejects the
-recursive cycle from `recursive`, and rejects the type of `index_value`.
+This source can be checked and run with Zeo. A law can select `count_down`
+directly with a loop certificate. Export rejects the call from `with_loop`
+even when the caller always passes zero. It also rejects the recursive
+cycle from `recursive` and the type of `index_value`.
 
 ```zeo
 fn count_down(n: u8) -> u8 {

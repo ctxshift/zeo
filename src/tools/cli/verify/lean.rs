@@ -33,6 +33,10 @@ const SUPPORT: &[(&str, &str)] = &[
         include_str!("../../../../verification/lean/Zeo/Law.lean"),
     ),
     (
+        "Zeo/Loop",
+        include_str!("../../../../verification/lean/Zeo/Loop.lean"),
+    ),
+    (
         "Zeo",
         include_str!("../../../../verification/lean/Zeo.lean"),
     ),
@@ -91,7 +95,7 @@ pub(super) struct Checker {
 
 pub(super) struct Audit {
     pub(super) modules: BTreeMap<&'static str, String>,
-    pub(super) used_axioms: BTreeSet<String>,
+    pub(super) theorem_axioms: BTreeMap<String, BTreeSet<String>>,
 }
 
 fn installed_executable() -> Result<PathBuf, String> {
@@ -334,7 +338,7 @@ impl Checker {
                 ("Proofs.lean", fingerprint::bytes(proofs.lean.as_bytes())),
                 ("Audit.lean", fingerprint::bytes(source.as_bytes())),
             ]),
-            used_axioms: read_audit(&output, &expected)?,
+            theorem_axioms: read_audit(&output, &expected)?,
         })
     }
 
@@ -483,15 +487,12 @@ fn audit(export: &LawExport) -> (String, BTreeSet<&str>) {
     source.push_str("\nopen Lean in\nrun_elab\n  let expected : List (Name × Name) := [\n");
     let mut names = BTreeSet::new();
     for law in export.laws() {
-        for (theorem, proposition) in [
-            (&law.theorem, &law.proposition),
-            (&law.witness_theorem, &law.witness_proposition),
-        ] {
+        for (_, theorem, proposition) in law.proof_targets() {
             if !names.is_empty() {
                 source.push_str(",\n");
             }
             let _ = write!(source, "    (`{theorem}, `{proposition})");
-            names.insert(theorem.as_str());
+            names.insert(theorem);
         }
     }
     let _ = writeln!(
@@ -524,7 +525,10 @@ fn audit(export: &LawExport) -> (String, BTreeSet<&str>) {
     (source, names)
 }
 
-fn read_audit(output: &str, expected: &BTreeSet<&str>) -> Result<BTreeSet<String>, String> {
+fn read_audit(
+    output: &str,
+    expected: &BTreeSet<&str>,
+) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
     let mut audits = output
         .lines()
         .filter_map(|line| line.strip_prefix(AUDIT_MARKER));
@@ -543,16 +547,17 @@ fn read_audit(output: &str, expected: &BTreeSet<&str>) -> Result<BTreeSet<String
             "Lean theorem audit did not include every expected theorem exactly once".into(),
         );
     }
-    let mut used = BTreeSet::new();
-    for (name, axioms) in rows {
+    for (name, axioms) in &rows {
         for axiom in axioms {
             if !PERMITTED_AXIOMS.contains(&axiom.as_str()) {
                 return Err(format!(
                     "Lean theorem {name} depends on forbidden axiom {axiom}"
                 ));
             }
-            used.insert(axiom);
         }
     }
-    Ok(used)
+    Ok(rows
+        .into_iter()
+        .map(|(name, axioms)| (name, axioms.into_iter().collect()))
+        .collect())
 }

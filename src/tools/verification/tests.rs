@@ -177,7 +177,10 @@ fn private_functions_and_types_use_logical_identities() {
 #[test]
 fn rejects_reachable_effects_and_recursive_calls() {
     for (text, expected) in [
-        ("fn root() -> void { while false {} }", "loops"),
+        (
+            "fn root() -> void { for i in 0..4 { _ = i; } }",
+            "for loops",
+        ),
         ("fn root() -> void { unsafe {} }", "unsafe blocks"),
         ("fn root() -> void { defer {} }", "defer"),
         (
@@ -219,7 +222,7 @@ fn rejects_reachable_effects_and_recursive_calls() {
     reject(
         "fn helper() -> bool { while false {} return true; } fn root() -> bool { return false && helper(); }",
         "root",
-        &["loops", "input.zeo#root -> input.zeo#helper"],
+        &["calls to functions with loops", "input.zeo#helper"],
     );
     reject(
         "fn helper() -> void { var x: f32 = 1.0; _ = x; } fn root() -> void { if false { helper(); } }",

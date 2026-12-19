@@ -1,0 +1,18 @@
+schema = 1
+
+[[law]]
+id = "count"
+source = "count.zeo"
+function = "count"
+parameters = [{ name = "limit", type = "u8" }, { name = "stop", type = "u8" }]
+result = "u8"
+mode = "total"
+requires = "True"
+ensures = "toInt result = min (toInt limit) (toInt stop)"
+
+[law.loop]
+invariant = """
+state.slot_0 = limit ∧ state.slot_1 = stop ∧
+  toInt state.slot_2 ≤ toInt limit ∧ toInt state.slot_2 ≤ toInt stop
+"""
+measure = "(toInt limit - toInt state.slot_2).toNat"

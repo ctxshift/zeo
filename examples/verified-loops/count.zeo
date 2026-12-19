@@ -1,0 +1,29 @@
+fn count(limit: u8, stop: u8) -> u8 {
+    var index: u8 = 0;
+    while index < limit {
+        if index >= stop {
+            return index;
+        }
+        index += 1;
+    }
+    return index;
+}
+
+fn main() -> i32 {
+    if count(0, 0) != 0 {
+        return 1;
+    }
+    if count(1, 255) != 1 {
+        return 2;
+    }
+    if count(255, 255) != 255 {
+        return 3;
+    }
+    if count(255, 0) != 0 {
+        return 4;
+    }
+    if count(255, 254) != 254 {
+        return 5;
+    }
+    return 0;
+}
