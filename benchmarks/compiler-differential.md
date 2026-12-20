@@ -48,6 +48,43 @@ The command exits nonzero on either an oracle failure or a required comparison d
 mise exec -- python -m unittest discover -s benchmarks -p test_compiler_differential.py -v
 ```
 
+## Compare the development lexer
+
+Build `zeo-dev` with the pinned seed and the committed package lock. For a
+clean replay, create an empty `target/lex-clean` directory and run these
+commands from the candidate repository root. Proceed after each succeeds.
+Append `.exe` to both executable paths on Windows.
+
+```sh
+git archive --format=tar -o target/lex-clean.tar HEAD
+tar -xf target/lex-clean.tar -C target/lex-clean
+target/seed-cargo/release/zeo fetch target/lex-clean/compiler/package.toml
+git diff --no-index --exit-code compiler/package.lock target/lex-clean/compiler/package.lock
+target/seed-cargo/release/zeo fmt target/lex-clean/compiler --check
+target/seed-cargo/release/zeo check target/lex-clean/compiler/package.toml --target zeo-dev --locked
+mise run toolchain -- target/seed-cargo/release/zeo test target/lex-clean/compiler/package.toml --target zeo-dev --locked
+mise run toolchain -- target/seed-cargo/release/zeo build target/lex-clean/compiler/package.toml --target zeo-dev --locked --profile iteration --runtime-checks on --linker system -o target/lex-clean/zeo-dev
+mise exec -- python benchmarks/lexer_differential.py --driver target/lex-clean/zeo-dev --out target/lex-diff
+```
+
+Use a new output directory for each comparison. The runner extracts the
+unmodified Rust lexer from the pinned Git commit and builds a standalone
+oracle with the pinned Rust toolchain. It checks token kinds, half-open byte
+spans and decoded literal bytes on the compiler and generated-runtime
+sources, shared fixtures and the verification foundation sources. Generated
+inputs cover every ASCII byte, Unicode and BOMs, escape failures, numeric
+spellings at integer-width and exponent boundaries, and truncation.
+
+The Rust lexer stops scanning at its first lexical error, so the runner
+compares that error's message and byte span, then compares the driver's
+recovered tokens against Rust on the surviving source segments. A separate
+witness checks the complete sequence of interleaved scanning and decoding
+errors. Point ranges preserve the raw Rust diagnostic offsets. The runner
+also checks the driver's line and Unicode scalar columns. It copies the
+native driver into its own directory with an empty executable search path
+and retains both streams, commands, statuses, input bytes and a summary.
+Numeric typing and parser parity belong to subsequent stages.
+
 ## Measure the reference
 
 Use the same native environment for a candidate measurement. Follow the [benchmark guide](README.md) and record load, power, and storage conditions in `--notes`. Three samples per compiler give three clean builds, each followed by a restart and a private implementation edit. The clean executable moves into its receipt before the edited build, which keeps the primed cache and the same output path. The edit changes one private symbol value so the same probe input folds to 43 instead of 42. Each invocation must publish an executable, emit exactly one successful phase timing record with optional JSON indentation, and produce the expected C bytes when run. The filesystem cache is left intact. The profile is iteration, runtime checks are on, floats are strict, and linking uses the system linker.

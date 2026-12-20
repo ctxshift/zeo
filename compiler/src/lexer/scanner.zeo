@@ -1,0 +1,410 @@
+use core;
+use core.ascii;
+
+const KEYWORD_COUNT: usize = 43;
+
+const MULTI_CHAR_OPERATOR_COUNT: usize = 22;
+
+pub enum Kind {
+    Identifier,
+    Keyword,
+    Lifetime,
+    Number,
+    TextLiteral,
+    ByteString,
+    ByteCharacter,
+    Symbol,
+    Eof,
+}
+
+impl Kind {
+    pub fn is_quoted(self: Self) -> bool {
+        return match self {
+            Kind.TextLiteral => true,
+            Kind.ByteString => true,
+            Kind.ByteCharacter => true,
+            Kind.Identifier => false,
+            Kind.Keyword => false,
+            Kind.Lifetime => false,
+            Kind.Number => false,
+            Kind.Symbol => false,
+            Kind.Eof => false,
+        };
+    }
+
+    pub fn label(self: Self) -> Text<'static> {
+        return match self {
+            Kind.Identifier => "identifier",
+            Kind.Keyword => "keyword",
+            Kind.Lifetime => "lifetime",
+            Kind.Number => "number",
+            Kind.TextLiteral => "text",
+            Kind.ByteString => "byte-string",
+            Kind.ByteCharacter => "byte-character",
+            Kind.Symbol => "symbol",
+            Kind.Eof => "eof",
+        };
+    }
+}
+
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl Span {
+    pub fn bytes<'a>(self: Self, input: Slice<'a>) -> Slice<'a> {
+        return core.mem.subslice(input, self.start, self.end - self.start);
+    }
+}
+
+pub struct Token {
+    pub kind: Kind,
+    pub span: Span,
+}
+
+pub enum ErrorKind {
+    UnterminatedComment,
+    UnexpectedCharacter,
+    ByteCharacterNewline,
+    StringNewline,
+    UnterminatedByteCharacter,
+    UnterminatedString,
+    InvalidText,
+    ByteCharacterWidth,
+    NonAsciiByteString,
+    NonAsciiByteCharacter,
+    UnknownEscape,
+    ShortHexEscape,
+    InvalidHexEscape,
+    UnicodeBraces,
+    InvalidUnicodeDigit,
+    LongUnicodeEscape,
+    IncompleteUnicodeEscape,
+    InvalidUnicodeScalar,
+}
+
+impl ErrorKind {
+    pub fn message(self: Self) -> Text<'static> {
+        return match self {
+            ErrorKind.UnterminatedComment => "unterminated comment",
+            ErrorKind.UnexpectedCharacter => "unexpected character",
+            ErrorKind.ByteCharacterNewline => "newline in byte character literal",
+            ErrorKind.StringNewline => "newline in string literal",
+            ErrorKind.UnterminatedByteCharacter => "unterminated byte character literal",
+            ErrorKind.UnterminatedString => "unterminated string literal",
+            ErrorKind.InvalidText => "text literal is not valid UTF-8",
+            ErrorKind.ByteCharacterWidth => "byte character literal must contain exactly one byte",
+            ErrorKind.NonAsciiByteString => "byte string requires ASCII or escapes",
+            ErrorKind.NonAsciiByteCharacter => "byte character requires ASCII or escapes",
+            ErrorKind.UnknownEscape => "unknown string escape",
+            ErrorKind.ShortHexEscape => "byte escape requires two hex digits",
+            ErrorKind.InvalidHexEscape => "invalid hex byte escape",
+            ErrorKind.UnicodeBraces => "Unicode escape requires braces",
+            ErrorKind.InvalidUnicodeDigit => "invalid Unicode escape digit",
+            ErrorKind.LongUnicodeEscape => "Unicode escape has more than six digits",
+            ErrorKind.IncompleteUnicodeEscape => "incomplete Unicode escape",
+            ErrorKind.InvalidUnicodeScalar => "invalid Unicode scalar value",
+        };
+    }
+}
+
+pub struct Problem {
+    pub span: Span,
+    pub kind: ErrorKind,
+}
+
+fn point(offset: usize, kind: ErrorKind) -> Problem {
+    return Problem { span: Span { start: offset, end: offset }, kind };
+}
+
+pub enum Item { Token(Token), Error(Problem) }
+
+pub struct Scanner<'a> {
+    private bytes: Slice<'a>,
+    private offset: usize,
+}
+
+impl Scanner {
+    pub fn new<'a>(input: Text<'a>) -> Scanner<'a> {
+        const bytes = core.text.bytes(input);
+        const offset: usize = if core.bytes.starts_with(bytes, b"\xef\xbb\xbf") {
+            3
+        } else {
+            0
+        };
+        return Scanner { bytes, offset };
+    }
+
+    pub fn next(self: &mut Self) -> Item {
+        const bytes = (*self).bytes;
+        const length = core.mem.len(bytes);
+        var start = (*self).offset;
+        while start < length {
+            const first = bytes[start];
+            const second = peek(bytes, start + 1);
+            if whitespace(first) {
+                start = start + 1;
+            } else if first == b'/' && second == b'/' {
+                while start < length && bytes[start] != b'\n' {
+                    start = start + 1;
+                }
+            } else if first == b'/' && second == b'*' {
+                match comment_end(bytes, start + 1) {
+                    Option.Some(end) => { start = end; },
+                    Option.None => {
+                        (*self).offset = length;
+                        return Item.Error(Problem {
+                            span: Span { start, end: length },
+                            kind: ErrorKind.UnterminatedComment,
+                        });
+                    },
+                }
+            } else {
+                (*self).offset = start;
+                return self.scan();
+            }
+        }
+        (*self).offset = length;
+        return self.token(Kind.Eof, length);
+    }
+
+    fn scan(self: &mut Self) -> Item {
+        const bytes = (*self).bytes;
+        const start = (*self).offset;
+        const first = bytes[start];
+        const second = peek(bytes, start + 1);
+        if first == b'"' {
+            return self.quoted(Kind.TextLiteral, start + 1, b'"');
+        }
+        if first == b'b' && second == b'"' {
+            return self.quoted(Kind.ByteString, start + 2, b'"');
+        }
+        if first == b'b' && second == b'\'' {
+            return self.quoted(Kind.ByteCharacter, start + 2, b'\'');
+        }
+        if ascii.is_digit(first) {
+            return self.token(Kind.Number, number_end(bytes, start));
+        }
+        if identifier_head(first) {
+            const end = word_end(bytes, start + 1);
+            const word = core.mem.subslice(bytes, start, end - start);
+            const kind = if keyword(word) {
+                Kind.Keyword
+            } else {
+                Kind.Identifier
+            };
+            return self.token(kind, end);
+        }
+        if first == b'\'' && identifier_head(second) {
+            return self.token(Kind.Lifetime, word_end(bytes, start + 2));
+        }
+        const rest = core.mem.subslice(bytes, start, core.mem.len(bytes) - start);
+        match operator_width(rest) {
+            Option.Some(width) => return self.token(Kind.Symbol, start + width),
+            Option.None => {
+            },
+        }
+
+        // Recover after a complete UTF-8 scalar so the next token starts at a source boundary.
+        var end = start + 1;
+        while peek(bytes, end) & 0xc0 == 0x80 {
+            end = end + 1;
+        }
+        (*self).offset = end;
+        return Item.Error(point(start, ErrorKind.UnexpectedCharacter));
+    }
+
+    fn token(self: &mut Self, kind: Kind, end: usize) -> Item {
+        const start = (*self).offset;
+        (*self).offset = end;
+        return Item.Token(Token { kind, span: Span { start, end } });
+    }
+
+    fn quoted(self: &mut Self, kind: Kind, content: usize, delimiter: u8) -> Item {
+        const bytes = (*self).bytes;
+        const length = core.mem.len(bytes);
+        var offset = content;
+        while offset < length {
+            const byte = bytes[offset];
+            if byte == delimiter {
+                return self.token(kind, offset + 1);
+            }
+            if byte == b'\n' || byte == b'\r' {
+                (*self).offset = offset + 1;
+                return Item.Error(point(
+                    offset,
+                    if delimiter == b'\'' {
+                        ErrorKind.ByteCharacterNewline
+                    } else {
+                        ErrorKind.StringNewline
+                    },
+                ));
+            }
+            offset = offset + 1;
+            if byte == b'\\' && offset < length {
+                offset = offset + 1;
+            }
+        }
+        const start = (*self).offset;
+        (*self).offset = length;
+        return Item.Error(Problem {
+            span: Span { start, end: length },
+            kind: if delimiter == b'\'' {
+                ErrorKind.UnterminatedByteCharacter
+            } else {
+                ErrorKind.UnterminatedString
+            },
+        });
+    }
+}
+
+fn peek(bytes: Slice, offset: usize) -> u8 {
+    return if offset < core.mem.len(bytes) {
+        bytes[offset]
+    } else {
+        0
+    };
+}
+
+fn whitespace(byte: u8) -> bool {
+    return byte == b' ' || byte == b'\t' || byte == b'\n' || byte == b'\r' || byte == 0x0c;
+}
+
+fn identifier_head(byte: u8) -> bool {
+    return byte == b'_' || ascii.is_alpha(byte);
+}
+
+fn word_end(bytes: Slice, offset: usize) -> usize {
+    var end = offset;
+    while identifier_head(peek(bytes, end)) || ascii.is_digit(peek(bytes, end)) {
+        end = end + 1;
+    }
+    return end;
+}
+
+fn decimal_end(bytes: Slice, offset: usize) -> usize {
+    var end = offset;
+    while ascii.is_digit(peek(bytes, end)) || peek(bytes, end) == b'_' {
+        end = end + 1;
+    }
+    return end;
+}
+
+fn number_end(bytes: Slice, start: usize) -> usize {
+    const prefix = peek(bytes, start + 1);
+    if bytes[start] == b'0' && (prefix == b'x' || prefix == b'o' || prefix == b'b') {
+        return word_end(bytes, start + 2);
+    }
+    var end = decimal_end(bytes, start);
+    if peek(bytes, end) == b'.' && ascii.is_digit(peek(bytes, end + 1)) {
+        end = decimal_end(bytes, end + 1);
+    }
+    if peek(bytes, end) == b'e' || peek(bytes, end) == b'E' {
+        end = end + 1;
+        if peek(bytes, end) == b'+' || peek(bytes, end) == b'-' {
+            end = end + 1;
+        }
+    }
+    return word_end(bytes, end);
+}
+
+fn comment_end(bytes: Slice, offset: usize) -> Option<usize> {
+    // Start at the opening asterisk to retain the seed's overlapping /*/ case.
+    for end in offset..core.mem.len(bytes) {
+        if bytes[end] == b'*' && peek(bytes, end + 1) == b'/' {
+            return Option.Some(end + 2);
+        }
+    }
+    return Option.None();
+}
+
+fn keyword(word: Slice) -> bool {
+    const reserved: [Slice; KEYWORD_COUNT] = [
+        b"fn",
+        b"const",
+        b"var",
+        b"return",
+        b"if",
+        b"else",
+        b"while",
+        b"break",
+        b"continue",
+        b"true",
+        b"false",
+        b"pub",
+        b"private",
+        b"use",
+        b"cpp",
+        b"import",
+        b"from",
+        b"as",
+        b"type",
+        b"static",
+        b"mut",
+        b"resource",
+        b"struct",
+        b"enum",
+        b"interface",
+        b"impl",
+        b"for",
+        b"in",
+        b"comptime",
+        b"unsafe",
+        b"async",
+        b"where",
+        b"extern",
+        b"yield",
+        b"match",
+        b"defer",
+        b"errdefer",
+        b"move",
+        b"try",
+        b"await",
+        b"ref",
+        b"dyn",
+        b"closure",
+    ];
+    for index in 0..KEYWORD_COUNT {
+        if core.bytes.equal(word, reserved[index]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn operator_width(rest: Slice) -> Option<usize> {
+    const operators: [Slice; MULTI_CHAR_OPERATOR_COUNT] = [
+        b"..=",
+        b"<<=",
+        b">>=",
+        b"->",
+        b"=>",
+        b"==",
+        b"!=",
+        b"<=",
+        b">=",
+        b"&&",
+        b"||",
+        b"<<",
+        b">>",
+        b"..",
+        b"+=",
+        b"-=",
+        b"*=",
+        b"/=",
+        b"%=",
+        b"&=",
+        b"|=",
+        b"^=",
+    ];
+    for index in 0..MULTI_CHAR_OPERATOR_COUNT {
+        if core.bytes.starts_with(rest, operators[index]) {
+            return Option.Some(core.mem.len(operators[index]));
+        }
+    }
+    return match core.bytes.find_byte(b"(){}[];:,=!<>-.+*/%~&|^", rest[0]) {
+        Option.Some(_) => Option.Some(1),
+        Option.None => Option.None(),
+    };
+}

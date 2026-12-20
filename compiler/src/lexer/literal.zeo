@@ -1,0 +1,216 @@
+use core;
+use core.ascii;
+
+// Zeo Unicode escapes allow at most six hexadecimal digits.
+const MAX_ESCAPE_DIGITS: usize = 6;
+
+// Unicode scalar values exclude the UTF-16 surrogate range.
+const MAX_SCALAR: u32 = 0x10ffff;
+
+const FIRST_SURROGATE: u32 = 0xd800;
+
+const LAST_SURROGATE: u32 = 0xdfff;
+
+// The caller supplies a buffer at least as large as the quoted token.
+// Every escape consumes at least as many source bytes as it produces.
+pub fn decode(token: Token, input: Slice, buffer: &mut Buffer) -> Result<usize, Problem> {
+    const raw = token.span.bytes(input);
+    const spec = match token.kind {
+        Kind.TextLiteral => Literal.Text,
+        Kind.ByteString => Literal.Bytes,
+        Kind.ByteCharacter => Literal.Byte,
+        Kind.Identifier => return Result.Ok(0),
+        Kind.Keyword => return Result.Ok(0),
+        Kind.Lifetime => return Result.Ok(0),
+        Kind.Number => return Result.Ok(0),
+        Kind.Symbol => return Result.Ok(0),
+        Kind.Eof => return Result.Ok(0),
+    };
+    const length = try decode_into(raw, token.span.start, spec, core.mem.slice_mut(&mut *buffer));
+    match spec {
+        Literal.Text => {
+            const decoded = core.mem.subslice(core.mem.slice(&*buffer), 0, length);
+            match core.text.validate(decoded) {
+                Result.Ok(_) => {
+                },
+                Result.Err(_) => return Result.Err(point(token.span.start, ErrorKind.InvalidText)),
+            }
+        },
+        Literal.Byte => {
+            if length != 1 {
+                return Result.Err(Problem {
+                    span: token.span,
+                    kind: ErrorKind.ByteCharacterWidth,
+                });
+            }
+        },
+        Literal.Bytes => {
+        },
+    }
+    return Result.Ok(length);
+}
+
+enum Literal {
+    Text,
+    Bytes,
+    Byte,
+}
+
+impl Literal {
+    fn opening_width(self: Self) -> usize {
+        return match self {
+            Literal.Text => 1,
+            Literal.Bytes => 2,
+            Literal.Byte => 2,
+        };
+    }
+
+    fn allows_unicode_escape(self: Self) -> bool {
+        return match self {
+            Literal.Text => true,
+            Literal.Bytes => false,
+            Literal.Byte => false,
+        };
+    }
+
+    fn non_ascii_error(self: Self) -> Option<ErrorKind> {
+        return match self {
+            Literal.Text => Option.None(),
+            Literal.Bytes => Option.Some(ErrorKind.NonAsciiByteString),
+            Literal.Byte => Option.Some(ErrorKind.NonAsciiByteCharacter),
+        };
+    }
+}
+
+fn decode_into(raw: Slice, start: usize, spec: Literal, output: SliceMut) -> Result<usize, Problem> {
+    var out = move output;
+    const length = core.mem.len(raw);
+    var index = spec.opening_width();
+    var written: usize = 0;
+    while index + 1 < length {
+        const byte = raw[index];
+        if byte != b'\\' {
+            if byte >= 0x80 {
+                match spec.non_ascii_error() {
+                    Option.Some(kind) => return Result.Err(point(start + index, kind)),
+                    Option.None => {
+                    },
+                }
+            }
+            out[written] = byte;
+            written = written + 1;
+            index = index + 1;
+        } else {
+            const escape = start + index;
+            const kind = raw[index + 1];
+            index = index + 2;
+            if kind == b'x' {
+                out[written] = try hex_byte(raw, index, escape);
+                written = written + 1;
+                index = index + 2;
+            } else if kind == b'u' && spec.allows_unicode_escape() {
+                const scalar = try unicode_escape(raw, index, start, escape);
+                written = written + write_utf8(scalar.value, &mut out, written);
+                index = scalar.end;
+            } else {
+                out[written] = try simple_escape(kind, escape);
+                written = written + 1;
+            }
+        }
+    }
+    return Result.Ok(written);
+}
+
+fn simple_escape(kind: u8, escape: usize) -> Result<u8, Problem> {
+    if kind == b'0' {
+        return Result.Ok(0);
+    }
+    if kind == b'n' {
+        return Result.Ok(b'\n');
+    }
+    if kind == b'r' {
+        return Result.Ok(b'\r');
+    }
+    if kind == b't' {
+        return Result.Ok(b'\t');
+    }
+    if kind == b'"' || kind == b'\'' || kind == b'\\' {
+        return Result.Ok(kind);
+    }
+    return Result.Err(point(escape, ErrorKind.UnknownEscape));
+}
+
+fn hex_byte(raw: Slice, index: usize, escape: usize) -> Result<u8, Problem> {
+    if core.mem.len(raw) - index < 2 {
+        return Result.Err(point(escape, ErrorKind.ShortHexEscape));
+    }
+    const invalid = point(escape, ErrorKind.InvalidHexEscape);
+    const high = match ascii.hex_nibble(raw[index]) {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(invalid),
+    };
+    const low = match ascii.hex_nibble(raw[index + 1]) {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(invalid),
+    };
+    return Result.Ok(high * 16 + low);
+}
+
+struct Scalar {
+    value: u32,
+    end: usize,
+}
+
+fn unicode_escape(raw: Slice, index: usize, start: usize, escape: usize) -> Result<Scalar, Problem> {
+    if peek(raw, index) != b'{' {
+        return Result.Err(point(escape, ErrorKind.UnicodeBraces));
+    }
+    const first = index + 1;
+    var end = first;
+    var scalar: u32 = 0;
+    while end < core.mem.len(raw) && raw[end] != b'}' {
+        const digit = match ascii.hex_nibble(raw[end]) {
+            Option.Some(value) => core.num.assert_exact(u32, value),
+            Option.None => return Result.Err(point(start + end, ErrorKind.InvalidUnicodeDigit)),
+        };
+        if end - first == MAX_ESCAPE_DIGITS {
+            return Result.Err(point(escape, ErrorKind.LongUnicodeEscape));
+        }
+        scalar = scalar * 16 + digit;
+        end = end + 1;
+    }
+    if end == first || peek(raw, end) != b'}' {
+        return Result.Err(point(escape, ErrorKind.IncompleteUnicodeEscape));
+    }
+    if scalar > MAX_SCALAR || (scalar >= FIRST_SURROGATE && scalar <= LAST_SURROGATE) {
+        return Result.Err(point(escape, ErrorKind.InvalidUnicodeScalar));
+    }
+    return Result.Ok(Scalar { value: scalar, end: end + 1 });
+}
+
+fn continuation(bits: u32) -> u8 {
+    return core.num.assert_exact(u8, 0x80 | (bits & 0x3f));
+}
+
+fn write_utf8(value: u32, out: &mut SliceMut, index: usize) -> usize {
+    if value <= 0x7f {
+        (*out)[index] = core.num.assert_exact(u8, value);
+        return 1;
+    }
+    if value <= 0x7ff {
+        (*out)[index] = core.num.assert_exact(u8, 0xc0 | (value >> 6));
+        (*out)[index + 1] = continuation(value);
+        return 2;
+    }
+    if value <= 0xffff {
+        (*out)[index] = core.num.assert_exact(u8, 0xe0 | (value >> 12));
+        (*out)[index + 1] = continuation(value >> 6);
+        (*out)[index + 2] = continuation(value);
+        return 3;
+    }
+    (*out)[index] = core.num.assert_exact(u8, 0xf0 | (value >> 18));
+    (*out)[index + 1] = continuation(value >> 12);
+    (*out)[index + 2] = continuation(value >> 6);
+    (*out)[index + 3] = continuation(value);
+    return 4;
+}

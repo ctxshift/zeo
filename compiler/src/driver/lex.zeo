@@ -1,0 +1,153 @@
+﻿use core;
+use core.fmt as formatting;
+use core.string_builder as builder;
+use diagnostic;
+use lexer;
+use source;
+use std.console;
+
+// Starting capacity for a token record. Decoded literal bytes can grow it.
+const TOKEN_RECORD_CAPACITY: usize = 128;
+
+enum LexOutputError {
+    Buffer,
+    Output,
+    Span,
+}
+
+fn lex_source(heap: &HeapAllocator, input: source.View, format: diagnostic.Format) -> Exit {
+    return match write_lex_stream(heap, input, format) {
+        Result.Ok(status) => status,
+        Result.Err(problem) => error(
+            heap,
+            match problem {
+                LexOutputError.Buffer => "could not allocate or format lexer output",
+                LexOutputError.Output => "could not write lexer output",
+                LexOutputError.Span => "lexer produced an invalid source span",
+            },
+            format,
+        ),
+    };
+}
+
+fn write_lex_stream(
+    heap: &HeapAllocator,
+    input: source.View,
+    format: diagnostic.Format,
+) -> Result<Exit, LexOutputError> {
+    var output = try builder.heap(heap, TOKEN_RECORD_CAPACITY).map_err(lex_allocation_error);
+    defer builder.release(move output);
+    var scanner = lexer.Scanner.new(input.text());
+    const bytes = core.text.bytes(input.text());
+    var status = Exit.Success;
+    while true {
+        match scanner.next() {
+            lexer.Item.Error(problem) => {
+                try report_lex_error(heap, input, problem, format);
+                status = Exit.Failure;
+            },
+            lexer.Item.Token(token) => {
+                builder.clear(&mut output);
+                const problem = try write_token(heap, &mut output, bytes, token);
+                match problem {
+                    Option.Some(diagnostic) => {
+                        try report_lex_error(heap, input, diagnostic, format);
+                        status = Exit.Failure;
+                    },
+                    Option.None => {
+                    },
+                }
+                match token.kind {
+                    lexer.Kind.Eof => return Result.Ok(status),
+                    lexer.Kind.Identifier => {
+                    },
+                    lexer.Kind.Keyword => {
+                    },
+                    lexer.Kind.Lifetime => {
+                    },
+                    lexer.Kind.Number => {
+                    },
+                    lexer.Kind.Symbol => {
+                    },
+                    lexer.Kind.TextLiteral => {
+                    },
+                    lexer.Kind.ByteString => {
+                    },
+                    lexer.Kind.ByteCharacter => {
+                    },
+                }
+            },
+        }
+    }
+    return Result.Ok(status);
+}
+
+fn report_lex_error(
+    heap: &HeapAllocator,
+    input: source.View,
+    problem: lexer.Problem,
+    format: diagnostic.Format,
+) -> Result<void, LexOutputError> {
+    const span = match source.span(input, problem.span.start, problem.span.end) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(LexOutputError.Span),
+    };
+    diagnostic.report(heap, diagnostic.at_span(span, "E0001", problem.kind.message()), format);
+    return Result.Ok();
+}
+
+fn write_token(
+    heap: &HeapAllocator,
+    row: &mut builder.StringBuilder,
+    input: Slice,
+    token: lexer.Token,
+) -> Result<Option<lexer.Problem>, LexOutputError> {
+    try builder.append(row, token.kind.label()).map_err(lex_allocation_error);
+    try append_field(row, token.span.start);
+    try append_field(row, token.span.end);
+    const problem = if token.kind.is_quoted() {
+        try append_decoded(heap, row, input, token)
+    } else {
+        Option.None()
+    };
+    const text = match builder.view(&*row) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(LexOutputError.Buffer),
+    };
+    match console.println(text) {
+        Result.Ok => return Result.Ok(problem),
+        Result.Err(_) => return Result.Err(LexOutputError.Output),
+    }
+}
+
+fn append_decoded(
+    heap: &HeapAllocator,
+    row: &mut builder.StringBuilder,
+    input: Slice,
+    token: lexer.Token,
+) -> Result<Option<lexer.Problem>, LexOutputError> {
+    var buffer = try core.mem.allocate_heap(heap, token.span.end - token.span.start, 0).map_err(lex_allocation_error);
+    defer core.mem.release(move buffer);
+    const count = match lexer.decode(token, input, &mut buffer) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => return Result.Ok(Option.Some(problem)),
+    };
+    const decoded = core.mem.slice(&buffer);
+    for index in 0..count {
+        try append_field(row, core.num.assert_exact(usize, decoded[index]));
+    }
+    return Result.Ok(Option.None());
+}
+
+fn append_field(row: &mut builder.StringBuilder, value: usize) -> Result<void, LexOutputError> {
+    try builder.append(row, "\t").map_err(lex_allocation_error);
+    return builder.append_usize(row, value).map_err(lex_format_error);
+}
+
+fn lex_allocation_error(_: AllocError) -> LexOutputError {
+    return LexOutputError.Buffer;
+}
+
+fn lex_format_error(_: formatting.FormatError) -> LexOutputError {
+    return LexOutputError.Buffer;
+}

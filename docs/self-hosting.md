@@ -261,6 +261,7 @@ Select a development stage using the first argument to `zeo-dev`.
 | Command | Behavior |
 | --- | --- |
 | `source FILE.zeo` | Loads a regular loose source, validates UTF-8, and writes the original bytes to stdout. Success exits 0. |
+| `lex FILE.zeo` | Writes tokens through EOF and decodes quoted literals. Reports lexical errors and exits 1 if any occurred. |
 | `diagnostic FILE.zeo START END` | Renders a synthetic error at an explicit byte span and exits 1. Pass `--diagnostic-format=json` to inspect both endpoints. |
 | `check FILE.zeo` | Validates the source input and explicitly fails at the unimplemented frontend. |
 
@@ -272,6 +273,23 @@ The source API accepts a logical path separately from the file it reads.
 The loose-file CLI uses the supplied path as its identity, including its
 directory spelling. Package identity and path canonicalization belong to
 package discovery.
+
+The lexer skips a leading UTF-8 BOM, ASCII whitespace and comments. Each
+stdout record has tab-separated token kind, start byte and end byte, followed
+by one decimal field per decoded byte of a quoted literal. Slice the original
+source at the recorded range to recover the exact spelling, including
+numeric prefixes, separators and exponents. The lexer preserves numeric
+spellings for contextual validation, width checks and rounding in later
+stages. EOF is a zero-width token at the file length.
+
+The lexer reports errors to stderr in source order. With
+`--diagnostic-format=json`, each line contains one diagnostic report. A
+point diagnostic has equal start and end offsets. An unexpected scalar is
+skipped in full, a quote interrupted by a newline resumes at the next line,
+and an unterminated quote or comment ends at EOF. A closed literal with
+invalid content still has a token record and reports its decoding error.
+Run the [lexer differential](../benchmarks/compiler-differential.md#compare-the-development-lexer)
+to compare records, decoded bytes and error spans with the pinned Rust lexer.
 
 The driver comparison checks byte-preserving loads, error categories and
 locations against the Rust seed. It uses four Rust diagnostics as coordinate

@@ -6,7 +6,7 @@ use source;
 use std.console;
 use std.process;
 
-const HELP: Text = "Zeo compiler development driver\nusage: zeo-dev source FILE.zeo [--diagnostic-format=json]\n       zeo-dev diagnostic FILE.zeo START END [--diagnostic-format=json]\n       zeo-dev check FILE.zeo [--diagnostic-format=json]\nSTART and END are zero-based UTF-8 byte offsets in a half-open span.\ncheck loads the source and stops at the unimplemented frontend.\n";
+const HELP: Text = "Zeo compiler development driver\nusage: zeo-dev source FILE.zeo [--diagnostic-format=json]\n       zeo-dev lex FILE.zeo [--diagnostic-format=json]\n       zeo-dev diagnostic FILE.zeo START END [--diagnostic-format=json]\n       zeo-dev check FILE.zeo [--diagnostic-format=json]\nSTART and END are zero-based UTF-8 byte offsets in a half-open span.\ncheck loads the source and stops at the unimplemented frontend.\n";
 
 // Bound UTF-8 arguments read through the pinned Std process adapter.
 const ARGUMENT_CAPACITY: usize = 4096;
@@ -14,6 +14,7 @@ const ARGUMENT_CAPACITY: usize = 4096;
 enum Stage {
     Source,
     Diagnostic,
+    Lex,
     Check,
 }
 
@@ -125,6 +126,8 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
     }
     const stage = if equals(command, "source") {
         Stage.Source
+    } else if equals(command, "lex") {
+        Stage.Lex
     } else if equals(command, "diagnostic") {
         Stage.Diagnostic
     } else if equals(command, "check") {
@@ -135,6 +138,7 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
     const expected: usize = match stage {
         Stage.Diagnostic => 5,
         Stage.Source => 3,
+        Stage.Lex => 3,
         Stage.Check => 3,
     };
     if argc != expected {
@@ -178,6 +182,7 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
             Result.Ok => Exit.Success,
             Result.Err(_) => error(heap, "could not write source output", format),
         },
+        Stage.Lex => lex_source(heap, input, format),
         Stage.Check => error(heap, "compiler frontend is unsupported in this stage", format),
         Stage.Diagnostic => render_span(heap, input, &mut scratch, format),
     };
