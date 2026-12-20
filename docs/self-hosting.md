@@ -199,8 +199,9 @@ matrix revision and qualification.
 
 ## Observable compatibility
 
-The **differential harness** runs both compilers on the same immutable fixture
-inputs. Capture the command, exit status, stdout, stderr and resulting files.
+The [differential harness](../benchmarks/compiler-differential.md) runs both
+compilers on the same immutable fixture inputs. Capture the command, exit
+status, stdout, stderr and resulting files.
 Positive cases compare resolved package/target identity, observable program
 output, status, checked traps, cleanup order, generated interfaces and ABI.
 Compare graph, syntax and checked IR records by stable logical source,

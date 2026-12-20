@@ -1,5 +1,8 @@
 # Reproducible measurements
 
+For the pinned Rust compiler baseline and candidate comparison, see the
+[compiler differential](compiler-differential.md).
+
 For native Clang and Wasm backend optimization quality, run the
 [Clang, wasm-opt and Cranelift comparison](optimizer-quality.md).
 
