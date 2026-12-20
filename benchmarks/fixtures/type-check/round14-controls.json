@@ -1,0 +1,218 @@
+{
+  "inferred-borrowed-option": {
+    "source": "fn main()->i32{const a=0;const y=Option.Some(&a);return 0;}\n",
+    "accepted": true
+  },
+  "unknown-before-missing-field": {
+    "source": "struct P{a:u8}fn f()->P{return P{z:1};}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "field-comparison-hint": {
+    "source": "struct P{a:u8}fn f(p:P)->bool{return 1+2==p.a;}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "field-local-hint": {
+    "source": "struct P{a:u8}fn f(p:P)->u8{const y=1+2+p.a;return y;}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "index-comparison-hint": {
+    "source": "fn f(p:[u8;2])->bool{return 1+2==p[0];}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "index-local-hint": {
+    "source": "fn f(p:[u8;2])->u8{const y=1+2+p[0];return y;}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "deref-comparison-hint": {
+    "source": "fn f(p:&u8)->bool{return 1+2==*p;}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "deref-local-hint": {
+    "source": "fn f(p:&u8)->u8{const y=1+2+*p;return y;}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "call-comparison-hint": {
+    "source": "fn g()->u8{return 0;}fn f()->bool{return 1+2==g();}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "call-local-hint": {
+    "source": "fn g()->u8{return 0;}fn f()->u8{const y=1+2+g();return y;}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "if-comparison-hint": {
+    "source": "fn f(p:u8)->bool{return 1+2==if true{p}else{p};}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "if-local-hint": {
+    "source": "fn f(p:u8)->u8{const y=1+2+if true{p}else{p};return y;}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "explicit-slice-deref": {
+    "source": "fn main()->i32{var x=b\"a\";const y=&mut x;(*y)[0]=1;return 0;}\n",
+    "accepted": false
+  },
+  "nested-assignment-type-mismatch": {
+    "source": "fn main()->i32{var x:bool=true;x=1&&true;return 0;}\n",
+    "accepted": false
+  },
+  "borrowed-projection-assignment": {
+    "source": "struct P{a:u8}fn f(mutp:&mut P)->void{mutp.a=true;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "comparison-call-error-order": {
+    "source": "fn g()->bool{return true;}fn f()->bool{return 1==g();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "indirect-slice-write": {
+    "source": "fn f(x:&mut Slice)->void{(*x)[0]=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "indirect-slice-compound-write": {
+    "source": "fn f(x:&mut Slice)->void{(*x)[0]+=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "nested-slice-projection": {
+    "source": "fn f(x:&mut Slice)->void{(*x)[0]=0;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "reference-option-inference": {
+    "source": "fn f(x:&u8)->void{const y=Option.Some(x);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "unknown-before-missing-variant-field": {
+    "source": "enum P{V{a:u8}}fn f()->P{return P.V{z:1};}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-condition-mismatch": {
+    "source": "fn f()->void{var b:bool=true;b=true&&1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "nested-right-comparison-hint": {
+    "source": "fn g()->u8{return 1;}fn f()->bool{return 1+2==g();}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "nested-negative-comparison-hint": {
+    "source": "fn g()->i8{return 1;}fn f()->bool{return 1+2==g();}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "call-comparison-related-token": {
+    "source": "fn g()->bool{return true;}fn f()->bool{return g()==1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "method-signature-before-body": {
+    "source": "fn earlier() -> i32 { return false; }\nstruct A(i32); impl A {fn g(x: Missing) -> i32 {return 0;}}\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "static-type-related": {
+    "source": "static X: u8 = true;\nfn main() -> i32 {return 0;}\n",
+    "accepted": false
+  },
+  "static-diagnostics-in-body-order": {
+    "source": "fn earlier() -> i32 { return false; }\nstatic X: u8 = true;\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "valid-method-signature": {
+    "source": "struct A(i32); impl A {fn g(x: i32) -> i32 {return 0;}}\nfn main() -> i32 {return 0;}\n",
+    "accepted": true
+  },
+  "valid-static-type": {
+    "source": "static X: u8 = 1;\nfn main() -> i32 {return 0;}\n",
+    "accepted": true
+  },
+  "lifetime-only-expansion": {
+    "source": "fn f<'a>(x:&'a i32)->bool{return Eq.eq::<i32>(x,x);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "type-and-lifetime-expansion": {
+    "source": "fn f<'a,T>(x:&'a i32)->void{}fn main()->i32{const x:i32=1;if Eq.eq::<i32>(&x,&x){return 0;}return 1;}\n",
+    "accepted": true
+  },
+  "separate-type-expansion": {
+    "source": "fn f<'a>(x:&'a i32)->void{}fn g<T>(x:&T)->void{}fn main()->i32{const x:i32=1;if Eq.eq::<i32>(&x,&x){return 0;}return 1;}\n",
+    "accepted": true
+  },
+  "template-arity-before-eq-body": {
+    "source": "derive(Eq) struct B<T>(T);fn f<T:Eq>(x:&B<u8,u8>)->bool{return Eq.eq::<B<u8,u8>>(x,x);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "template-type-before-eq-body": {
+    "source": "derive(Eq) struct B<T>(T);fn f<T:Eq>(x:&B)->bool{return Eq.eq::<B>(x,x);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "template-lifetime-before-eq-body": {
+    "source": "derive(Eq) struct B<T>(T);fn f<T:Eq>(x:&B<'static,u8>)->bool{return Eq.eq::<B<'static,u8>>(x,x);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "valid-template-signature": {
+    "source": "derive(Eq) struct B<T>(T);fn f<T:Eq>(x:&B<u8>)->bool{return Eq.eq::<B<u8>>(x,x);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "eq-explicit-nominal-arity": {
+    "source": "derive(Eq) struct N(u8);fn f(x:&N)->bool{return Eq.eq::<N<u8>>(x,x);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "function-explicit-nominal-arity": {
+    "source": "struct N(u8);fn f<T>()->i32{return 0;}fn main()->i32{return f::<N<u8>>();}\n",
+    "accepted": false
+  },
+  "function-explicit-lifetime-arity": {
+    "source": "struct N(u8);fn f<T>()->i32{return 0;}fn main()->i32{return f::<N<'static>>();}\n",
+    "accepted": false
+  },
+  "explicit-nested-arity": {
+    "source": "struct N(u8);struct D<U,V>(U,V);fn f<T>()->i32{return 0;}fn main()->i32{return f::<D<N<u8>,N<bool>>>();}\n",
+    "accepted": false
+  },
+  "ordinary-nominal-arity": {
+    "source": "struct N(u8);fn f(x:N<u8>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "lifetime-record-expansion": {
+    "source": "struct S<'a>(Text<'a>);fn main()->i32{const x:i32=1;if Eq.eq::<i32>(&x,&x){return 0;}return 1;}\n",
+    "accepted": true
+  },
+  "eligible-primitive-missing-receiver": {
+    "source": "struct S<T>(T);fn f(x:&u8)->bool{return x.eq(x);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "eligible-qualified-eq": {
+    "source": "struct S<T>(T);fn f(x:&u8)->bool{return Eq.eq::<u8>(x,x);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "ordinary-bare-generic-nominal": {
+    "source": "struct B<T>(T);fn f(x:B)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "ordinary-applied-nominal": {
+    "source": "struct B<T>(T);fn f(x:B<u8>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "derive-demands-primitive-eq": {
+    "source": "derive(Eq) struct S(u8);fn f(x:&u8)->bool{return x.eq(x);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "derive-demand-is-type-specific": {
+    "source": "derive(Eq) struct S(bool);fn f(x:&u8)->bool{return x.eq(x);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "generic-derive-method-visibility": {
+    "source": "derive(Eq) struct S<T>(T);fn f(x:&u8)->bool{return x.eq(x);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "specialization-demands-eq": {
+    "source": "fn g<T:Eq>()->i32{return 0;}fn f(x:&u8)->bool{return x.eq(x);}fn main()->i32{return g::<u8>();}\n",
+    "accepted": true
+  },
+  "unused-bound-does-not-demand-eq": {
+    "source": "fn g<T:Eq>()->void{}fn f(x:&u8)->bool{return x.eq(x);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "qualified-eq-visible-later": {
+    "source": "struct S<T>(T);fn h(x:&u8)->bool{return Eq.eq::<u8>(x,x);}fn f(x:&u8)->bool{return x.eq(x);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "qualified-eq-visible-earlier": {
+    "source": "struct S<T>(T);fn f(x:&u8)->bool{return x.eq(x);}fn h(x:&u8)->bool{return Eq.eq::<u8>(x,x);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  }
+}

@@ -1,0 +1,543 @@
+{
+  "assignment-computed-early": {
+    "source": "fn f(x:&mut ((u8,u16),u8))->void{((*x).4.1)=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-computed-later": {
+    "source": "fn f(x:&mut ((u8,u16),u8))->void{((*x).0.1.0)=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-computed-oob": {
+    "source": "fn f(x:&mut ((u8,u16),u8))->void{((*x).0.4)=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-computed-scalar": {
+    "source": "fn f(x:&mut ((u8,u16),u8))->void{((*x).1.0)=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-computed-split-width-group": {
+    "source": "fn f(x:&mut ((u8,u16),u8),y:u8)->void{((*x).0).1-=((y));}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-computed-width-group": {
+    "source": "fn f(x:&mut ((u8,u16),u8),y:u8)->void{((*x).0.1)-=((y));}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-group-early": {
+    "source": "fn f(x:&mut ((u8,u16),u8))->void{((x) . 4.1)=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-group-later": {
+    "source": "fn f(x:&mut ((u8,u16),u8))->void{((x) . 0.1.0)=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-group-oob": {
+    "source": "fn f(x:&mut ((u8,u16),u8))->void{((x) . 0.4)=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-group-scalar": {
+    "source": "fn f(x:&mut ((u8,u16),u8))->void{((x) . 1.0)=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-group-width-group": {
+    "source": "fn f(x:&mut ((u8,u16),u8),y:u8)->void{((x) . 0.1)-=((y));}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-index-early": {
+    "source": "fn f(x:&mut [((u8,u16),u8);1])->void{(x[0]).4.1=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-index-later": {
+    "source": "fn f(x:&mut [((u8,u16),u8);1])->void{(x[0]).0.1.0=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-index-oob": {
+    "source": "fn f(x:&mut [((u8,u16),u8);1])->void{(x[0]).0.4=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-index-scalar": {
+    "source": "fn f(x:&mut [((u8,u16),u8);1])->void{(x[0]).1.0=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-index-width-group": {
+    "source": "fn f(x:&mut [((u8,u16),u8);1],y:u8)->void{(x[0]).0.1-=((y));}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-min-array-badfirst": {
+    "source": "fn f(x:&mut [((u8,u8),u8);1])->void{x[0].2.0=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-min-array-oob": {
+    "source": "fn f(x:&mut [((u8,u8),u8);1])->void{x[0].0.2=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-min-array-scalar": {
+    "source": "fn f(x:&mut [((u8,u8),u8);1])->void{x[0].1.0=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-min-array-split": {
+    "source": "fn f(x:&mut [((u8,u8),u8);1])->void{x[0].0 .2=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-min-array-trailing": {
+    "source": "fn f(x:&mut [((u8,u8),u8);1])->void{x[0].0.2.1=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-min-deref-badfirst": {
+    "source": "fn f(x:&mut ((u8,u8),u8))->void{(*x).2.0=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-min-deref-oob": {
+    "source": "fn f(x:&mut ((u8,u8),u8))->void{(*x).0.2=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-min-deref-scalar": {
+    "source": "fn f(x:&mut ((u8,u8),u8))->void{(*x).1.0=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-min-deref-split": {
+    "source": "fn f(x:&mut ((u8,u8),u8))->void{(*x).0 .2=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-min-deref-trailing": {
+    "source": "fn f(x:&mut ((u8,u8),u8))->void{(*x).0.2.1=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-min-paren-badfirst": {
+    "source": "fn f(x:&mut ((u8,u8),u8))->void{(x).2.0=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-min-paren-oob": {
+    "source": "fn f(x:&mut ((u8,u8),u8))->void{(x).0.2=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-min-paren-scalar": {
+    "source": "fn f(x:&mut ((u8,u8),u8))->void{(x).1.0=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-min-paren-split": {
+    "source": "fn f(x:&mut ((u8,u8),u8))->void{(x).0 .2=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-min-paren-trailing": {
+    "source": "fn f(x:&mut ((u8,u8),u8))->void{(x).0.2.1=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-min-plain-split": {
+    "source": "fn f(x:&mut ((u8,u8),u8))->void{x.0 .2=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-min-plain-trailing": {
+    "source": "fn f(x:&mut ((u8,u8),u8))->void{x.0.2.1=1;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-min-rhs-float": {
+    "source": "fn f(x:&mut f32)->void{*x+=(false);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-min-rhs-nested": {
+    "source": "fn f(x:&mut u8,y:u16)->void{*x+=((y)+y);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-min-rhs-owned": {
+    "source": "fn f(x:u8,y:u16)->void{var t=x;t+=(y);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-min-rhs-width": {
+    "source": "fn f(x:&mut u8,y:u16)->void{*x+=(y);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-named-width-group": {
+    "source": "fn f(x:&mut ((u8,u16),u8),y:u8)->void{x.0.1-=((y));}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-new-compound": {
+    "source": "struct P{abc:u8}fn f(x:&mut P)->void{(x) . abc+=false;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-new-tuple-chain": {
+    "source": "fn f(x:&mut ((u8,u8),u8))->void{(*x).0.1=false;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-new-tuple-named": {
+    "source": "fn f(x:&mut ((u8,u8),u8))->void{x.0.1=false;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-ok-tuple-named": {
+    "source": "fn f(x:&mut ((u8,u8),u8))->void{x.0.1=1;}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "assignment-split-width-group": {
+    "source": "fn f(x:&mut ((u8,u16),u8),y:u8)->void{((x).0).1-=((y));}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "near-abstract-before-concrete": {
+    "source": "fn f<T>(x:&u8)->bool{return x.eq(x);}fn g()->bool{return 1;}fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "near-abstract-default-before-concrete": {
+    "source": "fn g()->bool{return 1;}interface J{fn a(x:&u8)->bool{return x.eq(x);}}fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "near-default-own-target-demand": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(x:D<u8>)->void{}interface I{fn a(x:&Self)->bool{const d:D<Self> = D(*x);return true;}}impl I for u8{}fn g(x:&u8)->bool{return x.eq(x);}fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "near-default-selected-call": {
+    "source": "interface I{fn g(x:&Self)->u8{return 15;}}struct A(u8);impl I for A{}fn main()->i32{const a=A(1);if a.g()==15{return 0;}return 1;}\r\n",
+    "accepted": true,
+    "native_exit": 0,
+    "concrete_signatures": [
+      "fn(&A) -> u8"
+    ]
+  },
+  "near-default-specializes-self": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(x:D<u8>)->void{}interface I{fn a(x:&u8)->bool{return f::<Self>(x);}}struct A(u8);struct B(u8);impl I for A{}impl I for B{}fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "near-default-specializes-twice": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(x:D<u8>)->void{}interface I{fn a(x:&u8)->bool{return f::<bool>(x);}fn b(x:&u8)->bool{return f::<u8>(x);}}struct A(u8);struct B(u8);impl I for A{}impl I for B{}fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "near-expanded-actual-param-priority": {
+    "source": "interface I{fn a(x:u8)->bool{return true;}}struct S(u8);impl I for S{fn a(x:Actual)->Other{return true;}}fn main()->i32{return 0;}\r\n",
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "message": "unsupported type 'Actual': unknown, duplicate, or inaccessible declaration",
+      "count": 1
+    }
+  },
+  "near-expanded-early-before-template": {
+    "source": "interface I{fn a(x:Unknown)->void{}}struct S(u8);impl I for S{} struct B<T>(B<T>);fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "near-expanded-extra-before-missing": {
+    "source": "interface I{fn a(x:Unknown)->void{}}struct S(u8);impl I for S{fn b()->void{}}fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "near-higher-arity-before-body": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(x:D<u8>)->void{}fn main()->i32{const x:u8=1;_=f::<bool,u8>(&x);return 0;}\r\n",
+    "accepted": false
+  },
+  "near-identity-type-spelling": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(y:D<u8>)->void{}fn main()->i32{const x:u8=1;_=f::<(u8,u16)>(&x);_=f::<(u8, u16,)>(&x);_=f::<bool>(&x);return 0;}\r\n",
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "message": "no visible method 'eq' for this receiver",
+      "count": 2
+    }
+  },
+  "near-identity-order-call-arg": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(x:D<u8>)->void{}fn g<U>(x:bool,y:&u8)->bool{return y.eq(y);}fn main()->i32{const x:u8=1;_=g::<bool>(f::<bool>(&x),&x);return 0;}\r\n",
+    "accepted": false
+  },
+  "near-identity-order-nested": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(x:D<u8>)->void{}fn g<U>(x:&u8)->bool{_=f::<U>(x);return x.eq(x);}fn main()->i32{const x:u8=1;_=g::<bool>(&x);_=f::<u8>(&x);return 0;}\r\n",
+    "accepted": false
+  },
+  "near-identity-recursion": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(x:D<u8>)->void{}fn g<U>(x:&u8,a:bool)->bool{if a{return g::<U>(x,false);}return f::<U>(x);}fn main()->i32{const x:u8=1;_=g::<bool>(&x,true);_=g::<u8>(&x,true);return 0;}\r\n",
+    "accepted": false
+  },
+  "near-identity-same-signature": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(x:D<u8>)->void{}fn main()->i32{const x:u8=1;_=f::<bool>(&x);_=f::<u16>(&x);return 0;}\r\n",
+    "accepted": false
+  },
+  "near-inherited-before-override": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(x:D<u8>)->void{}interface I{fn a(x:&u8)->bool{return x.eq(x);}fn b()->bool;}struct A(u8);impl I for A{fn b()->bool{return 1;}}fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "near-inherited-twice": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(x:D<u8>)->void{}interface I{fn a(x:&u8)->bool{return x.eq(x);}}struct A(u8);struct B(u8);impl I for A{}impl I for B{}fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "near-instance-cutoff": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(x:D<u8>)->void{}fn bad0()->bool{return 1;}fn bad1()->bool{return 2;}fn bad2()->bool{return 3;}fn bad3()->bool{return 4;}fn bad4()->bool{return 5;}fn bad5()->bool{return 6;}fn bad6()->bool{return 7;}fn bad7()->bool{return 8;}fn bad8()->bool{return 9;}fn bad9()->bool{return 10;}fn bad10()->bool{return 11;}fn bad11()->bool{return 12;}fn bad12()->bool{return 13;}fn bad13()->bool{return 14;}fn bad14()->bool{return 15;}fn bad15()->bool{return 16;}fn bad16()->bool{return 17;}fn bad17()->bool{return 18;}fn bad18()->bool{return 19;}fn main()->i32{const x:u8=1;_=f::<bool>(&x);_=f::<u8>(&x);return 0;}\r\n",
+    "accepted": false
+  },
+  "near-invalid-instance-bound": {
+    "source": "struct D<T:Eq>(T);fn f<U:Copy>(x:&u8)->bool{return x.eq(x);}fn h<T>(x:D<u8>)->void{}resource struct R(u8);fn main()->i32{const x:u8=1;_=f::<R>(&x);return 0;}\r\n",
+    "accepted": false
+  },
+  "near-mixed-selected-call": {
+    "source": "struct B(u8);struct A(u8);impl I for B{fn g(x:&Self)->u8{return 16;}}impl I for A{}interface I{fn g(x:&Self)->u8{return 15;}}fn main()->i32{const a=A(1);const b=B(1);if a.g()==15 && b.g()==16{return 0;}return 1;}\r\n",
+    "accepted": true,
+    "native_exit": 0,
+    "concrete_signatures": [
+      "fn(&A) -> u8",
+      "fn(&B) -> u8"
+    ]
+  },
+  "near-ordinary-body-before-instance": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(x:D<u8>)->void{}fn main()->i32{const x:u8=1;_=f::<bool>(&x);return false;}\r\n",
+    "accepted": false
+  },
+  "near-override-selected-call": {
+    "source": "interface I{fn g(x:&Self)->u8{return 15;}}struct A(u8);impl I for A{fn g(x:&Self)->u8{return 16;}}fn main()->i32{const a=A(1);if a.g()==16{return 0;}return 1;}\r\n",
+    "accepted": true,
+    "native_exit": 0,
+    "concrete_signatures": [
+      "fn(&A) -> u8"
+    ]
+  },
+  "proof-def": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(y:D<u8>)->void{}interface I {fn z(x:&u8)->bool{return f::<bool>(x);}}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "proof-default-cold": {
+    "source": "struct D<T:Eq>(T);fn f(x:&u8)->bool{return x.eq(x);}interface I {fn z(x:&u8)->bool{const d:D<u8> = D(1);return true;}}struct A(u8);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "proof-default-emits": {
+    "source": "struct D<T:Eq>(T);fn f(x:&u8)->bool{return x.eq(x);}interface I {fn z(x:&u8)->bool{const d:D<u8> = D(1);return true;}}struct A(u8);impl I for A {}fn main()->i32{return 0;}\n",
+    "accepted": true,
+    "native_exit": 0,
+    "builtin_calls": [
+      [
+        43,
+        "x.eq",
+        45,
+        "fn(&u8, &u8) -> bool"
+      ]
+    ]
+  },
+  "proof-default-override": {
+    "source": "struct D<T:Eq>(T);fn f(x:&u8)->bool{return x.eq(x);}interface I {fn z(x:&u8)->bool{const d:D<u8> = D(1);return true;}}struct A(u8);impl I for A {fn z(x:&u8)->bool{return true;}}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "proof-default-wrong": {
+    "source": "struct D<T:Eq>(T);fn f(x:&u8)->bool{return x.eq(x);}interface I {fn z(x:&u8)->bool{const d:D<bool> = D(true);return true;}}struct A(u8);impl I for A {}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "proof-direct-cold": {
+    "source": "struct D<T:Eq>(T);fn h<T>(y:D<u8>)->void{}interface I {fn z(x:&u8)->bool{return x.eq(x);}}struct A(u8);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "proof-direct-default": {
+    "source": "struct D<T:Eq>(T);fn h<T>(y:D<u8>)->void{}interface I {fn z(x:&u8)->bool{return x.eq(x);}}struct A(u8);impl I for A {}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "proof-direct-explicit": {
+    "source": "struct D<T:Eq>(T);fn h<T>(y:D<u8>)->void{}interface I {fn z(x:&u8)->bool{return x.eq(x);}}struct A(u8);impl I for A {fn z(x:&u8)->bool{return true;}}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "proof-direct-present": {
+    "source": "struct D<T:Eq>(T);fn h<T>(y:D<u8>)->void{}interface I {fn z(x:&u8)->bool{return x.eq(x);}}struct A(u8);impl I for A {}fn main()->i32{const d:D<u8> = D(1);return 0;}\n",
+    "accepted": true,
+    "builtin_calls": [
+      [
+        80,
+        "x.eq",
+        82,
+        "fn(&u8, &u8) -> bool"
+      ]
+    ]
+  },
+  "proof-double": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(y:D<u8>)->void{}fn main()->i32{const x:u8=1;_=f::<bool>(&x);_=f::<u8>(&x);return 0;}\n",
+    "accepted": false
+  },
+  "proof-double-ok": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(y:D<u8>)->void{}fn main()->i32{const x:u8=1;const y:D<u8> = D(x);_=f::<bool>(&x);_=f::<u8>(&x);return 0;}\n",
+    "accepted": true
+  },
+  "proof-impl": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(y:D<u8>)->void{}struct Q(u8);impl Q{fn z(x:&u8)->bool{return f::<bool>(x);}}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "proof-impldef": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(y:D<u8>)->void{}interface I {fn z(x:&u8)->bool{return f::<bool>(x);}}struct A(u8);impl I for A {}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "proof-ordinary": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn g(x:&u8)->bool{return x.eq(x);}fn h<T>(y:D<u8>)->void{}fn main()->i32{const x:u8=1;_=g(&x);_=f::<bool>(&x);return 0;}\n",
+    "accepted": false
+  },
+  "proof-override": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(y:D<u8>)->void{}interface I {fn z(x:&u8)->bool{return f::<bool>(x);}}struct A(u8);impl I for A {fn z(x:&u8)->bool{return true;}}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "proof-override-used": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(y:D<u8>)->void{}interface I {fn z(x:&u8)->bool{return f::<bool>(x);}}struct A(u8);impl I for A {fn z(x:&u8)->bool{return f::<bool>(x);}}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "proof-payload-CopyEq-method": {
+    "source": "derive(Eq) enum W<T>{A,B([T;0])}fn f<U:Copy+Eq>(x:&W<U>)->bool{return x.eq(x);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "proof-payload-CopyEq-qualified": {
+    "source": "derive(Eq) enum W<T>{A,B([T;0])}fn f<U:Copy+Eq>(x:&W<U>)->bool{return Eq.eq::<W<U>>(x,x);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "proof-payload-Eq-method": {
+    "source": "derive(Eq) enum W<T>{A,B([T;0])}fn f<U:Eq>(x:&W<U>)->bool{return x.eq(x);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "proof-payload-Eq-qualified": {
+    "source": "derive(Eq) enum W<T>{A,B([T;0])}fn f<U:Eq>(x:&W<U>)->bool{return Eq.eq::<W<U>>(x,x);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "proof-qualified": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(y:D<u8>)->void{}fn main()->i32{const x:u8=1;_=Eq.eq::<u8>(&x,&x);_=f::<bool>(&x);return 0;}\n",
+    "accepted": true,
+    "concrete_signatures": [
+      "fn(&u8) -> bool"
+    ],
+    "builtin_calls": [
+      [
+        46,
+        "x.eq",
+        48,
+        "fn(&u8, &u8) -> bool"
+      ],
+      [
+        109,
+        "Eq.eq",
+        112,
+        "fn(&u8, &u8) -> bool"
+      ]
+    ]
+  },
+  "proof-record-CopyEq-method": {
+    "source": "derive(Eq) struct W<T>([T;0]);fn f<U:Copy+Eq>(x:&W<U>)->bool{return x.eq(x);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "proof-record-CopyEq-qualified": {
+    "source": "derive(Eq) struct W<T>([T;0]);fn f<U:Copy+Eq>(x:&W<U>)->bool{return Eq.eq::<W<U>>(x,x);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "proof-record-Eq-method": {
+    "source": "derive(Eq) struct W<T>([T;0]);fn f<U:Eq>(x:&W<U>)->bool{return x.eq(x);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "proof-record-Eq-qualified": {
+    "source": "derive(Eq) struct W<T>([T;0]);fn f<U:Eq>(x:&W<U>)->bool{return Eq.eq::<W<U>>(x,x);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "proof-repeat": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(y:D<u8>)->void{}fn main()->i32{const x:u8=1;_=f::<bool>(&x);_=f::<bool>(&x);return 0;}\n",
+    "accepted": false
+  },
+  "proof-rev": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn g<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(y:D<u8>)->void{}fn main()->i32{const x:u8=1;_=g::<bool>(&x);_=f::<bool>(&x);return 0;}\n",
+    "accepted": false
+  },
+  "proof-self-default": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(y:D<u8>)->void{}interface I {fn z(a:&Self,x:&u8)->bool{return f::<bool>(x);}}struct A(u8);impl I for A {}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "proof-single": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(y:D<u8>)->void{}fn main()->i32{const x:u8=1;_=f::<bool>(&x);return 0;}\n",
+    "accepted": false
+  },
+  "proof-triple": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(y:D<u8>)->void{}fn main()->i32{const x:u8=1;_=f::<bool>(&x);_=f::<u8>(&x);_=f::<u16>(&x);return 0;}\n",
+    "accepted": false
+  },
+  "proof-two": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn g<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(y:D<u8>)->void{}fn main()->i32{const x:u8=1;_=f::<bool>(&x);_=g::<bool>(&x);return 0;}\n",
+    "accepted": false
+  },
+  "proof-unit-CopyEq-method": {
+    "source": "derive(Eq) enum W<T>{A,B}fn f<U:Copy+Eq>(x:&W<U>)->bool{return x.eq(x);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "proof-unit-CopyEq-qualified": {
+    "source": "derive(Eq) enum W<T>{A,B}fn f<U:Copy+Eq>(x:&W<U>)->bool{return Eq.eq::<W<U>>(x,x);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "proof-unit-Eq-method": {
+    "source": "derive(Eq) enum W<T>{A,B}fn f<U:Eq>(x:&W<U>)->bool{return x.eq(x);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "proof-unit-Eq-qualified": {
+    "source": "derive(Eq) enum W<T>{A,B}fn f<U:Eq>(x:&W<U>)->bool{return Eq.eq::<W<U>>(x,x);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "proof-with-demand": {
+    "source": "struct D<T:Eq>(T);fn f<U>(x:&u8)->bool{return x.eq(x);}fn h<T>(y:D<u8>)->void{}interface I {fn z(x:&u8)->bool{return f::<bool>(x);}}struct A(u8);impl I for A {}fn main()->i32{const d:D<u8> = D(1);return 0;}\n",
+    "accepted": true
+  },
+  "signatures-body-cutoff18": {
+    "source": "interface I {fn a(x:Abc)->void{}}interface J {fn b(x:Def)->void;}struct A(i32);impl A {fn g0(x:Missing0)->void{}fn g1(x:Missing1)->void{}fn g2(x:Missing2)->void{}fn g3(x:Missing3)->void{}fn g4(x:Missing4)->void{}fn g5(x:Missing5)->void{}fn g6(x:Missing6)->void{}fn g7(x:Missing7)->void{}fn g8(x:Missing8)->void{}fn g9(x:Missing9)->void{}fn g10(x:Missing10)->void{}fn g11(x:Missing11)->void{}fn g12(x:Missing12)->void{}fn g13(x:Missing13)->void{}fn g14(x:Missing14)->void{}fn g15(x:Missing15)->void{}fn g16(x:Missing16)->void{}fn g17(x:Missing17)->void{}}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-body-minimal": {
+    "source": "interface I {fn a(x:Abc)->void{}}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-body-ordered": {
+    "source": "interface I {fn a(x:Abc)->void{}}interface J {fn b(x:Def)->void;}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-body-valid-default": {
+    "source": "interface I {fn a(x:i32)->void{}}\nfn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "signatures-default-many": {
+    "source": "interface I {fn a(x:Abc)->void{} fn b(x:Def)->void;}struct A(i32);impl A {fn g(x: Missing)->void {} fn h()->Other {return 1;}}fn q(x: Nope)->void {}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-dup-bad": {
+    "source": "interface I {fn a(x:Other)->void{}fn a(x:Missing)->void{}}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-dup-both": {
+    "source": "interface I {fn a()->void{}fn a()->void{}}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-dup-default": {
+    "source": "interface I {fn a()->void;fn a()->void{}}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-dup-req": {
+    "source": "interface I {fn a()->void{}fn a()->void;}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-generic-default": {
+    "source": "interface I {fn a<T>()->void{}}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-generic-req": {
+    "source": "interface I {fn a<T>()->void;}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-impl-bad": {
+    "source": "interface I {fn a(x:Unknown)->void{}}struct S(i32);impl I for S {}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-impl-over": {
+    "source": "interface I {fn a(x:Unknown)->void{}}struct S(i32);impl I for S {fn a(x:Unknown)->void{}}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-invalid-cut-1": {
+    "source": "interface I {fn a<T>()->void{}}fn f0(x:Missing0)->void{}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-invalid-cut-18": {
+    "source": "interface I {fn a<T>()->void{}}fn f0(x:Missing0)->void{}fn f1(x:Missing1)->void{}fn f2(x:Missing2)->void{}fn f3(x:Missing3)->void{}fn f4(x:Missing4)->void{}fn f5(x:Missing5)->void{}fn f6(x:Missing6)->void{}fn f7(x:Missing7)->void{}fn f8(x:Missing8)->void{}fn f9(x:Missing9)->void{}fn f10(x:Missing10)->void{}fn f11(x:Missing11)->void{}fn f12(x:Missing12)->void{}fn f13(x:Missing13)->void{}fn f14(x:Missing14)->void{}fn f15(x:Missing15)->void{}fn f16(x:Missing16)->void{}fn f17(x:Missing17)->void{}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-invalid-cut-19": {
+    "source": "interface I {fn a<T>()->void{}}fn f0(x:Missing0)->void{}fn f1(x:Missing1)->void{}fn f2(x:Missing2)->void{}fn f3(x:Missing3)->void{}fn f4(x:Missing4)->void{}fn f5(x:Missing5)->void{}fn f6(x:Missing6)->void{}fn f7(x:Missing7)->void{}fn f8(x:Missing8)->void{}fn f9(x:Missing9)->void{}fn f10(x:Missing10)->void{}fn f11(x:Missing11)->void{}fn f12(x:Missing12)->void{}fn f13(x:Missing13)->void{}fn f14(x:Missing14)->void{}fn f15(x:Missing15)->void{}fn f16(x:Missing16)->void{}fn f17(x:Missing17)->void{}fn f18(x:Missing18)->void{}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-invalid-cut-20": {
+    "source": "interface I {fn a<T>()->void{}}fn f0(x:Missing0)->void{}fn f1(x:Missing1)->void{}fn f2(x:Missing2)->void{}fn f3(x:Missing3)->void{}fn f4(x:Missing4)->void{}fn f5(x:Missing5)->void{}fn f6(x:Missing6)->void{}fn f7(x:Missing7)->void{}fn f8(x:Missing8)->void{}fn f9(x:Missing9)->void{}fn f10(x:Missing10)->void{}fn f11(x:Missing11)->void{}fn f12(x:Missing12)->void{}fn f13(x:Missing13)->void{}fn f14(x:Missing14)->void{}fn f15(x:Missing15)->void{}fn f16(x:Missing16)->void{}fn f17(x:Missing17)->void{}fn f18(x:Missing18)->void{}fn f19(x:Missing19)->void{}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-sig-bound": {
+    "source": "interface I {fn a<T:Eq>(x:Abc)->void{} fn b(x:Def)->void;}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-sig-generic": {
+    "source": "interface I {fn a<T>(x:Abc)->void{} fn b<U>(x:Def)->void;}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-single": {
+    "source": "interface I {fn a(x:Missing)->void{}}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  }
+}

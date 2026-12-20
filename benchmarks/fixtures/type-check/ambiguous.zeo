@@ -1,0 +1,15 @@
+interface L {
+    fn read(value: &Self) -> i32;
+}
+
+interface R {
+    fn read(value: &Self) -> i32;
+}
+
+fn ambiguous<T: L + R>(value: &T) -> i32 {
+    return T.read(value);
+}
+
+fn main() -> i32 {
+    return 0;
+}

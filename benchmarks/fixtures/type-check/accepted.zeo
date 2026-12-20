@@ -1,0 +1,73 @@
+struct Pair {
+    left: u8,
+    right: u8,
+}
+
+struct Box<T>(T);
+
+enum Decision {
+    Value(u8),
+    Skip,
+    Named { value: u8 },
+}
+
+struct NodeId(usize);
+
+struct Link {
+    next: Option<NodeId>,
+}
+
+interface Read {
+    fn read(value: &Self) -> u8;
+}
+
+interface Other {
+    fn read(value: &Self) -> u8;
+}
+
+impl Read for u8 {
+    fn read(value: &Self) -> u8 {
+        return *value;
+    }
+}
+
+impl Other for u8 {
+    fn read(value: &Self) -> u8 {
+        return 0;
+    }
+}
+
+fn id<T: Copy>(value: T) -> T {
+    return value;
+}
+
+fn add(left: u8, right: u8) -> u8 {
+    return left + right;
+}
+
+fn wrapped(value: Option<u8>) -> Option<u8> {
+    const n = try value;
+    return Option.Some(n);
+}
+
+fn chosen(decision: Decision) -> u8 {
+    return match decision {
+        Decision.Value(n) => n,
+        Decision.Skip => 0,
+        Decision.Named { value } => value,
+    };
+}
+
+fn main() -> i32 {
+    const pair = Pair { right: 4, left: 3 };
+    const byte = id::<u8>(pair.left);
+    const boxed = Box::<u8>(byte);
+    const boxed_value = boxed.0;
+    const selected = Read.read::<u8>(&byte);
+    const input = Decision.Value(add(boxed_value, pair.right));
+    const total: u8 = chosen(input);
+    if selected == 3 && total == 7 {
+        return 42;
+    }
+    return 1;
+}

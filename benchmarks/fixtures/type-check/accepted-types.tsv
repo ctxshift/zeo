@@ -1,0 +1,62 @@
+checked	Struct	0
+checked	Struct	51
+checked	Enum	72
+checked	Struct	147
+checked	Struct	172
+checked	Interface	219
+checked	Interface	276
+checked	Implementation	334
+checked	Implementation	425
+checked	Function	512
+checked	Function	569
+checked	Function	637
+checked	Function	743
+checked	Function	930
+field	19	Pair	7	u8
+field	34	Pair	7	u8
+field	65	Box	58	T
+variant	93	Decision	77	Decision
+field	99	Value	93	u8
+variant	109	Decision	77	Decision
+variant	120	Decision	77	Decision
+field	128	Named	120	u8
+field	161	NodeId	154	usize
+field	191	Link	179	Option<NodeId>
+parameter	249	read	244	&Read
+return	244	read	244	u8
+parameter	307	read	302	&Other
+return	302	read	302	u8
+parameter	366	read	361	&u8
+return	361	read	361	u8
+parameter	458	read	453	&u8
+return	453	read	453	u8
+parameter	527	id	515	T
+return	515	id	515	T
+parameter	576	add	572	u8
+parameter	586	add	572	u8
+return	572	add	572	u8
+parameter	648	wrapped	640	Option<u8>
+return	640	wrapped	640	Option<u8>
+local	694	wrapped	640	u8
+call	721	Option.Some	721	Option<u8>
+parameter	753	chosen	746	Decision
+return	746	chosen	746	u8
+return	933	main	933	i32
+call	967	Pair	7	Pair
+local	960	main	933	Pair
+call	1013	id	515	u8
+signature	1013	id	515	fn(u8) -> u8
+local	1006	main	933	u8
+call	1053	Box	58	Box<u8>
+local	1045	main	933	Box<u8>
+local	1081	main	933	u8
+call	1126	read	361	u8
+signature	1126	read	361	fn(&u8) -> u8
+local	1115	main	933	u8
+call	1184	add	572	u8
+signature	1184	add	572	fn(u8, u8) -> u8
+call	1169	Value	93	Decision
+local	1161	main	933	Decision
+call	1238	chosen	746	u8
+signature	1238	chosen	746	fn(Decision) -> u8
+local	1226	main	933	u8

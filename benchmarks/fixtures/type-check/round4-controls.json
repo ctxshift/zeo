@@ -1,0 +1,680 @@
+{
+  "method-absent": {
+    "source": "struct P(u8); impl P { fn f() -> i32 { return 0; } } fn main() -> i32 { const p=P(1);return p.f();}\n",
+    "accepted": false
+  },
+  "method-iface": {
+    "source": "interface I {fn f(x: &Self) -> i32;} struct P(u8); impl I for P {fn f(x: &Self) -> i32 {return 0;}} fn main() -> i32 {const p=P(1);return P.f(&p);}\n",
+    "accepted": false
+  },
+  "method-shadow": {
+    "source": "struct P(u8); impl P { fn f(x: &Self) -> i32 { return 0; } } fn main() -> i32 {const P=P(1); return P.f();}\n",
+    "accepted": true
+  },
+  "method-spec": {
+    "source": "struct P<T>(T); impl P<u8> { fn f() -> i32 { return 0; } } impl P<i32> { fn f() -> i32 { return 1; } } fn main() -> i32 { return P::<u8>.f(); }\n",
+    "accepted": true,
+    "selected_method": "f",
+    "selected_signature": "fn() -> i32"
+  },
+  "method-specialized": {
+    "source": "struct P<T>(T); impl P<u8> { fn f(x: &Self) -> i32 { return 0; } } impl P<i32> { fn f(x: &Self) -> i32 { return 1; } } fn main() -> i32 { const p=P::<u8>(1); return p.f(); }\n",
+    "accepted": true,
+    "selected_method": "f",
+    "selected_signature": "fn(&P<u8>) -> i32"
+  },
+  "method-wrong": {
+    "source": "struct P(u8); impl P {fn f(x: i32) -> i32 {return 0;}} fn main() -> i32 {const p=P(1);return p.f();}\n",
+    "accepted": false
+  },
+  "more-enumarity": {
+    "source": "enum P { A(u8) } fn main() -> i32 { const x = P.A(); return 0; }\n",
+    "accepted": false
+  },
+  "more-enuminvalid": {
+    "source": "enum P { A } fn main() -> i32 { const x = P.B(1); return 0; }\n",
+    "accepted": false
+  },
+  "more-ifmatch": {
+    "source": "fn main() -> i32 { const x = match 1 { _ => {}, }; return 0; }\n",
+    "accepted": false
+  },
+  "more-ifvoid": {
+    "source": "fn main() -> i32 { const x = if true {} else {}; return 0; }\n",
+    "accepted": false
+  },
+  "more-methodenum": {
+    "source": "enum E { A } impl E { fn f() -> i32 { return 0; } } fn main() -> i32 { return E.f(); }\n",
+    "accepted": true,
+    "selected_method": "f",
+    "selected_signature": "fn() -> i32"
+  },
+  "more-methodref": {
+    "source": "struct P(u8); impl P { fn f(x: &Self) -> i32 { return 0; } } fn g(p: &&P) -> i32 { return p.f(); } fn main() -> i32 {return 0;}\n",
+    "accepted": false
+  },
+  "more-methodref2": {
+    "source": "struct P(u8); impl P { fn f(x: &Self) -> i32 { return 0; } } fn g(p: & &P) -> i32 { return p.f(); } fn main() -> i32 {return 0;}\n",
+    "accepted": false
+  },
+  "more-methodret": {
+    "source": "struct P(u8); impl P { fn f(x: &Self) -> i32 { return 0; } } fn main() -> i32 {const p=P(1); const r=&p; const q=&r; return q.f();}\n",
+    "accepted": false
+  },
+  "more-methodspec": {
+    "source": "struct P<T>(T); impl P<u8> { fn f() -> i32 { return 0; } } fn main() -> i32 { return P::<u8>.f(); }\n",
+    "accepted": true
+  },
+  "more-phanenum": {
+    "source": "enum W<T: Copy> { A, B(u8) } struct R(W<R>); fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-phantom": {
+    "source": "struct W<T>(u8); struct R(W<R>); fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-static0": {
+    "source": "interface I {fn f(x: &Self) -> i32;} struct P(u8); impl I for P {fn f(x: &Self) -> i32 {return 0;}} impl P {fn f() -> bool {return false;}} fn main() -> i32 {const p=P(1);return p.f();}\n",
+    "accepted": true,
+    "selected_method": "f",
+    "selected_signature": "fn(&P) -> i32"
+  },
+  "more-static1": {
+    "source": "interface I {fn f(x: &Self) -> i32;} struct P(u8); impl P {fn f() -> bool {return false;}} impl I for P {fn f(x: &Self) -> i32 {return 0;}} fn main() -> i32 {const p=P(1);return p.f();}\n",
+    "accepted": true,
+    "selected_method": "f",
+    "selected_signature": "fn(&P) -> i32"
+  },
+  "more-tuplearg": {
+    "source": "struct W<T>(T); fn main() -> i32 { const x: W<u8> = W(true); return 0; }\n",
+    "accepted": false
+  },
+  "more-tuplearity": {
+    "source": "struct W<T>(T); fn main() -> i32 { const x = W::<u8, i32>(1); return 0; }\n",
+    "accepted": false
+  },
+  "more-wrap": {
+    "source": "struct W<T: Copy>(T); struct P<T>(u8); struct R(W<P<R>>); fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "deeper-callarg": {
+    "source": "struct P(u8); impl P {fn f(x:&Self,y:u8)->i32{return 0;}} fn g(p:P)->i32{return p.f(true);} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "deeper-chain12": {
+    "source": "struct W<T:Copy>(T); struct C0(u8); struct C1(C0); struct C2(C1); struct C3(C2); struct C4(C3); struct C5(C4); struct C6(C5); struct C7(C6); struct C8(C7); struct C9(C8); struct C10(C9); struct C11(C10); struct C12(C11); struct S(W<C12>); fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "deeper-chain121": {
+    "source": "struct W<T:Copy>(T); struct C0(u8); struct C1(C0); struct C2(C1); struct C3(C2); struct C4(C3); struct C5(C4); struct C6(C5); struct C7(C6); struct C8(C7); struct C9(C8); struct C10(C9); struct C11(C10); struct C12(C11); struct C13(C12); struct C14(C13); struct C15(C14); struct C16(C15); struct C17(C16); struct C18(C17); struct C19(C18); struct C20(C19); struct C21(C20); struct C22(C21); struct C23(C22); struct C24(C23); struct C25(C24); struct C26(C25); struct C27(C26); struct C28(C27); struct C29(C28); struct C30(C29); struct C31(C30); struct C32(C31); struct C33(C32); struct C34(C33); struct C35(C34); struct C36(C35); struct C37(C36); struct C38(C37); struct C39(C38); struct C40(C39); struct C41(C40); struct C42(C41); struct C43(C42); struct C44(C43); struct C45(C44); struct C46(C45); struct C47(C46); struct C48(C47); struct C49(C48); struct C50(C49); struct C51(C50); struct C52(C51); struct C53(C52); struct C54(C53); struct C55(C54); struct C56(C55); struct C57(C56); struct C58(C57); struct C59(C58); struct C60(C59); struct C61(C60); struct C62(C61); struct C63(C62); struct C64(C63); struct C65(C64); struct C66(C65); struct C67(C66); struct C68(C67); struct C69(C68); struct C70(C69); struct C71(C70); struct C72(C71); struct C73(C72); struct C74(C73); struct C75(C74); struct C76(C75); struct C77(C76); struct C78(C77); struct C79(C78); struct C80(C79); struct C81(C80); struct C82(C81); struct C83(C82); struct C84(C83); struct C85(C84); struct C86(C85); struct C87(C86); struct C88(C87); struct C89(C88); struct C90(C89); struct C91(C90); struct C92(C91); struct C93(C92); struct C94(C93); struct C95(C94); struct C96(C95); struct C97(C96); struct C98(C97); struct C99(C98); struct C100(C99); struct C101(C100); struct C102(C101); struct C103(C102); struct C104(C103); struct C105(C104); struct C106(C105); struct C107(C106); struct C108(C107); struct C109(C108); struct C110(C109); struct C111(C110); struct C112(C111); struct C113(C112); struct C114(C113); struct C115(C114); struct C116(C115); struct C117(C116); struct C118(C117); struct C119(C118); struct C120(C119); struct C121(C120); struct S(W<C121>); fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "deeper-chain64": {
+    "source": "struct W<T:Copy>(T); struct C0(u8); struct C1(C0); struct C2(C1); struct C3(C2); struct C4(C3); struct C5(C4); struct C6(C5); struct C7(C6); struct C8(C7); struct C9(C8); struct C10(C9); struct C11(C10); struct C12(C11); struct C13(C12); struct C14(C13); struct C15(C14); struct C16(C15); struct C17(C16); struct C18(C17); struct C19(C18); struct C20(C19); struct C21(C20); struct C22(C21); struct C23(C22); struct C24(C23); struct C25(C24); struct C26(C25); struct C27(C26); struct C28(C27); struct C29(C28); struct C30(C29); struct C31(C30); struct C32(C31); struct C33(C32); struct C34(C33); struct C35(C34); struct C36(C35); struct C37(C36); struct C38(C37); struct C39(C38); struct C40(C39); struct C41(C40); struct C42(C41); struct C43(C42); struct C44(C43); struct C45(C44); struct C46(C45); struct C47(C46); struct C48(C47); struct C49(C48); struct C50(C49); struct C51(C50); struct C52(C51); struct C53(C52); struct C54(C53); struct C55(C54); struct C56(C55); struct C57(C56); struct C58(C57); struct C59(C58); struct C60(C59); struct C61(C60); struct C62(C61); struct C63(C62); struct C64(C63); struct S(W<C64>); fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "deeper-compound": {
+    "source": "fn f(a:u8)->void{var x:i32=1;x+=a;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "deeper-copycyclear": {
+    "source": "struct W<T:Copy>([T;1]); struct R{ w: W<R> } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "deeper-copycycleenum": {
+    "source": "enum W<T:Copy>{A(T),B} struct R{ w: W<R> } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "deeper-copycycleoption": {
+    "source": "struct W<T:Copy>(Option<T>); struct R{ w: W<R> } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "deeper-copycycletup": {
+    "source": "struct W<T:Copy>((T,u8)); struct R{ w: W<R> } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "deeper-copyearly": {
+    "source": "struct A(W<A>); struct W<T:Copy>(T); fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "deeper-copymut2": {
+    "source": "struct W<T:Copy>(T); struct A(W<B>); struct B(W<A>); fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "deeper-copyorder": {
+    "source": "struct A(W<A>); struct W<T:Copy>(u8); fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "deeper-enumty": {
+    "source": "enum E<T>{A(T),B} fn f(x:bool)->E<u8>{return if x {E.A(1)}else{E.B};} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "deeper-fieldassign": {
+    "source": "struct P(u8); fn f(a:i32)->void{var x=P(1);x.0+=a;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "deeper-ifnestedstmt": {
+    "source": "fn f(g:bool)->i32{const x=if g {if g {return 1;}else{return 2;}}else{3};return x;} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "deeper-missingint": {
+    "source": "struct P(u8); interface I {fn f(x:&Self)->i32;} impl I for P {fn f(x:&Self)->i32{return 0;}} fn g(p:P)->i32{return p.h();} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "deeper-opbool": {
+    "source": "fn f(a:bool)->void{var x=a;x+=a;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "deeper-refmiss": {
+    "source": "struct P(u8); impl P {fn f(x:&Self)->i32{return 0;}} fn g(p:&P)->i32{return p.h();} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "deeper-tuple2": {
+    "source": "struct W<T>(T); fn f()->void{const x:W<u8>=W::<bool>(true);} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "deeper-unkmethod": {
+    "source": "struct P(u8); impl P {fn f(x:&Self)->i32{return 0;}} fn g(p:P)->i32{return p.f(1);} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "deeper-wrongarity": {
+    "source": "struct P(u8); impl P {fn f(x:&Self)->i32{return 0;}} fn g()->i32{return P.f();} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-copyarray": {
+    "source": "struct W<T: Copy>(T); struct R(W<[R; 2]>); fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-copydouble": {
+    "source": "struct W<T: Copy>(T); struct R { w: W<W<R>> } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-copyenum": {
+    "source": "struct W<T: Copy>(T); enum R { A(W<R>), B } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-copygeneric": {
+    "source": "struct W<T: Copy>(T); struct R<T: Copy>(W<R<T>>); fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-copymut": {
+    "source": "struct W<T: Copy>(T); struct R { w: W<S> } struct S { r: R } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-copymutrev": {
+    "source": "struct W<T: Copy>(T); struct S { r: R } struct R { w: W<S> } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-copynest": {
+    "source": "struct W<T: Copy>(T); struct R(W<u8>); struct S(W<R>); fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-copyoption": {
+    "source": "struct W<T: Copy>(T); struct R { w: W<Option<R>> } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-copyphantom": {
+    "source": "struct W<T: Copy>(u8); struct R(W<R>); fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-copyref": {
+    "source": "struct W<T: Copy>(T); struct R { w: W<&R> } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-ctorif": {
+    "source": "struct W<T>(T); fn f()->W<u8>{ return if true {W(1)} else {W(2)}; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-ctorif2": {
+    "source": "struct W<T>(T); fn f()->void{ const x = if true {W::<u8>(1)} else {W(2)}; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-ctormatch": {
+    "source": "struct W<T>(T); fn f(x:u8)->W<u8>{ return match x { _ => W(2), }; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-dupconst": {
+    "source": "const Y:i32=1; const X:i32=1; const X:i32=2; const Y:i32=2; fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-dupfns": {
+    "source": "fn g()->void{} fn g()->void{} fn h()->void{} fn h()->void{} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-dupfnstatic": {
+    "source": "fn X()->void{} static X:i32=1; fn X()->void{} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-dupstatic": {
+    "source": "static X:i32=1; static X:i32=2; static X:i32=3; fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-enumcall": {
+    "source": "enum W<T>{A(T)} fn g(x: W<u8>)->void{} fn f()->void { g(W.A(1)); } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-enumexp": {
+    "source": "enum W<T>{A(T)} fn f()->W<u8>{ return W::<u8>.A(1); } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-enuminst": {
+    "source": "enum P{ A } impl P {fn g(x:&Self)->i32{return 0;}} fn f(p:P)->i32{return p.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-enuminvalid": {
+    "source": "enum W<T>{A(T)} fn f()->W<u8>{ return W.B(1); } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-enumnest": {
+    "source": "enum W<T>{A(T)} fn f()->W<W<u8>>{ return W.A(W.A(1)); } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-enumrec": {
+    "source": "enum W<T>{A{x:T}} fn f()->W<u8>{ return W.A{x:true}; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-enumspec": {
+    "source": "enum W<T>{A(T)} fn f()->W<u8>{ return W.A::<u8>(1); } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-enumstatic": {
+    "source": "enum P{ A } impl P {fn g()->i32{return 0;}} fn f()->i32{return P.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-enumstatmiss": {
+    "source": "enum P{ A } fn f()->i32{return P.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-enumunit": {
+    "source": "enum W<T>{A,B(T)} fn f()->W<u8>{ return W.A(); } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-enumunits": {
+    "source": "enum W<T>{A,B(T)} fn f()->i32 { const x=W.A(); return 0; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-enumwidth": {
+    "source": "enum W<T>{A(T)} fn f()->W<u8>{ return W.A(256); } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-enumwrong": {
+    "source": "enum W<T>{A(T)} fn f()->W<u8>{ return W.A(true); } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-enumwrongarity": {
+    "source": "enum W<T>{A(T)} fn f()->W<u8>{ return W.A(); } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-impldef": {
+    "source": "struct P(u8); interface I {fn g(x:&Self)->i32{return 0;}} impl I for P {} fn f(p:P)->i32{return p.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-implmissing": {
+    "source": "interface I {} struct W<T: I>(T); impl I for W<u8> {} fn f(x:W<u8>)->void{} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-localmiss": {
+    "source": "struct P(u8); fn f()->i32{return P(1).g();} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-locifbad": {
+    "source": "fn f()->i32{const x=if true {true} else {1}; return 0;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-locifbool": {
+    "source": "fn f()->i32{const x=if true {1} else {false}; return 0;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-locifboth": {
+    "source": "fn f()->i32{const x=if true {return 1;} else {return 2;}; return 0;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-locifdiv": {
+    "source": "fn f()->i32{const x=if true {1} else {return 2;}; return 0;} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-locifel": {
+    "source": "fn f()->i32{const x=if true {} else if false {1} else {2}; return 0;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-locifempty": {
+    "source": "fn f()->i32{const x=if true {} else {}; return 0;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-locifinner": {
+    "source": "fn f()->i32{const x=if true {1} else { if false {2} else {} }; return 0;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-lociflocal": {
+    "source": "fn f()->i32{const x=if true {const x=1;} else {1}; return 0;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-locifmatch": {
+    "source": "fn f()->i32{const x=if true {match 1 {_=>1,}} else {}; return 0;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-locifnested": {
+    "source": "fn f()->i32{const x=if true { if false {1} else {2} } else {}; return 0;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-locifno": {
+    "source": "fn f()->i32{const x=if true {1}; return 0;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-locifret": {
+    "source": "fn f()->i32{const x=if true {return 1;} else {}; return 0;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-locifsem": {
+    "source": "fn f()->i32{const x=if true { 1; } else {2}; return 0;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-locifvoid": {
+    "source": "fn f()->i32{const x=if true {1} else {const k=0;}; return 0;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-locmatchif": {
+    "source": "fn f()->i32{const x=match 1 { _ => if true {1} else {}, }; return 0;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-orderbad0": {
+    "source": "interface I {} struct W<T:I>(T); impl I for W<u8> {} impl I for i32 {} fn f(x:W<W<u8>>)->void{} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-orderbad1": {
+    "source": "interface I {} struct W<T:I>(T); impl I for i32 {} impl I for W<u8> {} fn f(x:W<W<u8>>)->void{} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-orderok0": {
+    "source": "interface I {} struct W<T:I>(T); impl I for W<u8> {} impl I for u8 {} fn f(x:W<W<u8>>)->void{} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-orderok1": {
+    "source": "interface I {} struct W<T:I>(T); impl I for u8 {} impl I for W<u8> {} fn f(x:W<W<u8>>)->void{} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-primiss": {
+    "source": "fn f(p:u8)->i32{return p.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-recordctx": {
+    "source": "struct W<T>{x:T} fn f()->W<u8>{ return W {x:1}; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-recvmutmut": {
+    "source": "struct P(u8); impl P { fn g(x:&mut Self)->i32{return 0;} } fn f(p:&mut P)->i32{return p.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-recvmutref": {
+    "source": "struct P(u8); impl P { fn g(x:&mut Self)->i32{return 0;} } fn f(p:&P)->i32{return p.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-recvmuttmp": {
+    "source": "struct P(u8); impl P { fn g(x:&mut Self)->i32{return 0;} } fn f()->i32{return P(1).g();} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-recvmutval": {
+    "source": "struct P(u8); impl P { fn g(x:&mut Self)->i32{return 0;} } fn f(p:P)->i32{return p.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-recvrefmut": {
+    "source": "struct P(u8); impl P { fn g(x:&Self)->i32{return 0;} } fn f(p:&mut P)->i32{return p.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-recvrefref": {
+    "source": "struct P(u8); impl P { fn g(x:&Self)->i32{return 0;} } fn f(p:&P)->i32{return p.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-recvreftmp": {
+    "source": "struct P(u8); impl P { fn g(x:&Self)->i32{return 0;} } fn f()->i32{return P(1).g();} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-recvrefval": {
+    "source": "struct P(u8); impl P { fn g(x:&Self)->i32{return 0;} } fn f(p:P)->i32{return p.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-recvvalmut": {
+    "source": "struct P(u8); impl P { fn g(x:Self)->i32{return 0;} } fn f(p:&mut P)->i32{return p.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-recvvalref": {
+    "source": "struct P(u8); impl P { fn g(x:Self)->i32{return 0;} } fn f(p:&P)->i32{return p.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-recvvaltmp": {
+    "source": "struct P(u8); impl P { fn g(x:Self)->i32{return 0;} } fn f()->i32{return P(1).g();} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-recvvalval": {
+    "source": "struct P(u8); impl P { fn g(x:Self)->i32{return 0;} } fn f(p:P)->i32{return p.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-recvwrongmut": {
+    "source": "struct P(u8); impl P { fn g(x:i32)->i32{return 0;} } fn f(p:&mut P)->i32{return p.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-recvwrongref": {
+    "source": "struct P(u8); impl P { fn g(x:i32)->i32{return 0;} } fn f(p:&P)->i32{return p.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-recvwrongtmp": {
+    "source": "struct P(u8); impl P { fn g(x:i32)->i32{return 0;} } fn f()->i32{return P(1).g();} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-recvwrongval": {
+    "source": "struct P(u8); impl P { fn g(x:i32)->i32{return 0;} } fn f(p:P)->i32{return p.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-recvzeromut": {
+    "source": "struct P(u8); impl P { fn g()->i32{return 0;} } fn f(p:&mut P)->i32{return p.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-recvzeroref": {
+    "source": "struct P(u8); impl P { fn g()->i32{return 0;} } fn f(p:&P)->i32{return p.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-recvzerotmp": {
+    "source": "struct P(u8); impl P { fn g()->i32{return 0;} } fn f()->i32{return P(1).g();} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-recvzeroval": {
+    "source": "struct P(u8); impl P { fn g()->i32{return 0;} } fn f(p:P)->i32{return p.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-retifbad": {
+    "source": "fn f()->i32{return if true {true} else {1};} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-retifbool": {
+    "source": "fn f()->i32{return if true {1} else {false};} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-retifboth": {
+    "source": "fn f()->i32{return if true {return 1;} else {return 2;};} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-retifdiv": {
+    "source": "fn f()->i32{return if true {1} else {return 2;};} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-retifel": {
+    "source": "fn f()->i32{return if true {} else if false {1} else {2};} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-retifempty": {
+    "source": "fn f()->i32{return if true {} else {};} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-retifinner": {
+    "source": "fn f()->i32{return if true {1} else { if false {2} else {} };} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-retiflocal": {
+    "source": "fn f()->i32{return if true {const x=1;} else {1};} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-retifmatch": {
+    "source": "fn f()->i32{return if true {match 1 {_=>1,}} else {};} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-retifnested": {
+    "source": "fn f()->i32{return if true { if false {1} else {2} } else {};} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-retifno": {
+    "source": "fn f()->i32{return if true {1};} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-retifret": {
+    "source": "fn f()->i32{return if true {return 1;} else {};} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-retifsem": {
+    "source": "fn f()->i32{return if true { 1; } else {2};} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-retifvoid": {
+    "source": "fn f()->i32{return if true {1} else {const k=0;};} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-retmatchif": {
+    "source": "fn f()->i32{return match 1 { _ => if true {1} else {}, };} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-select0": {
+    "source": "interface I {fn g(x:&Self)->i32;} struct P(u8); impl I for P {fn g(x:&Self)->i32{return 1;}} impl P {fn g(x:&Self)->bool{return false;}} fn f(p:P)->bool{return p.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-select1": {
+    "source": "interface I {fn g(x:&Self)->i32;} struct P(u8); impl P {fn g(x:&Self)->bool{return false;}} impl I for P {fn g(x:&Self)->i32{return 1;}} fn f(p:P)->bool{return p.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-specinst": {
+    "source": "struct P<T>(T); impl P<u8> {fn g(x:&Self)->i32{return 0;}} fn f(p:P<u8>)->i32{return p.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-specstatic": {
+    "source": "struct P<T>(T); impl P<u8> {fn g()->i32{return 0;}} fn f()->i32{return P::<u8>.g();} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-staticconst": {
+    "source": "const X:i32=1; static X:i32=1; fn X()->void{} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-tuplearg": {
+    "source": "struct W<T>(T); fn g(x: W<u8>)->void{} fn f()->void { g(W(1)); } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-tuplebool": {
+    "source": "struct W<T>(T); fn f()->W<u8>{ return W(true); } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-tuplenested": {
+    "source": "struct W<T>(T); fn f()->W<W<u8>>{ return W(W(1)); } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-tuplespec": {
+    "source": "struct W<T>(T); fn f()->W<u8>{ return W::<i32>(1); } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-tuplespec2": {
+    "source": "struct W<T>(T); fn f()->W<u8>{ return W::<u8,i32>(1); } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-tuplewidth": {
+    "source": "struct W<T>(T); fn f()->W<u8>{ return W(256); } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-tyifbad": {
+    "source": "fn f()->i32{const x:i32=if true {true} else {1}; return x;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-tyifbool": {
+    "source": "fn f()->i32{const x:i32=if true {1} else {false}; return x;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-tyifboth": {
+    "source": "fn f()->i32{const x:i32=if true {return 1;} else {return 2;}; return x;} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-tyifdiv": {
+    "source": "fn f()->i32{const x:i32=if true {1} else {return 2;}; return x;} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "near-tyifel": {
+    "source": "fn f()->i32{const x:i32=if true {} else if false {1} else {2}; return x;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-tyifempty": {
+    "source": "fn f()->i32{const x:i32=if true {} else {}; return x;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-tyifinner": {
+    "source": "fn f()->i32{const x:i32=if true {1} else { if false {2} else {} }; return x;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-tyiflocal": {
+    "source": "fn f()->i32{const x:i32=if true {const x=1;} else {1}; return x;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-tyifmatch": {
+    "source": "fn f()->i32{const x:i32=if true {match 1 {_=>1,}} else {}; return x;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-tyifnested": {
+    "source": "fn f()->i32{const x:i32=if true { if false {1} else {2} } else {}; return x;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-tyifno": {
+    "source": "fn f()->i32{const x:i32=if true {1}; return x;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-tyifret": {
+    "source": "fn f()->i32{const x:i32=if true {return 1;} else {}; return x;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-tyifsem": {
+    "source": "fn f()->i32{const x:i32=if true { 1; } else {2}; return x;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-tyifvoid": {
+    "source": "fn f()->i32{const x:i32=if true {1} else {const k=0;}; return x;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "near-tymatchif": {
+    "source": "fn f()->i32{const x:i32=match 1 { _ => if true {1} else {}, }; return x;} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "annotated-void": {
+    "source": "fn main()->i32{ var a: void; return 0; }\n",
+    "accepted": false
+  },
+  "enum-generic-unknown": {
+    "source": "enum P<T>{A(T)} fn main()->i32{const a=P.B(1);return 0;}\n",
+    "accepted": false
+  },
+  "group-arg-mismatch": {
+    "source": "fn g(x:i32)->i32{return x;} fn main()->i32{return g((true));}\n",
+    "accepted": false
+  },
+  "group-if-arm": {
+    "source": "fn main()->i32{ return if true {(true)} else {(1)}; }\n",
+    "accepted": false
+  },
+  "group-if-void": {
+    "source": "fn main()->i32{ const x:i32=(if true {} else {}); return 0; }\n",
+    "accepted": false
+  },
+  "group-local-mismatch": {
+    "source": "fn main()->i32{ const x:i32=(true); return 0; }\n",
+    "accepted": false
+  },
+  "group-match-void": {
+    "source": "fn main()->i32{ const x:i32=(match 1 {_=>{},}); return 0; }\n",
+    "accepted": false
+  },
+  "group-return-mismatch": {
+    "source": "fn main()->i32{return (true);}\n",
+    "accepted": false
+  }
+}

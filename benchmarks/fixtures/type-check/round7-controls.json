@@ -1,0 +1,1131 @@
+{
+  "final-amb19": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return P(0).f::<P>();}\n",
+    "accepted": false
+  },
+  "final-amb21": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return (p.f)::<P>();}\n",
+    "accepted": false
+  },
+  "final-amb24": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return (&p).f::<u8>();}\n",
+    "accepted": false
+  },
+  "final-amb3": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return (&p).f();}\n",
+    "accepted": false
+  },
+  "final-amb5": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return (P(0)).f();}\n",
+    "accepted": false
+  },
+  "final-g0_0_1": {
+    "source": "interface I{fn f(x:&Self)->i32;} impl I for u8{fn f(x:&Self)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for u8{fn f(x:&Self)->i32{return 2;}} fn g<T:I+J>(x:&T)->i32{return x.f();} fn main()->i32{const y:u8=1;return g::<u8>(&y);}\n",
+    "accepted": false
+  },
+  "final-g2_0_1": {
+    "source": "interface I{fn f(x:&Self)->i32;} impl I for u8{fn f(x:&Self)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for u8{fn f(x:&Self)->i32{return 2;}} fn g<T:I+J>(x:&T)->i32{return T.I.f(x);} fn main()->i32{const y:u8=1;return g::<u8>(&y);}\n",
+    "accepted": true,
+    "bound_calls": [
+      [
+        186,
+        "f",
+        15,
+        50,
+        "fn(&T) -> i32"
+      ]
+    ],
+    "concrete_signatures": [
+      "fn(&u8) -> i32"
+    ]
+  },
+  "final-g3_0_1": {
+    "source": "interface I{fn f(x:&Self)->i32;} impl I for u8{fn f(x:&Self)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for u8{fn f(x:&Self)->i32{return 2;}} fn g<T:I+J>(x:&T)->i32{return I.f::<T>(x);} fn main()->i32{const y:u8=1;return g::<u8>(&y);}\n",
+    "accepted": true,
+    "bound_calls": [
+      [
+        186,
+        "f",
+        15,
+        50,
+        "fn(&T) -> i32"
+      ]
+    ],
+    "concrete_signatures": [
+      "fn(&u8) -> i32"
+    ]
+  },
+  "final-g4_0_1": {
+    "source": "interface I{fn f(x:&Self)->i32;} impl I for u8{fn f(x:&Self)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for u8{fn f(x:&Self)->i32{return 2;}} fn g<T:I+J>(x:&T)->i32{return T.f(x);} fn main()->i32{const y:u8=1;return g::<u8>(&y);}\n",
+    "accepted": false
+  },
+  "final-q0_1": {
+    "source": "interface I{fn f(x:&Self)->i32;} impl I for u8{fn f(x:&Self)->i32{return 1;}}  fn main()->i32{const x:u8=2;const I:u8=0;return I.f::<u8>(&x);}\n",
+    "accepted": true,
+    "selected_method": "f",
+    "selected_signature": "fn(&u8) -> i32"
+  },
+  "final-q1_0": {
+    "source": "interface I{fn f(x:&Self)->i32;} impl I for u8{fn f(x:&Self)->i32{return 1;}}  fn main()->i32{const x:u8=2;return (I.f)::<u8>(&x);}\n",
+    "accepted": true,
+    "selected_method": "f",
+    "selected_signature": "fn(&u8) -> i32"
+  },
+  "final-r0": {
+    "source": "struct P(&u8,P); fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-r1": {
+    "source": "struct P(P,&u8); fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-r2": {
+    "source": "struct P(&P); fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-t0_0": {
+    "source": "struct A<T>(&T); fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "final-t0_1": {
+    "source": "struct A<T>(&T);fn use_a(x:A<u8>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-t0_2": {
+    "source": "struct A<T>(&T);fn use_a(x:A<void>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-t0_3": {
+    "source": "struct A<T>(&T);fn use_a(x:A<&u8>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-t1_0": {
+    "source": "struct A<T>{x:&u8} fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "final-t1_1": {
+    "source": "struct A<T>{x:&u8}fn use_a(x:A<u8>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-t1_2": {
+    "source": "struct A<T>{x:&u8}fn use_a(x:A<void>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-t1_3": {
+    "source": "struct A<T>{x:&u8}fn use_a(x:A<&u8>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-t2_0": {
+    "source": "enum A<T>{X{f:&T}} fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "final-t2_1": {
+    "source": "enum A<T>{X{f:&T}}fn use_a(x:A<u8>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-t2_2": {
+    "source": "enum A<T>{X{f:&T}}fn use_a(x:A<void>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-t2_3": {
+    "source": "enum A<T>{X{f:&T}}fn use_a(x:A<&u8>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-t3_1": {
+    "source": "struct A<T>([&T;2]);fn use_a(x:A<u8>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-t3_2": {
+    "source": "struct A<T>([&T;2]);fn use_a(x:A<void>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-t3_3": {
+    "source": "struct A<T>([&T;2]);fn use_a(x:A<&u8>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-t4_1": {
+    "source": "struct A<T>(T);fn use_a(x:A<u8>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "final-t4_2": {
+    "source": "struct A<T>(T);fn use_a(x:A<void>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-t4_3": {
+    "source": "struct A<T>(T);fn use_a(x:A<&u8>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-t5_1": {
+    "source": "struct A<T>(Option<T>);fn use_a(x:A<u8>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "final-t5_2": {
+    "source": "struct A<T>(Option<T>);fn use_a(x:A<void>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-t5_3": {
+    "source": "struct A<T>(Option<T>);fn use_a(x:A<&u8>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "final-t6_1": {
+    "source": "struct A<T>(T, &u8);fn use_a(x:A<u8>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-t6_2": {
+    "source": "struct A<T>(T, &u8);fn use_a(x:A<void>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-t6_3": {
+    "source": "struct A<T>(T, &u8);fn use_a(x:A<&u8>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-t7_1": {
+    "source": "struct A<T>(u8);fn use_a(x:A<u8>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "final-t7_2": {
+    "source": "struct A<T>(u8);fn use_a(x:A<void>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-t7_3": {
+    "source": "struct A<T>(u8);fn use_a(x:A<&u8>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "final-t8_1": {
+    "source": "struct A<T>(T,&A<T>);fn use_a(x:A<u8>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-t8_2": {
+    "source": "struct A<T>(T,&A<T>);fn use_a(x:A<void>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-t8_3": {
+    "source": "struct A<T>(T,&A<T>);fn use_a(x:A<&u8>)->void{} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "final-u0_0": {
+    "source": "struct A<T>(u8);fn f(x:A<void>)->void{_ = x;}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "final-u0_1": {
+    "source": "struct A<T>(Option<T>);fn f(x:A<void>)->void{_ = x;}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "final-u0_2": {
+    "source": "struct A<T>(T);fn f(x:A<void>)->void{_ = x;}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "final-u0_3": {
+    "source": "enum A<T>{X(T)}fn f(x:A<void>)->void{_ = x;}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "final-u1_0": {
+    "source": "struct A<T>(u8);fn f(x:A<u8>)->void{_ = x;}fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "final-u1_1": {
+    "source": "struct A<T>(Option<T>);fn f(x:A<u8>)->void{_ = x;}fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "final-u1_2": {
+    "source": "struct A<T>(T);fn f(x:A<u8>)->void{_ = x;}fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "final-u1_3": {
+    "source": "enum A<T>{X(T)}fn f(x:A<u8>)->void{_ = x;}fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "final-u2_0": {
+    "source": "struct A<T>(u8);fn f(x:A<&u8>)->void{_ = x;}fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "final-u2_1": {
+    "source": "struct A<T>(Option<T>);fn f(x:A<&u8>)->void{_ = x;}fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "final-u2_2": {
+    "source": "struct A<T>(T);fn f(x:A<&u8>)->void{_ = x;}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "final-u2_3": {
+    "source": "enum A<T>{X(T)}fn f(x:A<&u8>)->void{_ = x;}fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "final-u3_0": {
+    "source": "struct A<T>(u8);fn f(x:A<Result<u8,void>>)->void{_ = x;}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "final-u3_1": {
+    "source": "struct A<T>(Option<T>);fn f(x:A<Result<u8,void>>)->void{_ = x;}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "final-u3_2": {
+    "source": "struct A<T>(T);fn f(x:A<Result<u8,void>>)->void{_ = x;}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "final-u3_3": {
+    "source": "enum A<T>{X(T)}fn f(x:A<Result<u8,void>>)->void{_ = x;}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "rust-alternate": {
+    "source": "\ninterface Left { fn read(value: &Self) -> i32; }\ninterface Right { fn read(value: &Self) -> i32; }\nstruct A { value: i32 }\nstruct B { value: i32 }\nimpl Left for A { fn read(value: &Self) -> i32 { return (*value).value; } }\nimpl Right for A { fn read(value: &Self) -> i32 { return 100; } }\nimpl Left for B { fn read(value: &Self) -> i32 { return (*value).value; } }\nfn choose<T: Left + Right>(value: &T) -> i32 { return Left.read::<T>(value); }\nfn read<T: Left>(value: &T) -> i32 { return value.read(); }\nfn main() -> i32 {\n    const a = A { value: 19 };\n    const b = B { value: 23 };\n    if Left.read::<A>(&a) != read::<A>(&a) { return 1; }\n    return choose::<A>(&a) + (&b).read();\n}\n",
+    "accepted": true,
+    "bound_calls": [
+      [
+        420,
+        "read",
+        21,
+        169,
+        "fn(&T) -> i32"
+      ],
+      [
+        489,
+        "read",
+        21,
+        169,
+        "fn(&T) -> i32"
+      ]
+    ],
+    "concrete_signatures": [
+      "fn(&A) -> i32",
+      "fn(&A) -> i32",
+      "fn(&A) -> i32",
+      "fn(&B) -> i32"
+    ]
+  },
+  "rust-negative0": {
+    "source": "interface L { fn read(value: &Self) -> i32; } interface R { fn read(value: &Self) -> i32; } fn bad<T: L + R>(value: &T) -> i32 { return T.read(value); } fn main() -> i32 { return 0; }",
+    "accepted": false
+  },
+  "rust-negative1": {
+    "source": "interface L { fn read(value: &Self) -> i32; } interface R { fn read(value: &Self) -> i32; } impl L for i32 { fn read(value: &Self) -> i32 { return *value; } } impl R for i32 { fn read(value: &Self) -> i32 { return *value; } } fn main() -> i32 { const x = 0; return (&x).read(); }",
+    "accepted": false
+  },
+  "rust-qualified": {
+    "source": "\ninterface Left { fn read(value: &Self) -> i32; }\ninterface Right { fn read(value: &Self) -> i32; }\nstruct A { value: i32 }\nstruct B { value: i32 }\nimpl Left for A { fn read(value: &Self) -> i32 { return (*value).value; } }\nimpl Right for A { fn read(value: &Self) -> i32 { return 100; } }\nimpl Left for B { fn read(value: &Self) -> i32 { return (*value).value; } }\nfn choose<T: Left + Right>(value: &T) -> i32 { return T.Left.read(value); }\nfn read<T: Left>(value: &T) -> i32 { return value.read(); }\nfn main() -> i32 {\n    const a = A { value: 19 };\n    const b = B { value: 23 };\n    if Left.read::<A>(&a) != read::<A>(&a) { return 1; }\n    return choose::<A>(&a) + (&b).read();\n}\n",
+    "accepted": true,
+    "bound_calls": [
+      [
+        420,
+        "read",
+        21,
+        169,
+        "fn(&T) -> i32"
+      ],
+      [
+        486,
+        "read",
+        21,
+        169,
+        "fn(&T) -> i32"
+      ]
+    ],
+    "concrete_signatures": [
+      "fn(&A) -> i32",
+      "fn(&A) -> i32",
+      "fn(&A) -> i32",
+      "fn(&B) -> i32"
+    ],
+    "native_exit": 42
+  },
+  "more-amb0": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return p.f();}\n",
+    "accepted": false
+  },
+  "more-amb1": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return (p).f();}\n",
+    "accepted": false
+  },
+  "more-amb10": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return I.f::<&P>(&p);}\n",
+    "accepted": false
+  },
+  "more-amb11": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return I.f::<void>(&p);}\n",
+    "accepted": false
+  },
+  "more-amb12": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return I.f::<Nope>(&p);}\n",
+    "accepted": false
+  },
+  "more-amb13": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return I.f::<P,Nope>(&p);}\n",
+    "accepted": false
+  },
+  "more-amb14": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return I.f::<P>(p);}\n",
+    "accepted": false
+  },
+  "more-amb15": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return I.f::<P>();}\n",
+    "accepted": false
+  },
+  "more-amb16": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return (I.f)(&p);}\n",
+    "accepted": false
+  },
+  "more-amb17": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return P.I.f(&p);}\n",
+    "accepted": false
+  },
+  "more-amb18": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return P.f::<P>(&p);}\n",
+    "accepted": false
+  },
+  "more-amb2": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return ((p)).f();}\n",
+    "accepted": false
+  },
+  "more-amb20": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return (p).f::<P>();}\n",
+    "accepted": false
+  },
+  "more-amb22": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return (p.f::<P>)();}\n",
+    "accepted": false
+  },
+  "more-amb23": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return p.f::<Nope>();}\n",
+    "accepted": false
+  },
+  "more-amb25": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return I.f::<P,1>(&p);}\n",
+    "accepted": false
+  },
+  "more-amb26": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return I.f::<W<P>>(&p);}\n",
+    "accepted": false
+  },
+  "more-amb4": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return P(0).f();}\n",
+    "accepted": false
+  },
+  "more-amb6": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return (p.f)();}\n",
+    "accepted": false
+  },
+  "more-amb7": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return I.f::<P>(&p);}\n",
+    "accepted": true
+  },
+  "more-amb8": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return (I).f::<P>(&p);}\n",
+    "accepted": true
+  },
+  "more-amb9": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);return (I.f)::<P>(&p);}\n",
+    "accepted": true,
+    "selected_method": "f",
+    "selected_signature": "fn(&P) -> i32"
+  },
+  "more-cycle1": {
+    "source": "struct P([&P;2]); fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-cycle10": {
+    "source": "struct P(&u8, &P); fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-cycle11": {
+    "source": "struct P(&u8, [P;1]); fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-cycle2": {
+    "source": "struct P((&P, u8)); fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-cycle3": {
+    "source": "struct P(Option<&P>); fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-cycle4": {
+    "source": "struct P(& &P); fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-cycle5": {
+    "source": "struct P(&mut P); fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-cycle6": {
+    "source": "struct P(Result<P,void>); fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-cycle7": {
+    "source": "struct P(P); fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-cycle8": {
+    "source": "struct P(&u8, P); fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-cycle9": {
+    "source": "struct P(P, &u8); fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-generic0_0": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T:I+J>(x:&T)->i32{return x.f();} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": false
+  },
+  "more-generic0_1": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T:I>(x:&T)->i32{return x.f();} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": true
+  },
+  "more-generic0_2": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T>(x:&T)->i32{return x.f();} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": false
+  },
+  "more-generic1_0": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T:I+J>(x:&T)->i32{return (x).f();} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": false
+  },
+  "more-generic1_1": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T:I>(x:&T)->i32{return (x).f();} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": true
+  },
+  "more-generic1_2": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T>(x:&T)->i32{return (x).f();} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": false
+  },
+  "more-generic2_0": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T:I+J>(x:&T)->i32{return I.f::<T>(x);} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": true
+  },
+  "more-generic2_1": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T:I>(x:&T)->i32{return I.f::<T>(x);} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": true
+  },
+  "more-generic2_2": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T>(x:&T)->i32{return I.f::<T>(x);} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": false
+  },
+  "more-generic3_0": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T:I+J>(x:&T)->i32{return J.f::<T>(x);} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": true
+  },
+  "more-generic3_1": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T:I>(x:&T)->i32{return J.f::<T>(x);} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": false
+  },
+  "more-generic3_2": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T>(x:&T)->i32{return J.f::<T>(x);} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": false
+  },
+  "more-generic4_0": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T:I+J>(x:&T)->i32{return I.f::<T>(&x);} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": false
+  },
+  "more-generic4_1": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T:I>(x:&T)->i32{return I.f::<T>(&x);} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": false
+  },
+  "more-generic4_2": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T>(x:&T)->i32{return I.f::<T>(&x);} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": false
+  },
+  "more-generic5_0": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T:I+J>(x:&T)->i32{return T.I.f(x);} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": true
+  },
+  "more-generic5_1": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T:I>(x:&T)->i32{return T.I.f(x);} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": true
+  },
+  "more-generic5_2": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T>(x:&T)->i32{return T.I.f(x);} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": false
+  },
+  "more-generic6_0": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T:I+J>(x:&T)->i32{return I.f::<P>(x);} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": false,
+    "abstract_type_spelling": "T"
+  },
+  "more-generic6_1": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T:I>(x:&T)->i32{return I.f::<P>(x);} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": false,
+    "abstract_type_spelling": "T"
+  },
+  "more-generic6_2": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T>(x:&T)->i32{return I.f::<P>(x);} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": false,
+    "abstract_type_spelling": "T"
+  },
+  "more-generic7_0": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T:I+J>(x:&T)->i32{return I.f::<T>();} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": false
+  },
+  "more-generic7_1": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T:I>(x:&T)->i32{return I.f::<T>();} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": false
+  },
+  "more-generic7_2": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T>(x:&T)->i32{return I.f::<T>();} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": false
+  },
+  "more-generic8_0": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T:I+J>(x:&T)->i32{return I.f(x);} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": false
+  },
+  "more-generic8_1": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T:I>(x:&T)->i32{return I.f(x);} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": false
+  },
+  "more-generic8_2": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}} fn go<T>(x:&T)->i32{return I.f(x);} fn main()->i32{const p=P(0);return go::<P>(&p);}\n",
+    "accepted": false
+  },
+  "more-hint0_0": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>x,_=>{return 1; true},};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint0_1": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>x,_=>{return 1; true},};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint0_2": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>{return 1; true},_=>x,};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint0_3": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>{return 1; true},_=>x,};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint0_4": {
+    "source": " fn main()->i32{const x:u8=1;const v:i32=match 0{0=>x,_=>{return 1; true},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint10_0": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>x,_=>{return 1; (1,256)},};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint10_1": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>x,_=>{return 1; (1,256)},};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint10_2": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>{return 1; (1,256)},_=>x,};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint10_3": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>{return 1; (1,256)},_=>x,};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint10_4": {
+    "source": " fn main()->i32{const x:u8=1;const v:i32=match 0{0=>x,_=>{return 1; (1,256)},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint11_0": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>x,_=>{return 1; if true {return 0;}else{true}},};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint11_1": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>x,_=>{return 1; if true {return 0;}else{true}},};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint11_2": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>{return 1; if true {return 0;}else{true}},_=>x,};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint11_3": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>{return 1; if true {return 0;}else{true}},_=>x,};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint11_4": {
+    "source": " fn main()->i32{const x:u8=1;const v:i32=match 0{0=>x,_=>{return 1; if true {return 0;}else{true}},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint12_0": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>x,_=>{return 1; if true {return 1;}else{return 2;}},};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint12_1": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>x,_=>{return 1; if true {return 1;}else{return 2;}},};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint12_2": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>{return 1; if true {return 1;}else{return 2;}},_=>x,};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint12_3": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>{return 1; if true {return 1;}else{return 2;}},_=>x,};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint12_4": {
+    "source": " fn main()->i32{const x:u8=1;const v:i32=match 0{0=>x,_=>{return 1; if true {return 1;}else{return 2;}},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint1_0": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>x,_=>{return 1; 255},};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint1_1": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>x,_=>{return 1; 255},};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint1_2": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>{return 1; 255},_=>x,};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint1_3": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>{return 1; 255},_=>x,};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint1_4": {
+    "source": " fn main()->i32{const x:u8=1;const v:i32=match 0{0=>x,_=>{return 1; 255},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint2_0": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>x,_=>{return 1; 256},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint2_1": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>x,_=>{return 1; 256},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint2_2": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>{return 1; 256},_=>x,};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint2_3": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>{return 1; 256},_=>x,};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint2_4": {
+    "source": " fn main()->i32{const x:u8=1;const v:i32=match 0{0=>x,_=>{return 1; 256},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint3_0": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>x,_=>{return 1; -1},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint3_1": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>x,_=>{return 1; -1},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint3_2": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>{return 1; -1},_=>x,};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint3_3": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>{return 1; -1},_=>x,};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint3_4": {
+    "source": " fn main()->i32{const x:u8=1;const v:i32=match 0{0=>x,_=>{return 1; -1},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint4_0": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>x,_=>{return 1; x},};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint4_1": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>x,_=>{return 1; x},};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint4_2": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>{return 1; x},_=>x,};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint4_3": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>{return 1; x},_=>x,};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint4_4": {
+    "source": " fn main()->i32{const x:u8=1;const v:i32=match 0{0=>x,_=>{return 1; x},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint5_0": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>x,_=>{return 1; if true {256}else{1}},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint5_1": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>x,_=>{return 1; if true {256}else{1}},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint5_2": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>{return 1; if true {256}else{1}},_=>x,};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint5_3": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>{return 1; if true {256}else{1}},_=>x,};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint5_4": {
+    "source": " fn main()->i32{const x:u8=1;const v:i32=match 0{0=>x,_=>{return 1; if true {256}else{1}},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint6_0": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>x,_=>{return 1; match 0 {0=>256,_=>1,}},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint6_1": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>x,_=>{return 1; match 0 {0=>256,_=>1,}},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint6_2": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>{return 1; match 0 {0=>256,_=>1,}},_=>x,};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint6_3": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>{return 1; match 0 {0=>256,_=>1,}},_=>x,};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint6_4": {
+    "source": " fn main()->i32{const x:u8=1;const v:i32=match 0{0=>x,_=>{return 1; match 0 {0=>256,_=>1,}},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint7_0": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>x,_=>{return 1; 1+256},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint7_1": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>x,_=>{return 1; 1+256},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint7_2": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>{return 1; 1+256},_=>x,};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint7_3": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>{return 1; 1+256},_=>x,};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint7_4": {
+    "source": " fn main()->i32{const x:u8=1;const v:i32=match 0{0=>x,_=>{return 1; 1+256},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint8_0": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>x,_=>{return 1; (256)},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint8_1": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>x,_=>{return 1; (256)},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint8_2": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>{return 1; (256)},_=>x,};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint8_3": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>{return 1; (256)},_=>x,};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint8_4": {
+    "source": " fn main()->i32{const x:u8=1;const v:i32=match 0{0=>x,_=>{return 1; (256)},};return 0;}\n",
+    "accepted": false
+  },
+  "more-hint9_0": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>x,_=>{return 1; [256]},};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint9_1": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>x,_=>{return 1; [256]},};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint9_2": {
+    "source": " fn main()->i32{const x:u8=1;const v:u8=match 0{0=>{return 1; [256]},_=>x,};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint9_3": {
+    "source": " fn main()->i32{const x:u8=1;const v=match 0{0=>{return 1; [256]},_=>x,};return 0;}\n",
+    "accepted": true
+  },
+  "more-hint9_4": {
+    "source": " fn main()->i32{const x:u8=1;const v:i32=match 0{0=>x,_=>{return 1; [256]},};return 0;}\n",
+    "accepted": false
+  },
+  "more-nest0": {
+    "source": "struct A<T>(T); struct B<T>(A<T>); struct C(B<&u8>); fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-nest1": {
+    "source": "struct A<T>(T); struct B<T>(A<T>); struct C(B<void>); fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-nest2": {
+    "source": "struct A<T>(T); struct B<T>(A<T>); struct C(B<(&u8,u8)>); fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-nest3": {
+    "source": "struct A<T>(T); struct B<T>(A<T>); struct C(B<[&u8;1]>); fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-nest4": {
+    "source": "struct A<T>(T); struct B<T>(A<T>); struct C(B<Option<void>>); fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-nest5": {
+    "source": "struct A<T>(T); struct B<T>(A<T>); struct C(B<&void>); fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-shadow0": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);const I=P(2);return I.f::<P>(&p);}\n",
+    "accepted": true,
+    "selected_method": "f",
+    "selected_signature": "fn(&P) -> i32"
+  },
+  "more-shadow1": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);const I=P(2);return I.f(&p);}\n",
+    "accepted": false
+  },
+  "more-shadow2": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);const I=P(2);return I.f();}\n",
+    "accepted": false
+  },
+  "more-shadow3": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);const I=P(2);return (I).f::<P>(&p);}\n",
+    "accepted": true,
+    "selected_method": "f",
+    "selected_signature": "fn(&P) -> i32"
+  },
+  "more-shadow4": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);const I=P(2);return J.f::<P>(&p);}\n",
+    "accepted": true
+  },
+  "more-shadow5": {
+    "source": "struct P(u8); interface I{fn f(x:&Self)->i32;} impl I for P{fn f(x:&P)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for P{fn f(x:&P)->i32{return 2;}}  fn main()->i32{const p=P(1);const I=P(2);return I.f::<u8>();}\n",
+    "accepted": false
+  },
+  "more-sub0": {
+    "source": "struct W<T>(T); enum E<T>{A(T)} fn take<T>(x:T)->i32{const t=(x,1);return 1;} fn main()->i32{const a=0;return take::<&i32>(&a);}\n",
+    "accepted": false,
+    "ownership_only": true
+  },
+  "more-sub1": {
+    "source": "struct W<T>(T); enum E<T>{A(T)} fn take<T>(x:T)->i32{const t=[x,x];return 1;} fn main()->i32{const a=0;return take::<&i32>(&a);}\n",
+    "accepted": false,
+    "ownership_only": true
+  },
+  "more-sub2": {
+    "source": "struct W<T>(T); enum E<T>{A(T)} fn take<T>(x:T)->i32{const t=[x;2];return 1;} fn main()->i32{const a=0;return take::<&i32>(&a);}\n",
+    "accepted": false,
+    "ownership_only": true
+  },
+  "more-sub3": {
+    "source": "struct W<T>(T); enum E<T>{A(T)} fn take<T>(x:T)->i32{const t=W::<T>(x);return 1;} fn main()->i32{const a=0;return take::<&i32>(&a);}\n",
+    "accepted": false,
+    "ownership_only": true
+  },
+  "more-sub4": {
+    "source": "struct W<T>(T); enum E<T>{A(T)} fn take<T>(x:T)->i32{const t:E<T> =E.A(x);return 1;} fn main()->i32{const a=0;return take::<&i32>(&a);}\n",
+    "accepted": false,
+    "ownership_only": true
+  },
+  "more-sub5": {
+    "source": "struct W<T>(T); enum E<T>{A(T)} fn take<T>(x:T)->i32{const t:W<T> =W(x);return 1;} fn main()->i32{const a=0;return take::<&i32>(&a);}\n",
+    "accepted": false,
+    "ownership_only": true
+  },
+  "more-sub6": {
+    "source": "struct W<T>(T); enum E<T>{A(T)} fn take<T>(x:T)->i32{const t=(1,x);return 1;} fn main()->i32{const a=0;return take::<&i32>(&a);}\n",
+    "accepted": false,
+    "ownership_only": true
+  },
+  "more-wrap0_0": {
+    "source": "enum E<T>{A(T)} struct W<T>(T); fn foo(x:W<&u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-wrap0_1": {
+    "source": "enum E<T>{A(T)} struct W<T>(T); fn foo(x:W<void>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-wrap0_2": {
+    "source": "enum E<T>{A(T)} struct W<T>(T); fn foo(x:W<u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "more-wrap10_0": {
+    "source": "enum E<T>{A(T)} struct W<T>(&E<T>); fn foo(x:W<&u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-wrap10_1": {
+    "source": "enum E<T>{A(T)} struct W<T>(&E<T>); fn foo(x:W<void>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-wrap10_2": {
+    "source": "enum E<T>{A(T)} struct W<T>(&E<T>); fn foo(x:W<u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-wrap11_0": {
+    "source": "enum E<T>{A(T)} struct W<T>(E<(T,u8)>); fn foo(x:W<&u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-wrap11_1": {
+    "source": "enum E<T>{A(T)} struct W<T>(E<(T,u8)>); fn foo(x:W<void>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-wrap11_2": {
+    "source": "enum E<T>{A(T)} struct W<T>(E<(T,u8)>); fn foo(x:W<u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "more-wrap1_0": {
+    "source": "enum E<T>{A(T)} struct W<T>(&T); fn foo(x:W<&u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-wrap1_1": {
+    "source": "enum E<T>{A(T)} struct W<T>(&T); fn foo(x:W<void>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-wrap1_2": {
+    "source": "enum E<T>{A(T)} struct W<T>(&T); fn foo(x:W<u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-wrap2_0": {
+    "source": "enum E<T>{A(T)} struct W<T>([T;2]); fn foo(x:W<&u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-wrap2_1": {
+    "source": "enum E<T>{A(T)} struct W<T>([T;2]); fn foo(x:W<void>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-wrap2_2": {
+    "source": "enum E<T>{A(T)} struct W<T>([T;2]); fn foo(x:W<u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "more-wrap3_0": {
+    "source": "enum E<T>{A(T)} struct W<T>((T,u8)); fn foo(x:W<&u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-wrap3_1": {
+    "source": "enum E<T>{A(T)} struct W<T>((T,u8)); fn foo(x:W<void>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-wrap3_2": {
+    "source": "enum E<T>{A(T)} struct W<T>((T,u8)); fn foo(x:W<u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "more-wrap4_0": {
+    "source": "enum E<T>{A(T)} struct W<T>(Option<T>); fn foo(x:W<&u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "more-wrap4_1": {
+    "source": "enum E<T>{A(T)} struct W<T>(Option<T>); fn foo(x:W<void>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-wrap4_2": {
+    "source": "enum E<T>{A(T)} struct W<T>(Option<T>); fn foo(x:W<u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "more-wrap5_0": {
+    "source": "enum E<T>{A(T)} struct W<T>(Result<T,void>); fn foo(x:W<&u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "ownership_only": true
+  },
+  "more-wrap5_1": {
+    "source": "enum E<T>{A(T)} struct W<T>(Result<T,void>); fn foo(x:W<void>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-wrap5_2": {
+    "source": "enum E<T>{A(T)} struct W<T>(Result<T,void>); fn foo(x:W<u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "ownership_only": true
+  },
+  "more-wrap6_0": {
+    "source": "enum E<T>{A(T)} struct W<T>(E<T>); fn foo(x:W<&u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "more-wrap6_1": {
+    "source": "enum E<T>{A(T)} struct W<T>(E<T>); fn foo(x:W<void>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-wrap6_2": {
+    "source": "enum E<T>{A(T)} struct W<T>(E<T>); fn foo(x:W<u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "more-wrap7_0": {
+    "source": "enum E<T>{A(T)} struct W<T>([E<T>;2]); fn foo(x:W<&u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "more-wrap7_1": {
+    "source": "enum E<T>{A(T)} struct W<T>([E<T>;2]); fn foo(x:W<void>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-wrap7_2": {
+    "source": "enum E<T>{A(T)} struct W<T>([E<T>;2]); fn foo(x:W<u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "more-wrap8_0": {
+    "source": "enum E<T>{A(T)} struct W<T>(Option<E<T>>); fn foo(x:W<&u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "more-wrap8_1": {
+    "source": "enum E<T>{A(T)} struct W<T>(Option<E<T>>); fn foo(x:W<void>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-wrap8_2": {
+    "source": "enum E<T>{A(T)} struct W<T>(Option<E<T>>); fn foo(x:W<u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "more-wrap9_0": {
+    "source": "enum E<T>{A(T)} struct W<T>((E<T>,u8)); fn foo(x:W<&u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "more-wrap9_1": {
+    "source": "enum E<T>{A(T)} struct W<T>((E<T>,u8)); fn foo(x:W<void>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-wrap9_2": {
+    "source": "enum E<T>{A(T)} struct W<T>((E<T>,u8)); fn foo(x:W<u8>)->i32{return 1;} fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "abstract-ref-field": {
+    "source": "struct A<T>(&T);fn f<T>(x:A<T>)->void{} fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "bound-grouped": {
+    "source": "interface I{fn f(x:&Self)->i32;} impl I for u8{fn f(x:&Self)->i32{return 1;}} fn g<T:I>(x:&T)->i32{return ((T).I.f)(x);} fn main()->i32{const x:u8=1;return g::<u8>(&x);}\r\n",
+    "accepted": true
+  },
+  "generic-argument-missing-type": {
+    "source": "struct A<T>(Nope); fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "phantom-second-void": {
+    "source": "struct A<T,U>(u8);fn f(x:A<u8,void>)->void{} fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "specialized-shadow-doubled-group": {
+    "source": "interface I{fn f(x:&Self)->i32;} impl I for u8{fn f(x:&Self)->i32{return 1;}} fn main()->i32{const I=0;const x:u8=1;return ((I).f)::<u8>(&x);}\r\n",
+    "accepted": true,
+    "selected_method": "f",
+    "selected_signature": "fn(&u8) -> i32"
+  },
+  "unused-generic-loop": {
+    "source": "struct A<T>(A<T>); fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "unused-ref-array": {
+    "source": "struct A<T>([&T;2]); fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "unused-ref-tuple": {
+    "source": "struct A<T>((&T,u8)); fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "unused-wrapped-array": {
+    "source": "struct A<T>(Option<[&T;2]>); fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "used-ref-tuple": {
+    "source": "struct A<T>((&T,u8)); fn f(x:A<u8>)->void{} fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "lifetime-instance": {
+    "source": "struct A<'a>(&'a u8); fn f(x:A<'static>)->i32{return 0;} fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "lifetime-template": {
+    "source": "struct A<'a>(&'a u8); fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "template-concrete-wrapper": {
+    "source": "struct A<T>(&T); struct B<U>(A<u8>); fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "template-ref-after-recursion": {
+    "source": "struct A<T>(&T,A<T>); fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "lifetime-constructor": {
+    "source": "struct A<'a>(&'a u8); fn main()->i32{const x:u8=0; const y=A::<'static>(&x);return 0;}\n",
+    "accepted": false
+  }
+}

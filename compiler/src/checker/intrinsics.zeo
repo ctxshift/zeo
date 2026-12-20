@@ -1,0 +1,111 @@
+use parser;
+
+derive(Eq) enum BootstrapIntrinsic {
+    Bytes,
+    ValidateText,
+    Length,
+    TextCompare,
+    BytesCompare,
+    BytePredicate,
+    Subslice,
+}
+
+fn bootstrap_call(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    arguments: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const path = node_text(s, tree, head);
+    const op = if same(path, "core.text.bytes") {
+        BootstrapIntrinsic.Bytes
+    } else if same(path, "core.text.validate") {
+        BootstrapIntrinsic.ValidateText
+    } else if same(path, "core.mem.len") {
+        BootstrapIntrinsic.Length
+    } else if same(path, "core.text.compare") {
+        BootstrapIntrinsic.TextCompare
+    } else if same(path, "core.bytes.compare") {
+        BootstrapIntrinsic.BytesCompare
+    } else if same(path, "core.bytes.starts_with") || same(path, "core.bytes.ends_with") {
+        BootstrapIntrinsic.BytePredicate
+    } else if same(path, "core.mem.subslice") {
+        BootstrapIntrinsic.Subslice
+    } else {
+        return Result.Ok(END);
+    };
+    if !has_import(s, tree, "core") {
+        return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
+    }
+    if arguments != END {
+        return Result.Err(at_node(s, tree, head, ProblemKind.Unsupported));
+    }
+    const text = try state.intern(Shape.Text);
+    const bytes = try state.intern(Shape.Slice);
+    const word = try state.intern(Shape.Word(false));
+    const integer = try default_integer(state);
+    const first = next_child(s, tree, node, first_child(s, tree, node));
+    const second = next_child(s, tree, node, first);
+    const third = next_child(s, tree, node, second);
+    const count = child_count(s, tree, node, first);
+    const arity: usize = match op {
+        BootstrapIntrinsic.Bytes => 1,
+        BootstrapIntrinsic.ValidateText => 1,
+        BootstrapIntrinsic.Length => 1,
+        BootstrapIntrinsic.Subslice => 3,
+        _ => 2,
+    };
+    if count != arity {
+        if op == BootstrapIntrinsic.Length {
+            return Result.Err(memory_call_problem(s, tree, node, ProblemKind.MemoryArity));
+        }
+        return Result.Err(at_node(s, tree, head, ProblemKind.Call));
+    }
+    const ty = match op {
+        BootstrapIntrinsic.Bytes => { try expression(s, tree, cx, first, text, state); bytes },
+        BootstrapIntrinsic.ValidateText => {
+            try expression(s, tree, cx, first, bytes, state);
+            const error = try state.intern(Shape.TextError);
+            try state.intern(Shape.Result(text, error))
+        },
+        BootstrapIntrinsic.Length => {
+            const value = try expression(s, tree, cx, first, END, state);
+            if value != bytes && state.shape(value) != Shape.SliceMut {
+                return Result.Err(memory_call_problem(s, tree, node, ProblemKind.MemoryLengthSource));
+            }
+            word
+        },
+        BootstrapIntrinsic.TextCompare => {
+            try expression(s, tree, cx, first, text, state);
+            try expression(s, tree, cx, second, text, state);
+            integer
+        },
+        BootstrapIntrinsic.BytesCompare => {
+            try expression(s, tree, cx, first, bytes, state);
+            try expression(s, tree, cx, second, bytes, state);
+            integer
+        },
+        BootstrapIntrinsic.BytePredicate => {
+            try expression(s, tree, cx, first, bytes, state);
+            try expression(s, tree, cx, second, bytes, state);
+            BOOL
+        },
+        BootstrapIntrinsic.Subslice => {
+            try expression(s, tree, cx, first, bytes, state);
+            try expression(s, tree, cx, second, word, state);
+            try expression(s, tree, cx, third, word, state);
+            bytes
+        },
+    };
+    try state.row(RowKind.Call, node, head, ty);
+    return Result.Ok(ty);
+}
+
+fn memory_call_problem(s: Text, tree: &parser.Tree, node: usize, kind: ProblemKind) -> Problem {
+    var issue = at_node(s, tree, node, kind);
+    issue.span = tree.node(node).call_open();
+    return issue;
+}

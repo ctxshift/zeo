@@ -1,0 +1,730 @@
+use core;
+use core.vector as vectors;
+use lexer;
+use parser;
+
+fn empty_tuple_variant_message() -> Text<'static> {
+    return "tuple variant needs at least one payload type";
+}
+
+pub derive(Eq) enum ProblemKind {
+    MissingEntry,
+    BuiltinRedeclaration,
+    EmptyEnum,
+    VoidParameter,
+    MemoryArity,
+    MemoryLengthSource,
+    ConversionSource,
+    MalformedConversionLiteral,
+    DirectSpecialization,
+    NamedStructConstruction,
+    TupleStructConstruction,
+    NamedVariantConstruction,
+    UnitVariantNamedPayload,
+    UnitVariantArguments,
+    MissingVariantPayload,
+    TryReturnType,
+    ArrayIndex,
+    InvalidPlace,
+    UnknownPlace,
+    SharedMutation,
+    CheckedReference,
+    DuplicateInitializer,
+    DuplicateInterface,
+    DuplicateInterfaceItem,
+    DuplicateMethod,
+    DuplicateInherent,
+    DuplicateStatic,
+    ExtraMethod,
+    InherentOwner,
+    UnknownInherent,
+    ConstraintOperation,
+    UnsizedField,
+    AggregateStorage,
+    UnknownSpecializationType,
+    GenericLocalShadow,
+    GenericPatternShadow,
+    DuplicateGenericParameter,
+    DuplicateBoundMethod,
+    AmbiguousBoundConstant,
+    AmbiguousReceiver,
+    QualifiedMethodArity,
+    MissingQualifiedMethod,
+
+    DuplicateBinding,
+    DuplicateField,
+    DuplicateVariant,
+    DuplicateType,
+    DuplicateAbstractType,
+    DuplicateGlobal,
+    Immutable,
+    Operands,
+    ComparisonValue,
+    EqualityBound,
+    BuiltinEqualityBound,
+    OrderingBound,
+    TupleIndex,
+    FieldAccess,
+    UnknownField,
+    MissingFields,
+    UnreachableArm,
+    VariantName,
+    UnknownVariant,
+    VariantArity,
+    BareSpecialization,
+    ExclusiveReceiver,
+    QualifiedPattern,
+    PatternShape,
+    DuplicatePatternField,
+    MainSignature,
+    MissingReturn,
+    Arity,
+    TypeArity,
+    TupleTypeArity,
+    NotCallable,
+    MissingInterface,
+    MissingMethod,
+    MethodSignature,
+    Overlap,
+    GenericMethod,
+    InterfaceMethodDeclaration,
+    AddSignature,
+    GenericInterfaceMethod,
+    EmptyTupleVariant,
+    EmptyTupleVariantLayout,
+    UnaryOperand,
+    SpecializationLimit,
+    FunctionGenericArity,
+    GenericCall,
+    CopyBound,
+    PendingResult,
+    InterfaceBound,
+    NonCopy,
+    LifetimeArity,
+    NominalLifetimeArity,
+    AbstractLifetimeArity,
+    NominalTypeArity,
+    SpecializationLifetimeArity,
+    SliceArity,
+    SpecializationSliceArity,
+    UndeclaredLifetime,
+
+    Storage,
+    Unsupported,
+    DeferredSlice,
+    DeferredMutableSlice,
+    UnknownType,
+    UnknownValue,
+    UnknownCall,
+    MissingReceiverMethod,
+    UnknownReceiverType,
+    MissingInherentMethod,
+    SpecializedCallee,
+    DuplicateFunction,
+    ExpansionDuplicateFunction,
+    ExpansionDuplicateStatic,
+    DuplicateStaticInitializer,
+    Mismatch,
+    BranchMismatch,
+    VoidBinding,
+    Width,
+    ConstantWidth,
+    FloatWidth,
+    MalformedFloat,
+    MalformedInteger,
+    Call,
+    Ambiguous,
+    Fields,
+    Pattern,
+    Match,
+    IntegerMatch,
+    Recursive,
+}
+
+impl ProblemKind {
+    pub fn code(self: Self) -> Text<'static> {
+        return match self {
+            ProblemKind.VoidParameter => "E0302",
+            ProblemKind.MemoryArity => "E0302",
+            ProblemKind.MemoryLengthSource => "E0302",
+            ProblemKind.ConversionSource => "E0302",
+            ProblemKind.MalformedConversionLiteral => "E0302",
+            ProblemKind.DirectSpecialization => "E0302",
+            ProblemKind.NamedStructConstruction => "E0302",
+            ProblemKind.TupleStructConstruction => "E0302",
+            ProblemKind.NamedVariantConstruction => "E0302",
+            ProblemKind.UnitVariantNamedPayload => "E0302",
+            ProblemKind.UnitVariantArguments => "E0302",
+            ProblemKind.MissingVariantPayload => "E0302",
+            ProblemKind.TryReturnType => "E0302",
+            ProblemKind.Mismatch => "E0301",
+            ProblemKind.BranchMismatch => "E0301",
+            ProblemKind.VoidBinding => "E0302",
+            ProblemKind.UnknownVariant => "E0302",
+            ProblemKind.VariantArity => "E0302",
+            ProblemKind.ExclusiveReceiver => "E0302",
+            ProblemKind.QualifiedPattern => "E0301",
+            ProblemKind.ArrayIndex => "E0302",
+            ProblemKind.InvalidPlace => "E0302",
+            ProblemKind.UnknownPlace => "E0201",
+            ProblemKind.SharedMutation => "E0302",
+            ProblemKind.CheckedReference => "E0302",
+            ProblemKind.DuplicateInitializer => "E0302",
+            ProblemKind.UnsizedField => "E0302",
+            ProblemKind.AmbiguousReceiver => "E0302",
+
+            ProblemKind.UnknownType => "E0302",
+            ProblemKind.UnknownValue => "E0201",
+            ProblemKind.DuplicateBinding => "E0202",
+            ProblemKind.DuplicateBoundMethod => "E0202",
+            ProblemKind.Immutable => "E0302",
+            ProblemKind.Operands => "E0302",
+            ProblemKind.UnaryOperand => "E0302",
+            ProblemKind.EmptyTupleVariant => "E0302",
+            ProblemKind.ComparisonValue => "E0302",
+            ProblemKind.EqualityBound => "E0302",
+            ProblemKind.OrderingBound => "E0302",
+            ProblemKind.TupleIndex => "E0302",
+            ProblemKind.FieldAccess => "E0302",
+            ProblemKind.UnknownField => "E0302",
+            ProblemKind.MissingFields => "E0302",
+            ProblemKind.UnreachableArm => "E0302",
+            ProblemKind.VariantName => "E0302",
+            ProblemKind.PatternShape => "E0302",
+            ProblemKind.DuplicatePatternField => "E0302",
+            ProblemKind.MissingReturn => "E0302",
+            ProblemKind.Arity => "E0302",
+            ProblemKind.NotCallable => "E0302",
+            ProblemKind.NonCopy => "E0302",
+            ProblemKind.LifetimeArity => "E0302",
+            ProblemKind.NominalLifetimeArity => "E0302",
+            ProblemKind.NominalTypeArity => "E0302",
+            ProblemKind.SliceArity => "E0302",
+            ProblemKind.TupleTypeArity => "E0302",
+
+            ProblemKind.UnknownCall => "E0201",
+            ProblemKind.MissingReceiverMethod => "E0302",
+            ProblemKind.UnknownReceiverType => "E0302",
+            ProblemKind.DuplicateFunction => "E0202",
+            ProblemKind.DuplicateStaticInitializer => "E0202",
+            ProblemKind.Match => "E0302",
+            ProblemKind.IntegerMatch => "E0302",
+            ProblemKind.Width => "E0302",
+            ProblemKind.FloatWidth => "E0302",
+            ProblemKind.MalformedFloat => "E0302",
+            ProblemKind.MalformedInteger => "E0302",
+            ProblemKind.Unsupported => "EDEV",
+            ProblemKind.DeferredSlice => "EDEV",
+            ProblemKind.DeferredMutableSlice => "EDEV",
+            _ => "E0001",
+        };
+    }
+
+    pub fn message(self: Self) -> Text<'static> {
+        return match self {
+            ProblemKind.BuiltinRedeclaration => "cannot redeclare a built-in type",
+            ProblemKind.EmptyEnum => "empty enums are not supported in this slice",
+            ProblemKind.VoidParameter => "void parameters are not supported",
+            ProblemKind.MemoryArity => "wrong number of memory operation arguments",
+            ProblemKind.MemoryLengthSource => "mem.len requires a checked slice",
+            ProblemKind.ConversionSource => "numeric conversion source required",
+            ProblemKind.MalformedConversionLiteral => "malformed numeric literal",
+            ProblemKind.DirectSpecialization => "generic specialization requires a direct function call",
+            ProblemKind.NamedStructConstruction => "named struct requires brace construction Type { fields }",
+            ProblemKind.TupleStructConstruction => "tuple struct requires positional construction Type(...)",
+            ProblemKind.NamedVariantConstruction => "named variant payload requires Type.Variant { fields }",
+            ProblemKind.UnitVariantNamedPayload => "unit variant has no named payload",
+            ProblemKind.UnitVariantArguments => "unit variant does not take payload arguments",
+            ProblemKind.MissingVariantPayload => "variant requires payload construction",
+            ProblemKind.TryReturnType => "try requires a function returning Result or Option",
+            ProblemKind.DuplicateBinding => "duplicate binding in this scope",
+            ProblemKind.DuplicateField => "duplicate record field",
+            ProblemKind.DuplicateVariant => "duplicate enum variant",
+            ProblemKind.DuplicateType => "duplicate type",
+            ProblemKind.DuplicateAbstractType => "duplicate abstract type",
+            ProblemKind.DuplicateGlobal => "duplicate compile-time constant or value name",
+            ProblemKind.Immutable => "cannot assign to a const binding or parameter",
+            ProblemKind.Operands => "integer operands required",
+            ProblemKind.ComparisonValue => "cannot compare void or checked-result values",
+            ProblemKind.EqualityBound => "type does not implement Eq; add derive(Eq) or impl Eq",
+            ProblemKind.BuiltinEqualityBound => "type does not implement Eq; add derive(Eq) or impl Eq",
+            ProblemKind.OrderingBound => "type does not implement Ord; add derive(Ord) or impl Ord",
+            ProblemKind.TupleIndex => "tuple field index is out of bounds",
+            ProblemKind.FieldAccess => "field access requires a record or tuple",
+            ProblemKind.UnknownField => "unknown field",
+            ProblemKind.MissingFields => "record construction must initialize every field",
+            ProblemKind.UnreachableArm => "unreachable match arm",
+            ProblemKind.VariantName => "expected a variant of the matched type",
+            ProblemKind.PatternShape => "pattern bindings do not match the variant payload",
+            ProblemKind.DuplicatePatternField => "duplicate pattern field",
+            ProblemKind.MainSignature => "entry point must be fn main() -> i32",
+            ProblemKind.MissingReturn => "function may reach its end without returning",
+            ProblemKind.Arity => "wrong argument count",
+            ProblemKind.TypeArity => "wrong type argument count",
+            ProblemKind.NominalTypeArity => "wrong type argument count",
+            ProblemKind.NominalLifetimeArity => "wrong lifetime argument count",
+            ProblemKind.AbstractLifetimeArity => "wrong lifetime argument count",
+            ProblemKind.TupleTypeArity => "wrong type argument count",
+            ProblemKind.NotCallable => "expected a function or callback",
+            ProblemKind.MissingInterface => "unknown interface",
+            ProblemKind.MissingMethod => "implementation is missing an interface method",
+            ProblemKind.MethodSignature => "implementation signature does not match its interface",
+            ProblemKind.Overlap => "overlapping interface implementation",
+            ProblemKind.GenericMethod => "generic methods inside impl blocks are not supported yet",
+            ProblemKind.InterfaceMethodDeclaration => "interface requires unique non-generic method signatures in this slice",
+            ProblemKind.AddSignature => "Add requires add(left: Self, right: Self) -> Self without conversions",
+            ProblemKind.GenericInterfaceMethod => "generic interface methods are not supported yet",
+            ProblemKind.EmptyTupleVariant => empty_tuple_variant_message(),
+            ProblemKind.EmptyTupleVariantLayout => empty_tuple_variant_message(),
+            ProblemKind.UnaryOperand => "integer operand required",
+            ProblemKind.SpecializationLimit => "generic specialization limit exceeded (256)",
+            ProblemKind.FunctionGenericArity => "generic argument count does not match parameters",
+            ProblemKind.GenericCall => "generic call requires one visible generic function",
+            ProblemKind.CopyBound => "Copy requires a copyable value type without owned resources, borrows, or pending Results",
+            ProblemKind.PendingResult => "generic type arguments currently require values without pending Results",
+            ProblemKind.InterfaceBound => "type does not implement required interface",
+            ProblemKind.NonCopy => "non-copy resource or exclusive reference transfer requires explicit move or reborrow",
+            ProblemKind.LifetimeArity => "memory capability expects one lifetime argument",
+            ProblemKind.SpecializationLifetimeArity => "memory capability expects one lifetime argument",
+            ProblemKind.SliceArity => "Slice expects an optional lifetime and optional element type",
+            ProblemKind.SpecializationSliceArity => "Slice expects an optional lifetime and optional element type",
+            ProblemKind.UndeclaredLifetime => "undeclared lifetime parameter",
+            ProblemKind.MissingEntry => "missing entry point: fn main() -> i32",
+            ProblemKind.ArrayIndex => "array index must be an integer",
+            ProblemKind.InvalidPlace => "assignment or borrow requires a local place",
+            ProblemKind.UnknownPlace => "unknown binding",
+            ProblemKind.SharedMutation => "cannot mutate through a shared reference",
+            ProblemKind.CheckedReference => "dereference requires a checked reference",
+            ProblemKind.DuplicateInitializer => "duplicate field initializer",
+            ProblemKind.DuplicateInterface => "duplicate interface",
+            ProblemKind.DuplicateInterfaceItem => "duplicate interface item",
+            ProblemKind.DuplicateMethod => "duplicate implementation item",
+            ProblemKind.DuplicateInherent => "duplicate inherent method",
+            ProblemKind.DuplicateStatic => "duplicate static or function name",
+            ProblemKind.ExtraMethod => "implementation method needs one matching interface requirement",
+            ProblemKind.InherentOwner => "inherent implementation requires a type owned by this package",
+            ProblemKind.UnknownInherent => "unsupported type",
+            ProblemKind.ConstraintOperation => "operation is not declared by the generic parameter's interface constraints",
+            ProblemKind.UnsizedField => "aggregate elements require sized values; storing references is not supported yet",
+            ProblemKind.AggregateStorage => "aggregate elements require sized values; storing references is not supported yet",
+            ProblemKind.UnknownSpecializationType => "unknown type",
+            ProblemKind.GenericLocalShadow => "local binding cannot shadow a generic parameter",
+            ProblemKind.GenericPatternShadow => "pattern binding cannot shadow a generic parameter",
+            ProblemKind.DuplicateGenericParameter => "duplicate generic parameter",
+            ProblemKind.DuplicateBoundMethod => "duplicate method from repeated interface bound",
+            ProblemKind.AmbiguousBoundConstant => "ambiguous associated constant requires qualification",
+            ProblemKind.AmbiguousReceiver => "ambiguous interface method",
+            ProblemKind.QualifiedMethodArity => "qualified interface method expects one explicit type argument",
+            ProblemKind.MissingQualifiedMethod => "type does not provide the qualified interface method",
+            ProblemKind.Storage => "could not allocate type-checking storage",
+            ProblemKind.Unsupported => "type checking is not implemented for this construct",
+            ProblemKind.DeferredSlice => "type checking is not implemented for this construct",
+            ProblemKind.DeferredMutableSlice => "type checking is not implemented for this construct",
+            ProblemKind.UnknownType => "unknown type",
+            ProblemKind.QualifiedPattern => "wrong variant type",
+            ProblemKind.UnknownValue => "unknown value",
+            ProblemKind.UnknownCall => "unknown function",
+            ProblemKind.MissingReceiverMethod => "no visible method",
+            ProblemKind.UnknownReceiverType => "method receiver needs a known type",
+            ProblemKind.MissingInherentMethod => "no visible inherent method for type",
+            ProblemKind.SpecializedCallee => "generic call requires a function name",
+            ProblemKind.DuplicateFunction => "duplicate function",
+            ProblemKind.ExpansionDuplicateFunction => "duplicate function",
+            ProblemKind.DuplicateStaticInitializer => "duplicate static initializer",
+            ProblemKind.ExpansionDuplicateStatic => "duplicate static initializer",
+            ProblemKind.Mismatch => "type mismatch",
+            ProblemKind.BranchMismatch => "type mismatch",
+            ProblemKind.VoidBinding => "void bindings are not supported",
+            ProblemKind.UnknownVariant => "unknown enum variant",
+            ProblemKind.VariantArity => "wrong number of variant payload arguments",
+            ProblemKind.BareSpecialization => "generic specialization requires a direct function call",
+            ProblemKind.ExclusiveReceiver => "exclusive borrowing requires mutable storage or an exclusive parent reference",
+            ProblemKind.Width => "integer literal is out of range",
+            ProblemKind.ConstantWidth => "integer literal is out of range",
+            ProblemKind.FloatWidth => "floating literal is out of range",
+            ProblemKind.MalformedFloat => "malformed floating literal",
+            ProblemKind.MalformedInteger => "malformed integer literal",
+            ProblemKind.Call => "no matching call signature",
+            ProblemKind.Ambiguous => "ambiguous interface method; qualify it as Type.Interface.method",
+            ProblemKind.Fields => "invalid record fields",
+            ProblemKind.Pattern => "invalid match pattern",
+            ProblemKind.Match => "non-exhaustive match: cover every variant or add an unguarded fallback",
+            ProblemKind.IntegerMatch => "non-exhaustive integer match: add an unguarded '_' fallback",
+            ProblemKind.Recursive => "recursive value type has no finite layout",
+        };
+    }
+}
+
+pub struct Problem {
+    pub kind: ProblemKind,
+    pub span: lexer.Span,
+    expected: usize,
+    actual: usize,
+    subject: lexer.Span,
+    related: Option<Related>,
+    replacement: Option<lexer.Span>,
+}
+
+derive(Eq) enum RelatedLabel {
+    FirstDeclaration,
+    FirstBinding,
+    Function,
+    ParameterType,
+    ReturnType,
+    Binding,
+    BindingType,
+    ComparisonType,
+    LocalType,
+    Immutable,
+}
+
+struct Related {
+    span: lexer.Span,
+    label: RelatedLabel,
+}
+
+fn related(problem: Problem, tree: &parser.Tree, node: usize, label: RelatedLabel) -> Problem {
+    var issue = problem;
+    var span = tree.node(node).span;
+    if label == RelatedLabel.ReturnType || label == RelatedLabel.ParameterType || label == RelatedLabel.LocalType || label == RelatedLabel.BindingType {
+        span = type_span(tree, node);
+    }
+    issue.related = Option.Some(Related { span, label });
+    return issue;
+}
+
+fn type_span(tree: &parser.Tree, node: usize) -> lexer.Span {
+    const item = tree.node(node);
+    return match item.kind {
+        parser.Kind.TypeApplied => tree.node(item.first).span,
+        parser.Kind.TypeArray => lexer.Span { start: item.span.start, end: item.span.start + 1 },
+        parser.Kind.TypeReference => lexer.Span { start: item.span.start, end: item.span.start + 1 },
+        parser.Kind.TypeTuple => lexer.Span { start: item.span.start, end: item.span.start + 1 },
+        _ => item.span,
+    };
+}
+
+derive(Eq) enum Obligation {
+    Copy(usize),
+    Interface(usize, usize),
+    ConcreteEqDemand(usize, usize),
+    DeriveOwnership(usize),
+    EqInstance(usize, usize),
+}
+
+derive(Eq) enum Shape {
+    End,
+    Void,
+    Never,
+    Bool,
+    Integer(bool, u32),
+    Word(bool),
+    Float(u32),
+    Text,
+    TextError,
+    Slice,
+    SliceMut,
+    Variable(usize),
+    UnresolvedType(usize, usize, ProblemKind),
+    Nominal(usize, usize),
+    Optional(usize),
+    Result(usize, usize),
+    Pair(usize, usize),
+    Reference(bool, usize),
+    Tuple(usize),
+    Function(usize, usize),
+    Array(usize, usize),
+    ObligationFrame(Obligation, usize),
+    TemplateLayout(usize),
+    CheckedBounds(usize),
+    LifetimeLayout(usize),
+    ExpansionLayout(usize, usize),
+}
+
+const END: usize = 0;
+
+const VOID: usize = 1;
+
+const NEVER: usize = 2;
+
+const BOOL: usize = 3;
+
+struct Binding {
+    name: usize,
+    type_source: usize,
+    ty: usize,
+    mutable: bool,
+}
+
+struct Substitution {
+    parameter: usize,
+    ty: usize,
+}
+
+derive(Eq) enum RowKind {
+    Parameter,
+    Return,
+    Local,
+    Call,
+    Signature,
+    BuiltinSignature,
+    Field,
+    Variant,
+}
+
+struct Row {
+    kind: RowKind,
+    node: usize,
+    target: usize,
+    ty: usize,
+}
+
+enum SliceValidation {
+    Idle,
+    Active(Option<Problem>),
+}
+
+resource struct State {
+    scope: usize,
+    active_obligations: usize,
+    slice_validation: SliceValidation,
+    shapes: vectors.Vec<Shape>,
+    finite_layouts: vectors.Vec<Shape>,
+    locals: vectors.Vec<Binding>,
+    substitutions: vectors.Vec<Substitution>,
+    rows: vectors.Vec<Row>,
+}
+
+fn storage(_: AllocError) -> Problem {
+    return Problem {
+        kind: ProblemKind.Storage,
+        span: lexer.Span { start: 0, end: 0 },
+        expected: END,
+        actual: END,
+        subject: lexer.Span { start: 0, end: 0 },
+        related: Option.None(),
+        replacement: Option.None(),
+    };
+}
+
+fn push<T: Copy>(items: &mut vectors.Vec<T>, item: T) -> Result<void, Problem> {
+    return match vectors.push::<T>(items, item) {
+        Result.Ok => Result.Ok(),
+        Result.Err(_) => Result.Err(storage(AllocError.OutOfMemory)),
+    };
+}
+
+fn restore<T: Copy>(items: &mut vectors.Vec<T>, limit: usize) -> void {
+    while vectors.len::<T>(&*items) > limit {
+        vectors.pop::<T>(&mut *items);
+    }
+}
+
+fn state(heap: &HeapAllocator) -> Result<State, Problem> {
+    var shapes = try vectors.heap::<Shape>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Shape>(move shapes);
+    var finite_layouts = try vectors.heap::<Shape>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Shape>(move finite_layouts);
+    var locals = try vectors.heap::<Binding>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Binding>(move locals);
+    var substitutions = try vectors.heap::<Substitution>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Substitution>(move substitutions);
+    var rows = try vectors.heap::<Row>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Row>(move rows);
+    try push::<Shape>(&mut shapes, Shape.End);
+    try push::<Shape>(&mut shapes, Shape.Void);
+    try push::<Shape>(&mut shapes, Shape.Never);
+    try push::<Shape>(&mut shapes, Shape.Bool);
+    return Result.Ok(State {
+        scope: 0,
+        active_obligations: END,
+        slice_validation: SliceValidation.Idle,
+        shapes: move shapes,
+        finite_layouts: move finite_layouts,
+        locals: move locals,
+        substitutions: move substitutions,
+        rows: move rows,
+    });
+}
+
+fn release(state: State) -> void {
+    vectors.release::<Shape>(move state.shapes);
+    vectors.release::<Shape>(move state.finite_layouts);
+    vectors.release::<Binding>(move state.locals);
+    vectors.release::<Substitution>(move state.substitutions);
+    vectors.release::<Row>(move state.rows);
+}
+
+impl State {
+    fn intern(self: &mut Self, shape: Shape) -> Result<usize,
+    Problem> {
+        const count = vectors.len::<Shape>(&(*self).shapes);
+        for i in 0..count {
+            if *vectors.get::<Shape>(&(*self).shapes, i) == shape {
+                return Result.Ok(i);
+            }
+        }
+        try push::<Shape>(&mut (*self).shapes, shape);
+        return Result.Ok(count);
+    }
+
+    fn shape(self: &Self, ty: usize) -> Shape {
+        return *vectors.get::<Shape>(&(*self).shapes, ty);
+    }
+
+    fn row(
+        self: &mut Self,
+        kind: RowKind,
+        node: usize,
+        target: usize,
+        ty: usize,
+    ) -> Result<void,
+    Problem> {
+        return push::<Row>(&mut (*self).rows, Row { kind, node, target, ty });
+    }
+}
+
+fn at_node(s: Text, tree: &parser.Tree, node: usize, kind: ProblemKind) -> Problem {
+    return Problem {
+        kind,
+        span: tree.node(node).span,
+        expected: END,
+        actual: END,
+        subject: tree.node(node).span,
+        related: Option.None(),
+        replacement: Option.None(),
+    };
+}
+
+fn node_text<'a>(s: Text<'a>, tree: &parser.Tree, index: usize) -> Text<'a> {
+    const span = tree.node(index).span;
+    return match core.text.validate(span.bytes(core.text.bytes(s))) {
+        Result.Ok(value) => value,
+        Result.Err(_) => "",
+    };
+}
+
+fn node_kind(s: Text, tree: &parser.Tree, node: usize) -> parser.Kind {
+    return tree.node(node).kind;
+}
+
+fn first_child(s: Text, tree: &parser.Tree, parent: usize) -> usize {
+    return child_at(s, tree, parent, tree.node(parent).first);
+}
+
+// A parent index denotes the end of its child sequence.
+fn child_at(s: Text, tree: &parser.Tree, parent: usize, start: usize) -> usize {
+    var boundary = parent;
+    while boundary > start {
+        const child = boundary - 1;
+        const first = tree.node(child).first;
+        if first == start {
+            return child;
+        }
+        boundary = first;
+    }
+    return parent;
+}
+
+fn next_child(s: Text, tree: &parser.Tree, parent: usize, child: usize) -> usize {
+    if child == parent {
+        return parent;
+    }
+    return child_at(s, tree, parent, child + 1);
+}
+
+fn child_kind(s: Text, tree: &parser.Tree, parent: usize, kind: parser.Kind) -> usize {
+    var boundary = parent;
+    while boundary > tree.node(parent).first {
+        const child = boundary - 1;
+        if node_kind(s, tree, child) == kind {
+            return child;
+        }
+        boundary = tree.node(child).first;
+    }
+    return parent;
+}
+
+fn name_node(s: Text, tree: &parser.Tree, declaration: usize) -> usize {
+    var node = first_child(s, tree, declaration);
+    while node != declaration {
+        if node_kind(s, tree, node) == parser.Kind.Name {
+            return node;
+        }
+        node = next_child(s, tree, declaration, node);
+    }
+    return declaration;
+}
+
+fn private_declaration(s: Text, tree: &parser.Tree, node: usize) -> bool {
+    const text = node_text(s, tree, node);
+    var scanner = lexer.Scanner.new(text);
+    return match scanner.next() {
+        lexer.Item.Token(token) => same(fragment(text, token.span.start, token.span.end), "private"),
+        lexer.Item.Error(_) => false,
+    };
+}
+
+fn find_aggregate(s: Text, tree: &parser.Tree, name: Text) -> usize {
+    const root = tree.len() - 1;
+    var module_declaration = root;
+    var node = first_child(s, tree, root);
+    while node != root {
+        const kind = node_kind(s, tree, node);
+        if (kind == parser.Kind.Struct || kind == parser.Kind.Enum) && same(node_text(s, tree, name_node(s, tree, node)), name) {
+            if private_declaration(s, tree, node) {
+                return node;
+            }
+            if module_declaration == root {
+                module_declaration = node;
+            }
+        }
+        node = next_child(s, tree, root, node);
+    }
+    return module_declaration;
+}
+
+fn same(a: Text, b: Text) -> bool {
+    return core.text.compare(a, b) == 0;
+}
+
+fn length(text: Text) -> usize {
+    return core.mem.len(core.text.bytes(text));
+}
+
+fn fragment<'a>(text: Text<'a>, start: usize, end: usize) -> Text<'a> {
+    return match core.text.validate(core.mem.subslice(core.text.bytes(text), start, end - start)) {
+        Result.Ok(value) => value,
+        Result.Err(_) => "",
+    };
+}
+
+fn is_type(kind: parser.Kind) -> bool {
+    return kind == parser.Kind.TypeName || kind == parser.Kind.TypeApplied || kind == parser.Kind.TypeReference || kind == parser.Kind.TypeArray || kind == parser.Kind.TypeTuple;
+}
+
+fn annotation(s: Text, tree: &parser.Tree, node: usize) -> usize {
+    var child = first_child(s, tree, node);
+    while child != node {
+        if is_type(node_kind(s, tree, child)) {
+            return child;
+        }
+        child = next_child(s, tree, node, child);
+    }
+    return node;
+}
+
+fn related_text(label: RelatedLabel) -> Text<'static> {
+    return match label {
+        RelatedLabel.FirstDeclaration => "first declared here",
+        RelatedLabel.FirstBinding => "first binding declared here",
+        RelatedLabel.Function => "function declared here",
+        RelatedLabel.ParameterType => "parameter type declared here",
+        RelatedLabel.ReturnType => "return type declared here",
+        RelatedLabel.Binding => "binding declared here",
+        RelatedLabel.BindingType => "binding type established here",
+        RelatedLabel.ComparisonType => "left operand establishes the comparison type",
+        RelatedLabel.LocalType => "binding type declared here",
+        RelatedLabel.Immutable => "immutable binding declared here",
+    };
+}

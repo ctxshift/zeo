@@ -41,36 +41,62 @@ fn write_parse_tree(
             Result.Err(_) => return Result.Err(LexOutputError.Output),
         }
     }
+    try report_parse_problems(heap, input, &tree, format, &mut row);
+    return Result.Ok(if tree.problem_count() == 0 {
+        Exit.Success
+    } else {
+        Exit.Failure
+    });
+}
+
+fn report_parse_problems(
+    heap: &HeapAllocator,
+    input: source.View,
+    tree: &parser.Tree,
+    format: diagnostic.Format,
+    row: &mut builder.StringBuilder,
+) -> Result<void, LexOutputError> {
     for index in 0..tree.problem_count() {
         const problem = tree.problem(index);
         const span = match source.span(input, problem.span.start, problem.span.end) {
             Result.Ok(value) => value,
             Result.Err(_) => return Result.Err(LexOutputError.Span),
         };
-        builder.clear(&mut row);
-        const text = problem.message.text();
-        const message = match text.suffix {
-            Option.Some(ending) => {
-                try builder.append(&mut row, text.prefix).map_err(lex_allocation_error);
-                const bytes = problem.span.bytes(core.text.bytes(input.text()));
-                const name = match core.text.validate(bytes) {
-                    Result.Ok(value) => value,
-                    Result.Err(_) => return Result.Err(LexOutputError.Span),
-                };
-                try builder.append(&mut row, name).map_err(lex_allocation_error);
-                try builder.append(&mut row, ending).map_err(lex_allocation_error);
-                match builder.view(&row) {
-                    Result.Ok(text) => text,
-                    Result.Err(_) => return Result.Err(LexOutputError.Buffer),
-                }
-            },
-            Option.None => text.prefix,
-        };
+        const message = try parse_problem_message(input, problem, row);
         diagnostic.report(heap, diagnostic.at_span(span, "E0001", message), format);
     }
-    return Result.Ok(if tree.problem_count() == 0 {
-        Exit.Success
-    } else {
-        Exit.Failure
-    });
+    return Result.Ok();
+}
+
+fn parse_problem_message<'a>(
+    input: source.View,
+    problem: parser.Problem,
+    row: &'a mut builder.StringBuilder,
+) -> Result<Text<'a>, LexOutputError> {
+    builder.clear(&mut *row);
+    const text = problem.message.text();
+    const message = match text.suffix {
+        Option.Some(ending) => {
+            try builder.append(&mut *row, text.prefix).map_err(lex_allocation_error);
+            const bytes = problem.span.bytes(core.text.bytes(input.text()));
+            const name = match core.text.validate(bytes) {
+                Result.Ok(value) => value,
+                Result.Err(_) => return Result.Err(LexOutputError.Span),
+            };
+            try builder.append(&mut *row, name).map_err(lex_allocation_error);
+            try builder.append(&mut *row, ending).map_err(lex_allocation_error);
+            match builder.view(&*row) {
+                Result.Ok(text) => text,
+                Result.Err(_) => return Result.Err(LexOutputError.Buffer),
+            }
+        },
+        Option.None => {
+            try builder.append(&mut *row, text.prefix).map_err(lex_allocation_error);
+            match builder.view(&*row) {
+                Result.Ok(value) => value,
+                Result.Err(_) => return Result.Err(LexOutputError.Buffer)
+            }
+        },
+    };
+    return Result.Ok(message);
 }

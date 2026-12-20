@@ -1,0 +1,832 @@
+{
+  "min-arity0": {
+    "source": "struct N(u8);struct D<U,V>(U,V);struct A<T>(D<void,N<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-arity1": {
+    "source": "struct N(u8);struct D<U,V>(U,V);struct A<T>(D<void,N>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-arity2": {
+    "source": "struct N(u8);struct D<U,V>(U,V);struct A<T>(D<u8,N<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-arity3": {
+    "source": "struct N(u8);struct D<U,V>(U,V);struct A<T>(D<u8,N>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "min-arity4": {
+    "source": "struct N(u8);struct D<U,V>(U,V);struct A<T>(D<void,D<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-arity5": {
+    "source": "struct N(u8);struct D<U,V>(U,V);struct A<T>(D<void,Option<T,T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-arity6": {
+    "source": "struct N(u8);struct D<U,V>(U,V);struct A<T>(D<void,N<D<void,T>>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-arity7": {
+    "source": "struct N(u8);struct D<U,V>(U,V);struct A<T>(D<void,N<B<T>>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-eq0": {
+    "source": "fn g<T:Eq+Copy>(a:T,b:T)->bool{return T.eq(a,b);}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "abstract_type_spelling": "T",
+    "abstract_type_occurrences": 2
+  },
+  "min-eq1": {
+    "source": "fn g<T:Eq+Copy>(a:T,b:T)->bool{return T.Eq.eq(a,b);}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "abstract_type_spelling": "T",
+    "abstract_type_occurrences": 2
+  },
+  "min-eq2": {
+    "source": "fn g<T:Eq+Copy>(a:T,b:T)->bool{return a.eq(b);}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "abstract_type_spelling": "T",
+    "abstract_type_occurrences": 2
+  },
+  "min-eq3": {
+    "source": "fn g<T:Eq+Copy>(a:T,b:T)->bool{return Eq.eq::<T>(a,b);}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "abstract_type_spelling": "T",
+    "abstract_type_occurrences": 2
+  },
+  "min-eq4": {
+    "source": "fn g<T:Eq+Copy>(a:T,b:T)->bool{return a==b;}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "min-eqref0": {
+    "source": "fn g<T:Eq+Copy>(a:T,b:T)->bool{return T.eq(&a,&b);}fn main()->i32{return 0;}\r\n",
+    "accepted": true,
+    "builtin_calls": [
+      [
+        38,
+        "T.eq",
+        40,
+        "fn(&T, &T) -> bool"
+      ]
+    ]
+  },
+  "min-eqref1": {
+    "source": "fn g<T:Eq+Copy>(a:T,b:T)->bool{return T.Eq.eq(&a,&b);}fn main()->i32{return 0;}\r\n",
+    "accepted": true,
+    "builtin_calls": [
+      [
+        38,
+        "T.Eq.eq",
+        43,
+        "fn(&T, &T) -> bool"
+      ]
+    ]
+  },
+  "min-eqref2": {
+    "source": "fn g<T:Eq+Copy>(a:T,b:T)->bool{return a==b;}fn main()->i32{return 0;}\r\n",
+    "accepted": true
+  },
+  "min-mistake0": {
+    "source": "interface I{fn f()->i32;}fn a<T:I>()->i32{const x:i32=true;return T.f::<u8>();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-mistake1": {
+    "source": "interface I{fn f()->i32;}fn a<T:I>()->i32{const x:i32=true;return T.f();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-mistake10": {
+    "source": "interface I{fn f()->i32;}fn a<T:I>()->i32{const x:i32=true;return T.f::<T>();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-mistake2": {
+    "source": "interface I{fn f()->i32;}fn a<T:I>()->i32{const x:i32=true;return T.I.f::<u8>();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-mistake3": {
+    "source": "interface I{fn f()->i32;}fn a<T:I>()->i32{const x:i32=true;return T.no::<u8>();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-mistake4": {
+    "source": "interface I{fn f()->i32;}fn a<T:I>()->i32{const x:i32=true;return T.no();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-mistake5": {
+    "source": "interface I{fn f()->i32;}fn a<T:I>()->i32{const x:i32=true;return T.I.f();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-mistake6": {
+    "source": "interface I{fn f()->i32;}fn a<T:I>()->i32{const x:i32=true;return (T).no();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-mistake7": {
+    "source": "interface I{fn f()->i32;}fn a<T:I>()->i32{const x:i32=true;return T.I.f.g();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-mistake8": {
+    "source": "interface I{fn f()->i32;}fn a<T:I>()->i32{const x:i32=true;return (T).f();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-mistake9": {
+    "source": "interface I{fn f()->i32;}fn a<T:I>()->i32{const x:i32=true;return T.I.no();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-plain0": {
+    "source": "struct N(u8);fn g<T>(x:N<T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-plain1": {
+    "source": "struct N(u8);fn g<T>(x:N)->void{}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "min-plain2": {
+    "source": "struct N(u8);struct B<U>(U);fn g<T>(x:N<B<void>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-plain3": {
+    "source": "struct N(u8);fn g<T>(x:N<T,T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-plain4": {
+    "source": "struct N(u8);fn g<T>(x:Option<T,T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-plain5": {
+    "source": "struct N(u8);struct B<U>(U);fn g<T>(x:B<T,T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-plain6": {
+    "source": "struct N(u8);struct B<U>(U);fn g<T>(x:N<B<T>,T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-shape0": {
+    "source": "struct A<'a,T>(Option<'a,T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-shape1": {
+    "source": "struct A<'a,T>(Option<T>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "min-shape10": {
+    "source": "struct B<U>(U);struct A<'a,T>(B<Result<'a,T,T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-shape11": {
+    "source": "struct B<U>(U);struct A<'a,T>(B<Option<T>>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "min-shape12": {
+    "source": "struct B<U>(U);struct A<'a,T>(B<'a,B<void>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-shape13": {
+    "source": "struct B<U>(U);struct A<'a,T>(B<'a,T,T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-shape2": {
+    "source": "struct A<'a,T>(Option<T,T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-shape3": {
+    "source": "struct A<'a,T>(Result<'a,T,T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-shape4": {
+    "source": "struct A<'a,T>(Result<T,T>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "min-shape5": {
+    "source": "struct A<'a,T>(Result<T,T,T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-shape6": {
+    "source": "struct B<U>(U);struct A<'a,T>(B<'a,T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-shape7": {
+    "source": "struct B<U>(U);struct A<'a,T>(B<T>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "min-shape8": {
+    "source": "struct B<U>(U);struct A<'a,T>(B<T,T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-shape9": {
+    "source": "struct B<U>(U);struct A<'a,T>(B<Option<'a,T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-solo0": {
+    "source": "interface I{fn f()->i32;}fn a<T:I>()->i32{return T.f::<u8>();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-solo1": {
+    "source": "interface I{fn f()->i32;}fn a<T:I>()->i32{return T.f();}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "min-solo10": {
+    "source": "interface I{fn f()->i32;}fn a<T:I>()->i32{return T.f::<T>();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-solo2": {
+    "source": "interface I{fn f()->i32;}fn a<T:I>()->i32{return T.I.f::<u8>();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-solo3": {
+    "source": "interface I{fn f()->i32;}fn a<T:I>()->i32{return T.no::<u8>();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-solo4": {
+    "source": "interface I{fn f()->i32;}fn a<T:I>()->i32{return T.no();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-solo5": {
+    "source": "interface I{fn f()->i32;}fn a<T:I>()->i32{return T.I.f();}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "min-solo6": {
+    "source": "interface I{fn f()->i32;}fn a<T:I>()->i32{return (T).no();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-solo7": {
+    "source": "interface I{fn f()->i32;}fn a<T:I>()->i32{return T.I.f.g();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "min-solo8": {
+    "source": "interface I{fn f()->i32;}fn a<T:I>()->i32{return (T).f();}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "min-solo9": {
+    "source": "interface I{fn f()->i32;}fn a<T:I>()->i32{return T.I.no();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "live-0": {
+    "source": "fn g<T:Eq+Copy>(a:T,b:T)->bool{return T.eq(&a,&b);}fn main()->i32{if g::<i32>(1,1){return 0;}return 1;}\n",
+    "accepted": true,
+    "builtin_calls": [
+      [
+        38,
+        "T.eq",
+        40,
+        "fn(&T, &T) -> bool"
+      ]
+    ],
+    "native_exit": 0,
+    "concrete_signatures": [
+      "fn(i32, i32) -> bool"
+    ]
+  },
+  "live-1": {
+    "source": "fn g<T:Eq+Copy>(a:T,b:T)->bool{return T.Eq.eq(&a,&b);}fn main()->i32{if g::<i32>(1,1){return 0;}return 1;}\n",
+    "accepted": true,
+    "builtin_calls": [
+      [
+        38,
+        "T.Eq.eq",
+        43,
+        "fn(&T, &T) -> bool"
+      ]
+    ],
+    "native_exit": 0,
+    "concrete_signatures": [
+      "fn(i32, i32) -> bool"
+    ]
+  },
+  "live-2": {
+    "source": "fn g<T:Eq+Copy>(a:T,b:T)->bool{return a==b;}fn main()->i32{if g::<i32>(1,1){return 0;}return 1;}\n",
+    "accepted": true,
+    "native_exit": 0,
+    "concrete_signatures": [
+      "fn(i32, i32) -> bool"
+    ]
+  },
+  "live-repeat0": {
+    "source": "fn g<T:Eq+Eq+Copy>(a:T,b:T)->bool{const x:i32=true;return T.eq(&a,&b);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "live-repeat1": {
+    "source": "fn g<T:Eq+Eq+Copy>(a:T,b:T)->bool{const x:i32=true;return T.Eq.eq(&a,&b);}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "interface": "Eq",
+      "methods": [
+        "eq"
+      ]
+    }
+  },
+  "live-repeat2": {
+    "source": "fn g<T:Eq+Eq+Copy>(a:T,b:T)->bool{const x:i32=true;return a==b;}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "interface": "Eq",
+      "methods": [
+        "eq"
+      ]
+    }
+  },
+  "live-unique0": {
+    "source": "fn g<T:Eq+Copy>(a:T,b:T)->bool{const x:i32=true;return T.eq(&a,&b);}fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "live-unique1": {
+    "source": "fn g<T:Eq+Copy>(a:T,b:T)->bool{const x:i32=true;return T.Eq.eq(&a,&b);}fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "live-unique2": {
+    "source": "fn g<T:Eq+Copy>(a:T,b:T)->bool{const x:i32=true;return a==b;}fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "adj-be10": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I>()->i32{const x:i32=true;return T.I.f::<u8>();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-be11": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I>()->i32{const x:i32=true;return T.I.no::<u8>();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-be12": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I>()->i32{const x:i32=true;return T.Z.f::<u8>();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-be17": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I>()->i32{const x:i32=true;return (T).no();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-be18": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I>()->i32{const x:i32=true;return (T.I).no();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-be19": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I>()->i32{const x:i32=true;return (T).I.no();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-be29": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I>()->i32{const x:i32=true;return T.I.f.g();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-be30": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I>()->i32{const x:i32=true;return T.I.f.g.h();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-be8": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I>()->i32{const x:i32=true;return T.f::<u8>();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-be9": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I>()->i32{const x:i32=true;return T.no::<u8>();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-c17": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I+J>()->i32{return (T).no();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-c18": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I+J>()->i32{return (T.I).no();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-c19": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I+J>()->i32{return (T).I.no();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-c29": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I+J>()->i32{return T.I.f.g();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-c30": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I+J>()->i32{return T.I.f.g.h();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-ce10": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I+J>()->i32{const x:i32=true;return T.I.f::<u8>();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-ce11": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I+J>()->i32{const x:i32=true;return T.I.no::<u8>();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-ce12": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I+J>()->i32{const x:i32=true;return T.Z.f::<u8>();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-ce17": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I+J>()->i32{const x:i32=true;return (T).no();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-ce18": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I+J>()->i32{const x:i32=true;return (T.I).no();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-ce19": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I+J>()->i32{const x:i32=true;return (T).I.no();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-ce29": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I+J>()->i32{const x:i32=true;return T.I.f.g();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-ce30": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I+J>()->i32{const x:i32=true;return T.I.f.g.h();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-ce8": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I+J>()->i32{const x:i32=true;return T.f::<u8>();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-ce9": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I+J>()->i32{const x:i32=true;return T.no::<u8>();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-eq0": {
+    "source": "fn equal<T:Eq>(a:T,b:T)->bool{return T.eq(a,b);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-eq1": {
+    "source": "fn equal<T:Eq>(a:T,b:T)->bool{return T.Eq.eq(a,b);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-eq2": {
+    "source": "fn equal<T:Eq>(a:T,b:T)->bool{return a.eq(b);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-eq3": {
+    "source": "fn equal<T:Eq>(a:T,b:T)->bool{return Eq.eq::<T>(a,b);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "adj-eq4": {
+    "source": "fn equal<T:Eq>(a:T,b:T)->bool{return a==b;}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "ownership_only": true
+  },
+  "adj-g22": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);fn f<T>(x:D<B<T>,B<T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "ownership_only": true
+  },
+  "adj-g24": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);fn f<T>(x:D<B<T>,B<Option<T>>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "ownership_only": true
+  },
+  "adj-g28": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);fn f<T>(x:B<T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "ownership_only": true
+  },
+  "adj-g29": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);fn f<T>(x:Option<T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "ownership_only": true
+  },
+  "shapes-a0": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(Option<'a,T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a1": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(Option<'a>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a10": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(B<Result<'a,B<void>>,T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a11": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(D<void,Option<'a,T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a12": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(B<Option<'a,T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a13": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(B<Option<'a>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a14": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(B<Slice<'a,'a>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a15": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(B<Text<'a,'a>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a16": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(B<Slice<T,'a>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a17": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(B<Slice<'a,'a,B<void>>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a18": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(B<Missing<'a,B<void>>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a19": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(B<Text<'a,'a,B<void>>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a2": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(Result<'a,T,T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a20": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(N<B<void>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a21": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(B<N<B<void>>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a22": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(B<N<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a23": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(D<void,N<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a24": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(D<Missing,N<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a25": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(N<B<T,T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a26": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(N<T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a27": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(N<Missing>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a28": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(B<N>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "shapes-a29": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(D<void,N>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a3": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(B<'a,T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a30": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(Text<'a>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "shapes-a31": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(Slice<'a>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "shapes-a32": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(B<Text<'a>>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "shapes-a33": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(B<Slice<'a>>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "shapes-a4": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(B<'a,B<void>,T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a5": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(B<'a,B<void>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a6": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(D<'a,void,T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a7": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(D<'a,T,T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a8": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(B<Slice<'a,B<void>>,T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-a9": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);struct A<'a,T>(B<Text<'a,B<void>>,T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g0": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:Option<'a,T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g1": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:Option<'a>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g10": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:B<Result<'a,B<void>>,T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g11": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:D<void,Option<'a,T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g12": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:B<Option<'a,T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g13": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:B<Option<'a>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g14": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:B<Slice<'a,'a>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g15": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:B<Text<'a,'a>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g16": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:B<Slice<T,'a>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g17": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:B<Slice<'a,'a,B<void>>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g18": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:B<Missing<'a,B<void>>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g19": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:B<Text<'a,'a,B<void>>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g2": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:Result<'a,T,T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g20": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:N<B<void>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g21": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:B<N<B<void>>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g22": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:B<N<T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g23": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:D<void,N<T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g24": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:D<Missing,N<T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g25": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:N<B<T,T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g26": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:N<T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g27": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:N<Missing>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g28": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:B<N>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "shapes-g29": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:D<void,N>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g3": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:B<'a,T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g30": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:Text<'a>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "shapes-g31": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:Slice<'a>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "shapes-g32": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:B<Text<'a>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "shapes-g33": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:B<Slice<'a>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "shapes-g4": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:B<'a,B<void>,T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g5": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:B<'a,B<void>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g6": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:D<'a,void,T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g7": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:D<'a,T,T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g8": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:B<Slice<'a,B<void>>,T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "shapes-g9": {
+    "source": "struct B<U>(U);struct D<U,V>(U,V);struct N(u8);fn f<'a,T>(x:B<Text<'a,B<void>>,T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "eq-arity": {
+    "source": "fn g<T:Eq>(a:&T)->bool{return T.eq(a);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "eq-conflict": {
+    "source": "interface I{fn eq(x:&Self,y:&Self)->bool;}fn g<T:Eq+I>(x:T,y:T)->bool{return T.eq(&x,&y);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "eq-qualified-conflict": {
+    "source": "interface I{fn eq(x:&Self,y:&Self)->bool;}fn g<T:Eq+I>(x:T,y:T)->bool{return T.Eq.eq(&x,&y);}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "ownership_only": true
+  },
+  "lifetime-after-type": {
+    "source": "struct B<'x,T>(T);struct A<'a,T>(B<T,'a>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "lifetime-only-arity": {
+    "source": "struct B<'x>(u8);struct A<'a>(B<'a,'a>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "lifetime-only": {
+    "source": "struct B<'x>(u8);struct A<'a>(B<'a>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "lifetime-valid": {
+    "source": "struct B<'x,T>(T);struct A<'a,T>(B<'a,T>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "missing-built-in-eq": {
+    "source": "fn g<T:Copy>(a:T,b:T)->bool{return T.Eq.eq(&a,&b);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "no-concrete-eq": {
+    "source": "struct P(u8);fn g<T:Eq>()->bool{return true;}fn check()->bool{return g::<P>();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "nongeneric-nested-first": {
+    "source": "struct A<T>(N<B<void>>);struct B<U>(U);struct N(u8);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "nongeneric-plain-later": {
+    "source": "struct A<T>(D<void,N<T>>);struct D<U,V>(U,V);struct N(u8);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "qualified-eq-receiver": {
+    "source": "fn g<T:Eq>(a:&T,b:&T)->bool{return a.eq(b);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "shadow-eq-qualified": {
+    "source": "interface Eq{fn eq()->i32;}fn g<T:Eq>()->i32{return T.Eq.eq();}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "shadow-eq": {
+    "source": "interface Eq{fn eq()->i32;}fn g<T:Eq>()->i32{return T.eq();}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "builtin-ordinary-invalid-nested": {
+    "source": "struct B<U>(U);fn f(x:Option<'static,B<void>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "builtin-ordinary-lifetime": {
+    "source": "fn f(x:Option<'static,u8>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "builtin-ordinary-unknown": {
+    "source": "fn f(x:Result<'static,Missing,u8>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "nominal-invalid-nested": {
+    "source": "struct B<U>(U);fn f(x:B<'static,B<void>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "nominal-written-lifetime": {
+    "source": "struct B<U>(U);fn f(x:B<'static,u8>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "plain-invalid-written-lifetime": {
+    "source": "struct B(u8);fn f(x:B<'static>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  }
+}

@@ -1,0 +1,737 @@
+use core;
+use core.decimal;
+use core.vector as vectors;
+use lexer;
+use parser;
+
+fn named_child(s: Text, tree: &parser.Tree, parent: usize, kind: parser.Kind, name: Text) -> usize {
+    var child = first_child(s, tree, parent);
+    while child != parent {
+        if node_kind(s, tree, child) == kind && same(node_text(s, tree, name_node(s, tree, child)), name) {
+            return child;
+        }
+        child = next_child(s, tree, parent, child);
+    }
+    return parent;
+}
+
+fn base_type(state: &State, ty: usize) -> usize {
+    return match state.shape(ty) {
+        Shape.Reference(_, inner) => base_type(state, inner),
+        _ => ty,
+    };
+}
+
+fn tuple_type_at(state: &State, items: usize, index: usize) -> usize {
+    var next = items;
+    var remaining = index;
+    while next != END {
+        match state.shape(next) {
+            Shape.Pair(ty, rest) => {
+                if remaining == 0 {
+                    return ty;
+                }
+                next = rest;
+                remaining = remaining - 1;
+            },
+            _ => return END,
+        }
+    }
+    return END;
+}
+
+fn path_dot(text: Text) -> usize {
+    const bytes = core.text.bytes(text);
+    for i in 0..length(text) {
+        if bytes[i] == b'.' {
+            return i;
+        }
+    }
+    return length(text);
+}
+
+fn member(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const receiver = first_child(s, tree, node);
+    const name = node_text(s, tree, node - 1);
+    if node_kind(s, tree, receiver) == parser.Kind.Name && local_type(s, tree, receiver, &*state) == END {
+        const builtin = builtin_constructor(s, tree, receiver, node - 1);
+        if builtin != BuiltinVariant.Other {
+            return construct_builtin(s, tree, cx, node, node, builtin, expected, state);
+        }
+        const owner = find_aggregate(s, tree, node_text(s, tree, receiver));
+        if owner != tree.len() - 1 && node_kind(s, tree, owner) == parser.Kind.Enum {
+            const variant = named_child(s, tree, owner, parser.Kind.Variant, name);
+            if variant == owner {
+                return Result.Err(at_node(s, tree, node, ProblemKind.UnknownVariant));
+            }
+            if child_kind(s, tree, variant, parser.Kind.Fields) != variant {
+                return Result.Err(at_node(s, tree, node, ProblemKind.MissingVariantPayload));
+            }
+            const args = nominal_arguments(&*state, expected, owner);
+            if args == END && has_type_parameters(s, tree, owner) {
+                var issue = at_node(s, tree, node, ProblemKind.UnknownValue);
+                issue.subject = tree.node(receiver).span;
+                return Result.Err(issue);
+            }
+            try verify_type_arity(s, tree, owner, node, args, &*state);
+            const ty = try state.intern(Shape.Nominal(owner, args));
+            try state.row(RowKind.Call, node, variant, ty);
+            return Result.Ok(ty);
+        }
+    }
+    const value = try expression(s, tree, cx, receiver, END, state);
+    return project_member(s, tree, node, value, state);
+}
+
+fn project_member(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    receiver: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const selector = node_text(s, tree, node - 1);
+    const start = tree.node(node - 1).span.start;
+    var ty = receiver;
+    var offset: usize = 0;
+    while offset < length(selector) {
+        // Named paths keep a decimal-shaped selector in one syntax node.
+        const tail = fragment(selector, offset, length(selector));
+        const dot = path_dot(tail);
+        const name = fragment(tail, 0, dot);
+        ty = match state.shape(base_type(&*state, ty)) {
+            Shape.Tuple(items) => {
+                const index = match decimal.parse_usize(name) {
+                    Result.Ok(index) => index,
+                    Result.Err(_) => return Result.Err(projection_problem(s, tree, node, ProblemKind.TupleIndex)),
+                };
+                const element = tuple_type_at(&*state, items, index);
+                if element == END {
+                    return Result.Err(projection_problem(s, tree, node, ProblemKind.TupleIndex));
+                }
+                element
+            },
+            Shape.Nominal(owner, args) => {
+                const fields = child_kind(s, tree, owner, parser.Kind.Fields);
+                const field = select_field(s, tree, fields, name);
+                if field == fields {
+                    var issue = at_node(s, tree, node, ProblemKind.UnknownField);
+                    issue.subject = lexer.Span { start: start + offset, end: start + offset + dot };
+                    const base = first_child(s, tree, node);
+                    if node_kind(s, tree, base) != parser.Kind.Name && node_kind(s, tree, base) != parser.Kind.Member {
+                        issue.span = issue.subject;
+                    }
+                    return Result.Err(issue);
+                }
+                try field_type(s, tree, owner, args, field, state)
+            },
+            Shape.Bool => return Result.Err(projection_problem(s, tree, node, ProblemKind.FieldAccess)),
+            Shape.Integer(_, _) => return Result.Err(projection_problem(s, tree, node, ProblemKind.FieldAccess)),
+            Shape.Word(_) => return Result.Err(projection_problem(s, tree, node, ProblemKind.FieldAccess)),
+            Shape.Float(_) => return Result.Err(projection_problem(s, tree, node, ProblemKind.FieldAccess)),
+            _ => return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported)),
+        };
+        offset = offset + dot;
+        if offset < length(selector) {
+            offset = offset + 1;
+        }
+    }
+    return Result.Ok(ty);
+}
+
+fn projection_problem(s: Text, tree: &parser.Tree, node: usize, kind: ProblemKind) -> Problem {
+    var issue = at_node(s, tree, node, kind);
+    issue.span = initial_source_span(s, tree.node(node).diagnostic_anchor().start);
+    return issue;
+}
+
+fn select_field(s: Text, tree: &parser.Tree, fields: usize, name: Text) -> usize {
+    match decimal.parse_usize(name) {
+        Result.Ok(index) => {
+            if !core.bytes.starts_with(core.text.bytes(node_text(s, tree, fields)), b"(") {
+                return fields;
+            }
+            var field = first_child(s, tree, fields);
+            var remaining = index;
+            while field != fields && remaining > 0 {
+                field = next_child(s, tree, fields, field);
+                remaining = remaining - 1;
+            }
+            return field;
+        },
+        Result.Err(_) => return named_child(s, tree, fields, parser.Kind.Field, name),
+    }
+}
+
+fn nominal_arguments(state: &State, expected: usize, declaration: usize) -> usize {
+    return match state.shape(expected) {
+        Shape.Nominal(owner, args) => if owner == declaration {
+            args
+        } else {
+            END
+        },
+        _ => END,
+    };
+}
+
+fn field_type(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    args: usize,
+    field: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    return field_type_with(s, tree, owner, args, field, Resolution.Checked, state);
+}
+
+fn field_type_with(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    args: usize,
+    field: usize,
+    resolution: Resolution,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const mark = vectors.len::<Substitution>(&(*state).substitutions);
+    defer restore::<Substitution>(&mut (*state).substitutions, mark);
+    try bind_arguments(s, tree, owner, args, state);
+    return resolve_type_with(s, tree, owner, annotation(s, tree, field), resolution, state);
+}
+
+fn record(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const written = first_child(s, tree, node);
+    var head = written;
+    var args = END;
+    if node_kind(s, tree, head) == parser.Kind.Specialize {
+        args = try type_list(
+            s,
+            tree,
+            cx.owner,
+            child_kind(s, tree, head, parser.Kind.GenericArguments),
+            state,
+        );
+        head = first_child(s, tree, head);
+    }
+    const root = tree.len() - 1;
+    var owner = find_aggregate(s, tree, node_text(s, tree, head));
+    var target = owner;
+    if node_kind(s, tree, head) == parser.Kind.Member {
+        owner = find_aggregate(s, tree, node_text(s, tree, first_child(s, tree, head)));
+        target = named_child(s, tree, owner, parser.Kind.Variant, node_text(s, tree, head - 1));
+        if target == owner {
+            return Result.Err(at_node(
+                s,
+                tree,
+                head,
+                if owner == root {
+                    ProblemKind.Unsupported
+                } else {
+                    ProblemKind.UnknownVariant
+                },
+            ));
+        }
+        args = nominal_arguments(&*state, expected, owner);
+        if head != written || (args == END && has_type_parameters(s, tree, owner)) {
+            return Result.Err(at_node(s, tree, head, ProblemKind.UnknownType));
+        }
+    }
+    if owner == root {
+        return Result.Err(at_node(s, tree, head, ProblemKind.Unsupported));
+    }
+    const fields = child_kind(s, tree, target, parser.Kind.Fields);
+    if fields == target || !core.bytes.starts_with(core.text.bytes(node_text(s, tree, fields)), b"{") {
+        return Result.Err(at_node(
+            s,
+            tree,
+            head,
+            if owner == target {
+                ProblemKind.TupleStructConstruction
+            } else if fields == target {
+                ProblemKind.UnitVariantNamedPayload
+            } else {
+                ProblemKind.PatternShape
+            },
+        ));
+    }
+    try validate_nominal(s, tree, owner, written, head, args, state);
+    var initializer = next_child(s, tree, node, written);
+    while initializer != node {
+        const name = name_node(s, tree, initializer);
+        const field = named_child(s, tree, fields, parser.Kind.Field, node_text(s, tree, name));
+        if field == fields {
+            return Result.Err(at_node(s, tree, name, ProblemKind.UnknownField));
+        }
+        var earlier = next_child(s, tree, node, written);
+        while earlier != initializer {
+            if same(node_text(s, tree, name_node(s, tree, earlier)), node_text(s, tree, name)) {
+                return Result.Err(at_node(s, tree, name, ProblemKind.DuplicateInitializer));
+            }
+            earlier = next_child(s, tree, node, earlier);
+        }
+        const ty = try field_type(s, tree, owner, args, field, state);
+        try expression(s, tree, cx, initializer - 1, ty, state);
+        initializer = next_child(s, tree, node, initializer);
+    }
+    if child_count(s, tree, node, next_child(s, tree, node, written)) != child_count(s, tree, fields, first_child(s, tree, fields)) {
+        return Result.Err(at_node(s, tree, head, ProblemKind.MissingFields));
+    }
+    const result = try state.intern(Shape.Nominal(owner, args));
+    try state.row(RowKind.Call, node, target, result);
+    return Result.Ok(result);
+}
+
+// Bound storage and call-stack use for recursively expanding generic layouts.
+const MAX_LAYOUT_DEPTH: usize = 128;
+
+fn layout(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    at: usize,
+    path: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    return layout_with(s, tree, ty, at, path, depth, LayoutMode.Concrete, state);
+}
+
+derive(Eq) enum LayoutMode {
+    Concrete,
+    Template,
+    Bounds,
+    Lifetime,
+    Expansion,
+}
+
+fn layout_with(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    at: usize,
+    path: usize,
+    depth: usize,
+    mode: LayoutMode,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const check = begin_slice_check(state);
+    defer end_slice_check(state, check);
+    try validate_layout(s, tree, ty, at, path, depth, mode, state);
+    return finish_slice_check(&*state, check);
+}
+
+fn validate_layout(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    at: usize,
+    path: usize,
+    depth: usize,
+    mode: LayoutMode,
+    state: &mut State,
+) -> Result<void, Problem> {
+    if depth > MAX_LAYOUT_DEPTH {
+        return Result.Err(at_node(s, tree, at, ProblemKind.Unsupported));
+    }
+    match state.shape(ty) {
+        Shape.UnresolvedType(name, args, problem) => {
+            if deferred_slice(problem) {
+                if args != END {
+                    const element = tuple_type_at(&*state, args, 0);
+                    try layout_with(
+                        s,
+                        tree,
+                        element,
+                        layout_argument(s, tree, at, 0),
+                        path,
+                        depth + 1,
+                        mode,
+                        state,
+                    );
+                    if mode != LayoutMode.Bounds {
+                        try require_storable(s, tree, name, &*state, element);
+                    }
+                }
+                if mode != LayoutMode.Bounds {
+                    note_slice_deferral(state, at_node(s, tree, name, problem));
+                }
+            } else {
+                if mode != LayoutMode.Bounds {
+                    return Result.Err(at_node(s, tree, name, problem));
+                }
+                try layout_arguments(s, tree, at, args, path, depth, mode, state);
+            }
+        },
+        Shape.Nominal(owner, args) => {
+            var prior = path;
+            while prior != END {
+                match state.shape(prior) {
+                    Shape.Pair(ancestor, next) => {
+                        if ancestor == ty {
+                            if mode == LayoutMode.Bounds {
+                                return Result.Ok();
+                            }
+                            return Result.Err(at_node(s, tree, first_child(s, tree, at), ProblemKind.Recursive));
+                        }
+                        prior = next;
+                    },
+                    _ => break,
+                }
+            }
+            // A sibling's deferral cannot make this nominal proof incomplete.
+            // Track this layout separately and restore the earlier reason on exit.
+            const earlier = pending_slice(&*state);
+            (*state).slice_validation = SliceValidation.Active(Option.None());
+            defer {
+                match earlier {
+                    Option.Some(issue) => (*state).slice_validation = SliceValidation.Active(Option.Some(issue)),
+                    Option.None => {
+                    },
+                }
+            }
+            // Resolve written arguments on the enclosing path before entering the instance.
+            const written = first_child(s, tree, at);
+            const named = same(node_text(s, tree, written), node_text(s, tree, name_node(s, tree, owner)));
+            const applied = named && node_kind(s, tree, at) == parser.Kind.TypeApplied;
+            if mode != LayoutMode.Bounds && applied {
+                try verify_nominal_arity(s, tree, owner, at, args, NominalArity.Ordinary, &*state);
+            }
+            if applied {
+                try layout_arguments(s, tree, at, args, path, depth, mode, state);
+            }
+            if mode == LayoutMode.Bounds {
+                if child_kind(s, tree, owner, parser.Kind.Generics) == owner {
+                    return Result.Ok();
+                }
+                if named && (applied || node_kind(s, tree, at) == parser.Kind.TypeName) {
+                    try verify_nominal_arity(s, tree, owner, at, args, NominalArity.Bounds, &*state);
+                }
+                if args == END {
+                    return Result.Ok();
+                }
+                if applied {
+                    try validate_nominal_arguments(
+                        s,
+                        tree,
+                        owner,
+                        at,
+                        first_child(s, tree, at),
+                        args,
+                        ArgumentLayout.Check(path, depth + 1),
+                        state,
+                    );
+                }
+            }
+            const key = match mode {
+                LayoutMode.Template => Shape.TemplateLayout(ty),
+                LayoutMode.Bounds => Shape.CheckedBounds(ty),
+                LayoutMode.Lifetime => Shape.LifetimeLayout(ty),
+                LayoutMode.Concrete => Shape.Nominal(owner, args),
+                LayoutMode.Expansion => Shape.ExpansionLayout(ty, depth),
+            };
+            // Expansion also proves each field's lookup under file visibility.
+            // Keep its proof separate, including its remaining depth budget.
+            const count = vectors.len::<Shape>(&(*state).finite_layouts);
+            var index: usize = 0;
+            while index < count {
+                if *vectors.get::<Shape>(&(*state).finite_layouts, index) == key {
+                    return Result.Ok();
+                }
+                index = index + 1;
+            }
+            // A template validates its written field types independently. Its
+            // nominal instance enters the path if a field actually applies it.
+            const next = if mode == LayoutMode.Template {
+                path
+            } else {
+                try state.intern(Shape.Pair(ty, path))
+            };
+            if node_kind(s, tree, owner) == parser.Kind.Struct {
+                try layout_fields(s, tree, owner, owner, args, at, next, depth + 1, mode, state);
+            } else {
+                if mode != LayoutMode.Template && mode != LayoutMode.Bounds && child_kind(s, tree, owner, parser.Kind.Variant) == owner {
+                    return Result.Err(at_node(s, tree, name_node(s, tree, owner), ProblemKind.EmptyEnum));
+                }
+                var variant = first_child(s, tree, owner);
+                while variant != owner {
+                    if node_kind(s, tree, variant) == parser.Kind.Variant {
+                        try layout_fields(s, tree, owner, variant, args, at, next, depth + 1, mode, state);
+                    }
+                    variant = next_child(s, tree, owner, variant);
+                }
+            }
+            match pending_slice(&*state) {
+                Option.None => try push::<Shape>(&mut (*state).finite_layouts, key),
+                Option.Some(_) => {
+                },
+            }
+        },
+        Shape.Reference(_, value) => {
+            const target = if node_kind(s, tree, at) == parser.Kind.TypeReference {
+                at - 1
+            } else {
+                at
+            };
+            try layout_with(s, tree, value, target, path, depth + 1, mode, state);
+            if mode != LayoutMode.Bounds {
+                try require_storable(s, tree, at, &*state, value);
+            }
+        },
+        Shape.Optional(value) => {
+            try layout_with(s, tree, value, layout_argument(s, tree, at, 0), path, depth + 1, mode, state);
+            if value == VOID && mode != LayoutMode.Bounds {
+                try typed_storage(s, tree, at, &*state, value);
+            }
+        },
+        Shape.Result(ok, err) => {
+            try layout_with(s, tree, ok, layout_argument(s, tree, at, 0), path, depth + 1, mode, state);
+            try layout_with(s, tree, err, layout_argument(s, tree, at, 1), path, depth + 1, mode, state);
+        },
+        Shape.Array(element, _) => {
+            try layout_with(s, tree, element, first_child(s, tree, at), path, depth + 1, mode, state);
+            if mode != LayoutMode.Bounds {
+                try typed_storage(s, tree, at, &*state, element);
+            }
+        },
+        Shape.Tuple(items) => {
+            try layout_with(s, tree, items, at, path, depth + 1, mode, state);
+            if mode != LayoutMode.Bounds {
+                try require_storable_elements(s, tree, at, &*state, items);
+            }
+        },
+        Shape.Pair(_, _) => {
+            var items = ty;
+            var element_site = first_child(s, tree, at);
+            while items != END {
+                match state.shape(items) {
+                    Shape.Pair(element, rest) => {
+                        const site = if node_kind(s, tree, at) == parser.Kind.TypeTuple && element_site != at {
+                            element_site
+                        } else {
+                            at
+                        };
+                        try layout_with(s, tree, element, site, path, depth + 1, mode, state);
+                        element_site = next_child(s, tree, at, element_site);
+                        items = rest;
+                    },
+                    _ => break,
+                }
+            }
+        },
+        _ => {
+        },
+    }
+    return Result.Ok();
+}
+
+fn layout_arguments(
+    s: Text,
+    tree: &parser.Tree,
+    at: usize,
+    args: usize,
+    path: usize,
+    depth: usize,
+    mode: LayoutMode,
+    state: &mut State,
+) -> Result<void, Problem> {
+    var rest = args;
+    var index: usize = 0;
+    while rest != END {
+        match state.shape(rest) {
+            Shape.Pair(ty, next) => {
+                try layout_with(s, tree, ty, layout_argument(s, tree, at, index), path, depth + 1, mode, state);
+                rest = next;
+                index = index + 1;
+            },
+            _ => break,
+        }
+    }
+    return Result.Ok();
+}
+
+fn tuple_payload(s: Text, tree: &parser.Tree, target: usize, fields: usize) -> bool {
+    return node_kind(s, tree, target) == parser.Kind.Variant && core.bytes.starts_with(core.text.bytes(node_text(s, tree, fields)), b"(");
+}
+
+fn layout_fields(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    target: usize,
+    args: usize,
+    instance: usize,
+    path: usize,
+    depth: usize,
+    mode: LayoutMode,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const fields = child_kind(s, tree, target, parser.Kind.Fields);
+    if fields == target {
+        return Result.Ok();
+    }
+    const variant_tuple = tuple_payload(s, tree, target, fields);
+    if variant_tuple && first_child(s, tree, fields) == fields && mode != LayoutMode.Template && mode != LayoutMode.Bounds {
+        return Result.Err(at_node(s, tree, name_node(s, tree, target), ProblemKind.EmptyTupleVariant));
+    }
+    // Resolve nested constraints before checking an applied type's storage.
+    const field_mode = if mode == LayoutMode.Template {
+        LayoutMode.Concrete
+    } else {
+        mode
+    };
+    var field = first_child(s, tree, fields);
+    while field != fields {
+        const node = annotation(s, tree, field);
+        if mode == LayoutMode.Template {
+            try validate_field_lifetimes(s, tree, node, child_kind(s, tree, owner, parser.Kind.Generics));
+        }
+        const resolution = match mode {
+            LayoutMode.Template => Resolution.TemplateShape,
+            LayoutMode.Bounds => Resolution.TemplateShape,
+            LayoutMode.Expansion => Resolution.Expansion(path, depth),
+            LayoutMode.Concrete => Resolution.Shape,
+            LayoutMode.Lifetime => Resolution.Shape,
+        };
+        const ty = match field_type_with(s, tree, owner, args, field, resolution, state) {
+            Result.Ok(value) => value,
+            Result.Err(issue) => {
+                if mode == LayoutMode.Lifetime && issue.kind == ProblemKind.Unsupported && imported_lifetime_field(s, tree, node) {
+                    field = next_child(s, tree, fields, field);
+                    continue;
+                }
+                return Result.Err(issue);
+            },
+        };
+        const site = layout_field_origin(s, tree, owner, node, instance);
+        if mode == LayoutMode.Template {
+            try layout_with(s, tree, ty, site, path, depth, LayoutMode.Bounds, state);
+        }
+        if mode != LayoutMode.Expansion {
+            try layout_with(s, tree, ty, site, path, depth, field_mode, state);
+        }
+        if mode != LayoutMode.Template && mode != LayoutMode.Bounds {
+            if variant_tuple {
+                if ty == VOID {
+                    return Result.Err(at_node(s, tree, name_node(s, tree, target), ProblemKind.UnsizedField));
+                }
+            } else {
+                try require_storable(s, tree, node, &*state, ty);
+            }
+        }
+        field = next_child(s, tree, fields, field);
+    }
+    return Result.Ok();
+}
+
+// Abstract aggregates rewrite each field only after its written lifetime names
+// have been resolved in the declaration's scope.
+fn validate_field_lifetimes(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    generics: usize,
+) -> Result<void, Problem> {
+    const kind = node_kind(s, tree, node);
+    if kind == parser.Kind.Name || kind == parser.Kind.TypeName {
+        const name = node_text(s, tree, node);
+        if core.bytes.starts_with(core.text.bytes(name), b"'") && !same(name, "'static") {
+            if named_child(s, tree, generics, parser.Kind.LifetimeParameter, name) == generics {
+                var issue = at_node(s, tree, node, ProblemKind.UndeclaredLifetime);
+                issue.span.end = issue.span.start + 1;
+                return Result.Err(issue);
+            }
+            return Result.Ok();
+        }
+    }
+    var child = first_child(s, tree, node);
+    while child != node {
+        try validate_field_lifetimes(s, tree, child, generics);
+        child = next_child(s, tree, node, child);
+    }
+    return Result.Ok();
+}
+
+// Lifetime substitution cannot change an imported nominal field's storage.
+// Package type checking supplies its layout.
+fn imported_lifetime_field(s: Text, tree: &parser.Tree, node: usize) -> bool {
+    const kind = node_kind(s, tree, node);
+    if kind != parser.Kind.TypeName && kind != parser.Kind.TypeApplied {
+        return false;
+    }
+    const name = node_text(s, tree, first_child(s, tree, node));
+    const dot = path_dot(name);
+    if dot == length(name) || !has_import(s, tree, fragment(name, 0, dot)) {
+        return false;
+    }
+    const arguments = child_kind(s, tree, node, parser.Kind.GenericArguments);
+    var argument = first_child(s, tree, arguments);
+    while arguments != node && argument != arguments {
+        if !core.bytes.starts_with(core.text.bytes(node_text(s, tree, argument)), b"'") {
+            return false;
+        }
+        argument = next_child(s, tree, arguments, argument);
+    }
+    return true;
+}
+
+fn layout_argument(s: Text, tree: &parser.Tree, at: usize, index: usize) -> usize {
+    const arguments = child_kind(s, tree, at, parser.Kind.GenericArguments);
+    if arguments == at {
+        return at;
+    }
+    const name = node_text(s, tree, first_child(s, tree, at));
+    var arg = if builtin_sum_name(s, tree, name) {
+        first_child(s, tree, arguments)
+    } else {
+        first_type_argument(s, tree, arguments)
+    };
+    var position: usize = 0;
+    while arg != arguments {
+        if position == index {
+            return first_child(s, tree, arg);
+        }
+        position = position + 1;
+        arg = next_child(s, tree, arguments, arg);
+    }
+    return at;
+}
+
+fn layout_field_origin(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    field: usize,
+    instance: usize,
+) -> usize {
+    if node_kind(s, tree, instance) != parser.Kind.TypeApplied || node_kind(s, tree, field) != parser.Kind.TypeName {
+        return field;
+    }
+    const params = child_kind(s, tree, owner, parser.Kind.Generics);
+    var param = first_child(s, tree, params);
+    var index: usize = 0;
+    while params != owner && param != params {
+        if node_kind(s, tree, param) == parser.Kind.TypeParameter {
+            if same(node_text(s, tree, name_node(s, tree, param)), node_text(s, tree, field)) {
+                return layout_argument(s, tree, instance, index);
+            }
+            index = index + 1;
+        }
+        param = next_child(s, tree, params, param);
+    }
+    return field;
+}

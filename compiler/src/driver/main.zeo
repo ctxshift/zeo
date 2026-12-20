@@ -1,3 +1,4 @@
+use checker;
 use core;
 use core.bytes;
 use core.decimal;
@@ -7,7 +8,7 @@ use source;
 use std.console;
 use std.process;
 
-const HELP: Text = "Zeo compiler development driver\nusage: zeo-dev source FILE.zeo [--diagnostic-format=json]\n       zeo-dev lex FILE.zeo [--diagnostic-format=json]\n       zeo-dev parse FILE.zeo [--diagnostic-format=json]\n       zeo-dev resolve package.toml [--target NAME] [--mode build|test|law] [--locked] [--package-cache DIR] [--diagnostic-format=json]\n       zeo-dev diagnostic FILE.zeo START END [--diagnostic-format=json]\n       zeo-dev check FILE.zeo [--diagnostic-format=json]\nSTART and END are zero-based UTF-8 byte offsets in a half-open span.\ncheck loads the source and stops at the unimplemented frontend.\n";
+const HELP: Text = "Zeo compiler development driver\nusage: zeo-dev source FILE.zeo [--diagnostic-format=json]\n       zeo-dev lex FILE.zeo [--diagnostic-format=json]\n       zeo-dev parse FILE.zeo [--diagnostic-format=json]\n       zeo-dev resolve package.toml [--target NAME] [--mode build|test|law] [--locked] [--package-cache DIR] [--diagnostic-format=json]\n       zeo-dev diagnostic FILE.zeo START END [--diagnostic-format=json]\n       zeo-dev check FILE.zeo [--diagnostic-format=json]\n       zeo-dev types FILE.zeo [--partial] [--diagnostic-format=json]\nSTART and END are zero-based UTF-8 byte offsets in a half-open span.\n";
 
 // Bound UTF-8 arguments read through the pinned Std process adapter.
 const ARGUMENT_CAPACITY: usize = 4096;
@@ -18,6 +19,7 @@ enum Stage {
     Lex,
     Parse,
     Check,
+    Types,
 }
 
 enum Exit { Success, Failure }
@@ -139,6 +141,8 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         Stage.Diagnostic
     } else if equals(command, "check") {
         Stage.Check
+    } else if equals(command, "types") {
+        Stage.Types
     } else {
         return error(heap, "command is unsupported in the development driver (see --help)", format);
     };
@@ -148,9 +152,26 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         Stage.Lex => 3,
         Stage.Parse => 3,
         Stage.Check => 3,
+        Stage.Types => if argc == 4 {
+            4
+        } else {
+            3
+        },
     };
     if argc != expected {
         return error(heap, "wrong number of arguments for command (see --help)", format);
+    }
+
+    var partial = false;
+    if argc == 4 {
+        const flag = match argument(3, &mut scratch) {
+            Result.Ok(value) => value,
+            Result.Err(problem) => return error(heap, argument_message(problem), format),
+        };
+        if !equals(flag, "--partial") {
+            return error(heap, "expected --partial", format);
+        }
+        partial = true;
     }
 
     var path_buffer = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
@@ -192,7 +213,17 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         },
         Stage.Lex => lex_source(heap, input, format),
         Stage.Parse => parse_source(heap, input, format),
-        Stage.Check => error(heap, "compiler frontend is unsupported in this stage", format),
+        Stage.Check => check_source(heap, input, format, checker.Mode.Check),
+        Stage.Types => check_source(
+            heap,
+            input,
+            format,
+            if partial {
+                checker.Mode.Inventory
+            } else {
+                checker.Mode.Types
+            },
+        ),
         Stage.Diagnostic => render_span(heap, input, &mut scratch, format),
     };
 }

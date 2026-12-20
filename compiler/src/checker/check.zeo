@@ -1,0 +1,2238 @@
+use core;
+use core.fmt as formatting;
+use core.string_builder as strings;
+use core.vector as vectors;
+use lexer;
+use diagnostic;
+use resolver;
+use source;
+use parser;
+use std.console;
+
+pub derive(Eq) enum Mode {
+    Check,
+    Types,
+    Inventory,
+}
+
+const MAX_CHECK_DIAGNOSTICS: usize = 20;
+
+pub fn check(
+    input: source.View,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    mode: Mode,
+    format: diagnostic.Format,
+) -> Result<bool, Problem> {
+    var state = try state(heap);
+    defer release(move state);
+    var buffer = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move buffer);
+    var message = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move message);
+    var batch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move batch);
+    var failures: usize = 0;
+    var first_unsupported: Option<Problem> = Option.None();
+    const s = input.text();
+    const root = tree.len() - 1;
+    match constant_conflict(s, tree, root) {
+        Option.Some(issue) => {
+            try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+            try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+            return Result.Ok(false);
+        },
+        Option.None => {
+        },
+    }
+    if requires_generic_expansion(s, tree) {
+        match expansion_callable_conflict(s, tree, root) {
+            Option.Some(issue) => {
+                try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+                try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+                return Result.Ok(false);
+            },
+            Option.None => {
+            },
+        }
+    }
+    var declaration_node = first_child(s, tree, root);
+    while declaration_node != root && failures < MAX_CHECK_DIAGNOSTICS {
+        match duplicate_callable(s, tree, root, declaration_node) {
+            Option.Some(issue) => {
+                try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, failures);
+                failures = failures + 1;
+            },
+            Option.None => {
+            },
+        }
+        declaration_node = next_child(s, tree, root, declaration_node);
+    }
+    if failures != 0 {
+        try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+        return Result.Ok(false);
+    }
+    match interface_expansion_problem(s, tree, root, &mut state) {
+        Option.Some(issue) => {
+            try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+            try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+            return Result.Ok(false);
+        },
+        Option.None => {
+        },
+    }
+    match default_rewrite_problem(s, tree, root, &mut state) {
+        Option.Some(issue) => {
+            try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+            try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+            return Result.Ok(false);
+        },
+        Option.None => {
+        },
+    }
+    match template_aggregate_problem(s, tree, root, &mut state) {
+        Option.Some(issue) => {
+            try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+            try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+            return Result.Ok(false);
+        },
+        Option.None => {
+        },
+    }
+    if has_template_method_collisions(s, tree, root) {
+        match template_rewrite_problem(s, tree, root, &mut state) {
+            Option.Some(issue) => try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0),
+            Option.None => try report_template_collisions(input, tree, heap, format, &mut state, &mut message, &mut batch),
+        }
+        try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+        return Result.Ok(false);
+    }
+    match generic_rewrite_problem(s, tree, root, &mut state) {
+        Option.Some(issue) => {
+            try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+            try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+            return Result.Ok(false);
+        },
+        Option.None => {
+        },
+    }
+    match declaration_problem(s, tree, root, &mut state) {
+        Option.Some(issue) => {
+            try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+            try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+            return Result.Ok(false);
+        },
+        Option.None => {
+        },
+    }
+    failures = try signature_diagnostics(input, tree, heap, format, &mut state, &mut message, &mut batch);
+    if failures != 0 {
+        try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+        return Result.Ok(false);
+    }
+    const rows = vectors.len::<Row>(&state.rows);
+    failures = try report_expansion_bodies(input, tree, heap, mode, format, &mut state, &mut message, &mut batch);
+    restore::<Row>(&mut state.rows, rows);
+    if failures != 0 {
+        try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+        return Result.Ok(false);
+    }
+    var node = first_child(s, tree, root);
+    while node != root && failures < MAX_CHECK_DIAGNOSTICS {
+        if shadowed_aggregate(s, tree, node) {
+            if mode != Mode.Check {
+                try disposition(s, tree, node, "shadowed", &mut buffer);
+            }
+            node = next_child(s, tree, root, node);
+            continue;
+        }
+        const scope = vectors.len::<Row>(&state.rows);
+        match declaration(s, tree, node, &mut state) {
+            Result.Ok => {
+                if mode != Mode.Check {
+                    const status = if node_kind(s, tree, node) == parser.Kind.Import {
+                        "discovered"
+                    } else {
+                        "checked"
+                    };
+                    try disposition(s, tree, node, status, &mut buffer);
+                }
+            },
+            Result.Err(problem) => {
+                restore::<Row>(&mut state.rows, scope);
+                if !unsupported(problem.kind) {
+                    try report_issue(input, tree, heap, format, &state, problem, &mut message, &mut batch, failures);
+                    failures = failures + 1;
+                    if problem.kind == ProblemKind.Recursive || problem.kind == ProblemKind.DuplicateType || problem.kind == ProblemKind.AggregateStorage {
+                        break;
+                    }
+                } else if mode == Mode.Inventory {
+                    try disposition(s, tree, node, "unsupported", &mut buffer);
+                } else {
+                    match first_unsupported {
+                        Option.None => first_unsupported = Option.Some(problem),
+                        Option.Some(_) => {
+                        },
+                    }
+                }
+            },
+        }
+        node = next_child(s, tree, root, node);
+    }
+    if failures == 0 {
+        match first_unsupported {
+            Option.Some(issue) => {
+                try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+                failures = 1;
+            },
+            Option.None => {
+            },
+        }
+    }
+    if failures != 0 {
+        try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+        return Result.Ok(false);
+    }
+    if mode != Mode.Check {
+        for index in 0..vectors.len::<Row>(&state.rows) {
+            try write_row(s, tree, &state, *vectors.get::<Row>(&state.rows, index), &mut buffer);
+        }
+    }
+    return Result.Ok(true);
+}
+
+// Abstract implementations and templates are checked before rewriting any
+// concrete bodies. The reporting pass retains their typed receiver sites
+// until all concrete expansions have been visited.
+fn report_expansion_bodies(
+    input: source.View,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    mode: Mode,
+    format: diagnostic.Format,
+    state: &mut State,
+    message: &mut strings.StringBuilder,
+    batch: &mut strings.StringBuilder,
+) -> Result<usize, Problem> {
+    const s = input.text();
+    const root = tree.len() - 1;
+    var count: usize = 0;
+    for pass in 0..2 {
+        var node = first_child(s, tree, root);
+        while node != root && count < MAX_CHECK_DIAGNOSTICS {
+            const kind = node_kind(s, tree, node);
+            if (pass == 0 && kind == parser.Kind.Interface) || (pass == 1 && kind == parser.Kind.Function && has_type_parameters(s, tree, node)) {
+                const mark = vectors.len::<Row>(&(*state).rows);
+                const checked = declaration(s, tree, node, state);
+                match checked {
+                    Result.Err(_) => restore::<Row>(&mut (*state).rows, mark),
+                    Result.Ok => {
+                    },
+                }
+                count = try report_signature_result(input, tree, heap, format, &*state, message, batch, checked, count);
+            }
+            node = next_child(s, tree, root, node);
+        }
+    }
+    if count != 0 {
+        return Result.Ok(count);
+    }
+    const expands = requires_generic_expansion(s, tree);
+    if expands {
+        match report_concrete_bodies(input, tree, heap, format, ExpansionWalk.Rewrite, state, message, batch) {
+            Result.Err(issue) => return report_signature_result(input, tree, heap, format, &*state, message, batch, Result.Err(issue), 0),
+            Result.Ok(_) => {
+            },
+        }
+    }
+    match try entry_problem(s, tree, mode, state) {
+        Option.Some(issue) => return report_signature_result(input, tree, heap, format, &*state, message, batch, Result.Err(issue), 0),
+        Option.None => {
+        },
+    }
+    if expands {
+        return report_concrete_bodies(input, tree, heap, format, ExpansionWalk.Check, state, message, batch);
+    }
+    return Result.Ok(0);
+}
+
+fn entry_problem(
+    s: Text,
+    tree: &parser.Tree,
+    mode: Mode,
+    state: &mut State,
+) -> Result<Option<Problem>, Problem> {
+    const root = tree.len() - 1;
+    const main = named_child(s, tree, root, parser.Kind.Function, "main");
+    if main == root || has_type_parameters(s, tree, main) {
+        if mode == Mode.Check {
+            var issue = at_node(s, tree, root, ProblemKind.MissingEntry);
+            issue.span = lexer.Span { start: 0, end: initial_span_end(s) };
+            return Result.Ok(Option.Some(issue));
+        }
+        return Result.Ok(Option.None());
+    }
+    const params = child_kind(s, tree, main, parser.Kind.Parameters);
+    const returns = try resolve_annotation(s, tree, main, annotation(s, tree, main), state);
+    const integer = try default_integer(state);
+    if first_child(s, tree, params) != params || returns != integer {
+        return Result.Ok(Option.Some(at_node(s, tree, name_node(s, tree, main), ProblemKind.MainSignature)));
+    }
+    return Result.Ok(Option.None());
+}
+
+derive(Eq) enum ExpansionWalk {
+    Rewrite,
+    Check,
+}
+
+fn report_concrete_bodies(
+    input: source.View,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    format: diagnostic.Format,
+    phase: ExpansionWalk,
+    state: &mut State,
+    message: &mut strings.StringBuilder,
+    batch: &mut strings.StringBuilder,
+) -> Result<usize, Problem> {
+    const s = input.text();
+    const root = tree.len() - 1;
+    var count: usize = 0;
+    var instances = EqInstances { seen: END, bodies: END, count: 0 };
+    for pass in 0..2 {
+        var node = first_child(s, tree, root);
+        while node != root && count < MAX_CHECK_DIAGNOSTICS {
+            const kind = node_kind(s, tree, node);
+            if pass == 0 && kind == parser.Kind.Function && !has_type_parameters(s, tree, node) {
+                count = try report_expanded_function(
+                    input,
+                    tree,
+                    heap,
+                    format,
+                    node,
+                    node,
+                    phase,
+                    &mut instances,
+                    state,
+                    message,
+                    batch,
+                    count,
+                );
+            } else if pass == 1 && kind == parser.Kind.Implementation && child_kind(s, tree, node, parser.Kind.Generics) == node {
+                count = try report_expanded_implementation(
+                    input,
+                    tree,
+                    heap,
+                    format,
+                    node,
+                    phase,
+                    &mut instances,
+                    state,
+                    message,
+                    batch,
+                    count,
+                );
+            }
+            node = next_child(s, tree, root, node);
+        }
+    }
+    return Result.Ok(count);
+}
+
+fn report_expanded_implementation(
+    input: source.View,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    format: diagnostic.Format,
+    implementation: usize,
+    phase: ExpansionWalk,
+    instances: &mut EqInstances,
+    state: &mut State,
+    message: &mut strings.StringBuilder,
+    batch: &mut strings.StringBuilder,
+    failures: usize,
+) -> Result<usize, Problem> {
+    const s = input.text();
+    const root = tree.len() - 1;
+    const contract = implementation_contract(s, tree, implementation);
+    if contract == root && annotation(s, tree, implementation) != implementation_type(s, tree, implementation) {
+        return Result.Ok(failures);
+    }
+    const scope = vectors.len::<Substitution>(&(*state).substitutions);
+    defer restore::<Substitution>(&mut (*state).substitutions, scope);
+    if contract != root {
+        const ty = match self_type(s, tree, implementation, state) {
+            Result.Ok(value) => value,
+            Result.Err(issue) => {
+                if unsupported(issue.kind) {
+                    return Result.Ok(failures);
+                }
+                return Result.Err(issue);
+            },
+        };
+        try push::<Substitution>(&mut (*state).substitutions, Substitution { parameter: contract, ty });
+    }
+    const container = if contract == root {
+        implementation
+    } else {
+        contract
+    };
+    var count = failures;
+    var requirement = first_child(s, tree, container);
+    while requirement != container && count < MAX_CHECK_DIAGNOSTICS {
+        if node_kind(s, tree, requirement) == parser.Kind.Function {
+            const body = if contract == root {
+                requirement
+            } else {
+                implementation_method(s, tree, implementation, requirement)
+            };
+            if body != implementation {
+                count = try report_expanded_function(
+                    input,
+                    tree,
+                    heap,
+                    format,
+                    body,
+                    implementation,
+                    phase,
+                    instances,
+                    state,
+                    message,
+                    batch,
+                    count,
+                );
+            }
+        }
+        requirement = next_child(s, tree, container, requirement);
+    }
+    return Result.Ok(count);
+}
+
+fn report_expanded_function(
+    input: source.View,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    format: diagnostic.Format,
+    function: usize,
+    container: usize,
+    phase: ExpansionWalk,
+    instances: &mut EqInstances,
+    state: &mut State,
+    message: &mut strings.StringBuilder,
+    batch: &mut strings.StringBuilder,
+    failures: usize,
+) -> Result<usize, Problem> {
+    const s = input.text();
+    var count = failures;
+    (*instances).bodies = END;
+    if requires_generic_expansion(s, tree) {
+        try discover_eq_instances(s, tree, function, function, instances, state);
+    }
+    if phase == ExpansionWalk.Rewrite {
+        return Result.Ok(count);
+    }
+    var pending = try ordered_eq_instances((*instances).bodies, state);
+    while pending != END && count < MAX_CHECK_DIAGNOSTICS {
+        match eq_frame(&*state, pending) {
+            Option.Some(frame) => {
+                match frame.key {
+                    Obligation.EqInstance(instance, _) => {
+                        count = try report_expanded_receiver(input, tree, heap, format, instance, state, message, batch, count);
+                    },
+                    Obligation.Copy(_) => {
+                    },
+                    Obligation.Interface(_, _) => {
+                    },
+                    Obligation.ConcreteEqDemand(_, _) => {
+                    },
+                    Obligation.DeriveOwnership(_) => {
+                    },
+                }
+                pending = frame.parent;
+            },
+            Option.None => return Result.Ok(count),
+        }
+    }
+    if count >= MAX_CHECK_DIAGNOSTICS {
+        return Result.Ok(count);
+    }
+    if node_kind(s, tree, method_container(s, tree, function)) == parser.Kind.Interface {
+        return report_expanded_receiver(input, tree, heap, format, function, state, message, batch, count);
+    }
+    const rows = vectors.len::<Row>(&(*state).rows);
+    defer restore::<Row>(&mut (*state).rows, rows);
+    const checked = if container == function {
+        function_with(s, tree, function, FunctionPhase.Complete, state)
+    } else {
+        method_member(s, tree, container, function, FunctionPhase.Complete, state)
+    };
+    return report_signature_result(input, tree, heap, format, &*state, message, batch, checked, count);
+}
+
+fn report_expanded_receiver(
+    input: source.View,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    format: diagnostic.Format,
+    function: usize,
+    state: &mut State,
+    message: &mut strings.StringBuilder,
+    batch: &mut strings.StringBuilder,
+    count: usize,
+) -> Result<usize, Problem> {
+    const checked: Result<void,
+    Problem> = match try expanded_eq_problem(input.text(), tree, function, state) {
+        Option.Some(issue) => Result.Err(issue),
+        Option.None => Result.Ok(),
+    };
+    return report_signature_result(input, tree, heap, format, &*state, message, batch, checked, count);
+}
+
+fn has_template_method_collisions(s: Text, tree: &parser.Tree, root: usize) -> bool {
+    var node = first_child(s, tree, root);
+    while node != root {
+        if next_method_collision(s, tree, node, END) != node {
+            return true;
+        }
+        node = next_child(s, tree, root, node);
+    }
+    return false;
+}
+
+fn rewrite_template(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    kind: parser.Kind,
+    state: &mut State,
+) -> Result<void, Problem> {
+    return match kind {
+        parser.Kind.Function => function_with(s, tree, node, FunctionPhase.TemplateRewrite, state),
+        parser.Kind.Implementation => methods(s, tree, node, state),
+        _ => Result.Ok(),
+    };
+}
+
+// The abstract environment must resolve before any generated signatures
+// are validated, including those from earlier templates.
+fn template_rewrite_problem(
+    s: Text,
+    tree: &parser.Tree,
+    root: usize,
+    state: &mut State,
+) -> Option<Problem> {
+    const kinds: [parser.Kind; 2] = [parser.Kind.Implementation, parser.Kind.Function];
+    for index in 0..2 {
+        const kind = kinds[index];
+        var node = first_child(s, tree, root);
+        while node != root {
+            if node_kind(s, tree, node) == kind && child_kind(s, tree, node, parser.Kind.Generics) != node {
+                match rewrite_template(s, tree, node, kind, state) {
+                    Result.Err(issue) => {
+                        if same(issue.kind.code(), "E0001") {
+                            return Option.Some(issue);
+                        }
+                    },
+                    Result.Ok => {
+                    },
+                }
+            }
+            node = next_child(s, tree, root, node);
+        }
+    }
+    return Option.None();
+}
+
+fn report_template_collisions(
+    input: source.View,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    format: diagnostic.Format,
+    state: &mut State,
+    message: &mut strings.StringBuilder,
+    batch: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    const s = input.text();
+    const root = tree.len() - 1;
+    const kinds: [parser.Kind; 4] = [
+        parser.Kind.Struct,
+        parser.Kind.Enum,
+        parser.Kind.Implementation,
+        parser.Kind.Function,
+    ];
+    var output: usize = 0;
+    for index in 0..4 {
+        const kind = kinds[index];
+        var node = first_child(s, tree, root);
+        while node != root {
+            if node_kind(s, tree, node) == kind && child_kind(s, tree, node, parser.Kind.Generics) != node {
+                var bound = next_method_collision(s, tree, node, END);
+                while bound != node {
+                    const contract = try resolve_interface(s, tree, bound);
+                    var issue = at_node(s, tree, bound, ProblemKind.DuplicateBoundMethod);
+                    issue.actual = contract;
+                    if contract == root {
+                        issue.span = lexer.Span { start: 0, end: initial_span_end(s) };
+                        issue.related = Option.Some(Related { span: issue.span, label: RelatedLabel.FirstDeclaration });
+                        try report_issue(input, tree, heap, format, &*state, issue, message, batch, output);
+                        output = output + 1;
+                        if output == MAX_CHECK_DIAGNOSTICS {
+                            return Result.Ok();
+                        }
+                    } else {
+                        var method = first_child(s, tree, contract);
+                        while method != contract {
+                            if node_kind(s, tree, method) == parser.Kind.Function {
+                                const name = name_node(s, tree, method);
+                                var duplicate = related(issue, tree, name, RelatedLabel.FirstDeclaration);
+                                duplicate.span = tree.node(name).span;
+                                try report_issue(input, tree, heap, format, &*state, duplicate, message, batch, output);
+                                output = output + 1;
+                                if output == MAX_CHECK_DIAGNOSTICS {
+                                    return Result.Ok();
+                                }
+                            }
+                            method = next_child(s, tree, contract, method);
+                        }
+                    }
+                    bound = next_method_collision(s, tree, node, bound);
+                }
+                match rewrite_template(s, tree, node, kind, state) {
+                    Result.Err(issue) => {
+                        if !unsupported(issue.kind) {
+                            try report_issue(input, tree, heap, format, &*state, issue, message, batch, output);
+                            output = output + 1;
+                            if output == MAX_CHECK_DIAGNOSTICS {
+                                return Result.Ok();
+                            }
+                        }
+                    },
+                    Result.Ok => {
+                    },
+                }
+            }
+            node = next_child(s, tree, root, node);
+        }
+    }
+    return Result.Ok();
+}
+
+fn report_issue(
+    input: source.View,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    format: diagnostic.Format,
+    state: &State,
+    issue: Problem,
+    message: &mut strings.StringBuilder,
+    batch: &mut strings.StringBuilder,
+    index: usize,
+) -> Result<void, Problem> {
+    strings.clear(&mut *message);
+    try describe(input.text(), tree, state, issue, &mut *message);
+    const detail = match strings.view(&*message) {
+        Result.Ok(value) => if length(value) == 0 {
+            issue.kind.message()
+        } else {
+            value
+        },
+        Result.Err(_) => issue.kind.message(),
+    };
+    const where_at = match source.span(input, issue.span.start, issue.span.end) {
+        Result.Ok(value) => source.location(value),
+        Result.Err(_) => return Result.Err(issue),
+    };
+    const secondary = match issue.related {
+        Option.Some(item) => match source.span(input, item.span.start, item.span.end) {
+            Result.Ok(span) => Option.Some(diagnostic.Related {
+                location: source.location(span),
+                label: related_text(item.label),
+            }),
+            Result.Err(_) => Option.None(),
+        },
+        Option.None => Option.None(),
+    };
+    var hint = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move hint);
+    const replacement = if issue.kind == ProblemKind.UnknownCall {
+        function_suggestion(input.text(), tree, issue.subject)
+    } else {
+        match issue.replacement {
+            Option.Some(span) => fragment(input.text(), span.start, span.end),
+            Option.None => "",
+        }
+    };
+    if length(replacement) != 0 {
+        try add(&mut hint, "If you meant '");
+        try add(&mut hint, replacement);
+        try add(&mut hint, "', replace '");
+        try add(&mut hint, fragment(input.text(), issue.subject.start, issue.subject.end));
+        try add(&mut hint, "' with '");
+        try add(&mut hint, replacement);
+        try add(&mut hint, "'.");
+    }
+    const note = if issue.kind == ProblemKind.UnknownCall && length(replacement) == 0 {
+        "Check the spelling and ensure the function is declared and visible in this scope."
+    } else if (issue.kind == ProblemKind.UnknownValue || issue.kind == ProblemKind.UnknownPlace) && length(replacement) == 0 {
+        "Check the spelling and ensure the binding is declared and visible in this scope."
+    } else if issue.kind == ProblemKind.Immutable {
+        "If this value is intended to change, declare a mutable local with var; parameters cannot be reassigned."
+    } else {
+        ""
+    };
+    const suggestion = if length(replacement) == 0 {
+        diagnostic.Suggestion.None
+    } else {
+        diagnostic.Suggestion.Replace
+    };
+    const help = match strings.view(&hint) {
+        Result.Ok(value) => value,
+        Result.Err(_) => "",
+    };
+    try diagnostic.check_report(
+        heap,
+        input,
+        diagnostic.CheckError {
+            location: where_at,
+            code: issue.kind.code(),
+            message: detail,
+            secondary,
+            note,
+            limit_reached: index + 1 == MAX_CHECK_DIAGNOSTICS,
+            suggestion,
+            replacement,
+            hint: help,
+        },
+        format,
+        batch,
+        index,
+    ).map_err(report_failure);
+    return Result.Ok();
+}
+
+fn type_arity_message(
+    s: Text,
+    issue: Problem,
+    message: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    try quoted(s, issue.subject, "type '", "' expects ", message);
+    try number(message, issue.expected);
+    if issue.kind == ProblemKind.NominalLifetimeArity || issue.kind == ProblemKind.AbstractLifetimeArity {
+        return add(message, " lifetime arguments");
+    }
+    return add(message, " type arguments");
+}
+
+fn duplicate_function_message(
+    s: Text,
+    issue: Problem,
+    message: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    try add(message, "duplicate function '");
+    if issue.kind == ProblemKind.DuplicateStaticInitializer || issue.kind == ProblemKind.ExpansionDuplicateStatic {
+        try add(message, "$static_");
+    }
+    try add(message, fragment(s, issue.span.start, issue.span.end));
+    if issue.kind == ProblemKind.ExpansionDuplicateFunction || issue.kind == ProblemKind.ExpansionDuplicateStatic {
+        return add(
+            message,
+            "'; one signature per name is allowed in each scope; use distinct names or interface methods",
+        );
+    }
+    return add(message, "'; each scope permits one declaration with this name");
+}
+
+fn report_failure(_: diagnostic.RenderError) -> Problem {
+    return storage(AllocError.OutOfMemory);
+}
+
+fn unsupported(kind: ProblemKind) -> bool {
+    return match kind {
+        ProblemKind.Unsupported => true,
+        ProblemKind.DeferredSlice => true,
+        ProblemKind.DeferredMutableSlice => true,
+        _ => false,
+    };
+}
+
+fn constant_conflict(s: Text, tree: &parser.Tree, root: usize) -> Option<Problem> {
+    var node = first_child(s, tree, root);
+    while node != root {
+        if node_kind(s, tree, node) == parser.Kind.Constant {
+            const name = name_node(s, tree, node);
+            const spelling = node_text(s, tree, name);
+            if next_named(s, tree, root, node, parser.Kind.Constant) != root || named_child(s, tree, root, parser.Kind.Static, spelling) != root || named_child(s, tree, root, parser.Kind.Function, spelling) != root {
+                return Option.Some(at_node(s, tree, name, ProblemKind.DuplicateGlobal));
+            }
+        }
+        node = next_child(s, tree, root, node);
+    }
+    return Option.None();
+}
+
+fn expansion_callable_conflict(s: Text, tree: &parser.Tree, root: usize) -> Option<Problem> {
+    var node = first_child(s, tree, root);
+    while node != root {
+        match duplicate_callable(s, tree, root, node) {
+            Option.Some(problem) => {
+                var issue = problem;
+                issue.kind = if node_kind(s, tree, node) == parser.Kind.Static {
+                    ProblemKind.ExpansionDuplicateStatic
+                } else {
+                    ProblemKind.ExpansionDuplicateFunction
+                };
+                issue.related = Option.None();
+                return Option.Some(issue);
+            },
+            Option.None => {
+            },
+        }
+        node = next_child(s, tree, root, node);
+    }
+    return Option.None();
+}
+
+fn duplicate_callable(s: Text, tree: &parser.Tree, root: usize, node: usize) -> Option<Problem> {
+    const kind = node_kind(s, tree, node);
+    if kind != parser.Kind.Function && kind != parser.Kind.Static {
+        return Option.None();
+    }
+    const name = name_node(s, tree, node);
+    const spelling = node_text(s, tree, name);
+    var previous = root;
+    var prior = first_child(s, tree, root);
+    while prior != node {
+        if node_kind(s, tree, prior) == kind && same(node_text(s, tree, name_node(s, tree, prior)), spelling) {
+            previous = prior;
+        }
+        prior = next_child(s, tree, root, prior);
+    }
+    if previous == root {
+        return Option.None();
+    }
+    const duplicate = if kind == parser.Kind.Static {
+        ProblemKind.DuplicateStaticInitializer
+    } else {
+        ProblemKind.DuplicateFunction
+    };
+    return Option.Some(related(
+        at_node(s, tree, name, duplicate),
+        tree,
+        name_node(s, tree, previous),
+        RelatedLabel.FirstDeclaration,
+    ));
+}
+
+fn declaration(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Result<void, Problem> {
+    return match node_kind(s, tree, node) {
+        parser.Kind.Function => function(s, tree, node, state),
+        parser.Kind.Struct => checked_aggregate(s, tree, node, state),
+        parser.Kind.Enum => checked_aggregate(s, tree, node, state),
+        parser.Kind.Constant => global(s, tree, node, state),
+        parser.Kind.Static => global(s, tree, node, state),
+        parser.Kind.Interface => {
+            try unique_member(
+                s,
+                tree,
+                tree.len() - 1,
+                node,
+                parser.Kind.Interface,
+                ProblemKind.DuplicateInterface,
+            );
+            methods(s, tree, node, state)
+        },
+        parser.Kind.Implementation => methods(s, tree, node, state),
+        parser.Kind.Import => {
+            const path = node_text(s, tree, first_child(s, tree, node));
+            if same(path, "core") || same(path, "std") {
+                return Result.Ok();
+            }
+            Result.Err(at_node(s, tree, node, ProblemKind.Unsupported))
+        },
+        _ => Result.Err(at_node(s, tree, node, ProblemKind.Unsupported)),
+    };
+}
+
+// Expansion appends concrete implementation methods, then interface
+// requirements, after the source's free functions.
+fn signature_diagnostics(
+    input: source.View,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    format: diagnostic.Format,
+    state: &mut State,
+    message: &mut strings.StringBuilder,
+    batch: &mut strings.StringBuilder,
+) -> Result<usize, Problem> {
+    const s = input.text();
+    const root = tree.len() - 1;
+    var count: usize = 0;
+    var node = first_child(s, tree, root);
+    while node != root && count < MAX_CHECK_DIAGNOSTICS {
+        if node_kind(s, tree, node) == parser.Kind.Function {
+            const scope = vectors.len::<Row>(&(*state).rows);
+            const result = function_with(s, tree, node, FunctionPhase.Signature, state);
+            restore::<Row>(&mut (*state).rows, scope);
+            count = try report_signature_result(input, tree, heap, format, &*state, message, batch, result, count);
+        }
+        node = next_child(s, tree, root, node);
+    }
+    for phase in 0..2 {
+        const kind = if phase == 0 {
+            parser.Kind.Implementation
+        } else {
+            parser.Kind.Interface
+        };
+        node = first_child(s, tree, root);
+        while node != root && count < MAX_CHECK_DIAGNOSTICS {
+            if node_kind(s, tree, node) == kind {
+                match methods_header(s, tree, node, state) {
+                    Result.Ok => {
+                        // Each abstract interface adds its requirements first,
+                        // followed by the signatures of its default methods.
+                        const passes: usize = if kind == parser.Kind.Interface {
+                            2
+                        } else {
+                            1
+                        };
+                        var pass: usize = 0;
+                        while pass < passes && count < MAX_CHECK_DIAGNOSTICS {
+                            var member = first_child(s, tree, node);
+                            while member != node && count < MAX_CHECK_DIAGNOSTICS {
+                                if pass == 0 || child_kind(s, tree, member, parser.Kind.Block) != member {
+                                    const scope = vectors.len::<Row>(&(*state).rows);
+                                    const result = method_member(s, tree, node, member, FunctionPhase.Signature, state);
+                                    restore::<Row>(&mut (*state).rows, scope);
+                                    count = try report_signature_result(input, tree, heap, format, &*state, message, batch, result, count);
+                                }
+                                member = next_child(s, tree, node, member);
+                            }
+                            pass = pass + 1;
+                        }
+                    },
+                    Result.Err(problem) => {
+                        count = try report_signature_result(input, tree, heap, format, &*state, message, batch, Result.Err(problem), count);
+                    },
+                }
+            }
+            node = next_child(s, tree, root, node);
+        }
+    }
+    return Result.Ok(count);
+}
+
+fn report_signature_result(
+    input: source.View,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    format: diagnostic.Format,
+    state: &State,
+    message: &mut strings.StringBuilder,
+    batch: &mut strings.StringBuilder,
+    result: Result<void,
+    Problem>,
+    index: usize,
+) -> Result<usize, Problem> {
+    match result {
+        Result.Err(issue) => {
+            if !unsupported(issue.kind) {
+                try report_issue(input, tree, heap, format, state, issue, message, batch, index);
+                return Result.Ok(index + 1);
+            }
+        },
+        Result.Ok => {
+        },
+    }
+    return Result.Ok(index);
+}
+
+fn global(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Result<void, Problem> {
+    const root = tree.len() - 1;
+    const name = name_node(s, tree, node);
+    if node_kind(s, tree, node) == parser.Kind.Static && named_child(s, tree, root, parser.Kind.Function, node_text(s, tree, name)) != root {
+        return Result.Err(at_node(s, tree, name, ProblemKind.DuplicateStatic));
+    }
+    const annotated = annotation(s, tree, node);
+    const expected = if annotated == node {
+        END
+    } else {
+        try resolve_type(s, tree, node, annotated, state)
+    };
+    const cx = Context { owner: node, returns: VOID, in_loop: false };
+    if node - 1 == annotated || node - 1 == name_node(s, tree, node) {
+        return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
+    }
+    const ty = match expression(s, tree, cx, node - 1, expected, state) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => {
+            var issue = problem;
+            match problem.kind {
+                ProblemKind.Width => {
+                    if node_kind(s, tree, node) == parser.Kind.Constant {
+                        issue.kind = ProblemKind.ConstantWidth;
+                    }
+                },
+                _ => {
+                },
+            }
+            if issue.kind == ProblemKind.Mismatch && node_kind(s, tree, node) == parser.Kind.Static && annotated != node && !has_related(issue) {
+                return Result.Err(related(issue, tree, annotated, RelatedLabel.ReturnType));
+            }
+            return Result.Err(issue);
+        },
+    };
+    return state.row(RowKind.Local, name_node(s, tree, node), node, ty);
+}
+
+fn function(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Result<void, Problem> {
+    return function_with(s, tree, node, FunctionPhase.Complete, state);
+}
+
+derive(Eq) enum FunctionPhase {
+    Complete,
+    TemplateRewrite,
+    Signature,
+}
+
+fn function_with(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    phase: FunctionPhase,
+    state: &mut State,
+) -> Result<void, Problem> {
+    if foreign_function(s, tree, node) {
+        return Result.Err(at_node(s, tree, name_node(s, tree, node), ProblemKind.Unsupported));
+    }
+    try validate_bounds(s, tree, node);
+    const body = child_kind(s, tree, node, parser.Kind.Block);
+    if has_type_parameters(s, tree, node) {
+        try validate_signature_rewrite(s, tree, node, state);
+        if phase != FunctionPhase.Signature && body != node {
+            try validate_generic_rewrites(s, tree, node, body, state);
+        }
+    }
+    const scope = vectors.len::<Binding>(&(*state).locals);
+    defer restore::<Binding>(&mut (*state).locals, scope);
+    const enclosing = (*state).scope;
+    (*state).scope = scope;
+    defer {
+        (*state).scope = enclosing;
+    }
+    const returns = try function_signature(s, tree, node, phase, state);
+    if phase == FunctionPhase.Signature {
+        return Result.Ok();
+    }
+    try state.row(RowKind.Return, name_node(s, tree, node), node, returns);
+    if body != node {
+        const checked = check_block(
+            s,
+            tree,
+            Context { owner: node, returns, in_loop: false },
+            body,
+            returns,
+            returns,
+            state,
+        );
+        if phase == FunctionPhase.TemplateRewrite {
+            // Rewrite diagnostics precede method collisions. Ordinary body
+            // diagnostics come after the generated signatures are validated.
+            match checked {
+                Result.Err(issue) => {
+                    if same(issue.kind.code(), "E0001") {
+                        return Result.Err(issue);
+                    }
+                },
+                Result.Ok(_) => {
+                },
+            }
+            return Result.Ok();
+        }
+        const result = try checked;
+        if result == VOID && returns != VOID {
+            var issue = at_node(s, tree, name_node(s, tree, node), ProblemKind.MissingReturn);
+            issue.expected = returns;
+            return Result.Err(issue);
+        }
+    } else if method_container(s, tree, node) == node {
+        return Result.Err(at_node(s, tree, name_node(s, tree, node), ProblemKind.Unsupported));
+    }
+    return Result.Ok();
+}
+
+fn function_signature(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    phase: FunctionPhase,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const check = begin_slice_check(state);
+    defer end_slice_check(state, check);
+    const params = child_kind(s, tree, node, parser.Kind.Parameters);
+    var param = first_child(s, tree, params);
+    var reversed = END;
+    while param != params {
+        const source = annotation(s, tree, param);
+        const ty = try resolve_annotation(s, tree, node, source, state);
+        if ty == VOID {
+            return Result.Err(at_node(s, tree, source, ProblemKind.VoidParameter));
+        }
+        if phase != FunctionPhase.Signature {
+            reversed = try state.intern(Shape.Pair(ty, reversed));
+        }
+        param = next_child(s, tree, params, param);
+    }
+    const returns = try resolve_annotation(s, tree, node, annotation(s, tree, node), state);
+    if phase != FunctionPhase.Signature {
+        const types = try reverse_type_list(s, tree, params, reversed, state);
+        try bind_parameters(s, tree, node, params, types, state);
+    }
+    try finish_slice_check(&*state, check);
+    return Result.Ok(returns);
+}
+
+fn bind_parameters(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    params: usize,
+    types: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    var param = first_child(s, tree, params);
+    var remaining = types;
+    while param != params {
+        const name = name_node(s, tree, param);
+        const pair: (usize, usize) = match state.shape(remaining) {
+            Shape.Pair(ty, tail) => (ty, tail),
+            _ => return Result.Err(at_node(s, tree, param, ProblemKind.Unsupported)),
+        };
+        const ty = pair.0;
+        try bind_local(
+            s,
+            tree,
+            state,
+            Binding {
+                name,
+                type_source: annotation(s, tree, param),
+                ty,
+                mutable: false,
+            },
+        );
+        try state.row(RowKind.Parameter, name, node, ty);
+        remaining = pair.1;
+        param = next_child(s, tree, params, param);
+    }
+    return Result.Ok();
+}
+
+// Validate template field types before concrete uses can produce secondary errors.
+fn template_aggregate_problem(
+    s: Text,
+    tree: &parser.Tree,
+    root: usize,
+    state: &mut State,
+) -> Option<Problem> {
+    for index in 0..2 {
+        const kind = if index == 0 {
+            parser.Kind.Struct
+        } else {
+            parser.Kind.Enum
+        };
+        var node = first_child(s, tree, root);
+        while node != root {
+            if node_kind(s, tree, node) == kind && child_kind(s, tree, node, parser.Kind.Generics) != node {
+                match duplicate_abstract_type(s, tree, root, node, kind) {
+                    Option.Some(issue) => return Option.Some(issue),
+                    Option.None => {
+                    },
+                }
+                match template_aggregate_layout(s, tree, node, state) {
+                    Result.Ok(_) => {
+                    },
+                    Result.Err(issue) => {
+                        if !unsupported(issue.kind) {
+                            return Option.Some(issue);
+                        }
+                    },
+                }
+            }
+            node = next_child(s, tree, root, node);
+        }
+    }
+    return Option.None();
+}
+
+fn duplicate_abstract_type(
+    s: Text,
+    tree: &parser.Tree,
+    root: usize,
+    node: usize,
+    kind: parser.Kind,
+) -> Option<Problem> {
+    const name = node_text(s, tree, name_node(s, tree, node));
+    const generics = child_kind(s, tree, node, parser.Kind.Generics);
+    var parameter = first_child(s, tree, generics);
+    while parameter != generics {
+        if node_kind(s, tree, parameter) == parser.Kind.TypeParameter {
+            const site = name_node(s, tree, parameter);
+            var prior = named_child(s, tree, root, kind, name);
+            while prior != root && prior != node {
+                const earlier = child_kind(s, tree, prior, parser.Kind.Generics);
+                if earlier != prior && named_child(s, tree, earlier, parser.Kind.TypeParameter, node_text(s, tree, site)) != earlier {
+                    var issue = at_node(s, tree, site, ProblemKind.DuplicateAbstractType);
+                    issue.actual = node;
+                    return Option.Some(issue);
+                }
+                prior = next_named(s, tree, root, prior, kind);
+            }
+        }
+        parameter = next_child(s, tree, generics, parameter);
+    }
+    return Option.None();
+}
+
+fn template_aggregate_layout(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const ty = try aggregate_layout(s, tree, node, state);
+    if node_kind(s, tree, node) == parser.Kind.Enum && (derives(s, tree, node, "Eq") || derives(s, tree, node, "Ord")) {
+        try layout(s, tree, ty, name_node(s, tree, node), END, 0, state).map_err(aggregate_storage_problem);
+    }
+    try validate_derived_eq(s, tree, node, state);
+    return Result.Ok(ty);
+}
+
+fn validate_derived_eq(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const marker = derive_name(s, tree, node, "Eq");
+    if marker == node {
+        return Result.Ok();
+    }
+    for field in tree.node(node).first..node {
+        if node_kind(s, tree, field) == parser.Kind.Field {
+            const shape = try resolve_type_shape(s, tree, node, annotation(s, tree, field), state);
+            if !try derive_eq_field(s, tree, node, shape, state) {
+                return Result.Err(at_node(s, tree, marker, ProblemKind.BuiltinEqualityBound));
+            }
+        }
+    }
+    return Result.Ok();
+}
+
+fn enum_payload(s: Text, tree: &parser.Tree, node: usize) -> bool {
+    if node_kind(s, tree, node) != parser.Kind.Enum {
+        return false;
+    }
+    var variant = first_child(s, tree, node);
+    while variant != node {
+        if node_kind(s, tree, variant) == parser.Kind.Variant && child_kind(s, tree, variant, parser.Kind.Fields) != variant {
+            return true;
+        }
+        variant = next_child(s, tree, node, variant);
+    }
+    return false;
+}
+
+fn eq_parameter_copies(s: Text, tree: &parser.Tree, derived: usize, parameter: usize) -> bool {
+    if has_bound(s, tree, parameter, "Copy") {
+        return true;
+    }
+    // Generated Eq implementations for payload enums require Copy on all
+    // their parameters, independent of whether each parameter owns a field.
+    const generics = child_kind(s, tree, derived, parser.Kind.Generics);
+    return generics != derived && parameter >= tree.node(generics).first && parameter < generics && enum_payload(s, tree, derived);
+}
+
+// Seed record derives do not infer Copy. An abstract non-Copy parameter is
+// owning, and the synthesized Option method requires a non-owning payload.
+fn derive_eq_field(
+    s: Text,
+    tree: &parser.Tree,
+    derived: usize,
+    field: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    return match state.shape(field) {
+        Shape.Optional(value) => {
+            if try derive_payload_owns(s, tree, derived, value, state) {
+                return Result.Ok(false);
+            }
+            derive_eq_field(s, tree, derived, value, state)
+        },
+        Shape.Tuple(values) => derive_eq_field(s, tree, derived, values, state),
+        Shape.Array(value, _) => derive_eq_field(s, tree, derived, value, state),
+        Shape.Pair(first, rest) => {
+            if !try derive_eq_field(s, tree, derived, first, state) {
+                return Result.Ok(false);
+            }
+            derive_eq_field(s, tree, derived, rest, state)
+        },
+        Shape.Nominal(owner, arguments) => {
+            if derives(s, tree, owner, "Eq") {
+                if enum_payload(s, tree, owner) && !try copyable_with(s, tree, arguments, 0, derived, state) {
+                    return Result.Ok(false);
+                }
+                return derive_eq_field(s, tree, derived, arguments, state);
+            }
+            if try has_manual_eq(s, tree, field, state) {
+                return Result.Err(at_node(s, tree, derive_name(s, tree, derived, "Eq"), ProblemKind.Unsupported));
+            }
+            Result.Ok(false)
+        },
+        Shape.Result(_, _) => Result.Ok(false),
+        Shape.End => Result.Ok(true),
+        Shape.Void => Result.Ok(true),
+        Shape.Never => Result.Ok(true),
+        Shape.Bool => Result.Ok(true),
+        Shape.Integer(_, _) => Result.Ok(true),
+        Shape.Word(_) => Result.Ok(true),
+        Shape.Float(_) => Result.Ok(true),
+        Shape.Text => Result.Ok(true),
+        Shape.TextError => Result.Ok(true),
+        Shape.Slice => Result.Ok(true),
+        Shape.SliceMut => Result.Ok(true),
+        Shape.Variable(_) => Result.Ok(true),
+        Shape.UnresolvedType(_, _, _) => Result.Ok(true),
+        Shape.Reference(_, _) => Result.Ok(true),
+        Shape.Function(_, _) => Result.Ok(true),
+        Shape.ObligationFrame(_, _) => Result.Ok(true),
+        Shape.TemplateLayout(_) => Result.Ok(true),
+        Shape.CheckedBounds(_) => Result.Ok(true),
+        Shape.LifetimeLayout(_) => Result.Ok(true),
+        Shape.ExpansionLayout(_, _) => Result.Ok(true),
+    };
+}
+
+fn derive_payload_owns(
+    s: Text,
+    tree: &parser.Tree,
+    derived: usize,
+    ty: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    return match state.shape(ty) {
+        Shape.Variable(parameter) => Result.Ok(!eq_parameter_copies(s, tree, derived, parameter)),
+        Shape.Nominal(owner, arguments) => {
+            const key = Obligation.DeriveOwnership(ty);
+            if try obligation_active(&*state, key, s, tree, owner) {
+                return Result.Ok(false);
+            }
+            const parent = (*state).active_obligations;
+            const frame = try state.intern(Shape.ObligationFrame(key, parent));
+            (*state).active_obligations = frame;
+            defer {
+                (*state).active_obligations = parent;
+            }
+            if node_kind(s, tree, owner) == parser.Kind.Struct {
+                if declaration_keyword(node_text(s, tree, owner), "resource") {
+                    return Result.Ok(true);
+                }
+                return derive_fields_own(s, tree, derived, owner, arguments, owner, state);
+            }
+            var variant = first_child(s, tree, owner);
+            while variant != owner {
+                if node_kind(s, tree, variant) == parser.Kind.Variant && try derive_fields_own(s, tree, derived, owner, arguments, variant, state) {
+                    return Result.Ok(true);
+                }
+                variant = next_child(s, tree, owner, variant);
+            }
+            Result.Ok(false)
+        },
+        Shape.Tuple(items) => derive_payload_owns(s, tree, derived, items, state),
+        Shape.Array(item, count) => {
+            if count == 0 {
+                return Result.Ok(false);
+            }
+            derive_payload_owns(s, tree, derived, item, state)
+        },
+        Shape.Optional(item) => derive_payload_owns(s, tree, derived, item, state),
+        Shape.Pair(first, rest) => derive_payload_pair_owns(s, tree, derived, first, rest, state),
+        Shape.Result(first, rest) => derive_payload_pair_owns(s, tree, derived, first, rest, state),
+        Shape.End => Result.Ok(false),
+        Shape.Void => Result.Ok(false),
+        Shape.Never => Result.Ok(false),
+        Shape.Bool => Result.Ok(false),
+        Shape.Integer(_, _) => Result.Ok(false),
+        Shape.Word(_) => Result.Ok(false),
+        Shape.Float(_) => Result.Ok(false),
+        Shape.Text => Result.Ok(false),
+        Shape.TextError => Result.Ok(false),
+        Shape.Slice => Result.Ok(false),
+        Shape.SliceMut => Result.Ok(false),
+        Shape.UnresolvedType(_, _, _) => Result.Ok(false),
+        Shape.Reference(_, _) => Result.Ok(false),
+        Shape.Function(_, _) => Result.Ok(false),
+        Shape.ObligationFrame(_, _) => Result.Ok(false),
+        Shape.TemplateLayout(_) => Result.Ok(false),
+        Shape.CheckedBounds(_) => Result.Ok(false),
+        Shape.LifetimeLayout(_) => Result.Ok(false),
+        Shape.ExpansionLayout(_, _) => Result.Ok(false),
+    };
+}
+
+fn derive_payload_pair_owns(
+    s: Text,
+    tree: &parser.Tree,
+    derived: usize,
+    first: usize,
+    second: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    if try derive_payload_owns(s, tree, derived, first, state) {
+        return Result.Ok(true);
+    }
+    return derive_payload_owns(s, tree, derived, second, state);
+}
+
+fn derive_fields_own(
+    s: Text,
+    tree: &parser.Tree,
+    derived: usize,
+    owner: usize,
+    arguments: usize,
+    container: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    const fields = child_kind(s, tree, container, parser.Kind.Fields);
+    if fields == container {
+        return Result.Ok(false);
+    }
+    var field = first_child(s, tree, fields);
+    while field != fields {
+        const shape = try field_type_with(s, tree, owner, arguments, field, Resolution.Shape, state);
+        if try derive_payload_owns(s, tree, derived, shape, state) {
+            return Result.Ok(true);
+        }
+        field = next_child(s, tree, fields, field);
+    }
+    return Result.Ok(false);
+}
+
+fn aggregate_layout(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    try validate_bounds(s, tree, node);
+    const generic = child_kind(s, tree, node, parser.Kind.Generics);
+    var arguments = END;
+    if generic != node {
+        var boundary = generic;
+        while boundary > tree.node(generic).first {
+            const param = boundary - 1;
+            if node_kind(s, tree, param) == parser.Kind.ValueParameter {
+                return Result.Err(at_node(s, tree, param, ProblemKind.Unsupported));
+            }
+            if node_kind(s, tree, param) == parser.Kind.TypeParameter {
+                const ty = try state.intern(Shape.Variable(param));
+                arguments = try state.intern(Shape.Pair(ty, arguments));
+            }
+            boundary = tree.node(param).first;
+        }
+    }
+    const ty = try state.intern(Shape.Nominal(node, arguments));
+    const site = name_node(s, tree, node);
+    const mode = if generic == node {
+        LayoutMode.Expansion
+    } else {
+        LayoutMode.Template
+    };
+    const checked = layout_with(s, tree, ty, site, END, 0, mode, state);
+    match checked {
+        Result.Err(issue) => {
+            if mode == LayoutMode.Template && issue.kind == ProblemKind.Recursive {
+                // A written application can resolve this declaration as a
+                // concrete instance. Check storage preceding the cycle in
+                // that instance, retaining the field-use span for the cycle.
+                const preferred = match layout(s, tree, ty, site, END, 0, state) {
+                    Result.Err(prior) => if prior.kind == ProblemKind.UnsizedField {
+                        prior
+                    } else {
+                        issue
+                    },
+                    Result.Ok => issue,
+                };
+                return Result.Err(aggregate_storage_problem(preferred));
+            }
+            return Result.Err(aggregate_storage_problem(issue));
+        },
+        Result.Ok => {
+        },
+    }
+    return Result.Ok(ty);
+}
+
+fn aggregate(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Result<void, Problem> {
+    const ty = try aggregate_layout(s, tree, node, state);
+    try validate_derived_eq(s, tree, node, state);
+    const arguments = nominal_arguments(&*state, ty, node);
+    if node_kind(s, tree, node) == parser.Kind.Struct {
+        try field_rows(s, tree, node, node, arguments, state);
+    } else {
+        var variant = first_child(s, tree, node);
+        while variant != node {
+            if node_kind(s, tree, variant) == parser.Kind.Variant {
+                try unique_member(s, tree, node, variant, parser.Kind.Variant, ProblemKind.DuplicateVariant);
+                try state.row(RowKind.Variant, name_node(s, tree, variant), node, ty);
+                try field_rows(s, tree, node, variant, arguments, state);
+            }
+            variant = next_child(s, tree, node, variant);
+        }
+    }
+    return Result.Ok();
+}
+
+fn field_rows(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    target: usize,
+    arguments: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const fields = child_kind(s, tree, target, parser.Kind.Fields);
+    if fields == target {
+        return Result.Ok();
+    }
+    var field = first_child(s, tree, fields);
+    while field != fields {
+        if name_node(s, tree, field) != field {
+            try unique_member(s, tree, fields, field, parser.Kind.Field, ProblemKind.DuplicateField);
+        }
+        const resolution = if arguments == END {
+            Resolution.Checked
+        } else {
+            Resolution.Shape
+        };
+        const ty = match field_type_with(s, tree, owner, arguments, field, resolution, state) {
+            Result.Ok(value) => value,
+            Result.Err(issue) => return Result.Err(aggregate_storage_problem(issue)),
+        };
+        const name = name_node(s, tree, field);
+        try state.row(RowKind.Field, name, target, ty);
+        field = next_child(s, tree, fields, field);
+    }
+    return Result.Ok();
+}
+
+fn aggregate_storage_problem(problem: Problem) -> Problem {
+    var issue = problem;
+    if issue.kind == ProblemKind.UnsizedField {
+        issue.kind = ProblemKind.AggregateStorage;
+    } else if issue.kind == ProblemKind.EmptyTupleVariant {
+        issue.kind = ProblemKind.EmptyTupleVariantLayout;
+    } else if issue.kind == ProblemKind.UnknownType {
+        issue.kind = ProblemKind.UnknownSpecializationType;
+    } else if issue.kind == ProblemKind.LifetimeArity {
+        issue.kind = ProblemKind.SpecializationLifetimeArity;
+    } else if issue.kind == ProblemKind.SliceArity {
+        issue.kind = ProblemKind.SpecializationSliceArity;
+    } else if issue.kind == ProblemKind.NominalTypeArity {
+        issue.kind = ProblemKind.TypeArity;
+    } else if issue.kind == ProblemKind.NominalLifetimeArity {
+        issue.kind = ProblemKind.AbstractLifetimeArity;
+    }
+    return issue;
+}
+
+fn disposition(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    status: Text,
+    buffer: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    strings.clear(&mut *buffer);
+    try add(buffer, status);
+    try add(buffer, "\t");
+    try add(buffer, node_kind(s, tree, node).label());
+    try add(buffer, "\t");
+    try number(buffer, tree.node(node).span.start);
+    return write(&*buffer);
+}
+
+fn write_row(
+    s: Text,
+    tree: &parser.Tree,
+    state: &State,
+    row: Row,
+    buffer: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    strings.clear(&mut *buffer);
+    const name = match row.kind {
+        RowKind.Parameter => "parameter",
+        RowKind.Return => "return",
+        RowKind.Local => "local",
+        RowKind.Call => "call",
+        RowKind.Signature => "signature",
+        RowKind.BuiltinSignature => "builtin_signature",
+        RowKind.Field => "field",
+        RowKind.Variant => "variant",
+    };
+    try add(buffer, name);
+    try add(buffer, "\t");
+    try number(buffer, tree.node(row.node).span.start);
+    try add(buffer, "\t");
+    const target = if row.kind == RowKind.BuiltinSignature || (row.kind == RowKind.Call && node_kind(s, tree, row.target) == parser.Kind.Member) {
+        row.target
+    } else {
+        name_node(s, tree, row.target)
+    };
+    try add(buffer, node_text(s, tree, target));
+    try add(buffer, "\t");
+    try number(buffer, tree.node(target).span.start);
+    try add(buffer, "\t");
+    try render_type(s, tree, state, row.ty, TypeText.Inventory, buffer);
+    return write(&*buffer);
+}
+
+fn add(buffer: &mut strings.StringBuilder, text: Text) -> Result<void, Problem> {
+    return strings.append(buffer, text).map_err(storage);
+}
+
+fn number(buffer: &mut strings.StringBuilder, value: usize) -> Result<void, Problem> {
+    return strings.append_usize(buffer, value).map_err(format_error);
+}
+
+fn format_error(_: formatting.FormatError) -> Problem {
+    return storage(AllocError.OutOfMemory);
+}
+
+fn write(buffer: &strings.StringBuilder) -> Result<void, Problem> {
+    const text = match strings.view(buffer) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(storage(AllocError.OutOfMemory)),
+    };
+    return match console.println(text) {
+        Result.Ok => Result.Ok(),
+        Result.Err(_) => Result.Err(storage(AllocError.OutOfMemory)),
+    };
+}
+
+derive(Eq) enum TypeText { Inventory, Diagnostic }
+
+fn render_type(
+    s: Text,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    form: TypeText,
+    buffer: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    return match state.shape(ty) {
+        Shape.Void => add(buffer, "void"),
+        Shape.Never => add(buffer, "never"),
+        Shape.Bool => add(buffer, "bool"),
+        Shape.Integer(signed, bits) => {
+            try add(buffer, if signed {
+                "i"
+            } else {
+                "u"
+            });
+            number(buffer, core.num.assert_exact(usize, bits))
+        },
+        Shape.Word(signed) => add(buffer, if signed {
+            "isize"
+        } else {
+            "usize"
+        }),
+        Shape.Float(bits) => {
+            try add(buffer, "f");
+            number(buffer, core.num.assert_exact(usize, bits))
+        },
+        Shape.Text => add(buffer, "Text"),
+        Shape.TextError => add(buffer, "TextError"),
+        Shape.Slice => add(buffer, "Slice"),
+        Shape.SliceMut => add(buffer, "SliceMut"),
+        Shape.Variable(param) => add(buffer, node_text(s, tree, name_node(s, tree, param))),
+        Shape.Nominal(declaration, args) => {
+            if form == TypeText.Diagnostic {
+                try add(buffer, "::");
+                return add(buffer, node_text(s, tree, name_node(s, tree, declaration)));
+            }
+            try add(buffer, node_text(s, tree, name_node(s, tree, declaration)));
+            if args != END {
+                try add(buffer, "<");
+                try render_list(s, tree, state, args, form, buffer);
+                try add(buffer, ">");
+            }
+            Result.Ok()
+        },
+        Shape.Optional(value) => {
+            try add(buffer, "Option<");
+            try render_type(s, tree, state, value, form, buffer);
+            add(buffer, ">")
+        },
+        Shape.Result(ok, err) => {
+            try add(buffer, "Result<");
+            try render_type(s, tree, state, ok, form, buffer);
+            try add(buffer, ", ");
+            try render_type(s, tree, state, err, form, buffer);
+            add(buffer, ">")
+        },
+        Shape.Reference(mutable, target) => {
+            try add(buffer, if mutable {
+                "&mut "
+            } else {
+                "&"
+            });
+            render_type(s, tree, state, target, form, buffer)
+        },
+        Shape.Function(parameters, returns) => {
+            try add(buffer, "fn(");
+            try render_list(s, tree, state, parameters, form, buffer);
+            try add(buffer, ") -> ");
+            render_type(s, tree, state, returns, form, buffer)
+        },
+        Shape.Tuple(items) => {
+            try add(buffer, "(");
+            try render_list(s, tree, state, items, form, buffer);
+            if form == TypeText.Diagnostic {
+                try add(buffer, ",");
+            }
+            add(buffer, ")")
+        },
+        Shape.Array(element, size) => {
+            try add(buffer, "[");
+            try render_type(s, tree, state, element, form, buffer);
+            try add(buffer, "; ");
+            try number(buffer, size);
+            add(buffer, "]")
+        },
+        _ => Result.Err(storage(AllocError.OutOfMemory)),
+    };
+}
+
+fn render_list(
+    s: Text,
+    tree: &parser.Tree,
+    state: &State,
+    items: usize,
+    form: TypeText,
+    buffer: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    var rest = items;
+    while rest != END {
+        match state.shape(rest) {
+            Shape.Pair(item, next) => {
+                try render_type(s, tree, state, item, form, buffer);
+                if next != END {
+                    try add(buffer, ", ");
+                }
+                rest = next;
+            },
+            _ => return Result.Err(storage(AllocError.OutOfMemory)),
+        }
+    }
+    return Result.Ok();
+}
+
+fn describe_mismatch(
+    s: Text,
+    tree: &parser.Tree,
+    state: &State,
+    issue: Problem,
+    message: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    if issue.expected == END || issue.actual == END {
+        return Result.Ok();
+    }
+    try add(message, "expected ");
+    try render_type(s, tree, state, issue.expected, TypeText.Diagnostic, message);
+    try add(message, ", found ");
+    return render_type(s, tree, state, issue.actual, TypeText.Diagnostic, message);
+}
+
+fn describe(
+    s: Text,
+    tree: &parser.Tree,
+    state: &State,
+    issue: Problem,
+    message: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    return match issue.kind {
+        ProblemKind.Mismatch => describe_mismatch(s, tree, state, issue, message),
+        ProblemKind.BranchMismatch => describe_mismatch(s, tree, state, issue, message),
+        ProblemKind.UnknownType => unsupported_type(s, issue, message),
+        ProblemKind.UnknownSpecializationType => unsupported_type(s, issue, message),
+        ProblemKind.AmbiguousReceiver => quoted(
+            s,
+            issue.subject,
+            "ambiguous interface method '",
+            "'; qualify the interface explicitly",
+            message,
+        ),
+        ProblemKind.QualifiedPattern => {
+            try add(message, "expected ::");
+            try add(message, node_text(s, tree, name_node(s, tree, issue.expected)));
+            try add(message, ", found ::");
+            add(message, node_text(s, tree, name_node(s, tree, issue.actual)))
+        },
+        ProblemKind.UnknownInherent => unsupported_type(s, issue, message),
+        ProblemKind.UnknownPlace => quoted(s, issue.subject, "unknown binding '", "'", message),
+        ProblemKind.DuplicateInterface => quoted(s, issue.subject, "duplicate interface '", "'", message),
+        ProblemKind.DuplicateInherent => quoted(s, issue.subject, "duplicate inherent method '", "' for type", message),
+        ProblemKind.DuplicateAbstractType => duplicate_abstract_message(s, tree, issue, message),
+        ProblemKind.DuplicateType => unsupported_type(s, issue, message),
+        ProblemKind.UnknownValue => quoted(s, issue.subject, "unknown binding '", "'", message),
+        ProblemKind.UnknownField => quoted(s, issue.subject, "unknown field '", "'", message),
+        ProblemKind.MissingInterface => quoted(
+            s,
+            issue.subject,
+            "interface '",
+            "' must have one visible declaration",
+            message,
+        ),
+        ProblemKind.InterfaceBound => quoted(s, issue.subject, "type does not implement required interface '", "'", message),
+        ProblemKind.TypeArity => type_arity_message(s, issue, message),
+        ProblemKind.NominalTypeArity => type_arity_message(s, issue, message),
+        ProblemKind.NominalLifetimeArity => type_arity_message(s, issue, message),
+        ProblemKind.AbstractLifetimeArity => type_arity_message(s, issue, message),
+        ProblemKind.TupleTypeArity => type_arity_message(s, issue, message),
+        ProblemKind.Arity => {
+            try add(message, "expected ");
+            try number(message, issue.expected);
+            try add(message, " arguments, found ");
+            number(message, issue.actual)
+        },
+        ProblemKind.MissingReturn => {
+            try add(message, "function may reach its end without returning ");
+            render_type(s, tree, state, issue.expected, TypeText.Diagnostic, message)
+        },
+        ProblemKind.SliceArity => quoted(
+            s,
+            issue.span,
+            "",
+            " expects an optional lifetime and optional element type",
+            message,
+        ),
+        ProblemKind.SpecializationSliceArity => quoted(
+            s,
+            issue.span,
+            "",
+            " expects an optional lifetime and optional element type",
+            message,
+        ),
+        ProblemKind.DuplicateFunction => duplicate_function_message(s, issue, message),
+        ProblemKind.ExpansionDuplicateFunction => duplicate_function_message(s, issue, message),
+        ProblemKind.DuplicateBoundMethod => {
+            const bound = fragment(s, issue.subject.start, issue.subject.end);
+            const method = if issue.actual == tree.len() - 1 {
+                if same(bound, "Eq") {
+                    "eq"
+                } else {
+                    "cmp"
+                }
+            } else {
+                fragment(s, issue.span.start, issue.span.end)
+            };
+            try add(message, "duplicate method '");
+            try add(message, method);
+            quoted(s, issue.subject, "' from repeated interface bound '", "'", message)
+        },
+        ProblemKind.DuplicateStaticInitializer => duplicate_function_message(s, issue, message),
+        ProblemKind.ExpansionDuplicateStatic => duplicate_function_message(s, issue, message),
+        ProblemKind.MissingInherentMethod => quoted(s, issue.subject, "no visible inherent method '", "' for type", message),
+        ProblemKind.MissingReceiverMethod => quoted(s, issue.subject, "no visible method '", "' for this receiver", message),
+        ProblemKind.UnknownCall => {
+            try add(message, "unknown function '");
+            try add(message, fragment(s, issue.span.start, issue.span.end));
+            add(message, "'")
+        },
+        ProblemKind.FloatWidth => {
+            try add(message, "floating literal is outside ");
+            try render_type(s, tree, state, issue.expected, TypeText.Diagnostic, message);
+            add(message, " finite range")
+        },
+        ProblemKind.Width => width_message(s, tree, state, issue, message),
+        ProblemKind.ConstantWidth => width_message(s, tree, state, issue, message),
+        _ => Result.Ok(),
+    };
+}
+
+fn width_message(
+    s: Text,
+    tree: &parser.Tree,
+    state: &State,
+    issue: Problem,
+    message: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    try add(message, "integer literal is outside ");
+    try render_type(s, tree, state, issue.expected, TypeText.Diagnostic, message);
+    return add(message, " range");
+}
+
+fn quoted(
+    s: Text,
+    name: lexer.Span,
+    prefix: Text,
+    suffix: Text,
+    message: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    try add(message, prefix);
+    try add(message, fragment(s, name.start, name.end));
+    return add(message, suffix);
+}
+
+fn duplicate_abstract_message(
+    s: Text,
+    tree: &parser.Tree,
+    issue: Problem,
+    message: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    const kind = if node_kind(s, tree, issue.actual) == parser.Kind.Struct {
+        "record"
+    } else {
+        "enum"
+    };
+    const declaration = node_text(s, tree, name_node(s, tree, issue.actual));
+    const parameter = fragment(s, issue.span.start, issue.span.end);
+    const digest = resolver.opaque_type_digest(kind, declaration, parameter);
+    try add(message, "unsupported type '$opaque_");
+    const text = match core.text.validate(&digest) {
+        Result.Ok(text) => text,
+        Result.Err(_) => return Result.Err(report_failure(diagnostic.RenderError.Buffer)),
+    };
+    try add(message, text);
+    return add(message, "': unknown, duplicate, or inaccessible declaration");
+}
+
+fn unsupported_type(
+    s: Text,
+    issue: Problem,
+    message: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    return quoted(
+        s,
+        issue.subject,
+        "unsupported type '",
+        "': unknown, duplicate, or inaccessible declaration",
+        message,
+    );
+}
+
+fn validate_signature_rewrite(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const params = child_kind(s, tree, node, parser.Kind.Parameters);
+    var parameter = first_child(s, tree, params);
+    while parameter != params {
+        try validate_annotation_rewrite(s, tree, node, annotation(s, tree, parameter), state);
+        parameter = next_child(s, tree, params, parameter);
+    }
+    return validate_annotation_rewrite(s, tree, node, annotation(s, tree, node), state);
+}
+
+fn rewrite_generic_function(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    try validate_bounds(s, tree, node);
+    try validate_signature_rewrite(s, tree, node, state);
+    const body = child_kind(s, tree, node, parser.Kind.Block);
+    if body != node {
+        try validate_generic_rewrites(s, tree, node, body, state);
+    }
+    return Result.Ok();
+}
+
+// Abstract contracts rewrite each default before collecting signatures.
+// Direct unknown types are diagnosed by signature resolution in both copies.
+fn default_rewrite_problem(
+    s: Text,
+    tree: &parser.Tree,
+    root: usize,
+    state: &mut State,
+) -> Option<Problem> {
+    var node = first_child(s, tree, root);
+    while node != root {
+        if node_kind(s, tree, node) == parser.Kind.Interface {
+            var method = first_child(s, tree, node);
+            while method != node {
+                if node_kind(s, tree, method) == parser.Kind.Function && child_kind(s, tree, method, parser.Kind.Block) != method {
+                    match rewrite_generic_function(s, tree, method, state) {
+                        Result.Err(issue) => {
+                            if !unsupported(issue.kind) {
+                                return Option.Some(issue);
+                            }
+                        },
+                        Result.Ok => {
+                        },
+                    }
+                }
+                method = next_child(s, tree, node, method);
+            }
+        }
+        node = next_child(s, tree, root, node);
+    }
+    return Option.None();
+}
+
+fn generic_rewrite_problem(
+    s: Text,
+    tree: &parser.Tree,
+    root: usize,
+    state: &mut State,
+) -> Option<Problem> {
+    var node = first_child(s, tree, root);
+    while node != root {
+        if node_kind(s, tree, node) == parser.Kind.Function && has_type_parameters(s, tree, node) {
+            match rewrite_generic_function(s, tree, node, state) {
+                Result.Err(issue) => {
+                    if !unsupported(issue.kind) {
+                        return Option.Some(issue);
+                    }
+                },
+                Result.Ok => {
+                },
+            }
+        }
+        node = next_child(s, tree, root, node);
+    }
+    return Option.None();
+}
+
+fn declaration_problem(
+    s: Text,
+    tree: &parser.Tree,
+    root: usize,
+    state: &mut State,
+) -> Option<Problem> {
+    for pass in 0..2 {
+        const kind = if pass == 0 {
+            parser.Kind.Struct
+        } else {
+            parser.Kind.Enum
+        };
+        var node = first_child(s, tree, root);
+        while node != root {
+            if node_kind(s, tree, node) == kind {
+                const scope = vectors.len::<Row>(&(*state).rows);
+                const checked = checked_aggregate(s, tree, node, state);
+                restore::<Row>(&mut (*state).rows, scope);
+                match checked {
+                    Result.Err(issue) => {
+                        if !unsupported(issue.kind) {
+                            return Option.Some(issue);
+                        }
+                    },
+                    Result.Ok => {
+                    },
+                }
+            }
+            node = next_child(s, tree, root, node);
+        }
+    }
+    return Option.None();
+}
+
+fn shadowed_aggregate(s: Text, tree: &parser.Tree, node: usize) -> bool {
+    const kind = node_kind(s, tree, node);
+    if kind != parser.Kind.Struct && kind != parser.Kind.Enum {
+        return false;
+    }
+    const name = node_text(s, tree, name_node(s, tree, node));
+    return !private_declaration(s, tree, node) && private_declaration(s, tree, find_aggregate(s, tree, name));
+}
+
+fn checked_aggregate(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const name = name_node(s, tree, node);
+    const spelling = node_text(s, tree, name);
+    if width(spelling) != 0 || same(spelling, "isize") || same(spelling, "usize") || same(spelling, "bool") || same(spelling, "f32") || same(spelling, "f64") || same(spelling, "void") {
+        return Result.Err(at_node(s, tree, name, ProblemKind.BuiltinRedeclaration));
+    }
+    const visible = find_aggregate(s, tree, spelling);
+    match require_unambiguous_aggregate(s, tree, name, visible) {
+        Result.Ok => {
+        },
+        Result.Err(_) => return Result.Err(at_node(s, tree, name, ProblemKind.DuplicateType)),
+    }
+    // A non-generic declaration contributes a bare type use, even when a
+    // file-private declaration supplies the type selected by that name.
+    if child_kind(s, tree, node, parser.Kind.Generics) == node {
+        try verify_nominal_arity(s, tree, visible, name, END, NominalArity.Ordinary, &*state).map_err(aggregate_storage_problem);
+    }
+    return aggregate(s, tree, visible, state);
+}
+
+fn next_named(
+    s: Text,
+    tree: &parser.Tree,
+    parent: usize,
+    previous: usize,
+    kind: parser.Kind,
+) -> usize {
+    const name = node_text(s, tree, name_node(s, tree, previous));
+    var child = next_child(s, tree, parent, previous);
+    while child != parent {
+        if node_kind(s, tree, child) == kind && same(node_text(s, tree, name_node(s, tree, child)), name) {
+            return child;
+        }
+        child = next_child(s, tree, parent, child);
+    }
+    return parent;
+}
+
+fn unique_member(
+    s: Text,
+    tree: &parser.Tree,
+    parent: usize,
+    node: usize,
+    kind: parser.Kind,
+    problem: ProblemKind,
+) -> Result<void, Problem> {
+    const name = name_node(s, tree, node);
+    const first = named_child(s, tree, parent, kind, node_text(s, tree, name));
+    if first != parent && first != node {
+        return Result.Err(at_node(s, tree, name, problem));
+    }
+    return Result.Ok();
+}
+
+fn function_suggestion<'a>(s: Text<'a>, tree: &parser.Tree, misspelled: lexer.Span) -> Text<'a> {
+    const search = fragment(s, misspelled.start, misspelled.end);
+    const root = tree.len() - 1;
+    var chosen = "";
+    var best = MAX_SUGGESTION_DISTANCE + 1;
+    var tie = false;
+    var child = first_child(s, tree, root);
+    while child != root {
+        if node_kind(s, tree, child) == parser.Kind.Function && !has_type_parameters(s, tree, child) {
+            const name = node_text(s, tree, name_node(s, tree, child));
+            const distance = edit_distance(search, name);
+            if distance < best {
+                best = distance;
+                chosen = name;
+                tie = false;
+            } else if distance == best && !same(name, chosen) {
+                tie = true;
+            }
+        }
+        child = next_child(s, tree, root, child);
+    }
+    return if tie {
+        ""
+    } else {
+        chosen
+    };
+}
+
+impl Problem {
+    fn with_local_suggestion(self: Self, s: Text, tree: &parser.Tree, state: &State) -> Self {
+        var issue = self;
+        if issue.kind != ProblemKind.UnknownValue && issue.kind != ProblemKind.UnknownPlace {
+            return issue;
+        }
+        const search = fragment(s, issue.subject.start, issue.subject.end);
+        var chosen = "";
+        var best = MAX_SUGGESTION_DISTANCE + 1;
+        var tie = false;
+        for index in 0..vectors.len::<Binding>(&(*state).locals) {
+            const binding = *vectors.get::<Binding>(&(*state).locals, index);
+            const name = node_text(s, tree, binding.name);
+            const distance = edit_distance(search, name);
+            if distance < best {
+                best = distance;
+                chosen = name;
+                issue.replacement = Option.Some(tree.node(binding.name).span);
+                tie = false;
+            } else if distance == best && !same(name, chosen) {
+                tie = true;
+            }
+        }
+        if tie {
+            issue.replacement = Option.None();
+        }
+        return issue;
+    }
+}
+
+// The seed suggests only names within two edits, with a unique closest name.
+const MAX_SUGGESTION_DISTANCE: usize = 2;
+
+const MAX_SUGGESTION_BYTES: usize = 128;
+// Edit distance includes the empty prefix in addition to every input byte.
+const SUGGESTION_ROW_CAPACITY: usize = MAX_SUGGESTION_BYTES + 1;
+
+fn edit_distance(left: Text, right: Text) -> usize {
+    const a = core.text.bytes(left);
+    const b = core.text.bytes(right);
+    const width = length(right);
+    if length(left) > MAX_SUGGESTION_BYTES || width > MAX_SUGGESTION_BYTES {
+        return MAX_SUGGESTION_DISTANCE + 1;
+    }
+    var row: [usize; SUGGESTION_ROW_CAPACITY] = [0; SUGGESTION_ROW_CAPACITY];
+    for col in 1..width + 1 {
+        row[col] = col;
+    }
+    for index in 0..length(left) {
+        var previous = row[0];
+        row[0] = index + 1;
+        for col in 0..width {
+            const old = row[col + 1];
+            const replace = previous + (if a[index] == b[col] {
+                0
+            } else {
+                1
+            });
+            const insert = row[col] + 1;
+            const delete = old + 1;
+            const adjacent = if insert < delete {
+                insert
+            } else {
+                delete
+            };
+            row[col + 1] = if adjacent < replace {
+                adjacent
+            } else {
+                replace
+            };
+            previous = old;
+        }
+    }
+    return row[width];
+}
+
+fn initial_source_span(s: Text, start: usize) -> lexer.Span {
+    return lexer.Span { start, end: start + initial_span_end(fragment(s, start, length(s))) };
+}
+
+fn initial_span_end(s: Text) -> usize {
+    if length(s) == 0 {
+        return 0;
+    }
+    const bytes = core.text.bytes(s);
+    var end: usize = 1;
+    while end < length(s) && bytes[end] & 0xc0 == 0x80 {
+        end = end + 1;
+    }
+    const signed_number = length(s) > 1 && bytes[0] == b'-' && bytes[1] >= b'0' && bytes[1] <= b'9';
+    if !core.ascii.is_alphanumeric(bytes[0]) && bytes[0] != b'_' && !signed_number {
+        return end;
+    }
+    while end < length(s) && (core.ascii.is_alphanumeric(bytes[end]) || bytes[end] == b'_' || bytes[end] == b'.') {
+        end = end + 1;
+    }
+    return end;
+}

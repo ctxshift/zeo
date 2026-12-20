@@ -1,0 +1,625 @@
+{
+  "adjacent-cache-cycle-before-later-sibling": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "recursive value type has no finite layout"
+    },
+    "source": "struct First((Good,Bad));struct Good(u8);struct Bad((Good,Bad));impl u8{}fn main()->i32{return 0;}\n"
+  },
+  "adjacent-cache-specialized-type-arguments": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Absent': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct W<T>(T,T);struct Good(u8);struct Bad(Absent);struct Seen(W<Good>,W<Good>);struct S(W<Bad>,W<Good>);impl u8{}fn main()->i32{return 0;}\n"
+  },
+  "adjacent-conditional-array-base": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "type does not implement Eq; add derive(Eq) or impl Eq"
+    },
+    "source": "derive(Eq) struct W(u8);fn f(x:W)->bool{return (if true {[x]}else{[x]})[0]==(x,).0;}fn main()->i32{return 0;}\n"
+  },
+  "adjacent-deep-layout": {
+    "accepted": true,
+    "source": "struct Leaf(u8);struct D0(Leaf);struct D1(D0);struct D2(D1);struct D3(D2);struct D4(D3);struct D5(D4);struct D6(D5);struct D7(D6);struct D8(D7);struct D9(D8);struct D10(D9);struct D11(D10);struct D12(D11);struct D13(D12);struct D14(D13);struct D15(D14);struct D16(D15);struct D17(D16);struct D18(D17);struct D19(D18);struct D20(D19);struct D21(D20);struct D22(D21);struct D23(D22);struct D24(D23);struct D25(D24);struct D26(D25);struct D27(D26);struct D28(D27);struct D29(D28);struct D30(D29);struct D31(D30);struct D32(D31);struct D33(D32);struct D34(D33);struct D35(D34);struct D36(D35);struct D37(D36);struct D38(D37);struct D39(D38);struct D40(D39);struct D41(D40);struct D42(D41);struct D43(D42);struct D44(D43);struct D45(D44);struct D46(D45);struct D47(D46);impl D47{}fn main()->i32{return 0;}\n"
+  },
+  "adjacent-direct-constructor-conditional": {
+    "accepted": true,
+    "source": "derive(Eq) struct W(u8);fn f(x:W)->bool{return (if true {W(1)}else{W(2)})==(x,).0;}fn main()->i32{return 0;}\n"
+  },
+  "adjacent-generic-tuple-and-generic-function": {
+    "accepted": true,
+    "source": "struct S<T>(T);fn S<T>()->void{}fn main()->i32{S::<u8>();return 0;}\n"
+  },
+  "adjacent-inherent-same-name-type-and-function": {
+    "accepted": true,
+    "source": "struct S(u8);fn S<T>()->void{}impl S{fn a()->void{}}fn main()->i32{S::<u8>(); S.a();return 0;}\n"
+  },
+  "adjacent-named-conditional-reference-base": {
+    "accepted": true,
+    "source": "derive(Eq) struct W(u8);fn f(x:W,r:&W)->bool{return *(if true {r}else{r})==(x,).0;}fn main()->i32{return 0;}\n"
+  },
+  "adjacent-private-enum-abstract-identity": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type '$opaque_e24f84beab3253634337d093080257a74f032f7034121f9d699f655fe29cfce4': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "enum T<A>{X(A)}private enum T<A>{X(A)}fn main()->i32{return 0;}\n"
+  },
+  "adjacent-private-generic-distinct-parameters": {
+    "accepted": true,
+    "shadowed_declarations": [
+      [
+        "Struct",
+        "struct T<A>"
+      ]
+    ],
+    "source": "struct T<A>(A);private struct T<B>(B);struct S(T<u8>);fn main()->i32{return 0;}\n"
+  },
+  "adjacent-shared-layout": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "inherent implementation requires a type owned by this package"
+    },
+    "source": "struct A0(u8);struct A1(A0,A0);struct A2(A1,A1);struct A3(A2,A2);struct A4(A3,A3);struct A5(A4,A4);struct A6(A5,A5);struct A7(A6,A6);struct A8(A7,A7);struct A9(A8,A8);struct A10(A9,A9);struct A11(A10,A10);struct A12(A11,A11);struct A13(A12,A12);struct A14(A13,A13);struct A15(A14,A14);struct A16(A15,A15);struct A17(A16,A16);struct A18(A17,A17);impl u8{}fn main()->i32{return 0;}\n"
+  },
+  "adjacent-shared-layout-live": {
+    "accepted": true,
+    "source": "struct A0(u8);struct A1(A0,A0);struct A2(A1,A1);struct A3(A2,A2);struct A4(A3,A3);struct A5(A4,A4);struct A6(A5,A5);struct A7(A6,A6);struct A8(A7,A7);struct A9(A8,A8);struct A10(A9,A9);struct A11(A10,A10);struct A12(A11,A11);struct A13(A12,A12);struct A14(A13,A13);struct A15(A14,A14);struct A16(A15,A15);struct A17(A16,A16);struct A18(A17,A17);impl A18{}fn main()->i32{return 0;}\n"
+  },
+  "adjacent-shared-private-mixed": {
+    "accepted": true,
+    "shadowed_declarations": [
+      [
+        "Struct",
+        "struct T(Unknown)"
+      ]
+    ],
+    "source": "struct R(T);struct T(Unknown);private enum T{A(u8)}impl R{}fn main()->i32{return 0;}\n"
+  },
+  "comparison-new_branch_place": {
+    "accepted": true,
+    "source": "derive(Eq, Ord) struct W(u8);struct S(W);fn f(y:W,a:S)->bool{return (if true {W(1)}else{W(2)})==y;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-new_conditional": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "type does not implement Eq; add derive(Eq) or impl Eq"
+    },
+    "source": "derive(Eq, Ord) struct W(u8);fn f(x:u8,y:W,t:(u8,),a:(W,),b:[W;1])->bool{return (if true {W(x)}else{y},).0==(y,).0;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-new_deref_place": {
+    "accepted": true,
+    "source": "derive(Eq, Ord) struct W(u8);struct S(W);fn f(y:W,a:S)->bool{return *(if true {&y}else{&y})==y;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-new_item_self": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "type does not implement Eq; add derive(Eq) or impl Eq"
+    },
+    "source": "derive(Eq, Ord) struct W(u8);struct S(W);fn f(y:W,a:S)->bool{return (y,).0==(y,).0;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-new_min_d_eq": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "type does not implement Eq; add derive(Eq) or impl Eq"
+    },
+    "source": "derive(Eq) struct W(u8);fn f(x:W)->bool{return *(if true {&x}else{&x})==(x,).0;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-new_min_d_left": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "type does not implement Eq; add derive(Eq) or impl Eq"
+    },
+    "source": "derive(Eq) struct W(u8);fn f(x:W)->bool{return (1,)==*(if true {&x}else{&x});}fn main()->i32{return 0;}\n"
+  },
+  "comparison-new_min_d_lt": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "type does not implement Ord; add derive(Ord) or impl Ord"
+    },
+    "source": "derive(Eq, Ord) struct W(u8);fn f(x:W)->bool{return *(if true {&x}else{&x})<(x,).0;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-new_min_d_ne": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "type does not implement Eq; add derive(Eq) or impl Eq"
+    },
+    "source": "derive(Eq) struct W(u8);fn f(x:W)->bool{return (x,).0!=*(if true {&x}else{&x});}fn main()->i32{return 0;}\n"
+  },
+  "comparison-new_min_d_ok": {
+    "accepted": true,
+    "source": "derive(Eq) struct W(u8);fn f(x:W)->bool{return *(if true {&x}else{&x})==x;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-new_min_d_right": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "type does not implement Eq; add derive(Eq) or impl Eq"
+    },
+    "source": "derive(Eq) struct W(u8);fn f(x:W)->bool{return *(if true {&x}else{&x})==(1,);}fn main()->i32{return 0;}\n"
+  },
+  "comparison-new_min_p_eq": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "type does not implement Eq; add derive(Eq) or impl Eq"
+    },
+    "source": "derive(Eq) struct W(u8);struct S(W);fn f(x:W)->bool{return (if true {S(x)}else{S(x)}).0==(x,).0;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-new_min_p_left": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "type does not implement Eq; add derive(Eq) or impl Eq"
+    },
+    "source": "derive(Eq) struct W(u8);struct S(W);fn f(x:W)->bool{return (1,)==(if true {S(x)}else{S(x)}).0;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-new_min_p_lt": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "type does not implement Ord; add derive(Ord) or impl Ord"
+    },
+    "source": "derive(Eq, Ord) struct W(u8);struct S(W);fn f(x:W)->bool{return (if true {S(x)}else{S(x)}).0<(x,).0;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-new_min_p_ne": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "type does not implement Eq; add derive(Eq) or impl Eq"
+    },
+    "source": "derive(Eq) struct W(u8);struct S(W);fn f(x:W)->bool{return (x,).0!=(if true {S(x)}else{S(x)}).0;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-new_min_p_ok": {
+    "accepted": true,
+    "source": "derive(Eq) struct W(u8);struct S(W);fn f(x:W)->bool{return (if true {S(x)}else{S(x)}).0==x;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-new_min_p_right": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "type does not implement Eq; add derive(Eq) or impl Eq"
+    },
+    "source": "derive(Eq) struct W(u8);struct S(W);fn f(x:W)->bool{return (if true {S(x)}else{S(x)}).0==(1,);}fn main()->i32{return 0;}\n"
+  },
+  "comparison-new_named_place": {
+    "accepted": true,
+    "source": "derive(Eq, Ord) struct W(u8);struct S(W);fn f(y:W,a:S)->bool{return (if true {a}else{a}).0==y;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-new_proj_self": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "type does not implement Eq; add derive(Eq) or impl Eq"
+    },
+    "source": "derive(Eq, Ord) struct W(u8);struct S(W);fn f(y:W,a:S)->bool{return (if true {S(y)}else{S(y)}).0==(if true {S(y)}else{S(y)}).0;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-new_refif": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "aggregate elements require sized values; storing references is not supported yet"
+    },
+    "source": "derive(Eq, Ord) struct W(u8);fn f(x:&W,y:&W)->bool{return (if true {x}else{y})==(x,).0;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-new_tupleif": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "dereference requires a checked reference"
+    },
+    "source": "derive(Eq, Ord) struct W(u8);fn f(x:&W,y:W)->bool{return (if true {(y,)}else{(y,)})==x;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-wrap_refs": {
+    "accepted": true,
+    "source": "derive(Eq) struct W((u8,));fn f(x:&W,y:&W)->bool{return x==y;}fn main()->i32{return 0;}\n"
+  },
+  "layout-near22-applied-inner": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'T': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S(T<Y>);struct R(u8);struct T<V>(V);struct T<V>(Y);impl R{}impl X{}fn main()->i32{return 0;}\n"
+  },
+  "layout-near22-array-cycle": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "recursive value type has no finite layout"
+    },
+    "source": "struct S(([A;1],T));struct R(u8);struct A(A);struct T(u8);struct T(u8);impl R{}impl X{}fn main()->i32{return 0;}\n"
+  },
+  "layout-near22-cross": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'X': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S(T);struct R(u8);private enum T{A}struct T(u8);impl R{}impl X{}fn main()->i32{return 0;}\n"
+  },
+  "layout-near22-generic-cycle": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "recursive value type has no finite layout"
+    },
+    "source": "struct S(Pair<A,T>);struct R(u8);struct A(A);struct T(u8);struct T(u8);struct Pair<L,H>(L,H);impl R{}impl X{}fn main()->i32{return 0;}\n"
+  },
+  "layout-near22-option-ambiguous": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'U': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S((Option<A>,T));struct R(u8);struct A(U);struct T(u8);struct T(u8);struct U(u8);struct U(u8);impl R{}impl X{}fn main()->i32{return 0;}\n"
+  },
+  "layout-near22-private": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'X': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S(T);struct R(u8);private struct T(u8);struct T(u8);impl R{}impl X{}fn main()->i32{return 0;}\n"
+  },
+  "layout-near22-private2": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'X': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S(T);struct R(u8);struct T(u8);private struct T(u8);impl R{}impl X{}fn main()->i32{return 0;}\n"
+  },
+  "layout-near22-pub": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'T': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S(T);struct R(u8);pub struct T(u8);struct T(u8);impl R{}impl X{}fn main()->i32{return 0;}\n"
+  },
+  "layout-near22-ref-cycle": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "recursive value type has no finite layout"
+    },
+    "source": "struct S((&A,T));struct R(u8);struct A(A);struct T(u8);struct T(u8);impl R{}impl X{}fn main()->i32{return 0;}\n"
+  },
+  "layout-near22-result-cycle": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "recursive value type has no finite layout"
+    },
+    "source": "struct S(Result<A,T>);struct R(u8);struct A(A);struct T(u8);struct T(u8);impl R{}impl X{}fn main()->i32{return 0;}\n"
+  },
+  "layout-near22-reverse-ambiguous": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'T': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S((T,A));struct R(u8);struct A(U);struct T(u8);struct T(u8);struct U(u8);struct U(u8);impl R{}impl X{}fn main()->i32{return 0;}\n"
+  },
+  "layout-near22-separate-cycle": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "recursive value type has no finite layout"
+    },
+    "source": "struct S(A,T);struct R(u8);struct A(A);struct T(u8);struct T(u8);impl R{}impl X{}fn main()->i32{return 0;}\n"
+  },
+  "layout-near22-tuple-ambiguous": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'U': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S((A,T));struct R(u8);struct A(U);struct T(u8);struct T(u8);struct U(u8);struct U(u8);impl R{}impl X{}fn main()->i32{return 0;}\n"
+  },
+  "layout-near22-tuple-ok": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'T': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S((A,T));struct R(u8);struct A(u8);struct T(u8);struct T(u8);impl R{}impl X{}fn main()->i32{return 0;}\n"
+  },
+  "layout-small-cycle-ordinary": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "recursive value type has no finite layout"
+    },
+    "source": "struct S(Result<A,T>);struct A(A);struct T(u8);struct T(u8);fn main()->i32{return 0;}\n"
+  },
+  "layout-small-cycle-prim": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "recursive value type has no finite layout"
+    },
+    "source": "struct S(Result<A,T>);struct A(A);struct T(u8);struct T(u8);impl u8{}fn main()->i32{return 0;}\n"
+  },
+  "layout-small-cycle-self": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "recursive value type has no finite layout"
+    },
+    "source": "struct S(Result<A,T>);struct A(A);struct T(u8);struct T(u8);impl S{}fn main()->i32{return 0;}\n"
+  },
+  "layout-small-private-self": {
+    "accepted": true,
+    "shadowed_declarations": [
+      [
+        "Struct",
+        "struct T(u8);impl"
+      ]
+    ],
+    "source": "struct S(T);private struct T(u8);struct T(u8);impl S{}fn main()->i32{return 0;}\n"
+  },
+  "layout-small-privateapplied-ordinary": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type '$opaque_58a1e71ae3c4d90befa72768abb00e05bbf74f4d6cea6ff6bff3cef1e09d1d9f': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S(T<u8>);struct T<A>(A);private struct T<A>(A);fn main()->i32{return 0;}\n"
+  },
+  "layout-small-privateapplied-prim": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "inherent implementation requires a type owned by this package"
+    },
+    "source": "struct S(T<u8>);struct T<A>(A);private struct T<A>(A);impl u8{}fn main()->i32{return 0;}\n"
+  },
+  "layout-small-privateapplied-self": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type '$opaque_58a1e71ae3c4d90befa72768abb00e05bbf74f4d6cea6ff6bff3cef1e09d1d9f': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S(T<u8>);struct T<A>(A);private struct T<A>(A);impl S{}fn main()->i32{return 0;}\n"
+  },
+  "layout-small-privatebad-ordinary": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Y': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S(T);struct T(u8);private struct T(Y);fn main()->i32{return 0;}\n"
+  },
+  "layout-small-privatereverse-ordinary": {
+    "accepted": true,
+    "shadowed_declarations": [
+      [
+        "Struct",
+        "struct T(Y)"
+      ]
+    ],
+    "source": "struct S(T);struct T(Y);private struct T(u8);fn main()->i32{return 0;}\n"
+  },
+  "layout-small-privatereverse-self": {
+    "accepted": true,
+    "shadowed_declarations": [
+      [
+        "Struct",
+        "struct T(Y)"
+      ]
+    ],
+    "source": "struct S(T);struct T(Y);private struct T(u8);impl S{}fn main()->i32{return 0;}\n"
+  },
+  "layout-small-tuple-ordinary": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Y': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S((A,T));struct A(Y);struct T(u8);struct T(u8);fn main()->i32{return 0;}\n"
+  },
+  "layout-small-tuple-prim": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Y': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S((A,T));struct A(Y);struct T(u8);struct T(u8);impl u8{}fn main()->i32{return 0;}\n"
+  },
+  "layout-small-tuple-self": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Y': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S((A,T));struct A(Y);struct T(u8);struct T(u8);impl S{}fn main()->i32{return 0;}\n"
+  },
+  "near-cgroup": {
+    "accepted": true,
+    "selected_method": "S",
+    "selected_signature": "fn() -> void",
+    "source": "struct S(u8);fn S<T>()->void{}fn main()->i32{(S)::<u8>();return 0;}\n"
+  },
+  "near-cordinary": {
+    "accepted": true,
+    "source": "struct S(u8);fn S<T>()->void{}fn main()->i32{_=S(1);return 0;}\n"
+  },
+  "near-csame": {
+    "accepted": true,
+    "native_exit": 0,
+    "selected_method": "S",
+    "selected_signature": "fn() -> void",
+    "source": "struct S(u8);fn S<T>()->void{}fn main()->i32{S::<u8>();return 0;}\n"
+  },
+  "near-garity": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'S' expects 1 type arguments"
+    },
+    "source": "struct S<T>(T);impl S<u8>{fn a()->void{}}fn main()->i32{((S))::<X,X>.a();return 0;}\n"
+  },
+  "near-gconstructor": {
+    "accepted": true,
+    "source": "struct S<T>(T);impl S<u8>{fn a()->void{}}fn main()->i32{_=((S)::<u8>)(1);return 0;}\n"
+  },
+  "near-glife": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'S' expects 0 lifetime arguments"
+    },
+    "source": "struct S<T>(T);impl S<u8>{fn a()->void{}}fn main()->i32{(S)::<'a,u8>.a();return 0;}\n"
+  },
+  "near-glifebase": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'S' expects 0 lifetime arguments"
+    },
+    "source": "struct S<T>(T);impl S<u8>{fn a()->void{}}fn main()->i32{S::<'a,u8>.a();return 0;}\n"
+  },
+  "near-glifetuple": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'S' expects 0 lifetime arguments"
+    },
+    "source": "struct S<T>(T);impl S<u8>{fn a()->void{}}fn main()->i32{_=(S)::<'a,u8>(1);return 0;}\n"
+  },
+  "near-gmissing": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "no visible inherent method 'a' for type"
+    },
+    "source": "struct S<T>(T);impl S<u8>{fn a()->void{}}fn main()->i32{((S))::<u16>.a();return 0;}\n"
+  },
+  "near-gtuplearity": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'S' expects 1 type arguments"
+    },
+    "source": "struct S<T>(T);impl S<u8>{fn a()->void{}}fn main()->i32{_=((S))::<X,X>(1);return 0;}\n"
+  },
+  "near-h4": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "fn f<T>()->void{}fn main()->i32{(f.x).y::<u8>();return 0;}\n"
+  },
+  "near-h5": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "fn f<T>()->void{}fn main()->i32{((f).x).y::<u8>();return 0;}\n"
+  },
+  "near-h6": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "fn f<T>()->void{}fn main()->i32{(f.x.y).z::<u8>();return 0;}\n"
+  },
+  "near-narg": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "struct S(u8);fn f<T>()->void{}fn main()->i32{_=S::<X>(u::<u8>());return 0;}\n"
+  },
+  "near-nxearly": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0301",
+      "count": 1,
+      "message": "expected bool, found i32"
+    },
+    "source": "struct S(u8);fn f<T>()->void{}fn main()->i32{const b:bool=1;_=S::<X>(1);return 0;}\n"
+  },
+  "near-nxlate": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "struct S(u8);fn f<T>()->void{}fn main()->i32{_=S::<X>(1);u::<u8>();return 0;}\n"
+  }
+}

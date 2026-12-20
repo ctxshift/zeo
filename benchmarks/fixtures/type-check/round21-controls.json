@@ -1,0 +1,663 @@
+{
+  "array-eq": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "type does not implement Eq; add derive(Eq) or impl Eq"
+    },
+    "source": "fn main()->i32 { const x=[1,2]; const y=x==x; return 0; }\n"
+  },
+  "default-inherent-before-body": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "no visible inherent method 'missing' for type"
+    },
+    "source": "struct S<T>(T); interface I{fn f()->void{const b:bool=1;_=S::<u8>.missing();}} fn main()->i32{return 0;}\n"
+  },
+  "derived-tuple-eq": {
+    "accepted": true,
+    "source": "derive(Eq) struct W((u8,)); fn f(x:W,y:W)->bool {return x==y;} fn main()->i32{return 0;}\n"
+  },
+  "edge-alone_variant": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic specialization requires a direct function call"
+    },
+    "source": "enum E<T>{A(T)}fn main()->i32{_=E::<u8>.A(1);return 0;}\n"
+  },
+  "edge-default_arg": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'X': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "interface I{fn a()->void{const b:bool=1;_=f::<X>();}}fn f<T>()->i32{return 0;}fn main()->i32{return 0;}\n"
+  },
+  "edge-default_good": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0301",
+      "count": 1,
+      "message": "expected bool, found i32"
+    },
+    "source": "interface I{fn a()->void{const b:bool=1;_=f::<u8>();}}fn f<T>()->i32{return 0;}fn main()->i32{return 0;}\n"
+  },
+  "edge-early_group": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "fn f<T>()->i32{return 0;}fn main()->i32{const b:bool=1;_=(u)::<u8>();return 0;}\n"
+  },
+  "edge-early_methodarg": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'X': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S<T>(T);impl S<u8>{fn a()->i32{return 0;}}fn main()->i32{const b:bool=1;_=S::<X>.a();return 0;}\n"
+  },
+  "edge-early_methodarity": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'S' expects 1 type arguments"
+    },
+    "source": "struct S<T>(T);impl S<u8>{fn a()->i32{return 0;}}fn main()->i32{const b:bool=1;_=S::<u8,u8>.a();return 0;}\n"
+  },
+  "edge-early_noexp": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0301",
+      "count": 1,
+      "message": "expected bool, found i32"
+    },
+    "source": "fn main()->i32{const b:bool=1;_=m::<X>();return 0;}\n"
+  },
+  "edge-early_tuplearity": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'S' expects 1 type arguments"
+    },
+    "source": "struct S<T>(T);fn main()->i32{const b:bool=1;_=S::<u8,u8>(1);return 0;}\n"
+  },
+  "edge-template_arg": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'X': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "fn t<T>()->void{const b:bool=1;_=f::<X>();}fn f<T>()->i32{return 0;}fn main()->i32{return 0;}\n"
+  },
+  "edge-template_good": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0301",
+      "count": 1,
+      "message": "expected bool, found i32"
+    },
+    "source": "fn t<T>()->void{const b:bool=1;_=f::<u8>();}fn f<T>()->i32{return 0;}fn main()->i32{return 0;}\n"
+  },
+  "edge-valid_grouped": {
+    "accepted": true,
+    "source": "struct S<T>(T);impl S<u8>{fn a()->i32{return 0;}}fn main()->i32{_=((S::<u8>).a)();return 0;}\n"
+  },
+  "edge-valid_inherent": {
+    "accepted": true,
+    "selected_method": "a",
+    "selected_signature": "fn() -> i32",
+    "source": "struct S<T>(T);impl S<u8>{fn a()->i32{return 0;}}fn main()->i32{_=S::<u8>.a();return 0;}\n"
+  },
+  "edge-valid_nominal": {
+    "accepted": true,
+    "source": "enum E<T>{A(T)}fn main()->i32{const v:E<u8> = E.A(1);return 0;}\n"
+  },
+  "edge-valid_tuple": {
+    "accepted": true,
+    "source": "struct S<T>(T);fn main()->i32{_=S::<u8>(1);return 0;}\n"
+  },
+  "inherent-near-min-dupebadarity": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'S': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S(u8);struct S(u8);struct R(u8);struct W<T>(T);impl R{fn a(x:W)->void{}}fn main()->i32{return 0;}\n"
+  },
+  "inherent-near-min-dupedupfn": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'S': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S(u8);struct S(u8);struct R(u8);impl R{fn a()->void{}fn a()->void{}}fn main()->i32{return 0;}\n"
+  },
+  "inherent-near-min-dupegeneric": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'S': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S(u8);struct S(u8);struct R(u8);struct W<T>(T);impl W<u8>{}impl S{}fn main()->i32{return 0;}\n"
+  },
+  "inherent-near-min-dupeiface": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'S': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S(u8);struct S(u8);struct R(u8);interface I{}impl I for R{}impl S{}fn main()->i32{return 0;}\n"
+  },
+  "inherent-near-min-dupeinter": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'S': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S(u8);struct S(u8);struct R(u8);interface I{}impl R{}impl I for S{}fn main()->i32{return 0;}\n"
+  },
+  "inherent-near-min-dupesame": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'S': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S(u8);struct S(u8);struct R(u8);impl R{}impl S{}fn main()->i32{return 0;}\n"
+  },
+  "inherent-near-min-dupeswap": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'S': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S(u8);struct S(u8);struct R(u8);impl S{}impl R{}fn main()->i32{return 0;}\n"
+  },
+  "inherent-near-min-missingbadarity": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'X': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S(X);struct R(u8);struct W<T>(T);impl R{fn a(x:W)->void{}}fn main()->i32{return 0;}\n"
+  },
+  "inherent-near-min-recursbadarity": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "recursive value type has no finite layout"
+    },
+    "source": "struct S(S);struct R(u8);struct W<T>(T);impl R{fn a(x:W)->void{}}fn main()->i32{return 0;}\n"
+  },
+  "inherent-near-reverse": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'S': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct R(u8);struct S(u8);struct S(u8);impl R{}impl S{}fn main()->i32{return 0;}\n"
+  },
+  "mini-callhead": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires a function name"
+    },
+    "source": "fn f<T>()->void{}fn main()->i32{_=f::<u8>()::<u8>();return 0;}\n"
+  },
+  "mini-default_alone": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "interface I{fn a()->void{_=u::<u8>();}}fn main()->i32{return 0;}\n"
+  },
+  "mini-default_main": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "interface I{fn a()->void{const b:bool=1;_=main::<u8>();}}fn main()->i32{return 0;}\n"
+  },
+  "mini-default_order": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "interface I{fn a()->void{_=u::<u8>();_=u::<u8>;}}fn main()->i32{return 0;}\n"
+  },
+  "mini-default_u": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "interface I{fn a()->void{const b:bool=1;_=u::<u8>();}}fn main()->i32{return 0;}\n"
+  },
+  "mini-early_inherent": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "no visible inherent method 'x' for type"
+    },
+    "source": "struct S<T>(T);fn main()->i32{const b:bool=1;_=S::<u8>.x();return 0;}\n"
+  },
+  "mini-early_qualified": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "fn f<T>()->void{}fn main()->i32{const b:bool=1;_=X.a::<u8>();return 0;}\n"
+  },
+  "mini-early_tuple": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'X': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S<T>(T);fn main()->i32{const b:bool=1;_=S::<X>(1);return 0;}\n"
+  },
+  "mini-entry_inherent": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "no visible inherent method 'x' for type"
+    },
+    "source": "struct S<T>(T);fn g()->void{_=S::<u8>.x();}\n"
+  },
+  "mini-entry_qualified": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "fn f<T>()->void{}fn g()->void{_=X.a::<u8>();}\n"
+  },
+  "mini-entry_tuple": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'X': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S<T>(T);fn g()->void{_=S::<X>(1);}\n"
+  },
+  "mini-nested": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires a function name"
+    },
+    "source": "fn f<T>()->void{}fn main()->i32{_=f::<u8>::<u8>();return 0;}\n"
+  },
+  "mini-ok_enum": {
+    "accepted": true,
+    "source": "enum E<T>{A(T)}fn main()->i32{const v:E<u8> = E.A(1);return 0;}\n"
+  },
+  "mini-ok_generic": {
+    "accepted": true,
+    "source": "fn f<T>()->void{}fn main()->i32{f::<u8>();return 0;}\n"
+  },
+  "mini-ok_record": {
+    "accepted": true,
+    "source": "struct S<T>{v:T}fn main()->i32{_=S::<u8>{v:1};return 0;}\n"
+  },
+  "mini-order_inherent": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "no visible inherent method 'x' for type"
+    },
+    "source": "struct S<T>(T);fn main()->i32{_=S::<u8>.x();_=u::<u8>();return 0;}\n"
+  },
+  "mini-order_qualified": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "fn f<T>()->void{}fn main()->i32{_=X.a::<u8>();_=u::<u8>();return 0;}\n"
+  },
+  "mini-order_tuple": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'X': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S<T>(T);fn main()->i32{_=S::<X>(1);_=u::<u8>();return 0;}\n"
+  },
+  "mini-template_alone": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "fn t<T>()->void{_=u::<u8>();}fn main()->i32{return 0;}\n"
+  },
+  "mini-template_main": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "fn t<T>()->void{const b:bool=1;_=main::<u8>();}fn main()->i32{return 0;}\n"
+  },
+  "mini-template_order": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "fn t<T>()->void{_=u::<u8>();_=u::<u8>;}fn main()->i32{return 0;}\n"
+  },
+  "mini-template_u": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "fn t<T>()->void{const b:bool=1;_=u::<u8>();}fn main()->i32{return 0;}\n"
+  },
+  "option-eq": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "type does not implement Eq; add derive(Eq) or impl Eq"
+    },
+    "source": "fn main()->i32 { const x: Option<u8> = Option.Some(1); const y=x==x; return 0; }\n"
+  },
+  "owner-mixed-ambiguous": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'S': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S(u8); enum S{A} struct R(u8); impl R{} fn main()->i32{return 0;}\n"
+  },
+  "owner-record-before-enum": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Missing': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "enum R{A} struct S(Missing); impl R{} fn main()->i32{return 0;}\n"
+  },
+  "repeat-reduce_entry_valid": {
+    "accepted": false,
+    "inventory_accepts": true,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "missing entry point: fn main() -> i32"
+    },
+    "source": "fn f<T>()->void{}fn g()->void{_=f::<u8>();}\n"
+  },
+  "result-eq": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "cannot compare void or checked-result values"
+    },
+    "source": "fn f(x:Result<u8,u8>,y:Result<u8,u8>)->bool{return x==y;} fn main()->i32{return 0;}\n"
+  },
+  "structural-array-eq-bound": {
+    "accepted": true,
+    "source": "fn need<T:Eq>()->void{} fn main()->i32 {need::<[u8;2]>();return 0;}\n"
+  },
+  "structural-option-eq-bound": {
+    "accepted": true,
+    "source": "fn need<T:Eq>()->void{} fn main()->i32 {need::<Option<u8>>();return 0;}\n"
+  },
+  "structural-tuple-eq-bound": {
+    "accepted": true,
+    "source": "fn need<T:Eq>()->void{} fn main()->i32 {need::<(u8,)>();return 0;}\n"
+  },
+  "template-tuple-before-body": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Missing': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S<T>(T); fn f<T>()->void{const b:bool=1;_=S::<Missing>(1);} fn main()->i32{return 0;}\n"
+  },
+  "text-order": {
+    "accepted": true,
+    "source": "fn f(x:Text,y:Text)->bool{return x<y;} fn main()->i32{return 0;}\n"
+  },
+  "tuple-assignment-extra": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0301",
+      "count": 1,
+      "message": "expected u8, found u16"
+    },
+    "source": "fn f(x:u8,y:u16)->void{var pair=(x,x);pair=(y,x,x);} fn main()->i32{return 0;}\n"
+  },
+  "tuple-assignment-first": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0301",
+      "count": 1,
+      "message": "expected u8, found u16"
+    },
+    "source": "fn f(x:u8,y:u16)->void{var pair=(x,x);pair=(y,y);} fn main()->i32{return 0;}\n"
+  },
+  "tuple-eq_field": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0301",
+      "count": 1,
+      "message": "expected u8, found u16"
+    },
+    "source": "fn f(x:u8,y:u16)->bool{return (x,).0==~((y));}fn main()->i32{return 0;}\n"
+  },
+  "tuple-field_eq": {
+    "accepted": true,
+    "source": "fn f(x:u8)->bool{return (x,).0==x;}fn main()->i32{return 0;}\n"
+  },
+  "tuple-min_arg_both": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0301",
+      "count": 1,
+      "message": "expected u8, found u16"
+    },
+    "source": "fn g(a:(u8,u8))->void{}fn f(x:u8,y:u16)->void{g((~(y),move (y)));}fn main()->i32{return 0;}\n"
+  },
+  "tuple-min_arg_extra": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0301",
+      "count": 1,
+      "message": "expected u8, found u16"
+    },
+    "source": "fn g(a:(u8,u8))->void{}fn f(x:u8,y:u16)->void{g((y,x,x));}fn main()->i32{return 0;}\n"
+  },
+  "tuple-min_arg_short": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0301",
+      "count": 1,
+      "message": "expected u8, found u16"
+    },
+    "source": "fn g(a:(u8,u8))->void{}fn f(x:u8,y:u16)->void{g((y,));}fn main()->i32{return 0;}\n"
+  },
+  "tuple-min_eq": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0301",
+      "count": 1,
+      "message": "expected u8, found u16"
+    },
+    "source": "fn f(x:u8,y:u16)->bool{return (x,).0==y;}fn main()->i32{return 0;}\n"
+  },
+  "tuple-min_ne": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0301",
+      "count": 1,
+      "message": "expected u8, found u16"
+    },
+    "source": "fn f(x:u8,y:u16)->bool{return (x,).0!=y;}fn main()->i32{return 0;}\n"
+  },
+  "tuple-min_one": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0301",
+      "count": 1,
+      "message": "expected u8, found u16"
+    },
+    "source": "fn f(x:u8,y:u16)->(u8,){return (y,x);}fn main()->i32{return 0;}\n"
+  },
+  "tuple-min_ret_both": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0301",
+      "count": 1,
+      "message": "expected u8, found u16"
+    },
+    "source": "fn f(x:u8,y:u16)->(u8,u8){return (~(y),move (y));}fn main()->i32{return 0;}\n"
+  },
+  "tuple-min_ret_extra": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0301",
+      "count": 1,
+      "message": "expected u8, found u16"
+    },
+    "source": "fn f(x:u8,y:u16)->(u8,u8){return (y,x,x);}fn main()->i32{return 0;}\n"
+  },
+  "tuple-min_ret_short": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0301",
+      "count": 1,
+      "message": "expected u8, found u16"
+    },
+    "source": "fn f(x:u8,y:u16)->(u8,u8){return (y,);}fn main()->i32{return 0;}\n"
+  },
+  "tuple-min_single": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0301",
+      "count": 1,
+      "message": "expected u8, found u16"
+    },
+    "source": "fn f(y:u16)->(u8,u8){return (y,y);}fn main()->i32{return 0;}\n"
+  },
+  "tuple-scalar_eq": {
+    "accepted": true,
+    "source": "fn f(x:u8)->bool{return x==x;}fn main()->i32{return 0;}\n"
+  },
+  "tuple-tuple_arg_good": {
+    "accepted": true,
+    "source": "fn g(a:(u8,u8))->void{}fn f(x:u8,y:u16)->void{g((~((x)),x));}fn main()->i32{return 0;}\n"
+  },
+  "tuple-tuple_eq": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "type does not implement Eq; add derive(Eq) or impl Eq"
+    },
+    "source": "fn f(x:u8)->bool{return (x,)==(x,);}fn main()->i32{return 0;}\n"
+  },
+  "tuple-tuple_int": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "type does not implement Eq; add derive(Eq) or impl Eq"
+    },
+    "source": "fn f(x:u8)->bool{return (x,)==x;}fn main()->i32{return 0;}\n"
+  },
+  "tuple-tuple_lt_int": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "type does not implement Ord; add derive(Ord) or impl Ord"
+    },
+    "source": "fn f(x:u8)->bool{return (x,)<x;}fn main()->i32{return 0;}\n"
+  },
+  "tuple-tuple_ne": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "type does not implement Eq; add derive(Eq) or impl Eq"
+    },
+    "source": "fn f(x:u8)->bool{return (x,)!=(x,);}fn main()->i32{return 0;}\n"
+  },
+  "tuple-tuple_ord": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "type does not implement Ord; add derive(Ord) or impl Ord"
+    },
+    "source": "fn f(x:u8)->bool{return (x,)<(x,);}fn main()->i32{return 0;}\n"
+  },
+  "tuple-tuple_ret_good": {
+    "accepted": true,
+    "source": "fn f(x:u8,y:u16)->(u8,u8){return (~((x)),x);}fn main()->i32{return 0;}\n"
+  },
+  "void-eq": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "cannot compare void or checked-result values"
+    },
+    "source": "fn f()->bool{return ()==();} fn main()->i32{return 0;}\n"
+  }
+}

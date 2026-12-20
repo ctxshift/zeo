@@ -1,0 +1,404 @@
+{
+  "bare-and-typed-byte-agreement": {
+    "accepted": true,
+    "source": "interface I{fn a(x:Slice<u8>)->void;}struct S(u8);impl I for S{fn a(x:Slice)->void{}}fn main()->i32{return 0;}\n",
+    "unsupported_declarations": {
+      "Implementation": "impl I for S",
+      "Interface": "interface I"
+    }
+  },
+  "coordinator-0-0-slicemut": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Missing': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S(SliceMut<Missing>);fn main()->i32{return 0;}"
+  },
+  "coordinator-0-1-slicemut": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "aggregate elements require sized values; storing references is not supported yet"
+    },
+    "source": "struct S(SliceMut<void>);fn main()->i32{return 0;}"
+  },
+  "coordinator-0-2-slicemut": {
+    "accepted": true,
+    "source": "struct S(SliceMut<u8>);fn main()->i32{return 0;}",
+    "unsupported_declarations": {
+      "Struct": "struct S("
+    }
+  },
+  "coordinator-0-3-slicemut": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "SliceMut expects an optional lifetime and optional element type"
+    },
+    "source": "struct S(SliceMut<u8,i32>);fn main()->i32{return 0;}"
+  },
+  "coordinator-0-4-slicemut": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Missing': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S(SliceMut<'a,Missing>);fn main()->i32{return 0;}"
+  },
+  "coordinator-1-1-slicemut": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "aggregate elements require sized values; storing references is not supported yet"
+    },
+    "source": "fn f<'a>(x:SliceMut<void>)->void{}fn main()->i32{return 0;}"
+  },
+  "coordinator-1-3-slicemut": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "SliceMut expects an optional lifetime and optional element type"
+    },
+    "source": "fn f<'a>(x:SliceMut<u8,i32>)->void{}fn main()->i32{return 0;}"
+  },
+  "coordinator-2-0-slicemut": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Missing': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S<T>(SliceMut<Missing>);fn main()->i32{return 0;}"
+  },
+  "coordinator-2-1-slicemut": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "aggregate elements require sized values; storing references is not supported yet"
+    },
+    "source": "struct S<T>(SliceMut<void>);fn main()->i32{return 0;}"
+  },
+  "coordinator-2-3-slicemut": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "SliceMut expects an optional lifetime and optional element type"
+    },
+    "source": "struct S<T>(SliceMut<u8,i32>);fn main()->i32{return 0;}"
+  },
+  "coordinator-2-4-slice": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "undeclared lifetime parameter"
+    },
+    "source": "struct S<T>(Slice<'a,Missing>);fn main()->i32{return 0;}"
+  },
+  "coordinator-2-4-slicemut": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "undeclared lifetime parameter"
+    },
+    "source": "struct S<T>(SliceMut<'a,Missing>);fn main()->i32{return 0;}"
+  },
+  "coordinator-3-1-slicemut": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "aggregate elements require sized values; storing references is not supported yet"
+    },
+    "source": "fn f(x:SliceMut<void>,y:Bad)->void{}fn main()->i32{return 0;}"
+  },
+  "coordinator-3-2-slicemut": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "fn f(x:SliceMut<u8>,y:Bad)->void{}fn main()->i32{return 0;}"
+  },
+  "coordinator-3-3-slicemut": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "SliceMut expects an optional lifetime and optional element type"
+    },
+    "source": "fn f(x:SliceMut<u8,i32>,y:Bad)->void{}fn main()->i32{return 0;}"
+  },
+  "coordinator-4-2-slicemut": {
+    "accepted": true,
+    "source": "struct SliceMut<T>(T);struct S(SliceMut<u8>);fn main()->i32{return 0;}"
+  },
+  "coordinator-order1": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S<T>(Slice<&Bad>);fn main()->i32{return 0;}"
+  },
+  "layout-after-valid": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S<T>(Slice<T>,(Bad,Slice<void>));fn main()->i32{return 0;}\n"
+  },
+  "layout-bad-first": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S<T>((Bad,Slice<void>));fn main()->i32{return 0;}\n"
+  },
+  "layout-bad-target": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S<T>(Slice<&Bad>);fn main()->i32{return 0;}\n"
+  },
+  "layout-before-ref": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S<T>((Bad,Slice<&T>));fn main()->i32{return 0;}\n"
+  },
+  "layout-enum-first": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "enum S<T>{A((Bad,Slice<void>))}fn main()->i32{return 0;}\n"
+  },
+  "layout-enum-target": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "enum S<T>{A(Slice<&Bad>)}fn main()->i32{return 0;}\n"
+  },
+  "layout-explicit": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S<'a>(Slice<'a,&Bad>);fn main()->i32{return 0;}\n"
+  },
+  "layout-nested": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S<T>(Slice<(Bad,Slice<void>)>);fn main()->i32{return 0;}\n"
+  },
+  "layout-result-first": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S<T>(Result<Bad,Slice<void>>);fn main()->i32{return 0;}\n"
+  },
+  "layout-sub-cycle": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "recursive value type has no finite layout"
+    },
+    "source": "struct S<T>(Slice<&S<T>>);fn main()->i32{return 0;}\n"
+  },
+  "mutable-byte-agreement": {
+    "accepted": true,
+    "source": "interface I{fn a(x:SliceMut)->void;}struct S(u8);impl I for S{fn a(x:SliceMut<u8>)->void{}}fn main()->i32{return 0;}\n",
+    "unsupported_declarations": {
+      "Implementation": "impl I for S"
+    }
+  },
+  "nested-element-agreement": {
+    "accepted": true,
+    "source": "interface I{fn a(x:Option<Slice<u16>>)->void;}struct S(u8);impl I for S{fn a(x:Option<Slice<u16>>)->void{}}fn main()->i32{return 0;}\n",
+    "unsupported_declarations": {
+      "Implementation": "impl I for S",
+      "Interface": "interface I"
+    }
+  },
+  "nested-element-mismatch": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "implementation signature does not match its interface"
+    },
+    "source": "interface I{fn a(x:Option<Slice<u16>>)->void;}struct S(u8);impl I for S{fn a(x:Option<Slice<u8>>)->void{}}fn main()->i32{return 0;}\n"
+  },
+  "signatures-n-dupret": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "fn f(x:Slice<u8>,x:u8)->Bad{}fn main()->i32{return 0;}\n"
+  },
+  "signatures-n-dupvalid": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0202",
+      "count": 1,
+      "message": "duplicate binding in this scope"
+    },
+    "source": "fn f(x:Slice<u8>,x:u8)->void{}fn main()->i32{return 0;}\n"
+  },
+  "signatures-n-iface3": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "interface I{fn a(x:Slice<u8>)->void;fn b(y:Bad)->void;}struct S(u8);impl I for S{fn a(x:Slice<u8>)->void{}fn b(y:u8)->void{}}fn main()->i32{return 0;}\n"
+  },
+  "signatures-n-iface4": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "interface I{fn a(x:Slice<u8>)->void;fn b(y:u8)->void;}struct S(u8);impl I for S{fn a(x:Slice<u8>)->void{}fn b(y:Bad)->void{}}fn main()->i32{return 0;}\n"
+  },
+  "signatures-x-bad": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "interface I{fn a(x:Slice<u8>)->void;fn b()->u8;}struct S(u8);impl I for S{fn a(x:Slice<u8>)->void{}fn b()->Bad{return 0;}}fn main()->i32{return 0;}\n"
+  },
+  "signatures-x-badfirst": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "interface I{fn b()->u8;fn a(x:Slice<u8>)->void;}struct S(u8);impl I for S{fn a(x:Slice<u8>)->void{}fn b()->Bad{return 0;}}fn main()->i32{return 0;}\n"
+  },
+  "signatures-x-clean": {
+    "accepted": true,
+    "source": "interface I{fn a(x:Slice<u8>)->void;fn b()->u8;}struct S(u8);impl I for S{fn a(x:Slice<u8>)->void{}fn b()->u8{return 0;}}fn main()->i32{return 0;}\n",
+    "unsupported_declarations": {
+      "Implementation": "impl I for S",
+      "Interface": "interface I"
+    }
+  },
+  "signatures-x-duplicate": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "fn f(x:Slice<u8>,x:u8,y:Bad)->void{}fn main()->i32{return 0;}\n"
+  },
+  "signatures-x-duplicate2": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "fn f(x:Slice<u8>,x:u8)->void{}fn g(y:Bad)->void{}fn main()->i32{return 0;}\n"
+  },
+  "signatures-x-duplicatebase": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "fn f(x:u8,x:u8,y:Bad)->void{}fn main()->i32{return 0;}\n"
+  },
+  "signatures-x-mismatch": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "implementation signature does not match its interface"
+    },
+    "source": "interface I{fn a(x:Slice<u8>)->void;fn b()->u8;}struct S(u8);impl I for S{fn a(x:Slice<u8>)->void{}fn b()->u16{return 0;}}fn main()->i32{return 0;}\n"
+  },
+  "signatures-x-missing": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "implementation is missing an interface method"
+    },
+    "source": "interface I{fn a(x:Slice<u8>)->void;fn b()->u8;}struct S(u8);impl I for S{fn a(x:Slice<u8>)->void{}}fn main()->i32{return 0;}\n"
+  },
+  "signatures-x-same": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "implementation signature does not match its interface"
+    },
+    "source": "interface I{fn a(x:Slice<u8>,y:u8)->void;}struct S(u8);impl I for S{fn a(x:Slice<u8>,y:u16)->void{}}fn main()->i32{return 0;}\n"
+  },
+  "slice-element-mismatch": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "implementation signature does not match its interface"
+    },
+    "source": "interface I{fn a(x:Slice<u16>)->void;}struct S(u8);impl I for S{fn a(x:Slice<u8>)->void{}}fn main()->i32{return 0;}\n"
+  },
+  "slice-mutability-mismatch": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "implementation signature does not match its interface"
+    },
+    "source": "interface I{fn a(x:Slice<u8>)->void;}struct S(u8);impl I for S{fn a(x:SliceMut<u8>)->void{}}fn main()->i32{return 0;}\n"
+  }
+}

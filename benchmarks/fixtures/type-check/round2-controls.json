@@ -1,0 +1,397 @@
+{
+  "edge-arrayindex": {
+    "source": "fn f(x: [i32; 2]) -> i32 { return x[true]; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-badarray": {
+    "source": "fn f() -> [u8; 3] { return [1, 2]; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-badpat": {
+    "source": "enum F { A, B, } enum E { A, B, } fn f(x: E) -> i32 { return match x { F.A => 0, F.B => 1, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-badpat2": {
+    "source": "fn f(x: u8) -> i32 { return match x { 0xA => 1, 10 => 2, _ => 0, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-badpat3": {
+    "source": "fn f(x: i8) -> i32 { return match x { -1 => 1, -1 => 2, _ => 0, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-barebool": {
+    "source": "fn f(x: bool) -> bool { return x < true; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "edge-binarywidth": {
+    "source": "fn f(x: u8) -> u8 { return 256 + x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-constraint": {
+    "source": "interface I { fn f(x: &Self) -> i32; } fn f<T: I>(x: &T) -> i32 { return T.h(x); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-constraint2": {
+    "source": "fn f<T>(x: &T) -> i32 { return T.f(x); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-dupinherent": {
+    "source": "struct P(u8); impl P { fn f() -> i32 { return 1; } } impl P { fn f() -> i32 { return 2; } }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-dupinterface": {
+    "source": "interface I { fn f(x: &Self) -> i32; } interface I { fn f(x: &Self) -> i32; } \nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-dupmethod": {
+    "source": "interface I { fn f(x: &Self) -> i32; } impl I for u8 { fn f(x: &Self) -> i32 { return 1; } fn f(x: &Self) -> i32 { return 0; } }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-dupmixed": {
+    "source": "struct P(u8); enum P { A, }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-dupvalues": {
+    "source": "const foo: i32 = 1; fn foo() -> i32 { return 0; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-emptyarm": {
+    "source": "enum E { A, B, } fn f(x: E) -> i32 { return match x { E.A => 1, E.B => {}, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-emptyfirst": {
+    "source": "enum E { A, B, } fn f(x: E) -> i32 { return match x { E.A => {}, E.B => 2, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-exhausted": {
+    "source": "enum E { A, B, } fn f(x: E) -> i32 { return match x { E.A => 1, E.B => 2, _ => 0, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-extraimpl": {
+    "source": "interface I { fn f(x: &Self) -> i32; } impl I for u8 { fn f(x: &Self) -> i32 { return 1; } fn h() -> i32 { return 0; } }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-floatbad": {
+    "source": "fn f(x: f32) -> f32 { return x + true; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-floatnan": {
+    "source": "fn f() -> f32 { return 1.0e1000; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-foreigntrans": {
+    "source": "extern C fn foreign() -> i32; fn b() -> i32 { return foreign(); } fn c() -> i32 { return b(); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false,
+    "deferred": [
+      "foreign",
+      "b"
+    ]
+  },
+  "edge-genbox": {
+    "source": "struct Box<T: Copy>(T); fn f(x: Box<&u8>) -> i32 { return 0; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-genbox2": {
+    "source": "interface I { fn f(x: &Self) -> i32; } struct Box<T: I>(T); fn f(x: Box<u8>) -> i32 { return 0; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-gendup": {
+    "source": "struct Box<T, T>(T);\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-gennested": {
+    "source": "fn id<T: Copy>(x: T) -> T { return x; } fn f(x: Option<Result<u8, i32>>) -> Option<Result<u8, i32>> { return id::<Option<Result<u8, i32>>>(move x); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-largehex": {
+    "source": "fn f() -> u8 { return 0x100; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-mainsig": {
+    "source": "fn main<T>() -> i32 { return 0; }\n",
+    "accepted": false,
+    "inventory_accepts": true
+  },
+  "edge-matchbad": {
+    "source": "enum E { A, B, } fn f(x: E) -> i32 { return match x { E.A => 1, E.B => { if true { return false; } 2 }, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-matchreturn": {
+    "source": "enum E { A, B, } fn f(x: E) -> i32 { return match x { E.A => 1, E.B => { return false; }, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-missingmain": {
+    "source": "fn x() -> i32 { return 0; }\n",
+    "accepted": false,
+    "inventory_accepts": true
+  },
+  "edge-multiutf": {
+    "source": "// ?\r\nfn f() -> i32 {\r\n\treturn true;\r\n}\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-mutarray": {
+    "source": "fn f() -> i32 { const x = [1,2]; x[0] = 1; return 0; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-mutcall": {
+    "source": "fn n() -> i32 { return 0; } fn f() -> i32 { n() = 2; return 0; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-mutconst": {
+    "source": "const N: i32 = 1; fn f() -> i32 { N = 2; return N; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-mutfield": {
+    "source": "struct S { x: i32, } fn f(s: S) -> i32 { s.x = 1; return s.x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-mutlit": {
+    "source": "fn f() -> i32 { 1 = 2; return 0; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-mutparen": {
+    "source": "fn f() -> i32 { const x = 1; (x) = 2; return x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-mutref": {
+    "source": "fn f(x: &i32) -> i32 { *x = 2; return *x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-mutshift": {
+    "source": "fn f() -> u8 { var x: u8 = 1; x <<= false; return x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-optionbare": {
+    "source": "fn f(x: Option<u8>) -> u8 { return match x { Option.Some => 1, Option.None => 2, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-optionwrong": {
+    "source": "fn f(x: Option<u8>) -> u8 { return match x { Result.Some(v) => v, Option.None => 2, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-tupleHuge": {
+    "source": "fn f(x: (u8,i32)) -> i32 { return x.999999999999999999999999999999999999999; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-twotype": {
+    "source": "fn f() -> i32 { const a: bool = 3; const b: u8 = false; return true; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-unitarm": {
+    "source": "enum E { A, B, } fn f(x: E) -> i32 { return match x { E.A => 1, E.B => { const a = false; }, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-unknownimpl": {
+    "source": "impl Missing { fn f() -> i32 { return 0; } }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-untyped": {
+    "source": "fn f(x: u8) -> u8 { const y = 1 + x; return y; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "edge-widthneg": {
+    "source": "fn f() -> i8 { return -(129); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "edge-wildguard": {
+    "source": "enum E { A, B, } fn f(x: E) -> i32 { return match x { _ if true => 1, E.A => 0, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-armblock": {
+    "source": "fn f(x: u8) -> u8 { return match x { 1 => 0, _ => { const n: u16 = 2; n }, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-arrayidx": {
+    "source": "fn f(x: [u8; 4], k: i32) -> u8 { return x[k]; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "more-badarity": {
+    "source": "fn f(x: Option<u8, i32>) -> i32 { return 1; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-badres": {
+    "source": "fn f(x: Result<i32>) -> i32 { return 0; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-badshadow": {
+    "source": "fn f(x: u8) -> u8 { { const x = 1; } return x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "more-boundbad": {
+    "source": "fn f<T>(x: T) -> T { return x + x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-boundenum": {
+    "source": "interface I { fn f(x: &Self) -> i32; } enum E<T: I> { A(T), B, } fn f() -> E<u8> { return E.B; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-byteoverflow": {
+    "source": "fn f() -> u8 { return 0x100 + 0x1; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-constructor": {
+    "source": "interface I { fn f(x: &Self) -> i32; } struct W<T: I> { x: T, } fn f() -> u8 { const w = W::<u8> { x: 1 }; return w.x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-deref": {
+    "source": "fn f(x: u8) -> i32 { return *x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-dupbound": {
+    "source": "interface I { fn f(x: &Self) -> i32; } fn g<T: I + I>(x: &T) -> i32 { return T.f(x); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-dupglob": {
+    "source": "static x: i32 = 1; fn x() -> i32 { return 0; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-duprecord": {
+    "source": "struct R { x: u8, } fn f() -> R { return R { x: 0, x: 1 }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-floatexpr": {
+    "source": "fn f() -> f32 { return 1.0 + 2.0; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "more-floatmax": {
+    "source": "fn f() -> f32 { return 3.4028235e38; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-foreignexpr": {
+    "source": "extern C fn foo(a: i32) -> i32; fn f() -> i32 { return (foo)(1); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false,
+    "deferred": [
+      "foo",
+      "f"
+    ]
+  },
+  "more-forwidth": {
+    "source": "fn f() -> i32 { for i in 0..true { } return 0; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-genericmiss": {
+    "source": "fn f(x: Missing<u8>) -> i32 { return 0; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-goodconstructor": {
+    "source": "interface I { fn f(x: &Self) -> i32; } struct W<T: I> { x: T, } impl I for u8 { fn f(x: &Self) -> i32 { return 0; } } fn f() -> u8 { const w = W::<u8> { x: 1 }; return w.x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "more-ifonly": {
+    "source": "fn f(x: bool) -> i32 { if x { return 1; } }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-ifvoid": {
+    "source": "fn f(x: bool) -> i32 { return if x { 1 } else {}; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-implbad": {
+    "source": "interface I { fn f(x: &Self) -> i32; } impl I for u8 { fn f(x: &Self) -> i32 { return false; } }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-implprim": {
+    "source": "impl u8 { fn f() -> i32 { return 0; } }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-implself": {
+    "source": "impl Self { fn f() -> i32 { return 1; } }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-noncopy": {
+    "source": "resource struct S(u8); fn id<T: Copy>(x: T) -> T { return x; } fn f(x: S) -> S { return id::<S>(move x); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-oddwidth": {
+    "source": "fn f() -> u3 { return 8; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-optionpat": {
+    "source": "fn f(x: Option<u8>) -> u8 { return match x { Option.Some(y) => y, Option.None => 0, _ => 1, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-unitleak": {
+    "source": "fn f(x: u8) -> u8 { return match x { 1 => 0, _ => {} , }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "more-unsignedneg": {
+    "source": "fn f(x: u8) -> u8 { return -x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "more-unusedgen": {
+    "source": "fn f<T>(x: T) -> i32 { return 1; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false,
+    "ownership_only": true
+  },
+  "more-wrongtuple": {
+    "source": "fn f(x: (i32, u8)) -> u8 { return x.00000000000000000000000000000001; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "more-zerowidth": {
+    "source": "fn f(x: u0) -> u0 { return x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "depth-tuple125": {
+    "source": "struct Deep { x: (u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8), }\r\nfn main() -> i32 { return 0; }\r\n",
+    "accepted": true
+  },
+  "depth-tuple130": {
+    "source": "struct Deep { x: (u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8), }\r\nfn main() -> i32 { return 0; }\r\n",
+    "accepted": true
+  },
+  "adjacent-valid-void-arms": {
+    "source": "enum E { A, B } fn f(v: E) -> void { return match v { E.A => {}, E.B => { const x = 1; } }; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "adjacent-void-tail": {
+    "source": "enum E { A, B } fn f(v: E) -> i32 { return match v { E.A => 1, E.B => { () }, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "adjacent-diverging-arm": {
+    "source": "enum E { A, B } fn f(v: E) -> i32 { return match v { E.A => { return 1; }, E.B => 2, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "adjacent-guarded-variant-fallback": {
+    "source": "enum E { A, B } fn f(v: E, g: bool) -> i32 { return match v { E.A if g => 1, E.B => 2, _ => 0, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "adjacent-unreachable-guarded-fallback": {
+    "source": "enum E { A, B } fn f(v: E, g: bool) -> i32 { return match v { E.A => 1, E.B => 2, _ if g => 0, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "adjacent-exhausted-result": {
+    "source": "fn f(x: Result<i32, bool>) -> i32 { return match x { Result.Ok(value) => value, Result.Err(_) => 0, _ => 1, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "adjacent-mutable-index": {
+    "source": "fn f(k: i32) -> i32 { var values = [0, 1]; values[k] = 2; return values[k]; } fn main() -> i32 { return f(1); }\n",
+    "accepted": true
+  },
+  "adjacent-mutable-reference": {
+    "source": "fn f(value: &mut i32) -> i32 { *value = 2; return *value; } fn main() -> i32 { var value = 0; return f(&mut value); }\n",
+    "accepted": true
+  },
+  "adjacent-mutable-reference-field": {
+    "source": "struct Pair { value: i32 } fn f(pair: &mut Pair) -> i32 { pair.value = 2; return pair.value; } fn main() -> i32 { var p = Pair { value: 0 }; return f(&mut p); }\n",
+    "accepted": true
+  },
+  "adjacent-value-field-assignment": {
+    "source": "struct Pair { value: i32 } fn make() -> Pair { return Pair { value: 0 }; } fn main() -> i32 { make().value = 2; return 0; }\n",
+    "accepted": false
+  },
+  "adjacent-enum-constructor-bound": {
+    "source": "interface I { fn f(x: &Self) -> i32; } enum E<T: I> { A(T), B } impl I for u8 { fn f(x: &Self) -> i32 { return 0; } } fn f() -> E<u8> { return E.A(1); } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "adjacent-tuple-constructor-bound": {
+    "source": "interface I { fn f(x: &Self) -> i32; } struct W<T: I>(T); fn f() -> i32 { const x = W::<u8>(1); return 0; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "adjacent-split-inherent": {
+    "source": "struct P(u8); impl P { fn f() -> i32 { return 0; } } impl P { fn g() -> i32 { return 1; } } fn main() -> i32 { return P.f() + P.g(); }\n",
+    "accepted": true
+  },
+  "adjacent-local-tab-type": {
+    "source": "fn main() -> i32 {\n const x: bool =\t42;\n return 0;\n}\n",
+    "accepted": false
+  }
+}

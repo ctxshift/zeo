@@ -1,0 +1,117 @@
+use checker;
+use core;
+use core.string_builder as builder;
+use diagnostic;
+use lexer;
+use parser;
+use source;
+
+fn check_source(
+    heap: &HeapAllocator,
+    input: source.View,
+    format: diagnostic.Format,
+    mode: checker.Mode,
+) -> Exit {
+    var tree = match parser.parse(input.text(), heap) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not construct syntax tree", format),
+    };
+    defer parser.release(move tree);
+    if tree.problem_count() != 0 {
+        var scratch = match builder.heap(heap, 0) {
+            Result.Ok(value) => move value,
+            Result.Err(_) => return error(heap, "could not allocate diagnostic storage", format),
+        };
+        defer builder.release(move scratch);
+        match check_parse_problems(heap, input, &tree, format, &mut scratch) {
+            Result.Ok => return Exit.Failure,
+            Result.Err(_) => return error(heap, "could not report syntax errors", format),
+        }
+    }
+    return match checker.check(input, &tree, heap, mode, format) {
+        Result.Ok(accepted) => if accepted {
+            Exit.Success
+        } else {
+            Exit.Failure
+        },
+        Result.Err(problem) => error(heap, problem.kind.message(), format),
+    };
+}
+
+fn check_parse_problems(
+    heap: &HeapAllocator,
+    input: source.View,
+    tree: &parser.Tree,
+    format: diagnostic.Format,
+    scratch: &mut builder.StringBuilder,
+) -> Result<void, LexOutputError> {
+    var batch = try builder.heap(heap, 0).map_err(lex_allocation_error);
+    defer builder.release(move batch);
+    for index in 0..tree.problem_count() {
+        const problem = tree.problem(index);
+        const message = try parse_problem_message(input, problem, &mut *scratch);
+        const end = if problem.span.end == problem.span.start {
+            diagnostic_token_end(input.text(), problem.span.start)
+        } else {
+            problem.span.end
+        };
+        const position = match source.span(input, problem.span.start, end) {
+            Result.Ok(span) => source.location(span),
+            Result.Err(_) => return Result.Err(LexOutputError.Span),
+        };
+        const bytes = core.text.bytes(input.text());
+        const insert = equals(message, "expected ';'") && problem.span.start < core.mem.len(bytes) && bytes[problem.span.start] == b'}';
+        match diagnostic.check_report(
+            heap,
+            input,
+            diagnostic.CheckError {
+                location: position,
+                code: "E0001",
+                message,
+                secondary: Option.None(),
+                note: "",
+                limit_reached: false,
+                suggestion: if insert {
+                    diagnostic.Suggestion.Insert
+                } else {
+                    diagnostic.Suggestion.None
+                },
+                replacement: ";",
+                hint: "Insert the required ';' before this closing brace.",
+            },
+            format,
+            &mut batch,
+            index,
+        ) {
+            Result.Ok => {
+            },
+            Result.Err(_) => return Result.Err(LexOutputError.Output),
+        }
+    }
+    return match diagnostic.finish_check_report(format, &mut batch) {
+        Result.Ok => Result.Ok(),
+        Result.Err(_) => Result.Err(LexOutputError.Output),
+    };
+}
+
+fn diagnostic_token_end(text: Text, start: usize) -> usize {
+    var scanner = lexer.Scanner.new(text);
+    while true {
+        match scanner.next() {
+            lexer.Item.Token(token) => {
+                if token.span.start == start {
+                    return token.span.end;
+                }
+                if token.kind == lexer.Kind.Eof || token.span.start > start {
+                    return start;
+                }
+            },
+            lexer.Item.Error(problem) => {
+                if problem.span.start >= start {
+                    return start;
+                }
+            },
+        }
+    }
+    return start;
+}

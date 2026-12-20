@@ -2,6 +2,7 @@ use core;
 use core.fmt as formatting;
 use core.json_writer as json;
 use core.string_builder as builder;
+use core.text as utf8;
 use source;
 use std.console;
 
@@ -40,7 +41,7 @@ pub fn at_span<'a>(span: source.Span<'a>, code: Text<'a>, message: Text<'a>) -> 
     return Error { code, message, origin: Origin.Span(source.location(span)) };
 }
 
-enum RenderError { Buffer, Output }
+pub enum RenderError { Buffer, Output }
 
 pub fn report(heap: &HeapAllocator, error: Error, format: Format) -> void {
     const result = match format {
@@ -146,6 +147,11 @@ fn write_error(writer: &mut json.Writer, error: Error, message: Text) -> Result<
 }
 
 fn write_location(writer: &mut json.Writer, location: source.Location) -> Result<void, json.Error> {
+    try begin_location(writer, location);
+    return writer.end();
+}
+
+fn begin_location(writer: &mut json.Writer, location: source.Location) -> Result<void, json.Error> {
     try writer.begin_object();
     try writer.write_key("path");
     try writer.write_string(location.id.path());
@@ -154,8 +160,7 @@ fn write_location(writer: &mut json.Writer, location: source.Location) -> Result
     try number_field(writer, "line", location.start.line);
     try number_field(writer, "column", location.start.column);
     try number_field(writer, "end_line", location.end.line);
-    try number_field(writer, "end_column", location.end.column);
-    return writer.end();
+    return number_field(writer, "end_column", location.end.column);
 }
 
 fn number_field(writer: &mut json.Writer, key: Text, value: usize) -> Result<void, json.Error> {
@@ -181,4 +186,309 @@ fn json_error(_: json.Error) -> RenderError {
 
 fn output_error(_: console.WriteError) -> RenderError {
     return RenderError.Output;
+}
+
+pub struct Related<'a> {
+    pub location: source.Location<'a>,
+    pub label: Text<'static>,
+}
+
+pub derive(Eq) enum Suggestion {
+    None,
+    Insert,
+    Replace,
+}
+
+pub struct CheckError<'a> {
+    pub location: source.Location<'a>,
+    pub code: Text<'a>,
+    pub message: Text<'a>,
+    pub secondary: Option<Related<'a>>,
+    pub note: Text<'a>,
+    pub limit_reached: bool,
+    pub suggestion: Suggestion,
+    pub replacement: Text<'a>,
+    pub hint: Text<'a>,
+}
+
+pub fn check_report(
+    heap: &HeapAllocator,
+    input: source.View,
+    error: CheckError,
+    format: Format,
+    batch: &mut builder.StringBuilder,
+    index: usize,
+) -> Result<void, RenderError> {
+    match format {
+        Format.Human => return human(
+            heap,
+            Error {
+                code: error.code,
+                message: error.message,
+                origin: Origin.Span(error.location),
+            },
+        ),
+        Format.Json => {
+        },
+    }
+    const text = input.text();
+    const capacity = JSON_FIXED_CAPACITY * 4 + JSON_ESCAPE_EXPANSION * (2 * core.mem.len(core.text.bytes(text)) + 2 * core.mem.len(core.text.bytes(error.location.id.path())) + core.mem.len(core.text.bytes(error.message)) + core.mem.len(core.text.bytes(error.hint)) + core.mem.len(core.text.bytes(error.replacement)));
+    var storage = try core.mem.allocate_heap(heap, capacity, 0).map_err(allocation_error);
+    defer core.mem.release(move storage);
+    var writer = json.buffer(core.mem.slice_mut(&mut storage));
+    var snippet = try core.mem.allocate_heap(heap, DISPLAY_TAB_WIDTH * core.mem.len(core.text.bytes(text)), 0).map_err(allocation_error);
+    defer core.mem.release(move snippet);
+    try write_check_error(&mut writer, text, error, &mut snippet).map_err(json_error);
+    const record = try writer.finish().map_err(json_error);
+    try builder.append(batch, if index == 0 {
+        "{\"diagnostics\":["
+    } else {
+        ","
+    }).map_err(allocation_error);
+    try builder.append(batch, record).map_err(allocation_error);
+    return Result.Ok();
+}
+
+pub fn finish_check_report(
+    format: Format,
+    batch: &mut builder.StringBuilder,
+) -> Result<void, RenderError> {
+    match format {
+        Format.Human => return Result.Ok(),
+        Format.Json => {
+        },
+    }
+    try builder.append(batch, "]}").map_err(allocation_error);
+    return console.eprintln(try builder.view(&*batch).map_err(text_error)).map_err(output_error);
+}
+
+fn write_check_error(
+    writer: &mut json.Writer,
+    text: Text,
+    error: CheckError,
+    snippet: &mut Buffer,
+) -> Result<void, json.Error> {
+    try writer.begin_object();
+    try writer.write_key("code");
+    try writer.write_string(error.code);
+    try writer.write_key("severity");
+    try writer.write_string("error");
+    try writer.write_key("message");
+    try writer.write_string(error.message);
+    try writer.write_key("primary");
+    try write_check_location(writer, text, error.location, "", &mut *snippet);
+    try writer.write_key("related");
+    try writer.begin_array();
+    match error.secondary {
+        Option.Some(item) => try write_check_location(writer, text, item.location, item.label, &mut *snippet),
+        Option.None => {
+        },
+    }
+    try writer.end();
+    try writer.write_key("notes");
+    try writer.begin_array();
+    if core.text.compare(error.note, "") != 0 {
+        try writer.write_string(error.note);
+    }
+    if error.limit_reached {
+        try writer.write_string("Stopped after 20 errors; fix these before checking the remaining declarations.");
+    }
+    try writer.end();
+    try writer.write_key("suggestions");
+    try writer.begin_array();
+    if error.suggestion != Suggestion.None {
+        try writer.begin_object();
+        try writer.write_key("path");
+        try writer.write_string(error.location.id.path());
+        try number_field(writer, "byte_start", error.location.byte_start);
+        const insert = error.suggestion == Suggestion.Insert;
+        try number_field(
+            writer,
+            "byte_end",
+            if insert {
+                error.location.byte_start
+            } else {
+                error.location.byte_end
+            },
+        );
+        try writer.write_key("replacement");
+        try writer.write_string(error.replacement);
+        try writer.write_key("applicability");
+        try writer.write_string(if insert {
+            "machine-applicable"
+        } else {
+            "maybe-incorrect"
+        });
+        try writer.write_key("message");
+        try writer.write_string(error.hint);
+        try writer.end();
+    }
+    try writer.end();
+    return writer.end();
+}
+
+// Structured snippets use four-column tab stops. At most four displayed
+// lines are retained, including the end of a longer span.
+const DISPLAY_TAB_WIDTH: usize = 4;
+
+const SNIPPET_PREFIX_LINES: usize = 3;
+
+fn write_check_location(
+    writer: &mut json.Writer,
+    text: Text,
+    location: source.Location,
+    label: Text,
+    scratch: &mut Buffer,
+) -> Result<void, json.Error> {
+    try begin_location(writer, location);
+    try writer.write_key("label");
+    try writer.write_string(label);
+    try writer.write_key("snippet");
+    try writer.begin_array();
+    const bytes = core.text.bytes(text);
+    const size = core.mem.len(bytes);
+    var start = location.byte_start;
+    while start > 0 && bytes[start - 1] != b'\n' {
+        start = start - 1;
+    }
+    const last = if location.end.line > location.start.line && location.end.column == 1 {
+        location.end.line - 1
+    } else {
+        location.end.line
+    };
+    var line = location.start.line;
+    while line <= last {
+        var end = start;
+        while end < size && bytes[end] != b'\n' {
+            end = end + 1;
+        }
+        if line - location.start.line < SNIPPET_PREFIX_LINES || line == last {
+            var trim = end;
+            while trim > start && bytes[trim - 1] == b'\r' {
+                trim = trim - 1;
+            }
+            const highlight_begin = if location.byte_start < trim {
+                location.byte_start
+            } else {
+                trim
+            };
+            const to = if location.byte_end < trim {
+                location.byte_end
+            } else {
+                trim
+            };
+            const displayed = render_snippet(
+                text,
+                start,
+                trim,
+                if highlight_begin < start {
+                    start
+                } else {
+                    highlight_begin
+                },
+                to,
+                &mut *scratch,
+            );
+            try writer.begin_object();
+            try number_field(writer, "line", line);
+            try writer.write_key("text");
+            try writer.write_string(displayed.text);
+            try number_field(writer, "highlight_start", displayed.column);
+            try number_field(writer, "highlight_width", displayed.width);
+            try writer.end();
+        }
+        if end == size {
+            break;
+        }
+        start = end + 1;
+        line = line + 1;
+    }
+    try writer.end();
+    return writer.end();
+}
+
+struct DisplayedSnippet<'a> {
+    text: Text<'a>,
+    column: usize,
+    width: usize,
+}
+
+fn render_snippet<'a>(
+    source_text: Text,
+    start: usize,
+    end: usize,
+    highlight_begin: usize,
+    to: usize,
+    output: &'a mut Buffer,
+) -> DisplayedSnippet<'a> {
+    const columns = write_displayed_bytes(source_text, start, end, highlight_begin, to, core.mem.slice_mut(&mut *output));
+    const text = match core.text.validate(core.mem.subslice(core.mem.slice(&*output), 0, columns.bytes)) {
+        Result.Ok(value) => value,
+        Result.Err(_) => "",
+    };
+    return DisplayedSnippet { text, column: columns.start, width: columns.width };
+}
+
+struct DisplayColumns {
+    bytes: usize,
+    start: usize,
+    width: usize,
+}
+
+fn write_displayed_bytes(
+    source_text: Text,
+    start: usize,
+    end: usize,
+    highlight_begin: usize,
+    to: usize,
+    output: SliceMut,
+) -> DisplayColumns {
+    const bytes = core.text.bytes(source_text);
+    var count: usize = 0;
+    var column: usize = 0;
+    var prefix: usize = 0;
+    var through: usize = 0;
+    for offset in start..end {
+        const byte = bytes[offset];
+        const width = if byte == b'\t' {
+            DISPLAY_TAB_WIDTH - column % DISPLAY_TAB_WIDTH
+        } else if byte < 0x80 {
+            1
+        } else if byte >= 0xc0 {
+            match utf8.next_scalar(source_text, offset) {
+                Result.Ok(scalar) => match scalar {
+                    Option.Some(value) => scalar_width(value.value),
+                    Option.None => 0,
+                },
+                Result.Err(_) => 0,
+            }
+        } else {
+            0
+        };
+        if offset < highlight_begin {
+            prefix = prefix + width;
+        }
+        if offset < to {
+            through = through + width;
+        }
+        column = column + width;
+        if byte == b'\t' {
+            for index in 0..width {
+                output[count + index] = b' ';
+            }
+            count = count + width;
+        } else {
+            output[count] = byte;
+            count = count + 1;
+        }
+    }
+    return DisplayColumns {
+        bytes: count,
+        start: prefix,
+        width: if through > prefix {
+            through - prefix
+        } else {
+            1
+        },
+    };
 }

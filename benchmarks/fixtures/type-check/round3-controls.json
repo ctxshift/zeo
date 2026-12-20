@@ -1,0 +1,534 @@
+{
+  "assign": {
+    "source": "fn f(v: &mut [u8; 2], k: u8) -> void { v[k] = 1; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "assignfield": {
+    "source": "struct P(u8); fn f() -> void { var p = P(1); p.0 = 2; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "assignlit": {
+    "source": "fn f() -> void { (1+1) = 1; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "assignlocal": {
+    "source": "fn f() -> void { var i = 1; (i) = 2; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "assignref": {
+    "source": "fn f(v: &mut i32) -> void { (v) = v; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "bnden": {
+    "source": "interface I { fn f(x: &Self) -> i32; } enum W<T: I> { A(T), B } fn g() -> i32 { const v = W.A(1); return 0; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "bndfield": {
+    "source": "interface I { fn f(x: &Self) -> i32; } struct W<T: I>(T); struct Q { x: W<u8> } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "bndfn": {
+    "source": "interface I { fn f(x: &Self) -> i32; } struct W<T: I>(T); fn g<T>(v: W<T>) -> W<T> { return v; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "bndok": {
+    "source": "interface I { fn f(x: &Self) -> i32; } struct W<T: I>(T); fn g<T: I>(v: W<T>) -> W<T> { return v; } fn main() -> i32 { return 0; }\n",
+    "accepted": false,
+    "ownership_only": true
+  },
+  "bndrecord": {
+    "source": "interface I { fn f(x: &Self) -> i32; } struct W<T: I> { x: T } fn g() -> i32 { const v = W { x: 1 }; return 0; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "bndtuple": {
+    "source": "interface I { fn f(x: &Self) -> i32; } struct W<T: I>(T); fn g() -> i32 { const v = W(1); return 0; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "callvalue": {
+    "source": "fn f(x: i32) -> i32 { return x; } fn g() -> i32 { return f(true); } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "dupconst": {
+    "source": "const V: i32 = 1; const V: i32 = 2; fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "dupmain": {
+    "source": "fn main() -> i32 { return 1; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "duptypes": {
+    "source": "interface I { fn f(x: &Self) -> i32; } struct I(u8); fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "dupval": {
+    "source": "struct P(u8); fn P() -> i32 { return 0; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "entry-blank": {
+    "source": "\n",
+    "accepted": false,
+    "inventory_empty": true
+  },
+  "entry-comment": {
+    "source": "// abc\nfn x() -> i32 { return 1; }\n",
+    "accepted": false,
+    "inventory_accepts": true
+  },
+  "entry-empty": {
+    "source": "fn main() -> i32 {}\n",
+    "accepted": false
+  },
+  "entry-generic": {
+    "source": "fn main<T>() -> i32 { return 0; }\n",
+    "accepted": false,
+    "inventory_accepts": true
+  },
+  "entry-invalid": {
+    "source": "fn f() -> bool { return 1; }\n",
+    "accepted": false,
+    "inventory_with_entry": true
+  },
+  "entry-invalid2": {
+    "source": "fn main(x: bool) -> bool { return 0; }\n",
+    "accepted": false
+  },
+  "entry-space": {
+    "source": "  fn x() -> i32 { return 1; }\n",
+    "accepted": false,
+    "inventory_accepts": true
+  },
+  "float32": {
+    "source": "fn f() -> f32 { return -1.0 + 2.0; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "floatcmp": {
+    "source": "fn f(a: f32) -> bool { return 1.0 < a; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "floatmul": {
+    "source": "fn f(a: f32) -> f32 { const b = 1.0 * a; return b; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "floatx": {
+    "source": "fn f(a: f32) -> f32 { var b = a; b += 1.0; return b; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "idx": {
+    "source": "fn f(v: [u8; 2], k: u8) -> u8 { return v[k+1]; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "idxneg": {
+    "source": "fn f(v: [u8; 2]) -> u8 { return v[-1]; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "idxrange": {
+    "source": "fn f(v: [u8; 2]) -> u8 { return v[true]; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "implcall": {
+    "source": "struct P(u8); impl P { fn f() -> i32 { return 0; } } impl P { fn g() -> i32 { return false; } } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "implcycle": {
+    "source": "interface I { fn f(x: &Self) -> i32; } struct W<T: I>(T); impl I for W<u8> { fn f(x: &Self) -> i32 { return 0; } }  fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "impldup": {
+    "source": "struct P(u8); impl P { fn f() -> i32 { return 0; } fn f() -> i32 { return 1; } } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "implorder": {
+    "source": "interface I { fn f(x: &Self) -> i32; } struct W<T: I>(T); impl I for W<u8> { fn f(x: &Self) -> i32 { return 0; } } impl I for u8 { fn f(x: &Self) -> i32 { return 0; } }  fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "implrev": {
+    "source": "interface I { fn f(x: &Self) -> i32; } struct W<T: I>(T); impl I for u8 { fn f(x: &Self) -> i32 { return 0; } } impl I for W<u8> { fn f(x: &Self) -> i32 { return 0; } }  fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "implwrong": {
+    "source": "struct P(u8); impl P { fn f() -> i32 { return 0; } } fn g() -> bool { return P.f(); } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "match-badguard": {
+    "source": "enum E { A, B } fn nop() -> void {} fn f(e: E, g: bool) -> i32 { return match e { E.A => 1, E.A if g => 2, E.B => 3, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "match-bare": {
+    "source": "enum E { A, B } fn nop() -> void {} fn f(e: E, g: bool) -> i32 { return match e { E.A => 1, E.B => { 3; }, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "match-both": {
+    "source": "enum E { A, B } fn nop() -> void {} fn f(e: E, g: bool) -> i32 { return match e { E.A => {}, E.B => {}, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "match-first": {
+    "source": "enum E { A, B } fn nop() -> void {} fn f(e: E, g: bool) -> i32 { return match e { E.A => {}, E.B => 1, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "match-grd": {
+    "source": "enum E { A, B } fn nop() -> void {} fn f(e: E, g: bool) -> i32 { return match e { E.A => 1, E.B if g => 2, E.B => 3, _ => 4, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "match-ifdiv": {
+    "source": "enum E { A, B } fn nop() -> void {} fn f(e: E, g: bool) -> i32 { return match e { E.A => 1, E.B => { if g { return 1; } else { return 2; } }, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "match-ifempty": {
+    "source": "enum E { A, B } fn nop() -> void {} fn f(e: E, g: bool) -> i32 { return match e { E.A => 1, E.B => { if g {} else { 3 } }, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "match-iftail": {
+    "source": "enum E { A, B } fn nop() -> void {} fn f(e: E, g: bool) -> i32 { return match e { E.A => 1, E.B => { if g { 3 } else {} }, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "match-local": {
+    "source": "enum E { A, B } fn nop() -> void {} fn f(e: E, g: bool) -> i32 { return match e { E.A => 1, E.B => { const y = 1; }, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "match-mixed": {
+    "source": "enum E { A, B } fn nop() -> void {} fn f(e: E, g: bool) -> i32 { return match e { E.A => { return 0; }, E.B => {}, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "match-voidfn": {
+    "source": "enum E { A, B } fn nop() -> void {} fn f(e: E, g: bool) -> i32 { return match e { E.A => 1, E.B => { nop() }, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "match-wrong": {
+    "source": "enum E { A, B } fn nop() -> void {} fn f(e: E, g: bool) -> i32 { return match e { E.A => 1, E.B => { false }, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "shared": {
+    "source": "fn f(v: &[u8; 2], k: u8) -> void { v[k] = 1; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "copycycle": {
+    "source": "struct W<T: Copy>(T); struct R { w: W<R> } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "dupconst-adj2": {
+    "source": "const V: i32 = 1; static V: i32 = 2; fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "dupiface": {
+    "source": "interface I {} interface I {} fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "enumboundexplicit": {
+    "source": "interface I { fn f(x: &Self) -> i32; } impl I for i32 { fn f(x: &Self) -> i32 { return 0; } } enum W<T: I> { A(T), B } fn f() -> i32 { const x = W.A::<i32>(1); return 0; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "enumboundimplicit": {
+    "source": "interface I { fn f(x: &Self) -> i32; } impl I for i32 { fn f(x: &Self) -> i32 { return 0; } } enum W<T: I> { A(T), B } fn f() -> i32 { const x = W.A(1); return 0; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "enumopenexplicit": {
+    "source": "enum W<T> { A(T), B } fn f() -> i32 { const x = W.A::<i32>(1); return 0; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "enumopenimplicit": {
+    "source": "enum W<T> { A(T), B } fn f() -> i32 { const x = W.A(1); return 0; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "field": {
+    "source": "struct P { x: i32 } fn f(p: &P) -> void { p.x = 1; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "idxfloat": {
+    "source": "fn f(v: [u8; 2]) -> u8 { return v[1.0]; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "ifb": {
+    "source": "fn f(g: bool) -> i32 { return if g { 1 } else { false }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "ifhole": {
+    "source": "fn f(g: bool) -> void { const a = if g { 1 } else {}; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "ifx": {
+    "source": "fn f(g: bool) -> i32 { return if g { 1 } else {}; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "ify": {
+    "source": "fn f(g: bool) -> i32 { return if g {} else { 1 }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "implarg": {
+    "source": "struct P(u8); impl P { fn f(x: u8) -> i32 { return 0; } } fn g() -> i32 { return P.f(true); } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "implbound": {
+    "source": "interface I { fn f(x: &Self) -> i32; } struct W<T: I>(T); impl W<u8> { fn x() -> i32 { return 1; } } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "implgeneric": {
+    "source": "struct W<T>(T); impl W<u8> { fn x() -> i32 { return 1; } } impl W<i32> { fn x() -> i32 { return 2; } } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "implmiss": {
+    "source": "struct P(u8); impl P { fn f() -> i32 { return 0; } } fn g() -> i32 { return P.h(); } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "implqual": {
+    "source": "struct P(u8); impl P { fn f() -> i32 { return 0; } } fn g() -> i32 { return P.f(1); } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "matchempty": {
+    "source": "fn f(x: u8) -> i32 { return match x { 1 => {}, _ => 2, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "matchif": {
+    "source": "fn f(x: u8, g: bool) -> i32 { return match x { _ => { if g { 1 } else {} }, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "matchint": {
+    "source": "fn f(x: u8) -> i32 { return match x { 0 => 1, 0x0 => 2, _ => 3, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "matchret": {
+    "source": "fn f(x: u8) -> i32 { return match x { 1 => { return 1; }, _ => { return 2; }, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "matchvoid": {
+    "source": "fn f(x: u8) -> i32 { return match x { _ => {}, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "mincycle": {
+    "source": "interface I {} struct W<T: I>(T); impl I for W<u8> {} impl I for u8 {} fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "ordbool": {
+    "source": "fn f() -> bool { return true < false; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "order1": {
+    "source": "fn f(x: u8) -> bool { return x == 1; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "temp": {
+    "source": "fn f() -> void { [0, 1][0] = 1; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "tupleboundexplicit": {
+    "source": "interface I { fn f(x: &Self) -> i32; } impl I for i32 { fn f(x: &Self) -> i32 { return 0; } } struct W<T: I>(T); fn f() -> i32 { const x = W::<i32>(1); return 0; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "tupleboundimplicit": {
+    "source": "interface I { fn f(x: &Self) -> i32; } impl I for i32 { fn f(x: &Self) -> i32 { return 0; } } struct W<T: I>(T); fn f() -> i32 { const x = W(1); return 0; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "tupleopenexplicit": {
+    "source": "struct W<T>(T); fn f() -> i32 { const x = W::<i32>(1); return 0; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "tupleopenimplicit": {
+    "source": "struct W<T>(T); fn f() -> i32 { const x = W(1); return 0; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "assigncompound": {
+    "source": "fn f(x: i32) -> void { (x+1) += 2; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "ctorcontext": {
+    "source": "struct W<T>(T); fn f() -> W<u8> { return W(1); } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "dupstatic": {
+    "source": "static V: i32 = 1; const V: i32 = 2; fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "dupwrong": {
+    "source": "fn main() -> bool { return false; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "emptyif": {
+    "source": "fn f(v: bool) -> void { if v { } else { } } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "entrybare": {
+    "source": "fn main() -> void {}\n",
+    "accepted": false
+  },
+  "entrywrong": {
+    "source": "fn main() -> u8 { return 1; }\n",
+    "accepted": false
+  },
+  "enumcontext": {
+    "source": "enum W<T> { A(T) } fn f() -> W<u8> { return W.A(1); } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "ff32": {
+    "source": "fn f() -> f32 { var x: f32 = 1.0; x += 2.0; return x; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "idxcontext": {
+    "source": "fn f(v: [i32; 2], i: u8) -> i32 { return v[1+i]; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "ifdiv": {
+    "source": "fn f(g: bool) -> i32 { const a = if g { return 1; } else { 2 }; return a; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "ifhole-adj3": {
+    "source": "fn f(g: bool) -> void { const a = if g {} else { 1 }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "ifholematch": {
+    "source": "fn f(v: u8, g: bool) -> i32 { return match v { _ => { const a = if g { 1 } else {}; 1 }, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "implmissing": {
+    "source": "struct P(u8); fn g() -> i32 { return P.h(); } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "trip": {
+    "source": "const V: i32 = 1; const V: i32 = 2; const V: i32 = 3; fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "wildbad": {
+    "source": "enum E { A, B } fn f(v: E) -> i32 { return match v { E.A => 1, E.B => 2, _ if true => 4, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "bound-return-move": {
+    "source": "interface I { fn f(x: &Self) -> i32; } struct W<T: I>(T); fn g<T: I>(v: W<T>) -> W<T> { return move v; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "copy-acyclic": {
+    "source": "struct W<T: Copy>(T); struct R(W<W<u8>>); fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "copy-array": {
+    "source": "struct W<T: Copy>(T); struct R(W<[R; 1]>); fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "copy-mutual": {
+    "source": "struct W<T: Copy>(T); struct R(W<S>); struct S(R); fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "copy-sum": {
+    "source": "struct W<T: Copy>(T); enum R { V(W<R>) } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "copy-tuple": {
+    "source": "struct W<T: Copy>(T); struct R(W<(R, u8)>); fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "duplicate-static": {
+    "source": "static V: i32 = 1; static V: i32 = 2; fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "else-if": {
+    "source": "fn main() -> i32 { const x = if true { 1 } else if false { 2 } else {}; return 0; }\n",
+    "accepted": false
+  },
+  "generic-inherent-use": {
+    "source": "struct W<T>(T); impl<T> W<T> { fn f(x: &Self) -> i32 { return 0; } } fn main() -> i32 { const w: W<u8> = W(1); return w.f(); }\n",
+    "accepted": true,
+    "unsupported_declarations": {
+      "Implementation": "impl<T>",
+      "Function": "fn main("
+    }
+  },
+  "generic-interface-use": {
+    "source": "interface I {} struct W<T>(T); impl<T> I for W<T> {} fn f<T: I>(x: &T) -> i32 { return 0; } fn main() -> i32 { const w: W<u8> = W(1); return f::<W<u8>>(&w); }\n",
+    "accepted": true,
+    "unsupported_declarations": {
+      "Implementation": "impl<T>",
+      "Function": "fn main("
+    }
+  },
+  "if-diverge-first": {
+    "source": "fn main() -> i32 { return if true { return 1; } else { 2 }; }\n",
+    "accepted": true
+  },
+  "if-void-first-hint": {
+    "source": "fn main() -> i32 { return if true {} else { 1 }; }\n",
+    "accepted": false
+  },
+  "if-void-first": {
+    "source": "fn main() -> i32 { const x = if true {} else { 1 }; return 0; }\n",
+    "accepted": false
+  },
+  "interface-order-selected-reverse": {
+    "source": "interface I { fn f(x: &Self) -> i32; } struct W<T: I>(T); impl I for u8 { fn f(x: &Self) -> i32 { return 0; } } impl I for W<u8> { fn f(x: &Self) -> i32 { return 42; } } fn main() -> i32 { const w: W<u8> = W(1); return w.f(); }\n",
+    "accepted": true,
+    "selected_method": "f"
+  },
+  "interface-order-selected": {
+    "source": "interface I { fn f(x: &Self) -> i32; } struct W<T: I>(T); impl I for W<u8> { fn f(x: &Self) -> i32 { return 42; } } impl I for u8 { fn f(x: &Self) -> i32 { return 0; } } fn main() -> i32 { const w: W<u8> = W(1); return w.f(); }\n",
+    "accepted": true,
+    "selected_method": "f"
+  },
+  "interface-order-specialize": {
+    "source": "interface I {} struct W<T: I>(T); impl I for W<u8> {} impl I for u8 {} fn take<T: I>(x: &T) -> i32 { return 0; } fn main() -> i32 { const w: W<u8> = W(1); return take::<W<u8>>(&w); }\n",
+    "accepted": true
+  },
+  "missing-generic-static": {
+    "source": "struct P<T>(T); fn f() -> i32 { return P.h(); } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "missing-instance-impl": {
+    "source": "struct P(u8); impl P { fn g(p: &Self) -> i32 { return 0; } } fn f(p: &P) -> i32 { return p.h(); } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "missing-instance": {
+    "source": "struct P(u8); fn f(p: &P) -> i32 { return p.h(); } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "mixed-float-op": {
+    "source": "fn main() -> i32 { var x: f32 = 2.0; x += true; return 0; }\n",
+    "accepted": false
+  },
+  "mixed-int-op": {
+    "source": "fn main() -> i32 { var x: i32 = 2; x += true; return 0; }\n",
+    "accepted": false
+  },
+  "unsupported-float-op": {
+    "source": "fn main() -> i32 { var x: f32 = 2.0; x %= 3.0; return 0; }\n",
+    "accepted": false
+  },
+  "enum-unit-implicit": {
+    "source": "enum W<T> { A, B(T) } fn main() -> i32 { const x = W.A; return 0; }\n",
+    "accepted": false
+  },
+  "enum-unit-context": {
+    "source": "enum W<T> { A, B(T) } fn main() -> i32 { const x: W<u8> = W.A; return 0; }\n",
+    "accepted": true
+  },
+  "enum-record-implicit": {
+    "source": "enum W<T> { A { count: T } } fn main() -> i32 { const x = W.A { count: 1 }; return 0; }\n",
+    "accepted": false
+  },
+  "enum-record-context": {
+    "source": "enum W<T> { A { count: T } } fn main() -> i32 { const x: W<u8> = W.A { count: 1 }; return 0; }\n",
+    "accepted": true
+  },
+  "enum-record-explicit": {
+    "source": "enum W<T> { A { count: T } } fn main() -> i32 { const x = W.A::<u8> { count: 1 }; return 0; }\n",
+    "accepted": false
+  },
+  "record-implicit": {
+    "source": "struct W<T> { count: T } fn main() -> i32 { const x = W { count: 1 }; return 0; }\n",
+    "accepted": false
+  },
+  "record-context": {
+    "source": "struct W<T> { count: T } fn main() -> i32 { const x: W<u8> = W { count: 1 }; return 0; }\n",
+    "accepted": false
+  },
+  "generic-interface-tuple": {
+    "source": "interface I {} impl<T> I for (T, T) {} fn f<T: I>(v: &T) -> i32 { return 0; } fn main() -> i32 { const w = (1, 2); return f::<(i32, i32)>(&w); }\n",
+    "accepted": true,
+    "unsupported_declarations": {
+      "Implementation": "impl<T>",
+      "Function": "fn main("
+    }
+  },
+  "generic-interface-array": {
+    "source": "interface I {} impl<T> I for [T; 2] {} fn f<T: I>(v: &T) -> i32 { return 0; } fn main() -> i32 { const w = [1, 2]; return f::<[i32; 2]>(&w); }\n",
+    "accepted": true,
+    "unsupported_declarations": {
+      "Implementation": "impl<T>",
+      "Function": "fn main("
+    }
+  }
+}

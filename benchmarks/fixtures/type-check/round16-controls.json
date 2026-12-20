@@ -1,0 +1,276 @@
+{
+  "focus-nom-template": {
+    "source": "struct D<T:Eq>(T);fn f(x:&u8)->bool{return x.eq(x);}fn h<T>(y:D<u8>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "focus-enum-unused": {
+    "source": "enum D<T:Eq>{V(T)}fn f(x:&u8)->bool{return x.eq(x);}fn h<T>(y:D<u8>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "focus-nom-field-generic": {
+    "source": "struct D<T:Eq>(T);fn f(x:&u8)->bool{return x.eq(x);}struct Holder<T>(D<u8>,T);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "focus-enum-holder": {
+    "source": "enum D<T:Eq>{V(T)}fn f(x:&u8)->bool{return x.eq(x);}struct H<T>(D<u8>,T);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "focus-enum-outer": {
+    "source": "enum D<T:Eq>{V(T)}fn f(x:&u8)->bool{return x.eq(x);}enum H<T>{A(D<u8>,T)}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "focus-rec-body": {
+    "source": "struct D<T:Eq>(T);fn f(x:&u8)->bool{return x.eq(x);}fn h<T>(x:u8)->void{const y:D<u8> = D(x);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "focus-enum-body": {
+    "source": "enum D<T:Eq>{V(T)}fn f(x:&u8)->bool{return x.eq(x);}fn h<T>(x:u8)->void{const y:D<u8> = D.V(x);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "focus-ctor-template": {
+    "source": "struct D<T:Eq>(T);fn f(x:&u8)->bool{return x.eq(x);}fn h<T>(x:u8)->void{const y=D::<u8>(x);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "focus-rec-body-used": {
+    "source": "struct D<T:Eq>(T);fn f(x:&u8)->bool{return x.eq(x);}fn h<T>(x:u8)->void{const y:D<u8> = D(x);}fn main()->i32{h::<bool>(1);return 0;}\n",
+    "accepted": true
+  },
+  "focus-enum-body-used": {
+    "source": "enum D<T:Eq>{V(T)}fn f(x:&u8)->bool{return x.eq(x);}fn h<T>(x:u8)->void{const y:D<u8> = D.V(x);}fn main()->i32{h::<bool>(1);return 0;}\n",
+    "accepted": true
+  },
+  "focus-ctor-template-used": {
+    "source": "struct D<T:Eq>(T);fn f(x:&u8)->bool{return x.eq(x);}fn h<T>(x:u8)->void{const y=D::<u8>(x);}fn main()->i32{h::<bool>(1);return 0;}\n",
+    "accepted": true
+  },
+  "focus-rec-holder-used": {
+    "source": "struct D<T:Eq>(T);fn f(x:&u8)->bool{return x.eq(x);}struct H<T>(D<u8>,T);fn g(x:H<bool>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "focus-enum-holder-used": {
+    "source": "enum D<T:Eq>{V(T)}fn f(x:&u8)->bool{return x.eq(x);}struct H<T>(D<u8>,T);fn g(x:H<bool>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "focus-enum-outer-used": {
+    "source": "enum D<T:Eq>{V(T)}fn f(x:&u8)->bool{return x.eq(x);}enum H<T>{A(D<u8>,T)}fn g(x:H<bool>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "focus-nom-field": {
+    "source": "struct D<T:Eq>(T);fn f(x:&u8)->bool{return x.eq(x);}struct Holder(D<u8>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "focus-rec-life": {
+    "source": "struct D<T:Eq>(T);fn f(x:&u8)->bool{return x.eq(x);}fn h<'a>(y:D<u8>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "focus-rec-ordinary": {
+    "source": "struct D<T:Eq>(T);fn f(x:&u8)->bool{return x.eq(x);}fn h(y:D<u8>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "focus-rec-active": {
+    "source": "struct D<T:Eq>(T);fn f(x:&u8)->bool{return x.eq(x);}fn h<T>(y:D<u8>)->void{}fn go(y:D<u8>)->void{h::<bool>(y);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "focus-ctor": {
+    "source": "struct D<T:Eq>(T);fn f(x:&u8)->bool{return x.eq(x);}fn main()->i32{const x:u8=1;const y=D::<u8>(x);if f(&x){return 0;}return 1;}\n",
+    "accepted": true,
+    "native_exit": 0
+  },
+  "focus-enum-typed": {
+    "source": "enum D<T:Eq>{V(T)}fn f(x:&u8)->bool{return x.eq(x);}fn main()->i32{const x:u8=1;const y:D<u8> = D.V(x);if f(&x){return 0;}return 1;}\n",
+    "accepted": true,
+    "native_exit": 0
+  },
+  "payload-option-wrapper": {
+    "source": "derive(Eq) struct W<T>(T);derive(Eq) struct D<T>(Option<W<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "payload-option-enum": {
+    "source": "derive(Eq) enum W<T>{V(T)}derive(Eq) struct D<T>(Option<W<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "payload-copy-wrapper": {
+    "source": "derive(Eq) struct W<T>(T);derive(Eq) struct D<T:Copy>(Option<W<T>>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "payload-copy-enum": {
+    "source": "derive(Eq) enum W<T>{V(T)}derive(Eq) struct D<T:Copy>(Option<W<T>>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "payload-option-zero": {
+    "source": "derive(Eq) struct D<T>(Option<[T;0]>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "payload-option-one": {
+    "source": "derive(Eq) struct D<T>(Option<[T;1]>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "payload-option-fixed": {
+    "source": "derive(Eq) struct W<T>(T);derive(Eq) struct D<T>(Option<W<u8>>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "payload-option-fixed-copy": {
+    "source": "derive(Eq) struct W<T>(T);derive(Eq) struct D<T>(Option<W<bool>>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "payload-option-wrapped-fixed": {
+    "source": "derive(Eq) struct W<T>(u8);derive(Eq) struct D<T>(Option<W<T>>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "payload-option-wrapped-zero": {
+    "source": "derive(Eq) struct W<T>([T;0]);derive(Eq) struct D<T>(Option<W<T>>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "payload-option-zero-copy": {
+    "source": "derive(Eq) struct D<T:Copy>(Option<[T;0]>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "assignment-mini-gap": {
+    "source": "struct P{a:u8}fn f(x:&mut P)->void{x. a=false;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-mini-grouped": {
+    "source": "struct P{a:u8}fn f(x:&mut P)->void{(x).a=false;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-mini-comment": {
+    "source": "struct P{a:u8}fn f(x:&mut P)->void{x/**/.a=false;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-mini-newline": {
+    "source": "struct P{a:u8}fn f(x:&mut P)->void{x.\r\n a=false;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-mini-nested": {
+    "source": "struct P{a:u8}struct Q{b:P}fn f(x:&mut Q)->void{x.b . a=false;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-mini-nested-grouped": {
+    "source": "struct P{a:u8}struct Q{b:P}fn f(x:&mut Q)->void{(x.b).a=false;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-probe-assign-paren": {
+    "source": "struct P{abc:u8}fn f(person:&mut P)->void{(person).abc=false;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-probe-assign-spaces": {
+    "source": "struct P{abc:u8}fn f(person:&mut P)->void{person . abc=false;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-probe-assign-comment": {
+    "source": "struct P{abc:u8}fn f(person:&mut P)->void{person/*c*/.abc=false;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-mini-plain": {
+    "source": "struct P{a:u8}fn f(x:&mut P)->void{x.a=false;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-mini-indexed": {
+    "source": "struct P{a:u8}fn f(x:&mut [P;2])->void{x[0] . a=false;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-mini-projected": {
+    "source": "struct P{a:u8}fn f(x:&mut P)->void{(*x).a=false;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-mini-projected-gap": {
+    "source": "struct P{a:u8}fn f(x:&mut P)->void{(*x) . a=false;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-probe-assign-computed": {
+    "source": "struct P{abc:u8}struct Q{inner:P}fn f(person:&mut Q)->void{(*person).inner.abc=false;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-probe-assign-dereference": {
+    "source": "struct P{abc:u8}fn f(person:&mut P)->void{((*person).abc)=false;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-probe-assign-array": {
+    "source": "fn f(person:&mut [[u8;2];2])->void{(*person)[1][0]=false;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "assignment-extra-cmp-path": {
+    "source": "struct P{a:u8}fn f(p:P)->bool{return p.a==false;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-interface-first": {
+    "source": "interface I {fn a(x: Abc)->void;}struct A(i32); impl A {fn g(x: Missing)->void {}}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-interface-cap": {
+    "source": "interface I {fn a(x: Abc)->void;}struct A(i32);impl A {fn f0(x: Missing0)->void {}fn f1(x: Missing1)->void {}fn f2(x: Missing2)->void {}fn f3(x: Missing3)->void {}fn f4(x: Missing4)->void {}fn f5(x: Missing5)->void {}fn f6(x: Missing6)->void {}fn f7(x: Missing7)->void {}fn f8(x: Missing8)->void {}fn f9(x: Missing9)->void {}fn f10(x: Missing10)->void {}fn f11(x: Missing11)->void {}fn f12(x: Missing12)->void {}fn f13(x: Missing13)->void {}fn f14(x: Missing14)->void {}fn f15(x: Missing15)->void {}fn f16(x: Missing16)->void {}fn f17(x: Missing17)->void {}fn f18(x: Missing18)->void {}fn f19(x: Missing19)->void {}}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-mixed-interface": {
+    "source": "interface I {fn a(x: Abc)->void; fn b(y: Def)->void;}struct A(i32); impl A {fn g(x: Missing)->void {} fn h()->Other {return 1;}}fn q(x: Nope)->void {}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-interface-free-impl": {
+    "source": "fn q(x: Nope)->void {}interface I {fn a(x: Abc)->void;}struct A(i32); impl A {fn g(x: Missing)->void {}}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-impl-first": {
+    "source": "struct A(i32); impl A {fn g(x: Missing)->void {}}interface I {fn a(x: Abc)->void;}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-interface-late": {
+    "source": "interface I {fn a(x: Abc)->void;}fn q(x: Nope)->void {}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-interface-pair": {
+    "source": "interface I {fn a(x: Abc)->void; fn b(y: Def)->void;}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-two-blocks": {
+    "source": "struct A(i32); impl A {fn g(x: Missing)->void {} fn h()->Other {return 1;}}fn q(x: Nope)->void {}struct B(i32); impl B {fn j()->Absent {return 1;} fn k(x: Gone)->void {}}fn r()->Nada {return 0;}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signatures-cap": {
+    "source": "struct A(i32);impl A {fn f0(x: Missing0)->void {}fn f1(x: Missing1)->void {}fn f2(x: Missing2)->void {}fn f3(x: Missing3)->void {}fn f4(x: Missing4)->void {}fn f5(x: Missing5)->void {}fn f6(x: Missing6)->void {}fn f7(x: Missing7)->void {}fn f8(x: Missing8)->void {}fn f9(x: Missing9)->void {}fn f10(x: Missing10)->void {}fn f11(x: Missing11)->void {}fn f12(x: Missing12)->void {}fn f13(x: Missing13)->void {}fn f14(x: Missing14)->void {}fn f15(x: Missing15)->void {}fn f16(x: Missing16)->void {}fn f17(x: Missing17)->void {}fn f18(x: Missing18)->void {}fn f19(x: Missing19)->void {}fn f20(x: Missing20)->void {}fn f21(x: Missing21)->void {}}fn q(x: Nope)->void {}\nfn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "local-template-demand": {
+    "source": "struct D<T:Eq>(T);fn h<T>(x:&u8,y:D<u8>)->bool{return x.eq(x);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "local-demand-does-not-escape": {
+    "source": "struct D<T:Eq>(T);fn h<T>(x:&u8,y:D<u8>)->bool{return x.eq(x);}fn f(x:&u8)->bool{return x.eq(x);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "transitive-template-demand": {
+    "source": "struct D<T:Eq>(T);fn f(x:&u8)->bool{return x.eq(x);}fn h<T>(x:u8)->void{const y:D<u8> = D(x);}fn j<T>(x:u8)->void{h::<T>(x);}fn main()->i32{j::<bool>(1);return 0;}\n",
+    "accepted": true
+  },
+  "recursive-template-demand": {
+    "source": "struct D<T:Eq>(T);fn f(x:&u8)->bool{return x.eq(x);}fn h<T>(x:u8,again:bool)->void{if again{h::<T>(x,false);}const y:D<u8> = D(x);}fn main()->i32{h::<bool>(1,true);return 0;}\n",
+    "accepted": true
+  },
+  "substituted-wrapper-demand": {
+    "source": "struct D<T:Eq>(T);fn f(x:&u8)->bool{return x.eq(x);}struct W<T:Eq>(D<T>,T);fn h(x:W<u8>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "no-instantiation-mixed-primitives": {
+    "source": "struct D<T:Eq>(T);fn f(x:&u8)->bool{return x.eq(x);}fn h<T>(y:D<u8>)->void{}fn k(x:D<bool>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "wrapped-array-one": {
+    "source": "derive(Eq) struct W<T>([T;1]);derive(Eq) struct D<T>(Option<W<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "recursive-wrapper": {
+    "source": "derive(Eq) struct W<T>(W<T>,T);derive(Eq) struct D<T>(Option<W<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "recursive-wrapper-empty-array": {
+    "source": "derive(Eq) struct W<T>([W<T>;0],T);derive(Eq) struct D<T>(Option<W<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "lifetime-wrapper-used": {
+    "source": "struct D<T:Eq>(T); struct W<'a>(D<u8>); fn f(x:&u8)->bool{return x.eq(x);} fn h<'a>(w:W<'a>)->void{} fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "lifetime-wrapper-unused": {
+    "source": "struct D<T:Eq>(T); struct W<'a>(D<u8>); fn f(x:&u8)->bool{return x.eq(x);} fn main()->i32{return 0;}",
+    "accepted": false
+  }
+}

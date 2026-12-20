@@ -1,0 +1,199 @@
+use core.vector as vectors;
+use parser;
+
+derive(Eq) enum BuiltinVariant {
+    Other,
+    Some,
+    None,
+    Ok,
+    Err,
+}
+
+fn builtin_constructor(s: Text, tree: &parser.Tree, owner: usize, name: usize) -> BuiltinVariant {
+    return variant_for(s, tree, node_text(s, tree, owner), node_text(s, tree, name));
+}
+
+fn builtin_sum_name(s: Text, tree: &parser.Tree, name: Text) -> bool {
+    return (same(name, "Option") || same(name, "Result")) && find_aggregate(s, tree, name) == tree.len() - 1;
+}
+
+fn variant_for(s: Text, tree: &parser.Tree, owner: Text, name: Text) -> BuiltinVariant {
+    if !builtin_sum_name(s, tree, owner) {
+        return BuiltinVariant.Other;
+    }
+    if same(owner, "Option") {
+        if same(name, "Some") {
+            return BuiltinVariant.Some;
+        }
+        if same(name, "None") {
+            return BuiltinVariant.None;
+        }
+    }
+    if same(owner, "Result") {
+        if same(name, "Ok") {
+            return BuiltinVariant.Ok;
+        }
+        if same(name, "Err") {
+            return BuiltinVariant.Err;
+        }
+    }
+    return BuiltinVariant.Other;
+}
+
+fn builtin_variant(s: Text, tree: &parser.Tree, pattern: usize) -> BuiltinVariant {
+    return match variant_path(s, tree, pattern) {
+        VariantPath.Qualified(owner, name) => variant_for(s, tree, owner, name),
+        VariantPath.Invalid => BuiltinVariant.Other,
+    };
+}
+
+fn is_builtin_sum(state: &State, value: usize) -> bool {
+    return match state.shape(value) {
+        Shape.Optional(_) => true,
+        Shape.Result(_, _) => true,
+        _ => false,
+    };
+}
+
+fn payload(state: &State, variant: BuiltinVariant, expected: usize) -> usize {
+    return match state.shape(expected) {
+        Shape.Optional(value) => match variant {
+            BuiltinVariant.Some => value,
+            BuiltinVariant.None => VOID,
+            _ => END,
+        },
+        Shape.Result(ok, err) => match variant {
+            BuiltinVariant.Ok => ok,
+            BuiltinVariant.Err => err,
+            _ => END,
+        },
+        _ => END,
+    };
+}
+
+fn construct_builtin(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    variant: BuiltinVariant,
+    expected: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const arg = next_child(s, tree, node, head);
+    if expected == END && variant == BuiltinVariant.Some && arg != node && next_child(s, tree, node, arg) == node {
+        const inner = try expression(s, tree, cx, arg, END, state);
+        if inner == VOID || inner == NEVER {
+            return Result.Err(at_node(s, tree, head, ProblemKind.UnsizedField));
+        }
+        const result = try state.intern(Shape.Optional(inner));
+        try state.row(RowKind.Call, node, head, result);
+        return Result.Ok(result);
+    }
+    const callee = ungroup(s, tree, head);
+    const ty = payload(&*state, variant, expected);
+    if ty == END {
+        return Result.Err(at_node(s, tree, callee, ProblemKind.UnknownCall));
+    }
+    if ty == VOID {
+        if arg != node {
+            return Result.Err(at_node(s, tree, callee, ProblemKind.UnitVariantArguments));
+        }
+    } else {
+        if arg == node || next_child(s, tree, node, arg) != node {
+            return Result.Err(at_node(s, tree, callee, ProblemKind.VariantArity));
+        }
+        try expression(s, tree, cx, arg, ty, state);
+    }
+    try state.row(RowKind.Call, node, head, expected);
+    return Result.Ok(expected);
+}
+
+fn builtin_pattern(
+    s: Text,
+    tree: &parser.Tree,
+    pattern: usize,
+    actual: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const ty = payload(&*state, builtin_variant(s, tree, pattern), actual);
+    const binding = next_child(s, tree, pattern, first_child(s, tree, pattern));
+    const kind = node_kind(s, tree, pattern);
+    if (ty == VOID && kind == parser.Kind.Pattern) {
+        return Result.Ok();
+    }
+    if ty == END {
+        return Result.Err(at_node(s, tree, first_child(s, tree, pattern), ProblemKind.VariantName));
+    }
+    if ty == VOID || kind != parser.Kind.TuplePattern || binding == pattern || next_child(s, tree, pattern, binding) != pattern {
+        return Result.Err(at_node(s, tree, first_child(s, tree, pattern), ProblemKind.PatternShape));
+    }
+    if !same(node_text(s, tree, binding), "_") {
+        try bind_local(
+            s,
+            tree,
+            state,
+            Binding { name: binding, type_source: binding, ty, mutable: false },
+        );
+    }
+    return Result.Ok();
+}
+
+fn builtin_covered(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    stop: usize,
+    actual: usize,
+    state: &State,
+) -> bool {
+    var first = false;
+    var second = false;
+    var arm = next_child(s, tree, node, first_child(s, tree, node));
+    while arm != stop {
+        const pattern = first_child(s, tree, arm);
+        if next_child(s, tree, arm, pattern) == arm - 1 {
+            const variant = builtin_variant(s, tree, pattern);
+            if payload(state, variant, actual) != END {
+                if variant == BuiltinVariant.Some || variant == BuiltinVariant.Ok {
+                    first = true;
+                } else {
+                    second = true;
+                }
+            }
+        }
+        arm = next_child(s, tree, node, arm);
+    }
+    return first && second;
+}
+
+fn try_expression(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const returns = state.shape(cx.returns);
+    if !is_builtin_sum(&*state, cx.returns) {
+        var issue = at_node(s, tree, node, ProblemKind.TryReturnType);
+        issue.span.end = issue.span.start + length("try");
+        return Result.Err(issue);
+    }
+    const value = try expression(s, tree, cx, first_child(s, tree, node), END, state);
+    return match state.shape(value) {
+        Shape.Optional(inner) => match returns {
+            Shape.Optional(_) => Result.Ok(inner),
+            _ => Result.Err(at_node(s, tree, node, ProblemKind.Mismatch)),
+        },
+        Shape.Result(ok, err) => match returns {
+            Shape.Result(_, target) => {
+                try require_type(s, tree, node, &*state, err, target);
+                Result.Ok(ok)
+            },
+            _ => Result.Err(at_node(s, tree, node, ProblemKind.Mismatch)),
+        },
+        _ => Result.Err(at_node(s, tree, node, ProblemKind.Mismatch)),
+    };
+}

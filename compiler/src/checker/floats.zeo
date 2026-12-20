@@ -1,0 +1,148 @@
+use core;
+use parser;
+
+// The exact decimal integers represented by the largest finite IEEE values.
+// f64 has 309 integral decimal digits. Beyond one more than that and the
+// source length, the exponent's sign decides the range without its exact value.
+const F64_EXPONENT_MARGIN: i64 = 310;
+
+const MAX_F32: Text = "340282346638528859811704183484516925440";
+
+const MAX_F64: Text = "179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368";
+
+fn is_float(state: &State, ty: usize) -> bool {
+    return match state.shape(ty) {
+        Shape.Float(_) => true,
+        _ => false,
+    };
+}
+
+fn float_spelling(text: Text) -> bool {
+    const bytes = core.text.bytes(text);
+    if core.bytes.starts_with(bytes, b"0x") {
+        return false;
+    }
+    for index in 0..length(text) {
+        if bytes[index] == b'.' || bytes[index] == b'e' || bytes[index] == b'E' {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn floating_literal(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const ty = if is_float(&*state, expected) {
+        expected
+    } else {
+        try state.intern(Shape.Float(64))
+    };
+    const maximum = if state.shape(ty) == Shape.Float(32) {
+        MAX_F32
+    } else {
+        MAX_F64
+    };
+    match finite_decimal(number_magnitude(node_text(s, tree, node)), maximum) {
+        Result.Ok(finite) => {
+            if finite {
+                return Result.Ok(ty);
+            }
+            var issue = at_node(s, tree, node, ProblemKind.FloatWidth);
+            issue.expected = ty;
+            return Result.Err(issue);
+        },
+        Result.Err(kind) => return Result.Err(at_node(s, tree, node, kind)),
+    }
+}
+
+fn decimal_digit(byte: u8) -> bool {
+    return byte >= b'0' && byte <= b'9';
+}
+
+fn finite_decimal(text: Text, maximum: Text) -> Result<bool, ProblemKind> {
+    const bytes = core.text.bytes(text);
+    const size = length(text);
+    var index: usize = 0;
+    const largest = core.text.bytes(maximum);
+    const limit = length(maximum);
+    var integral: i64 = 0;
+    var leading: i64 = 0;
+    var digits: usize = 0;
+    var significant: usize = 0;
+    var dot = false;
+    var ordering: i32 = 0;
+    while index < size && bytes[index] != b'e' && bytes[index] != b'E' {
+        const byte = bytes[index];
+        if decimal_digit(byte) {
+            digits = digits + 1;
+            if !dot {
+                integral = integral + 1;
+            }
+            if byte == b'0' && significant == 0 {
+                leading = leading + 1;
+            } else {
+                const compare = if significant < limit {
+                    largest[significant]
+                } else {
+                    b'0'
+                };
+                if ordering == 0 && byte != compare {
+                    ordering = if byte < compare {
+                        -1
+                    } else {
+                        1
+                    };
+                }
+                significant = significant + 1;
+            }
+        } else if byte == b'.' && !dot {
+            dot = true;
+        } else if !decimal_separator(bytes, index, size) {
+            return Result.Err(ProblemKind.MalformedFloat);
+        }
+        index = index + 1;
+    }
+    if digits == 0 {
+        return Result.Err(ProblemKind.MalformedFloat);
+    }
+    var exponent: i64 = 0;
+    if index < size {
+        index = index + 1;
+        const negative = index < size && bytes[index] == b'-';
+        if index < size && (negative || bytes[index] == b'+') {
+            index = index + 1;
+        }
+        if index == size || !decimal_digit(bytes[index]) {
+            return Result.Err(ProblemKind.MalformedFloat);
+        }
+        const cap = core.num.assert_exact(i64, size) + F64_EXPONENT_MARGIN;
+        for cursor in index..size {
+            const digit = bytes[cursor];
+            if decimal_digit(digit) {
+                if exponent < cap {
+                    exponent = exponent * 10 + core.num.assert_exact(i64, digit - b'0');
+                }
+            } else if !decimal_separator(bytes, cursor, size) {
+                return Result.Err(ProblemKind.MalformedFloat);
+            }
+        }
+        if negative {
+            exponent = -exponent;
+        }
+    }
+    if significant == 0 {
+        return Result.Ok(true);
+    }
+    const adjusted = integral - leading + exponent;
+    const limit_digits = core.num.assert_exact(i64, limit);
+    return Result.Ok(adjusted < limit_digits || (adjusted == limit_digits && ordering <= 0));
+}
+
+fn decimal_separator(bytes: Slice, index: usize, size: usize) -> bool {
+    return bytes[index] == b'_' && index > 0 && index + 1 < size && decimal_digit(bytes[index - 1]) && decimal_digit(bytes[index + 1]);
+}

@@ -1,0 +1,49 @@
+{
+  "wide-integer-literal": {
+    "source": "use core;\r\nfn f()->u64{return core.num.assert_exact(u64,4294967295);}\r\nfn main()->i32{return 0;}\r\n",
+    "accepted": true
+  },
+  "slice-conversion": {
+    "source": "use core;fn f(x:u8)->u8{return core.num.assert_exact(u8,b\"a\");}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "boolean-conversion": {
+    "source": "use core;fn f(x:u8)->u8{return core.num.assert_exact(u8,true);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "u8-overflow-literal": {
+    "source": "use core;fn f(x:u8)->u8{return core.num.assert_exact(u8,256);}fn main()->i32{return 0;}\n",
+    "accepted": true,
+    "type": "u8"
+  },
+  "large-to-u8": {
+    "source": "use core;fn f(x:u8)->u8{return core.num.assert_exact(u8,4294967295);}fn main()->i32{return 0;}\n",
+    "accepted": true,
+    "type": "u8"
+  },
+  "signed-source-to-u8": {
+    "source": "use core;fn f(x:u8)->u8{return core.num.assert_exact(u8,-1);}fn main()->i32{return 0;}\n",
+    "accepted": true,
+    "type": "u8"
+  },
+  "u64-overflow-literal": {
+    "source": "use core;fn f()->u64{return core.num.assert_exact(u64,18446744073709551616);}fn main()->i32{return 0;}\n",
+    "accepted": true,
+    "type": "u64"
+  },
+  "signed-source-width": {
+    "source": "use core;fn f()->i64{return core.num.assert_exact(i64,-2147483649);}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "type": "i64"
+  },
+  "unsigned-conversion-overflow": {
+    "source": "use core;fn f()->u8{return core.num.assert_exact(u8,256);}fn main()->i32{return 0;}\n",
+    "accepted": true,
+    "type": "u8"
+  },
+  "signed-conversion-overflow": {
+    "source": "use core;fn f()->i8{return core.num.assert_exact(i8,128);}fn main()->i32{return 0;}\n",
+    "accepted": true,
+    "type": "i8"
+  }
+}

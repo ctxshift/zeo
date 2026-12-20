@@ -1,0 +1,5 @@
+fn main() -> i32 {
+    const input: u8 = 256;
+    _ = input;
+    return 0;
+}

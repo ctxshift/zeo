@@ -198,6 +198,14 @@ pub struct Node {
 }
 
 impl Node {
+    pub fn diagnostic_anchor(self: Self) -> lexer.Span {
+        return lexer.Span { start: self.anchor, end: self.anchor + 1 };
+    }
+
+    pub fn call_open(self: Self) -> lexer.Span {
+        return self.diagnostic_anchor();
+    }
+
     pub fn callee_span(self: Self) -> Option<lexer.Span> {
         if self.kind != Kind.Call {
             return Option.None();

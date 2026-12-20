@@ -1,0 +1,798 @@
+{
+  "more-arrfn12n0": {
+    "source": "struct B<U:Copy>(U);struct C<U>(&U);fn a<T>(x:B<[[T;1];0]>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "more-arrfn12n1": {
+    "source": "struct B<U:Copy>(U);struct C<U>(&U);fn a<T>(x:B<[[T;1];1]>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-arrfn3n0": {
+    "source": "struct B<U:Copy>(U);struct C<U>(&U);fn a<T>(x:B<[[&T;0];0]>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-arrstruct12n0": {
+    "source": "struct B<U:Copy>(U);struct C<U>(&U);struct A<T>(B<[[T;1];0]>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "more-arrstruct12n1": {
+    "source": "struct B<U:Copy>(U);struct C<U>(&U);struct A<T>(B<[[T;1];1]>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-arrstruct3n0": {
+    "source": "struct B<U:Copy>(U);struct C<U>(&U);struct A<T>(B<[[&T;0];0]>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-dup2meth": {
+    "source": "interface I{fn a()->i32;fn b()->u8;}struct S<T:I+I+I>(T);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "a",
+        "b",
+        "a",
+        "b"
+      ],
+      "interfaces": [
+        "I",
+        "I",
+        "I",
+        "I"
+      ]
+    }
+  },
+  "more-dupdefault": {
+    "source": "interface I{fn f(x:&Self)->i32{return 0;}}struct S<T:I+I>(T);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f"
+      ],
+      "interfaces": [
+        "I"
+      ]
+    }
+  },
+  "more-dupfns": {
+    "source": "interface I{fn f(x:&Self)->i32;}fn a<T:I+I>()->void{}fn b<T:I+I>()->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "f"
+      ],
+      "interfaces": [
+        "I",
+        "I"
+      ]
+    }
+  },
+  "more-dupminimal": {
+    "source": "interface I{fn f(x:&Self)->i32;}struct S<T:I+I,U:I+I>(T,U);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "f"
+      ],
+      "interfaces": [
+        "I",
+        "I"
+      ]
+    }
+  },
+  "more-dupminimalFn": {
+    "source": "interface I{fn f(x:&Self)->i32;}fn foo<T:I+I,U:I+I>()->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "f"
+      ],
+      "interfaces": [
+        "I",
+        "I"
+      ]
+    }
+  },
+  "more-dupmulti": {
+    "source": "interface I{fn f(x:&Self)->i32;}struct S<T:I+I>(T);struct V<T:I+I>(T);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "f"
+      ],
+      "interfaces": [
+        "I",
+        "I"
+      ]
+    }
+  },
+  "more-eqcomment": {
+    "source": "//hi\nstruct S<T:Eq+Eq>(u8);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "eq"
+      ],
+      "interfaces": [
+        "Eq"
+      ]
+    }
+  },
+  "more-fn0": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}fn foo<T:I+I,U:I+I>()->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "f"
+      ],
+      "interfaces": [
+        "I",
+        "I"
+      ]
+    }
+  },
+  "more-fn1": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}fn foo<T:I+I+J+J>()->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "g"
+      ],
+      "interfaces": [
+        "I",
+        "J"
+      ]
+    }
+  },
+  "more-fn10": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}fn foo<T:I+J+J+I>()->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "g",
+        "f"
+      ],
+      "interfaces": [
+        "J",
+        "I"
+      ]
+    }
+  },
+  "more-fn11": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}fn foo<T:Eq+Ord>()->void{}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "more-fn12": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}fn foo<T:Ord+Eq>()->void{}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "more-fn13": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}fn foo<T:Eq+Eq+Ord>()->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "eq"
+      ],
+      "interfaces": [
+        "Eq"
+      ]
+    }
+  },
+  "more-fn14": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}fn foo<T:Ord+Ord+Eq>()->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "cmp"
+      ],
+      "interfaces": [
+        "Ord"
+      ]
+    }
+  },
+  "more-fn2": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}fn foo<T:I+J+I+J>()->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "g"
+      ],
+      "interfaces": [
+        "I",
+        "J"
+      ]
+    }
+  },
+  "more-fn3": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}fn foo<T:I+I+Eq+Eq>()->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "eq"
+      ],
+      "interfaces": [
+        "I",
+        "Eq"
+      ]
+    }
+  },
+  "more-fn4": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}fn foo<T:I+Eq+I>()->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f"
+      ],
+      "interfaces": [
+        "I"
+      ]
+    }
+  },
+  "more-fn5": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}fn foo<T:I+I+Missing>()->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-fn6": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}fn foo<T:Eq+Eq,U:Ord+Ord>()->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "eq",
+        "cmp"
+      ],
+      "interfaces": [
+        "Eq",
+        "Ord"
+      ]
+    }
+  },
+  "more-fn7": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}fn foo<T:I+I+Copy+I>()->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "f"
+      ],
+      "interfaces": [
+        "I",
+        "I"
+      ]
+    }
+  },
+  "more-fn8": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}fn foo<T:I+I,U:J+J>()->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "g"
+      ],
+      "interfaces": [
+        "I",
+        "J"
+      ]
+    }
+  },
+  "more-fn9": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}fn foo<T:Copy+Copy>()->void{}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "more-nested0": {
+    "source": "struct B<U>(&U);struct C<V>(u8);fn g<T>(x:C<B<T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-nested1": {
+    "source": "struct B<U>(&U);struct C<V>(u8);fn g<T>(x:[C<B<T>>;0])->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-nested6": {
+    "source": "struct B<U>(&U);struct C<V>(u8);fn g<T>(x:Option<C<B<T>>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-order0b0": {
+    "source": "struct B<U:Copy>(U);struct A<T>(C<T>);struct C<T>(&T,B<void>);struct D<T>(&T);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-order3b0": {
+    "source": "struct B<U:Copy>(U);struct A<T>(C<T>);struct C<T>(D<T>,B<void>);struct D<T>(&T);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-struct0": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}struct S<T:I+I,U:I+I>(u8);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "f"
+      ],
+      "interfaces": [
+        "I",
+        "I"
+      ]
+    }
+  },
+  "more-struct1": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}struct S<T:I+I+J+J>(u8);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "g"
+      ],
+      "interfaces": [
+        "I",
+        "J"
+      ]
+    }
+  },
+  "more-struct10": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}struct S<T:I+J+J+I>(u8);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "g",
+        "f"
+      ],
+      "interfaces": [
+        "J",
+        "I"
+      ]
+    }
+  },
+  "more-struct11": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}struct S<T:Eq+Ord>(u8);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "more-struct12": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}struct S<T:Ord+Eq>(u8);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "more-struct13": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}struct S<T:Eq+Eq+Ord>(u8);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "eq"
+      ],
+      "interfaces": [
+        "Eq"
+      ]
+    }
+  },
+  "more-struct14": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}struct S<T:Ord+Ord+Eq>(u8);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "cmp"
+      ],
+      "interfaces": [
+        "Ord"
+      ]
+    }
+  },
+  "more-struct2": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}struct S<T:I+J+I+J>(u8);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "g"
+      ],
+      "interfaces": [
+        "I",
+        "J"
+      ]
+    }
+  },
+  "more-struct3": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}struct S<T:I+I+Eq+Eq>(u8);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "eq"
+      ],
+      "interfaces": [
+        "I",
+        "Eq"
+      ]
+    }
+  },
+  "more-struct4": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}struct S<T:I+Eq+I>(u8);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f"
+      ],
+      "interfaces": [
+        "I"
+      ]
+    }
+  },
+  "more-struct5": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}struct S<T:I+I+Missing>(u8);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "more-struct6": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}struct S<T:Eq+Eq,U:Ord+Ord>(u8);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "eq",
+        "cmp"
+      ],
+      "interfaces": [
+        "Eq",
+        "Ord"
+      ]
+    }
+  },
+  "more-struct7": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}struct S<T:I+I+Copy+I>(u8);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "f"
+      ],
+      "interfaces": [
+        "I",
+        "I"
+      ]
+    }
+  },
+  "more-struct8": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}struct S<T:I+I,U:J+J>(u8);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "g"
+      ],
+      "interfaces": [
+        "I",
+        "J"
+      ]
+    }
+  },
+  "more-struct9": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g(x:&Self)->i32;}struct S<T:Copy+Copy>(u8);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "pairs-dup0": {
+    "source": "interface I{fn f()->i32;}struct S<T:I+I+Missing>(T);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "pairs-dup1": {
+    "source": "interface I{fn f()->i32;}struct S<T:I+I+Eq+Eq>(T);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "eq"
+      ],
+      "interfaces": [
+        "I",
+        "Eq"
+      ]
+    }
+  },
+  "pairs-dup2": {
+    "source": "interface I{fn f()->i32;}struct S<T:I+Eq+Eq+I>(T);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "eq",
+        "f"
+      ],
+      "interfaces": [
+        "Eq",
+        "I"
+      ]
+    }
+  },
+  "pairs-dup3": {
+    "source": "interface I{fn f()->i32;}struct S<T:I+I+Eq>(T);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f"
+      ],
+      "interfaces": [
+        "I"
+      ]
+    }
+  },
+  "pairs-dup4": {
+    "source": "interface I{fn f()->i32;}struct S<T:I+I>(T);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f"
+      ],
+      "interfaces": [
+        "I"
+      ]
+    }
+  },
+  "pairs-dup5": {
+    "source": "interface I{fn f()->i32;}struct S<T:Eq+Eq>(T);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "eq"
+      ],
+      "interfaces": [
+        "Eq"
+      ]
+    }
+  },
+  "pairs-dup6": {
+    "source": "interface I{fn f()->i32;}struct S<T:Eq+I>(T);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "pairs-dup7": {
+    "source": "interface I{fn f()->i32;}struct S<T:I>(T);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "pairs-dup8": {
+    "source": "interface I{fn f()->i32;}struct S<T:I+I+I>(T);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "f"
+      ],
+      "interfaces": [
+        "I",
+        "I"
+      ]
+    }
+  },
+  "pairs-dup9": {
+    "source": "interface I{fn f()->i32;}struct S<T:I+I+Eq+Eq+I>(T);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "eq",
+        "f"
+      ],
+      "interfaces": [
+        "I",
+        "Eq",
+        "I"
+      ]
+    }
+  },
+  "pairs-fn0b0": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(&T);fn a<T>(x:B<void,D<T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "pairs-fn0b2": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(&T);fn a<T>(x:B<void,[D<T>;0]>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "pairs-fn1b0": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(&T);fn a<T>(x:B<T,D<T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "pairs-fn1b4": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(&T);fn a<T>(x:B<T,[&T;1]>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "pairs-fn2b0": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(&T);fn a<T>(x:B<[Result<u8,u8>;1],D<T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "pairs-fn2b2": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(&T);fn a<T>(x:B<[Result<u8,u8>;1],[D<T>;0]>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "pairs-fn3b0": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(&T);fn a<T>(x:B<[T;0],D<T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "pairs-fn4b2": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(&T);fn a<T>(x:B<u8,[D<T>;0]>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "pairs-mina0": {
+    "source": "struct B<U,V>(U,V);struct A<T>(B<void,[void;0]>);fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "pairs-mina1": {
+    "source": "struct B<U,V>(U,V);struct A<T>(B<void,u8>);fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "pairs-mina2": {
+    "source": "struct B<U,V>(U,V);struct A<T>(B<u8,[void;0]>);fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "pairs-mina3": {
+    "source": "struct B<U,V>(U,V);struct A<T>(B<u8,u8>);fn main()->i32{return 0;}\r\n",
+    "accepted": true
+  },
+  "pairs-mina4": {
+    "source": "struct B<U,V>(U,V);struct D<T>(&T);struct A<T>(B<void,D<T>>);fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "pairs-mina5": {
+    "source": "struct B<U,V>(U,V);struct D<T>(&T);struct A<T>(B<u8,D<T>>);fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "pairs-mina6": {
+    "source": "struct B<U,V>(U,V);struct D<T>(&T);struct A<T>(B<void,D<void>>);fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "pairs-ming0": {
+    "source": "struct B<U,V>(U,V);fn g<T>(x:B<void,[void;0]>)->void{}fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "pairs-ming1": {
+    "source": "struct B<U,V>(U,V);fn g<T>(x:B<void,u8>)->void{}fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "pairs-ming2": {
+    "source": "struct B<U,V>(U,V);fn g<T>(x:B<u8,[void;0]>)->void{}fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "pairs-ming3": {
+    "source": "struct B<U,V>(U,V);fn g<T>(x:B<u8,u8>)->void{}fn main()->i32{return 0;}\r\n",
+    "accepted": true
+  },
+  "pairs-ming4": {
+    "source": "struct B<U,V>(U,V);struct D<T>(&T);fn g<T>(x:B<void,D<T>>)->void{}fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "pairs-ming5": {
+    "source": "struct B<U,V>(U,V);struct D<T>(&T);fn g<T>(x:B<u8,D<T>>)->void{}fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "pairs-ming6": {
+    "source": "struct B<U,V>(U,V);struct D<T>(&T);fn g<T>(x:B<void,D<void>>)->void{}fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "pairs-pfn1": {
+    "source": "struct B<U,V>(U,V);fn a<T>(x:B<u8,[Result<u8,u8>;1]>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "pairs-pfn7": {
+    "source": "struct B<U,V>(U,V);fn a<T>(x:B<u8,[Result<u8,u8>;0]>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "pairs-pstruct3": {
+    "source": "struct B<U,V>(U,V);struct A<T>(B<u8,[Option<Result<u8,u8>>;1]>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "pairs-pstruct7": {
+    "source": "struct B<U,V>(U,V);struct A<T>(B<u8,[Result<u8,u8>;0]>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "pairs-struct0b0": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(&T);struct A<T>(B<void,D<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "pairs-struct0b3": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(&T);struct A<T>(B<void,D<void>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "pairs-struct1b1": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(&T);struct A<T>(B<T,[void;0]>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "pairs-struct1b4": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(&T);struct A<T>(B<T,[&T;1]>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "pairs-struct2b4": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(&T);struct A<T>(B<[Result<u8,u8>;1],[&T;1]>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "pairs-struct3b0": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(&T);struct A<T>(B<[T;0],D<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "pairs-struct4b2": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(&T);struct A<T>(B<u8,[D<T>;0]>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "both-invalid-array-count": {
+    "source": "struct B<U,V>(U,V);struct A<T>(B<void,[u8;false]>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "both-invalid-nested-unknown": {
+    "source": "struct B<U,V>(U,V);struct A<T>(B<void,Unknown<u8>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "both-invalid-unknown": {
+    "source": "struct B<U,V>(U,V);struct A<T>(B<void,Unknown>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "bound-signature-error": {
+    "source": "interface I{fn f(x:&Self)->i32;}struct B<U:Copy>(U);fn a<T:I+I>(x:B<T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "cmp-interleaved": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g()->i32;}enum V<T:J+I+J+I+Ord+Ord+J>{D(T)}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "g",
+        "f",
+        "cmp",
+        "g"
+      ],
+      "interfaces": [
+        "J",
+        "I",
+        "Ord",
+        "J"
+      ]
+    }
+  },
+  "declaration-kinds": {
+    "source": "interface I{fn f(x:&Self)->i32;}interface J{fn g()->i32;}fn a<T:I+I>()->void{}enum V<T:I+I>{D(T)}struct B<T:J+J>(T);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "g",
+        "f",
+        "f"
+      ],
+      "interfaces": [
+        "J",
+        "I",
+        "I"
+      ]
+    }
+  },
+  "fn-before-missing": {
+    "source": "interface I{fn f(x:&Self)->i32;}fn a<T:I+I>()->void{}fn b<U:Missing>()->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "later-function-ambiguous": {
+    "source": "interface I{fn f(x:&Self)->i32;}fn a<T:I+I>()->void{}fn b<U:I+I>(x:&U)->i32{return U.f(x);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "record-before-missing": {
+    "source": "interface I{fn f(x:&Self)->i32;}struct A<T:I+I>(T);fn b<U:Missing>()->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signature-layout-error": {
+    "source": "interface I{fn f(x:&Self)->i32;}struct B<U>(&U);fn a<T:I+I>(x:B<T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        null
+      ],
+      "interfaces": [
+        "I",
+        null
+      ]
+    }
+  },
+  "signature-width-error": {
+    "source": "interface I{fn f(x:&Self)->i32;}fn a<T:I+I>()->i32{return false;}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f"
+      ],
+      "interfaces": [
+        "I"
+      ]
+    }
+  }
+}

@@ -1,0 +1,579 @@
+{
+  "unused-void-field-argument": {
+    "source": "struct B<U>(u8);struct A<T>(B<void>);fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "missing-abstract-bound": {
+    "source": "interface I{fn f(x:&Self)->i32;}struct B<U:I>(U);struct A<T>(B<T>);fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "abstract-reference-argument-stored": {
+    "source": "struct B<U>(U);struct A<T>(B<&T>);fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "applied-reference-field": {
+    "source": "struct B<U>(&U);struct A<T>(B<T>);fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "unused-template-reference": {
+    "source": "struct B<U>(&U);struct A<T>(T);fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "template-reference-field-use": {
+    "source": "struct B<U>(u8);struct A<T>(B<T>);fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "satisfied-abstract-bound": {
+    "source": "interface I{fn f(x:&Self)->i32;}struct B<U:I>(U);struct A<T:I>(B<T>);fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "void-before-applied-storage": {
+    "source": "struct B<U>(U);struct A<T>(B<void>);fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "applied-enum-reference-field": {
+    "source": "enum B<U>{X{y:&U}}enum A<T>{X(B<T>)}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "agg8": {
+    "source": "struct B<U>(&U);struct A<T>(B<&T>);fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "agg9": {
+    "source": "struct B<U>(&U);struct A<T>(B<u8>);fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "grouped-static-interface-bound": {
+    "source": "interface I{fn f()->i32;}impl I for u8{fn f()->i32{return 7;}}fn g<T:I>()->i32{return (I.f)::<T>();}fn main()->i32{return g::<u8>();}",
+    "accepted": false
+  },
+  "static-interface-bound": {
+    "source": "interface I{fn f()->i32;}impl I for u8{fn f()->i32{return 7;}}fn g<T:I>()->i32{return I.f::<T>();}fn main()->i32{return g::<u8>();}",
+    "accepted": false
+  },
+  "bound-static-qualified": {
+    "source": "interface I{fn f()->i32;}impl I for u8{fn f()->i32{return 7;}}fn g<T:I>()->i32{return T.I.f();}fn main()->i32{return g::<u8>();}",
+    "accepted": true,
+    "bound_calls": [
+      [
+        86,
+        "f",
+        15,
+        42,
+        "fn() -> i32"
+      ]
+    ],
+    "concrete_signatures": [
+      "fn() -> i32"
+    ],
+    "native_exit": 7
+  },
+  "bound-static-associated": {
+    "source": "interface I{fn f()->i32;}impl I for u8{fn f()->i32{return 7;}}fn g<T:I>()->i32{return T.f();}fn main()->i32{return g::<u8>();}",
+    "accepted": true,
+    "bound_calls": [
+      [
+        86,
+        "f",
+        15,
+        42,
+        "fn() -> i32"
+      ]
+    ],
+    "concrete_signatures": [
+      "fn() -> i32"
+    ],
+    "native_exit": 7
+  },
+  "concrete-static-interface": {
+    "source": "interface I{fn f()->i32;}impl I for u8{fn f()->i32{return 7;}}fn g<T:I>()->i32{return I.f::<u8>();}fn main()->i32{return g::<u8>();}",
+    "accepted": true,
+    "concrete_signatures": [
+      "fn() -> i32",
+      "fn() -> i32"
+    ],
+    "native_exit": 7
+  },
+  "grouped-generic-shadow": {
+    "source": "interface I{fn f(x:&Self)->i32;}impl I for u8{fn f(x:&Self)->i32{return 7;}}fn g<T:I>(x:&T)->i32{const T:u8=1;return (I.f)::<T>(x);}fn main()->i32{const y:u8=1;return g::<u8>(&y);}",
+    "accepted": false
+  },
+  "grouped-interface-value-shadow": {
+    "source": "interface I{fn f(x:&Self)->i32;}impl I for u8{fn f(x:&Self)->i32{return 7;}}fn g<T:I>(x:&T)->i32{const I:u8=1;return (I.f)::<T>(x);}fn main()->i32{const y:u8=1;return g::<u8>(&y);}",
+    "accepted": true,
+    "bound_calls": [
+      [
+        117,
+        "f",
+        15,
+        49,
+        "fn(&T) -> i32"
+      ]
+    ],
+    "concrete_signatures": [
+      "fn(&u8) -> i32"
+    ],
+    "native_exit": 7
+  },
+  "generic-shadow-without-call": {
+    "source": "interface I{fn f(x:&Self)->i32;}impl I for u8{fn f(x:&Self)->i32{return 7;}}fn g<T:I>(x:&T)->i32{const T:u8=1;return 1;}fn main()->i32{const y:u8=1;return g::<u8>(&y);}",
+    "accepted": false
+  },
+  "shadow0": {
+    "source": "interface I{fn f(x:&Self)->i32;}fn g<T:I>(x:&T)->i32{const T:u8=1;return (I.f)::<T>(x);}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "shadow1": {
+    "source": "interface I{fn f(x:&Self)->i32;}fn g<T:I>(x:&T)->i32{const I:u8=1;return (I.f)::<T>(x);}fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "shadow2": {
+    "source": "interface I{fn f(x:&Self)->i32;}fn g<T:I>(x:&T)->i32{const z:u8=1;return (I.f)::<T>(x);}fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "static0_0": {
+    "source": "interface I{fn f(x:u8)->i32;}fn g<T:I>(x:&T)->i32{const y:u8=1;return T.I.f(1);}fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "static0_1": {
+    "source": "interface I{fn f(x:u8)->i32;}fn g<T:I>(x:&T)->i32{const y:u8=1;return T.f(1);}fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "static0_2": {
+    "source": "interface I{fn f(x:u8)->i32;}fn g<T:I>(x:&T)->i32{const y:u8=1;return I.f::<T>(1);}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "static1_0": {
+    "source": "interface I{fn f(x:&u8)->i32;}fn g<T:I>(x:&T)->i32{const y:u8=1;return T.I.f(&y);}fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "static1_1": {
+    "source": "interface I{fn f(x:&u8)->i32;}fn g<T:I>(x:&T)->i32{const y:u8=1;return T.f(&y);}fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "static1_2": {
+    "source": "interface I{fn f(x:&u8)->i32;}fn g<T:I>(x:&T)->i32{const y:u8=1;return I.f::<T>(&y);}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "static2_0": {
+    "source": "interface I{fn f(x:&Self)->i32;}fn g<T:I>(x:&T)->i32{const y:u8=1;return T.I.f(x);}fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "static2_1": {
+    "source": "interface I{fn f(x:&Self)->i32;}fn g<T:I>(x:&T)->i32{const y:u8=1;return T.f(x);}fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "static2_2": {
+    "source": "interface I{fn f(x:&Self)->i32;}fn g<T:I>(x:&T)->i32{const y:u8=1;return I.f::<T>(x);}fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "static3_0": {
+    "source": "interface I{fn f(x:Self)->i32;}fn g<T:I>(x:&T)->i32{const y:u8=1;return T.I.f(1);}fn main()->i32{return 0;}",
+    "accepted": false,
+    "abstract_type_spelling": "T"
+  },
+  "static3_1": {
+    "source": "interface I{fn f(x:Self)->i32;}fn g<T:I>(x:&T)->i32{const y:u8=1;return T.f(1);}fn main()->i32{return 0;}",
+    "accepted": false,
+    "abstract_type_spelling": "T"
+  },
+  "static3_2": {
+    "source": "interface I{fn f(x:Self)->i32;}fn g<T:I>(x:&T)->i32{const y:u8=1;return I.f::<T>(1);}fn main()->i32{return 0;}",
+    "accepted": false,
+    "abstract_type_spelling": "T"
+  },
+  "static4_0": {
+    "source": "interface I{fn f()->i32;}fn g<T:I>(x:&T)->i32{const y:u8=1;return T.I.f();}fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "static4_1": {
+    "source": "interface I{fn f()->i32;}fn g<T:I>(x:&T)->i32{const y:u8=1;return T.f();}fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "static4_2": {
+    "source": "interface I{fn f()->i32;}fn g<T:I>(x:&T)->i32{const y:u8=1;return I.f::<T>();}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "probe-b0_0": {
+    "source": "interface I{fn f(x:Self)->i32;} impl I for u8{fn f(x:Self)->i32{return 1;}} interface J{fn f(x:Self)->i32;} impl J for u8{fn f(x:Self)->i32{return 2;}} fn g<T:I+J>(x:T)->i32{return T.I.f(x);} fn main()->i32{const y:u8=1;return g::<u8>(y);}\n",
+    "accepted": false,
+    "ownership_only": true
+  },
+  "probe-b4_0": {
+    "source": "interface I{fn f(x:Self)->i32;} impl I for u8{fn f(x:Self)->i32{return 1;}} interface J{fn f(x:Self)->i32;} impl J for u8{fn f(x:Self)->i32{return 2;}} fn g<T:I+J>(x:T)->i32{return I.f::<T>(x);} fn main()->i32{const y:u8=1;return g::<u8>(y);}\n",
+    "accepted": false,
+    "ownership_only": true
+  },
+  "probe-b4_1": {
+    "source": "interface I{fn f(x:u8)->i32;} impl I for u8{fn f(x:u8)->i32{return 1;}} interface J{fn f(x:u8)->i32;} impl J for u8{fn f(x:u8)->i32{return 2;}} fn g<T:I+J>(x:T)->i32{return I.f::<T>(x);} fn main()->i32{const y:u8=1;return g::<u8>(y);}\n",
+    "accepted": false
+  },
+  "probe-b4_2": {
+    "source": "interface I{fn f(x:i32)->i32;} impl I for u8{fn f(x:i32)->i32{return 1;}} interface J{fn f(x:i32)->i32;} impl J for u8{fn f(x:i32)->i32{return 2;}} fn g<T:I+J>(x:T)->i32{return I.f::<T>(x);} fn main()->i32{const y:u8=1;return g::<u8>(y);}\n",
+    "accepted": false
+  },
+  "probe-b5_0": {
+    "source": "interface I{fn f(x:Self)->i32;} impl I for u8{fn f(x:Self)->i32{return 1;}} interface J{fn f(x:Self)->i32;} impl J for u8{fn f(x:Self)->i32{return 2;}} fn g<T:I+J>(x:T)->i32{return T.I.f(1);} fn main()->i32{const y:u8=1;return g::<u8>(y);}\n",
+    "accepted": false,
+    "abstract_type_spelling": "T"
+  },
+  "probe-b5_1": {
+    "source": "interface I{fn f(x:u8)->i32;} impl I for u8{fn f(x:u8)->i32{return 1;}} interface J{fn f(x:u8)->i32;} impl J for u8{fn f(x:u8)->i32{return 2;}} fn g<T:I+J>(x:T)->i32{return T.I.f(1);} fn main()->i32{const y:u8=1;return g::<u8>(y);}\n",
+    "accepted": false,
+    "ownership_only": true
+  },
+  "probe-c9_1": {
+    "source": "struct A<T>(&T,Unknown);fn take(x:A<u8>)->void{}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "probe-c9_2": {
+    "source": "struct A<T>(&T,Unknown);fn take(x:A<void>)->void{}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "probe-g0_1": {
+    "source": "interface I{fn f(x:&Self)->i32;} impl I for u8{fn f(x:&Self)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for u8{fn f(x:&Self)->i32{return 2;}} fn g<T:I+J>(x:&T)->i32{const T:u8=1;return T.I.f(x);} fn main()->i32{const y:u8=1;return g::<u8>(&y);}\n",
+    "accepted": false
+  },
+  "probe-g2_1": {
+    "source": "interface I{fn f(x:&Self)->i32;} impl I for u8{fn f(x:&Self)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for u8{fn f(x:&Self)->i32{return 2;}} fn g<T:I+J>(x:&T)->i32{const T:u8=1;return (T.I).f(x);} fn main()->i32{const y:u8=1;return g::<u8>(&y);}\n",
+    "accepted": false
+  },
+  "probe-g7_1": {
+    "source": "interface I{fn f(x:&Self)->i32;} impl I for u8{fn f(x:&Self)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for u8{fn f(x:&Self)->i32{return 2;}} fn g<T:I+J>(x:&T)->i32{const T:u8=1;return (I.f)::<T>(x);} fn main()->i32{const y:u8=1;return g::<u8>(&y);}\n",
+    "accepted": false
+  },
+  "probe-g14_0": {
+    "source": "interface I{fn f(x:&Self)->i32;} impl I for u8{fn f(x:&Self)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for u8{fn f(x:&Self)->i32{return 2;}} fn g<T:I+J>(x:&T)->i32{return T.I.f(1);} fn main()->i32{const y:u8=1;return g::<u8>(&y);}\n",
+    "accepted": false,
+    "abstract_type_spelling": "T"
+  },
+  "probe-g14_2": {
+    "source": "interface I{fn f(x:&Self)->i32;} impl I for u8{fn f(x:&Self)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for u8{fn f(x:&Self)->i32{return 2;}} fn g<T:I+J>(x:&T)->i32{const I:u8=2;return T.I.f(1);} fn main()->i32{const y:u8=1;return g::<u8>(&y);}\n",
+    "accepted": false,
+    "abstract_type_spelling": "T"
+  },
+  "probe-g15_1": {
+    "source": "interface I{fn f(x:&Self)->i32;} impl I for u8{fn f(x:&Self)->i32{return 1;}} interface J{fn f(x:&Self)->i32;} impl J for u8{fn f(x:&Self)->i32{return 2;}} fn g<T:I+J>(x:&T)->i32{const T:u8=1;return T.I.f::<T>(x);} fn main()->i32{const y:u8=1;return g::<u8>(&y);}\n",
+    "accepted": false
+  },
+  "probe-n0_1_1": {
+    "source": "interface I{fn f(x:&Self)->i32;} struct B<U:I>(U);struct A<T>(B<void>);fn take(x:A<u8>)->void{}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "probe-n0_2_1": {
+    "source": "struct B<U>(&U);struct A<T>(B<void>);fn take(x:A<u8>)->void{}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "probe-n1_1_1": {
+    "source": "interface I{fn f(x:&Self)->i32;} struct B<U:I>(U);struct A<T>(B<T>);fn take(x:A<u8>)->void{}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "probe-n1_2_1": {
+    "source": "struct B<U>(&U);struct A<T>(B<T>);fn take(x:A<u8>)->void{}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "probe-n2_0_0": {
+    "source": "struct B<U>(u8);struct A<T>(B<u8>);fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "probe-n2_1_1": {
+    "source": "interface I{fn f(x:&Self)->i32;} struct B<U:I>(U);struct A<T>(B<u8>);fn take(x:A<u8>)->void{}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "probe-n2_2_1": {
+    "source": "struct B<U>(&U);struct A<T>(B<u8>);fn take(x:A<u8>)->void{}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "probe-n3_0_0": {
+    "source": "struct B<U>(u8);struct A<T>(B<&T>);fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "probe-n3_1_1": {
+    "source": "interface I{fn f(x:&Self)->i32;} struct B<U:I>(U);struct A<T>(B<&T>);fn take(x:A<u8>)->void{}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "probe-n3_2_1": {
+    "source": "struct B<U>(&U);struct A<T>(B<&T>);fn take(x:A<u8>)->void{}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "probe-n4_0_0": {
+    "source": "struct B<U>(u8);struct A<T>(Option<B<void>>);fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "probe-n4_1_1": {
+    "source": "interface I{fn f(x:&Self)->i32;} struct B<U:I>(U);struct A<T>(Option<B<void>>);fn take(x:A<u8>)->void{}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "probe-n4_2_1": {
+    "source": "struct B<U>(&U);struct A<T>(Option<B<void>>);fn take(x:A<u8>)->void{}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "probe-n5_0_0": {
+    "source": "struct B<U>(u8);struct A<T>([B<void>;1]);fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "probe-n5_1_1": {
+    "source": "interface I{fn f(x:&Self)->i32;} struct B<U:I>(U);struct A<T>([B<void>;1]);fn take(x:A<u8>)->void{}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "probe-n5_2_1": {
+    "source": "struct B<U>(&U);struct A<T>([B<void>;1]);fn take(x:A<u8>)->void{}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "probe-n6_0_0": {
+    "source": "struct B<U>(u8);struct A<T>(B<Result<T,u8>>);fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "probe-n6_1_1": {
+    "source": "interface I{fn f(x:&Self)->i32;} struct B<U:I>(U);struct A<T>(B<Result<T,u8>>);fn take(x:A<u8>)->void{}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "probe-n6_2_1": {
+    "source": "struct B<U>(&U);struct A<T>(B<Result<T,u8>>);fn take(x:A<u8>)->void{}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "probe-n7_0_0": {
+    "source": "struct B<U>(u8);struct A<T>(B<(T,u8)>);fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "probe-n7_1_1": {
+    "source": "interface I{fn f(x:&Self)->i32;} struct B<U:I>(U);struct A<T>(B<(T,u8)>);fn take(x:A<u8>)->void{}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "probe-n7_2_1": {
+    "source": "struct B<U>(&U);struct A<T>(B<(T,u8)>);fn take(x:A<u8>)->void{}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "local-bound-existing": {
+    "source": "interface I{fn f(x:&Self)->i32;} struct B<U:I>(U);fn g<T>(x:T)->void{var a:B<T>;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "local-nested-shadow-precedes-annotation": {
+    "source": "fn g<T>()->i32{{const T:Unknown=1;}return 7;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "local-nested-shadow": {
+    "source": "fn g<T>()->i32{{const T:u8=1;}return 7;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "loop-value-shadow": {
+    "source": "fn g<T>()->i32{for T in 0..2{}return 7;}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "multiple-bound-shapes": {
+    "source": "interface I{fn f(x:&Self)->i32;} interface J{fn f(x:&Self)->i32;}struct B<U:I,V:J>(U,V);struct A<T>(B<T,T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "named-concrete-ref": {
+    "source": "struct B<U>(&U);struct A(B<u8>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "nested-bound-array": {
+    "source": "interface I{fn f(x:&Self)->i32;}struct B<U:I>(U);enum A<T>{V{a:[B<T>;2]}}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "nested-bound-copy": {
+    "source": "struct B<U:Copy>(u8);struct A<T:Copy>(B<T>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "nested-bound-named-ok": {
+    "source": "interface I{fn f(x:&Self)->i32;}enum B<U:I>{V{a:U}}enum A<T:I>{V{b:B<T>}}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "nested-bound-named-reverse": {
+    "source": "interface I{fn f(x:&Self)->i32;}enum A<T>{V{b:B<T>}}enum B<U:I>{V{a:&U}}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "nested-bound-named": {
+    "source": "interface I{fn f(x:&Self)->i32;}enum B<U:I>{V{a:&U}}enum A<T>{V{b:B<T>}}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "nested-bound-optional": {
+    "source": "interface I{fn f(x:&Self)->i32;}struct B<U:I>(U);struct A<T>(Option<B<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "nested-bound-ref": {
+    "source": "interface I{fn f(x:&Self)->i32;}struct B<U:I>(U);struct A<T>(&B<T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "nested-bound-tuple": {
+    "source": "interface I{fn f(x:&Self)->i32;}struct B<U:I>(U);struct A<T>((u8,B<T>));fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "nested-enum-pending": {
+    "source": "struct B<U>(u8);enum C{V(Result<u8,u8>)}struct A<T>(B<C>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "nested-forward": {
+    "source": "struct A<T>(B<C<T>>);struct C<U>(U);struct B<V>(V);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "nested-missing-copy": {
+    "source": "struct B<U:Copy>(u8);struct A<T>(B<T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "nested-nominal-pending": {
+    "source": "struct B<U>(u8);struct C(Result<u8,u8>);struct A<T>(B<C>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "nested-nominal-unused": {
+    "source": "struct B<U>(u8);struct C<U>(u8);struct A<T>(B<C<T>>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "nested-ref-forward": {
+    "source": "struct A<T>(B<C<&T>>);struct C<U>(U);struct B<V>(V);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "nested-ref-reverse": {
+    "source": "struct B<V>(V);struct C<U>(U);struct A<T>(B<C<&T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "nested-reference-pending": {
+    "source": "struct B<U>(u8);struct C(Result<u8,u8>);struct A<T>(B<&C>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "nested-reverse": {
+    "source": "struct B<V>(V);struct C<U>(U);struct A<T>(B<C<T>>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "nested-signed-pending": {
+    "source": "struct B<U>(u8);struct C<U>(Result<U,u8>);struct A<T>(B<C<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "nested-zero-array-pending": {
+    "source": "struct B<U>(u8);struct A<T>(B<[Result<u8,u8>;0]>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "parameter-value-shadow": {
+    "source": "fn g<T>(T:u8)->u8{return T;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "pattern-builtin-shadow": {
+    "source": "fn g<T>(v:Option<u8>)->u8{return match v{Option.Some(T)=>T,Option.None=>0,};}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "pattern-named-field": {
+    "source": "enum E{A{T:u8}}fn g<T>(v:E)->u8{return match v{E.A{T:value}=>value,};}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "pattern-named-shadow": {
+    "source": "enum E{A{key:u8}}fn g<T>(v:E)->u8{return match v{E.A{key:T}=>T,};}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "pattern-shadow": {
+    "source": "enum E{A(u8)}fn g<T>(v:E)->u8{return match v{E.A(T)=>T,};}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "recursive-instantiated": {
+    "source": "fn take(x:A<u8>)->void{}struct B<U>(u8);struct A<T>(B<A<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "recursive-ref-first": {
+    "source": "struct B<U>(u8);struct A<T>(&T,B<A<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "recursive-ref-last": {
+    "source": "struct B<U>(u8);struct A<T>(B<A<T>>,&T);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "recursive-unbound-forward": {
+    "source": "struct A<T>(B<A<T>>);struct B<U>(u8);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "recursive-unbound-reverse": {
+    "source": "struct B<U>(u8);struct A<T>(B<A<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "recursive-unused-copy": {
+    "source": "struct B<U:Copy>(u8);struct A<T:Copy>(B<A<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "recursive-used-copy": {
+    "source": "struct B<U:Copy>(U);struct A<T:Copy>(B<A<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "ref-own-template-token": {
+    "source": "struct B<'a>(&'a u8);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "ref-own-template": {
+    "source": "struct B<U>(&u8);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "ref-own-with-empty-layout": {
+    "source": "struct B<U>(&U);struct A<T>{}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "unused-ref-argument": {
+    "source": "struct B<U>(u8);struct A<T>(B<&T>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "void-concrete-pending": {
+    "source": "struct B<U>(U);struct A(B<Result<u8,u8>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "void-concrete-unused": {
+    "source": "struct B<U>(u8);struct A(B<void>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "void-concrete-used": {
+    "source": "struct B<U>(U);struct A(B<void>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "void-fn-concrete": {
+    "source": "struct B<U>(U);fn g(v:B<void>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "void-generic-signature": {
+    "source": "struct B<U>(U);fn g<T>(v:B<void>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "void-own-template": {
+    "source": "struct B<U>(void);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "bound-function-first": {
+    "source": "fn take(x:A<u8>)->void{}interface I{fn f(x:&Self)->i32;}impl I for u8{fn f(x:&Self)->i32{return 0;}}struct B<U:I>(U);struct A<T>(B<T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "concrete-reference-instantiates-before-declaration": {
+    "source": "struct A(B<u8>);struct B<U>(&U);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "pending-function-first": {
+    "source": "fn take(x:A<u8>)->void{}struct B<U>(U);struct A<T>(B<void>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "pending-then-storage-field": {
+    "source": "struct C<U>(U);struct B<U>{a:&U,b:C<void>}struct A<T>(B<T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "storage-function-first": {
+    "source": "fn take(x:A<u8>)->void{}struct B<U>(&U);struct A<T>(B<T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "storage-then-pending-field": {
+    "source": "struct C<U>(U);struct B<U>{a:C<void>,b:&U}struct A<T>(B<T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "unrelated-signature-then-template": {
+    "source": "fn g<T>(x:B<void>)->void{}struct B<U>(U);interface I{fn f(x:&Self)->i32;}struct C<T:I>(T);struct A<T>(C<T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "enum-own-void-unused": {
+    "source": "enum B<U>{V(void)}fn main()->i32{return 0;}",
+    "accepted": true
+  },
+  "enum-own-void-used": {
+    "source": "enum B<U>{V(void)}fn test(x:B<u8>)->void{}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "enum-nested-void": {
+    "source": "enum B<U>{V(void)}enum A<T>{V(B<T>)}fn main()->i32{return 0;}",
+    "accepted": false
+  },
+  "record-own-array-void": {
+    "source": "struct B<U>([void;1]);fn main()->i32{return 0;}",
+    "accepted": false
+  }
+}

@@ -1,0 +1,1614 @@
+use core;
+use core.vector as vectors;
+use parser;
+
+fn validate_bounds(s: Text, tree: &parser.Tree, owner: usize) -> Result<void, Problem> {
+    const params = child_kind(s, tree, owner, parser.Kind.Generics);
+    const values = child_kind(s, tree, owner, parser.Kind.Parameters);
+    var param = first_child(s, tree, params);
+    while params != owner && param != params {
+        const kind = node_kind(s, tree, param);
+        if values != owner && (kind == parser.Kind.TypeParameter || kind == parser.Kind.ValueParameter) {
+            const name = name_node(s, tree, param);
+            if named_child(s, tree, values, parser.Kind.Parameter, node_text(s, tree, name)) != values {
+                return Result.Err(at_node(s, tree, name, ProblemKind.DuplicateGenericParameter));
+            }
+        }
+        if kind == parser.Kind.TypeParameter {
+            var bound = next_child(s, tree, param, name_node(s, tree, param));
+            while bound != param {
+                const contract = try resolve_interface(s, tree, bound);
+                if contract != tree.len() - 1 && earlier_bound(s, tree, param, bound) {
+                    if child_kind(s, tree, contract, parser.Kind.AssociatedType) != contract {
+                        return Result.Err(at_node(s, tree, bound, ProblemKind.Unsupported));
+                    }
+                    if child_kind(s, tree, contract, parser.Kind.AssociatedConstant) != contract {
+                        return Result.Err(at_node(s, tree, bound, ProblemKind.AmbiguousBoundConstant));
+                    }
+                }
+                bound = next_child(s, tree, param, bound);
+            }
+        }
+        param = next_child(s, tree, params, param);
+    }
+    return Result.Ok();
+}
+
+fn earlier_bound(s: Text, tree: &parser.Tree, param: usize, bound: usize) -> bool {
+    const name = node_text(s, tree, bound);
+    var prior = next_child(s, tree, param, name_node(s, tree, param));
+    while prior != bound {
+        if same(name, node_text(s, tree, prior)) {
+            return true;
+        }
+        prior = next_child(s, tree, param, prior);
+    }
+    return false;
+}
+
+// Bounds are returned in source order. Each repeated occurrence contributes
+// one diagnostic per method, including subsequent repeats of the same bound.
+fn next_method_collision(s: Text, tree: &parser.Tree, owner: usize, after: usize) -> usize {
+    const root = tree.len() - 1;
+    const params = child_kind(s, tree, owner, parser.Kind.Generics);
+    var param = first_child(s, tree, params);
+    while params != owner && param != params {
+        if param > after && node_kind(s, tree, param) == parser.Kind.TypeParameter {
+            var bound = next_child(s, tree, param, name_node(s, tree, param));
+            while bound != param {
+                if bound > after && earlier_bound(s, tree, param, bound) && !same(node_text(s, tree, bound), "Copy") {
+                    match resolve_interface(s, tree, bound) {
+                        Result.Ok(contract) => {
+                            if contract == root || child_kind(s, tree, contract, parser.Kind.Function) != contract {
+                                return bound;
+                            }
+                        },
+                        Result.Err(_) => {
+                            // The rewrite pass reports unresolved bounds before collisions.
+                        },
+                    }
+                }
+                bound = next_child(s, tree, param, bound);
+            }
+        }
+        param = next_child(s, tree, params, param);
+    }
+    return owner;
+}
+
+fn resolve_interface(s: Text, tree: &parser.Tree, name: usize) -> Result<usize, Problem> {
+    const root = tree.len() - 1;
+    const text = node_text(s, tree, name);
+    if same(text, "Copy") {
+        return Result.Ok(root);
+    }
+    const contract = named_child(s, tree, root, parser.Kind.Interface, text);
+    if contract == root && (same(text, "Eq") || same(text, "Ord")) {
+        return Result.Ok(root);
+    }
+    if contract == root || next_named(s, tree, root, contract, parser.Kind.Interface) != root {
+        return Result.Err(at_node(
+            s,
+            tree,
+            name,
+            if has_external_types(s, tree) {
+                ProblemKind.Unsupported
+            } else {
+                ProblemKind.MissingInterface
+            },
+        ));
+    }
+    return Result.Ok(contract);
+}
+
+fn has_bound(s: Text, tree: &parser.Tree, parameter: usize, name: Text) -> bool {
+    var node = first_child(s, tree, parameter);
+    while node != parameter {
+        if node_kind(s, tree, node) == parser.Kind.Bound && same(node_text(s, tree, node), name) {
+            return true;
+        }
+        node = next_child(s, tree, parameter, node);
+    }
+    return false;
+}
+
+fn requires_transfer(s: Text, tree: &parser.Tree, state: &State, ty: usize) -> bool {
+    return match state.shape(ty) {
+        Shape.Reference(mutable, _) => mutable,
+        Shape.Variable(parameter) => node_kind(s, tree, parameter) == parser.Kind.TypeParameter && !has_bound(s, tree, parameter, "Copy"),
+        Shape.End => false,
+        Shape.Void => false,
+        Shape.Never => false,
+        Shape.Bool => false,
+        Shape.Integer(_, _) => false,
+        Shape.Word(_) => false,
+        Shape.Float(_) => false,
+        Shape.Text => false,
+        Shape.TextError => false,
+        Shape.Slice => false,
+        Shape.SliceMut => true,
+        Shape.UnresolvedType(_, _, _) => false,
+        Shape.Nominal(_, _) => false,
+        Shape.Optional(_) => false,
+        Shape.Result(_, _) => false,
+        Shape.Pair(_, _) => false,
+        Shape.Tuple(_) => false,
+        Shape.Function(_, _) => false,
+        Shape.Array(_, _) => false,
+        Shape.ObligationFrame(_, _) => false,
+        Shape.TemplateLayout(_) => false,
+        Shape.CheckedBounds(_) => false,
+        Shape.LifetimeLayout(_) => false,
+        Shape.ExpansionLayout(_, _) => false,
+    };
+}
+
+fn validate_specialization(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    param: usize,
+    ty: usize,
+    written: usize,
+    site: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    if ty == VOID || try pending_result(s, tree, ty, site, 0, state) {
+        const arguments = child_kind(s, tree, written, parser.Kind.GenericArguments);
+        if arguments != written {
+            const parameters = child_kind(s, tree, owner, parser.Kind.Generics);
+            var index: usize = 0;
+            var current = first_child(s, tree, parameters);
+            while current != param && current != parameters {
+                if node_kind(s, tree, current) == parser.Kind.TypeParameter {
+                    index = index + 1;
+                }
+                current = next_child(s, tree, parameters, current);
+            }
+            const argument = layout_argument(s, tree, written, index);
+            var issue = at_node(
+                s,
+                tree,
+                argument,
+                ProblemKind.PendingResult,
+            );
+            issue.span = type_span(tree, argument);
+            return Result.Err(issue);
+        }
+        return Result.Err(at_node(s, tree, site, ProblemKind.PendingResult));
+    }
+    var bound = next_child(s, tree, param, name_node(s, tree, param));
+    while bound != param {
+        const name = node_text(s, tree, bound);
+        if same(name, "Copy") {
+            // Diagnose invalid layouts before asking whether their values copy.
+            try layout(s, tree, ty, site, END, 0, state);
+            if !try copyable(s, tree, ty, 0, state) {
+                return Result.Err(at_node(s, tree, site, ProblemKind.CopyBound));
+            }
+        } else {
+            const contract = try resolve_interface(s, tree, bound);
+            const satisfied = if contract == tree.len() - 1 {
+                if !same(name, "Eq") {
+                    return Result.Err(at_node(s, tree, site, ProblemKind.Unsupported));
+                }
+                try builtin_eq_type(s, tree, ty, site, 0, state)
+            } else {
+                try implements(s, tree, ty, contract, state)
+            };
+            if !satisfied {
+                var issue = at_node(s, tree, site, ProblemKind.InterfaceBound);
+                issue.subject = tree.node(bound).span;
+                return Result.Err(issue);
+            }
+        }
+        bound = next_child(s, tree, param, bound);
+    }
+    return Result.Ok();
+}
+
+fn builtin_eq_type(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    site: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    if depth > MAX_LAYOUT_DEPTH {
+        return Result.Ok(false);
+    }
+    return match state.shape(ty) {
+        Shape.Bool => Result.Ok(true),
+        Shape.Integer(_, _) => Result.Ok(true),
+        Shape.Word(_) => Result.Ok(true),
+        Shape.Float(_) => Result.Ok(true),
+        Shape.Text => Result.Ok(true),
+        Shape.TextError => Result.Ok(true),
+        Shape.End => Result.Ok(true),
+        Shape.Variable(parameter) => Result.Ok(has_bound(s, tree, parameter, "Eq")),
+        Shape.Nominal(owner, arguments) => {
+            if derives(s, tree, owner, "Eq") && try builtin_eq_type(s, tree, arguments, site, depth + 1, state) && (!enum_payload(s, tree, owner) || try copyable(s, tree, arguments, 0, state)) {
+                return Result.Ok(true);
+            }
+            if try has_manual_eq(s, tree, ty, state) {
+                return Result.Err(at_node(s, tree, site, ProblemKind.Unsupported));
+            }
+            Result.Ok(false)
+        },
+        Shape.Tuple(items) => builtin_eq_type(s, tree, items, site, depth + 1, state),
+        Shape.Array(element, _) => builtin_eq_type(s, tree, element, site, depth + 1, state),
+        Shape.Optional(element) => builtin_eq_type(s, tree, element, site, depth + 1, state),
+        Shape.Pair(first, rest) => {
+            if !try builtin_eq_type(s, tree, first, site, depth + 1, state) {
+                return Result.Ok(false);
+            }
+            builtin_eq_type(s, tree, rest, site, depth + 1, state)
+        },
+        Shape.Void => Result.Ok(false),
+        Shape.Never => Result.Ok(false),
+        Shape.Slice => Result.Ok(false),
+        Shape.SliceMut => Result.Ok(false),
+        Shape.UnresolvedType(_, _, _) => Result.Ok(false),
+        Shape.Result(_, _) => Result.Ok(false),
+        Shape.Reference(_, _) => Result.Ok(false),
+        Shape.Function(_, _) => Result.Ok(false),
+        Shape.ObligationFrame(_, _) => Result.Ok(false),
+        Shape.TemplateLayout(_) => Result.Ok(false),
+        Shape.CheckedBounds(_) => Result.Ok(false),
+        Shape.LifetimeLayout(_) => Result.Ok(false),
+        Shape.ExpansionLayout(_, _) => Result.Ok(false),
+    };
+}
+
+derive(Eq) enum EqExpansion {
+    Abstract,
+    Concrete,
+}
+
+struct EqDemand {
+    ty: usize,
+    expansion: EqExpansion,
+    derive_candidates: bool,
+}
+
+// Abstract templates share one expansion. Ordinary bodies and concrete
+// specializations are rewritten in a separate expansion.
+fn eq_expansion(s: Text, tree: &parser.Tree, owner: usize) -> EqExpansion {
+    const container = method_container(s, tree, owner);
+    return if has_type_parameters(s, tree, owner) || node_kind(s, tree, container) == parser.Kind.Interface || has_type_parameters(s, tree, container) {
+        EqExpansion.Abstract
+    } else {
+        EqExpansion.Concrete
+    };
+}
+
+fn builtin_eq_visible(
+    s: Text,
+    tree: &parser.Tree,
+    expansion: EqExpansion,
+    ty: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    const root = tree.len() - 1;
+    const demand = EqDemand { ty, expansion, derive_candidates: generic_eq_derive(s, tree, root) };
+    var declaration = first_child(s, tree, root);
+    while declaration != root {
+        const kind = node_kind(s, tree, declaration);
+        const nominal = kind == parser.Kind.Struct || kind == parser.Kind.Enum;
+        const template = if kind == parser.Kind.Function {
+            has_type_parameters(s, tree, declaration)
+        } else {
+            child_kind(s, tree, declaration, parser.Kind.Generics) != declaration
+        };
+        const phase = if template {
+            EqExpansion.Abstract
+        } else {
+            EqExpansion.Concrete
+        };
+        if nominal && derives(s, tree, declaration, "Eq") && (template || expansion == EqExpansion.Concrete) && derived_eq_demand(s, tree, declaration, declaration, ty, state) {
+            return Result.Ok(true);
+        }
+        if kind == parser.Kind.Implementation {
+            if try eq_implementation_demand(s, tree, declaration, phase, demand, state) {
+                return Result.Ok(true);
+            }
+        } else if kind == parser.Kind.Interface {
+            if expansion == EqExpansion.Abstract && try eq_default_demand(s, tree, declaration, demand, state) {
+                return Result.Ok(true);
+            }
+        } else if phase == expansion && try eq_demand(s, tree, declaration, declaration, demand, state) {
+            return Result.Ok(true);
+        }
+        declaration = next_child(s, tree, root, declaration);
+    }
+    return Result.Ok(false);
+}
+
+fn generic_eq_derive(s: Text, tree: &parser.Tree, root: usize) -> bool {
+    var node = first_child(s, tree, root);
+    while node != root {
+        const kind = node_kind(s, tree, node);
+        if (kind == parser.Kind.Struct || kind == parser.Kind.Enum) && child_kind(s, tree, node, parser.Kind.Generics) != node && derives(s, tree, node, "Eq") {
+            return true;
+        }
+        node = next_child(s, tree, root, node);
+    }
+    return false;
+}
+
+fn eq_implementation_demand(
+    s: Text,
+    tree: &parser.Tree,
+    declaration: usize,
+    phase: EqExpansion,
+    demand: EqDemand,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    if phase != demand.expansion && phase == EqExpansion.Abstract {
+        return Result.Ok(false);
+    }
+    const target = annotation(s, tree, declaration);
+    if try eq_demand(s, tree, declaration, target + 1, demand, state) {
+        return Result.Ok(true);
+    }
+    const contract = implementation_contract(s, tree, declaration);
+    if demand.expansion == EqExpansion.Concrete && contract != tree.len() - 1 {
+        const ty = try self_type(s, tree, declaration, state);
+        const mark = vectors.len::<Substitution>(&(*state).substitutions);
+        defer restore::<Substitution>(&mut (*state).substitutions, mark);
+        try push::<Substitution>(&mut (*state).substitutions, Substitution { parameter: contract, ty });
+        var requirement = first_child(s, tree, contract);
+        while requirement != contract {
+            if node_kind(s, tree, requirement) == parser.Kind.Function {
+                const body = implementation_method(s, tree, declaration, requirement);
+                if body != declaration && try eq_demand(s, tree, body, body, demand, state) {
+                    return Result.Ok(true);
+                }
+            }
+            requirement = next_child(s, tree, contract, requirement);
+        }
+        return Result.Ok(false);
+    }
+    var method = first_child(s, tree, declaration);
+    while method != declaration {
+        if node_kind(s, tree, method) == parser.Kind.Function {
+            const end = if phase == demand.expansion {
+                method
+            } else {
+                eq_signature_end(s, tree, method)
+            };
+            if try eq_demand(s, tree, method, end, demand, state) {
+                return Result.Ok(true);
+            }
+        }
+        method = next_child(s, tree, declaration, method);
+    }
+    return Result.Ok(false);
+}
+
+fn eq_default_demand(
+    s: Text,
+    tree: &parser.Tree,
+    declaration: usize,
+    demand: EqDemand,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    var method = first_child(s, tree, declaration);
+    while method != declaration {
+        if node_kind(s, tree, method) == parser.Kind.Function && child_kind(s, tree, method, parser.Kind.Block) != method && try eq_demand(s, tree, method, method, demand, state) {
+            return Result.Ok(true);
+        }
+        method = next_child(s, tree, declaration, method);
+    }
+    return Result.Ok(false);
+}
+
+fn eq_signature_end(s: Text, tree: &parser.Tree, function: usize) -> usize {
+    const body = child_kind(s, tree, function, parser.Kind.Block);
+    return if body == function {
+        function
+    } else {
+        tree.node(body).first
+    };
+}
+
+// Check operations recorded by abstract validation in each concrete body.
+// A declaration's source rows are reused without republishing them.
+fn expanded_eq_problem(
+    s: Text,
+    tree: &parser.Tree,
+    function: usize,
+    state: &mut State,
+) -> Result<Option<Problem>, Problem> {
+    for index in 0..vectors.len::<Row>(&(*state).rows) {
+        const row = *vectors.get::<Row>(&(*state).rows, index);
+        if row.node < tree.node(function).first || row.node >= function || row.kind != RowKind.BuiltinSignature || !same(node_text(s, tree, row.target), "eq") {
+            continue;
+        }
+        const head = ungroup(s, tree, first_child(s, tree, row.node));
+        if node_kind(s, tree, head) != parser.Kind.Member {
+            continue;
+        }
+        const ty = eq_receiver_type(&*state, row.ty);
+        if ty == END || contains_variable(&*state, ty, child_kind(s, tree, function, parser.Kind.Generics)) {
+            continue;
+        }
+        if !try builtin_eq_visible(s, tree, EqExpansion.Concrete, ty, state) {
+            return Result.Ok(Option.Some(missing_receiver_problem(s, tree, head, first_child(s, tree, head))));
+        }
+    }
+    return Result.Ok(Option.None());
+}
+
+fn eq_receiver_type(state: &State, signature: usize) -> usize {
+    return match state.shape(signature) {
+        Shape.Function(parameters, _) => base_type(state, tuple_type_at(state, parameters, 0)),
+        Shape.End => END,
+        Shape.Void => END,
+        Shape.Never => END,
+        Shape.Bool => END,
+        Shape.Integer(_, _) => END,
+        Shape.Word(_) => END,
+        Shape.Float(_) => END,
+        Shape.Text => END,
+        Shape.TextError => END,
+        Shape.Slice => END,
+        Shape.SliceMut => END,
+        Shape.Variable(_) => END,
+        Shape.UnresolvedType(_, _, _) => END,
+        Shape.Nominal(_, _) => END,
+        Shape.Optional(_) => END,
+        Shape.Result(_, _) => END,
+        Shape.Pair(_, _) => END,
+        Shape.Reference(_, _) => END,
+        Shape.Tuple(_) => END,
+        Shape.Array(_, _) => END,
+        Shape.TemplateLayout(_) => END,
+        Shape.CheckedBounds(_) => END,
+        Shape.LifetimeLayout(_) => END,
+        Shape.ExpansionLayout(_, _) => END,
+        Shape.ObligationFrame(_, _) => END,
+    };
+}
+
+// Identity is assigned before rewriting the body to handle recursive calls.
+// A rewritten body is appended after the instances reached from that body.
+struct EqInstances {
+    seen: usize,
+    bodies: usize,
+    count: usize,
+}
+
+// The pinned expansion limits a compilation to 256 distinct specializations.
+const MAX_EQ_INSTANCES: usize = 256;
+
+fn ordered_eq_instances(bodies: usize, state: &mut State) -> Result<usize, Problem> {
+    var ordered = END;
+    var pending = bodies;
+    while pending != END {
+        match eq_frame(&*state, pending) {
+            Option.Some(frame) => {
+                ordered = try state.intern(Shape.ObligationFrame(frame.key, ordered));
+                pending = frame.parent;
+            },
+            Option.None => return Result.Ok(ordered),
+        }
+    }
+    return Result.Ok(ordered);
+}
+
+fn discover_eq_instances(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    node: usize,
+    instances: &mut EqInstances,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const kind = node_kind(s, tree, node);
+    var child = rewrite_first_child(s, tree, node);
+    if kind == parser.Kind.Call {
+        match rewrite_call(s, tree, owner, node, state) {
+            Result.Ok(rewritten) => {
+                if rewritten.function != tree.len() - 1 {
+                    try discover_eq_instance(s, tree, rewritten, instances, state);
+                }
+            },
+            Result.Err(issue) => {
+                if !unsupported(issue.kind) {
+                    return Result.Err(issue);
+                }
+            },
+        }
+    } else if kind == parser.Kind.Specialize {
+        return Result.Err(specialization_expression_problem(s, tree, node));
+    }
+    if kind == parser.Kind.If && core.bytes.starts_with(core.text.bytes(node_text(s, tree, node)), b"comptime") {
+        const condition = first_child(s, tree, node);
+        const yes = next_child(s, tree, node, condition);
+        const value = node_text(s, tree, ungroup(s, tree, condition));
+        const selected = if same(value, "true") {
+            yes
+        } else if same(value, "false") {
+            next_child(s, tree, node, yes)
+        } else {
+            node
+        };
+        if selected != node {
+            try discover_eq_instances(s, tree, owner, selected, instances, state);
+        }
+        return Result.Ok();
+    }
+    while child != node {
+        try discover_eq_instances(s, tree, owner, child, instances, state);
+        child = next_child(s, tree, node, child);
+    }
+    return Result.Ok();
+}
+
+fn discover_eq_instance(
+    s: Text,
+    tree: &parser.Tree,
+    rewritten: RewrittenCall,
+    instances: &mut EqInstances,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const function = rewritten.function;
+    const types = rewritten.arguments;
+    const key = Obligation.EqInstance(function, types);
+    var prior = instances.seen;
+    while prior != END {
+        match eq_frame(&*state, prior) {
+            Option.Some(frame) => {
+                if frame.key == key {
+                    return Result.Ok();
+                }
+                prior = frame.parent;
+            },
+            Option.None => return Result.Ok(),
+        }
+    }
+    if instances.count >= MAX_EQ_INSTANCES {
+        return Result.Err(at_node(s, tree, rewritten.site, ProblemKind.SpecializationLimit));
+    }
+    instances.count = instances.count + 1;
+    instances.seen = try state.intern(Shape.ObligationFrame(key, instances.seen));
+    const mark = vectors.len::<Substitution>(&(*state).substitutions);
+    defer restore::<Substitution>(&mut (*state).substitutions, mark);
+    try bind_arguments(s, tree, function, types, state);
+    try validate_signature_rewrite(s, tree, function, state);
+    try discover_eq_instances(s, tree, function, function, instances, state);
+    instances.bodies = try state.intern(Shape.ObligationFrame(key, instances.bodies));
+    return Result.Ok();
+}
+
+struct EqFrame {
+    key: Obligation,
+    parent: usize,
+}
+
+fn eq_frame(state: &State, frame: usize) -> Option<EqFrame> {
+    return match state.shape(frame) {
+        Shape.ObligationFrame(key, parent) => Option.Some(EqFrame { key, parent }),
+        Shape.End => Option.None(),
+        Shape.Void => Option.None(),
+        Shape.Never => Option.None(),
+        Shape.Bool => Option.None(),
+        Shape.Integer(_, _) => Option.None(),
+        Shape.Word(_) => Option.None(),
+        Shape.Float(_) => Option.None(),
+        Shape.Text => Option.None(),
+        Shape.TextError => Option.None(),
+        Shape.Slice => Option.None(),
+        Shape.SliceMut => Option.None(),
+        Shape.Variable(_) => Option.None(),
+        Shape.UnresolvedType(_, _, _) => Option.None(),
+        Shape.Nominal(_, _) => Option.None(),
+        Shape.Optional(_) => Option.None(),
+        Shape.Result(_, _) => Option.None(),
+        Shape.Pair(_, _) => Option.None(),
+        Shape.Reference(_, _) => Option.None(),
+        Shape.Tuple(_) => Option.None(),
+        Shape.Array(_, _) => Option.None(),
+        Shape.TemplateLayout(_) => Option.None(),
+        Shape.CheckedBounds(_) => Option.None(),
+        Shape.LifetimeLayout(_) => Option.None(),
+        Shape.ExpansionLayout(_, _) => Option.None(),
+        Shape.Function(_, _) => Option.None(),
+    };
+}
+
+fn eq_demand(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    end: usize,
+    demand: EqDemand,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    for node in tree.node(owner).first..end {
+        const kind = node_kind(s, tree, node);
+        if (kind == parser.Kind.TypeApplied || kind == parser.Kind.Specialize) && try eq_application_demand(s, tree, owner, node, demand, state) {
+            return Result.Ok(true);
+        }
+        // A generic derived implementation puts Eq among the interfaces
+        // requested for every resolved written type in this expansion.
+        if demand.derive_candidates && is_type(kind) {
+            match resolve_type_shape(s, tree, owner, node, state) {
+                Result.Ok(ty) => {
+                    if eq_element_demand(&*state, base_type(&*state, ty), demand.ty, EqElementSource.Concrete) {
+                        return Result.Ok(true);
+                    }
+                },
+                Result.Err(issue) => {
+                    if issue.kind == ProblemKind.Storage {
+                        return Result.Err(issue);
+                    }
+                },
+            }
+        }
+    }
+    return Result.Ok(false);
+}
+
+fn derived_eq_demand(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    declaration: usize,
+    ty: usize,
+    state: &mut State,
+) -> bool {
+    match state.shape(ty) {
+        Shape.Nominal(target, _) => {
+            if owner == target {
+                return true;
+            }
+        },
+        Shape.End => {
+        },
+        Shape.Void => {
+        },
+        Shape.Never => {
+        },
+        Shape.Bool => {
+        },
+        Shape.Integer(_, _) => {
+        },
+        Shape.Word(_) => {
+        },
+        Shape.Float(_) => {
+        },
+        Shape.Text => {
+        },
+        Shape.TextError => {
+        },
+        Shape.Slice => {
+        },
+        Shape.SliceMut => {
+        },
+        Shape.Variable(_) => {
+        },
+        Shape.UnresolvedType(_, _, _) => {
+        },
+        Shape.Optional(_) => {
+        },
+        Shape.Result(_, _) => {
+        },
+        Shape.Pair(_, _) => {
+        },
+        Shape.Reference(_, _) => {
+        },
+        Shape.Tuple(_) => {
+        },
+        Shape.Function(_, _) => {
+        },
+        Shape.Array(_, _) => {
+        },
+        Shape.ObligationFrame(_, _) => {
+        },
+        Shape.TemplateLayout(_) => {
+        },
+        Shape.CheckedBounds(_) => {
+        },
+        Shape.ExpansionLayout(_, _) => {
+        },
+        Shape.LifetimeLayout(_) => {
+        },
+    }
+    var item = first_child(s, tree, declaration);
+    while item != declaration {
+        const kind = node_kind(s, tree, item);
+        if kind == parser.Kind.Fields || kind == parser.Kind.Variant {
+            if derived_eq_demand(s, tree, owner, item, ty, state) {
+                return true;
+            }
+        } else if kind == parser.Kind.Field {
+            match resolve_type_shape(s, tree, owner, annotation(s, tree, item), state) {
+                Result.Ok(field) => {
+                    if eq_element_demand(&*state, field, ty, EqElementSource.Derive) {
+                        return true;
+                    }
+                },
+                Result.Err(_) => {
+                },
+            }
+        }
+        item = next_child(s, tree, declaration, item);
+    }
+    return false;
+}
+
+enum EqElementSource {
+    Derive,
+    Concrete,
+}
+
+fn eq_element_demand(state: &State, field: usize, ty: usize, source: EqElementSource) -> bool {
+    if field == ty {
+        return true;
+    }
+    return match state.shape(field) {
+        Shape.Variable(_) => match source {
+            EqElementSource.Derive => true,
+            EqElementSource.Concrete => false,
+        },
+        Shape.Array(item, _) => eq_element_demand(state, item, ty, source),
+        Shape.Optional(item) => eq_element_demand(state, item, ty, source),
+        Shape.Tuple(items) => eq_element_demand(state, items, ty, source),
+        Shape.Pair(item, rest) => eq_element_demand(state, item, ty, source) || eq_element_demand(state, rest, ty, source),
+        Shape.End => false,
+        Shape.Void => false,
+        Shape.Never => false,
+        Shape.Bool => false,
+        Shape.Integer(_, _) => false,
+        Shape.Word(_) => false,
+        Shape.Float(_) => false,
+        Shape.Text => false,
+        Shape.TextError => false,
+        Shape.Slice => false,
+        Shape.SliceMut => false,
+        Shape.UnresolvedType(_, _, _) => false,
+        Shape.Nominal(_, _) => false,
+        Shape.Result(_, _) => false,
+        Shape.Reference(_, _) => false,
+        Shape.Function(_, _) => false,
+        Shape.ObligationFrame(_, _) => false,
+        Shape.TemplateLayout(_) => false,
+        Shape.CheckedBounds(_) => false,
+        Shape.LifetimeLayout(_) => false,
+        Shape.ExpansionLayout(_, _) => false,
+    };
+}
+
+fn eq_application_demand(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    written: usize,
+    demand: EqDemand,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    const root = tree.len() - 1;
+    const head = ungroup(s, tree, first_child(s, tree, written));
+    const arguments = child_kind(s, tree, written, parser.Kind.GenericArguments);
+    if arguments == written {
+        return Result.Ok(false);
+    }
+    const is_builtin = node_kind(s, tree, head) == parser.Kind.Member && same(node_text(s, tree, ungroup(s, tree, first_child(s, tree, head))), "Eq") && same(node_text(s, tree, head - 1), "eq") && named_child(s, tree, root, parser.Kind.Interface, "Eq") == root;
+    const function = if node_kind(s, tree, written) == parser.Kind.Specialize && node_kind(s, tree, head) == parser.Kind.Name {
+        named_child(s, tree, root, parser.Kind.Function, node_text(s, tree, head))
+    } else {
+        root
+    };
+    const target = if function != root {
+        function
+    } else {
+        find_aggregate(s, tree, node_text(s, tree, head))
+    };
+    if !is_builtin && target == root {
+        return Result.Ok(false);
+    }
+    const types = match type_list_with(s, tree, owner, arguments, Resolution.Shape, state) {
+        Result.Ok(value) => value,
+        Result.Err(issue) => {
+            if issue.kind == ProblemKind.Storage {
+                return Result.Err(issue);
+            }
+            return Result.Ok(false);
+        },
+    };
+    if is_builtin {
+        return match state.shape(types) {
+            Shape.Pair(argument, rest) => Result.Ok(rest == END && eq_element_demand(&*state, argument, demand.ty, EqElementSource.Concrete)),
+            Shape.End => Result.Ok(false),
+            Shape.Void => Result.Ok(false),
+            Shape.Never => Result.Ok(false),
+            Shape.Bool => Result.Ok(false),
+            Shape.Integer(_, _) => Result.Ok(false),
+            Shape.Word(_) => Result.Ok(false),
+            Shape.Float(_) => Result.Ok(false),
+            Shape.Text => Result.Ok(false),
+            Shape.TextError => Result.Ok(false),
+            Shape.Slice => Result.Ok(false),
+            Shape.SliceMut => Result.Ok(false),
+            Shape.Variable(_) => Result.Ok(false),
+            Shape.UnresolvedType(_, _, _) => Result.Ok(false),
+            Shape.Nominal(_, _) => Result.Ok(false),
+            Shape.Optional(_) => Result.Ok(false),
+            Shape.Result(_, _) => Result.Ok(false),
+            Shape.Reference(_, _) => Result.Ok(false),
+            Shape.Tuple(_) => Result.Ok(false),
+            Shape.Function(_, _) => Result.Ok(false),
+            Shape.Array(_, _) => Result.Ok(false),
+            Shape.ObligationFrame(_, _) => Result.Ok(false),
+            Shape.TemplateLayout(_) => Result.Ok(false),
+            Shape.CheckedBounds(_) => Result.Ok(false),
+            Shape.LifetimeLayout(_) => Result.Ok(false),
+            Shape.ExpansionLayout(_, _) => Result.Ok(false),
+        };
+    }
+    const arity = if function == root {
+        if child_kind(s, tree, target, parser.Kind.Generics) == target {
+            return Result.Ok(false);
+        }
+        verify_nominal_arity(s, tree, target, written, types, NominalArity.Ordinary, &*state)
+    } else {
+        if types == END {
+            return Result.Ok(false);
+        }
+        verify_type_arity(s, tree, target, head, types, &*state)
+    };
+    match arity {
+        Result.Err(_) => return Result.Ok(false),
+        Result.Ok => {
+        },
+    }
+    const key = Obligation.ConcreteEqDemand(target, types);
+    if try obligation_active(&*state, key, s, tree, head) {
+        return Result.Ok(false);
+    }
+    const parent = (*state).active_obligations;
+    const frame = try state.intern(Shape.ObligationFrame(key, parent));
+    (*state).active_obligations = frame;
+    defer {
+        (*state).active_obligations = parent;
+    }
+    match validate_nominal_arguments(s, tree, target, written, head, types, ArgumentLayout.Checked, state) {
+        Result.Err(issue) => {
+            if issue.kind == ProblemKind.Storage {
+                return Result.Err(issue);
+            }
+            return Result.Ok(false);
+        },
+        Result.Ok => {
+        },
+    }
+    const scope = vectors.len::<Substitution>(&(*state).substitutions);
+    defer restore::<Substitution>(&mut (*state).substitutions, scope);
+    try bind_arguments(s, tree, target, types, state);
+    const params = child_kind(s, tree, target, parser.Kind.Generics);
+    if named_child(s, tree, root, parser.Kind.Interface, "Eq") == root {
+        var param = first_child(s, tree, params);
+        while param != params {
+            if node_kind(s, tree, param) == parser.Kind.TypeParameter && has_bound(s, tree, param, "Eq") {
+                const name = name_node(s, tree, param);
+                const argument = try named_type(s, tree, target, name, node_text(s, tree, name), state);
+                if eq_element_demand(&*state, argument, demand.ty, EqElementSource.Concrete) {
+                    return Result.Ok(true);
+                }
+            }
+            param = next_child(s, tree, params, param);
+        }
+    }
+    // Abstract specializations contribute their signatures. Their original
+    // bodies are checked only once as templates with opaque parameters.
+    const end = if function == root || demand.expansion == EqExpansion.Concrete {
+        target
+    } else {
+        eq_signature_end(s, tree, target)
+    };
+    return eq_demand(s, tree, target, end, demand, state);
+}
+
+fn has_manual_eq(s: Text, tree: &parser.Tree, ty: usize, state: &mut State) -> Result<bool, Problem> {
+    const root = tree.len() - 1;
+    if named_child(s, tree, root, parser.Kind.Interface, "Eq") != root {
+        return Result.Ok(false);
+    }
+    var candidate = first_child(s, tree, root);
+    while candidate != root {
+        if node_kind(s, tree, candidate) == parser.Kind.Implementation {
+            const contract = annotation(s, tree, candidate);
+            const target = implementation_type(s, tree, candidate);
+            if contract != target && same(node_text(s, tree, contract), "Eq") {
+                match resolve_type_shape(s, tree, candidate, target, state) {
+                    Result.Ok(value) => {
+                        if value == ty {
+                            return Result.Ok(true);
+                        }
+                    },
+                    Result.Err(issue) => {
+                        if issue.kind == ProblemKind.Storage {
+                            return Result.Err(issue);
+                        }
+                    },
+                }
+            }
+        }
+        candidate = next_child(s, tree, root, candidate);
+    }
+    return Result.Ok(false);
+}
+
+fn copyable(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    return copyable_with(s, tree, ty, depth, tree.len() - 1, state);
+}
+
+fn copyable_with(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    depth: usize,
+    derived: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    if depth > MAX_LAYOUT_DEPTH {
+        return Result.Ok(false);
+    }
+    return match state.shape(ty) {
+        Shape.Reference(_, _) => Result.Ok(false),
+        Shape.Result(_, _) => Result.Ok(false),
+        Shape.Text => Result.Ok(false),
+        Shape.Slice => Result.Ok(false),
+        Shape.SliceMut => Result.Ok(false),
+        Shape.Variable(parameter) => Result.Ok(eq_parameter_copies(s, tree, derived, parameter)),
+        Shape.Array(element, count) => if count == 0 {
+            Result.Ok(true)
+        } else {
+            copyable_with(s, tree, element, depth + 1, derived, state)
+        },
+        Shape.Tuple(elements) => copyable_with(s, tree, elements, depth + 1, derived, state),
+        Shape.Optional(element) => copyable_with(s, tree, element, depth + 1, derived, state),
+        Shape.Pair(first, rest) => {
+            if !try copyable_with(s, tree, first, depth + 1, derived, state) {
+                return Result.Ok(false);
+            }
+            copyable_with(s, tree, rest, depth + 1, derived, state)
+        },
+        Shape.Nominal(owner, arguments) => {
+            const key = Obligation.Copy(ty);
+            if try obligation_active(&*state, key, s, tree, owner) {
+                return Result.Ok(false);
+            }
+            const parent = (*state).active_obligations;
+            const frame = try state.intern(Shape.ObligationFrame(key, parent));
+            (*state).active_obligations = frame;
+            defer {
+                (*state).active_obligations = parent;
+            }
+            if declaration_keyword(node_text(s, tree, owner), "resource") {
+                return Result.Ok(false);
+            }
+            if node_kind(s, tree, owner) == parser.Kind.Struct {
+                return copyable_fields(s, tree, owner, owner, arguments, depth, derived, state);
+            }
+            var child = first_child(s, tree, owner);
+            while child != owner {
+                if node_kind(s, tree, child) == parser.Kind.Variant && !try copyable_fields(s, tree, owner, child, arguments, depth, derived, state) {
+                    return Result.Ok(false);
+                }
+                child = next_child(s, tree, owner, child);
+            }
+            Result.Ok(true)
+        },
+        Shape.End => Result.Ok(true),
+        Shape.Void => Result.Ok(true),
+        Shape.Never => Result.Ok(true),
+        Shape.Bool => Result.Ok(true),
+        Shape.Integer(_, _) => Result.Ok(true),
+        Shape.Word(_) => Result.Ok(true),
+        Shape.Float(_) => Result.Ok(true),
+        Shape.TextError => Result.Ok(true),
+        Shape.UnresolvedType(_, _, _) => Result.Ok(true),
+        Shape.Function(_, _) => Result.Ok(true),
+        Shape.ObligationFrame(_, _) => Result.Ok(true),
+        Shape.TemplateLayout(_) => Result.Ok(true),
+        Shape.CheckedBounds(_) => Result.Ok(true),
+        Shape.LifetimeLayout(_) => Result.Ok(true),
+        Shape.ExpansionLayout(_, _) => Result.Ok(true),
+    };
+}
+
+fn copyable_fields(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    target: usize,
+    args: usize,
+    depth: usize,
+    derived: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    const fields = child_kind(s, tree, target, parser.Kind.Fields);
+    var field = first_child(s, tree, fields);
+    while fields != target && field != fields {
+        const ty = try field_type_with(s, tree, owner, args, field, Resolution.Shape, state);
+        if !try copyable_with(s, tree, ty, depth + 1, derived, state) {
+            return Result.Ok(false);
+        }
+        field = next_child(s, tree, fields, field);
+    }
+    return Result.Ok(true);
+}
+
+fn implements(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    contract: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    const name = node_text(s, tree, name_node(s, tree, contract));
+    match state.shape(ty) {
+        Shape.Variable(parameter) => return Result.Ok(has_bound(s, tree, parameter, name)),
+        Shape.End => {
+        },
+        Shape.Void => {
+        },
+        Shape.Never => {
+        },
+        Shape.Bool => {
+        },
+        Shape.Integer(_, _) => {
+        },
+        Shape.Word(_) => {
+        },
+        Shape.Float(_) => {
+        },
+        Shape.Text => {
+        },
+        Shape.TextError => {
+        },
+        Shape.Slice => {
+        },
+        Shape.SliceMut => {
+        },
+        Shape.UnresolvedType(_, _, _) => {
+        },
+        Shape.Nominal(_, _) => {
+        },
+        Shape.Optional(_) => {
+        },
+        Shape.Result(_, _) => {
+        },
+        Shape.Pair(_, _) => {
+        },
+        Shape.Reference(_, _) => {
+        },
+        Shape.Tuple(_) => {
+        },
+        Shape.Function(_, _) => {
+        },
+        Shape.Array(_, _) => {
+        },
+        Shape.ObligationFrame(_, _) => {
+        },
+        Shape.TemplateLayout(_) => {
+        },
+        Shape.CheckedBounds(_) => {
+        },
+        Shape.ExpansionLayout(_, _) => {
+        },
+        Shape.LifetimeLayout(_) => {
+        },
+    }
+    const key = Obligation.Interface(ty, contract);
+    if try obligation_active(&*state, key, s, tree, contract) {
+        return Result.Ok(false);
+    }
+    const parent = (*state).active_obligations;
+    const frame = try state.intern(Shape.ObligationFrame(key, parent));
+    (*state).active_obligations = frame;
+    defer {
+        (*state).active_obligations = parent;
+    }
+    const root = tree.len() - 1;
+    var deferred = false;
+    var entry = first_child(s, tree, root);
+    while entry != root {
+        if node_kind(s, tree, entry) == parser.Kind.Implementation {
+            const declared = annotation(s, tree, entry);
+            const target = implementation_type(s, tree, entry);
+            if declared != target && same(node_text(s, tree, declared), name) {
+                const shape = try resolve_type_shape(s, tree, entry, target, state);
+                if child_kind(s, tree, entry, parser.Kind.Generics) != entry {
+                    deferred = deferred || generic_candidate(&*state, shape, ty);
+                } else if shape == ty {
+                    try resolve_type(s, tree, entry, target, state);
+                    return Result.Ok(true);
+                }
+            }
+        }
+        entry = next_child(s, tree, root, entry);
+    }
+    if deferred {
+        return Result.Err(at_node(s, tree, contract, ProblemKind.Unsupported));
+    }
+    return Result.Ok(false);
+}
+
+// Recognize the shapes that may depend on a deferred generic implementation.
+fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
+    if shape == actual {
+        return true;
+    }
+    const target = state.shape(actual);
+    return match state.shape(shape) {
+        Shape.Variable(_) => true,
+        Shape.Nominal(owner, args) => match target {
+            Shape.Nominal(declaration, values) => owner == declaration && generic_candidate(state, args, values),
+            Shape.End => false,
+            Shape.Void => false,
+            Shape.Never => false,
+            Shape.Bool => false,
+            Shape.Integer(_, _) => false,
+            Shape.Word(_) => false,
+            Shape.Float(_) => false,
+            Shape.Text => false,
+            Shape.TextError => false,
+            Shape.Slice => false,
+            Shape.SliceMut => false,
+            Shape.Variable(_) => false,
+            Shape.UnresolvedType(_, _, _) => false,
+            Shape.Optional(_) => false,
+            Shape.Result(_, _) => false,
+            Shape.Pair(_, _) => false,
+            Shape.Reference(_, _) => false,
+            Shape.Tuple(_) => false,
+            Shape.Function(_, _) => false,
+            Shape.Array(_, _) => false,
+            Shape.ObligationFrame(_, _) => false,
+            Shape.TemplateLayout(_) => false,
+            Shape.CheckedBounds(_) => false,
+            Shape.LifetimeLayout(_) => false,
+            Shape.ExpansionLayout(_, _) => false,
+        },
+        Shape.Tuple(items) => match target {
+            Shape.Tuple(values) => generic_candidate(state, items, values),
+            Shape.End => false,
+            Shape.Void => false,
+            Shape.Never => false,
+            Shape.Bool => false,
+            Shape.Integer(_, _) => false,
+            Shape.Word(_) => false,
+            Shape.Float(_) => false,
+            Shape.Text => false,
+            Shape.TextError => false,
+            Shape.Slice => false,
+            Shape.SliceMut => false,
+            Shape.Variable(_) => false,
+            Shape.UnresolvedType(_, _, _) => false,
+            Shape.Nominal(_, _) => false,
+            Shape.Optional(_) => false,
+            Shape.Result(_, _) => false,
+            Shape.Pair(_, _) => false,
+            Shape.Reference(_, _) => false,
+            Shape.Function(_, _) => false,
+            Shape.Array(_, _) => false,
+            Shape.ObligationFrame(_, _) => false,
+            Shape.TemplateLayout(_) => false,
+            Shape.CheckedBounds(_) => false,
+            Shape.LifetimeLayout(_) => false,
+            Shape.ExpansionLayout(_, _) => false,
+        },
+        Shape.Array(element, size) => match target {
+            Shape.Array(item, count) => size == count && generic_candidate(state, element, item),
+            Shape.End => false,
+            Shape.Void => false,
+            Shape.Never => false,
+            Shape.Bool => false,
+            Shape.Integer(_, _) => false,
+            Shape.Word(_) => false,
+            Shape.Float(_) => false,
+            Shape.Text => false,
+            Shape.TextError => false,
+            Shape.Slice => false,
+            Shape.SliceMut => false,
+            Shape.Variable(_) => false,
+            Shape.UnresolvedType(_, _, _) => false,
+            Shape.Nominal(_, _) => false,
+            Shape.Optional(_) => false,
+            Shape.Result(_, _) => false,
+            Shape.Pair(_, _) => false,
+            Shape.Reference(_, _) => false,
+            Shape.Tuple(_) => false,
+            Shape.Function(_, _) => false,
+            Shape.ObligationFrame(_, _) => false,
+            Shape.TemplateLayout(_) => false,
+            Shape.CheckedBounds(_) => false,
+            Shape.LifetimeLayout(_) => false,
+            Shape.ExpansionLayout(_, _) => false,
+        },
+        Shape.Reference(mutable, inner) => match target {
+            Shape.Reference(writable, value) => mutable == writable && generic_candidate(state, inner, value),
+            Shape.End => false,
+            Shape.Void => false,
+            Shape.Never => false,
+            Shape.Bool => false,
+            Shape.Integer(_, _) => false,
+            Shape.Word(_) => false,
+            Shape.Float(_) => false,
+            Shape.Text => false,
+            Shape.TextError => false,
+            Shape.Slice => false,
+            Shape.SliceMut => false,
+            Shape.Variable(_) => false,
+            Shape.UnresolvedType(_, _, _) => false,
+            Shape.Nominal(_, _) => false,
+            Shape.Optional(_) => false,
+            Shape.Result(_, _) => false,
+            Shape.Pair(_, _) => false,
+            Shape.Tuple(_) => false,
+            Shape.Function(_, _) => false,
+            Shape.Array(_, _) => false,
+            Shape.ObligationFrame(_, _) => false,
+            Shape.TemplateLayout(_) => false,
+            Shape.CheckedBounds(_) => false,
+            Shape.LifetimeLayout(_) => false,
+            Shape.ExpansionLayout(_, _) => false,
+        },
+        Shape.Optional(inner) => match target {
+            Shape.Optional(value) => generic_candidate(state, inner, value),
+            Shape.End => false,
+            Shape.Void => false,
+            Shape.Never => false,
+            Shape.Bool => false,
+            Shape.Integer(_, _) => false,
+            Shape.Word(_) => false,
+            Shape.Float(_) => false,
+            Shape.Text => false,
+            Shape.TextError => false,
+            Shape.Slice => false,
+            Shape.SliceMut => false,
+            Shape.Variable(_) => false,
+            Shape.UnresolvedType(_, _, _) => false,
+            Shape.Nominal(_, _) => false,
+            Shape.Result(_, _) => false,
+            Shape.Pair(_, _) => false,
+            Shape.Reference(_, _) => false,
+            Shape.Tuple(_) => false,
+            Shape.Function(_, _) => false,
+            Shape.Array(_, _) => false,
+            Shape.ObligationFrame(_, _) => false,
+            Shape.TemplateLayout(_) => false,
+            Shape.CheckedBounds(_) => false,
+            Shape.LifetimeLayout(_) => false,
+            Shape.ExpansionLayout(_, _) => false,
+        },
+        Shape.Result(ok, err) => match target {
+            Shape.Result(success, failure) => generic_candidate(state, ok, success) && generic_candidate(state, err, failure),
+            Shape.End => false,
+            Shape.Void => false,
+            Shape.Never => false,
+            Shape.Bool => false,
+            Shape.Integer(_, _) => false,
+            Shape.Word(_) => false,
+            Shape.Float(_) => false,
+            Shape.Text => false,
+            Shape.TextError => false,
+            Shape.Slice => false,
+            Shape.SliceMut => false,
+            Shape.Variable(_) => false,
+            Shape.UnresolvedType(_, _, _) => false,
+            Shape.Nominal(_, _) => false,
+            Shape.Optional(_) => false,
+            Shape.Pair(_, _) => false,
+            Shape.Reference(_, _) => false,
+            Shape.Tuple(_) => false,
+            Shape.Function(_, _) => false,
+            Shape.Array(_, _) => false,
+            Shape.ObligationFrame(_, _) => false,
+            Shape.TemplateLayout(_) => false,
+            Shape.CheckedBounds(_) => false,
+            Shape.LifetimeLayout(_) => false,
+            Shape.ExpansionLayout(_, _) => false,
+        },
+        Shape.Pair(first, rest) => match target {
+            Shape.Pair(value, tail) => generic_candidate(state, first, value) && generic_candidate(state, rest, tail),
+            Shape.End => false,
+            Shape.Void => false,
+            Shape.Never => false,
+            Shape.Bool => false,
+            Shape.Integer(_, _) => false,
+            Shape.Word(_) => false,
+            Shape.Float(_) => false,
+            Shape.Text => false,
+            Shape.TextError => false,
+            Shape.Slice => false,
+            Shape.SliceMut => false,
+            Shape.Variable(_) => false,
+            Shape.UnresolvedType(_, _, _) => false,
+            Shape.Nominal(_, _) => false,
+            Shape.Optional(_) => false,
+            Shape.Result(_, _) => false,
+            Shape.Reference(_, _) => false,
+            Shape.Tuple(_) => false,
+            Shape.Function(_, _) => false,
+            Shape.Array(_, _) => false,
+            Shape.ObligationFrame(_, _) => false,
+            Shape.TemplateLayout(_) => false,
+            Shape.CheckedBounds(_) => false,
+            Shape.LifetimeLayout(_) => false,
+            Shape.ExpansionLayout(_, _) => false,
+        },
+        Shape.End => false,
+        Shape.Void => false,
+        Shape.Never => false,
+        Shape.Bool => false,
+        Shape.Integer(_, _) => false,
+        Shape.Word(_) => false,
+        Shape.Float(_) => false,
+        Shape.Text => false,
+        Shape.TextError => false,
+        Shape.Slice => false,
+        Shape.SliceMut => false,
+        Shape.UnresolvedType(_, _, _) => false,
+        Shape.Function(_, _) => false,
+        Shape.ObligationFrame(_, _) => false,
+        Shape.TemplateLayout(_) => false,
+        Shape.CheckedBounds(_) => false,
+        Shape.LifetimeLayout(_) => false,
+        Shape.ExpansionLayout(_, _) => false,
+    };
+}
+
+// Bound recursive proof chains even when each individual obligation is distinct.
+const MAX_ACTIVE_OBLIGATIONS: usize = 128;
+
+fn obligation_active(
+    state: &State,
+    key: Obligation,
+    s: Text,
+    tree: &parser.Tree,
+    site: usize,
+) -> Result<bool, Problem> {
+    var frame = (*state).active_obligations;
+    var depth: usize = 0;
+    while frame != END {
+        match state.shape(frame) {
+            Shape.ObligationFrame(active, parent) => {
+                if active == key {
+                    return Result.Ok(true);
+                }
+                frame = parent;
+                depth = depth + 1;
+            },
+            Shape.End => break,
+            Shape.Void => break,
+            Shape.Never => break,
+            Shape.Bool => break,
+            Shape.Integer(_, _) => break,
+            Shape.Word(_) => break,
+            Shape.Float(_) => break,
+            Shape.Text => break,
+            Shape.TextError => break,
+            Shape.Slice => break,
+            Shape.SliceMut => break,
+            Shape.Variable(_) => break,
+            Shape.UnresolvedType(_, _, _) => break,
+            Shape.Nominal(_, _) => break,
+            Shape.Optional(_) => break,
+            Shape.Result(_, _) => break,
+            Shape.Pair(_, _) => break,
+            Shape.Reference(_, _) => break,
+            Shape.Tuple(_) => break,
+            Shape.Function(_, _) => break,
+            Shape.Array(_, _) => break,
+            Shape.TemplateLayout(_) => break,
+            Shape.CheckedBounds(_) => break,
+            Shape.LifetimeLayout(_) => break,
+            Shape.ExpansionLayout(_, _) => break,
+        }
+    }
+    if depth >= MAX_ACTIVE_OBLIGATIONS {
+        return Result.Err(at_node(s, tree, site, ProblemKind.Unsupported));
+    }
+    return Result.Ok(false);
+}
+
+fn pending_result(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    site: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    if depth > MAX_LAYOUT_DEPTH {
+        return Result.Err(at_node(s, tree, site, ProblemKind.Unsupported));
+    }
+    return match state.shape(ty) {
+        Shape.Result(_, _) => Result.Ok(true),
+        Shape.Optional(element) => pending_result(s, tree, element, site, depth + 1, state),
+        Shape.Array(element, count) => if count == 0 {
+            Result.Ok(false)
+        } else {
+            pending_result(s, tree, element, site, depth + 1, state)
+        },
+        Shape.Tuple(items) => pending_result(s, tree, items, site, depth + 1, state),
+        Shape.Pair(first, rest) => {
+            if try pending_result(s, tree, first, site, depth + 1, state) {
+                return Result.Ok(true);
+            }
+            pending_result(s, tree, rest, site, depth + 1, state)
+        },
+        Shape.Nominal(owner, args) => {
+            if node_kind(s, tree, owner) == parser.Kind.Struct {
+                return pending_fields(s, tree, owner, owner, args, site, depth, state);
+            }
+            var variant = first_child(s, tree, owner);
+            while variant != owner {
+                if node_kind(s, tree, variant) == parser.Kind.Variant && try pending_fields(s, tree, owner, variant, args, site, depth, state) {
+                    return Result.Ok(true);
+                }
+                variant = next_child(s, tree, owner, variant);
+            }
+            Result.Ok(false)
+        },
+        Shape.End => Result.Ok(false),
+        Shape.Void => Result.Ok(false),
+        Shape.Never => Result.Ok(false),
+        Shape.Bool => Result.Ok(false),
+        Shape.Integer(_, _) => Result.Ok(false),
+        Shape.Word(_) => Result.Ok(false),
+        Shape.Float(_) => Result.Ok(false),
+        Shape.Text => Result.Ok(false),
+        Shape.TextError => Result.Ok(false),
+        Shape.Slice => Result.Ok(false),
+        Shape.SliceMut => Result.Ok(false),
+        Shape.Variable(_) => Result.Ok(false),
+        Shape.UnresolvedType(_, _, _) => Result.Ok(false),
+        Shape.Reference(_, _) => Result.Ok(false),
+        Shape.Function(_, _) => Result.Ok(false),
+        Shape.ObligationFrame(_, _) => Result.Ok(false),
+        Shape.TemplateLayout(_) => Result.Ok(false),
+        Shape.CheckedBounds(_) => Result.Ok(false),
+        Shape.LifetimeLayout(_) => Result.Ok(false),
+        Shape.ExpansionLayout(_, _) => Result.Ok(false),
+    };
+}
+
+fn pending_fields(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    target: usize,
+    args: usize,
+    site: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    const fields = child_kind(s, tree, target, parser.Kind.Fields);
+    var field = first_child(s, tree, fields);
+    while fields != target && field != fields {
+        const ty = try field_type_with(s, tree, owner, args, field, Resolution.Shape, state);
+        if try pending_result(s, tree, ty, site, depth + 1, state) {
+            return Result.Ok(true);
+        }
+        field = next_child(s, tree, fields, field);
+    }
+    return Result.Ok(false);
+}
+
+fn validate_nominal(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    written: usize,
+    site: usize,
+    arguments: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const phase = if node_kind(s, tree, written) == parser.Kind.TypeApplied {
+        NominalArity.Ordinary
+    } else {
+        NominalArity.Bounds
+    };
+    try verify_nominal_arity(s, tree, owner, written, arguments, phase, &*state);
+    try validate_nominal_storage(s, tree, owner, written, arguments, state);
+    return validate_nominal_arguments(s, tree, owner, written, site, arguments, ArgumentLayout.Checked, state);
+}
+
+enum ArgumentLayout {
+    Checked,
+    Check(usize, usize),
+}
+
+fn validate_nominal_arguments(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    written: usize,
+    site: usize,
+    arguments: usize,
+    layout_check: ArgumentLayout,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const params = child_kind(s, tree, owner, parser.Kind.Generics);
+    var param = first_child(s, tree, params);
+    var rest = arguments;
+    var index: usize = 0;
+    while params != owner && param != params {
+        if node_kind(s, tree, param) == parser.Kind.TypeParameter {
+            match state.shape(rest) {
+                Shape.Pair(ty, next) => {
+                    match layout_check {
+                        ArgumentLayout.Checked => {
+                        },
+                        ArgumentLayout.Check(path, depth) => {
+                            try layout(s, tree, ty, layout_argument(s, tree, written, index), path, depth, state);
+                        },
+                    }
+                    try validate_specialization(s, tree, owner, param, ty, written, site, state);
+                    rest = next;
+                    index = index + 1;
+                },
+                Shape.End => break,
+                Shape.Void => break,
+                Shape.Never => break,
+                Shape.Bool => break,
+                Shape.Integer(_, _) => break,
+                Shape.Word(_) => break,
+                Shape.Float(_) => break,
+                Shape.Text => break,
+                Shape.TextError => break,
+                Shape.Slice => break,
+                Shape.SliceMut => break,
+                Shape.Variable(_) => break,
+                Shape.UnresolvedType(_, _, _) => break,
+                Shape.Nominal(_, _) => break,
+                Shape.Optional(_) => break,
+                Shape.Result(_, _) => break,
+                Shape.Reference(_, _) => break,
+                Shape.Tuple(_) => break,
+                Shape.Function(_, _) => break,
+                Shape.Array(_, _) => break,
+                Shape.ObligationFrame(_, _) => break,
+                Shape.TemplateLayout(_) => break,
+                Shape.CheckedBounds(_) => break,
+                Shape.LifetimeLayout(_) => break,
+                Shape.ExpansionLayout(_, _) => break,
+            }
+        }
+        param = next_child(s, tree, params, param);
+    }
+    return Result.Ok();
+}
+
+fn validate_nominal_storage(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    written: usize,
+    arguments: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    if child_kind(s, tree, owner, parser.Kind.Generics) != owner {
+        const instance = try state.intern(Shape.Nominal(owner, arguments));
+        const mode = if arguments == END {
+            LayoutMode.Lifetime
+        } else {
+            LayoutMode.Concrete
+        };
+        try layout_with(s, tree, instance, written, END, 0, mode, state);
+    }
+    return Result.Ok();
+}

@@ -199,6 +199,19 @@ fn rotate_right(word: u32, bits: u32) -> u32 {
     return (word >> bits) | core.num.truncate(u32, core.num.assert_exact(u64, word) << (32 - bits));
 }
 
+// The single-source type checker uses file ordinal 0 in template identities.
+pub fn opaque_type_digest(kind: Text, declaration: Text, parameter: Text) ->[u8; SHA256_HEX] {
+    var digest = Digest.new();
+    digest.text("{\"schema\":\"zeo-opaque-type-v1\",\"value\":\"");
+    digest.text(kind);
+    digest.text("_0_");
+    digest.text(declaration);
+    digest.text("_");
+    digest.text(parameter);
+    digest.text("\"}");
+    return digest.finish();
+}
+
 fn digest_hex<'a>(bytes: &'a[u8; SHA256_HEX]) -> Result<Text<'a>, Error> {
     return core.text.validate(core.mem.slice_from_array(bytes)).map_err(text_error);
 }

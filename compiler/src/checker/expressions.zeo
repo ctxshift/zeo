@@ -1,0 +1,1819 @@
+use core;
+use core.decimal;
+use core.vector as vectors;
+use lexer;
+use parser;
+
+struct Context {
+    owner: usize,
+    returns: usize,
+    in_loop: bool,
+}
+
+fn expression(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const actual = try infer(s, tree, cx, node, expected, state);
+    return require_expression_type(s, tree, node, &*state, actual, expected);
+}
+
+// Expression agreement follows the expression tokens rather than the full
+// syntax node. Place checks and declarations keep their own diagnostic spans.
+fn require_expression_type(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    state: &State,
+    actual: usize,
+    expected: usize,
+) -> Result<usize, Problem> {
+    return match require_type(s, tree, node, state, actual, expected) {
+        Result.Ok(value) => Result.Ok(value),
+        Result.Err(issue) => {
+            var mismatch = issue;
+            mismatch.span = expression_span(s, tree, node);
+            Result.Err(mismatch)
+        },
+    };
+}
+
+fn infer(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const first = first_child(s, tree, node);
+    return match node_kind(s, tree, node) {
+        parser.Kind.Literal => literal(s, tree, node, expected, state),
+        parser.Kind.Void => Result.Ok(VOID),
+        parser.Kind.Name => value_type(s, tree, node, state),
+        parser.Kind.Group => infer(s, tree, cx, first, expected, state),
+        parser.Kind.Try => try_expression(s, tree, cx, node, state),
+        parser.Kind.Move => infer(s, tree, cx, first, expected, state),
+        parser.Kind.Borrow => {
+            const inner = try expression(s, tree, cx, first, END, state);
+            if place_reference(&*state, inner) != PlaceReference.Value {
+                return Result.Err(at_anchor(s, tree, node, ProblemKind.UnsizedField));
+            }
+            state.intern(Shape.Reference(mutable_reference(node_text(s, tree, node)), inner))
+        },
+        parser.Kind.Dereference => {
+            const value = try expression(s, tree, cx, first, END, state);
+            match state.shape(value) {
+                Shape.Reference(_, target) => Result.Ok(target),
+                _ => Result.Err(at_anchor(s, tree, node, ProblemKind.CheckedReference)),
+            }
+        },
+        parser.Kind.Call => call(s, tree, cx, node, expected, state),
+        parser.Kind.Specialize => Result.Err(specialization_expression_problem(s, tree, node)),
+        parser.Kind.Member => member(s, tree, cx, node, expected, state),
+        parser.Kind.Record => record(s, tree, cx, node, expected, state),
+        parser.Kind.Binary => binary(s, tree, cx, node, expected, state),
+        parser.Kind.Unary => {
+            const operator = core.text.bytes(node_text(s, tree, node))[0];
+            if operator == b'!' {
+                return expression(s, tree, cx, first, BOOL, state);
+            }
+            const ty = try infer(s, tree, cx, first, expected, state);
+            if !is_integer(&*state, ty) && !(operator == b'-' && is_float(&*state, ty)) {
+                return Result.Err(at_anchor(s, tree, node, ProblemKind.UnaryOperand));
+            }
+            Result.Ok(ty)
+        },
+        parser.Kind.Tuple => tuple(s, tree, cx, node, expected, state),
+        parser.Kind.Array => array(s, tree, cx, node, expected, state),
+        parser.Kind.Repeat => repeated_array(s, tree, cx, node, expected, state),
+        parser.Kind.Assignment => assignment(s, tree, cx, node, state),
+        parser.Kind.Index => {
+            const container = try expression(s, tree, cx, first, END, state);
+            const index = try state.intern(Shape.Word(false));
+            const subscript = try infer(s, tree, cx, node - 1, index_hint(s, tree, node - 1, index), state);
+            if !is_integer(&*state, subscript) {
+                return Result.Err(at_node(s, tree, node - 1, ProblemKind.ArrayIndex));
+            }
+            match state.shape(base_type(&*state, container)) {
+                Shape.Array(element, _) => Result.Ok(element),
+                Shape.Slice => state.intern(Shape.Integer(false, 8)),
+                Shape.SliceMut => state.intern(Shape.Integer(false, 8)),
+                _ => Result.Err(at_node(s, tree, node, ProblemKind.Unsupported)),
+            }
+        },
+        parser.Kind.Block => block(s, tree, cx, node, expected, state),
+        parser.Kind.If => conditional(s, tree, cx, node, expected, state),
+        parser.Kind.Match => match_expression(s, tree, cx, node, MatchUse.Value(expected), state),
+        _ => Result.Err(at_node(s, tree, node, ProblemKind.Unsupported)),
+    };
+}
+
+fn mutable_reference(text: Text) -> bool {
+    var scanner = lexer.Scanner.new(text);
+    scanner.next();
+    var next = scanner.next();
+    match next {
+        lexer.Item.Token(token) => {
+            if token.kind == lexer.Kind.Lifetime {
+                next = scanner.next();
+            }
+        },
+        lexer.Item.Error(_) => return false,
+    }
+    return match next {
+        lexer.Item.Token(token) => same(fragment(text, token.span.start, token.span.end), "mut"),
+        lexer.Item.Error(_) => false,
+    };
+}
+
+fn literal(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const text = node_text(s, tree, node);
+    const bytes = core.text.bytes(text);
+    if same(text, "true") || same(text, "false") {
+        return Result.Ok(BOOL);
+    }
+    if bytes[0] == b'"' {
+        return state.intern(Shape.Text);
+    }
+    if core.bytes.starts_with(bytes, b"b\"") {
+        return state.intern(Shape.Slice);
+    }
+    if core.bytes.starts_with(bytes, b"b'") {
+        return state.intern(Shape.Integer(false, 8));
+    }
+    if float_spelling(number_magnitude(text)) || is_float(&*state, expected) {
+        return floating_literal(s, tree, node, expected, state);
+    }
+    const ty = if is_integer(&*state, expected) {
+        expected
+    } else {
+        try default_integer(state)
+    };
+    const negative = bytes[0] == b'-';
+    if negative {
+        match integer_value(text, 0) {
+            Result.Ok(_) => return Result.Ok(ty),
+            Result.Err(_) => {
+            },
+        }
+    }
+    match integer_limit(&*state, ty, negative) {
+        Option.Some(limit) => {
+            match integer_value(text, limit) {
+                Result.Ok(_) => return Result.Ok(ty),
+                Result.Err(kind) => {
+                    var issue = at_node(s, tree, node, kind);
+                    issue.expected = ty;
+                    return Result.Err(issue);
+                },
+            }
+        },
+        Option.None => {
+        },
+    }
+    var issue = at_node(s, tree, node, ProblemKind.Width);
+    issue.expected = ty;
+    return Result.Err(issue);
+}
+
+fn binding_at(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    state: &State,
+    floor: usize,
+) -> Option<Binding> {
+    var count = vectors.len::<Binding>(&(*state).locals);
+    while count > floor {
+        count = count - 1;
+        const binding = *vectors.get::<Binding>(&(*state).locals, count);
+        if same(node_text(s, tree, binding.name), node_text(s, tree, node)) {
+            return Option.Some(binding);
+        }
+    }
+    return Option.None();
+}
+
+fn local_type(s: Text, tree: &parser.Tree, node: usize, state: &State) -> usize {
+    return match binding_at(s, tree, node, state, 0) {
+        Option.Some(binding) => binding.ty,
+        Option.None => END,
+    };
+}
+
+fn shadows_generic_parameter(s: Text, tree: &parser.Tree, owner: usize, name: usize) -> bool {
+    const text = node_text(s, tree, name);
+    if node_kind(s, tree, owner) == parser.Kind.Implementation && same(text, "Self") {
+        return true;
+    }
+    const params = child_kind(s, tree, owner, parser.Kind.Generics);
+    var param = first_child(s, tree, params);
+    while params != owner && param != params {
+        const kind = node_kind(s, tree, param);
+        if (kind == parser.Kind.TypeParameter || kind == parser.Kind.ValueParameter) && same(text, node_text(s, tree, name_node(s, tree, param))) {
+            return true;
+        }
+        param = next_child(s, tree, params, param);
+    }
+    return false;
+}
+
+// Check syntax-directed generic rewrites before ordinary body inference.
+fn validate_generic_rewrites(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    node: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const kind = node_kind(s, tree, node);
+    if kind == parser.Kind.Local {
+        const name = first_child(s, tree, node);
+        if shadows_generic_parameter(s, tree, owner, name) {
+            return Result.Err(at_node(s, tree, name, ProblemKind.GenericLocalShadow));
+        }
+        const declared = annotation(s, tree, node);
+        if declared != node {
+            try validate_annotation_rewrite(s, tree, owner, declared, state);
+        }
+    } else if kind == parser.Kind.TuplePattern || kind == parser.Kind.RecordPattern {
+        try validate_pattern_bindings(s, tree, owner, node);
+    } else if kind == parser.Kind.Call {
+        match rewrite_call(s, tree, owner, node, state) {
+            Result.Ok(rewritten) => {
+                if rewritten.function != tree.len() - 1 {
+                    const mark = vectors.len::<Substitution>(&(*state).substitutions);
+                    defer restore::<Substitution>(&mut (*state).substitutions, mark);
+                    try bind_arguments(s, tree, rewritten.function, rewritten.arguments, state);
+                    try validate_signature_rewrite(s, tree, rewritten.function, state);
+                }
+            },
+            Result.Err(issue) => {
+                if !unsupported(issue.kind) {
+                    return Result.Err(issue);
+                }
+            },
+        }
+    } else if kind == parser.Kind.Specialize {
+        return Result.Err(specialization_expression_problem(s, tree, node));
+    } else if kind == parser.Kind.If && core.bytes.starts_with(core.text.bytes(node_text(s, tree, node)), b"comptime") {
+        const condition = first_child(s, tree, node);
+        try validate_generic_rewrites(s, tree, owner, condition, state);
+        const value = ungroup(s, tree, condition);
+        if node_kind(s, tree, value) == parser.Kind.Literal {
+            const yes = next_child(s, tree, node, condition);
+            const spelling = node_text(s, tree, value);
+            if same(spelling, "true") {
+                return validate_generic_rewrites(s, tree, owner, yes, state);
+            }
+            if same(spelling, "false") {
+                const no = next_child(s, tree, node, yes);
+                if no != node {
+                    return validate_generic_rewrites(s, tree, owner, no, state);
+                }
+            }
+        }
+        return Result.Ok();
+    }
+    var child = rewrite_first_child(s, tree, node);
+    while child != node {
+        try validate_generic_rewrites(s, tree, owner, child, state);
+        child = next_child(s, tree, node, child);
+    }
+    return Result.Ok();
+}
+
+fn specialization_expression_problem(s: Text, tree: &parser.Tree, written: usize) -> Problem {
+    const head = ungroup(s, tree, first_child(s, tree, written));
+    const kind = if requires_generic_expansion(s, tree) {
+        ProblemKind.BareSpecialization
+    } else {
+        ProblemKind.DirectSpecialization
+    };
+    var issue = at_node(s, tree, head, kind);
+    issue.span = initial_source_span(s, tree.node(head).diagnostic_anchor().start);
+    return issue;
+}
+
+fn rewrite_first_child(s: Text, tree: &parser.Tree, node: usize) -> usize {
+    const kind = node_kind(s, tree, node);
+    const child = first_child(s, tree, node);
+    const head = ungroup(s, tree, child);
+    if (kind == parser.Kind.Call || kind == parser.Kind.Record) && node_kind(s, tree, head) == parser.Kind.Specialize {
+        return next_child(s, tree, node, child);
+    }
+    // A type-qualified inherent call consumes the specialization on its
+    // receiver. An ordinary field read still visits that receiver.
+    if kind == parser.Kind.Call && node_kind(s, tree, head) == parser.Kind.Member {
+        const base = ungroup(s, tree, first_child(s, tree, head));
+        if specialized_receiver_owner(s, tree, base, head - 1) != tree.len() - 1 {
+            return next_child(s, tree, node, child);
+        }
+    }
+    return child;
+}
+
+fn bind_local(
+    s: Text,
+    tree: &parser.Tree,
+    state: &mut State,
+    binding: Binding,
+) -> Result<void, Problem> {
+    match binding_at(s, tree, binding.name, &*state, (*state).scope) {
+        Option.Some(first) => return Result.Err(related(
+            at_node(s, tree, binding.name, ProblemKind.DuplicateBinding),
+            tree,
+            first.name,
+            RelatedLabel.FirstBinding,
+        )),
+        Option.None => {
+        },
+    }
+    return push::<Binding>(&mut (*state).locals, binding);
+}
+
+fn ungroup(s: Text, tree: &parser.Tree, node: usize) -> usize {
+    var inner = node;
+    while node_kind(s, tree, inner) == parser.Kind.Group {
+        inner = first_child(s, tree, inner);
+    }
+    return inner;
+}
+
+fn static_declaration(s: Text, tree: &parser.Tree, node: usize) -> usize {
+    const root = tree.len() - 1;
+    const first = named_child(s, tree, root, parser.Kind.Static, node_text(s, tree, node));
+    var candidate = first;
+    while candidate != root {
+        if private_declaration(s, tree, candidate) {
+            return candidate;
+        }
+        candidate = next_named(s, tree, root, candidate, parser.Kind.Static);
+    }
+    return first;
+}
+
+fn value_type(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Result<usize, Problem> {
+    const local = local_type(s, tree, node, &*state);
+    if local != END {
+        return Result.Ok(local);
+    }
+    const root = tree.len() - 1;
+    const storage = static_declaration(s, tree, node);
+    const declaration = if storage != root {
+        storage
+    } else {
+        named_child(s, tree, root, parser.Kind.Constant, node_text(s, tree, node))
+    };
+    if declaration != root {
+        const ty = annotation(s, tree, declaration);
+        if ty != declaration {
+            return resolve_type(s, tree, declaration, ty, state);
+        }
+        return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
+    }
+    return Result.Err(at_node(
+        s,
+        tree,
+        node,
+        if has_external_types(s, tree) {
+            ProblemKind.Unsupported
+        } else {
+            ProblemKind.UnknownValue
+        },
+    ).with_local_suggestion(s, tree, &*state));
+}
+
+// Discover an operand type without checking the operand or publishing rows.
+fn binary_hint(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> usize {
+    const value = ungroup(s, tree, node);
+    const first = first_child(s, tree, value);
+    return match node_kind(s, tree, value) {
+        parser.Kind.Name => {
+            const local = local_type(s, tree, value, &*state);
+            if local != END {
+                return local;
+            }
+            const storage = static_declaration(s, tree, value);
+            if storage == tree.len() - 1 {
+                return END;
+            }
+            hint_result(resolve_type_shape(s, tree, storage, annotation(s, tree, storage), state))
+        },
+        parser.Kind.Move => binary_hint(s, tree, first, state),
+        parser.Kind.Unary => binary_hint(s, tree, first, state),
+        parser.Kind.Dereference => {
+            const inner = binary_hint(s, tree, first, state);
+            match state.shape(inner) {
+                Shape.Reference(_, target) => target,
+                _ => END,
+            }
+        },
+        parser.Kind.Index => {
+            const container = binary_hint(s, tree, first, state);
+            indexed_type_hint(container, state)
+        },
+        parser.Kind.Member => {
+            const receiver = binary_hint(s, tree, first, state);
+            hint_result(project_member(s, tree, value, receiver, state))
+        },
+        parser.Kind.Call => {
+            const callee = ungroup(s, tree, first);
+            const root = tree.len() - 1;
+            if node_kind(s, tree, callee) != parser.Kind.Name {
+                return END;
+            }
+            const function = named_child(s, tree, root, parser.Kind.Function, node_text(s, tree, callee));
+            if function == root || has_type_parameters(s, tree, function) || local_type(s, tree, callee, &*state) != END {
+                return END;
+            }
+            hint_result(resolve_type_shape(s, tree, function, annotation(s, tree, function), state))
+        },
+        parser.Kind.If => {
+            const yes = next_child(s, tree, value, first);
+            const no = next_child(s, tree, value, yes);
+            const left = binary_hint(s, tree, yes, state);
+            if left == END && no != value {
+                binary_hint(s, tree, no, state)
+            } else {
+                left
+            }
+        },
+        parser.Kind.Match => match_tail_hint(s, tree, value, state),
+        parser.Kind.Block => if first != value && node_kind(s, tree, value - 1) == parser.Kind.Tail {
+            binary_hint(s, tree, first_child(s, tree, value - 1), state)
+        } else {
+            END
+        },
+        parser.Kind.Binary => {
+            const operator = next_child(s, tree, value, first);
+            const left = binary_hint(s, tree, first, state);
+            if left != END || same(node_text(s, tree, operator), "<<") || same(node_text(s, tree, operator), ">>") {
+                left
+            } else {
+                binary_hint(s, tree, next_child(s, tree, value, operator), state)
+            }
+        },
+        _ => END,
+    };
+}
+
+fn hint_result(ty: Result<usize, Problem>) -> usize {
+    return match ty {
+        Result.Ok(value) => value,
+        Result.Err(_) => END,
+    };
+}
+
+fn binary(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const left = first_child(s, tree, node);
+    const operator = next_child(s, tree, node, left);
+    const right = next_child(s, tree, node, operator);
+    const op = node_text(s, tree, operator);
+    if same(op, "&&") || same(op, "||") {
+        try expression(s, tree, cx, left, BOOL, state);
+        try expression(s, tree, cx, right, BOOL, state);
+        return Result.Ok(BOOL);
+    }
+    const equality = same(op, "==") || same(op, "!=");
+    const comparison = equality || same(op, "<") || same(op, ">") || same(op, "<=") || same(op, ">=");
+    if comparison {
+        try check_comparison(s, tree, cx, operator, left, right, equality, state);
+        return Result.Ok(BOOL);
+    }
+    const shift = same(op, "<<") || same(op, ">>");
+    const left_hint = binary_hint(s, tree, left, state);
+    const right_hint = if shift || left_hint != END {
+        END
+    } else {
+        binary_hint(s, tree, right, state)
+    };
+    const first = left;
+    const second = right;
+    const hint = if left_hint != END {
+        left_hint
+    } else if right_hint != END {
+        right_hint
+    } else {
+        expected
+    };
+    const ty = try infer(s, tree, cx, first, hint, state);
+    const value = ungroup(s, tree, first);
+    if node_kind(s, tree, value) == parser.Kind.Name {
+        match binding_at(s, tree, value, &*state, 0) {
+            Option.Some(binding) => {
+                if requires_transfer(s, tree, &*state, binding.ty) {
+                    return Result.Err(related(
+                        at_node(s, tree, value, ProblemKind.NonCopy),
+                        tree,
+                        binding.name,
+                        RelatedLabel.Binding,
+                    ));
+                }
+            },
+            Option.None => {
+            },
+        }
+    }
+    const rhs = try infer(s, tree, cx, second, if shift {
+        END
+    } else {
+        ty
+    }, state);
+    if !shift && is_float(&*state, ty) && (same(op, "+") || same(op, "-") || same(op, "*") || same(op, "/")) {
+        try require_expression_type(s, tree, second, &*state, rhs, ty);
+        return Result.Ok(ty);
+    }
+    if !is_integer(&*state, ty) || !is_integer(&*state, rhs) {
+        const subject = if is_integer(&*state, ty) {
+            second
+        } else {
+            first
+        };
+        return Result.Err(operand_error(
+            s,
+            tree,
+            operator, ungroup(s, tree, subject),
+            &*state,
+            if shift {
+                OperandNote.Operator
+            } else {
+                OperandNote.Binding
+            },
+        ));
+    }
+    if !shift {
+        try require_expression_type(s, tree, second, &*state, rhs, ty);
+    }
+    return Result.Ok(ty);
+}
+
+fn tuple(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    var remaining = match state.shape(expected) {
+        Shape.Tuple(items) => items,
+        _ => END,
+    };
+    var reversed = END;
+    var child = first_child(s, tree, node);
+    while child != node {
+        var hint = END;
+        match state.shape(remaining) {
+            Shape.Pair(element, next) => {
+                hint = element;
+                remaining = next;
+            },
+            _ => {
+            },
+        }
+        const item = try expression(s, tree, cx, child, hint, state);
+        reversed = try state.intern(Shape.Pair(item, reversed));
+        child = next_child(s, tree, node, child);
+    }
+    const result = try reverse_type_list(s, tree, node, reversed, state);
+    match require_storable_elements(s, tree, node, &*state, result) {
+        Result.Ok => {
+        },
+        Result.Err(problem) => {
+            var issue = problem;
+            issue.span.start = issue.span.end - 1;
+            return Result.Err(issue);
+        },
+    }
+    return state.intern(Shape.Tuple(result));
+}
+
+fn array(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    var element = match state.shape(expected) {
+        Shape.Array(element, _) => element,
+        _ => END,
+    };
+    var child = first_child(s, tree, node);
+    var size: usize = 0;
+    while child != node {
+        const actual = try expression(s, tree, cx, child, element, state);
+        if element == END {
+            element = actual;
+            try require_storable(s, tree, node, &*state, element);
+        }
+        child = next_child(s, tree, node, child);
+        size = size + 1;
+    }
+    if element == END {
+        return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
+    }
+    try require_storable(s, tree, node, &*state, element);
+    return state.intern(Shape.Array(element, size));
+}
+
+fn block(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    return block_value(s, tree, cx, node, expected, expected, state);
+}
+
+fn block_value(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    expected: usize,
+    agreement: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const scope = vectors.len::<Binding>(&(*state).locals);
+    defer restore::<Binding>(&mut (*state).locals, scope);
+    const enclosing = (*state).scope;
+    (*state).scope = scope;
+    defer {
+        (*state).scope = enclosing;
+    }
+    return check_block(s, tree, cx, node, expected, agreement, state);
+}
+
+fn check_block(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    expected: usize,
+    agreement: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    var child = first_child(s, tree, node);
+    var result = VOID;
+    while child != node {
+        const ty = if node_kind(s, tree, child) == parser.Kind.Tail {
+            try arm_tail(
+                s,
+                tree,
+                cx,
+                child,
+                expected,
+                if result == NEVER {
+                    END
+                } else {
+                    agreement
+                },
+                state,
+            )
+        } else {
+            try statement(s, tree, cx, child, expected, state)
+        };
+        if result != NEVER {
+            result = ty;
+        }
+        child = next_child(s, tree, node, child);
+    }
+    return Result.Ok(result);
+}
+
+fn statement(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const first = first_child(s, tree, node);
+    return match node_kind(s, tree, node) {
+        parser.Kind.Local => {
+            if shadows_generic_parameter(s, tree, cx.owner, first) {
+                return Result.Err(at_node(s, tree, first, ProblemKind.GenericLocalShadow));
+            }
+            const type_node = annotation(s, tree, node);
+            const ty = if type_node == node {
+                END
+            } else {
+                try resolve_annotation(s, tree, cx.owner, type_node, state)
+            };
+            const value = if node - 1 == type_node {
+                if ty == VOID || place_reference(&*state, ty) != PlaceReference.Value {
+                    return Result.Err(at_node(s, tree, first, ProblemKind.UnsizedField));
+                }
+                ty
+            } else if first == node - 1 {
+                return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
+            } else {
+                const initialized = try infer(s, tree, cx, node - 1, ty, state);
+                const effective = if initialized == NEVER {
+                    if ty == END {
+                        VOID
+                    } else {
+                        ty
+                    }
+                } else {
+                    initialized
+                };
+                if effective == VOID {
+                    return Result.Err(at_node(s, tree, first, ProblemKind.VoidBinding));
+                }
+                match require_expression_type(s, tree, node - 1, &*state, effective, ty) {
+                    Result.Ok(value) => value,
+                    Result.Err(issue) => return Result.Err(related(issue, tree, type_node, RelatedLabel.LocalType)),
+                }
+            };
+            try bind_local(
+                s,
+                tree,
+                state,
+                Binding {
+                    name: first,
+                    type_source: if type_node == node {
+                        first
+                    } else {
+                        type_node
+                    },
+                    ty: value,
+                    mutable: declaration_keyword(node_text(s, tree, node), "var"),
+                },
+            );
+            try state.row(RowKind.Local, first, cx.owner, value);
+            Result.Ok(VOID)
+        },
+        parser.Kind.Tail => expression(s, tree, cx, first, expected, state),
+        parser.Kind.Return => return_value(s, tree, cx, node, state),
+        parser.Kind.TailReturn => return_value(s, tree, cx, node, state),
+        parser.Kind.Break => loop_jump(s, tree, cx, node),
+        parser.Kind.Continue => loop_jump(s, tree, cx, node),
+        parser.Kind.For => for_loop(s, tree, cx, node, state),
+        parser.Kind.Defer => { try expression(s, tree, cx, first, END, state); Result.Ok(VOID) },
+        parser.Kind.ExpressionStatement => { try expression(s, tree, cx, first, END, state); Result.Ok(VOID) },
+        parser.Kind.While => {
+            if node_kind(s, tree, first) == parser.Kind.Name && core.bytes.starts_with(core.text.bytes(node_text(s, tree, first)), b"'") {
+                return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
+            }
+            try expression(s, tree, cx, first, BOOL, state);
+            try block(
+                s,
+                tree,
+                Context { owner: cx.owner, returns: cx.returns, in_loop: true },
+                node - 1,
+                END,
+                state,
+            );
+            Result.Ok(VOID)
+        },
+        parser.Kind.Unsafe => { try block(s, tree, cx, first, END, state); Result.Ok(VOID) },
+        parser.Kind.Block => block(s, tree, cx, node, expected, state),
+        parser.Kind.If => conditional(s, tree, cx, node, END, state),
+        parser.Kind.Match => match_expression(s, tree, cx, node, MatchUse.Discard, state),
+        parser.Kind.Dispatch => match_expression(s, tree, cx, node, MatchUse.Discard, state),
+        _ => Result.Err(at_node(s, tree, node, ProblemKind.Unsupported)),
+    };
+}
+
+fn conditional(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    if core.bytes.starts_with(core.text.bytes(node_text(s, tree, node)), b"comptime") {
+        return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
+    }
+    const condition = first_child(s, tree, node);
+    const yes = next_child(s, tree, node, condition);
+    const no = next_child(s, tree, node, yes);
+    try expression(s, tree, cx, condition, BOOL, state);
+    const left = try block_value(s, tree, cx, yes, expected, END, state);
+    if no == node {
+        return Result.Ok(VOID);
+    }
+    const hint = if expected != END || left == NEVER {
+        expected
+    } else {
+        left
+    };
+    var site = no;
+    const right = if node_kind(s, tree, no) == parser.Kind.Block {
+        const tail = no - 1;
+        site = if tail >= tree.node(no).first && node_kind(s, tree, tail) == parser.Kind.Tail {
+            first_child(s, tree, tail)
+        } else {
+            node
+        };
+        try block_value(s, tree, cx, no, hint, END, state)
+    } else {
+        try infer(s, tree, cx, no, hint, state)
+    };
+    if left == NEVER {
+        return Result.Ok(right);
+    }
+    match require_type(s, tree, ungroup(s, tree, site), &*state, right, left) {
+        Result.Ok(_) => return Result.Ok(left),
+        Result.Err(problem) => {
+            var issue = problem;
+            issue.kind = ProblemKind.BranchMismatch;
+            return Result.Err(issue);
+        },
+    }
+}
+
+fn assignment(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const place = first_child(s, tree, node);
+    const operator = next_child(s, tree, node, place);
+    const op = node_text(s, tree, operator);
+    if same(op, "=") && same(node_text(s, tree, place), "_") {
+        try expression(s, tree, cx, node - 1, END, state);
+        return Result.Ok(VOID);
+    }
+    const root = place_root(s, tree, place);
+    const access = try writable_place(s, tree, cx, place, root, state);
+    const ty = try expression(s, tree, cx, place, END, state);
+    const borrowed = access == WriteAccess.Borrowed;
+    if same(op, "=") {
+        const value = ungroup(s, tree, node - 1);
+        const actual = try infer(s, tree, cx, value, ty, state);
+        if borrowed {
+            return match require_type(s, tree, ungroup(s, tree, place), &*state, actual, ty) {
+                Result.Ok(_) => Result.Ok(VOID),
+                Result.Err(problem) => {
+                    var issue = problem;
+                    issue.span = assignment_target_span(s, tree, place);
+                    Result.Err(issue)
+                },
+            };
+        }
+        match require_expression_type(s, tree, node - 1, &*state, actual, ty) {
+            Result.Ok(_) => {
+            },
+            Result.Err(issue) => return Result.Err(assignment_context(s, tree, root, &*state, issue)),
+        }
+        return Result.Ok(VOID);
+    }
+    const float_arithmetic = is_float(&*state, ty) && (same(op, "+=") || same(op, "-=") || same(op, "*=") || same(op, "/="));
+    const shift = same(op, "<<=") || same(op, ">>=");
+    const rhs = try infer(s, tree, cx, node - 1, if shift {
+        END
+    } else {
+        ty
+    }, state);
+    if !float_arithmetic && (!is_integer(&*state, ty) || !is_integer(&*state, rhs)) {
+        if borrowed {
+            var issue = at_node(s, tree, place, ProblemKind.Operands);
+            issue.span = initial_source_span(s, assignment_target_span(s, tree, place).start);
+            return Result.Err(issue);
+        }
+        return Result.Err(operand_error(s, tree, operator, root, &*state, OperandNote.Binding));
+    }
+    if !shift {
+        match require_expression_type(s, tree, node - 1, &*state, rhs, ty) {
+            Result.Ok(_) => {
+            },
+            Result.Err(issue) => {
+                if borrowed {
+                    return Result.Err(issue);
+                }
+                return Result.Err(assignment_context(s, tree, root, &*state, issue));
+            },
+        }
+    }
+    return Result.Ok(VOID);
+}
+
+// Group nodes are retained in the tree. Expression ranges omit grouping at
+// the exposed ends, including the first and last operands of binary trees.
+fn expression_span(s: Text, tree: &parser.Tree, node: usize) -> lexer.Span {
+    const value = ungroup(s, tree, node);
+    const kind = node_kind(s, tree, value);
+    const span = tree.node(value).span;
+    const first = first_child(s, tree, value);
+    if kind == parser.Kind.Tuple || kind == parser.Kind.Void {
+        const start = if kind == parser.Kind.Tuple {
+            tree.node(value).diagnostic_anchor().start
+        } else {
+            span.start
+        };
+        return lexer.Span { start, end: tree.node(node).span.end };
+    }
+    if kind == parser.Kind.Binary || kind == parser.Kind.Assignment {
+        return lexer.Span {
+            start: expression_span(s, tree, first).start,
+            end: expression_span(s, tree, value - 1).end,
+        };
+    }
+    if kind == parser.Kind.Call || kind == parser.Kind.Member || kind == parser.Kind.Index {
+        return lexer.Span { start: expression_span(s, tree, first).start, end: span.end };
+    }
+    if kind == parser.Kind.Unary || kind == parser.Kind.Dereference || kind == parser.Kind.Borrow || kind == parser.Kind.Try || kind == parser.Kind.Move || kind == parser.Kind.Await {
+        return lexer.Span { start: span.start, end: expression_span(s, tree, value - 1).end };
+    }
+    return span;
+}
+
+fn assignment_target_span(s: Text, tree: &parser.Tree, place: usize) -> lexer.Span {
+    const base = ungroup(s, tree, place);
+    const kind = node_kind(s, tree, base);
+    const item = tree.node(base);
+    if kind == parser.Kind.Index {
+        return lexer.Span { start: item.diagnostic_anchor().start, end: item.span.end };
+    }
+    if kind == parser.Kind.Dereference {
+        return item.diagnostic_anchor();
+    }
+    if kind == parser.Kind.Member {
+        var receiver = base;
+        while node_kind(s, tree, receiver) == parser.Kind.Member {
+            receiver = ungroup(s, tree, first_child(s, tree, receiver));
+        }
+        if node_kind(s, tree, receiver) == parser.Kind.Name {
+            return lexer.Span { start: tree.node(receiver).span.start, end: item.span.end };
+        }
+        return lexer.Span { start: item.diagnostic_anchor().start, end: item.span.end };
+    }
+    return item.span;
+}
+
+fn assignment_context(
+    s: Text,
+    tree: &parser.Tree,
+    root: usize,
+    state: &State,
+    issue: Problem,
+) -> Problem {
+    if issue.kind == ProblemKind.Mismatch && !has_related(issue) {
+        match binding_at(s, tree, root, state, 0) {
+            Option.Some(binding) => return related(issue, tree, binding.type_source, RelatedLabel.BindingType),
+            Option.None => {
+            },
+        }
+    }
+    return issue;
+}
+
+fn return_value(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const first = first_child(s, tree, node);
+    if first != node {
+        match expression(s, tree, cx, first, cx.returns, state) {
+            Result.Ok(_) => {
+            },
+            Result.Err(issue) => {
+                const span = expression_span(s, tree, first);
+                if issue.kind == ProblemKind.Mismatch && issue.span.start == span.start && issue.span.end == span.end && !has_related(issue) {
+                    return Result.Err(related(issue, tree, annotation(s, tree, cx.owner), RelatedLabel.ReturnType));
+                }
+                return Result.Err(issue);
+            },
+        }
+        if node_kind(s, tree, first) == parser.Kind.Name {
+            match binding_at(s, tree, first, &*state, 0) {
+                Option.Some(binding) => {
+                    if requires_transfer(s, tree, &*state, binding.ty) {
+                        return Result.Err(related(
+                            at_node(s, tree, first, ProblemKind.NonCopy),
+                            tree,
+                            binding.name,
+                            RelatedLabel.Binding,
+                        ));
+                    }
+                },
+                Option.None => {
+                },
+            }
+        }
+    } else {
+        try require_type(s, tree, node, &*state, VOID, cx.returns);
+    }
+    return Result.Ok(NEVER);
+}
+
+fn loop_jump(s: Text, tree: &parser.Tree, cx: Context, node: usize) -> Result<usize, Problem> {
+    if cx.in_loop && first_child(s, tree, node) == node {
+        return Result.Ok(NEVER);
+    }
+    return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
+}
+
+fn for_loop(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const binding = first_child(s, tree, node);
+    if core.bytes.starts_with(core.text.bytes(node_text(s, tree, binding)), b"'") {
+        return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
+    }
+    const start = next_child(s, tree, node, binding);
+    const end = next_child(s, tree, node, start);
+    const left_untyped = node_kind(s, tree, start) == parser.Kind.Literal;
+    const right_untyped = node_kind(s, tree, end) == parser.Kind.Literal;
+    const first = if left_untyped && !right_untyped {
+        end
+    } else {
+        start
+    };
+    const second = if first == start {
+        end
+    } else {
+        start
+    };
+    const hint = if left_untyped && right_untyped {
+        try state.intern(Shape.Word(false))
+    } else {
+        END
+    };
+    const ty = try expression(s, tree, cx, first, hint, state);
+    if !is_integer(&*state, ty) {
+        return Result.Err(at_node(s, tree, first, ProblemKind.Mismatch));
+    }
+    try expression(s, tree, cx, second, ty, state);
+    const scope = vectors.len::<Binding>(&(*state).locals);
+    defer restore::<Binding>(&mut (*state).locals, scope);
+    try push::<Binding>(
+        &mut (*state).locals,
+        Binding {
+            name: binding,
+            type_source: binding,
+            ty,
+            mutable: false,
+        },
+    );
+    try block(
+        s,
+        tree,
+        Context { owner: cx.owner, returns: cx.returns, in_loop: true },
+        node - 1,
+        END,
+        state,
+    );
+    return Result.Ok(VOID);
+}
+
+fn repeated_array(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const length_node = node - 1;
+    const size = match decimal.parse_usize(node_text(s, tree, length_node)) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(at_node(s, tree, length_node, ProblemKind.Unsupported)),
+    };
+    const hint = match state.shape(expected) {
+        Shape.Array(element, _) => element,
+        _ => END,
+    };
+    const element = try expression(s, tree, cx, first_child(s, tree, node), hint, state);
+    try require_storable(s, tree, node, &*state, element);
+    return state.intern(Shape.Array(element, size));
+}
+
+fn place_root(s: Text, tree: &parser.Tree, node: usize) -> usize {
+    const base = ungroup(s, tree, node);
+    const kind = node_kind(s, tree, base);
+    if kind == parser.Kind.Member || kind == parser.Kind.Index {
+        return place_root(s, tree, first_child(s, tree, base));
+    }
+    return base;
+}
+
+derive(Eq) enum OperandNote { Operator, Binding }
+
+fn operand_error(
+    s: Text,
+    tree: &parser.Tree,
+    operator: usize,
+    value: usize,
+    state: &State,
+    note: OperandNote,
+) -> Problem {
+    var issue = at_node(s, tree, operator, ProblemKind.Operands);
+    issue.span.end = issue.span.start + 1;
+    if note == OperandNote.Binding {
+        match binding_at(s, tree, value, state, 0) {
+            Option.Some(binding) => {
+                issue = related(issue, tree, binding.type_source, RelatedLabel.BindingType);
+            },
+            Option.None => {
+            },
+        }
+    }
+    return issue;
+}
+
+fn declaration_keyword(text: Text, keyword: Text) -> bool {
+    var scanner = lexer.Scanner.new(text);
+    while true {
+        match scanner.next() {
+            lexer.Item.Token(token) => {
+                if token.kind == lexer.Kind.Eof {
+                    return false;
+                }
+                const spelling = fragment(text, token.span.start, token.span.end);
+                if same(spelling, keyword) {
+                    return true;
+                }
+                if same(spelling, "struct") || same(spelling, "const") {
+                    return false;
+                }
+            },
+            lexer.Item.Error(_) => return false,
+        }
+    }
+    return false;
+}
+
+// Receiver selection uses only types available from the written operands.
+// A projection of a tuple or array literal need not reveal a receiver type.
+derive(Eq) enum ReceiverHint {
+    Operand,
+    ProjectionBase,
+}
+
+fn comparison_hint(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    mode: ReceiverHint,
+    state: &mut State,
+) -> usize {
+    const value = ungroup(s, tree, node);
+    const first = first_child(s, tree, value);
+    const kind = node_kind(s, tree, value);
+    if kind == parser.Kind.Name {
+        return hint_result(value_type(s, tree, value, state));
+    }
+    if kind == parser.Kind.Move {
+        return comparison_hint(s, tree, cx, first, mode, state);
+    }
+    if kind == parser.Kind.Borrow {
+        const inner = comparison_hint(s, tree, cx, first, ReceiverHint.ProjectionBase, state);
+        if inner != END {
+            return hint_result(state.intern(Shape.Reference(mutable_reference(node_text(s, tree, value)), inner)));
+        }
+        return END;
+    }
+    if kind == parser.Kind.Literal && mode == ReceiverHint.Operand {
+        const text = node_text(s, tree, value);
+        const bytes = core.text.bytes(text);
+        if same(text, "true") || same(text, "false") || bytes[0] == b'"' || core.bytes.starts_with(bytes, b"b'") || core.bytes.starts_with(bytes, b"b\"") {
+            return hint_result(literal(s, tree, value, END, state));
+        }
+        return END;
+    }
+    if kind == parser.Kind.Dereference || kind == parser.Kind.Index || kind == parser.Kind.Member {
+        const base = comparison_hint(s, tree, cx, first, ReceiverHint.ProjectionBase, state);
+        if base == END {
+            return if kind == parser.Kind.Member {
+                comparison_variant_hint(s, tree, first, value - 1, state)
+            } else {
+                END
+            };
+        }
+        if kind == parser.Kind.Member {
+            return hint_result(project_member(s, tree, value, base, state));
+        }
+        if kind == parser.Kind.Dereference {
+            return if place_reference(&*state, base) != PlaceReference.Value {
+                base_type(&*state, base)
+            } else {
+                END
+            };
+        }
+        return indexed_type_hint(base, state);
+    }
+    if kind == parser.Kind.Call || kind == parser.Kind.Record {
+        return hint_result(comparison_call_hint(s, tree, cx, value, first, state));
+    }
+    if mode == ReceiverHint.ProjectionBase {
+        return binary_hint(s, tree, node, state);
+    }
+    if kind == parser.Kind.Tail || (kind == parser.Kind.Block && first != value && node_kind(s, tree, value - 1) == parser.Kind.Tail) {
+        const tail = if kind == parser.Kind.Tail {
+            first
+        } else {
+            value - 1
+        };
+        return comparison_hint(s, tree, cx, tail, mode, state);
+    }
+    if kind == parser.Kind.If {
+        const yes = next_child(s, tree, value, first);
+        const no = next_child(s, tree, value, yes);
+        if core.bytes.starts_with(core.text.bytes(node_text(s, tree, value)), b"comptime") {
+            const condition = node_text(s, tree, ungroup(s, tree, first));
+            if same(condition, "true") {
+                return comparison_hint(s, tree, cx, yes, mode, state);
+            }
+            if same(condition, "false") {
+                return if no == value {
+                    END
+                } else {
+                    comparison_hint(s, tree, cx, no, mode, state)
+                };
+            }
+        }
+        const hint = comparison_hint(s, tree, cx, yes, mode, state);
+        return if hint != END || no == value {
+            hint
+        } else {
+            comparison_hint(s, tree, cx, no, mode, state)
+        };
+    }
+    if kind == parser.Kind.Match {
+        var arm = next_child(s, tree, value, first);
+        while arm != value {
+            const hint = comparison_hint(s, tree, cx, arm - 1, mode, state);
+            if hint != END {
+                return hint;
+            }
+            arm = next_child(s, tree, value, arm);
+        }
+        return END;
+    }
+    return binary_hint(s, tree, node, state);
+}
+
+fn comparison_call_hint(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    written: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const root = tree.len() - 1;
+    const callee = ungroup(s, tree, written);
+    const specialized = node_kind(s, tree, callee) == parser.Kind.Specialize;
+    const head = if specialized {
+        ungroup(s, tree, first_child(s, tree, callee))
+    } else {
+        callee
+    };
+    const kind = node_kind(s, tree, head);
+    const record = node_kind(s, tree, node) == parser.Kind.Record;
+    if kind == parser.Kind.Name {
+        if !record && local_type(s, tree, head, &*state) != END {
+            return Result.Ok(END);
+        }
+        const name = node_text(s, tree, head);
+        const function = if specialized {
+            visible_generic_function(s, tree, name)
+        } else {
+            named_child(s, tree, root, parser.Kind.Function, name)
+        };
+        if !record && function != root {
+            if has_type_parameters(s, tree, function) != specialized {
+                return Result.Ok(END);
+            }
+            const mark = vectors.len::<Substitution>(&(*state).substitutions);
+            defer restore::<Substitution>(&mut (*state).substitutions, mark);
+            if specialized {
+                const rewritten = try rewrite_call(s, tree, cx.owner, node, state);
+                if rewritten.function != function {
+                    return Result.Ok(END);
+                }
+                try bind_arguments(s, tree, function, rewritten.arguments, state);
+            }
+            return resolve_type_shape(s, tree, function, annotation(s, tree, function), state);
+        }
+        const declaration = find_aggregate(s, tree, name);
+        if declaration != root && (record || tuple_record(s, tree, declaration)) {
+            if specialized {
+                return rewrite_nominal_call_type(s, tree, cx.owner, declaration, callee, state);
+            }
+            return named_type(s, tree, cx.owner, head, name, state);
+        }
+    }
+    if kind == parser.Kind.Member && !specialized {
+        return comparison_member_call_hint(s, tree, cx, head, record, state);
+    }
+    return Result.Ok(END);
+}
+
+fn comparison_variant_hint(
+    s: Text,
+    tree: &parser.Tree,
+    receiver: usize,
+    member: usize,
+    state: &mut State,
+) -> usize {
+    const root = tree.len() - 1;
+    const head = ungroup(s, tree, receiver);
+    if node_kind(s, tree, head) != parser.Kind.Name || local_type(s, tree, head, &*state) != END {
+        return END;
+    }
+    const declaration = find_aggregate(s, tree, node_text(s, tree, head));
+    if declaration == root || node_kind(s, tree, declaration) != parser.Kind.Enum || child_kind(s, tree, declaration, parser.Kind.Generics) != declaration {
+        return END;
+    }
+    const name = node_text(s, tree, member);
+    if named_child(s, tree, declaration, parser.Kind.Variant, name) == declaration {
+        return END;
+    }
+    return hint_result(state.intern(Shape.Nominal(declaration, END)));
+}
+
+fn comparison_member_call_hint(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    head: usize,
+    record: bool,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const root = tree.len() - 1;
+    const receiver = ungroup(s, tree, first_child(s, tree, head));
+    const member = head - 1;
+    const name = node_text(s, tree, member);
+    var form = MethodForm.Receiver;
+    var ty = comparison_hint(s, tree, cx, receiver, ReceiverHint.ProjectionBase, state);
+    if ty == END && node_kind(s, tree, receiver) == parser.Kind.Name {
+        const variant = comparison_variant_hint(s, tree, receiver, member, state);
+        if variant != END {
+            return Result.Ok(variant);
+        }
+        form = MethodForm.Associated;
+        ty = try named_type(s, tree, cx.owner, receiver, node_text(s, tree, receiver), state);
+    } else if ty == END {
+        const nominal = specialized_receiver_owner(s, tree, receiver, member);
+        if nominal != root {
+            form = MethodForm.Associated;
+            ty = try rewrite_nominal_call_type(s, tree, cx.owner, nominal, receiver, state);
+        }
+    }
+    if ty == END || record {
+        return Result.Ok(END);
+    }
+    const target = base_type(&*state, ty);
+    const method = try concrete_method(s, tree, target, root, name, head, form, state);
+    if method == root {
+        return Result.Ok(END);
+    }
+    const mark = vectors.len::<Substitution>(&(*state).substitutions);
+    defer restore::<Substitution>(&mut (*state).substitutions, mark);
+    try push::<Substitution>(
+        &mut (*state).substitutions,
+        Substitution {
+            parameter: method_container(s, tree, method),
+            ty: target,
+        },
+    );
+    return resolve_type_shape(s, tree, method, annotation(s, tree, method), state);
+}
+
+fn tuple_record(s: Text, tree: &parser.Tree, declaration: usize) -> bool {
+    const fields = child_kind(s, tree, declaration, parser.Kind.Fields);
+    return node_kind(s, tree, declaration) == parser.Kind.Struct && fields != declaration && core.bytes.starts_with(core.text.bytes(node_text(s, tree, fields)), b"(");
+}
+
+fn indexed_type_hint(base: usize, state: &mut State) -> usize {
+    return match state.shape(base_type(&*state, base)) {
+        Shape.Array(element, _) => element,
+        Shape.Slice => hint_result(state.intern(Shape.Integer(false, 8))),
+        Shape.SliceMut => hint_result(state.intern(Shape.Integer(false, 8))),
+        Shape.End => END,
+        Shape.Void => END,
+        Shape.Never => END,
+        Shape.Bool => END,
+        Shape.Integer(_, _) => END,
+        Shape.Word(_) => END,
+        Shape.Float(_) => END,
+        Shape.Text => END,
+        Shape.TextError => END,
+        Shape.Variable(_) => END,
+        Shape.UnresolvedType(_, _, _) => END,
+        Shape.Nominal(_, _) => END,
+        Shape.Optional(_) => END,
+        Shape.Result(_, _) => END,
+        Shape.Pair(_, _) => END,
+        Shape.Reference(_, _) => END,
+        Shape.Tuple(_) => END,
+        Shape.Function(_, _) => END,
+        Shape.ObligationFrame(_, _) => END,
+        Shape.TemplateLayout(_) => END,
+        Shape.CheckedBounds(_) => END,
+        Shape.LifetimeLayout(_) => END,
+        Shape.ExpansionLayout(_, _) => END,
+    };
+}
+
+fn check_comparison(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    operator: usize,
+    left: usize,
+    right: usize,
+    equality: bool,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const lhs = comparison_hint(s, tree, cx, left, ReceiverHint.Operand, state);
+    const rhs = comparison_hint(s, tree, cx, right, ReceiverHint.Operand, state);
+    const receiver = if lhs == END {
+        rhs
+    } else {
+        lhs
+    };
+    const borrowed = place_reference(&*state, receiver) != PlaceReference.Value;
+    const mixed = lhs != END && rhs != END && borrowed != (place_reference(&*state, rhs) != PlaceReference.Value);
+    const ty = base_type(&*state, receiver);
+    if !mixed && try has_comparison_method(s, tree, operator, ty, equality, state) {
+        try adapt_comparison_operand(s, tree, cx, left, ty, borrowed, state);
+        try adapt_comparison_operand(s, tree, cx, right, ty, borrowed, state);
+        return Result.Ok();
+    }
+
+    var hint = binary_hint(s, tree, left, state);
+    if hint == END {
+        hint = binary_hint(s, tree, right, state);
+    }
+    const actual = try infer(s, tree, cx, left, hint, state);
+    const other = try infer(s, tree, cx, right, actual, state);
+    try require_builtin_comparison(s, tree, operator, actual, equality, &*state);
+    match require_expression_type(s, tree, right, &*state, other, actual) {
+        Result.Ok(_) => return Result.Ok(),
+        Result.Err(issue) => {
+            var mismatch = issue;
+            if equality {
+                mismatch.related = Option.Some(Related {
+                    span: initial_source_span(s, expression_span(s, tree, left).start),
+                    label: RelatedLabel.ComparisonType,
+                });
+            }
+            return Result.Err(mismatch);
+        },
+    }
+}
+
+fn adapt_comparison_operand(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    expected: usize,
+    borrowed: bool,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const place = comparison_place(s, tree, cx, node, state);
+    const actual = try infer(s, tree, cx, node, if borrowed || place {
+        END
+    } else {
+        expected
+    }, state);
+    if borrowed && place_reference(&*state, actual) == PlaceReference.Value {
+        const site = ungroup(s, tree, node);
+        var issue = at_anchor(s, tree, site, ProblemKind.CheckedReference);
+        issue.span = initial_source_span(s, issue.span.start);
+        return Result.Err(issue);
+    }
+    if borrowed || place {
+        const formal = try state.intern(Shape.Reference(false, expected));
+        const target = if borrowed {
+            base_type(&*state, actual)
+        } else {
+            actual
+        };
+        const reference = try state.intern(Shape.Reference(false, target));
+        try require_expression_type(s, tree, node, &*state, reference, formal);
+    } else {
+        try require_expression_type(s, tree, node, &*state, actual, expected);
+    }
+    return Result.Ok();
+}
+
+fn comparison_place(s: Text, tree: &parser.Tree, cx: Context, node: usize, state: &mut State) -> bool {
+    const base = ungroup(s, tree, node);
+    const kind = node_kind(s, tree, base);
+    if kind == parser.Kind.Name {
+        const root = tree.len() - 1;
+        return local_type(s, tree, base, &*state) != END || static_declaration(s, tree, base) != root;
+    }
+    if kind == parser.Kind.Member || kind == parser.Kind.Index {
+        const receiver = first_child(s, tree, base);
+        if comparison_place(s, tree, cx, receiver, state) {
+            return true;
+        }
+        const ty = comparison_hint(s, tree, cx, receiver, ReceiverHint.ProjectionBase, state);
+        return place_reference(&*state, ty) != PlaceReference.Value;
+    }
+    return kind == parser.Kind.Dereference;
+}
+
+fn has_comparison_method(
+    s: Text,
+    tree: &parser.Tree,
+    operator: usize,
+    ty: usize,
+    equality: bool,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    const name = if equality {
+        "Eq"
+    } else {
+        "Ord"
+    };
+    const root = tree.len() - 1;
+    const contract = named_child(s, tree, root, parser.Kind.Interface, name);
+    return match state.shape(ty) {
+        Shape.Variable(parameter) => Result.Ok(has_bound(s, tree, parameter, name)),
+        Shape.Nominal(owner, _) => {
+            if contract != root {
+                implements(s, tree, ty, contract, state)
+            } else if equality {
+                builtin_eq_type(s, tree, ty, operator, 0, state)
+            } else {
+                Result.Ok(derives(s, tree, owner, name))
+            }
+        },
+        Shape.End => Result.Ok(false),
+        Shape.Void => Result.Ok(false),
+        Shape.Never => Result.Ok(false),
+        Shape.Bool => Result.Ok(false),
+        Shape.Integer(_, _) => Result.Ok(false),
+        Shape.Word(_) => Result.Ok(false),
+        Shape.Float(_) => Result.Ok(false),
+        Shape.Text => Result.Ok(false),
+        Shape.TextError => Result.Ok(false),
+        Shape.Slice => Result.Ok(false),
+        Shape.SliceMut => Result.Ok(false),
+        Shape.UnresolvedType(_, _, _) => Result.Ok(false),
+        Shape.Optional(_) => Result.Ok(false),
+        Shape.Result(_, _) => Result.Ok(false),
+        Shape.Pair(_, _) => Result.Ok(false),
+        Shape.Reference(_, _) => Result.Ok(false),
+        Shape.Tuple(_) => Result.Ok(false),
+        Shape.Function(_, _) => Result.Ok(false),
+        Shape.Array(_, _) => Result.Ok(false),
+        Shape.ObligationFrame(_, _) => Result.Ok(false),
+        Shape.TemplateLayout(_) => Result.Ok(false),
+        Shape.CheckedBounds(_) => Result.Ok(false),
+        Shape.LifetimeLayout(_) => Result.Ok(false),
+        Shape.ExpansionLayout(_, _) => Result.Ok(false),
+    };
+}
+
+fn require_builtin_comparison(
+    s: Text,
+    tree: &parser.Tree,
+    operator: usize,
+    ty: usize,
+    equality: bool,
+    state: &State,
+) -> Result<void, Problem> {
+    const missing = if equality {
+        ProblemKind.EqualityBound
+    } else {
+        ProblemKind.OrderingBound
+    };
+    const kind = match state.shape(ty) {
+        Shape.Bool => return Result.Ok(),
+        Shape.Integer(_, _) => return Result.Ok(),
+        Shape.Word(_) => return Result.Ok(),
+        Shape.Float(_) => return Result.Ok(),
+        Shape.Text => return Result.Ok(),
+        Shape.TextError => if equality {
+            return Result.Ok();
+        } else {
+            missing
+        },
+        Shape.Void => ProblemKind.ComparisonValue,
+        Shape.Result(_, _) => ProblemKind.ComparisonValue,
+        Shape.End => missing,
+        Shape.Never => missing,
+        Shape.Slice => missing,
+        Shape.SliceMut => missing,
+        Shape.Variable(_) => missing,
+        Shape.UnresolvedType(_, _, _) => missing,
+        Shape.Nominal(_, _) => missing,
+        Shape.Optional(_) => missing,
+        Shape.Pair(_, _) => missing,
+        Shape.Reference(_, _) => missing,
+        Shape.Tuple(_) => missing,
+        Shape.Function(_, _) => missing,
+        Shape.Array(_, _) => missing,
+        Shape.ObligationFrame(_, _) => missing,
+        Shape.TemplateLayout(_) => missing,
+        Shape.CheckedBounds(_) => missing,
+        Shape.LifetimeLayout(_) => missing,
+        Shape.ExpansionLayout(_, _) => missing,
+    };
+    var issue = at_node(s, tree, operator, kind);
+    issue.span.end = issue.span.start + 1;
+    return Result.Err(issue);
+}
+
+fn derives(s: Text, tree: &parser.Tree, owner: usize, contract: Text) -> bool {
+    return derive_name(s, tree, owner, contract) != owner;
+}
+
+fn derive_name(s: Text, tree: &parser.Tree, owner: usize, contract: Text) -> usize {
+    var node = first_child(s, tree, owner);
+    while node != owner {
+        if node_kind(s, tree, node) == parser.Kind.Modifier && core.bytes.starts_with(core.text.bytes(node_text(s, tree, node)), b"derive") {
+            var name = first_child(s, tree, node);
+            while name != node {
+                if same(node_text(s, tree, name), contract) {
+                    return name;
+                }
+                name = next_child(s, tree, node, name);
+            }
+        }
+        node = next_child(s, tree, owner, node);
+    }
+    return owner;
+}
+
+fn has_related(issue: Problem) -> bool {
+    return match issue.related {
+        Option.Some(_) => true,
+        Option.None => false
+    };
+}
+
+fn at_anchor(s: Text, tree: &parser.Tree, node: usize, kind: ProblemKind) -> Problem {
+    var issue = at_node(s, tree, node, kind);
+    issue.span = tree.node(node).diagnostic_anchor();
+    return issue;
+}
+
+fn index_hint(s: Text, tree: &parser.Tree, index: usize, word: usize) -> usize {
+    return if node_kind(s, tree, ungroup(s, tree, index)) == parser.Kind.Literal {
+        word
+    } else {
+        END
+    };
+}
+
+derive(Eq) enum WriteAccess {
+    Direct,
+    Borrowed,
+}
+
+fn writable_place(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    place: usize,
+    root: usize,
+    state: &mut State,
+) -> Result<WriteAccess, Problem> {
+    const base = ungroup(s, tree, place);
+    const kind = node_kind(s, tree, root);
+    const projected = node_kind(s, tree, base);
+    var issue = at_node(s, tree, base, ProblemKind.Immutable);
+    if projected == parser.Kind.Index {
+        issue.span = tree.node(base).diagnostic_anchor();
+    }
+    var projection = base;
+    var slice_write = false;
+    while projection != root {
+        const receiver = first_child(s, tree, projection);
+        if node_kind(s, tree, projection) == parser.Kind.Index {
+            const ty = try expression(s, tree, cx, receiver, END, state);
+            const shape = state.shape(base_type(&*state, ty));
+            if shape == Shape.Slice || (shape == Shape.SliceMut && place_reference(&*state, ty) == PlaceReference.Shared) {
+                return Result.Err(at_anchor(s, tree, projection, ProblemKind.SharedMutation));
+            }
+            slice_write = slice_write || shape == Shape.SliceMut;
+        }
+        projection = ungroup(s, tree, receiver);
+    }
+    if kind == parser.Kind.Name {
+        match binding_at(s, tree, root, &*state, 0) {
+            Option.Some(binding) => {
+                const reference = place_reference(&*state, binding.ty);
+                if base != root && reference == PlaceReference.Mutable {
+                    return Result.Ok(WriteAccess.Borrowed);
+                }
+                if base != root && reference == PlaceReference.Shared {
+                    issue.kind = ProblemKind.SharedMutation;
+                    return Result.Err(issue);
+                }
+                // The slice grants access to its bytes even when its binding
+                // cannot be reassigned.
+                if slice_write {
+                    return Result.Ok(WriteAccess.Borrowed);
+                }
+                if binding.mutable {
+                    return Result.Ok(WriteAccess.Direct);
+                }
+                return Result.Err(related(issue, tree, binding.name, RelatedLabel.Immutable));
+            },
+            Option.None => {
+                const name = node_text(s, tree, root);
+                const global = tree.len() - 1;
+                const storage = named_child(s, tree, global, parser.Kind.Static, name);
+                if storage != global {
+                    return Result.Err(at_node(s, tree, root, ProblemKind.Unsupported));
+                }
+                return Result.Err(at_node(s, tree, root, ProblemKind.UnknownPlace).with_local_suggestion(s, tree, &*state));
+            },
+        }
+    }
+    if kind == parser.Kind.Dereference {
+        const value = try expression(s, tree, cx, first_child(s, tree, root), END, state);
+        return match state.shape(value) {
+            Shape.Reference(mutable, _) => {
+                if mutable {
+                    return Result.Ok(WriteAccess.Borrowed);
+                }
+                const site = if projected == parser.Kind.Index {
+                    base
+                } else {
+                    root
+                };
+                Result.Err(at_anchor(s, tree, site, ProblemKind.SharedMutation))
+            },
+            _ => Result.Err(at_anchor(s, tree, root, ProblemKind.CheckedReference)),
+        };
+    }
+    if slice_write {
+        return Result.Ok(WriteAccess.Borrowed);
+    }
+    const first = first_projection(s, tree, base, root);
+    const projection_kind = node_kind(s, tree, first);
+    if projection_kind == parser.Kind.Member {
+        return Result.Err(at_node(s, tree, first - 1, ProblemKind.InvalidPlace));
+    }
+    if projection_kind == parser.Kind.Index || kind == parser.Kind.Call || kind == parser.Kind.Binary {
+        return Result.Err(at_anchor(s, tree, first, ProblemKind.InvalidPlace));
+    }
+    return Result.Err(at_node(s, tree, root, ProblemKind.InvalidPlace));
+}
+
+derive(Eq) enum PlaceReference {
+    Value,
+    Shared,
+    Mutable,
+}
+
+fn place_reference(state: &State, ty: usize) -> PlaceReference {
+    return match state.shape(ty) {
+        Shape.Reference(mutable, _) => if mutable {
+            PlaceReference.Mutable
+        } else {
+            PlaceReference.Shared
+        },
+        _ => PlaceReference.Value,
+    };
+}
+
+fn first_projection(s: Text, tree: &parser.Tree, base: usize, root: usize) -> usize {
+    var projection = base;
+    while projection != root {
+        const receiver = ungroup(s, tree, first_child(s, tree, projection));
+        if receiver == root {
+            break;
+        }
+        projection = receiver;
+    }
+    return projection;
+}

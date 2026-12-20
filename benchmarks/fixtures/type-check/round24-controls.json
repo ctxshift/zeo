@@ -1,0 +1,578 @@
+{
+  "adjacent-element-before-slice-deferral": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "recursive value type has no finite layout"
+    },
+    "source": "struct S((Slice<S>, u8));fn main()->i32{return 0;}\n"
+  },
+  "adjacent-field-after-typed-slice": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Missing': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S(Slice<u8>,Missing);fn main()->i32{return 0;}\n"
+  },
+  "adjacent-first-of-two-function-type-errors": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic type arguments currently require values without pending Results"
+    },
+    "source": "fn f<A,B>()->void{} fn main()->i32{f::<void,Missing>();return 0;}\n"
+  },
+  "adjacent-leading-lifetime-and-unknown-type": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic argument count does not match parameters"
+    },
+    "source": "fn f<T>()->void{} fn main()->i32{f::<'a,Missing>();return 0;}\n"
+  },
+  "adjacent-local-option-conditional-payload": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0301",
+      "count": 1,
+      "message": "expected bool, found i32"
+    },
+    "source": "enum Option{None,Some(bool)} fn main()->i32{const x=Option.Some(1);return 0;}\n"
+  },
+  "adjacent-local-option-exhaustive": {
+    "accepted": true,
+    "source": "enum Option<T>{None,Some(T)} fn f(x:Option<u8>)->u8{return match x {Option.None => 0, Option.Some(v) => v,};} fn main()->i32{const x:Option<u8> = Option.Some(1);_=f(x);return 0;}\n"
+  },
+  "adjacent-local-result-exhaustive": {
+    "accepted": true,
+    "native_exit": 0,
+    "source": "enum Result<X>{Ok(X),Err} fn f(x:Result<u8>)->u8{return match x {Result.Ok(v) => v, Result.Err => 0,};} fn main()->i32{const x:Result<u8> = Result.Ok(1);_=f(x);return 0;}\n"
+  },
+  "adjacent-local-shadows-static-in-hint": {
+    "accepted": true,
+    "source": "derive(Eq) struct W(u8);derive(Eq) struct Q(u8);static V:[W;1]=[W(1)];fn f(V:[Q;1],x:Q)->bool{return (if true {V}else{V})[0]==(x,).0;}fn main()->i32{return 0;}\n"
+  },
+  "adjacent-local-slice-type": {
+    "accepted": true,
+    "source": "struct Slice<T>(T);struct S(Slice<u8>);fn main()->i32{return 0;}\n"
+  },
+  "adjacent-local-text-type": {
+    "accepted": true,
+    "source": "struct Text(u8);struct S(Text);fn main()->i32{const x=Text(1);return 0;}\n"
+  },
+  "adjacent-missing-lifetime-only-constructor": {
+    "accepted": true,
+    "shadowed_declarations": [
+      [
+        "Struct",
+        "struct T(u8);"
+      ]
+    ],
+    "source": "struct T(u8);private struct T<'a>(u8);fn main()->i32{return 0;}\n"
+  },
+  "adjacent-nominal-argument-after-typed-slice": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Missing': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct B<A,T>(A,T);struct S(B<Slice<u8>,Missing>);fn main()->i32{return 0;}\n"
+  },
+  "adjacent-private-empty-selected": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "empty enums are not supported in this slice"
+    },
+    "source": "struct T(u8);private enum T{} fn main()->i32{return 0;}\n"
+  },
+  "adjacent-tuple-after-typed-slice": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Missing': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S((Slice<u8>,Missing));fn main()->i32{return 0;}\n"
+  },
+  "adjacent-typed-slice-valid": {
+    "accepted": true,
+    "source": "struct S(Slice<u8>);fn main()->i32{return 0;}\n",
+    "unsupported_declarations": {
+      "Struct": "struct S("
+    }
+  },
+  "adjacent-typed-slice-with-lifetime": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Missing': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S((Slice<'static,u8>, Missing));fn main()->i32{return 0;}\n"
+  },
+  "adjacent-unsized-slice-element": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "aggregate elements require sized values; storing references is not supported yet"
+    },
+    "source": "struct S(Slice<void>);fn main()->i32{return 0;}\n"
+  },
+  "adjacent-variant-after-typed-slice": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Missing': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "enum S{A(Slice<u8>),B(Missing)}fn main()->i32{return 0;}\n"
+  },
+  "comparison-near_field_ord": {
+    "accepted": true,
+    "source": "derive(Eq, Ord) struct W(u8);struct S(W);static V:S=S(W(1));fn f(x:W)->bool{return (x,).0>=(if true {V}else{V}).0;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-near_index_ord": {
+    "accepted": true,
+    "source": "derive(Eq, Ord) struct W(u8);static V:[W;1]=[W(1)];fn f(x:W)->bool{return (x,).0>=(if true {V}else{V})[0];}fn main()->i32{return 0;}\n"
+  },
+  "comparison-near_local_direct": {
+    "accepted": true,
+    "source": "derive(Eq, Ord) struct W(u8);struct S(W);fn f(x:W,s:S)->bool{return (if true {S(x)}else{s}).0==x;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-static_array_both": {
+    "accepted": true,
+    "source": "derive(Eq) struct W(u8);static V:[W;1]=[W(1)];fn f(x:W)->bool{return (if true {V}else{V})[0]==(if true {V}else{V})[0];}fn main()->i32{return 0;}\n"
+  },
+  "comparison-static_array_direct": {
+    "accepted": true,
+    "source": "derive(Eq) struct W(u8);static V:[W;1]=[W(1)];fn f(x:W)->bool{return V[0]==(x,).0;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-static_array_eq": {
+    "accepted": true,
+    "source": "derive(Eq) struct W(u8);static V:[W;1]=[W(1)];fn f(x:W)->bool{return (if true {V}else{V})[0]==(x,).0;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-static_array_mixed": {
+    "accepted": true,
+    "source": "derive(Eq) struct W(u8);static V:[W;1]=[W(1)];fn f(x:W,v:[W;1])->bool{return (if true {V}else{v})[0]==(x,).0;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-static_array_name": {
+    "accepted": true,
+    "source": "derive(Eq) struct W(u8);static V:[W;1]=[W(1)];fn f(x:W)->bool{return (if true {V}else{V})[0]==x;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-static_array_reverse": {
+    "accepted": true,
+    "source": "derive(Eq) struct W(u8);static V:[W;1]=[W(1)];fn f(x:W)->bool{return (x,).0!=(if true {V}else{V})[0];}fn main()->i32{return 0;}\n"
+  },
+  "comparison-static_array_tuple": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0301",
+      "count": 1,
+      "message": "expected ::W, found (i32,)"
+    },
+    "source": "derive(Eq) struct W(u8);static V:[W;1]=[W(1)];fn f(x:W)->bool{return (1,)==(if true {V}else{V})[0];}fn main()->i32{return 0;}\n"
+  },
+  "comparison-static_field_both": {
+    "accepted": true,
+    "source": "derive(Eq) struct W(u8);struct S(W);static V:S=S(W(1));fn f(x:W)->bool{return (if true {V}else{V}).0==(if true {V}else{V}).0;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-static_field_direct": {
+    "accepted": true,
+    "source": "derive(Eq) struct W(u8);struct S(W);static V:S=S(W(1));fn f(x:W)->bool{return V.0==(x,).0;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-static_field_eq": {
+    "accepted": true,
+    "source": "derive(Eq) struct W(u8);struct S(W);static V:S=S(W(1));fn f(x:W)->bool{return (if true {V}else{V}).0==(x,).0;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-static_field_mixed": {
+    "accepted": true,
+    "source": "derive(Eq) struct W(u8);struct S(W);static V:S=S(W(1));fn f(x:W,v:S)->bool{return (if true {V}else{v}).0==(x,).0;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-static_field_name": {
+    "accepted": true,
+    "source": "derive(Eq) struct W(u8);struct S(W);static V:S=S(W(1));fn f(x:W)->bool{return (if true {V}else{V}).0==x;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-static_field_reverse": {
+    "accepted": true,
+    "source": "derive(Eq) struct W(u8);struct S(W);static V:S=S(W(1));fn f(x:W)->bool{return (x,).0!=(if true {V}else{V}).0;}fn main()->i32{return 0;}\n"
+  },
+  "comparison-static_field_tuple": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0301",
+      "count": 1,
+      "message": "expected ::W, found (i32,)"
+    },
+    "source": "derive(Eq) struct W(u8);struct S(W);static V:S=S(W(1));fn f(x:W)->bool{return (1,)==(if true {V}else{V}).0;}fn main()->i32{return 0;}\n"
+  },
+  "layout-n-actual": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'T' expects 1 type arguments"
+    },
+    "source": "struct T(u8);private struct T<A>(A);impl T<u8>{}fn main()->i32{return 0;}\n"
+  },
+  "layout-n-eefirst": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'T' expects 1 type arguments"
+    },
+    "source": "enum T{X}private enum T<A>{X(A)}fn main()->i32{return 0;}\n"
+  },
+  "layout-n-eelast": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'T' expects 1 type arguments"
+    },
+    "source": "private enum T<A>{X(A)}enum T{X}fn main()->i32{return 0;}\n"
+  },
+  "layout-n-esfirst": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'T' expects 1 type arguments"
+    },
+    "source": "enum T{X}private struct T<A>(A);fn main()->i32{return 0;}\n"
+  },
+  "layout-n-eslast": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'T' expects 1 type arguments"
+    },
+    "source": "private struct T<A>(A);enum T{X}fn main()->i32{return 0;}\n"
+  },
+  "layout-n-localresult": {
+    "accepted": true,
+    "shadowed_declarations": [
+      [
+        "Struct",
+        "struct Result<A>"
+      ]
+    ],
+    "source": "struct Result<A>(A);private struct Result<B>(B);struct R(Result<u8>);impl R{}fn main()->i32{return 0;}\n"
+  },
+  "layout-n-option": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'Option' expects 2 type arguments"
+    },
+    "source": "private struct Option<A,B>(A,B);struct S(Option<u8>);fn main()->i32{return 0;}\n"
+  },
+  "layout-n-optionplain": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'Option' expects 2 type arguments"
+    },
+    "source": "struct Option<A,B>(A,B);struct S(Option<u8>);fn main()->i32{return 0;}\n"
+  },
+  "layout-n-optiontwo": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'Option' expects 2 type arguments"
+    },
+    "source": "struct Option<A>(A);private struct Option<B,C>(B,C);struct S(Option<u8>);fn main()->i32{return 0;}\n"
+  },
+  "layout-n-result": {
+    "accepted": true,
+    "source": "private struct Result<A>(A);struct S(Result<u8>);fn main()->i32{return 0;}\n"
+  },
+  "layout-n-resultplain": {
+    "accepted": true,
+    "source": "struct Result<A>(A);struct S(Result<u8>);fn main()->i32{return 0;}\n"
+  },
+  "layout-n-resulttwo": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'Result' expects 1 type arguments"
+    },
+    "source": "private struct Result<A>(A);struct S(Result<u8,u8>);fn main()->i32{return 0;}\n"
+  },
+  "layout-n-sefirst": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'T' expects 1 type arguments"
+    },
+    "source": "struct T(u8);private enum T<A>{X(A)}fn main()->i32{return 0;}\n"
+  },
+  "layout-n-selast": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'T' expects 1 type arguments"
+    },
+    "source": "private enum T<A>{X(A)}struct T(u8);fn main()->i32{return 0;}\n"
+  },
+  "layout-n-shadowenum": {
+    "accepted": true,
+    "shadowed_declarations": [
+      [
+        "Enum",
+        "enum T{}"
+      ]
+    ],
+    "source": "enum T{}private struct T(u8);fn main()->i32{return 0;}\n"
+  },
+  "layout-n-shadowenumrev": {
+    "accepted": true,
+    "shadowed_declarations": [
+      [
+        "Enum",
+        "enum T{}"
+      ]
+    ],
+    "source": "private struct T(u8);enum T{}fn main()->i32{return 0;}\n"
+  },
+  "layout-n-shadowgenarg": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'T' expects 1 type arguments"
+    },
+    "source": "struct R(T<i32>);struct T(u8);private struct T<A>(A);impl R{}fn main()->i32{return 0;}\n"
+  },
+  "layout-n-sig": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'T' expects 1 type arguments"
+    },
+    "source": "struct T(u8);private struct T<A>(A);fn f(x:Bad)->void{}fn main()->i32{return 0;}\n"
+  },
+  "layout-n-slicearg0": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "recursive value type has no finite layout"
+    },
+    "source": "struct W<P,Q>(P,Q);struct Good(u8);struct Pre(W<Good,Good>);struct Root((Slice<Other>,Bad));struct Other(Good,Root);struct Bad(u8);struct Bad(u8);impl u8{}fn main()->i32{return 0;}\n"
+  },
+  "layout-n-slicearg1": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Oops': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct W<P,Q>(P,Q);struct Good(u8);struct Pre(W<Good,Good>);struct Root((Slice<Other>,Bad));enum Other{A(Good),B(Oops)}struct Bad(u8);struct Bad(u8);impl u8{}fn main()->i32{return 0;}\n"
+  },
+  "layout-n-slicecycle": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "recursive value type has no finite layout"
+    },
+    "source": "struct S((Slice<S>,T));struct T(u8);struct T(u8);impl u8{}fn main()->i32{return 0;}\n"
+  },
+  "layout-n-slicev": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'T': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S((Slice<u8>,T));struct T(u8);struct T(u8);impl u8{}fn main()->i32{return 0;}\n"
+  },
+  "layout-n-ssfirst": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'T' expects 1 type arguments"
+    },
+    "source": "struct T(u8);private struct T<A>(A);fn main()->i32{return 0;}\n"
+  },
+  "layout-n-sslast": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'T' expects 1 type arguments"
+    },
+    "source": "private struct T<A>(A);struct T(u8);fn main()->i32{return 0;}\n"
+  },
+  "layout-n-stop": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'T' expects 1 type arguments"
+    },
+    "source": "struct R(u8);struct T(u8);private struct T<A>(A);impl R{}fn main()->i32{return 0;}\n"
+  },
+  "layout-n-visit": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "type 'T' expects 1 type arguments"
+    },
+    "source": "struct T(u8);private struct T<A>(A);struct R(u8);impl R{}fn main()->i32{return 0;}\n"
+  },
+  "near-flife": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic argument count does not match parameters"
+    },
+    "source": "struct S(u8);fn S<T>()->void{}fn main()->i32{(S)::<'a,u8>();return 0;}\n"
+  },
+  "near-mixed": {
+    "accepted": true,
+    "source": "struct S(u8);fn S<T>()->void{}fn main()->i32{_=S(1);S::<u8>();return 0;}\n"
+  },
+  "near-qual10": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "fn f<T>()->void{}fn main()->i32{((f/*test*/.x).y).z::<u8>();return 0;}\n"
+  },
+  "near-qual9": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "fn f<T>()->void{}fn main()->i32{((f . x).y).z::<u8>();return 0;}\n"
+  },
+  "reduced-comment": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "fn f<T>()->void{}fn main()->i32{((f.x/*c*/.y).z).t::<u8>();return 0;}\n"
+  },
+  "reduced-direct": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic argument count does not match parameters"
+    },
+    "source": "struct S(u8);fn S<T>()->void{}fn main()->i32{S::<'a,u8>();return 0;}\n"
+  },
+  "reduced-dotspace": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "fn f<T>()->void{}fn main()->i32{f. x::<u8>();return 0;}\n"
+  },
+  "reduced-extra": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic argument count does not match parameters"
+    },
+    "source": "struct S(u8);fn S<T>()->void{}fn main()->i32{(S)::<u8,u8>();return 0;}\n"
+  },
+  "reduced-group": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "fn f<T>()->void{}fn main()->i32{(f .x).y::<u8>();return 0;}\n"
+  },
+  "reduced-lone": {
+    "accepted": true,
+    "source": "struct S(u8);fn S<T>()->void{}fn main()->i32{(S)::<u8>();return 0;}\n"
+  },
+  "reduced-plain": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic argument count does not match parameters"
+    },
+    "source": "fn S<T>()->void{}fn main()->i32{S::<'a,u8>();return 0;}\n"
+  },
+  "reduced-prefix": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "fn f<T>()->void{}fn main()->i32{((f.x .y).z).t::<u8>();return 0;}\n"
+  },
+  "reduced-prefix2": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "fn f<T>()->void{}fn main()->i32{((f.x.y).z).t::<u8>();return 0;}\n"
+  },
+  "reduced-sole": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type ''a': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S(u8);fn S<T>()->void{}fn main()->i32{(S)::<'a>();return 0;}\n"
+  },
+  "reduced-space": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic call requires one visible generic function"
+    },
+    "source": "fn f<T>()->void{}fn main()->i32{f .x::<u8>();return 0;}\n"
+  },
+  "reduced-two": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "generic argument count does not match parameters"
+    },
+    "source": "struct S(u8);fn S<T>()->void{}fn main()->i32{(S)::<'a,'b,u8>();return 0;}\n"
+  }
+}

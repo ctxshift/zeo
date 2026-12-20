@@ -1,0 +1,456 @@
+use core;
+use core.vector as vectors;
+use parser;
+use lexer;
+
+enum MatchUse {
+    Value(usize),
+    Discard,
+}
+
+fn match_expression(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    usage: MatchUse,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const subject = first_child(s, tree, node);
+    const value = try expression(s, tree, cx, subject, END, state);
+    const actual = base_type(&*state, value);
+    var owner = node;
+    var builtin = false;
+    var args = END;
+    match state.shape(actual) {
+        Shape.Nominal(id, types) => {
+            if node_kind(s, tree, id) != parser.Kind.Enum {
+                return Result.Err(at_node(s, tree, subject, ProblemKind.Pattern));
+            }
+            owner = id;
+            args = types;
+        },
+        Shape.Optional(_) => { builtin = true; },
+        Shape.Result(_, _) => { builtin = true; },
+        _ => {
+            if !is_integer(&*state, actual) {
+                return Result.Err(at_node(s, tree, subject, ProblemKind.Unsupported));
+            }
+        },
+    }
+    var arm = next_child(s, tree, node, subject);
+    var fallback = false;
+    var result = NEVER;
+    while arm != node {
+        const pattern = first_child(s, tree, arm);
+        if fallback || already_covered(s, tree, node, arm) || (wildcard(s, tree, pattern) && variants_covered(s, tree, node, arm, owner, actual, &*state)) {
+            const token = if node_kind(s, tree, pattern) == parser.Kind.IntegerPattern {
+                pattern
+            } else {
+                first_child(s, tree, pattern)
+            };
+            var issue = at_node(s, tree, token, ProblemKind.UnreachableArm);
+            if node_kind(s, tree, pattern) != parser.Kind.IntegerPattern {
+                issue.span = initial_source_span(s, issue.span.start);
+            }
+            return Result.Err(issue);
+        }
+        const guarded = next_child(s, tree, arm, pattern) != arm - 1;
+        const expected = match usage {
+            MatchUse.Value(ty) => ty,
+            MatchUse.Discard => END,
+        };
+        const agreement = match usage {
+            MatchUse.Value(_) => if result == NEVER {
+                END
+            } else {
+                result
+            },
+            MatchUse.Discard => END,
+        };
+        const variant = try match_arm(
+            s,
+            tree,
+            cx,
+            arm,
+            owner,
+            args,
+            actual,
+            if expected != END {
+                expected
+            } else {
+                agreement
+            },
+            agreement,
+            state,
+        );
+        if result == NEVER {
+            result = variant;
+        }
+        if !guarded && wildcard(s, tree, pattern) {
+            fallback = true;
+        }
+        arm = next_child(s, tree, node, arm);
+    }
+    if !fallback && !variants_covered(s, tree, node, node, owner, actual, &*state) {
+        return Result.Err(at_node(
+            s,
+            tree,
+            subject,
+            if builtin || owner != node {
+                ProblemKind.Match
+            } else {
+                ProblemKind.IntegerMatch
+            },
+        ));
+    }
+    return Result.Ok(match usage {
+        MatchUse.Value(_) => result,
+        MatchUse.Discard => if result == NEVER {
+            NEVER
+        } else {
+            VOID
+        },
+    });
+}
+
+fn match_tail_hint(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> usize {
+    var arm = next_child(s, tree, node, first_child(s, tree, node));
+    while arm != node {
+        const body = arm - 1;
+        const hint = match node_kind(s, tree, body) {
+            parser.Kind.Block => binary_hint(s, tree, body, state),
+            parser.Kind.Tail => binary_hint(s, tree, first_child(s, tree, body), state),
+            _ => END,
+        };
+        if hint != END {
+            return hint;
+        }
+        arm = next_child(s, tree, node, arm);
+    }
+    return END;
+}
+
+fn wildcard(s: Text, tree: &parser.Tree, pattern: usize) -> bool {
+    return node_kind(s, tree, pattern) == parser.Kind.Pattern && same(node_text(s, tree, pattern), "_");
+}
+
+enum VariantPath<'a> {
+    Qualified(Text<'a>, Text<'a>),
+    Invalid,
+}
+
+fn variant_path<'a>(s: Text<'a>, tree: &parser.Tree, pattern: usize) -> VariantPath<'a> {
+    const path = node_text(s, tree, first_child(s, tree, pattern));
+    var scanner = lexer.Scanner.new(path);
+    const qualifier = match scanner.next() {
+        lexer.Item.Token(token) => token.span,
+        lexer.Item.Error(_) => return VariantPath.Invalid,
+    };
+    match scanner.next() {
+        lexer.Item.Token(token) => {
+            if !same(fragment(path, token.span.start, token.span.end), ".") {
+                return VariantPath.Invalid;
+            }
+        },
+        lexer.Item.Error(_) => return VariantPath.Invalid,
+    }
+    const name = match scanner.next() {
+        lexer.Item.Token(token) => token.span,
+        lexer.Item.Error(_) => return VariantPath.Invalid,
+    };
+    return match scanner.next() {
+        lexer.Item.Token(end) => if end.kind == lexer.Kind.Eof {
+            VariantPath.Qualified(
+                fragment(path, qualifier.start, qualifier.end),
+                fragment(path, name.start, name.end),
+            )
+        } else {
+            VariantPath.Invalid
+        },
+        lexer.Item.Error(_) => VariantPath.Invalid,
+    };
+}
+
+fn same_variant_path(s: Text, tree: &parser.Tree, left: usize, right: usize) -> bool {
+    return match variant_path(s, tree, left) {
+        VariantPath.Qualified(owner, name) => match variant_path(s, tree, right) {
+            VariantPath.Qualified(other_owner, other_name) => same(owner, other_owner) && same(name, other_name),
+            VariantPath.Invalid => false,
+        },
+        VariantPath.Invalid => false,
+    };
+}
+
+fn covered(s: Text, tree: &parser.Tree, node: usize, stop: usize, variant: usize) -> bool {
+    var arm = next_child(s, tree, node, first_child(s, tree, node));
+    const name = node_text(s, tree, name_node(s, tree, variant));
+    while arm != stop {
+        const pattern = first_child(s, tree, arm);
+        if next_child(s, tree, arm, pattern) == arm - 1 {
+            match variant_path(s, tree, pattern) {
+                VariantPath.Qualified(_, variant_name) => {
+                    if same(name, variant_name) {
+                        return true;
+                    }
+                },
+                VariantPath.Invalid => {
+                },
+            }
+        }
+        arm = next_child(s, tree, node, arm);
+    }
+    return false;
+}
+
+fn variants_covered(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    stop: usize,
+    owner: usize,
+    actual: usize,
+    state: &State,
+) -> bool {
+    if owner == node {
+        return is_builtin_sum(state, actual) && builtin_covered(s, tree, node, stop, actual, state);
+    }
+    var variant = first_child(s, tree, owner);
+    while variant != owner {
+        if node_kind(s, tree, variant) == parser.Kind.Variant && !covered(s, tree, node, stop, variant) {
+            return false;
+        }
+        variant = next_child(s, tree, owner, variant);
+    }
+    return true;
+}
+
+fn match_arm(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    arm: usize,
+    owner: usize,
+    args: usize,
+    actual: usize,
+    expected: usize,
+    agreement: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const scope = vectors.len::<Binding>(&(*state).locals);
+    defer restore::<Binding>(&mut (*state).locals, scope);
+    const enclosing = (*state).scope;
+    (*state).scope = scope;
+    defer {
+        (*state).scope = enclosing;
+    }
+    const pattern = first_child(s, tree, arm);
+    const body = arm - 1;
+    if !wildcard(s, tree, pattern) {
+        if is_integer(&*state, actual) {
+            if node_kind(s, tree, pattern) != parser.Kind.IntegerPattern {
+                return Result.Err(at_node(s, tree, pattern, ProblemKind.Unsupported));
+            }
+            try literal(s, tree, pattern, actual, state);
+        } else if is_builtin_sum(&*state, actual) {
+            try builtin_pattern(s, tree, pattern, actual, state);
+        } else {
+            try variant_pattern(s, tree, pattern, owner, args, state);
+        }
+    }
+    const guard = next_child(s, tree, arm, pattern);
+    if guard != body {
+        try expression(s, tree, cx, guard, BOOL, state);
+    }
+    if node_kind(s, tree, body) == parser.Kind.Block {
+        const result = try block_value(s, tree, cx, body, expected, agreement, state);
+        if result == VOID {
+            return require_type(s, tree, first_child(s, tree, pattern), &*state, result, agreement);
+        }
+        return Result.Ok(result);
+    }
+    if node_kind(s, tree, body) == parser.Kind.Tail {
+        return arm_tail(s, tree, cx, body, expected, agreement, state);
+    }
+    return statement(s, tree, cx, body, expected, state);
+}
+
+fn validate_pattern_bindings(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    pattern: usize,
+) -> Result<void, Problem> {
+    const named = node_kind(s, tree, pattern) == parser.Kind.RecordPattern;
+    var binding = next_child(s, tree, pattern, first_child(s, tree, pattern));
+    while binding != pattern {
+        const name = if named {
+            binding - 1
+        } else {
+            binding
+        };
+        if shadows_generic_parameter(s, tree, owner, name) {
+            return Result.Err(at_node(s, tree, name, ProblemKind.GenericPatternShadow));
+        }
+        binding = next_child(s, tree, pattern, binding);
+    }
+    return Result.Ok();
+}
+
+fn arm_tail(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    tail: usize,
+    hint: usize,
+    agreement: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const node = ungroup(s, tree, first_child(s, tree, tail));
+    const ty = try infer(s, tree, cx, node, hint, state);
+    return require_type(s, tree, node, &*state, ty, agreement);
+}
+
+fn variant_pattern(
+    s: Text,
+    tree: &parser.Tree,
+    pattern: usize,
+    owner: usize,
+    args: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const path = variant_path(s, tree, pattern);
+    return match path {
+        VariantPath.Qualified(qualifier, name) => bind_variant_pattern(s, tree, pattern, owner, args, qualifier, name, state),
+        VariantPath.Invalid => Result.Err(at_node(s, tree, first_child(s, tree, pattern), ProblemKind.VariantName)),
+    };
+}
+
+fn bind_variant_pattern(
+    s: Text,
+    tree: &parser.Tree,
+    pattern: usize,
+    owner: usize,
+    args: usize,
+    qualifier: Text,
+    variant_name: Text,
+    state: &mut State,
+) -> Result<void, Problem> {
+    if !same(qualifier, node_text(s, tree, name_node(s, tree, owner))) {
+        const named = find_aggregate(s, tree, qualifier);
+        const token = first_child(s, tree, pattern);
+        if named == tree.len() - 1 {
+            return Result.Err(at_node(s, tree, token, ProblemKind.VariantName));
+        }
+        var issue = at_node(s, tree, token, ProblemKind.QualifiedPattern);
+        issue.expected = owner;
+        issue.actual = named;
+        return Result.Err(issue);
+    }
+    const variant = named_child(s, tree, owner, parser.Kind.Variant, variant_name);
+    if variant == owner {
+        return Result.Err(at_node(s, tree, first_child(s, tree, pattern), ProblemKind.UnknownVariant));
+    }
+    const fields = child_kind(s, tree, variant, parser.Kind.Fields);
+    var binding = next_child(s, tree, pattern, first_child(s, tree, pattern));
+    if fields == variant {
+        if node_kind(s, tree, pattern) != parser.Kind.Pattern {
+            return Result.Err(at_node(s, tree, first_child(s, tree, pattern), ProblemKind.PatternShape));
+        }
+        return Result.Ok();
+    }
+    const named = core.bytes.starts_with(core.text.bytes(node_text(s, tree, fields)), b"{");
+    const shape = if named {
+        parser.Kind.RecordPattern
+    } else {
+        parser.Kind.TuplePattern
+    };
+    if node_kind(s, tree, pattern) != shape {
+        return Result.Err(at_node(s, tree, first_child(s, tree, pattern), ProblemKind.PatternShape));
+    }
+    if named {
+        var item = binding;
+        while item != pattern {
+            const key = name_node(s, tree, item);
+            const field = named_child(s, tree, fields, parser.Kind.Field, node_text(s, tree, key));
+            if field == fields {
+                return Result.Err(at_node(s, tree, key, ProblemKind.UnknownField));
+            }
+            try unique_member(
+                s,
+                tree,
+                pattern,
+                item,
+                parser.Kind.PatternField,
+                ProblemKind.DuplicatePatternField,
+            );
+            try bind_pattern_field(s, tree, owner, args, field, item - 1, state);
+            item = next_child(s, tree, pattern, item);
+        }
+        return Result.Ok();
+    }
+    var field = first_child(s, tree, fields);
+    while field != fields && binding != pattern {
+        try bind_pattern_field(s, tree, owner, args, field, binding, state);
+        field = next_child(s, tree, fields, field);
+        binding = next_child(s, tree, pattern, binding);
+    }
+    if field != fields || binding != pattern {
+        return Result.Err(at_node(s, tree, first_child(s, tree, pattern), ProblemKind.PatternShape));
+    }
+    return Result.Ok();
+}
+
+fn bind_pattern_field(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    args: usize,
+    field: usize,
+    name: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const ty = try field_type(s, tree, owner, args, field, state);
+    if !same(node_text(s, tree, name), "_") {
+        try bind_local(s, tree, state, Binding { name, type_source: name, ty, mutable: false });
+    }
+    return Result.Ok();
+}
+
+fn already_covered(s: Text, tree: &parser.Tree, node: usize, arm: usize) -> bool {
+    const pattern = first_child(s, tree, arm);
+    const integer = node_kind(s, tree, pattern) == parser.Kind.IntegerPattern;
+    const key = if integer {
+        node_text(s, tree, pattern)
+    } else {
+        node_text(s, tree, first_child(s, tree, pattern))
+    };
+    var prior = next_child(s, tree, node, first_child(s, tree, node));
+    while prior != arm {
+        const earlier = first_child(s, tree, prior);
+        if integer || next_child(s, tree, prior, earlier) == prior - 1 {
+            const earlier_key = if integer {
+                node_text(s, tree, earlier)
+            } else {
+                node_text(s, tree, first_child(s, tree, earlier))
+            };
+            if (integer && node_kind(s, tree, earlier) == parser.Kind.IntegerPattern && same_integer(key, earlier_key)) || (!integer && same_variant_path(s, tree, pattern, earlier)) {
+                return true;
+            }
+        }
+        prior = next_child(s, tree, node, prior);
+    }
+    return false;
+}
+
+fn same_integer(left: Text, right: Text) -> bool {
+    const lhs = match integer_value(left, ~0) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return false,
+    };
+    const rhs = match integer_value(right, ~0) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return false,
+    };
+    return lhs == rhs && (lhs == 0 || core.text.bytes(left)[0] == core.text.bytes(right)[0] || (core.text.bytes(left)[0] != b'-' && core.text.bytes(right)[0] != b'-'));
+}

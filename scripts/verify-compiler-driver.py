@@ -321,8 +321,9 @@ def verify_rejections(run):
     run.expect_error("extra-argument", ("source", "valid.zeo", "extra"), "wrong number of arguments for command (see --help)")
     run.expect_error("package", ("check", "package.toml"), "package.toml: only loose .zeo sources are supported")
     run.expect_error("directory", ("source", "directory.zeo"), "directory.zeo: source path must be a regular file")
-    for index, path in enumerate(("valid.zeo", "eof.zeo")):
-        run.expect_error(f"check-unsupported-{index}", ("check", path), "compiler frontend is unsupported in this stage")
+    run.command("check-valid", run.driver, "check", "valid.zeo", status=0)
+    eof = run.rejection("check-eof", run.driver, "check", "eof.zeo")
+    require(eof["code"] == "E0001" and "expected" in eof["message"], "check did not report the parse error")
     for command in ("emit-c", "build", "run", "test", "fmt", "lint", "fetch", "verify"):
         args = (command, "valid.zeo", "-o", "must-not-publish")
         run.expect_error(f"unsupported-{command}", args, "command is unsupported in the development driver (see --help)")

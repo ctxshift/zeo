@@ -1,0 +1,376 @@
+{
+  "abstract-parameter-after-slice": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "fn f<T>(x:Slice<T>,y:Bad)->void{}fn main()->i32{return 0;}\n"
+  },
+  "abstract-parameter-slice-element": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "fn f<T>(x:Slice<Bad>)->void{}fn main()->i32{return 0;}\n"
+  },
+  "constant-conflict-with-derivation": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "duplicate compile-time constant or value name"
+    },
+    "source": "derive(Eq) struct W(u8);const V:u8=1;private const V:u8=2;fn main()->i32{return 0;}"
+  },
+  "constant-conflict-with-generic-function": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "duplicate compile-time constant or value name"
+    },
+    "source": "fn id<T>(v:T)->T{return v;}const V:u8=1;private const V:u8=2;fn main()->i32{return 0;}"
+  },
+  "constant-conflict-without-expansion": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "duplicate compile-time constant or value name"
+    },
+    "source": "const V:u8=1;private const V:u8=2;fn main()->i32{return 0;}"
+  },
+  "enclosing-nominal-storage": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "aggregate elements require sized values; storing references is not supported yet"
+    },
+    "source": "struct S((Slice<u8>,void),Bad);impl u8{}fn main()->i32{return 0;}\n"
+  },
+  "enum-template-field-after-slice": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "enum S<T>{A(Slice<T>),B(Bad)}fn main()->i32{return 0;}\n"
+  },
+  "fn-then-static": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "duplicate function 'g'; one signature per name is allowed in each scope; use distinct names or interface methods"
+    },
+    "source": "fn identity<T>(x:T)->T{return x;}static V:u8=1;fn g()->void{}fn g()->void{}static V:u8=2;fn main()->i32{return 0;}\n"
+  },
+  "impl-actual": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Missing': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "interface I{fn a(x:Slice<u8>,y:u8)->void;}struct S(u8);impl I for S{fn a(x:Slice<u8>,y:Missing)->void{}}fn main()->i32{return 0;}\n"
+  },
+  "impl-default": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Missing': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "interface I{fn a(x:Slice<u8>)->Missing{}}struct S(u8);impl I for S{}fn main()->i32{return 0;}\n"
+  },
+  "impl-required": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Missing': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "interface I{fn a(x:Slice<u8>,y:Missing)->void;}struct S(u8);impl I for S{fn a(x:Slice<u8>,y:u8)->void{}}fn main()->i32{return 0;}\n"
+  },
+  "impl-valid": {
+    "accepted": true,
+    "source": "interface I{fn a(x:Slice<u8>,y:u8)->void;}struct S(u8);impl I for S{fn a(x:Slice<u8>,y:u8)->void{}}fn main()->i32{return 0;}\n",
+    "unsupported_declarations": {
+      "Implementation": "impl I for S",
+      "Interface": "interface I"
+    }
+  },
+  "interface-only": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "unsupported type 'Missing': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "interface I{fn a(x:Slice<u8>,y:Missing)->void;}fn main()->i32{return 0;}\n"
+  },
+  "local-sum-argument-after-slice": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct Option<A,B>(A,B);struct S(Option<Slice<u8>,Bad>);fn main()->i32{return 0;}\n"
+  },
+  "nested-slice-element-storage": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "aggregate elements require sized values; storing references is not supported yet"
+    },
+    "source": "struct S(Slice<(Slice<u8>,void)>,Bad);fn main()->i32{return 0;}\n"
+  },
+  "nominal-storage-before-next-field": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "aggregate elements require sized values; storing references is not supported yet"
+    },
+    "source": "struct P<A,B>(A,B);struct S(P<Slice<u8>,void>,Bad);fn main()->i32{return 0;}\n"
+  },
+  "parameter-after-slice": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "fn f(x:Slice<u8>,y:Bad)->void{}fn main()->i32{return 0;}\n"
+  },
+  "reference-storage-before-next-field": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "aggregate elements require sized values; storing references is not supported yet"
+    },
+    "source": "struct S(&Slice<u8>,Bad);fn main()->i32{return 0;}\n"
+  },
+  "result-parameter-after-slice": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "unsupported type 'Missing': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "fn f(x:Result<Slice<u8>,Missing>)->void{}fn main()->i32{return 0;}\n"
+  },
+  "return-after-slice-parameter": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "unsupported type 'Missing': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "fn f(x:Slice<u8>)->Missing{}fn main()->i32{return 0;}\n"
+  },
+  "reversed-tuple-storage": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "aggregate elements require sized values; storing references is not supported yet"
+    },
+    "source": "struct S((void,Slice<u8>),Bad);fn main()->i32{return 0;}\n"
+  },
+  "static-conflict-in-derived-expansion": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "duplicate function '$static_V'; one signature per name is allowed in each scope; use distinct names or interface methods"
+    },
+    "source": "derive(Eq) struct W(u8);static V:u8=1;private static V:u8=2;fn main()->i32{return 0;}"
+  },
+  "static-conflict-in-generic-expansion": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "duplicate function '$static_V'; one signature per name is allowed in each scope; use distinct names or interface methods"
+    },
+    "source": "fn id<T>(v:T)->T{return v;}static V:u8=1;private static V:u8=2;fn main()->i32{return 0;}"
+  },
+  "static-conflict-private-first": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "duplicate function '$static_V'; one signature per name is allowed in each scope; use distinct names or interface methods"
+    },
+    "source": "derive(Eq, Ord) struct W(u8);private static V:[W;1]=[W(1)];static V:[u8;1]=[1];fn f(x:W)->bool{return (if true {V}else{V})[0]==(x,).0;}fn main()->i32{return 0;}\n"
+  },
+  "static-conflict-private-last": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "duplicate function '$static_V'; one signature per name is allowed in each scope; use distinct names or interface methods"
+    },
+    "source": "derive(Eq, Ord) struct W(u8);static V:[u8;1]=[1];private static V:[W;1]=[W(1)];fn f(x:W)->bool{return (if true {V}else{V})[0]==(x,).0;}fn main()->i32{return 0;}\n"
+  },
+  "static-conflict-without-expansion": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0202",
+      "count": 1,
+      "message": "duplicate function '$static_V'; each scope permits one declaration with this name"
+    },
+    "source": "static V:u8=1;private static V:u8=2;fn main()->i32{return 0;}"
+  },
+  "static-priority-before-const": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "duplicate compile-time constant or value name"
+    },
+    "source": "fn identity<T>(x:T)->T{return x;}const C:u8=1; const C:u8=2;static V:u8=1;static V:u8=2;fn main()->i32{return 0;}\n"
+  },
+  "static-then-fn": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "duplicate function '$static_V'; one signature per name is allowed in each scope; use distinct names or interface methods"
+    },
+    "source": "fn identity<T>(x:T)->T{return x;}static V:u8=1;fn g()->void{}static V:u8=2;fn g()->void{}fn main()->i32{return 0;}\n"
+  },
+  "template-cycle-through-slice": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "recursive value type has no finite layout"
+    },
+    "source": "struct S<T>(Slice<S<T>>);fn main()->i32{return 0;}\n"
+  },
+  "template-field-after-slice": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S<T>(Slice<T>,Bad);fn main()->i32{return 0;}\n"
+  },
+  "template-slice-element-lookup": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S<T>(Slice<Bad>);fn main()->i32{return 0;}\n"
+  },
+  "template-slice-element-with-lifetime": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Missing': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S<'a>(Slice<'a,Missing>);fn main()->i32{return 0;}\n"
+  },
+  "tuple-member-lookup-before-storage": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "unsupported type 'Bad': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "struct S((void,Slice<u8>,Bad));fn main()->i32{return 0;}\n"
+  },
+  "tuple-parameter-after-slice": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "unsupported type 'Missing': unknown, duplicate, or inaccessible declaration"
+    },
+    "source": "fn f(x:(Slice<u8>,Missing))->void{}fn main()->i32{return 0;}\n"
+  },
+  "tuple-storage-before-next-field": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "aggregate elements require sized values; storing references is not supported yet"
+    },
+    "source": "struct S((Slice<u8>,void),Bad);fn main()->i32{return 0;}\n"
+  },
+  "tuple-storage-without-later-field": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "aggregate elements require sized values; storing references is not supported yet"
+    },
+    "source": "struct S((Slice<u8>,void));fn main()->i32{return 0;}\n"
+  },
+  "valid-abstract-slice-field": {
+    "accepted": true,
+    "source": "struct S<T>(Slice<T>);fn main()->i32{return 0;}\n",
+    "unsupported_declarations": {
+      "Struct": "struct S<T>"
+    }
+  },
+  "valid-abstract-slice-parameter": {
+    "accepted": true,
+    "source": "fn f<T>(x:Slice<T>)->void{}fn main()->i32{return 0;}\n",
+    "unsupported_declarations": {
+      "Function": "fn f<T>"
+    }
+  },
+  "valid-nested-slice-storage": {
+    "accepted": true,
+    "source": "struct S((Slice<u8>,u8));fn main()->i32{return 0;}\n",
+    "unsupported_declarations": {
+      "Struct": "struct S("
+    }
+  },
+  "valid-slice-field-storage": {
+    "accepted": true,
+    "source": "struct S(Slice<u8>);fn main()->i32{return 0;}\n",
+    "unsupported_declarations": {
+      "Struct": "struct S("
+    }
+  },
+  "valid-slice-parameter": {
+    "accepted": true,
+    "source": "fn f(x:Slice<u8>,y:u8)->void{}fn main()->i32{return 0;}\n",
+    "unsupported_declarations": {
+      "Function": "fn f("
+    }
+  },
+  "valid-tuple-with-slice-storage": {
+    "accepted": true,
+    "source": "struct S((Slice<u8>,Result<void,void>));fn main()->i32{return 0;}\n",
+    "unsupported_declarations": {
+      "Struct": "struct S("
+    }
+  },
+  "variant-storage-before-next-variant": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0001",
+      "count": 1,
+      "message": "aggregate elements require sized values; storing references is not supported yet"
+    },
+    "source": "enum S{A((Slice<u8>,void)),B(Bad)}fn main()->i32{return 0;}\n"
+  }
+}

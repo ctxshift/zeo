@@ -1,0 +1,1250 @@
+use core.vector as vectors;
+use lexer;
+use parser;
+
+fn method_container(s: Text, tree: &parser.Tree, method: usize) -> usize {
+    const root = tree.len() - 1;
+    var node = first_child(s, tree, root);
+    while node != root {
+        if tree.node(node).first <= method && method < node {
+            const kind = node_kind(s, tree, node);
+            if kind == parser.Kind.Implementation || kind == parser.Kind.Interface {
+                return node;
+            }
+            return method;
+        }
+        node = next_child(s, tree, root, node);
+    }
+    return method;
+}
+
+fn self_type(
+    s: Text,
+    tree: &parser.Tree,
+    container: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    var count = vectors.len::<Substitution>(&(*state).substitutions);
+    while count > 0 {
+        count = count - 1;
+        const substitution = *vectors.get::<Substitution>(&(*state).substitutions, count);
+        if substitution.parameter == container {
+            return Result.Ok(substitution.ty);
+        }
+    }
+    if node_kind(s, tree, container) == parser.Kind.Interface {
+        return state.intern(Shape.Variable(container));
+    }
+    return resolve_type_shape(s, tree, container, implementation_type(s, tree, container), state);
+}
+
+fn implementation_type(s: Text, tree: &parser.Tree, node: usize) -> usize {
+    var child = first_child(s, tree, node);
+    var result = node;
+    while child != node {
+        if is_type(node_kind(s, tree, child)) {
+            result = child;
+        }
+        child = next_child(s, tree, node, child);
+    }
+    return result;
+}
+
+fn methods(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Result<void, Problem> {
+    return methods_with(s, tree, node, FunctionPhase.Complete, state);
+}
+
+fn methods_with(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    phase: FunctionPhase,
+    state: &mut State,
+) -> Result<void, Problem> {
+    try methods_header(s, tree, node, state);
+    var child = first_child(s, tree, node);
+    while child != node {
+        try method_member(s, tree, node, child, phase, state);
+        child = next_child(s, tree, node, child);
+    }
+    return Result.Ok();
+}
+
+fn methods_header(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    if node_kind(s, tree, node) == parser.Kind.Implementation {
+        if child_kind(s, tree, node, parser.Kind.Generics) != node {
+            try validate_bounds(s, tree, node);
+            try validate_generic_rewrites(s, tree, node, node, state);
+            return Result.Err(at_node(s, tree, implementation_type(s, tree, node), ProblemKind.Unsupported));
+        }
+        try validate_implementation(s, tree, node, state);
+    }
+    return Result.Ok();
+}
+
+fn method_member(
+    s: Text,
+    tree: &parser.Tree,
+    container: usize,
+    node: usize,
+    phase: FunctionPhase,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const kind = node_kind(s, tree, node);
+    if kind == parser.Kind.Function {
+        try unique_member(s, tree, container, node, parser.Kind.Function, ProblemKind.DuplicateMethod);
+        if has_type_parameters(s, tree, node) {
+            return Result.Err(at_node(s, tree, name_node(s, tree, node), ProblemKind.GenericMethod));
+        }
+        return function_with(s, tree, node, phase, state);
+    }
+    if kind == parser.Kind.AssociatedType || kind == parser.Kind.AssociatedConstant {
+        return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
+    }
+    return Result.Ok();
+}
+
+fn interface_expansion_problem(
+    s: Text,
+    tree: &parser.Tree,
+    root: usize,
+    state: &mut State,
+) -> Option<Problem> {
+    var node = first_child(s, tree, root);
+    while node != root {
+        if node_kind(s, tree, node) == parser.Kind.Interface {
+            match unique_member(s, tree, root, node, parser.Kind.Interface, ProblemKind.DuplicateInterface) {
+                Result.Err(issue) => return Option.Some(issue),
+                Result.Ok => {
+                },
+            }
+        }
+        node = next_child(s, tree, root, node);
+    }
+    node = first_child(s, tree, root);
+    while node != root {
+        if node_kind(s, tree, node) == parser.Kind.Interface {
+            var method = first_child(s, tree, node);
+            while method != node {
+                if node_kind(s, tree, method) == parser.Kind.Function {
+                    const name = name_node(s, tree, method);
+                    if same(node_text(s, tree, name_node(s, tree, node)), "Add") && same(node_text(s, tree, name), "add") && !add_signature(s, tree, method) {
+                        return Option.Some(at_node(s, tree, name, ProblemKind.AddSignature));
+                    }
+                    if has_type_parameters(s, tree, method) || named_child(s, tree, node, parser.Kind.Function, node_text(s, tree, name)) != method {
+                        return Option.Some(at_node(s, tree, name, ProblemKind.InterfaceMethodDeclaration));
+                    }
+                }
+                method = next_child(s, tree, node, method);
+            }
+            match interface_associated_names(s, tree, node) {
+                Result.Err(issue) => return Option.Some(issue),
+                Result.Ok => {
+                },
+            }
+        }
+        node = next_child(s, tree, root, node);
+    }
+    node = first_child(s, tree, root);
+    while node != root {
+        if node_kind(s, tree, node) == parser.Kind.Implementation && child_kind(s, tree, node, parser.Kind.Generics) == node {
+            match validate_implementation(s, tree, node, state) {
+                Result.Err(issue) => {
+                    if !unsupported(issue.kind) {
+                        return Option.Some(issue);
+                    }
+                },
+                Result.Ok => {
+                },
+            }
+        }
+        node = next_child(s, tree, root, node);
+    }
+    return Option.None();
+}
+
+fn add_signature(s: Text, tree: &parser.Tree, method: usize) -> bool {
+    const params = child_kind(s, tree, method, parser.Kind.Parameters);
+    var param = first_child(s, tree, params);
+    var count: usize = 0;
+    while param != params {
+        if !same(node_text(s, tree, annotation(s, tree, param)), "Self") {
+            return false;
+        }
+        count = count + 1;
+        param = next_child(s, tree, params, param);
+    }
+    return count == 2 && same(node_text(s, tree, annotation(s, tree, method)), "Self");
+}
+
+fn interface_associated_names(s: Text, tree: &parser.Tree, node: usize) -> Result<void, Problem> {
+    for pass in 0..2 {
+        const kind = if pass == 0 {
+            parser.Kind.AssociatedType
+        } else {
+            parser.Kind.AssociatedConstant
+        };
+        var item = first_child(s, tree, node);
+        while item != node {
+            if node_kind(s, tree, item) == kind {
+                const name = name_node(s, tree, item);
+                const spelling = node_text(s, tree, name);
+                if named_child(s, tree, node, parser.Kind.Function, spelling) != node || (pass == 1 && named_child(s, tree, node, parser.Kind.AssociatedType, spelling) != node) {
+                    return Result.Err(at_node(s, tree, name, ProblemKind.DuplicateInterfaceItem));
+                }
+                try unique_member(s, tree, node, item, kind, ProblemKind.DuplicateInterfaceItem);
+            }
+            item = next_child(s, tree, node, item);
+        }
+    }
+    return Result.Ok();
+}
+
+fn implementation_method(
+    s: Text,
+    tree: &parser.Tree,
+    implementation: usize,
+    requirement: usize,
+) -> usize {
+    const name = node_text(s, tree, name_node(s, tree, requirement));
+    const override = named_child(s, tree, implementation, parser.Kind.Function, name);
+    if override == implementation && child_kind(s, tree, requirement, parser.Kind.Block) != requirement {
+        return requirement;
+    }
+    return override;
+}
+
+fn implementation_contract(s: Text, tree: &parser.Tree, node: usize) -> usize {
+    const root = tree.len() - 1;
+    const declared = annotation(s, tree, node);
+    if declared == implementation_type(s, tree, node) {
+        return root;
+    }
+    return named_child(s, tree, root, parser.Kind.Interface, node_text(s, tree, declared));
+}
+
+derive(Eq) enum MethodForm {
+    Associated,
+    Receiver,
+    Qualified,
+}
+
+fn has_receiver(s: Text, tree: &parser.Tree, method: usize) -> bool {
+    const params = child_kind(s, tree, method, parser.Kind.Parameters);
+    const first = first_child(s, tree, params);
+    var ty = annotation(s, tree, first);
+    while node_kind(s, tree, ty) == parser.Kind.TypeReference {
+        ty = ty - 1;
+    }
+    return node_kind(s, tree, ty) == parser.Kind.TypeName && same(node_text(s, tree, ty), "Self");
+}
+
+fn method_call(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    written: usize,
+    head: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const root = tree.len() - 1;
+    const name = node_text(s, tree, head - 1);
+    const receiver = first_child(s, tree, head);
+    const base = ungroup(s, tree, receiver);
+    if node_kind(s, tree, base) == parser.Kind.Member {
+        const subject = ungroup(s, tree, first_child(s, tree, base));
+        if node_kind(s, tree, subject) == parser.Kind.Name && local_type(s, tree, subject, &*state) == END {
+            match named_type(s, tree, cx.owner, subject, node_text(s, tree, subject), state) {
+                Result.Ok(ty) => match state.shape(ty) {
+                    Shape.Variable(parameter) => {
+                        match qualified_bound_method(s, tree, parameter, node_text(s, tree, base - 1), name) {
+                            BoundMethod.Source(candidate) => return associated_call(s, tree, cx, node, written, candidate, ty, expected, state),
+                            BoundMethod.BuiltinEq => return builtin_eq_call(s, tree, cx, node, written, head, ty, END, state),
+                            BoundMethod.Missing => {
+                            },
+                        }
+                        return Result.Err(at_node(s, tree, head, ProblemKind.ConstraintOperation));
+                    },
+                    _ => {
+                    },
+                },
+                Result.Err(_) => {
+                },
+            }
+        }
+    }
+    const specialized = node_kind(s, tree, base) == parser.Kind.Specialize;
+    var value = END;
+    var ty = END;
+    if specialized {
+        const name_node = ungroup(s, tree, first_child(s, tree, base));
+        const owner = find_aggregate(s, tree, node_text(s, tree, name_node));
+        if owner == root {
+            return Result.Err(at_node(s, tree, name_node, ProblemKind.BareSpecialization));
+        }
+        if node_kind(s, tree, owner) == parser.Kind.Enum && named_child(s, tree, owner, parser.Kind.Variant, name) != owner {
+            return Result.Err(at_node(s, tree, name_node, ProblemKind.BareSpecialization));
+        }
+        const args = match type_list(
+            s,
+            tree,
+            cx.owner,
+            child_kind(s, tree, base, parser.Kind.GenericArguments),
+            state,
+        ) {
+            Result.Ok(value) => value,
+            Result.Err(issue) => return Result.Err(specialization_type_problem(issue)),
+        };
+        try validate_nominal(s, tree, owner, base, name_node, args, state);
+        ty = try state.intern(Shape.Nominal(owner, args));
+    } else if node_kind(s, tree, base) == parser.Kind.Name && local_type(s, tree, base, &*state) == END {
+        match named_type(s, tree, cx.owner, base, node_text(s, tree, base), state) {
+            Result.Ok(candidate) => { ty = candidate; },
+            Result.Err(issue) => {
+                const owner = find_aggregate(s, tree, node_text(s, tree, base));
+                const kind = if owner != root && node_kind(s, tree, owner) == parser.Kind.Enum && nominal_arguments(&*state, expected, owner) != END {
+                    ProblemKind.UnknownVariant
+                } else if issue.kind == ProblemKind.TypeArity || issue.kind == ProblemKind.NominalTypeArity {
+                    ProblemKind.UnknownCall
+                } else {
+                    ProblemKind.Unsupported
+                };
+                return Result.Err(at_node(s, tree, head, kind));
+            },
+        }
+    } else {
+        match expression(s, tree, cx, receiver, END, state) {
+            Result.Ok(inferred) => { value = inferred; },
+            Result.Err(issue) => {
+                if node_kind(s, tree, receiver) == parser.Kind.Member && (issue.kind == ProblemKind.Fields || issue.kind == ProblemKind.UnknownField || issue.kind == ProblemKind.TupleIndex || (issue.kind == ProblemKind.Unsupported && !has_external_types(s, tree))) {
+                    const site = receiver_callee_site(s, tree, head, receiver);
+                    return Result.Err(at_node(s, tree, site, ProblemKind.UnknownReceiverType));
+                }
+                return Result.Err(issue);
+            },
+        }
+        ty = base_type(&*state, value);
+    }
+    const form = if value == END {
+        MethodForm.Associated
+    } else {
+        MethodForm.Receiver
+    };
+    const selection = match state.shape(ty) {
+        Shape.Variable(parameter) => bound_method(s, tree, parameter, name, head, form),
+        _ => match concrete_method(s, tree, ty, root, name, head, form, state) {
+            Result.Ok(method) => Result.Ok(if method == root {
+                BoundMethod.Missing
+            } else {
+                BoundMethod.Source(method)
+            }),
+            Result.Err(issue) => Result.Err(issue),
+        },
+    };
+    const candidate = match selection {
+        Result.Ok(selected) => match selected {
+            BoundMethod.Source(method) => method,
+            BoundMethod.BuiltinEq => return builtin_eq_call(s, tree, cx, node, written, head, ty, value, state),
+            BoundMethod.Missing => root,
+        },
+        Result.Err(problem) => {
+            var issue = problem;
+            if issue.kind == ProblemKind.AmbiguousReceiver {
+                issue.span = tree.node(receiver_callee_site(s, tree, head, receiver)).span;
+                issue.subject = tree.node(head - 1).span;
+            }
+            return Result.Err(issue);
+        },
+    };
+    if candidate == root {
+        if !specialized && value != END && same(name, "eq") && requires_generic_expansion(s, tree) && try builtin_eq_type(s, tree, ty, head, 0, state) && try builtin_eq_visible(s, tree, eq_expansion(s, tree, cx.owner), ty, state) {
+            return builtin_eq_call(s, tree, cx, node, written, head, ty, value, state);
+        }
+        if specialized {
+            return Result.Err(at_node(s, tree, head - 1, ProblemKind.MissingInherentMethod));
+        }
+        const kind = match state.shape(ty) {
+            Shape.Variable(_) => if form == MethodForm.Receiver {
+                ProblemKind.MissingReceiverMethod
+            } else {
+                ProblemKind.ConstraintOperation
+            },
+            Shape.Nominal(owner, _) => if value == END && node_kind(s, tree, owner) == parser.Kind.Enum {
+                ProblemKind.UnknownVariant
+            } else if value == END {
+                ProblemKind.UnknownCall
+            } else if has_external_types(s, tree) {
+                ProblemKind.Unsupported
+            } else {
+                ProblemKind.MissingReceiverMethod
+            },
+            _ => if value != END && !has_external_types(s, tree) {
+                ProblemKind.MissingReceiverMethod
+            } else {
+                ProblemKind.Unsupported
+            },
+        };
+        var issue = at_node(s, tree, head, kind);
+        if kind == ProblemKind.MissingReceiverMethod {
+            issue = missing_receiver_problem(s, tree, head, receiver);
+        }
+        return Result.Err(issue);
+    }
+    const mark = vectors.len::<Substitution>(&(*state).substitutions);
+    defer restore::<Substitution>(&mut (*state).substitutions, mark);
+    try push::<Substitution>(
+        &mut (*state).substitutions,
+        Substitution {
+            parameter: method_container(s, tree, candidate),
+            ty,
+        },
+    );
+    if value != END {
+        const params = child_kind(s, tree, candidate, parser.Kind.Parameters);
+        const first = first_child(s, tree, params);
+        if first != params {
+            const declared = annotation(s, tree, first);
+            const formal = try resolve_type(s, tree, candidate, declared, state);
+            const callee = receiver_callee_site(s, tree, head, receiver);
+            const site = if callee == head {
+                head
+            } else {
+                receiver
+            };
+            value = try adapt_receiver(s, tree, cx, receiver, callee, value, formal, state);
+            match require_type(s, tree, site, &*state, value, formal) {
+                Result.Ok(_) => {
+                },
+                Result.Err(issue) => return Result.Err(related(issue, tree, declared, RelatedLabel.ParameterType)),
+            }
+        }
+    }
+    return function_call(s, tree, cx, node, written, candidate, END, expected, value, state);
+}
+
+fn missing_receiver_problem(s: Text, tree: &parser.Tree, head: usize, receiver: usize) -> Problem {
+    const site = receiver_callee_site(s, tree, head, receiver);
+    var issue = at_node(s, tree, site, ProblemKind.MissingReceiverMethod);
+    issue.subject = tree.node(head - 1).span;
+    return issue;
+}
+
+fn receiver_callee_site(s: Text, tree: &parser.Tree, head: usize, receiver: usize) -> usize {
+    var base = receiver;
+    var site = head;
+    var kind = node_kind(s, tree, base);
+    while kind == parser.Kind.Group || kind == parser.Kind.Member {
+        if kind == parser.Kind.Group {
+            base = ungroup(s, tree, base);
+            site = base;
+        } else {
+            base = first_child(s, tree, base);
+        }
+        kind = node_kind(s, tree, base);
+    }
+    return if kind == parser.Kind.Name {
+        site
+    } else {
+        head - 1
+    };
+}
+
+fn adapt_receiver(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    receiver: usize,
+    site: usize,
+    value: usize,
+    formal: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    if compatible(value, formal) {
+        return Result.Ok(value);
+    }
+    match state.shape(formal) {
+        Shape.Reference(mutable, target) => {
+            match state.shape(value) {
+                Shape.Reference(exclusive, inner) => {
+                    if exclusive && !mutable && inner == target {
+                        return Result.Ok(formal);
+                    }
+                },
+                _ => {
+                },
+            }
+            const place = ungroup(s, tree, receiver);
+            const kind = node_kind(s, tree, place);
+            if target == value && (kind == parser.Kind.Name || kind == parser.Kind.Member || kind == parser.Kind.Index || kind == parser.Kind.Dereference) {
+                if mutable {
+                    match writable_place(s, tree, cx, place, place_root(s, tree, place), state) {
+                        Result.Ok(_) => {
+                        },
+                        Result.Err(issue) => {
+                            if issue.kind == ProblemKind.Immutable || issue.kind == ProblemKind.SharedMutation {
+                                return Result.Err(at_node(s, tree, site, ProblemKind.ExclusiveReceiver));
+                            }
+                            return Result.Err(issue);
+                        },
+                    };
+                }
+                return Result.Ok(formal);
+            }
+        },
+        _ => {
+            if formal == base_type(&*state, value) {
+                return Result.Ok(formal);
+            }
+        },
+    }
+    return Result.Ok(value);
+}
+
+derive(Eq) enum BoundMethod {
+    Missing,
+    Source(usize),
+    BuiltinEq,
+}
+
+fn contract_method(
+    s: Text,
+    tree: &parser.Tree,
+    qualifier: Text,
+    name: Text,
+    form: MethodForm,
+) -> BoundMethod {
+    const root = tree.len() - 1;
+    const contract = named_child(s, tree, root, parser.Kind.Interface, qualifier);
+    if contract == root {
+        return if same(qualifier, "Eq") && same(name, "eq") {
+            BoundMethod.BuiltinEq
+        } else {
+            BoundMethod.Missing
+        };
+    }
+    const method = named_child(s, tree, contract, parser.Kind.Function, name);
+    if method != contract && (form != MethodForm.Receiver || has_receiver(s, tree, method)) {
+        return BoundMethod.Source(method);
+    }
+    return BoundMethod.Missing;
+}
+
+fn bound_method(
+    s: Text,
+    tree: &parser.Tree,
+    param: usize,
+    name: Text,
+    site: usize,
+    form: MethodForm,
+) -> Result<BoundMethod, Problem> {
+    var found = BoundMethod.Missing;
+    var bound = first_child(s, tree, param);
+    while bound != param {
+        if node_kind(s, tree, bound) == parser.Kind.Bound {
+            const method = contract_method(s, tree, node_text(s, tree, bound), name, form);
+            if method != BoundMethod.Missing {
+                if found != BoundMethod.Missing {
+                    return Result.Err(at_node(
+                        s,
+                        tree,
+                        site,
+                        if form == MethodForm.Receiver {
+                            ProblemKind.AmbiguousReceiver
+                        } else {
+                            ProblemKind.Ambiguous
+                        },
+                    ));
+                }
+                found = method;
+            }
+        }
+        bound = next_child(s, tree, param, bound);
+    }
+    return Result.Ok(found);
+}
+
+fn qualified_bound_method(
+    s: Text,
+    tree: &parser.Tree,
+    parameter: usize,
+    qualifier: Text,
+    name: Text,
+) -> BoundMethod {
+    if has_bound(s, tree, parameter, qualifier) {
+        return contract_method(s, tree, qualifier, name, MethodForm.Qualified);
+    }
+    return BoundMethod.Missing;
+}
+
+fn abstract_interface_receiver(
+    s: Text,
+    tree: &parser.Tree,
+    parameter: usize,
+    contract: usize,
+    name: Text,
+) -> usize {
+    const root = tree.len() - 1;
+    const qualifier = node_text(s, tree, name_node(s, tree, contract));
+    return match qualified_bound_method(s, tree, parameter, qualifier, name) {
+        BoundMethod.Source(method) => if has_receiver(s, tree, method) {
+            method
+        } else {
+            root
+        },
+        _ => root,
+    };
+}
+
+fn validate_bound_call_rewrite(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    node: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const callee = ungroup(s, tree, first_child(s, tree, node));
+    const specialized = node_kind(s, tree, callee) == parser.Kind.Specialize;
+    const head = if specialized {
+        ungroup(s, tree, first_child(s, tree, callee))
+    } else {
+        callee
+    };
+    if node_kind(s, tree, head) != parser.Kind.Member {
+        return Result.Ok();
+    }
+    const params = child_kind(s, tree, owner, parser.Kind.Generics);
+    const receiver = first_child(s, tree, head);
+    const base = ungroup(s, tree, receiver);
+    const root = tree.len() - 1;
+    const name = node_text(s, tree, head - 1);
+    if node_kind(s, tree, base) == parser.Kind.Name {
+        const text = node_text(s, tree, base);
+        const parameter = named_child(s, tree, params, parser.Kind.TypeParameter, text);
+        if parameter != params {
+            const candidate = match bound_method(s, tree, parameter, name, head, MethodForm.Associated) {
+                Result.Ok(method) => method,
+                Result.Err(problem) => {
+                    var issue = problem;
+                    if base != receiver {
+                        issue.span = tree.node(base).span;
+                    }
+                    return Result.Err(issue);
+                },
+            };
+            if specialized {
+                return Result.Err(at_node(s, tree, head, ProblemKind.GenericCall));
+            }
+            if candidate == BoundMethod.Missing {
+                const site = if base == receiver {
+                    head
+                } else {
+                    base
+                };
+                return Result.Err(at_node(s, tree, site, ProblemKind.ConstraintOperation));
+            }
+        }
+    } else if node_kind(s, tree, base) == parser.Kind.Member {
+        const anchor = bound_path_anchor(s, tree, head);
+        const subject = ungroup(s, tree, first_child(s, tree, base));
+        var prefix = subject;
+        while node_kind(s, tree, prefix) == parser.Kind.Member {
+            prefix = ungroup(s, tree, first_child(s, tree, prefix));
+        }
+        if node_kind(s, tree, prefix) == parser.Kind.Name {
+            const parameter = named_child(s, tree, params, parser.Kind.TypeParameter, node_text(s, tree, prefix));
+            if parameter != params && specialized {
+                return Result.Err(at_node(s, tree, head, ProblemKind.GenericCall));
+            }
+            if parameter != params && (prefix != subject || qualified_bound_method(s, tree, parameter, node_text(s, tree, base - 1), name) == BoundMethod.Missing) {
+                return Result.Err(at_node(s, tree, anchor, ProblemKind.ConstraintOperation));
+            }
+        }
+    }
+    return Result.Ok();
+}
+
+fn bound_path_anchor(s: Text, tree: &parser.Tree, head: usize) -> usize {
+    var node = head;
+    while node_kind(s, tree, node) == parser.Kind.Member {
+        node = first_child(s, tree, node);
+        if node_kind(s, tree, node) == parser.Kind.Group {
+            return ungroup(s, tree, node);
+        }
+    }
+    return head;
+}
+
+fn builtin_eq_call(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    written: usize,
+    head: usize,
+    ty: usize,
+    receiver: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    var arg = next_child(s, tree, node, written);
+    const actual = child_count(s, tree, node, arg) + (if receiver == END {
+        0
+    } else {
+        1
+    });
+    const origin = lexer.Span { start: 0, end: initial_span_end(s) };
+    if actual != 2 {
+        var issue = at_node(s, tree, head, ProblemKind.Arity);
+        issue.span = tree.node(node).call_open();
+        issue.related = Option.Some(Related { span: origin, label: RelatedLabel.Function });
+        issue.expected = 2;
+        issue.actual = actual;
+        return Result.Err(issue);
+    }
+    const reference = try state.intern(Shape.Reference(false, ty));
+    if receiver != END {
+        const value = first_child(s, tree, head);
+        const adapted = try adapt_receiver(s, tree, cx, value, head, receiver, reference, state);
+        try require_type(s, tree, head, &*state, adapted, reference);
+    }
+    while arg != node {
+        const site = ungroup(s, tree, arg);
+        const value = try infer(s, tree, cx, arg, reference, state);
+        if requires_transfer(s, tree, &*state, value) {
+            match binding_at(s, tree, site, &*state, 0) {
+                Option.Some(binding) => {
+                    return Result.Err(related(
+                        at_node(s, tree, site, ProblemKind.NonCopy),
+                        tree,
+                        binding.name,
+                        RelatedLabel.Binding,
+                    ));
+                },
+                Option.None => {
+                },
+            }
+        }
+        match require_expression_type(s, tree, arg, &*state, value, reference) {
+            Result.Ok(_) => {
+            },
+            Result.Err(problem) => {
+                var issue = problem;
+                issue.related = Option.Some(Related { span: origin, label: RelatedLabel.ParameterType });
+                return Result.Err(issue);
+            },
+        }
+        arg = next_child(s, tree, node, arg);
+    }
+    const last = try state.intern(Shape.Pair(reference, END));
+    const parameters = try state.intern(Shape.Pair(reference, last));
+    const signature = try state.intern(Shape.Function(parameters, BOOL));
+    try state.row(RowKind.BuiltinSignature, node, head - 1, signature);
+    return Result.Ok(BOOL);
+}
+
+fn concrete_method(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    qualifier: usize,
+    name: Text,
+    site: usize,
+    form: MethodForm,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const root = tree.len() - 1;
+    var found = root;
+    var ambiguous = false;
+    var deferred = false;
+    var entry = first_child(s, tree, root);
+    while entry != root {
+        if node_kind(s, tree, entry) == parser.Kind.Implementation {
+            const target = implementation_type(s, tree, entry);
+            const declared = annotation(s, tree, entry);
+            const inherent = target == declared;
+            const contract = if inherent {
+                root
+            } else {
+                named_child(s, tree, root, parser.Kind.Interface, node_text(s, tree, declared))
+            };
+            if (qualifier == root || qualifier == contract) && (form != MethodForm.Associated || inherent) {
+                var candidate = named_child(s, tree, entry, parser.Kind.Function, name);
+                const requirement = if inherent {
+                    candidate
+                } else if contract != root {
+                    named_child(s, tree, contract, parser.Kind.Function, name)
+                } else {
+                    root
+                };
+                if contract != root && requirement != contract {
+                    candidate = implementation_method(s, tree, entry, requirement);
+                }
+                if candidate != entry && (form != MethodForm.Receiver || (requirement != root && requirement != contract && has_receiver(s, tree, requirement))) {
+                    const shape = try resolve_type_shape(s, tree, entry, target, state);
+                    if child_kind(s, tree, entry, parser.Kind.Generics) != entry {
+                        deferred = deferred || generic_candidate(&*state, shape, ty);
+                    } else if shape == ty {
+                        try resolve_type(s, tree, entry, target, state);
+                        if inherent {
+                            return Result.Ok(candidate);
+                        }
+                        ambiguous = ambiguous || found != root;
+                        found = candidate;
+                    }
+                }
+            }
+        }
+        entry = next_child(s, tree, root, entry);
+    }
+    if deferred {
+        return Result.Err(at_node(s, tree, site, ProblemKind.Unsupported));
+    }
+    if ambiguous {
+        return Result.Err(at_node(s, tree, site, ProblemKind.AmbiguousReceiver));
+    }
+    return Result.Ok(found);
+}
+
+fn specialization_type_problem(problem: Problem) -> Problem {
+    var issue = problem;
+    if issue.kind == ProblemKind.UnknownType {
+        issue.kind = ProblemKind.UnknownSpecializationType;
+    } else if issue.kind == ProblemKind.EmptyTupleVariant {
+        issue.kind = ProblemKind.EmptyTupleVariantLayout;
+    } else if issue.kind == ProblemKind.NominalTypeArity {
+        issue.kind = ProblemKind.TypeArity;
+    } else if issue.kind == ProblemKind.NominalLifetimeArity {
+        issue.kind = ProblemKind.AbstractLifetimeArity;
+    }
+    return issue;
+}
+
+fn interface_call(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    written: usize,
+    head: usize,
+    contract: usize,
+    arguments: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const root = tree.len() - 1;
+    if contract == root && !requires_generic_expansion(s, tree) {
+        return Result.Err(at_node(s, tree, head, ProblemKind.DirectSpecialization));
+    }
+    const argument = first_child(s, tree, arguments);
+    if node_kind(s, tree, argument) != parser.Kind.TypeArgument || next_child(s, tree, arguments, argument) != arguments {
+        return Result.Err(at_node(s, tree, head, ProblemKind.QualifiedMethodArity));
+    }
+    if contract == root {
+        const ty = try resolve_builtin_eq_method(s, tree, cx.owner, head, first_child(s, tree, argument), state);
+        return builtin_eq_call(s, tree, cx, node, written, head, ty, END, state);
+    }
+    const ty = match resolve_type(s, tree, cx.owner, first_child(s, tree, argument), state) {
+        Result.Ok(value) => value,
+        Result.Err(issue) => return Result.Err(specialization_type_problem(issue)),
+    };
+    const candidate = try qualified_method_target(s, tree, head, contract, ty, state);
+    return associated_call(s, tree, cx, node, written, candidate, ty, expected, state);
+}
+
+fn qualified_method_target(
+    s: Text,
+    tree: &parser.Tree,
+    head: usize,
+    contract: usize,
+    ty: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const root = tree.len() - 1;
+    const name = node_text(s, tree, head - 1);
+    const candidate = match state.shape(ty) {
+        Shape.Variable(parameter) => abstract_interface_receiver(s, tree, parameter, contract, name),
+        _ => try concrete_method(s, tree, ty, contract, name, head, MethodForm.Qualified, state),
+    };
+    if candidate == root {
+        return Result.Err(at_node(s, tree, head, ProblemKind.MissingQualifiedMethod));
+    }
+    return Result.Ok(candidate);
+}
+
+fn resolve_builtin_eq_method(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    head: usize,
+    argument: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const ty = match resolve_type(s, tree, owner, argument, state) {
+        Result.Ok(value) => value,
+        Result.Err(issue) => return Result.Err(specialization_type_problem(issue)),
+    };
+    if !same(node_text(s, tree, head - 1), "eq") || !try builtin_eq_type(s, tree, ty, head, 0, state) {
+        return Result.Err(at_node(s, tree, head, ProblemKind.BuiltinEqualityBound));
+    }
+    return Result.Ok(ty);
+}
+
+fn associated_call(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    written: usize,
+    candidate: usize,
+    ty: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const mark = vectors.len::<Substitution>(&(*state).substitutions);
+    defer restore::<Substitution>(&mut (*state).substitutions, mark);
+    try push::<Substitution>(
+        &mut (*state).substitutions,
+        Substitution {
+            parameter: method_container(s, tree, candidate),
+            ty,
+        },
+    );
+    return function_call(s, tree, cx, node, written, candidate, END, expected, END, state);
+}
+
+fn validate_implementation(
+    s: Text,
+    tree: &parser.Tree,
+    implementation: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const declared = annotation(s, tree, implementation);
+    const target = implementation_type(s, tree, implementation);
+    if declared == target {
+        return validate_inherent(s, tree, implementation, target, state);
+    }
+    const contract = try resolve_interface(s, tree, declared);
+    const root = tree.len() - 1;
+    if contract == root {
+        return Result.Err(at_node(s, tree, declared, ProblemKind.Unsupported));
+    }
+    const ty = try resolve_expansion_type(s, tree, implementation, target, state);
+    var prior = first_child(s, tree, root);
+    while prior != implementation && prior != root {
+        if node_kind(s, tree, prior) == parser.Kind.Implementation {
+            const other = annotation(s, tree, prior);
+            const other_target = implementation_type(s, tree, prior);
+            if other != other_target && same(node_text(s, tree, other), node_text(s, tree, declared)) && try resolve_type_shape(s, tree, prior, other_target, state) == ty {
+                return Result.Err(at_node(s, tree, declared, ProblemKind.Overlap));
+            }
+        }
+        prior = next_child(s, tree, root, prior);
+    }
+    const mark = vectors.len::<Substitution>(&(*state).substitutions);
+    defer restore::<Substitution>(&mut (*state).substitutions, mark);
+    try push::<Substitution>(&mut (*state).substitutions, Substitution { parameter: contract, ty });
+    var item = first_child(s, tree, implementation);
+    while item != implementation {
+        if node_kind(s, tree, item) == parser.Kind.Function {
+            try unique_member(
+                s,
+                tree,
+                implementation,
+                item,
+                parser.Kind.Function,
+                ProblemKind.DuplicateMethod,
+            );
+        }
+        item = next_child(s, tree, implementation, item);
+    }
+    var method = first_child(s, tree, implementation);
+    while method != implementation {
+        if node_kind(s, tree, method) == parser.Kind.Function {
+            const name = name_node(s, tree, method);
+            if named_child(s, tree, contract, parser.Kind.Function, node_text(s, tree, name)) == contract {
+                return Result.Err(at_node(s, tree, name, ProblemKind.ExtraMethod));
+            }
+        }
+        method = next_child(s, tree, implementation, method);
+    }
+    const signature_check = begin_slice_check(state);
+    defer end_slice_check(state, signature_check);
+    method = first_child(s, tree, contract);
+    while method != contract {
+        if node_kind(s, tree, method) == parser.Kind.Function {
+            const body = implementation_method(s, tree, implementation, method);
+            if body == implementation {
+                return Result.Err(at_node(s, tree, declared, ProblemKind.MissingMethod));
+            }
+            if body != method {
+                if has_type_parameters(s, tree, body) {
+                    return Result.Err(at_node(s, tree, name_node(s, tree, body), ProblemKind.GenericInterfaceMethod));
+                }
+                // Concrete overrides undergo bounds rewriting before either
+                // signature is resolved for compatibility.
+                try validate_signature_rewrite(s, tree, body, state);
+            }
+            const required = try implementation_signature(s, tree, method, state);
+            const actual = if method == body {
+                required
+            } else {
+                try implementation_signature(s, tree, body, state)
+            };
+            if required != actual {
+                return Result.Err(at_node(s, tree, name_node(s, tree, body), ProblemKind.MethodSignature));
+            }
+        } else if node_kind(s, tree, method) == parser.Kind.AssociatedType || node_kind(s, tree, method) == parser.Kind.AssociatedConstant {
+            return Result.Err(at_node(s, tree, method, ProblemKind.Unsupported));
+        }
+        method = next_child(s, tree, contract, method);
+    }
+    return finish_slice_check(&*state, signature_check);
+}
+
+fn implementation_signature(
+    s: Text,
+    tree: &parser.Tree,
+    method: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const params = child_kind(s, tree, method, parser.Kind.Parameters);
+    var parameter = first_child(s, tree, params);
+    var reversed = END;
+    while parameter != params {
+        const ty = try signature_type(s, tree, method, annotation(s, tree, parameter), state);
+        reversed = try state.intern(Shape.Pair(ty, reversed));
+        parameter = next_child(s, tree, params, parameter);
+    }
+    const result = try signature_type(s, tree, method, annotation(s, tree, method), state);
+    // These keys compare signatures only. Their parameter lists are stored
+    // in reverse so resolution can visit the written parameters in order.
+    return state.intern(Shape.Pair(result, reversed));
+}
+
+fn signature_type(
+    s: Text,
+    tree: &parser.Tree,
+    method: usize,
+    annotation_node: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const ty = try resolve_expansion_type(s, tree, method, annotation_node, state);
+    return match pending_slice(&*state) {
+        Option.Some(_) => signature_type_key(ty, state),
+        Option.None => Result.Ok(ty),
+    };
+}
+
+// Resolution keeps an origin on deferred slices for layout diagnostics. The
+// compatibility key retains element types and mutability and erases that origin.
+fn signature_type_key(ty: usize, state: &mut State) -> Result<usize, Problem> {
+    match state.shape(ty) {
+        Shape.UnresolvedType(_, args, problem) => {
+            if deferred_slice(problem) {
+                // Rust canonicalizes byte slices with the corresponding
+                // untyped memory capability.
+                const element = tuple_type_at(&*state, args, 0);
+                if state.shape(element) == Shape.Integer(false, 8) {
+                    if problem == ProblemKind.DeferredSlice {
+                        return state.intern(Shape.Slice);
+                    }
+                    return state.intern(Shape.SliceMut);
+                }
+                const contents = try signature_type_key(args, state);
+                return state.intern(Shape.UnresolvedType(END, contents, problem));
+            }
+        },
+        Shape.Nominal(owner, args) => {
+            const contents = try signature_type_key(args, state);
+            return state.intern(Shape.Nominal(owner, contents));
+        },
+        Shape.Pair(head, tail) => {
+            const first = try signature_type_key(head, state);
+            const rest = try signature_type_key(tail, state);
+            return state.intern(Shape.Pair(first, rest));
+        },
+        Shape.Tuple(items) => {
+            const contents = try signature_type_key(items, state);
+            return state.intern(Shape.Tuple(contents));
+        },
+        Shape.Optional(item) => {
+            const contents = try signature_type_key(item, state);
+            return state.intern(Shape.Optional(contents));
+        },
+        Shape.Result(value, error) => {
+            const success = try signature_type_key(value, state);
+            const failure = try signature_type_key(error, state);
+            return state.intern(Shape.Result(success, failure));
+        },
+        Shape.Reference(mutable, item) => {
+            const contents = try signature_type_key(item, state);
+            return state.intern(Shape.Reference(mutable, contents));
+        },
+        Shape.Array(item, size) => {
+            const contents = try signature_type_key(item, state);
+            return state.intern(Shape.Array(contents, size));
+        },
+        Shape.End => {
+        },
+        Shape.Void => {
+        },
+        Shape.Never => {
+        },
+        Shape.Bool => {
+        },
+        Shape.Integer(_, _) => {
+        },
+        Shape.Word(_) => {
+        },
+        Shape.Float(_) => {
+        },
+        Shape.Text => {
+        },
+        Shape.TextError => {
+        },
+        Shape.Slice => {
+        },
+        Shape.SliceMut => {
+        },
+        Shape.Variable(_) => {
+        },
+        Shape.Function(_, _) => {
+        },
+        Shape.ObligationFrame(_, _) => {
+        },
+        Shape.TemplateLayout(_) => {
+        },
+        Shape.CheckedBounds(_) => {
+        },
+        Shape.LifetimeLayout(_) => {
+        },
+        Shape.ExpansionLayout(_, _) => {
+        },
+    }
+    return Result.Ok(ty);
+}
+
+fn resolve_expansion_type(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    target: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    // Expansion resolves layouts after rewriting bounds in the appropriate
+    // environment. Implementation registration itself needs only the layout.
+    return resolve_type_with(s, tree, owner, target, Resolution.Expansion(END, 0), state).map_err(aggregate_storage_problem);
+}
+
+fn validate_inherent(
+    s: Text,
+    tree: &parser.Tree,
+    implementation: usize,
+    target: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const ty = try resolve_expansion_type(s, tree, implementation, target, state);
+    try validate_inherent_owner(s, tree, ty, target, state);
+    const root = tree.len() - 1;
+    var member = first_child(s, tree, implementation);
+    while member != implementation {
+        if node_kind(s, tree, member) == parser.Kind.Function {
+            try unique_member(
+                s,
+                tree,
+                implementation,
+                member,
+                parser.Kind.Function,
+                ProblemKind.DuplicateMethod,
+            );
+            const name = name_node(s, tree, member);
+            if has_type_parameters(s, tree, member) {
+                return Result.Err(at_node(s, tree, name, ProblemKind.GenericMethod));
+            }
+            var prior = first_child(s, tree, root);
+            while prior != implementation && prior != root {
+                if node_kind(s, tree, prior) == parser.Kind.Implementation && child_kind(s, tree, prior, parser.Kind.Generics) == prior && named_child(s, tree, prior, parser.Kind.Function, node_text(s, tree, name)) != prior {
+                    const other = implementation_type(s, tree, prior);
+                    if other == annotation(s, tree, prior) && try resolve_type_shape(s, tree, prior, other, state) == ty {
+                        return Result.Err(at_node(s, tree, name, ProblemKind.DuplicateInherent));
+                    }
+                }
+                prior = next_child(s, tree, root, prior);
+            }
+        }
+        member = next_child(s, tree, implementation, member);
+    }
+    member = first_child(s, tree, implementation);
+    while member != implementation {
+        if node_kind(s, tree, member) == parser.Kind.Function {
+            try validate_signature_rewrite(s, tree, member, state);
+        }
+        member = next_child(s, tree, implementation, member);
+    }
+    return Result.Ok();
+}
+
+fn validate_inherent_owner(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    target: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    match state.shape(ty) {
+        Shape.Nominal(declaration, _) => {
+            if child_kind(s, tree, declaration, parser.Kind.Generics) != declaration {
+                return Result.Ok();
+            }
+        },
+        _ => {
+        },
+    }
+    const root = tree.len() - 1;
+    // Expansion searches record declarations before enums. Resolving each
+    // name is fallible, including declarations preceding the actual owner.
+    var kind = parser.Kind.Struct;
+    while true {
+        var entry = first_child(s, tree, root);
+        while entry != root {
+            if node_kind(s, tree, entry) == kind && child_kind(s, tree, entry, parser.Kind.Generics) == entry {
+                const name = name_node(s, tree, entry);
+                const candidate = try resolve_named_type(
+                    s,
+                    tree,
+                    entry,
+                    name,
+                    node_text(s, tree, name),
+                    Resolution.Expansion(END, 0),
+                    state,
+                ).map_err(specialization_type_problem);
+                match layout_with(s, tree, candidate, name, END, 0, LayoutMode.Expansion, state) {
+                    Result.Ok => {
+                        if candidate == ty {
+                            return Result.Ok();
+                        }
+                    },
+                    Result.Err(issue) => {
+                        // Imports are tracked as deferred separately. The target
+                        // layout has already resolved before searching its owner.
+                        if !deferred_slice(issue.kind) && (!has_external_types(s, tree) || !unsupported(issue.kind)) {
+                            return Result.Err(aggregate_storage_problem(issue));
+                        }
+                    },
+                }
+            }
+            entry = next_child(s, tree, root, entry);
+        }
+        if kind == parser.Kind.Enum {
+            break;
+        }
+        kind = parser.Kind.Enum;
+    }
+    return Result.Err(at_node(s, tree, target, ProblemKind.InherentOwner));
+}

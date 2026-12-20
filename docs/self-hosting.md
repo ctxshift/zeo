@@ -276,7 +276,8 @@ Select a development stage using the first argument to `zeo-dev`.
 | `parse FILE.zeo` | Writes a postorder syntax tree for a loose source. Reports syntax errors and exits 1 if any occurred. |
 | `resolve package.toml` | Selects targets, validates the offline package graph and published payloads, and writes module, source, import, declaration, and binding records. Accepts `--target NAME`, `--mode build\|test\|law`, `--locked`, and `--package-cache DIR`. |
 | `diagnostic FILE.zeo START END` | Renders a synthetic error at an explicit byte span and exits 1. Pass `--diagnostic-format=json` to inspect both endpoints. |
-| `check FILE.zeo` | Validates the source input and explicitly fails at the unimplemented frontend. |
+| `check FILE.zeo` | Checks an executable loose source, including its required `main` entry. Reports syntax, type, and unsupported-construct errors on stderr. |
+| `types FILE.zeo` | Checks declarations and writes type records without requiring an executable entry. `--partial` continues past unsupported declarations for corpus inspection. |
 
 The resolver uses the seed's package identity and payload encodings. A
 package with dependencies requires an existing lock, and `--locked` also
@@ -357,8 +358,7 @@ order. The final `File` node covers the complete input, including a BOM,
 comments, and whitespace. Slice the original input using a node's byte
 range to recover its spelling and the punctuation and trivia between its
 children. The syntax tree retains grouping and modifiers, including forms
-the Rust AST desugars. Resolving names and checking types are subsequent
-stages.
+the Rust AST desugars. The development resolver and checker consume this tree.
 
 The parser keeps declarations that completed successfully and represents
 skipped input with `Error` nodes. Recovery resumes at the seed's declaration
@@ -369,6 +369,166 @@ to protect the native stack. The differential has a 64-parenthesis
 witness that exceeds this bound and that the seed accepts. Run the
 [parser differential](../benchmarks/compiler-differential.md#compare-the-development-parser)
 for the seed comparison and replay commands.
+
+The development checker resolves types and calls within a loose source, and
+checks value name conflicts before checking declarations in source order.
+It handles contextual integer types and
+literal widths, explicit integer conversions, function signatures and type
+arguments, record and tuple construction, enum payloads, `Option` and `Result`,
+finite decimal floating literals, arithmetic compound assignment on integers
+and floats, and exhaustive integer and variant matches. It rejects recursive
+aggregate layouts, including cycles through references and variant payloads.
+Generic declarations check recursive layouts and nested tuple and array
+elements with type parameters in place. Direct field storage is checked at
+instantiation, in field declaration order. Applied types require nonvoid type
+arguments even when a parameter is unused. Lifetime-only instantiation checks
+local field storage and leaves the layout of imported nominal fields to package
+checking.
+The checker uses the structural type of an implementation target to find
+candidates and proves type argument bounds for the matched target. It tracks
+active layout and bound queries across reentry. Layout checks visit written
+nominal type arguments even when fields do not store them. The limits on layout depth
+(`MAX_LAYOUT_DEPTH`) and active obligations (`MAX_ACTIVE_OBLIGATIONS`) are 128.
+Declarations exceeding either limit are unsupported.
+Generic function calls use explicit specialization. Tuple record calls require
+explicit type arguments or an expected nominal type. Generic variant
+constructors use the expected nominal enum type. For local interfaces, the checker
+can select a qualified implementation and detect ambiguous bound methods.
+Receiver calls consider methods with a first parameter of type `Self` or a
+reference to `Self`. For interface methods the contract supplies the receiver
+declaration, and the selected implementation supplies the call signature.
+Eligible inherent methods have priority. A field receiver uses the type of
+the field, including when its name is also an interface name. Type-qualified
+calls can name an inherent method on a local record or enum, including a
+concrete specialization. An explicit interface call such as `I.f::<P>(p)`
+resolves the interface name in the type namespace. A bound-qualified call such
+as `T.I.f(p)` resolves the named contract in `T`'s bounds. Explicit
+specialization on a bound parameter, such as `I.f::<T>(p)`, requires an
+eligible receiver method. Type-qualified calls on the bound, such as
+`T.I.f()` and `T.f()`, can select static methods.
+The built-in `Eq` contract provides the borrowed comparison signature for
+`T.eq(&a, &b)` and `T.Eq.eq(&a, &b)`. The inventory records a
+`builtin_signature` row with the method's occurrence in the call as its
+target byte offset.
+
+An unguarded arm covers a variant for exhaustiveness and the reachability
+of subsequent arms. Integer matches require an unguarded fallback.
+A completed arm or conditional branch with no tail value contributes `void`.
+Diverging arms and branches contribute no type to the result. An unreachable
+tail still receives its contextual type hint and is checked for errors. Void initializers
+are rejected before a local is bound. When all initializer branches diverge,
+a local needs an explicit nonvoid type. Match arms use the enclosing type
+annotation for literal inference when one is available.
+Nominal type uses and constructors both validate declared type argument
+bounds. An abstract nominal declaration defers storage validation of its own
+fields until instantiation. Its field types still validate any nested
+application, including argument restrictions, bounds and the applied
+aggregate's storage. Bounds on the applied type's fields are checked before
+validating its storage. Nested bounds are checked before verifying the arity
+of an enclosing generic declaration. Ordinary resolution checks the arity of
+non-generic declarations. Written lifetimes participate in arity checks
+before the checker erases them from the storage shape.
+Each argument's layout and restrictions are
+then checked in source order. Malformed built-in applications retain their
+arguments for this traversal. Repeated
+method-bearing bounds report each collision after abstract bounds and
+rewrite diagnostics have been checked. Generic bodies check bound call rewrites
+before ordinary statement checking. A zero-length array can satisfy `Copy` regardless of
+its element's `Copy` bound, and its element still needs a valid layout. Record fields and ordinary tuple and array elements
+require sized values. References remain legal in parameters and tuple variant
+payloads. Locals and pattern bindings cannot shadow generic parameters.
+Assignment destinations must be writable places in the supported subset,
+including mutable locals and checked mutable references. Bare `Slice` provides
+read-only bytes, while bare `SliceMut` permits indexed byte writes through the
+value or an exclusive reference. Both support lifetime-only applications.
+Ordinary type equality preserves reference and slice mutability. Assigning
+to `_` discards a value only with plain `=`. Discarded match statements check
+each arm independently and continue to require exhaustive coverage.
+
+The checker validates aggregate layouts and function signatures before
+checking ordinary bodies. Abstract aggregate validation follows records
+before enums and starts layout resolution from each written field type.
+Expansion validates interface names and reserved method signatures before
+visiting concrete implementations in source order. It rewrites the selected
+override's bounds before comparing the required and actual signatures.
+Ordinary signature diagnostics visit free functions, implementation members,
+and interfaces in that order. Each abstract interface contributes its
+requirements before the signatures of its default bodies. Diagnostic batches
+stop at 20 errors. Snippet
+columns use four-column tab stops and the pinned seed's Unicode scalar
+display widths. `core.mem.len` requires a checked slice. Derived Eq
+implementations check the concrete arguments of their generic declaration.
+Qualified built-in Eq calls follow the seed's expansion rules. A receiver
+also needs a visible implementation installed by expansion. Concrete nominal
+uses can install implementations through their declared bounds. Abstract
+templates share the methods installed by their signatures and bodies.
+Concrete expansion uses the selected override or inherited default and
+validates specializations before entry validation and concrete body
+diagnostics. Template and interface default bodies use the same call rewrite
+rules for generic functions, tuple constructors and specialized inherent calls.
+Function specialization counts all written arguments before resolving their
+types. Nominal applications check leading lifetime arguments separately.
+A non-generic tuple constructor checks its arity during ordinary body checking.
+A specialization used as a value needs a direct call context. Non-generic
+inherent owner lookup resolves local records before enums and stops at the
+owner. File-private aggregates take precedence over same-named module
+aggregates. A bare declaration name checks the selected aggregate's arity before
+layout. Local `Option` and `Result` declarations take precedence over the
+built-in sums. Expansion resolves and lays out each nested field or type argument
+before visiting its next sibling, carrying the active recursive path with it.
+It reuses completed layouts by nominal instance and depth budget with a cache
+key distinct from shape-only validation.
+Concrete body checking visits free functions before implementation bodies
+and checks each generated body in expansion order.
+Each resolved specialization is checked in expansion order, once per
+template and type-argument identity.
+Derived comparison for a payload enum requires every type
+argument to satisfy Copy, including arguments used only in zero-length
+arrays. Separately, Option payload ownership follows substituted fields,
+tuples and enum payloads. Empty arrays carry no ownership. Tuple, array and
+Option types can satisfy structural Eq bounds without exposing a direct
+comparison operator. Comparison method selection uses the types revealed by
+both operand expressions before ordinary inference, and adapts each operand
+to the selected method's shared reference parameter. A projection uses the
+ordinary receiver type hint for its base. These hints include the types of
+visible statics after local bindings. A conditional written directly as a
+comparison operand can also take its hint from a branch expression. Primitive
+comparisons use the inferred operand types and keep their own mismatch locations.
+Tuple expressions check their elements in source order
+and use the corresponding expected type even when the lengths differ. Explicit
+numeric conversions distinguish literal spelling from independently typed
+expressions. Checking a converted literal does not evaluate its runtime
+exactness or require that its magnitude fit the destination.
+
+The type report writes a disposition, syntax kind, and declaration start byte
+for each visited declaration. `checked` means the declaration completed type
+checking. `unsupported` identifies a deferred declaration. `discovered` marks
+a recognized intrinsic import without claiming package resolution. `shadowed`
+identifies a declaration hidden by a file-private aggregate of the same name.
+The five
+tab-separated fields in a type row are row kind, source start byte, declaration name, target
+start byte, and rendered type. Call signatures use the selected concrete
+parameter and return types. A partially checked declaration contributes its
+disposition alone. `--partial` still fails on syntax or type errors.
+
+The standalone checker uses local declarations and a subset of Core/Std
+intrinsics. Parameterized implementation declarations, manually implemented
+built-in Eq, and dependent lookups report unsupported. Concrete implementation heads may name a specialization,
+with its bounds checked at use. Typed-slice storage remains deferred. The
+checker resolves element types and layouts for both `Slice<T>` and `SliceMut<T>`
+before checking storage. It checks enclosing types and complete signatures,
+including interface compatibility, before reporting the deferral. The locked
+differential checks the compiler's `write_utf8` and `continuation` together.
+Checking all of `decode_into` and its callers still needs package-wide name
+resolution and Buffer support. During generic or derived-method expansion, duplicate
+statics are diagnosed as duplicate generated initializer functions. Package-wide type resolution, associated types
+and constants, foreign declarations and dependent calls, and the remaining
+pattern, floating operation, and intrinsic forms are outside current coverage. Lifetime arguments can appear in the checked source, with lifetime
+relationships, ownership, and cleanup belonging to a later stage. Constant
+evaluation, lowering, and native code generation are separate stages.
+The [type differential](../benchmarks/compiler-differential.md#compare-the-development-checker)
+records the compiler corpus by declaration and compares supported witnesses
+against the pinned Rust tools.
 
 The driver comparison checks byte-preserving loads, error categories and
 locations against the Rust seed. It uses four Rust diagnostics as coordinate

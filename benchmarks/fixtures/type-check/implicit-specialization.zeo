@@ -1,0 +1,7 @@
+fn id<T: Copy>(value: T) -> T {
+    return value;
+}
+
+fn main() -> i32 {
+    return id(42);
+}

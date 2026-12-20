@@ -173,6 +173,141 @@ compiles the seed's emitted prototypes with the native directory adapter.
 Command receipts, streams, and successful comparison counts are retained in
 the output directory.
 
+## Compare the development checker
+
+Build the Rust seed and its language server from the
+[pinned revision](#reconstruct-and-run). Hydrate the compiler's committed
+package lock and build the native development driver from a clean candidate
+archive as in [the resolver recipe](#compare-the-development-resolver).
+Run from the repository root with a fresh evidence directory. Append `.exe`
+to the executable paths on Windows.
+
+```sh
+mise run toolchain -- python benchmarks/type_check_differential.py --seed target/seed-cargo/release/zeo --lsp target/seed-cargo/release/zeo-lsp --driver target/resolver-clean/zeo-dev --compiler target/resolver-clean/compiler --out target/type-proof
+```
+
+The runner compares inferred local types and specialized signatures with Rust
+LSP hovers, then compares selected function and interface targets by name and
+source offset against the Rust call graph. Every expected typed row and checked
+declaration in the accepted fixture must appear at its recorded source site.
+Each selected signature must have a call row with the same site, name, target
+and return type. This allows nested calls to share a start byte.
+The Rust seed omits generic nominal
+arguments from hover, so the fixture also checks the inferred type of the
+specialized tuple field. The accepted source exercises records, variants and
+explicit specialization, and runs as a native Rust-compiled executable. A
+second accepted fixture checks the output type of an explicit integer
+conversion in a package using the locked Core dependency.
+
+Rejection fixtures compare complete structured Rust diagnostics, including
+primary and related locations, snippets, notes, suggestions, and diagnostic
+order. The comparison strips the known package root and normalizes separators
+while preserving logical module paths. Designated abstract generic controls
+also map the seed's opaque type name to the declared type parameter. The
+controls cover malformed
+declarations, scope collisions, oversized indices, immutable assignment,
+interface validation, specialization, width errors, match-arm typing and
+coverage, and recursive layouts. Adjacent controls check both concrete
+implementation orders and their selected methods, recursive and finite
+`Copy` layouts including cycles through unused type arguments, contextual and
+explicit constructors, compound assignment, and completed or diverging
+conditional and match branches. Associated and receiver lookup controls verify
+eligible targets and signatures on local records, enums, and concrete
+specializations. The controls include a field named for an interface and
+implementations that spell a receiver type differently from the contract.
+Additional controls compare concrete ambiguity and explicit qualification
+against the seed's call graph and diagnostics. The Rust suite's qualified
+receiver example also compares the interface declaration selected in the
+abstract body and the seed's concrete implementation target, then runs the
+seed-built executable. Aggregate cases cover storage restrictions at
+instantiation, recursive layout precedence, and valid references. The abstract
+template cases exercise nested applications in records and enum payloads,
+unused arguments, bounds and storage ordering.
+Unused array elements exercise `Copy`, pending Results and element layout.
+Repeated interface bound controls compare diagnostic codes and related spans
+in batch order across contracts, parameters and declarations. They map the
+seed's generated required-method names to source names. Paired argument
+controls exercise nested bounds before arity, malformed built-in shapes, and
+argument restrictions and storage with competing errors. Generic body controls
+compare bound-call diagnostics when an earlier statement has an ordinary type
+error. They also check explicit specialization of those calls, written
+lifetime arity, and the borrowed signatures of built-in `Eq` calls.
+Additional controls cover synthesized Eq bounds on derived generics, the seed's
+expansion gate, shape errors in written argument order, and explicit Eq calls
+resolved before ordinary body inference. Other controls exercise declaration
+ordering, the diagnostic batch limit, immutable slice indexing, numeric hints
+and exact conversions, match pattern trivia, discarded match results, and
+binding suggestions and display widths. The controls also cover Eq demands
+from concrete and unused template instances, shared abstract expansion and
+concrete reachability, ownership of derived Option payloads, and Copy bounds
+on derived payload enums. They compare borrowed assignment ranges for named
+and computed tuple projections, generic mutual layout cycles, and the
+diagnostic batch order across functions, implementations, interface
+requirements and default bodies.
+Cases with inherited defaults compare method visibility in concrete and
+abstract expansion. Specialization cases compare complete ordered diagnostic
+batches, including repeated source ranges for distinct type arguments and
+the shared cutoff. Projection and compound assignment cases compare inferred
+token ranges and explicitly bounded expression ranges through grouping.
+Semantic rejection controls pin the first Rust diagnostic and the batch
+size, and require the development parser to accept the source before
+comparing the full reports. This catches a fixture that starts failing
+in parsing before it can exercise the intended check.
+The rewrite controls compare rejected callees and bare specializations with
+and without generic expansion, including template and default bodies, nested
+call heads, tuple constructors and specialized inherent calls. They also check
+entry validation, fallible inherent owner lookup, earlier implementation
+conflicts and the order of expanded body errors. Expression controls exercise
+tuple hint order, comparison dispatch for borrowed values and projections,
+structural Eq bounds, and token ranges across grouped operands, annotated
+locals, stores, returns and call arguments. Constructor controls distinguish
+a syntax rewrite from ordinary arity checking, including nested bounds.
+Owner lookup controls check the stop at the owner, file-private preference,
+and the order of nested layout and name errors. The controls include hidden
+declarations, locally declared sums, and typed-slice deferrals that still
+check enclosing storage, abstract element types, and independent signature
+annotations. They compare mutable and immutable slice diagnostics, template
+lifetime lookup, and interface signatures containing deferred slices. The bare
+mutable byte-slice controls cover reads, writes, moves, and calls. The locked
+compiler witness extracts `write_utf8` and `continuation` from the lexer and
+checks both the original and a non-byte store mutation. Static declaration controls compare duplicate initializer
+diagnostics with and without expansion, including related spans. A shared-layout case checks repeated nominal subtrees.
+Comparison cases check statics in conditional projection bases and local
+bindings that shadow those statics. Rewrite cases check the written argument
+count and qualified callee ranges through groups and trivia.
+Static interface controls
+compare dispatch targets and signatures for type qualification and explicit
+specialization. Scope controls distinguish generic parameters from interface
+names for local value bindings. Library inventory
+checks exercise missing-entry files, including a type error inside a library
+function. Ownership witnesses record seed rejections outside the development
+type checker. Foreign and generic implementation declarations and their
+dependent calls have explicit unsupported controls.
+
+The pinned Rust seed checks the locked compiler package as a whole. The
+development driver inspects each compiler source in `types --partial` mode
+and the runner accounts for every top-level declaration. The per-file totals
+are a coverage inventory. The runner also requires the previously checked
+function and implementation declarations and an exact per-file multiset of
+typed witnesses. Witness identities use the enclosing declarations and the
+occurrences of source and target tokens within them. They preserve names,
+types and multiplicity when earlier declarations move. Oracle tests remove,
+duplicate, replace and add rows. When a deliberate checker change alters the
+output, compare the new parse and type receipts with the previous locked
+run. Review every added, removed or modified witness before updating
+`fixtures/type-check/corpus-coverage.json`.
+It mutates `argument_message`, `Exit.status`, the resolver's `length` and
+`fragment`, and the checker's `resolves_storage` and `decimal_digit` in isolated
+locked copies. These mutations compare original, valid, and invalid forms
+against the seed and include invalid `core.mem.len` sources and arities. The compiler match controls include empty blocks, exhausted fallbacks,
+a fallback after a guarded arm, and nested conditionals with matching branches,
+disagreeing branches, a void initializer, and all-diverging initializers
+with explicit void and nonvoid types. Returning match arms exercise
+unreachable tails and their integer literal widths. The report separates these verified declarations
+from the inventory.
+Package-wide checking and type resolution across imported modules remain
+outside this stage.
+
 ## Measure the reference
 
 Use the same native environment for a candidate measurement. Follow the [benchmark guide](README.md) and record load, power, and storage conditions in `--notes`. Three samples per compiler give three clean builds, each followed by a restart and a private implementation edit. The clean executable moves into its receipt before the edited build, which keeps the primed cache and the same output path. The edit changes one private symbol value so the same probe input folds to 43 instead of 42. Each invocation must publish an executable, emit exactly one successful phase timing record with optional JSON indentation, and produce the expected C bytes when run. The filesystem cache is left intact. The profile is iteration, runtime checks are on, floats are strict, and linking uses the system linker.

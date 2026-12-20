@@ -1,0 +1,10 @@
+use core;
+
+fn widen(value: u8) -> i32 {
+    const converted = core.num.assert_exact(i32, value);
+    return converted;
+}
+
+fn main() -> i32 {
+    return widen(42);
+}

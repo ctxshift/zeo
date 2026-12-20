@@ -1,0 +1,499 @@
+{
+  "aliaswrong": {
+    "source": "fn f(x: i032) -> i32 { return x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "badarm": {
+    "source": "enum E { A, B, } fn f(x: E) -> i32 { return match x { E.A => 1, E.B => { false }, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "badassign": {
+    "source": "fn f() -> i32 { var x = false; x += true; return 0; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "badbound": {
+    "source": "interface I { fn f(x: &Self) -> i32; } fn g<T: I>(x: &T) -> i32 { return T.f(x); } fn h(x: &u8) -> i32 { return g::<u8>(x); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "badforeign": {
+    "source": "extern C fn something(x: u8) -> u8;\nfn main() -> i32 { return 0; }\n",
+    "accepted": true,
+    "deferred": [
+      "something"
+    ]
+  },
+  "bare": {
+    "source": "fn f() -> i32 { return if true { 1 } else { false }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "bareenum": {
+    "source": "enum E { A(u8), B, } fn f(x: E) -> i32 { return match x { E.A(_) => 0, E.B() => 1, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "barevariant": {
+    "source": "enum E { A, B, } fn f(x: E) -> i32 { return match x { A => 0, B => 1, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "bin": {
+    "source": "fn f(x: u8) -> bool { return 1 == x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "bind": {
+    "source": "enum E { A(u8,u8), } fn f(e: E) -> u8 { return match e { E.A(x,x) => x, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "blockwidth": {
+    "source": "enum E { A, B, } fn f(x: E) -> u8 { return match x { E.A => 1, E.B => { 256 }, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "bound": {
+    "source": "fn id<T: Missing>(x: T) -> T { return x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "boundbody": {
+    "source": "interface I { fn f(x: &Self) -> i32; } fn g<T: I>(x: &T) -> i32 { return T.f(x); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "box": {
+    "source": "struct Box<T>(T); fn f() -> Box<u8> { return Box(1); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "cb": {
+    "source": "fn f<T: Copy>(x: T) -> T { return x; } fn g<T>(x: T) -> T { return f::<T>(move x); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "compbound": {
+    "source": "fn f<T: Copy>(x: T) -> T { return x; } fn g(x: &u8) -> &u8 { return f::<&u8>(x); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "conditional": {
+    "source": "fn f(x: u8) -> u8 { const y = if true { 0 } else { x }; return y; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "copy": {
+    "source": "fn id<T: Copy>(x: T) -> T { return x; } fn f(x: &mut u8) -> &mut u8 { return id::<&mut u8>(x); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "copybox": {
+    "source": "struct P(u8); fn id<T: Copy>(x: T) -> T { return x; } fn f(x: P) -> P { return id::<P>(x); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "copyresult": {
+    "source": "fn id<T: Copy>(x: T) -> T { return x; } fn f(x: Result<u8,bool>) -> Result<u8,bool> { return id::<Result<u8,bool>>(move x); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "dup": {
+    "source": "enum E { A { x: u8 }, } fn f(e: E) -> u8 { return match e { E.A { x, x } => x, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "duparm": {
+    "source": "enum E { A, B, } fn f(x: E) -> i32 { return match x { E.A => 0, E.A => 1, E.B => 2, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "dupbind": {
+    "source": "fn f() -> bool { const x = 1; const x = false; return x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "dupconst": {
+    "source": "const A: i32 = 1; const A: bool = false;\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "dupimpl": {
+    "source": "interface I { fn f(x: &Self) -> i32; } impl I for u8 { fn f(x: &Self) -> i32 { return 0; } } impl I for u8 { fn f(x: &Self) -> i32 { return 0; } } \nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "dupint": {
+    "source": "fn f(x: u8) -> i32 { return match x { 1 => 0, 1 => 1, _ => 2, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "dupparam": {
+    "source": "fn f(x: i32, x: bool) -> bool { return x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "dupstruct": {
+    "source": "struct P { x: u8, } struct P { y: i32, }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "duptype": {
+    "source": "struct P<T,T>(T);\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "dupvariant": {
+    "source": "enum E { A, A, }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "explicitrecord": {
+    "source": "struct P<T> { x: T, } fn f() -> P<u8> { return P::<u8> { x: 1 }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "extra": {
+    "source": "enum E { A { x: u8 }, } fn f(e: E) -> u8 { return match e { E.A { x, y } => x, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "extrarecord": {
+    "source": "struct P { x: u8, } fn f() -> P { return P { x: 1, y: 2 }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "fields": {
+    "source": "struct P { x: i32, x: bool, }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "fit": {
+    "source": "fn f() -> u8 { return 255; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "float": {
+    "source": "fn f() -> f64 { return 1.0; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "fnarity": {
+    "source": "fn f(x: u8) -> u8 { return x; } fn g() -> u8 { return f(); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "foreignbad": {
+    "source": "extern C fn f(x: &u8) -> u8;\nfn main() -> i32 { return 0; }\n",
+    "accepted": false,
+    "deferred": [
+      "f"
+    ]
+  },
+  "foreigncall": {
+    "source": "extern C fn f(x: u8) -> u8; fn g() -> u8 { return f(1); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false,
+    "deferred": [
+      "f",
+      "g"
+    ]
+  },
+  "foreignstruct": {
+    "source": "struct P { x: i32, } extern C fn f(x: P) -> P;\nfn main() -> i32 { return 0; }\n",
+    "accepted": false,
+    "deferred": [
+      "f"
+    ]
+  },
+  "genericenum": {
+    "source": "enum E<T> { A(T), B, } fn f() -> E<u8> { return E.A(1); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "genericenumexp": {
+    "source": "enum E<T> { A(T), B, } fn f() -> E<u8> { return E.A::<u8>(1); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "genericmethod": {
+    "source": "struct S(u8); impl S { fn id<T: Copy>(x: T) -> T { return x; } } fn g() -> u8 { return S.id(3); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "genericrecord": {
+    "source": "struct R<T> { x: T, } fn f(x: u8) -> R<u8> { return R { x }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "genericunused": {
+    "source": "fn f<T: Missing>() -> i32 { return 0; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "goodarm": {
+    "source": "enum E { A, B, } fn f(x: E) -> i32 { return match x { E.A => 1, E.B => { 2 }, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "goodguard": {
+    "source": "enum E { A, B, } fn f(x: E) -> i32 { return match x { E.A if false => 1, E.A => 3, E.B => 2, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "goodinterface": {
+    "source": "interface I { fn f(x: &Self) -> i32; } impl I for u8 { fn f(x: &Self) -> i32 { return 1; } } fn g(x: &u8) -> i32 { return I.f::<u8>(x); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "goodpat": {
+    "source": "enum E { A { x: u8 }, } fn f(e: E) -> u8 { return match e { E.A { x } => x, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "goodrecord": {
+    "source": "struct P { x: u8, } fn f() -> P { return P { x: 1 }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "goodtuple": {
+    "source": "fn f(x: u8) -> (u8,u8) { return (x,0); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "impl": {
+    "source": "impl Missing for u8 { fn f() -> u8 { return 1; } }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "letarray": {
+    "source": "fn f() -> [u8; 2] { return [1, 2]; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "main": {
+    "source": "fn main() -> bool { return false; }\n",
+    "accepted": false
+  },
+  "max": {
+    "source": "fn f() -> u128 { return 340282366920938463463374607431768211455; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "missingimpl": {
+    "source": "interface I { fn f(x: &Self) -> i32; } impl I for u8 {}\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "multimain": {
+    "source": "fn main(x: u8) -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "multiple": {
+    "source": "fn f() -> bool { return 1; } fn g() -> i32 { return false; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "neg": {
+    "source": "fn f() -> i8 { return -128; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "negative": {
+    "source": "fn f() -> i8 { return - 128; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "negparens": {
+    "source": "fn f() -> i8 { return -(128); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "negunary": {
+    "source": "fn f(x: u8) -> u8 { return -x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "negwrong": {
+    "source": "fn f() -> u8 { return -1; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "nocopy": {
+    "source": "fn id<T>(x: T) -> T { return x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "odd": {
+    "source": "fn f() -> u7 { return 127; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "option": {
+    "source": "fn f() -> Option<u8> { return Option.None; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "optionbad": {
+    "source": "fn f() -> Option<u8> { return Option.Some(false); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "options": {
+    "source": "fn f(x: Option<u8>) -> u8 { return match x { Option.Some(v) => v, Option.None => { 1 }, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "paren": {
+    "source": "fn f(x: u8) -> bool { return (1) == x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "rec": {
+    "source": "struct N { n: Option<N>, }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "rec2": {
+    "source": "struct N { n: E, } enum E { A(N), B, }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "recc": {
+    "source": "struct Id(usize); struct N { n: Option<Id>, }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "recgen": {
+    "source": "struct Box<T>(T); struct N { n: Box<N>, }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "recordgen": {
+    "source": "struct P<T> { x: T, } fn f() -> P<u8> { return P { x: 1 }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "recouter": {
+    "source": "struct Box<T>(T); struct N { x: Box<Box<u8>>, }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "recunused": {
+    "source": "struct N<T> { n: N<T>, }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "shadow": {
+    "source": "fn foo() -> i32 { return 1; } fn g() -> i32 { const foo = true; return foo(); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "shift": {
+    "source": "fn f(x: u8, n: i32) -> u8 { return x << n; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "shiftassign": {
+    "source": "fn f(n: i32) -> u8 { var x: u8 = 1; x <<= n; return x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "shiftbad": {
+    "source": "fn f(x: bool) -> bool { return x << 1; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "sig": {
+    "source": "fn f(x: u8) -> u8 { return x; } fn g() -> u8 { return f(false); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "spec": {
+    "source": "fn id<T: Copy>(x: T) -> T { return x; } fn g() -> u8 { return id::<u8>(3); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "special": {
+    "source": "fn id<T: Copy>(x: T) -> T { return x; } fn g() -> bool { const a = id::<u8>(1); return id::<bool>(true); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "specwrong": {
+    "source": "fn id<T: Copy>(x: T) -> T { return x; } fn g() -> u8 { return id::<i32>(3); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "tail": {
+    "source": "fn f() -> i32 { 0 }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "text": {
+    "source": "fn f(x: Text<u8>) -> i32 { return 0; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "try": {
+    "source": "fn f(x: Result<u8,u8>) -> Result<u8,bool> { const y = try x; return Result.Ok(y); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "tuple": {
+    "source": "fn f(x: (u8, u8)) -> u8 { return x.18446744073709551615; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "tuplebig": {
+    "source": "fn f(x: (u8, u8)) -> u8 { return x.2; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "tupleok": {
+    "source": "fn f(x: (u8, u8)) -> u8 { return x.0; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "typemiss": {
+    "source": "fn f(x: Missing) -> i32 { return 0; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "unit": {
+    "source": "enum E { A, B, } fn f() -> E { return E.A(); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "unk": {
+    "source": "fn f() -> i32 { return x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "unknownreturn": {
+    "source": "fn f() -> i32 { return foo(); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "untyped": {
+    "source": "fn f() -> i32 { const x = 2147483648; return 0; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "width": {
+    "source": "fn f() -> u8 { return 256; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "widthcontext": {
+    "source": "fn f(x: u8) -> u8 { return (1) + x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "wild": {
+    "source": "fn f(x: u8) -> i32 { return match x { _ => 0, 1 => 1, }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "wrongfield": {
+    "source": "struct P<T> { x: T, } fn f(x: P<u8>) -> bool { return x.x; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "wrongrecord": {
+    "source": "struct P { x: u8, } fn f() -> P { return P { x: true }; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "wrongsig": {
+    "source": "interface I { fn f(x: &Self) -> i32; } impl I for u8 { fn f(x: &Self) -> bool { return true; } } fn g(x: &u8) -> bool { return I.f::<u8>(x); }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "wrongstatement": {
+    "source": "fn f(x: u8) -> u8 { const y = if x == 0 { x } else { 2 }; return y; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "local-arity": {
+    "source": "fn f(x:i32) -> i32 { return x; } fn main() -> i32 { return f(1,2); }",
+    "accepted": false
+  },
+  "local-badcond": {
+    "source": "fn main() -> i32 { if 42 { return 3; } return 4; }",
+    "accepted": false
+  },
+  "local-branch": {
+    "source": "fn f(b: bool) -> i32 { if b { return 1; } } fn main() -> i32 { return f(false); }",
+    "accepted": false
+  },
+  "local-immutable": {
+    "source": "fn main() -> i32 { const x: i32 = 1; x = 2; return x; }",
+    "accepted": false
+  },
+  "local-missing": {
+    "source": "fn main() -> i32 { const x: i32 = 4; }",
+    "accepted": false
+  },
+  "local-record": {
+    "source": "struct A { x: i32, y: i32 } fn main() -> i32 { return A { x: 1 }.x; }",
+    "accepted": false
+  },
+  "local-shadow": {
+    "source": "fn main() -> i32 { const x: i32 = 1; const x: i32 = 2; return x; }",
+    "accepted": false
+  },
+  "local-unknown": {
+    "source": "fn main() -> i32 { return missing; }",
+    "accepted": false
+  },
+  "local-wrong": {
+    "source": "fn main() -> i32 { return 1 + true; }",
+    "accepted": false
+  },
+  "parameter-assignment": {
+    "source": "fn change(value: i32) -> i32 { value = 1; return value; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "specialize-bound": {
+    "source": "interface I { fn f(x: &Self) -> i32; } impl I for u8 { fn f(x: &Self) -> i32 { return 1; } } fn g<T: I>(x: &T) -> i32 { return T.f(x); } fn h(x: &u8) -> i32 { return g::<u8>(x); } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "foreign-export": {
+    "source": "export C fn exported(x: i32) -> i32 { return x; }\nfn main() -> i32 { return exported(3); }\n",
+    "accepted": true,
+    "deferred": [
+      "exported",
+      "main"
+    ]
+  },
+  "missing-eq": {
+    "source": "enum E { A, B }\nfn main() -> i32 {\n    if E.A == E.B { return 1; }\n    return 0;\n}\n",
+    "accepted": false
+  },
+  "derived-eq": {
+    "source": "derive(Eq) enum E { A, B }\nfn main() -> i32 {\n    if E.A == E.B { return 1; }\n    return 0;\n}\n",
+    "accepted": true
+  },
+  "float-wide": {
+    "source": "fn f() -> f64 { return 1e309; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "float-f32": {
+    "source": "fn f() -> f32 { return 1e39; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "float-low": {
+    "source": "fn f() -> f32 { return 1e-400; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "malformed": {
+    "source": "fn f() -> u32 { return 1__00; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  }
+}

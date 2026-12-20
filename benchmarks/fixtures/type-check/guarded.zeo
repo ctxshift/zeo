@@ -1,0 +1,15 @@
+enum Decision {
+    Yes,
+    No,
+}
+
+fn choose(input: Decision) -> i32 {
+    return match input {
+        Decision.Yes if true => 1,
+        Decision.No => 0,
+    };
+}
+
+fn main() -> i32 {
+    return choose(Decision.Yes);
+}

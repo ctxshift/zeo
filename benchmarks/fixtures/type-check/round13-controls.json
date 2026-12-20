@@ -1,0 +1,398 @@
+{
+  "integer-type-redeclaration": {
+    "source": "struct u8(bool);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "boolean-type-redeclaration": {
+    "source": "enum bool{X}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "empty-enum": {
+    "source": "enum A{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "void-parameter": {
+    "source": "fn f(x:void)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mutable-borrow-annotated-shared": {
+    "source": "fn main()->i32{var a:u8=0;const y:&u8=&mut a;return 0;}\n",
+    "accepted": false
+  },
+  "mutable-borrow-argument-shared": {
+    "source": "fn g(a:&u8)->void{}fn main()->i32{var a:u8=0;g(&mut a);return 0;}\n",
+    "accepted": false
+  },
+  "mutable-borrow-binding-shared": {
+    "source": "fn main()->i32{const x:i8=0;var n:u8=1;const y:&u8=&mut n;*y=3;return 0;}\n",
+    "accepted": false
+  },
+  "mutable-slice-index": {
+    "source": "fn main()->i32{var n=b\"a\";n[0]=0;return 0;}\n",
+    "accepted": false
+  },
+  "mutable-byte-string-index": {
+    "source": "fn main()->i32{var n=b\"a\";n[0]+=1;return 0;}\n",
+    "accepted": false
+  },
+  "compound-discard": {
+    "source": "fn main()->i32{_ += 1;return 0;}\n",
+    "accepted": false
+  },
+  "compound-discard-suggestion": {
+    "source": "fn main()->i32{const x:i8=0;_ <<= 2;return 0;}\n",
+    "accepted": false
+  },
+  "option-inferred-void": {
+    "source": "fn main()->i32{const y=Option.Some(());return 0;}\n",
+    "accepted": false
+  },
+  "array-inferred-never": {
+    "source": "fn main()->i32{const y=[if true{return 0;}else{return 0;}];return 0;}\n",
+    "accepted": false
+  },
+  "repeat-inferred-never": {
+    "source": "fn main()->i32{const y=[if true{return 0;}else{return 0;};1];return 0;}\n",
+    "accepted": false
+  },
+  "option-inferred-never": {
+    "source": "fn main()->i32{const y=Option.Some(if true{return 0;}else{return 0;});return 0;}\n",
+    "accepted": false
+  },
+  "tuple-inferred-never": {
+    "source": "fn main()->i32{const y=(if true{return 0;}else{return 0;},1);return 0;}\n",
+    "accepted": false
+  },
+  "array-diverging-last": {
+    "source": "fn main()->i32{const y:[i32;2]=[1,if true{return 0;}else{return 0;}];return 0;}\n",
+    "accepted": true
+  },
+  "inferred-array-diverging-last": {
+    "source": "fn main()->i32{const y=[1,if true{return 0;}else{return 0;}];const z:[i32;2]=y;return 0;}\n",
+    "accepted": true
+  },
+  "array-diverging-middle": {
+    "source": "fn main()->i32{const y=[1,if true{return 0;}else{return 0;},2];return 0;}\n",
+    "accepted": true
+  },
+  "array-diverging-first-with-context": {
+    "source": "fn main()->i32{const y:[u8;2]=[if true{return 0;}else{return 0;},1];return 0;}\n",
+    "accepted": true
+  },
+  "unqualified-option-pattern": {
+    "source": "fn f(v:Option<u8>)->u8{return match v{Some(x)=>x,None=>0,};}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "unqualified-option-statement-pattern": {
+    "source": "fn f(v:Option<u8>)->u8{return match v{Some(x)=>x,_=>0,};}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "unqualified-result-pattern": {
+    "source": "fn f(v:Result<u8,u8>)->u8{return match v{Ok(x)=>x,Err(y)=>y,};}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "guarded-duplicate-integer-pattern": {
+    "source": "fn f(x:u8)->u8{return match x{1 if false=>0,1=>1,_=>2,};}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "guarded-duplicate-canonical-integer-pattern": {
+    "source": "fn f(x:u8)->u8{return match x{1 if false=>0,0x1=>1,_=>2,};}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "partial-variant-pattern": {
+    "source": "enum E{V{a:u8,b:bool},}fn f(e:E)->u8{return match e{E.V{a}=>a,};}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "renamed-partial-variant-pattern": {
+    "source": "enum E{V{a:u8,b:bool},}fn f(e:E)->u8{return match e{E.V{}=>1,};}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "empty-variant-pattern": {
+    "source": "enum A{V{a:u8,b:u8}}fn f(x:A)->u8{return match x{A.V{a:q}=>q,};}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "spaced-variant-pattern": {
+    "source": "enum E{A}fn f(e:E)->u8{return match e{E . A=>1,};}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "commented-variant-pattern": {
+    "source": "enum E{A}fn f(e:E)->u8{return match e{E/*x*/.A=>1,};}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "commented-option-pattern": {
+    "source": "fn f(v:Option<u8>)->u8{return match v{Option . Some(x)=>x,Option.None=>0,};}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "discard-variant-match": {
+    "source": "enum E{A,B}fn f(e:E)->u8{match e{E.A=>1,E.B=>false,}return 0;}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "discard-integer-match": {
+    "source": "fn f(e:u8)->u8{match e{0=>1,_=>false,}return 0;}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "discard-variant-match-void": {
+    "source": "enum E{A,B}fn f(e:E)->u8{match e{E.A=>1,E.B=>{},} return 0;}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "discard-integer-match-void": {
+    "source": "fn f(e:u8)->u8{match e{0=>1,_=>{},} return 0;}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "nested-return-integer-hint": {
+    "source": "fn f()->u8{return 1+2*3;}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "nested-argument-integer-hint": {
+    "source": "fn f(x:u8)->u8{return x;}fn g()->u8{return f(1+2*3);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "nested-integer-hint-from-other-operand": {
+    "source": "fn f(x:u8)->bool{return 1+2==x;}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "comparison-uses-other-width": {
+    "source": "fn f(x:u8)->i64{return 1+2147483648*3;}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "unsigned-negative-zero": {
+    "source": "fn f()->u8{return -0;}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "unsigned-negative-hex-zero": {
+    "source": "fn f()->u8{return -0x0;}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "signed-literal-comment": {
+    "source": "fn f()->i8{return - /*gap*/ 1;}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "signed-literal-newline": {
+    "source": "fn f(x:u8)->i8{return -\n1;}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "signed-pattern-comment": {
+    "source": "fn f(x:i8)->u8{return match x{- /*gap*/ 1=>0,_=>2,};}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "unknown-field-on-place": {
+    "source": "struct P{a:u8}fn f(p:P)->u8{return p.x;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "unknown-field-on-temporary": {
+    "source": "struct P{a:u8,b:bool,}fn main()->i32{const a:u8=1;const b=true;const y=P{a:1,b:true}.c;return 0;}\n",
+    "accepted": false
+  },
+  "named-struct-positional": {
+    "source": "struct P{a:u8}fn f()->P{return P(1);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "tuple-struct-brace": {
+    "source": "struct P(u8);fn f()->P{return P{a:1};}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "variant-missing-payload": {
+    "source": "enum E{A,B(u8),C{a:u8,b:bool},}fn f(x:u8)->E{return E.B;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "named-variant-positional": {
+    "source": "enum E{A,B(u8),C{a:u8,b:bool},}fn f(x:u8)->E{return E.C(1,true);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "unit-variant-brace": {
+    "source": "enum E{A,B(u8),C{a:u8,b:bool},}fn f(x:u8)->E{return E.A{};}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "unknown-variant": {
+    "source": "enum E{A,B(u8),C{a:u8,b:bool},}fn f(x:u8)->E{return E.Missing;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "unit-builtin-payload": {
+    "source": "fn f()->Result<void,u8>{return Result.Ok(());}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "builtin-payload-arity": {
+    "source": "fn f()->Option<u8>{return Option.Some();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "option-none-no-context": {
+    "source": "fn main()->i32{const x:i8=0;const y=Option.None();return 0;}\n",
+    "accepted": false
+  },
+  "result-ok-no-context": {
+    "source": "fn main()->i32{const x:i8=0;const y=Result.Ok(2);return 0;}\n",
+    "accepted": false
+  },
+  "equality-operand-context": {
+    "source": "fn f(x:u8)->bool{return x==true;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "logical-operand-context": {
+    "source": "fn f(x:u8)->bool{return x&&true;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "annotated-assignment-context": {
+    "source": "fn main()->i32{var a:u8=1; a=true;return 0;}\n",
+    "accepted": false
+  },
+  "inferred-assignment-context": {
+    "source": "fn main()->i32{var a=[0,1]; a[1]=true;return 0;}\n",
+    "accepted": false
+  },
+  "try-without-sum-result": {
+    "source": "fn f(v:Option<u8>)->u8{return try v;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "match-scope-suggestion": {
+    "source": "enum E{A,B(u8),C{a:u8,b:bool},}fn f(e:E)->u8{return match e{E.B(x)=>x,_=>x,};}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "bare-function-suggestion": {
+    "source": "fn g(v:u8)->u8{return v;}fn f(x:u8)->u8{return g;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "derived-record-eq-fails": {
+    "source": "struct P(u8);derive(Eq) struct B<T>(T);fn g<T:Eq>()->i32{return 0;}fn main()->i32{return g::<B<P>>();}\n",
+    "accepted": false
+  },
+  "derived-record-eq-passes": {
+    "source": "struct P(u8);derive(Eq) struct B<T>(T);fn g<T:Eq>()->i32{return 0;}fn main()->i32{return g::<B<u8>>();}\n",
+    "accepted": true
+  },
+  "derived-option-eq-fails": {
+    "source": "struct P(u8);derive(Eq) struct B<T>(T);fn g<T:Eq>()->i32{return 0;}fn main()->i32{return g::<Option<B<P>>>();}\n",
+    "accepted": false
+  },
+  "derived-enum-eq-fails": {
+    "source": "struct P(u8);derive(Eq) enum E<T>{A(T)}fn g<T:Eq>()->i32{return 0;}fn main()->i32{return g::<E<P>>();}\n",
+    "accepted": false
+  },
+  "qualified-derived-eq-fails": {
+    "source": "struct P(u8);derive(Eq) struct B<T>(T);fn f(x:&B<P>,y:&B<P>)->bool{return Eq.eq::<B<P>>(x,y);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "qualified-derived-eq-passes": {
+    "source": "struct P(u8);derive(Eq) struct B<T>(T);fn f(x:&B<u8>,y:&B<u8>)->bool{return Eq.eq::<B<u8>>(x,y);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "qualified-eq-without-expansion": {
+    "source": "fn main()->i32{const x:i32=1;if Eq.eq::<i32>(&x,&x){return 0;}return 1;}\n",
+    "accepted": false
+  },
+  "qualified-eq-generic-function": {
+    "source": "fn g<T:Eq>()->i32{return 0;}fn main()->i32{const x:i32=1;if Eq.eq::<i32>(&x,&x){return 0;}return 1;}\n",
+    "accepted": true
+  },
+  "qualified-eq-generic-struct": {
+    "source": "struct S<T>(T);fn main()->i32{const x:i32=1;if Eq.eq::<i32>(&x,&x){return 0;}return 1;}\n",
+    "accepted": true
+  },
+  "nominal-shape-argument-order": {
+    "source": "struct N(u8);struct D<U,V>(U,V);fn f(x:D<N<u8>,N<u8>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "nominal-lifetime-argument-order": {
+    "source": "struct N(u8);struct D<U,V>(U,V);fn f(x:D<N<'static>,N<'static>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "nominal-single-lifetime-failure": {
+    "source": "struct N(u8);struct D<U,V>(U,V);fn f(x:D<N<'static>,N>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "derived-eq-receiver": {
+    "source": "derive(Eq) struct P(u8);fn f(x:&P,y:&P)->bool{return x.eq(y);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "qualified-eq-late-bound-failure": {
+    "source": "struct P(u8);fn a<T:Eq>(p:&P)->bool{const x:i32=true;return Eq.eq::<P>(p,p);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "qualified-eq-earlier-type-failure": {
+    "source": "struct P(u8);fn a<T:Eq>(p:&u8)->bool{const x:i32=true;return Eq.eq::<u8>(p,p);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "qualified-eq-bound-failure": {
+    "source": "struct P(u8);fn a<T:Eq>(p:&P)->bool{return Eq.eq::<P>(p,p);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "qualified-eq-concrete-call": {
+    "source": "struct P(u8);fn a<T:Eq>(p:&u8)->bool{return Eq.eq::<u8>(p,p);}fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "qualified-eq-late-unknown-type": {
+    "source": "struct P(u8);fn a<T:Eq>(p:&Missing)->bool{const x:i32=true;return Eq.eq::<Missing>(p,p);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "qualified-eq-unknown-type": {
+    "source": "struct P(u8);fn a<T:Eq>(p:&Missing)->bool{return Eq.eq::<Missing>(p,p);}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "manual-eq-availability-deferred": {
+    "source": "struct P(u8);impl Eq for P{fn eq(left:&Self,right:&Self)->bool{return true;}}fn g<T:Eq>()->i32{return 0;}fn main()->i32{return g::<P>();}\n",
+    "accepted": true,
+    "unsupported_declarations": {
+      "Implementation": "impl Eq",
+      "Function": "fn main"
+    }
+  },
+  "layout-before-function-body": {
+    "source": "fn a() -> u8 { return false; }\nstruct A { a: A, }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "diagnostic-batch-limit": {
+    "source": "fn f0() -> u8 { return false; }\nfn f1() -> u8 { return false; }\nfn f2() -> u8 { return false; }\nfn f3() -> u8 { return false; }\nfn f4() -> u8 { return false; }\nfn f5() -> u8 { return false; }\nfn f6() -> u8 { return false; }\nfn f7() -> u8 { return false; }\nfn f8() -> u8 { return false; }\nfn f9() -> u8 { return false; }\nfn f10() -> u8 { return false; }\nfn f11() -> u8 { return false; }\nfn f12() -> u8 { return false; }\nfn f13() -> u8 { return false; }\nfn f14() -> u8 { return false; }\nfn f15() -> u8 { return false; }\nfn f16() -> u8 { return false; }\nfn f17() -> u8 { return false; }\nfn f18() -> u8 { return false; }\nfn f19() -> u8 { return false; }\nfn f20() -> u8 { return false; }\nfn f21() -> u8 { return false; }\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "local-read-suggestion": {
+    "source": "fn main() -> i32 { const count = 1; return coun; }\n",
+    "accepted": false
+  },
+  "writable-place-suggestion": {
+    "source": "fn main() -> i32 { var count = 1; coun = 2; return count; }",
+    "accepted": false
+  },
+  "wide-display-width": {
+    "source": "fn main() -> i32 { const s = \"界\"; _ = s; return false; }",
+    "accepted": false
+  },
+  "combining-display-width": {
+    "source": "fn main() -> i32 { const s = \"é\"; _ = s; return false; }",
+    "accepted": false
+  },
+  "emoji-tab-stop": {
+    "source": "fn main() -> i32 {\r\n\tconst s = \"é🙂\";\t_ = s; return false;\r\n}\r\n",
+    "accepted": false
+  },
+  "adjacent-tab-stops": {
+    "source": "fn main() -> i32 {\treturn false; }",
+    "accepted": false
+  },
+  "declared-signature-before-body": {
+    "source": "fn f() -> u8 { return false; }\nfn g(x: void) {}\nfn main() -> i32 { return 0; }\n",
+    "accepted": false
+  },
+  "mutable-array-index": {
+    "source": "fn main() -> i32 { var v = [1]; v[0] = 42; return v[0]; }\n",
+    "accepted": true
+  },
+  "grouped-qualifier-trivia": {
+    "source": "derive(Eq) struct P(u8);\nfn main() -> i32 { const a = P(1); _ = (Eq.eq)::<P>(&a, &a); return 0; }\n",
+    "accepted": true
+  },
+  "signed-literal-float-marker-in-comment": {
+    "source": "fn f() -> i8 { return - /* e. */ 7; } fn main() -> i32 { return 0; }\n",
+    "accepted": true
+  },
+  "integer-literal-compared-with-boolean": {
+    "source": "fn main() -> i32 { _ = 1 == true; return 0; }\n",
+    "accepted": false
+  },
+  "variant-pattern-extra-component": {
+    "source": "enum E { A, B, } fn main() -> i32 { const a = E.A; return match a { E.A.x => 1, E.B => 0, }; }\n",
+    "accepted": false
+  },
+  "option-pattern-extra-component": {
+    "source": "fn f(o: Option<u8>) -> u8 { return match o { Option.Some.extra(x) => x, Option.None => 0, }; } fn main() -> i32 { return 0; }\n",
+    "accepted": false
+  }
+}

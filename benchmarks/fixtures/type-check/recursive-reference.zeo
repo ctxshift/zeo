@@ -1,0 +1,7 @@
+struct Link<'a> {
+    next: &'a Link<'a>,
+}
+
+fn main() -> i32 {
+    return 0;
+}

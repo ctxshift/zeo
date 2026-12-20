@@ -1,0 +1,822 @@
+{
+  "reduce-0": {
+    "source": "struct B<U>(U);fn g<T>(x:B<Result<B<void>>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "reduce-1": {
+    "source": "struct B<U>(U);fn g<T>(x:B<Option<B<void>,T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "reduce-10": {
+    "source": "struct B<U>(U);fn g<T>(x:B<B<Missing>,T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "reduce-11": {
+    "source": "struct B<U>(U);fn g<T>(x:B<B<T>,T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "reduce-12": {
+    "source": "struct B<U>(U);fn g<T>(x:B<(B<void>,B<T,T>)>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "reduce-13": {
+    "source": "struct B<U>(U);fn g<T>(x:B<[B<void>;0]>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "reduce-14": {
+    "source": "struct B<U>(U);fn g<T>(x:B<Result<B<T>,B<void>>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "reduce-15": {
+    "source": "struct B<U>(U);fn g<T>(x:B<B<[void;0]>,T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "reduce-16": {
+    "source": "struct B<U>(U);fn g<T>(x:B<B<T>,B<void>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "reduce-17": {
+    "source": "struct B<U>(U);fn g<T>(x:B<B<void>,B<T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "reduce-2": {
+    "source": "struct B<U>(U);fn g<T>(x:B<Result<T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "reduce-3": {
+    "source": "struct B<U>(U);fn g<T>(x:B<B<void>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "reduce-4": {
+    "source": "struct B<U>(U);fn g<T>(x:B<B<B<void>,T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "reduce-5": {
+    "source": "struct B<U>(U);fn g<T>(x:B<Missing<B<void>>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "reduce-6": {
+    "source": "struct B<U>(U);fn g<T>(x:B<Result<B<void>,u8>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "reduce-7": {
+    "source": "struct B<U>(U);fn g<T>(x:B<B<T,T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "reduce-8": {
+    "source": "struct B<U>(U);fn g<T>(x:B<Option<B<void>>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "reduce-9": {
+    "source": "struct B<U>(U);fn g<T>(x:B<B<void>,T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-a0": {
+    "source": "struct B<U,V>(U,V);struct A<T>(B<void,Result<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-a1": {
+    "source": "struct B<U,V>(U,V);struct A<T>(B<T,Result<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-a10": {
+    "source": "struct B<U,V>(U,V);struct D<T>(T);struct A<T>(B<void,Result<D<void>>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-a11": {
+    "source": "struct B<U,V>(U,V);struct D<T>(T);struct A<T>(B<void,Option<D<void>,T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-a12": {
+    "source": "struct B<U,V>(U,V);struct A<T>(B<void,Result<u8,u8>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-a13": {
+    "source": "struct B<U,V>(U,V);struct A<T>(B<void,Option<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-a2": {
+    "source": "struct B<U,V>(U,V);struct A<T>(B<void,T>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-a3": {
+    "source": "struct B<U,V>(U,V);struct A<T>(B<T,T>);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "mini-a4": {
+    "source": "struct B<U,V>(U,V);struct A<T>(B<void,Option<T,T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-a5": {
+    "source": "struct B<U,V>(U,V);struct A<T>(B<T,Option<T,T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-a6": {
+    "source": "struct B<U,V>(U,V);struct A<T>(B<void,Missing<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-a7": {
+    "source": "struct B<U,V>(U,V);struct A<T>(B<void,Missing>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-a8": {
+    "source": "struct B<U,V>(U,V);struct A<T>(B<void,[void;0]>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-a9": {
+    "source": "struct B<U,V>(U,V);struct D<T>(T);struct A<T>(B<void,D<void>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-body0": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>()->i32{const x:i32=true;return T.f();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-body1": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>()->i32{return T.f();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-body10": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>()->i32{const x:u8=300;return T.f();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-body11": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>()->i32{const x:i32=true;return T.I.f();}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f"
+      ],
+      "interfaces": [
+        "I"
+      ]
+    }
+  },
+  "mini-body12": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>()->i32{const x:bool=1;return 1;}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f"
+      ],
+      "interfaces": [
+        "I"
+      ]
+    }
+  },
+  "mini-body13": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>()->i32{return T.I.f();}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f"
+      ],
+      "interfaces": [
+        "I"
+      ]
+    }
+  },
+  "mini-body2": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>()->i32{const x:i32=true;return 0;}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f"
+      ],
+      "interfaces": [
+        "I"
+      ]
+    }
+  },
+  "mini-body3": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>()->i32{const x=bad();return T.f();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-body4": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>()->i32{const x=bad();return 0;}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f"
+      ],
+      "interfaces": [
+        "I"
+      ]
+    }
+  },
+  "mini-body5": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>()->i32{const x:i32=true;const y:Missing=0;return 0;}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f"
+      ],
+      "interfaces": [
+        "I"
+      ]
+    }
+  },
+  "mini-body6": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>()->i32{const x:Missing=0;return 0;}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f"
+      ],
+      "interfaces": [
+        "I"
+      ]
+    }
+  },
+  "mini-body7": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>()->i32{const x=T.f();return x;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-body8": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>()->i32{const x:bool=0;return T.I.f();}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f"
+      ],
+      "interfaces": [
+        "I"
+      ]
+    }
+  },
+  "mini-body9": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>()->i32{return 1+T.f();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-g0": {
+    "source": "struct B<U,V>(U,V);fn g<T>(x:B<void,Result<T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-g1": {
+    "source": "struct B<U,V>(U,V);fn g<T>(x:B<T,Result<T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-g10": {
+    "source": "struct B<U,V>(U,V);struct D<T>(T);fn g<T>(x:B<void,Result<D<void>>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-g11": {
+    "source": "struct B<U,V>(U,V);struct D<T>(T);fn g<T>(x:B<void,Option<D<void>,T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-g12": {
+    "source": "struct B<U,V>(U,V);fn g<T>(x:B<void,Result<u8,u8>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-g13": {
+    "source": "struct B<U,V>(U,V);fn g<T>(x:B<void,Option<T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-g2": {
+    "source": "struct B<U,V>(U,V);fn g<T>(x:B<void,T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-g3": {
+    "source": "struct B<U,V>(U,V);fn g<T>(x:B<T,T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "ownership_only": true
+  },
+  "mini-g4": {
+    "source": "struct B<U,V>(U,V);fn g<T>(x:B<void,Option<T,T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-g5": {
+    "source": "struct B<U,V>(U,V);fn g<T>(x:B<T,Option<T,T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-g6": {
+    "source": "struct B<U,V>(U,V);fn g<T>(x:B<void,Missing<T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-g7": {
+    "source": "struct B<U,V>(U,V);fn g<T>(x:B<void,Missing>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-g8": {
+    "source": "struct B<U,V>(U,V);fn g<T>(x:B<void,[void;0]>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-g9": {
+    "source": "struct B<U,V>(U,V);struct D<T>(T);fn g<T>(x:B<void,D<void>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-mix0": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>(x:Absent)->void{}struct S<T:I+I,U:I+I>(U);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "f",
+        "f",
+        null
+      ],
+      "interfaces": [
+        "I",
+        "I",
+        "I",
+        null
+      ]
+    }
+  },
+  "mini-mix1": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>(x:Absent)->void{}struct S<T:I+I>(T);enum E<T:I+I>{X(T)}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "f",
+        "f",
+        null
+      ],
+      "interfaces": [
+        "I",
+        "I",
+        "I",
+        null
+      ]
+    }
+  },
+  "mini-mix2": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>(x:Absent)->void{}fn b<T:I+I>()->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        null,
+        "f"
+      ],
+      "interfaces": [
+        "I",
+        null,
+        "I"
+      ]
+    }
+  },
+  "mini-mix3": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>(x:Absent)->void{}fn b<T:I+I>()->i32{return T.f();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-mix4": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>(x:Absent)->void{}fn b<T:Missing>()->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "mini-mix5": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>(x:Absent)->void{}fn b<T>(x:Missing)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        null,
+        null
+      ],
+      "interfaces": [
+        "I",
+        null,
+        null
+      ]
+    }
+  },
+  "mini-mix6": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>(x:Absent)->void{}fn b<T>(x:Missing,y:Other)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        null,
+        null
+      ],
+      "interfaces": [
+        "I",
+        null,
+        null
+      ]
+    }
+  },
+  "mini-pre0": {
+    "source": "// abc\r\nstruct S<T:Eq+Eq+Ord+Ord>(T);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "eq",
+        "cmp"
+      ],
+      "interfaces": [
+        "Eq",
+        "Ord"
+      ]
+    }
+  },
+  "mini-pre1": {
+    "source": "  struct S<T:Eq+Eq+Ord+Ord>(T);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "eq",
+        "cmp"
+      ],
+      "interfaces": [
+        "Eq",
+        "Ord"
+      ]
+    }
+  },
+  "mini-pre2": {
+    "source": "/* alpha */struct S<T:Eq+Eq+Ord+Ord>(T);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "eq",
+        "cmp"
+      ],
+      "interfaces": [
+        "Eq",
+        "Ord"
+      ]
+    }
+  },
+  "mini-pre3": {
+    "source": "// ?\nstruct S<T:Eq+Eq+Ord+Ord>(T);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "eq",
+        "cmp"
+      ],
+      "interfaces": [
+        "Eq",
+        "Ord"
+      ]
+    }
+  },
+  "mini-pre4": {
+    "source": "\r\n\tstruct S<T:Eq+Eq+Ord+Ord>(T);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "eq",
+        "cmp"
+      ],
+      "interfaces": [
+        "Eq",
+        "Ord"
+      ]
+    }
+  },
+  "mini-pre5": {
+    "source": "// ?\r\n\tstruct S<T:Eq+Eq+Ord+Ord>(T);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "eq",
+        "cmp"
+      ],
+      "interfaces": [
+        "Eq",
+        "Ord"
+      ]
+    }
+  },
+  "mini-pre6": {
+    "source": "/*x*/\r\nstruct S<T:Eq+Eq+Ord+Ord>(T);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "eq",
+        "cmp"
+      ],
+      "interfaces": [
+        "Eq",
+        "Ord"
+      ]
+    }
+  },
+  "near-both0": {
+    "source": "interface I{fn f()->i32;}struct A<T:I+I>(T);fn g<T>(x:Missing)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        null
+      ],
+      "interfaces": [
+        "I",
+        null
+      ]
+    }
+  },
+  "near-both18": {
+    "source": "interface I{fn f()->i32;}struct A<T:I+I>(T);fn g<T:I+I>(x:Missing)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "f",
+        null
+      ],
+      "interfaces": [
+        "I",
+        "I",
+        null
+      ]
+    }
+  },
+  "near-both19": {
+    "source": "interface I{fn f()->i32;}struct A<T:I+I>(T);fn g<T:Eq+Eq>()->void{}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "eq"
+      ],
+      "interfaces": [
+        "I",
+        "Eq"
+      ]
+    }
+  },
+  "near-both2": {
+    "source": "interface I{fn f()->i32;}struct A<T:I+I>(T);fn g<T>()->i32{return true;}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f"
+      ],
+      "interfaces": [
+        "I"
+      ]
+    }
+  },
+  "near-both6": {
+    "source": "interface I{fn f()->i32;}struct A<T:I+I>(T);fn g<T:I+I>()->i32{return T.f();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "near-both7": {
+    "source": "interface I{fn f()->i32;}struct A<T:I+I>(T);fn g<T:I+I>()->i32{return true;}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "f"
+      ],
+      "interfaces": [
+        "I",
+        "I"
+      ]
+    }
+  },
+  "near-fn17": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(T);fn g<T>(x:B<T,D<void>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "near-fn20": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(T);fn g<T>(x:B<u8,Option<Missing>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "near-fn3": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(T);fn g<T>(x:B<void,Option<T,T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "near-fn4": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(T);fn g<T>(x:B<void,Result<T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "near-fn9": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(T);fn g<T>(x:B<Missing,D<void>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "near-mixed0": {
+    "source": "interface I{fn f()->i32;}interface J{fn g()->u8;fn h()->i32;}fn foo<P:J+J>()->void{}enum D<T:I+J+J+Eq+I+Eq+J,U:J+I+I+J>{A(u8)}struct A<T:I+I>(T);fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f",
+        "g",
+        "h",
+        "f",
+        "eq",
+        "g",
+        "h",
+        "f",
+        "g",
+        "h",
+        "g",
+        "h"
+      ],
+      "interfaces": [
+        "I",
+        "J",
+        "J",
+        "I",
+        "Eq",
+        "J",
+        "J",
+        "I",
+        "J",
+        "J",
+        "J",
+        "J"
+      ]
+    }
+  },
+  "near-mixed2": {
+    "source": "interface I{fn f()->i32;}interface J{fn g()->u8;fn h()->i32;}fn foo<P:J+J>()->void{}enum D<T:I+I+J+Missing+J>{A(u8)}struct A<T:I+I>(T);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "near-mixed5": {
+    "source": "interface I{fn f()->i32;}interface J{fn g()->u8;fn h()->i32;}fn foo<P:J+J>()->void{}enum D<T:I+J+J+I,U:Missing>{A(u8)}struct A<T:I+I>(T);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "near-struct17": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(T);struct A<T>(B<T,D<void>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "near-struct20": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(T);struct A<T>(B<u8,Option<Missing>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "near-struct3": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(T);struct A<T>(B<void,Option<T,T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "near-struct4": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(T);struct A<T>(B<void,Result<T>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "near-struct6": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(T);struct A<T>(B<void,[D<void>;0]>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "near-struct9": {
+    "source": "struct B<U:Copy,V>(U,V);struct D<T>(T);struct A<T>(B<Missing,D<void>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "after-mismatch-no-repeat": {
+    "source": "interface I{fn f()->i32;}interface J{fn f()->i32;}fn a<T:I+J>()->i32{const x:i32=true;return T.f();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "annotation-before-ambiguity": {
+    "source": "interface I{fn f()->i32;}struct B<T>(T);fn a<T:I+I>()->i32{const x:B<void> = bad();return T.f();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "bare-later": {
+    "source": "struct B<T>(T);struct D<U,V>(U,V);struct A<T>(D<B<void>,B>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "comptime-active": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>()->i32{comptime if true {return T.f();}return 0;}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "comptime-unused": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>()->i32{comptime if false {return T.f();}return 0;}fn main()->i32{return 0;}\n",
+    "accepted": false,
+    "duplicate_bound": {
+      "methods": [
+        "f"
+      ],
+      "interfaces": [
+        "I"
+      ]
+    }
+  },
+  "forward-invalid": {
+    "source": "struct A<T>(B<B<void>,T>);struct B<U>(U);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "forward-valid": {
+    "source": "struct A<T>(B<B<T>>);struct B<U>(U);fn main()->i32{return 0;}\n",
+    "accepted": true
+  },
+  "generic-bound-specialized": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>()->i32{const x:i32=true;return T.f::<u8>();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "grouped-call": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>()->i32{const x:i32=true;return (T.f)();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "grouped-qualifier": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>()->i32{const x:i32=true;return (T).f();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "latter-bound-before-layout": {
+    "source": "struct B<T>(T);struct D<U,V>(U,V);struct A<T>(D<[void;0],B<void>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "malformed-builtin-layout": {
+    "source": "struct B<T>(T);fn g<T>(x:Result<Option<void>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "missing-explicit-static": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>()->i32{const x:i32=true;return I.f::<T>();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "multiple-ambiguous": {
+    "source": "interface I{fn f()->i32;fn g()->i32;} fn a<T:I+I>()->i32{const x:i32=true;return T.g()+T.f();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "nested-argument-call": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>()->i32{const x:i32=true;return unknown(T.f());}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "outer-arity-after-malformed-builtin": {
+    "source": "struct B<T>(T);fn a<T>(x:B<Result<T>,T>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "outer-void-before-bare": {
+    "source": "struct B<T>(T);struct D<U,V>(U,V);struct A<T>(D<void,B>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "raw-builtin": {
+    "source": "struct B<T>(T);fn g<T>(x:Result<B<void>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "root-template-bare-arity": {
+    "source": "struct B<T>(T);struct A<T>(B);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signature-before-rewrite-error": {
+    "source": "interface I{fn f()->i32;}struct B<T>(T);fn a<T:I+I>(x:Missing,y:B<void>)->i32{return T.f();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "signature-error-then-bound-call": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>(x:Missing)->i32{return T.f();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "unknown-local-before-ambiguity": {
+    "source": "interface I{fn f()->i32;}fn a<T:I+I>()->i32{const x:Missing=0;return T.f();}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "unused-ref-layout": {
+    "source": "struct B<U>(u8);struct A<T>(B<&B<B<void>>>);fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "slice-after-void": {
+    "source": "struct B<T>(T);struct D<U,V>(U,V);fn f<'a,T>(x:D<void,Slice<T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "slice-inner-bound": {
+    "source": "struct B<T>(T);struct D<U,V>(U,V);fn f<'a,T>(x:Slice<B<void>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "text-after-void": {
+    "source": "struct B<T>(T);struct D<U,V>(U,V);fn f<'a,T>(x:D<void,Text<T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "text-inner-bound": {
+    "source": "struct B<T>(T);struct D<U,V>(U,V);fn f<'a,T>(x:Text<B<void>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "text-too-many-lifetimes": {
+    "source": "struct B<T>(T);struct D<U,V>(U,V);fn f<'a,T>(x:Text<'a,'a>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "text-valid-inner": {
+    "source": "struct B<T>(T);struct D<U,V>(U,V);fn f<'a,T>(x:Text<B<T>>)->void{}fn main()->i32{return 0;}\n",
+    "accepted": false
+  },
+  "direct-slice-arity": {
+    "source": "fn f<T>(x:Slice<T,T>)->void{}fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "direct-slice-concrete": {
+    "source": "fn f(x:Slice<u8>)->void{}fn main()->i32{return 0;}\r\n",
+    "accepted": true,
+    "unsupported_declarations": {
+      "Function": "fn f("
+    }
+  },
+  "direct-slice": {
+    "source": "fn f<T>(x:Slice<T>)->void{}fn main()->i32{return 0;}\r\n",
+    "accepted": true,
+    "unsupported_declarations": {
+      "Function": "fn f<T>"
+    }
+  },
+  "nested-invalid-text": {
+    "source": "struct D<U,V>(U,V);fn f<T>(x:D<u8,Text<T>>)->void{}fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "nested-slice": {
+    "source": "struct D<U,V>(U,V);struct A<T>(D<u8,Slice<T>>);fn main()->i32{return 0;}\r\n",
+    "accepted": true,
+    "unsupported_declarations": {
+      "Struct": "struct A"
+    }
+  },
+  "order-invalid-text": {
+    "source": "struct D<U,V>(U,V);struct A<T>(D<Text<T>,void>);fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "ordinary-invalid-text": {
+    "source": "struct D<U,V>(U,V);fn f(x:D<u8,Text<u8>>)->void{}fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  },
+  "own-invalid-text": {
+    "source": "struct A<T>(Text<T>);fn main()->i32{return 0;}\r\n",
+    "accepted": false
+  }
+}

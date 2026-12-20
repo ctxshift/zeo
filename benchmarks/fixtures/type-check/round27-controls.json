@@ -1,0 +1,107 @@
+{
+  "argument": {
+    "accepted": true,
+    "source": "fn f(x:SliceMut)->u8{return x[0];}fn g(x:SliceMut)->u8{return f(move x);}fn main()->i32{return 0;}\n"
+  },
+  "autoderef-write": {
+    "accepted": true,
+    "source": "fn write(x:&mut SliceMut,i:usize)->usize{x[i]=b'x';return i;}fn main()->i32{return 0;}\n"
+  },
+  "bare": {
+    "accepted": true,
+    "source": "fn f(x:SliceMut)->void{}fn main()->i32{return 0;}\n"
+  },
+  "explicit-shared-ref": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "cannot mutate through a shared reference"
+    },
+    "source": "fn f(x:&SliceMut)->void{(*x)[0]=0;}fn main()->i32{return 0;}\n"
+  },
+  "lifetime": {
+    "accepted": true,
+    "source": "fn f<'a>(x:SliceMut<'a>,i:usize)->u8{x[i]=b'x';return x[i];}fn main()->i32{return 0;}\n"
+  },
+  "move": {
+    "accepted": true,
+    "source": "fn f(x:SliceMut)->void{var w=move x;w[0]=1;}fn main()->i32{return 0;}\n"
+  },
+  "move-return": {
+    "accepted": true,
+    "source": "fn f(x:SliceMut)->SliceMut{return move x;}fn main()->i32{return 0;}\n"
+  },
+  "read": {
+    "accepted": true,
+    "source": "fn read(x:SliceMut,i:usize)->u8{return x[i];}fn main()->i32{return 0;}\n"
+  },
+  "ref-argument": {
+    "accepted": true,
+    "source": "fn f(x:&mut SliceMut)->u8{(*x)[0]=1;return (*x)[0];} fn g(x:SliceMut)->u8{var y=move x;return f(&mut y);}fn main()->i32{return 0;}\n"
+  },
+  "ref-write": {
+    "accepted": true,
+    "source": "fn write(x:&mut SliceMut,i:usize)->usize{(*x)[i]=b'x';return i;}fn main()->i32{return 0;}\n"
+  },
+  "shadowed": {
+    "accepted": true,
+    "source": "struct SliceMut(u8); fn f(x:SliceMut)->u8{return x.0;}fn main()->i32{return 0;}\n"
+  },
+  "shared": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "cannot mutate through a shared reference"
+    },
+    "source": "fn f(x:Slice)->void{x[0]=0;}fn main()->i32{return 0;}\n"
+  },
+  "shared-ref": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0302",
+      "count": 1,
+      "message": "cannot mutate through a shared reference"
+    },
+    "source": "fn f(x:&SliceMut)->void{x[0]=0;}fn main()->i32{return 0;}\n"
+  },
+  "typed": {
+    "accepted": true,
+    "source": "fn f(x:SliceMut<u16>)->void{}fn main()->i32{return 0;}\n",
+    "unsupported_declarations": {
+      "Function": "fn f("
+    }
+  },
+  "write": {
+    "accepted": true,
+    "source": "fn write(x:SliceMut)->void{x[0]=b'x';}fn main()->i32{return 0;}\n"
+  },
+  "wrong": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0301",
+      "count": 1,
+      "message": "expected u8, found bool"
+    },
+    "source": "fn f(x:SliceMut)->void{x[0]=true;}fn main()->i32{return 0;}\n"
+  },
+  "wrong-argument": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0301",
+      "count": 1,
+      "message": "expected SliceMut, found Slice"
+    },
+    "source": "fn f(x:SliceMut)->u8{return x[0];}fn g(x:Slice)->u8{return f(x);}fn main()->i32{return 0;}\n"
+  },
+  "wrong-ref": {
+    "accepted": false,
+    "semantic_diagnostic": {
+      "code": "E0301",
+      "count": 1,
+      "message": "expected u8, found bool"
+    },
+    "source": "fn f(x:&mut SliceMut)->void{(*x)[0]=true;}fn main()->i32{return 0;}\n"
+  }
+}
