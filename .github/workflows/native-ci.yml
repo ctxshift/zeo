@@ -102,6 +102,29 @@ jobs:
           "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
 
+      - name: Build the native compiler
+        shell: bash
+        run: |
+          rustc -vV | grep '^host: ${{ matrix.rust_arch }}-'
+          cargo build --locked --bin zeo
+
+      - name: Qualify the compiler workload (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: python3 scripts/verify-compiler-prerequisites.py --zeo target/debug/zeo --out target/compiler-prerequisites
+
+      - name: Qualify the compiler workload (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\scripts\with-msvc.ps1 python scripts/verify-compiler-prerequisites.py --zeo target/debug/zeo.exe --out target/compiler-prerequisites
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          name: compiler-prerequisites-${{ matrix.host }}
+          path: target/compiler-prerequisites/evidence/
+          if-no-files-found: error
+
       - name: Prepare the pinned LZ4 editor fixture
         shell: pwsh
         run: ./examples/lz4-inspector/prepare.ps1
@@ -109,8 +132,6 @@ jobs:
       - name: Install and validate pinned WASI tools
         shell: bash
         run: |
-          rustc -vV | grep '^host: ${{ matrix.rust_arch }}-'
-          cargo build --locked --bin zeo
           target/debug/zeo setup wasm
           target/debug/zeo doctor wasm
           python=python3

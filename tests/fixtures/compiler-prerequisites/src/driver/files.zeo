@@ -1,0 +1,128 @@
+use core;
+use core.string_builder as builder;
+use expression;
+use std.file;
+
+const SOURCE_DIR: Text = "source files";
+
+const SOURCE_NAME: Text = "module.zeo";
+
+const SOURCE_PATH: Text = "source files/module.zeo";
+
+const OUTPUT_DIR: Text = "output";
+
+const STAGING_PATH: Text = "output/module.tmp";
+
+const OUTPUT_PATH: Text = "output/module.c";
+// Bound the miniature grammar's input and maximum recursion depth.
+const SOURCE_CAPACITY: usize = 128;
+
+// One scratch slot fits the fixture's directory entries. Longer names fail enumeration.
+const ENTRY_CAPACITY: usize = 128;
+
+fn source_present() -> Result<void, Text<'static>> {
+    var dir = match file.open_directory(SOURCE_DIR) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Result.Err("source directory"),
+    };
+    defer file.close_directory(move dir);
+    var name_bytes: [u8; ENTRY_CAPACITY] = [0; ENTRY_CAPACITY];
+    var arena = core.arena.init(&mut name_bytes);
+    defer core.arena.end(move arena);
+    var region = core.arena.begin(&mut arena);
+    defer core.region.end(move region);
+    var buffer = match core.region.allocate(&region, ENTRY_CAPACITY, 0) {
+        Result.Ok(bytes) => move bytes,
+        Result.Err(_) => return Result.Err("directory entry storage"),
+    };
+    while true {
+        match file.next_entry_slice(&mut dir, &mut buffer) {
+            Result.Ok(entry) => match entry {
+                Option.Some(name) => {
+                    if core.text.compare(name, SOURCE_NAME) == 0 {
+                        return Result.Ok();
+                    }
+                },
+                Option.None => break,
+            },
+            Result.Err(_) => return Result.Err("directory read"),
+        }
+    }
+    return Result.Err("source file missing");
+}
+
+fn write_stage(text: Text) -> Result<void, file.FileError> {
+    var output = try file.open(STAGING_PATH, file.Mode.Write);
+    defer {
+        _ = file.close(move output);
+    }
+    try file.write_all(&mut output, core.text.bytes(text));
+    return file.flush(&mut output);
+}
+
+fn compile(heap: &HeapAllocator, exe: Text) -> Result<void, Text<'static>> {
+    match file.create_directory(OUTPUT_DIR) {
+        Result.Ok => {
+        },
+        Result.Err(_) => return Result.Err("output directory"),
+    }
+    errdefer {
+        _ = file.remove_directory(OUTPUT_DIR);
+    }
+    try source_present();
+    var source = match file.read_whole(SOURCE_PATH, heap, SOURCE_CAPACITY) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Result.Err("source read"),
+    };
+    defer file.release_contents(move source);
+    const text = match core.text.validate(file.contents_view(&source)) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err("invalid source UTF-8"),
+    };
+    const value = match expression.fold(text, heap) {
+        Result.Ok(number) => number,
+        Result.Err(error) => match error {
+            expression.Error.Syntax => return Result.Err("invalid expression"),
+            expression.Error.IntegerRange => return Result.Err("integer out of range"),
+            expression.Error.UnknownSymbol => return Result.Err("unknown symbol"),
+            expression.Error.Storage => return Result.Err("expression storage"),
+        },
+    };
+    var output = match builder.heap(heap, STREAM_CAPACITY) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Result.Err("output storage"),
+    };
+    defer builder.release(move output);
+    match builder.append(&mut output, "int folded(void) { return ") {
+        Result.Ok => {
+        },
+        Result.Err(_) => return Result.Err("emit prefix"),
+    }
+    match builder.append_i32(&mut output, value) {
+        Result.Ok => {
+        },
+        Result.Err(_) => return Result.Err("emit value"),
+    }
+    match builder.append(&mut output, "; }\n") {
+        Result.Ok => {
+        },
+        Result.Err(_) => return Result.Err("emit suffix"),
+    }
+    const emitted = match builder.view(&output) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err("output text"),
+    };
+    errdefer {
+        _ = file.remove_file(STAGING_PATH);
+    }
+    match write_stage(emitted) {
+        Result.Ok => {
+        },
+        Result.Err(_) => return Result.Err("stage write"),
+    }
+    try assemble(exe, emitted);
+    match file.rename(STAGING_PATH, OUTPUT_PATH) {
+        Result.Ok => return Result.Ok(),
+        Result.Err(_) => return Result.Err("publish output"),
+    }
+}

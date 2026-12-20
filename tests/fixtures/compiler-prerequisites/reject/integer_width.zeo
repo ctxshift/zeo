@@ -1,0 +1,6 @@
+const FIELD: u24 = 0x100_0000;
+
+fn main() -> i32 {
+    _ = FIELD;
+    return 0;
+}

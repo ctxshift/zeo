@@ -1,0 +1,26 @@
+use core;
+use core.testing;
+
+// Exercise widths useful for source bytes, encoded fields, offsets, and literals.
+test "integer encodings and folding" {
+    const opcode: u8 = 0xa5;
+    const operand: u16 = 0x1234;
+    const packed = (core.num.assert_exact(u24, opcode) << 16) | core.num.assert_exact(u24, operand);
+    try testing.expect(packed == 0xa5_1234);
+    try testing.expect(core.num.truncate(u8, packed >> 16) == opcode);
+    try testing.expect(core.num.truncate(u16, packed) == operand);
+
+    const delta: i16 = -17;
+    const signed = core.num.assert_exact(i64, delta);
+    try testing.expect(signed / 5 == -3);
+    try testing.expect(signed % 5 == -2);
+    try testing.expect(signed >> 2 == -5);
+
+    const high: u64 = 0xffff_ffff_ffff_ffff;
+    const wide = (core.num.assert_exact(u128, high) << 64) | 1;
+    try testing.expect(wide >> 64 == core.num.assert_exact(u128, high));
+    try testing.expect(core.num.wrapping_add(high, 1) == 0);
+    try testing.expect(core.num.saturating_add(high, 1) == high);
+    try testing.expect(!core.num.is_ok(core.num.checked_add(high, 1)));
+    try testing.expect(!core.num.is_ok(core.num.exact(u16, packed)));
+}

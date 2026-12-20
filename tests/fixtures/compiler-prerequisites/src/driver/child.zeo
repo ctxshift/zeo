@@ -1,0 +1,134 @@
+use core;
+use core.bytes;
+use std.console;
+use std.process;
+
+fn worker() -> Result<i32, Text<'static>> {
+    var input: [u8; STREAM_CAPACITY] = [0; STREAM_CAPACITY];
+    var storage = core.mem.fixed(&mut input);
+    defer core.mem.end(move storage);
+    var buffer = core.mem.allocate_or_panic(&mut storage, STREAM_CAPACITY, 0);
+    defer core.mem.release(move buffer);
+    const read = match console.read_line(core.mem.slice_mut(&mut buffer)) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err("worker stdin"),
+    };
+    if read.end != console.LineEnd.Newline {
+        return Result.Err("worker input line");
+    }
+    const contents = core.mem.subslice(core.mem.slice(&buffer), 0, read.count);
+    const text = match core.text.validate(contents) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err("worker UTF-8"),
+    };
+    match console.print(text) {
+        Result.Ok => {
+        },
+        Result.Err(_) => return Result.Err("worker stdout"),
+    }
+    match console.eprint(WORKER_DIAGNOSTIC) {
+        Result.Ok => return Result.Ok(WORKER_STATUS),
+        Result.Err(_) => return Result.Err("worker stderr"),
+    }
+}
+
+fn send(writer: process.ChildWriter, source: Slice) -> Result<void, Text<'static>> {
+    var pipe = move writer;
+    defer {
+        _ = process.ChildWriter.close(move pipe);
+    }
+    const length = core.mem.len(source);
+    var offset: usize = 0;
+    while offset < length {
+        const rest = core.mem.subslice(source, offset, length - offset);
+        match pipe.write_some(rest) {
+            Result.Ok(count) => {
+                if count == 0 {
+                    return Result.Err("no progress writing child stdin");
+                }
+                offset += count;
+            },
+            Result.Err(_) => return Result.Err("child stdin write"),
+        }
+    }
+    return Result.Ok();
+}
+
+fn receive(reader: process.ChildReader, expected: Text) -> Result<void, Text<'static>> {
+    var pipe = move reader;
+    defer {
+        _ = process.ChildReader.close(move pipe);
+    }
+    var output: [u8; STREAM_CAPACITY] = [0; STREAM_CAPACITY];
+    var storage = core.mem.fixed(&mut output);
+    defer core.mem.end(move storage);
+    var buffer = core.mem.allocate_or_panic(&mut storage, STREAM_CAPACITY, 0);
+    defer core.mem.release(move buffer);
+    var offset: usize = 0;
+    while offset < STREAM_CAPACITY {
+        const tail = core.mem.subslice_mut(core.mem.slice_mut(&mut buffer), offset, STREAM_CAPACITY - offset);
+        const read = match pipe.read_some(move tail) {
+            Result.Ok(value) => value,
+            Result.Err(_) => return Result.Err("child pipe read"),
+        };
+        if read.eof {
+            const received = core.mem.subslice(core.mem.slice(&buffer), 0, offset);
+            if bytes.compare(received, core.text.bytes(expected)) != 0 {
+                return Result.Err("unexpected child stream bytes");
+            }
+            return Result.Ok();
+        }
+        offset += read.count;
+    }
+    return Result.Err("child stream exceeds probe capacity");
+}
+
+fn assemble(exe: Text, emitted: Text) -> Result<void, Text<'static>> {
+    var command = match process.Command.new(exe) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Result.Err("child command"),
+    };
+    defer process.Command.close(move command);
+    match command.arg(WORKER_ARG) {
+        Result.Ok => {
+        },
+        Result.Err(_) => return Result.Err("child argument"),
+    }
+    const streams = process.ChildStdio {
+        stdin: process.Stdio.Piped,
+        stdout: process.Stdio.Piped,
+        stderr: process.Stdio.Piped,
+    };
+    var child = match command.spawn(streams) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Result.Err("child spawn"),
+    };
+    defer {
+        _ = process.Child.close(move child);
+    }
+    match child.take_stdin() {
+        Option.Some(writer) => try send(move writer, core.text.bytes(emitted)),
+        Option.None => return Result.Err("missing child stdin"),
+    }
+    // The worker returns one bounded line per stream, well below pipe capacity.
+    match child.take_stdout() {
+        Option.Some(reader) => try receive(move reader, emitted),
+        Option.None => return Result.Err("missing child stdout"),
+    }
+    match child.take_stderr() {
+        Option.Some(reader) => try receive(move reader, WORKER_DIAGNOSTIC),
+        Option.None => return Result.Err("missing child stderr"),
+    }
+    match child.wait() {
+        Result.Ok(status) => match status {
+            process.ExitStatus.Exited(code) => {
+                if code == core.num.assert_exact(i64, WORKER_STATUS) {
+                    return Result.Ok();
+                }
+                return Result.Err("unexpected child exit code");
+            },
+            process.ExitStatus.Signalled(_) => return Result.Err("child signalled"),
+        },
+        Result.Err(_) => return Result.Err("child wait"),
+    }
+}

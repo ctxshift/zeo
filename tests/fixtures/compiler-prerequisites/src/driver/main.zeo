@@ -1,0 +1,100 @@
+use core;
+use std;
+use std.console;
+use std.process;
+
+const WORKER_ARG: Text = "assembler worker";
+
+const DRIVER_ARG: Text = "compile module";
+
+const MISSING_ASSEMBLER_ARG: Text = "missing assembler";
+
+const MISSING_ASSEMBLER: Text = "source files/absent assembler";
+
+const ENV_NAME: Text = "ZEO_PROBE_PROFILE";
+
+const MISSING_ENV_NAME: Text = "ZEO_PROBE_MISSING";
+
+// A distinct nonzero exit verifies that the driver reads the worker's status.
+const WORKER_STATUS: i32 = 17;
+
+const WORKER_DIAGNOSTIC: Text = "assembler: input accepted\n";
+
+// Each pipe must fit one generated function or diagnostic plus room to detect EOF.
+const STREAM_CAPACITY: usize = 128;
+
+fn run(heap: &HeapAllocator) -> Result<i32, Text<'static>> {
+    // Reserve 4 KiB for the executable path. Longer arguments fail the probe.
+    const PATH_CAPACITY: usize = 4096;
+    var buffer = match core.mem.allocate_heap(heap, PATH_CAPACITY, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Result.Err("argument storage"),
+    };
+    defer core.mem.release(move buffer);
+    match process.argument_count() {
+        Result.Ok(count) => {
+            if count != 2 {
+                return Result.Err("argument count");
+            }
+        },
+        _ => return Result.Err("argument count"),
+    }
+    {
+        match process.environment(ENV_NAME, &mut buffer) {
+            Result.Ok(entry) => match entry {
+                Option.Some(value) => {
+                    if core.text.compare(value, "checked") != 0 {
+                        return Result.Err("environment value");
+                    }
+                },
+                Option.None => return Result.Err("environment missing"),
+            },
+            _ => return Result.Err("environment missing"),
+        }
+    }
+    match process.environment(MISSING_ENV_NAME, &mut buffer) {
+        Result.Ok(entry) => match entry {
+            Option.None => {
+            },
+            Option.Some(_) => return Result.Err("unexpected environment entry"),
+        },
+        Result.Err(_) => return Result.Err("environment lookup"),
+    }
+    {
+        const arg = match process.argument(1, &mut buffer) {
+            Result.Ok(entry) => match entry {
+                Option.Some(value) => value,
+                Option.None => return Result.Err("missing argument"),
+            },
+            Result.Err(_) => return Result.Err("argument lookup"),
+        };
+        if core.text.compare(arg, WORKER_ARG) == 0 {
+            return worker();
+        }
+        if core.text.compare(arg, MISSING_ASSEMBLER_ARG) == 0 {
+            try compile(heap, MISSING_ASSEMBLER);
+            return Result.Ok(0);
+        }
+        if core.text.compare(arg, DRIVER_ARG) != 0 {
+            return Result.Err("unknown argument");
+        }
+    }
+    const exe = match process.current_exe(&mut buffer) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err("executable path"),
+    };
+    try compile(heap, exe);
+    return Result.Ok(0);
+}
+
+fn main() -> i32 {
+    var heap = core.mem.heap();
+    defer core.mem.end(move heap);
+    return match run(&heap) {
+        Result.Ok(status) => status,
+        Result.Err(message) => {
+            _ = console.eprintln(message);
+            return 1;
+        },
+    };
+}

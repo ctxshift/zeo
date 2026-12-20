@@ -1,0 +1,11 @@
+enum Node { Literal(i32), Name }
+
+fn fold(node: Node) -> i32 {
+    return match node {
+        Node.Literal(value) => value,
+    };
+}
+
+fn main() -> i32 {
+    return fold(Node.Name);
+}

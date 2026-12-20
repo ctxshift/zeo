@@ -1,0 +1,12 @@
+use intrinsic;
+
+fn main() -> i32 {
+    var heap = intrinsic.mem.heap();
+    defer intrinsic.mem.end(move heap);
+    const source = match intrinsic.mem.allocate_heap(&heap, 1, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return 1,
+    };
+    _ = intrinsic.mem.slice(&source);
+    return 0;
+}

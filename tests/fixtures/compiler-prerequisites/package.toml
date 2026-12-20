@@ -1,0 +1,14 @@
+manifest-version = 1
+
+[package]
+name = "compiler-prerequisites"
+version = "0.1.0"
+source-root = "src"
+
+[dependencies]
+core = { registry = "zeo", package = "zeo-core", version = "0.2.7" }
+std = { registry = "zeo", package = "zeo-std", version = "0.2.11" }
+
+[targets.probe]
+kind = "executable"
+root-module = "driver"

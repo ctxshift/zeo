@@ -1,0 +1,39 @@
+use core;
+use core.decimal;
+use core.text as utf8;
+use core.vector as vectors;
+
+// A bounded source contains right-associated additions of signed decimals and names.
+fn parse(source: Text, start: usize, nodes: &mut vectors.Vec<Node>) -> Result<NodeId, Error> {
+    const parts = match utf8.split_once(source, "+") {
+        Result.Ok(parts) => parts,
+        Result.Err(_) => return Result.Err(Error.Syntax),
+    };
+    const atom = parts.0;
+    const bytes = core.text.bytes(atom);
+    if core.mem.len(bytes) == 0 {
+        return Result.Err(Error.Syntax);
+    }
+    const first = bytes[0];
+    const node = if first == b'-' || (first >= b'0' && first <= b'9') {
+        const value = match decimal.parse_i32(atom) {
+            Result.Ok(number) => number,
+            Result.Err(error) => match error {
+                decimal.ParseError.Overflow => return Result.Err(Error.IntegerRange),
+                decimal.ParseError.Underflow => return Result.Err(Error.IntegerRange),
+                _ => return Result.Err(Error.Syntax),
+            },
+        };
+        Node.Literal(value)
+    } else {
+        Node.Name(Span { start: start, length: core.mem.len(bytes) })
+    };
+    const id = try append(&mut *nodes, node);
+    return match parts.1 {
+        Option.None => Result.Ok(id),
+        Option.Some(rest) => {
+            const right = try parse(rest, start + core.mem.len(bytes) + 1, &mut *nodes);
+            return append(&mut *nodes, Node.Add(id, right));
+        },
+    };
+}

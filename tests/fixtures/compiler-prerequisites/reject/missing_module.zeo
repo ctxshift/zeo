@@ -1,0 +1,5 @@
+use absent_compiler_module;
+
+fn main() -> i32 {
+    return 0;
+}

@@ -1,0 +1,86 @@
+use core;
+use core.text as utf8;
+use core.vector as vectors;
+
+pub enum Error {
+    Syntax,
+    IntegerRange,
+    UnknownSymbol,
+    Storage,
+}
+
+pub struct NodeId(pub usize);
+
+struct Span {
+    start: usize,
+    length: usize,
+}
+
+enum Node {
+    Literal(i32),
+    Name(Span),
+    Add(NodeId, NodeId),
+}
+
+fn append(nodes: &mut vectors.Vec<Node>, node: Node) -> Result<NodeId, Error> {
+    const id = NodeId(vectors.len::<Node>(&*nodes));
+    match vectors.push::<Node>(&mut *nodes, node) {
+        Result.Ok => return Result.Ok(id),
+        Result.Err(_) => return Result.Err(Error.Storage),
+    }
+}
+
+fn evaluate(
+    nodes: &vectors.Vec<Node>,
+    id: NodeId,
+    symbols: &HashMap<Text,
+    i32>,
+    source: Slice,
+) -> Result<i32, Error> {
+    return match *vectors.get::<Node>(nodes, id.0) {
+        Node.Literal(value) => Result.Ok(value),
+        Node.Name(span) => {
+            const name = match core.text.validate(core.mem.subslice(source, span.start, span.length)) {
+                Result.Ok(text) => text,
+                Result.Err(_) => return Result.Err(Error.Syntax),
+            };
+            return match core.map.get(symbols, name) {
+                Option.Some(value) => Result.Ok(*value),
+                Option.None => Result.Err(Error.UnknownSymbol),
+            };
+        },
+        Node.Add(left, right) => {
+            const a = try evaluate(nodes, left, symbols, source);
+            const b = try evaluate(nodes, right, symbols, source);
+            const sum = core.num.checked_add(a, b);
+            if !core.num.is_ok(sum) {
+                return Result.Err(Error.IntegerRange);
+            }
+            return Result.Ok(core.num.value_or(sum, 0));
+        },
+    };
+}
+
+pub fn fold(source: Text, heap: &HeapAllocator) -> Result<i32, Error> {
+    const text = match utf8.trim(source) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(Error.Syntax),
+    };
+    var nodes = match vectors.heap::<Node>(heap, 1) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Result.Err(Error.Storage),
+    };
+    defer vectors.release::<Node>(move nodes);
+    var symbols = match core.map.heap(Text, i32, heap, 1) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Result.Err(Error.Storage),
+    };
+    defer core.map.end(move symbols);
+    match core.map.insert(&mut symbols, "café", 7) {
+        Result.Ok(_) => {
+        },
+        Result.Err(_) => return Result.Err(Error.Storage),
+    }
+    const root = try parse(text, 0, &mut nodes);
+    return evaluate(&nodes, root, &symbols, core.text.bytes(text));
+}

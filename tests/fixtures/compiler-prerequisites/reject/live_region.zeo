@@ -1,0 +1,17 @@
+use intrinsic;
+
+fn read_after_reset() -> Result<u8, AllocError> {
+    var backing: [u8; 1] = [0];
+    var arena = intrinsic.arena.init(&mut backing);
+    defer intrinsic.arena.end(move arena);
+    var region = intrinsic.arena.begin(&mut arena);
+    defer intrinsic.region.end(move region);
+    const token = try intrinsic.region.allocate(&region, 1, 0);
+    intrinsic.region.reset(&mut region);
+    return Result.Ok(token[0]);
+}
+
+fn main() -> i32 {
+    _ = read_after_reset();
+    return 0;
+}

@@ -76,6 +76,61 @@ payload SHA-256
 This smoke case exercises package resolution, compilation and console output.
 The compiler prerequisite probes provide the remaining workload coverage.
 
+### Compiler prerequisite qualification
+
+The [locked probe package](../tests/fixtures/compiler-prerequisites/package.toml)
+reads an expression from a source directory, builds an AST and symbol table,
+folds the expression into a C function, and feeds it to a child process. A
+scoped arena provides scratch storage for directory entries. The
+driver checks both child output streams and the exit status before publishing
+the generated file. The runner compares exact output bytes on two inputs and
+checks that input errors and spawn failure clean up the output directory.
+It also checks integer encoding and arithmetic in `zeo test` and compares
+structured rejections across `check`, `emit-c`, and `build`.
+
+From a fresh checkout of the probe revision, run these commands from the
+repository root. Use a new `--out` directory for every qualification. Initial
+hydration requires GitHub access for the Std/Core release assets and tag refs.
+
+```sh
+mise exec -- cargo build --release --locked --bin zeo
+mise run toolchain -- python3 scripts/verify-compiler-prerequisites.py --zeo target/release/zeo --out target/compiler-prerequisites
+```
+
+On Windows, use the native MSVC tools for the host architecture.
+
+```powershell
+mise exec -- cargo build --release --locked --bin zeo
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+mise run toolchain -- python scripts/verify-compiler-prerequisites.py --zeo target/release/zeo.exe --out target/compiler-prerequisites
+```
+
+The runner confirms the release tag commits and archive digests, fetches into
+the copied package's fresh package cache, and checks that the committed
+[`package.lock`](../tests/fixtures/compiler-prerequisites/package.lock) stays
+byte-identical. After hydration, `zeo check`, `zeo test`, and `zeo build` with
+`--locked` can replay from that copy offline. The runner builds the workload
+with the iteration profile, runtime checks on, and the system linker. Preserve the `evidence/`
+directory for the per-host commands, versions, diagnostics, and output receipts.
+Native CI runs the same probe on all five hosts in the matrix and publishes this
+directory per host.
+
+The AST uses typed indices into a growable vector and byte spans into a retained
+UTF-8 buffer. A node with an inline recursive field has no finite layout, and
+vector owner slots reject nodes containing borrowed fields. The
+[rejection sources](../tests/fixtures/compiler-prerequisites/reject/) reproduce
+both restrictions. The workload exercises the index and span representation,
+including recursive evaluation after vector storage has grown. Nested
+`Result` and `Option` payloads are handled with successive `match` expressions.
+
+The hosted filesystem and subprocess paths use Std's packaged libuv asset.
+Std `0.2.11` includes `src/native/build-libuv.py`, which pins libuv `v1.52.1`
+at `1cfa32ff59c076ffb6ed735bbc8c18361558661f`, along with the headers and the
+five archive digests. A generated-C source distribution that uses these APIs
+still needs the libuv source and its build inputs in the offline closure, or
+per-host qualification of a system libuv. The hosted probes exercise the
+published assets.
+
 ## Feature matrix
 
 **Bootstrap** rows must work to compile or exercise the compiler on each
