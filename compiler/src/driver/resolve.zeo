@@ -1,0 +1,131 @@
+use core;
+use diagnostic;
+use resolver;
+
+enum ResolveOption {
+    Target,
+    Cache,
+    Mode,
+}
+
+fn resolve_package(heap: &HeapAllocator, argc: usize, format: diagnostic.Format) -> Exit {
+    if argc < 3 {
+        return error(heap, "expected a package manifest", format);
+    }
+    var manifest_data = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
+        Result.Ok(buffer) => move buffer,
+        Result.Err(_) => return error(heap, "could not allocate manifest argument", format),
+    };
+    defer core.mem.release(move manifest_data);
+    var target_data = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
+        Result.Ok(buffer) => move buffer,
+        Result.Err(_) => return error(heap, "could not allocate target argument", format),
+    };
+    defer core.mem.release(move target_data);
+    var cache_data = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
+        Result.Ok(buffer) => move buffer,
+        Result.Err(_) => return error(heap, "could not allocate cache argument", format),
+    };
+    defer core.mem.release(move cache_data);
+    var scratch = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
+        Result.Ok(buffer) => move buffer,
+        Result.Err(_) => return error(heap, "could not allocate resolver arguments", format),
+    };
+    defer core.mem.release(move scratch);
+    const manifest = match argument(2, &mut manifest_data) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => return error(heap, argument_message(problem), format),
+    };
+    var target_index: Option<usize> = Option.None();
+    var cache_index: Option<usize> = Option.None();
+    var mode = resolver.Mode.Build;
+    var lock = resolver.LockPolicy.IfPresent;
+    var mode_seen = false;
+    var index: usize = 3;
+    while index < argc {
+        const flag = match argument(index, &mut scratch) {
+            Result.Ok(value) => value,
+            Result.Err(problem) => return error(heap, argument_message(problem), format),
+        };
+        if equals(flag, "--locked") {
+            if lock == resolver.LockPolicy.Required {
+                return error(heap, "duplicate resolver lock flag", format);
+            }
+            lock = resolver.LockPolicy.Required;
+            index = index + 1;
+            continue;
+        }
+        if index + 1 == argc {
+            return error(heap, "missing resolver option value", format);
+        }
+        const option = if equals(flag, "--target") {
+            ResolveOption.Target
+        } else if equals(flag, "--package-cache") {
+            ResolveOption.Cache
+        } else if equals(flag, "--mode") {
+            ResolveOption.Mode
+        } else {
+            return error(heap, "unsupported resolver option", format);
+        };
+        match option {
+            ResolveOption.Target => {
+                match target_index {
+                    Option.Some(_) => return error(heap, "duplicate resolver target", format),
+                    Option.None => {
+                    },
+                }
+                target_index = Option.Some(index + 1);
+            },
+            ResolveOption.Cache => {
+                match cache_index {
+                    Option.Some(_) => return error(heap, "duplicate resolver cache", format),
+                    Option.None => {
+                    },
+                }
+                cache_index = Option.Some(index + 1);
+            },
+            ResolveOption.Mode => {
+                if mode_seen {
+                    return error(heap, "duplicate resolver mode", format);
+                }
+                mode_seen = true;
+                const value = match argument(index + 1, &mut scratch) {
+                    Result.Ok(text) => text,
+                    Result.Err(problem) => return error(heap, argument_message(problem), format),
+                };
+                mode = if equals(value, "build") {
+                    resolver.Mode.Build
+                } else if equals(value, "test") {
+                    resolver.Mode.Test
+                } else if equals(value, "law") {
+                    resolver.Mode.Law
+                } else {
+                    return error(heap, "expected resolver mode build, test, or law", format);
+                };
+            },
+        }
+        index = index + 2;
+    }
+    const target = match optional_argument(target_index, &mut target_data) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => return error(heap, argument_message(problem), format),
+    };
+    const cache = match optional_argument(cache_index, &mut cache_data) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => return error(heap, argument_message(problem), format),
+    };
+    return match resolver.resolve(resolver.Request { manifest, target, cache, mode, lock }, heap) {
+        Result.Ok => Exit.Success,
+        Result.Err(problem) => error(heap, problem.message(), format),
+    };
+}
+
+fn optional_argument<'a>(
+    index: Option<usize>,
+    buffer: &'a mut Buffer,
+) -> Result<Text<'a>, ArgumentError> {
+    return match index {
+        Option.Some(value) => argument(value, buffer),
+        Option.None => Result.Ok(""),
+    };
+}

@@ -1,0 +1,744 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use lexer;
+use parser;
+use source;
+
+derive(Eq) enum Visibility {
+    File,
+    Module,
+    Public,
+}
+
+impl Visibility {
+    fn label(self: Self) -> Text<'static> {
+        return match self {
+            Visibility.File => "private",
+            Visibility.Module => "module",
+            Visibility.Public => "public",
+        };
+    }
+}
+
+struct Declaration {
+    file: usize,
+    name: TextId,
+    kind: parser.Kind,
+    visibility: Visibility,
+    form: Form,
+    members: MemberRange,
+}
+
+derive(Eq) enum Form {
+    Named,
+    Tuple,
+    FunctionTemplate,
+}
+
+struct MemberRange {
+    start: usize,
+    end: usize,
+}
+
+struct DeclaredMember {
+    name: TextId,
+    visibility: Visibility,
+}
+
+derive(Eq) enum ReferenceKind {
+    Call,
+    SpecializedCall,
+    Type,
+    Record,
+    Value,
+}
+
+struct Reference {
+    file: usize,
+    path: TextId,
+    written: TextId,
+    initializers: MemberRange,
+    kind: ReferenceKind,
+    start: source.Position,
+    end: source.Position,
+}
+
+struct Binding {
+    reference: Reference,
+    declaration: Declaration,
+}
+
+fn load_source(
+    heap: &HeapAllocator,
+    mode: Mode,
+    discover: Discovery,
+    request: ModuleRequest,
+    member: Source,
+    directory: Text,
+    state: &mut Modules,
+    pool: &mut strings.StringBuilder,
+) -> Result<void, Error> {
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    const path = try build_text::<comptime 3>(&mut scratch,[directory, "/", get(&*pool, member.name)]);
+    var record = member;
+    if mode == Mode.Law {
+        const identity = try source_identity(path);
+        for index in 0..vectors.len::<Source>(&(*state).files) {
+            const previous = *vectors.get::<Source>(&(*state).files, index);
+            match previous.identity {
+                Option.Some(id) => {
+                    if id == identity {
+                        return Result.Err(Error.SourceAlias);
+                    }
+                },
+                Option.None => {
+                },
+            }
+        }
+        record.identity = Option.Some(identity);
+    }
+    var buffer = match source.load(path, heap) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Result.Err(Error.Read),
+    };
+    defer source.release(move buffer);
+    const view = match source.view(&buffer, source.SourceId.new(path)) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(Error.Syntax),
+    };
+    var tree = match parser.parse(view.text(), heap) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Result.Err(Error.Storage),
+    };
+    defer parser.release(move tree);
+    if tree.problem_count() != 0 {
+        return Result.Err(Error.Syntax);
+    }
+    const file = vectors.len::<Source>(&(*state).files);
+    try append::<Source>(&mut (*state).files, record);
+    const proof = request.law || ends(get(&*pool, member.name), b"_law.zeo");
+    const collect = Collect { input: view.text(), file, discover, proof };
+    var index = tree.len() - 1;
+    while index > 0 {
+        const node_index = index - 1;
+        const node = tree.node(node_index);
+        try collect_declaration(heap, collect, &tree, node_index, state, pool);
+        index = node.first;
+    }
+    return Result.Ok();
+}
+
+struct Collect<'a> {
+    input: Text<'a>,
+    file: usize,
+    discover: Discovery,
+    proof: bool,
+}
+
+fn spelling<'a>(text: Text<'a>, span: lexer.Span) -> Text<'a> {
+    return fragment(text, span.start, span.end - span.start);
+}
+
+fn collect_declaration(
+    heap: &HeapAllocator,
+    collect: Collect,
+    tree: &parser.Tree,
+    index: usize,
+    state: &mut Modules,
+    pool: &mut strings.StringBuilder,
+) -> Result<void, Error> {
+    const node = tree.node(index);
+    if collect.proof && node.kind != parser.Kind.Import && node.kind != parser.Kind.Law {
+        return Result.Err(Error.LawSource);
+    }
+    if node.kind == parser.Kind.Import {
+        return collect_import(heap, collect, tree, index, state, pool);
+    }
+    if node.kind == parser.Kind.CImport || node.kind == parser.Kind.CppImport {
+        return Result.Ok();
+    }
+    if node.kind == parser.Kind.Test && (collect.discover != Discovery.Unit && collect.discover != Discovery.Integration) {
+        return Result.Ok();
+    }
+    if node.kind == parser.Kind.Law && collect.discover != Discovery.Law {
+        return Result.Ok();
+    }
+    if node.kind != parser.Kind.Implementation {
+        const declaration = spelling(collect.input, node.span);
+        var scanner = lexer.Scanner.new(declaration);
+        const first = next_token(&mut scanner);
+        const qualifier = spelling(declaration, first.span);
+        const visibility = if same(qualifier, "pub") {
+            Visibility.Public
+        } else if same(qualifier, "private") {
+            Visibility.File
+        } else {
+            Visibility.Module
+        };
+        if node.kind == parser.Kind.Test {
+            const token = next_token(&mut scanner);
+            var decoded = try core.mem.allocate_heap(heap, token.span.end - token.span.start, 0).map_err(storage);
+            defer core.mem.release(move decoded);
+            const count = match lexer.decode(token, core.text.bytes(declaration), &mut decoded) {
+                Result.Ok(value) => value,
+                Result.Err(_) => return Result.Err(Error.Syntax),
+            };
+            const name = core.text.validate(core.mem.subslice(core.mem.slice(&decoded), 0, count)).map_err(text_error);
+            try add_declaration(
+                collect.file,
+                try name,
+                node.kind,
+                visibility,
+                Form.Named,
+                MemberRange { start: 0, end: 0 },
+                collect.discover,
+                state,
+                pool,
+            );
+        } else {
+            const name = direct_name(tree, index);
+            const form = declaration_form(collect.input, tree, index);
+            const members = try collect_members(collect.input, tree, index, form, &mut (*state).members, pool);
+            match name {
+                Option.Some(span) => try add_declaration(
+                    collect.file,
+                    spelling(collect.input, span),
+                    node.kind,
+                    visibility,
+                    form,
+                    members,
+                    collect.discover,
+                    state,
+                    pool,
+                ),
+                Option.None => {
+                },
+            }
+        }
+    }
+    return collect_references(heap, collect, tree, index, state, pool);
+}
+
+fn declaration_form(input: Text, tree: &parser.Tree, index: usize) -> Form {
+    const declaration = tree.node(index);
+    var child = index;
+    while child > declaration.first {
+        const node = tree.node(child - 1);
+        if declaration.kind == parser.Kind.Struct && node.kind == parser.Kind.Fields && core.bytes.starts_with(core.text.bytes(spelling(input, node.span)), b"(") {
+            return Form.Tuple;
+        }
+        if declaration.kind == parser.Kind.Function && node.kind == parser.Kind.Generics {
+            var parameter = child - 1;
+            while parameter > node.first {
+                const item = tree.node(parameter - 1);
+                if item.kind == parser.Kind.TypeParameter || item.kind == parser.Kind.ValueParameter {
+                    return Form.FunctionTemplate;
+                }
+                parameter = item.first;
+            }
+            return Form.Named;
+        }
+        child = node.first;
+    }
+    return Form.Named;
+}
+
+fn next_token(scanner: &mut lexer.Scanner) -> lexer.Token {
+    return match scanner.next() {
+        lexer.Item.Token(token) => token,
+        lexer.Item.Error(problem) => lexer.Token { kind: lexer.Kind.Eof, span: problem.span },
+    };
+}
+
+fn direct_name(tree: &parser.Tree, index: usize) -> Option<lexer.Span> {
+    var child = index;
+    var found: Option<lexer.Span> = Option.None();
+    const start = tree.node(index).first;
+    while child > start {
+        const node = tree.node(child - 1);
+        if node.kind == parser.Kind.Name {
+            found = Option.Some(node.span);
+        }
+        child = node.first;
+    }
+    return found;
+}
+
+fn declaration_space(kind: parser.Kind) -> Text<'static> {
+    return match kind {
+        parser.Kind.Function => "function",
+        parser.Kind.Struct => "type",
+        parser.Kind.Enum => "type",
+        parser.Kind.Interface => "type",
+        parser.Kind.GeneratedRecord => "type",
+        parser.Kind.Constant => "value",
+        parser.Kind.Static => "value",
+        parser.Kind.Schema => "schema",
+        parser.Kind.Law => "law",
+        parser.Kind.Test => "test",
+        _ => "other",
+    };
+}
+
+fn add_declaration(
+    file: usize,
+    text: Text,
+    kind: parser.Kind,
+    visibility: Visibility,
+    form: Form,
+    members: MemberRange,
+    discover: Discovery,
+    state: &mut Modules,
+    pool: &mut strings.StringBuilder,
+) -> Result<void, Error> {
+    const owner = *vectors.get::<Source>(&(*state).files, file);
+    for index in 0..vectors.len::<Declaration>(&(*state).declarations) {
+        const prior = *vectors.get::<Declaration>(&(*state).declarations, index);
+        const prior_file = *vectors.get::<Source>(&(*state).files, prior.file);
+        if !same(get(&*pool, prior.name), text) || !same(declaration_space(prior.kind), declaration_space(kind)) {
+            continue;
+        }
+        if prior_file.module != owner.module || kind == parser.Kind.Law {
+            continue;
+        }
+        if kind == parser.Kind.Test {
+            if prior.file == file || discover == Discovery.Integration {
+                return Result.Err(Error.DuplicateTest);
+            }
+            continue;
+        }
+        if prior.file == file || (prior.visibility != Visibility.File && visibility != Visibility.File) {
+            return Result.Err(Error.Conflict);
+        }
+    }
+    const name = try put(pool, text);
+    return append::<Declaration>(
+        &mut (*state).declarations,
+        Declaration {
+            file,
+            name,
+            kind,
+            visibility,
+            form,
+            members,
+        },
+    );
+}
+
+fn collect_members(
+    input: Text,
+    tree: &parser.Tree,
+    index: usize,
+    form: Form,
+    members: &mut vectors.Vec<DeclaredMember>,
+    pool: &mut strings.StringBuilder,
+) -> Result<MemberRange, Error> {
+    const start = vectors.len::<DeclaredMember>(&*members);
+    const declaration = tree.node(index);
+    var child = index;
+    while child > declaration.first {
+        const item = child - 1;
+        const node = tree.node(item);
+        if declaration.kind == parser.Kind.Enum && node.kind == parser.Kind.Variant {
+            const text = spelling(input, tree.node(first_child(tree, item)).span);
+            const name = try put(pool, text);
+            try append::<DeclaredMember>(&mut *members, DeclaredMember { name, visibility: Visibility.Public });
+        }
+        if declaration.kind == parser.Kind.Struct && node.kind == parser.Kind.Fields {
+            var field = item;
+            while field > node.first {
+                const field_node = tree.node(field - 1);
+                const name = if form == Form.Tuple {
+                    ""
+                } else {
+                    spelling(input, tree.node(first_child(tree, field - 1)).span)
+                };
+                var scanner = lexer.Scanner.new(spelling(input, field_node.span));
+                const qualifier = spelling(spelling(input, field_node.span), next_token(&mut scanner).span);
+                const visibility = if same(qualifier, "pub") {
+                    Visibility.Public
+                } else if same(qualifier, "private") {
+                    Visibility.File
+                } else {
+                    Visibility.Module
+                };
+                const member = DeclaredMember { name: try put(pool, name), visibility };
+                try append::<DeclaredMember>(&mut *members, member);
+                field = field_node.first;
+            }
+        }
+        child = node.first;
+    }
+    return Result.Ok(MemberRange { start, end: vectors.len::<DeclaredMember>(&*members) });
+}
+
+fn constructor_fields(
+    collect: Collect,
+    tree: &parser.Tree,
+    index: usize,
+    initializers: &mut vectors.Vec<TextId>,
+    pool: &mut strings.StringBuilder,
+) -> Result<MemberRange, Error> {
+    const start = vectors.len::<TextId>(&*initializers);
+    const node = tree.node(index);
+    if node.kind == parser.Kind.Record {
+        var child = index;
+        while child > node.first {
+            const item = tree.node(child - 1);
+            if item.kind == parser.Kind.Initializer {
+                const field = tree.node(first_child(tree, child - 1));
+                const name = try put(pool, spelling(collect.input, field.span));
+                try append::<TextId>(&mut *initializers, name);
+            }
+            child = item.first;
+        }
+    }
+    return Result.Ok(MemberRange { start, end: vectors.len::<TextId>(&*initializers) });
+}
+
+fn type_reference(kind: ReferenceKind) -> bool {
+    return kind == ReferenceKind.Type || kind == ReferenceKind.Record;
+}
+
+fn call_reference(kind: ReferenceKind) -> bool {
+    return kind == ReferenceKind.Call || kind == ReferenceKind.SpecializedCall;
+}
+
+fn collect_references(
+    heap: &HeapAllocator,
+    collect: Collect,
+    tree: &parser.Tree,
+    index: usize,
+    state: &mut Modules,
+    pool: &mut strings.StringBuilder,
+) -> Result<void, Error> {
+    var canonical = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move canonical);
+    const view = source.from_text(source.SourceId.new(""), collect.input);
+    for cursor in tree.node(index).first..index {
+        const syntax = tree.node(cursor);
+        const parent = parent_node(tree, cursor, index);
+        const candidate = match reference_head(tree, cursor, parent) {
+            Option.Some(value) => value,
+            Option.None => continue,
+        };
+        const node = tree.node(candidate.node);
+        strings.clear(&mut canonical);
+        const style = try append_node_path(collect.input, tree, candidate.node, &mut canonical);
+        if style == PathStyle.Invalid {
+            continue;
+        }
+        const path = try strings.view(&canonical).map_err(text_error);
+        const dot = separator(path, b'.');
+        if tree.node(parent).kind == parser.Kind.Pattern && dot == length(path) {
+            continue;
+        }
+        const base = fragment(path, 0, dot);
+        if candidate.kind != ReferenceKind.SpecializedCall && shadowed(collect.input, tree, index, cursor, base, candidate.kind) {
+            continue;
+        }
+        const extent = match source.span(view, syntax.span.start, syntax.span.end) {
+            Result.Ok(span) => source.location(span),
+            Result.Err(_) => return Result.Err(Error.Syntax),
+        };
+        const id = try put(pool, path);
+        const written = if style == PathStyle.Grouped {
+            const span = match syntax.callee_span() {
+                Option.Some(callee) => callee,
+                Option.None => node.span,
+            };
+            const text = try core.text.trim(spelling(collect.input, span)).map_err(text_error);
+            try put(pool, text)
+        } else {
+            id
+        };
+        const initializers = try constructor_fields(collect, tree, cursor, &mut (*state).initializers, pool);
+        const reference = Reference {
+            file: collect.file,
+            path: id,
+            written,
+            initializers,
+            kind: candidate.kind,
+            start: extent.start,
+            end: extent.end,
+        };
+        try append::<Reference>(&mut (*state).references, reference);
+    }
+    return Result.Ok();
+}
+
+derive(Eq) enum PathStyle {
+    Invalid,
+    Plain,
+    Grouped,
+}
+
+fn append_node_path(
+    input: Text,
+    tree: &parser.Tree,
+    index: usize,
+    scratch: &mut strings.StringBuilder,
+) -> Result<PathStyle, Error> {
+    const node = tree.node(index);
+    if node.kind == parser.Kind.Specialize {
+        const child = first_child(tree, index);
+        if child == index {
+            return Result.Ok(PathStyle.Invalid);
+        }
+        return append_node_path(input, tree, child, scratch);
+    }
+    if node.kind == parser.Kind.Group {
+        const child = first_child(tree, index);
+        if child == index || try append_node_path(input, tree, child, scratch) == PathStyle.Invalid {
+            return Result.Ok(PathStyle.Invalid);
+        }
+        return Result.Ok(PathStyle.Grouped);
+    }
+    if node.kind == parser.Kind.Member {
+        const receiver = first_child(tree, index);
+        if receiver == index {
+            return Result.Ok(PathStyle.Invalid);
+        }
+        const style = try append_node_path(input, tree, receiver, &mut *scratch);
+        if style == PathStyle.Invalid {
+            return Result.Ok(style);
+        }
+        try strings.append(&mut *scratch, ".").map_err(storage);
+        const last = tree.node(index - 1);
+        if last.kind != parser.Kind.Name || !try append_path_tokens(spelling(input, last.span), scratch) {
+            return Result.Ok(PathStyle.Invalid);
+        }
+        return Result.Ok(style);
+    }
+    if node.kind == parser.Kind.Name && try append_path_tokens(spelling(input, node.span), scratch) {
+        return Result.Ok(PathStyle.Plain);
+    }
+    return Result.Ok(PathStyle.Invalid);
+}
+
+fn append_path_tokens(text: Text, scratch: &mut strings.StringBuilder) -> Result<bool, Error> {
+    var scanner = lexer.Scanner.new(text);
+    var identifier = true;
+    while true {
+        const token = next_token(&mut scanner);
+        if token.kind == lexer.Kind.Eof {
+            break;
+        }
+        const part = spelling(text, token.span);
+        if identifier {
+            if token.kind != lexer.Kind.Identifier && token.kind != lexer.Kind.Keyword {
+                return Result.Ok(false);
+            }
+        } else if !same(part, ".") {
+            return Result.Ok(false);
+        }
+        try strings.append(&mut *scratch, part).map_err(storage);
+        identifier = !identifier;
+    }
+    return Result.Ok(!identifier);
+}
+
+struct Head {
+    node: usize,
+    kind: ReferenceKind,
+}
+
+fn first_child(tree: &parser.Tree, index: usize) -> usize {
+    const first = tree.node(index).first;
+    var child = index;
+    while child != first {
+        const prior = child - 1;
+        child = tree.node(prior).first;
+        if child == first {
+            return prior;
+        }
+    }
+    return index;
+}
+
+fn parent_node(tree: &parser.Tree, child: usize, limit: usize) -> usize {
+    for candidate in child + 1..limit + 1 {
+        if tree.node(candidate).first <= child {
+            return candidate;
+        }
+    }
+    return limit;
+}
+
+fn call_kind(tree: &parser.Tree, head: usize) -> ReferenceKind {
+    var target = head;
+    while tree.node(target).kind == parser.Kind.Group {
+        const child = first_child(tree, target);
+        if child == target {
+            return ReferenceKind.Call;
+        }
+        target = child;
+    }
+    return if tree.node(target).kind == parser.Kind.Specialize {
+        ReferenceKind.SpecializedCall
+    } else {
+        ReferenceKind.Call
+    };
+}
+
+fn reference_head(tree: &parser.Tree, index: usize, parent: usize) -> Option<Head> {
+    const syntax = tree.node(index);
+    const owner = tree.node(parent);
+    const first = first_child(tree, parent) == index;
+    const kind = syntax.kind;
+    if kind == parser.Kind.Call {
+        const node = first_child(tree, index);
+        return Option.Some(Head { node, kind: call_kind(tree, node) });
+    }
+    if kind == parser.Kind.Record {
+        return Option.Some(Head {
+            node: first_child(tree, index),
+            kind: ReferenceKind.Record,
+        });
+    }
+    if kind == parser.Kind.TypeName || kind == parser.Kind.TypeApplied {
+        return Option.Some(Head { node: first_child(tree, index), kind: ReferenceKind.Type });
+    }
+    if owner.kind == parser.Kind.Member || owner.kind == parser.Kind.Group || (first && (owner.kind == parser.Kind.Specialize || owner.kind == parser.Kind.Call || owner.kind == parser.Kind.Record)) {
+        return Option.None();
+    }
+    if kind == parser.Kind.Member || kind == parser.Kind.Name || kind == parser.Kind.Specialize {
+        if owner.kind == parser.Kind.Initializer && first && parent == index + 1 {
+            return Option.Some(Head { node: index, kind: ReferenceKind.Value });
+        }
+        if owner.kind == parser.Kind.PatternField || owner.kind == parser.Kind.TypeName || owner.kind == parser.Kind.TypeApplied || owner.kind == parser.Kind.TypeParameter || owner.kind == parser.Kind.ValueParameter || owner.kind == parser.Kind.LifetimeParameter || (first && (owner.kind == parser.Kind.Local || owner.kind == parser.Kind.Parameter || owner.kind == parser.Kind.For || owner.kind == parser.Kind.Field || owner.kind == parser.Kind.Initializer || owner.kind == parser.Kind.Constant || owner.kind == parser.Kind.Static || owner.kind == parser.Kind.Schema || owner.kind == parser.Kind.GeneratedRecord || owner.kind == parser.Kind.AssociatedConstant || owner.kind == parser.Kind.AssociatedType)) || owner.kind == parser.Kind.Function || owner.kind == parser.Kind.Law || owner.kind == parser.Kind.Test || owner.kind == parser.Kind.Struct || owner.kind == parser.Kind.Enum || owner.kind == parser.Kind.Variant || owner.kind == parser.Kind.Interface {
+            return Option.None();
+        }
+        const use_kind = if owner.kind == parser.Kind.Bound || owner.kind == parser.Kind.Implementation || owner.kind == parser.Kind.TuplePattern || owner.kind == parser.Kind.RecordPattern || owner.kind == parser.Kind.Pattern {
+            ReferenceKind.Type
+        } else {
+            ReferenceKind.Value
+        };
+        if (owner.kind == parser.Kind.TuplePattern || owner.kind == parser.Kind.RecordPattern) && !first {
+            return Option.None();
+        }
+        return Option.Some(Head { node: index, kind: use_kind });
+    }
+    if kind == parser.Kind.Group {
+        return Option.Some(Head { node: index, kind: ReferenceKind.Value });
+    }
+    return Option.None();
+}
+
+fn shadowed(
+    input: Text,
+    tree: &parser.Tree,
+    declaration: usize,
+    reference: usize,
+    name: Text,
+    kind: ReferenceKind,
+) -> bool {
+    var child = reference;
+    for cursor in reference + 1..declaration + 1 {
+        const scope = tree.node(cursor);
+        if scope.first > child {
+            continue;
+        }
+        if scope.kind == parser.Kind.Function || scope.kind == parser.Kind.Struct || scope.kind == parser.Kind.Enum || scope.kind == parser.Kind.Implementation || scope.kind == parser.Kind.Interface || scope.kind == parser.Kind.Block || scope.kind == parser.Kind.Law || scope.kind == parser.Kind.Arm || (scope.kind == parser.Kind.For && tree.node(child).kind == parser.Kind.Block) {
+            var prior = cursor;
+            while prior > scope.first {
+                const index = prior - 1;
+                const node = tree.node(index);
+                if index < child {
+                    if !type_reference(kind) && scope.kind == parser.Kind.For && node.kind == parser.Kind.Name && loop_binding(input, tree, cursor, index) && same(spelling(input, node.span), name) {
+                        return true;
+                    }
+                    if node.kind == parser.Kind.Generics {
+                        if generic_binding(input, tree, index, name, kind) {
+                            return true;
+                        }
+                    } else if !type_reference(kind) && binding(input, tree, index, name) {
+                        return true;
+                    }
+                }
+                prior = node.first;
+            }
+        }
+        child = cursor;
+    }
+    return false;
+}
+
+fn loop_binding(input: Text, tree: &parser.Tree, loop: usize, index: usize) -> bool {
+    const first = first_child(tree, loop);
+    // A labeled loop has its lifetime name immediately before the loop variable.
+    const labeled = core.bytes.starts_with(core.text.bytes(spelling(input, tree.node(first).span)), b"'");
+    return index == (if labeled {
+        first + 1
+    } else {
+        first
+    });
+}
+
+fn generic_binding(
+    input: Text,
+    tree: &parser.Tree,
+    list: usize,
+    name: Text,
+    kind: ReferenceKind,
+) -> bool {
+    var child = list;
+    while child > tree.node(list).first {
+        const index = child - 1;
+        const parameter = tree.node(index);
+        const expected = if type_reference(kind) {
+            parser.Kind.TypeParameter
+        } else {
+            parser.Kind.ValueParameter
+        };
+        if parameter.kind == expected {
+            match direct_name(tree, index) {
+                Option.Some(span) => {
+                    if same(spelling(input, span), name) {
+                        return true;
+                    }
+                },
+                Option.None => {
+                },
+            }
+        }
+        child = parameter.first;
+    }
+    return false;
+}
+
+fn binding(input: Text, tree: &parser.Tree, index: usize, name: Text) -> bool {
+    const node = tree.node(index);
+    if node.kind == parser.Kind.Parameters || node.kind == parser.Kind.TuplePattern || node.kind == parser.Kind.RecordPattern {
+        const first = first_child(tree, index);
+        var child = index;
+        while child > node.first {
+            const cursor = child - 1;
+            const part = tree.node(cursor);
+            if node.kind == parser.Kind.Parameters {
+                if binding(input, tree, cursor, name) {
+                    return true;
+                }
+            } else if cursor != first {
+                const span = if part.kind == parser.Kind.PatternField {
+                    tree.node(cursor - 1).span
+                } else {
+                    part.span
+                };
+                if same(spelling(input, span), name) {
+                    return true;
+                }
+            }
+            child = part.first;
+        }
+    }
+    if node.kind == parser.Kind.Local || node.kind == parser.Kind.Parameter || node.kind == parser.Kind.Pattern {
+        return match direct_name(tree, index) {
+            Option.Some(span) => same(spelling(input, span), name),
+            Option.None => false,
+        };
+    }
+    return false;
+}

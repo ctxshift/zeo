@@ -1,0 +1,206 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use std.console;
+use std.file;
+
+pub derive(Eq) enum Mode {
+    Build,
+    Test,
+    Law,
+}
+
+pub enum Error {
+    DuplicateTest,
+    NoTests,
+    NoLaws,
+    ModuleAlias,
+    SourceAlias,
+    Storage,
+    Read,
+    Output,
+    Manifest,
+    Lock,
+    Integrity,
+    Target,
+    PackageCycle,
+    PackageDepth,
+    MissingModule,
+    MissingDeclaration,
+    MissingSpecialization,
+    ModuleCycle,
+    ModuleDepth,
+    ImportAlias,
+    Sidecar,
+    LawSource,
+    ProofModule,
+    Syntax,
+    Conflict,
+    PrivateAccess,
+    PrivateField,
+}
+
+impl Error {
+    pub fn message(self: Self) -> Text<'static> {
+        return match self {
+            Error.DuplicateTest => "duplicate named test",
+            Error.NoTests => "no tests found for the selected target",
+            Error.NoLaws => "no laws found for the selected target",
+            Error.ModuleAlias => "source verification module names resolve to the same directory",
+            Error.SourceAlias => "duplicate source discovery: source paths refer to the same file",
+            Error.Storage => "could not allocate resolver storage",
+            Error.Read => "could not read resolver input",
+            Error.Output => "could not write resolution records",
+            Error.Manifest => "invalid or unsupported package manifest",
+            Error.Lock => "missing lockfile or dependency resolution differs from the lockfile",
+            Error.Integrity => "locked package source failed content integrity verification",
+            Error.Target => "select a manifest target with --target NAME or use an existing target name",
+            Error.PackageCycle => "cross-package dependency/import cycle",
+            Error.PackageDepth => "package dependency depth limit exceeded",
+            Error.MissingModule => "could not load module",
+            Error.MissingDeclaration => "unknown declaration in the imported module",
+            Error.MissingSpecialization => "explicit specialization requires a visible generic function or tuple constructor",
+            Error.ModuleCycle => "module import cycle",
+            Error.ModuleDepth => "module import depth limit exceeded",
+            Error.ImportAlias => "duplicate import alias",
+            Error.Sidecar => "paired declaration file requires its exact-case implementation sibling",
+            Error.LawSource => "law sources may contain only laws and imports",
+            Error.ProofModule => "module belongs to a verification-only law target",
+            Error.Syntax => "module contains invalid syntax",
+            Error.Conflict => "conflicting declaration",
+            Error.PrivateAccess => "declaration is not visible from this source",
+            Error.PrivateField => "field is not visible from this source",
+        };
+    }
+}
+
+struct TextId {
+    start: usize,
+    len: usize,
+}
+
+fn storage(_: AllocError) -> Error {
+    return Error.Storage;
+}
+
+fn read_error(_: file.FileError) -> Error {
+    return Error.Read;
+}
+
+fn append<T: Copy>(items: &mut vectors.Vec<T>, item: T) -> Result<void, Error> {
+    try vectors.reserve::<T>(&mut *items, 1).map_err(storage);
+    return match vectors.push::<T>(items, item) {
+        Result.Ok => Result.Ok(),
+        Result.Err(_) => Result.Err(Error.Storage),
+    };
+}
+
+fn put(pool: &mut strings.StringBuilder, text: Text) -> Result<TextId, Error> {
+    const start = strings.len(&*pool);
+    try strings.append(pool, text).map_err(storage);
+    return Result.Ok(TextId { start, len: core.mem.len(core.text.bytes(text)) });
+}
+
+fn get<'a>(pool: &'a strings.StringBuilder, id: TextId) -> Text<'a> {
+    const text = match strings.view(pool) {
+        Result.Ok(value) => value,
+        Result.Err(_) => "",
+    };
+    return fragment(text, id.start, id.len);
+}
+
+fn fragment<'a>(text: Text<'a>, start: usize, len: usize) -> Text<'a> {
+    return match core.text.validate(core.mem.subslice(core.text.bytes(text), start, len)) {
+        Result.Ok(value) => value,
+        Result.Err(_) => "",
+    };
+}
+
+fn length(text: Text) -> usize {
+    return core.mem.len(core.text.bytes(text));
+}
+
+fn same(left: Text, right: Text) -> bool {
+    return core.text.compare(left, right) == 0;
+}
+
+fn ends(text: Text, suffix: Slice) -> bool {
+    return core.bytes.ends_with(core.text.bytes(text), suffix);
+}
+
+fn separator(text: Text, byte: u8) -> usize {
+    const input = core.text.bytes(text);
+    for index in 0..core.mem.len(input) {
+        if input[index] == byte {
+            return index;
+        }
+    }
+    return core.mem.len(input);
+}
+
+fn output<comptime N: usize>(tag: Text, fields: [Text; N]) -> Result<void, Error> {
+    match console.print(tag) {
+        Result.Ok => {
+        },
+        Result.Err(_) => return Result.Err(Error.Output),
+    }
+    for index in 0..N {
+        match console.print("\t") {
+            Result.Ok => {
+            },
+            Result.Err(_) => return Result.Err(Error.Output),
+        }
+        try write_field(fields[index]);
+    }
+    return match console.println("") {
+        Result.Ok => Result.Ok(),
+        Result.Err(_) => Result.Err(Error.Output),
+    };
+}
+
+fn write_field(field: Text) -> Result<void, Error> {
+    var start: usize = 0;
+    const bytes = core.text.bytes(field);
+    for index in 0..length(field) {
+        const escape = if bytes[index] == b'\\' {
+            "\\\\"
+        } else if bytes[index] == b'\t' {
+            "\\t"
+        } else if bytes[index] == b'\r' {
+            "\\r"
+        } else if bytes[index] == b'\n' {
+            "\\n"
+        } else {
+            ""
+        };
+        if length(escape) == 0 {
+            continue;
+        }
+        try print_field(fragment(field, start, index - start));
+        try print_field(escape);
+        start = index + 1;
+    }
+    return print_field(fragment(field, start, length(field) - start));
+}
+
+fn print_field(text: Text) -> Result<void, Error> {
+    return match console.print(text) {
+        Result.Ok => Result.Ok(),
+        Result.Err(_) => Result.Err(Error.Output),
+    };
+}
+
+fn build_text<'a, comptime N: usize>(
+    scratch: &'a mut strings.StringBuilder,
+    parts: [Text; N],
+) -> Result<Text<'a>, Error> {
+    strings.clear(&mut *scratch);
+    for index in 0..N {
+        try strings.append(&mut *scratch, parts[index]).map_err(storage);
+    }
+    return strings.view(&*scratch).map_err(text_error);
+}
+
+fn text_error(_: TextError) -> Error {
+    return Error.Storage;
+}

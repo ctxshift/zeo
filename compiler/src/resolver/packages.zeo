@@ -1,0 +1,649 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use source;
+use std.file;
+
+// Bound recursive traversal independently of the parser's nesting limit.
+const GRAPH_DEPTH_LIMIT: usize = 128;
+
+struct Package {
+    id: TextId,
+    directory: TextId,
+    source_root: TextId,
+    name: TextId,
+    namespace: TextId,
+    lock_entry: usize,
+    active: bool,
+}
+
+struct Edge {
+    owner: usize,
+    alias: TextId,
+    child: usize,
+}
+
+struct Target {
+    owner: usize,
+    name: TextId,
+    root: TextId,
+    physical: TextId,
+    kind: TextId,
+    platform: TextId,
+    integration: bool,
+    law: bool,
+}
+
+resource struct Packages {
+    entries: vectors.Vec<Package>,
+    edges: vectors.Vec<Edge>,
+    targets: vectors.Vec<Target>,
+}
+
+fn packages(heap: &HeapAllocator) -> Result<Packages, Error> {
+    var entries = try vectors.heap::<Package>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Package>(move entries);
+    var edges = try vectors.heap::<Edge>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Edge>(move edges);
+    const targets = try vectors.heap::<Target>(heap, 0).map_err(storage);
+    return Result.Ok(Packages { entries: move entries, edges: move edges, targets: move targets });
+}
+
+fn release_packages(graph: Packages) -> void {
+    vectors.release::<Package>(move graph.entries);
+    vectors.release::<Edge>(move graph.edges);
+    vectors.release::<Target>(move graph.targets);
+}
+
+fn lock_read<'a>(
+    input: Text<'a>,
+    fields: &vectors.Vec<Field>,
+    entry: usize,
+    key: Text,
+) -> Result<Text<'a>, Error> {
+    return optional_string(field_value(input, fields, "packages", entry, key));
+}
+
+fn lock_lookup(input: Text, fields: &vectors.Vec<Field>, id: Text) -> Result<usize, Error> {
+    var found: Option<usize> = Option.None();
+    for index in 0..vectors.len::<Field>(fields) {
+        const field = *vectors.get::<Field>(fields, index);
+        if same(at(input, field.section), "packages") && same(at(input, field.key), "id") && same(try string_value(at(input, field.value)), id) {
+            match found {
+                Option.Some(_) => return Result.Err(Error.Lock),
+                Option.None => found = Option.Some(field.instance),
+            }
+        }
+    }
+    return match found {
+        Option.Some(entry) => Result.Ok(entry),
+        Option.None => Result.Err(Error.Lock),
+    };
+}
+
+struct Dependency<'a> {
+    path: Text<'a>,
+    registry: Text<'a>,
+    name: Text<'a>,
+    version: Text<'a>,
+}
+
+fn dependency(value: Text) -> Result<Dependency, Error> {
+    var cursor = Toml { input: value, offset: 0 };
+    try cursor.require(b'{');
+    var dep = Dependency { path: "", registry: "", name: "", version: "" };
+    while true {
+        cursor.spaces();
+        const entry = try cursor.assignment(0);
+        const text = try string_value(at(value, entry.value));
+        const name = at(value, entry.key);
+        if same(name, "path") && length(dep.path) == 0 {
+            dep.path = text;
+        } else if same(name, "registry") && length(dep.registry) == 0 {
+            dep.registry = text;
+        } else if same(name, "package") && length(dep.name) == 0 {
+            dep.name = text;
+        } else if same(name, "version") && length(dep.version) == 0 {
+            dep.version = text;
+        } else {
+            return Result.Err(Error.Manifest);
+        }
+        cursor.spaces();
+        if cursor.eat(b'}') {
+            break;
+        }
+        try cursor.require(b',');
+    }
+    const registry = length(dep.registry) != 0 && length(dep.name) != 0 && length(dep.version) != 0;
+    const editable = length(dep.path) != 0 && length(dep.registry) == 0 && length(dep.name) == 0 && length(dep.version) == 0;
+    if !editable && !(registry && length(dep.path) == 0 && component(dep.registry) && component(dep.name) && component(dep.version)) {
+        return Result.Err(Error.Manifest);
+    }
+    return Result.Ok(dep);
+}
+
+fn component(text: Text) -> bool {
+    return length(text) != 0 && !same(text, ".") && !same(text, "..") && separator(text, b'/') == length(text) && separator(text, b'\\') == length(text) && separator(text, b':') == length(text);
+}
+
+fn module_path(text: Text) -> bool {
+    var first = true;
+    const bytes = core.text.bytes(text);
+    for index in 0..length(text) {
+        const byte = bytes[index];
+        if byte == b'.' && !first {
+            first = true;
+        } else if byte == b'_' || (byte >= b'a' && byte <= b'z') || (byte >= b'A' && byte <= b'Z') || (!first && byte >= b'0' && byte <= b'9') {
+            first = false;
+        } else {
+            return false;
+        }
+    }
+    return !first;
+}
+
+fn target_fields(
+    input: Text,
+    fields: &vectors.Vec<Field>,
+    owner: usize,
+    heap: &HeapAllocator,
+    graph: &mut Packages,
+    pool: &mut strings.StringBuilder,
+) -> Result<void, Error> {
+    var disk = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move disk);
+    var physical = try core.mem.allocate_heap(heap, ENTRY_CAPACITY, 0).map_err(storage);
+    defer core.mem.release(move physical);
+    const source_root = try module_directory(&*graph, &*pool, owner, "", &mut disk);
+    const source_identity = try put(pool, try directory_identity(source_root, &mut physical));
+    for index in 0..vectors.len::<Field>(fields) {
+        const field = *vectors.get::<Field>(fields, index);
+        if field.key.len != 0 {
+            continue;
+        }
+        const section = at(input, field.section);
+        const dot = separator(section, b'.');
+        if dot == length(section) {
+            continue;
+        }
+        const group = fragment(section, 0, dot);
+        const law = same(group, "law-targets");
+        if !law && !same(group, "targets") {
+            continue;
+        }
+        const name = fragment(section, dot + 1, length(section) - dot - 1);
+        try validate_target_keys(input, fields, section, law);
+        const root = try manifest_string(input, fields, section, "root-module");
+        if !module_path(root) || !component(name) || field.instance != 0 || separator(name, b'.') < length(name) {
+            return Result.Err(Error.Manifest);
+        }
+        const kind = if law {
+            "law"
+        } else {
+            try manifest_string(input, fields, section, "kind")
+        };
+        if !law && !same(kind, "executable") && !same(kind, "static-library") && !same(kind, "shared-library") && !same(kind, "component") {
+            return Result.Err(Error.Manifest);
+        }
+        const configured = try optional_string(field_value(input, fields, section, 0, "platform"));
+        const platform = if length(configured) != 0 {
+            configured
+        } else if same(kind, "component") {
+            "wasm32-wasip3"
+        } else {
+            "host"
+        };
+        if length(platform) != 0 && !same(platform, "host") && !same(platform, "wasm32-wasip3") && !same(platform, "wasm32-freestanding") && !same(platform, "wasm64-freestanding") {
+            return Result.Err(Error.Manifest);
+        }
+        const test_flag = field_value(input, fields, section, 0, "integration-test");
+        if length(test_flag) != 0 && !same(test_flag, "true") && !same(test_flag, "false") {
+            return Result.Err(Error.Manifest);
+        }
+        const integration = !law && (same(test_flag, "true") || core.bytes.starts_with(core.text.bytes(name), b"test_"));
+        const world = try optional_string(field_value(input, fields, section, 0, "world"));
+        const bindings = try optional_string(field_value(input, fields, section, 0, "wit-bindings"));
+        if integration && !same(kind, "executable") && !same(kind, "component") {
+            return Result.Err(Error.Manifest);
+        }
+        if same(kind, "component") != same(platform, "wasm32-wasip3") || same(kind, "component") != (length(world) != 0) || (same(kind, "static-library") && !same(platform, "host")) {
+            return Result.Err(Error.Manifest);
+        }
+        if length(world) != 0 && !valid_world(world) {
+            return Result.Err(Error.Manifest);
+        }
+        if length(bindings) != 0 && !same(bindings, "zeo") && !same(bindings, "native") {
+            return Result.Err(Error.Manifest);
+        }
+        if same(bindings, "native") && (!same(kind, "component") || same(world, "wasi:cli/command@0.3.0") || same(world, "wasi:cli/command@0.3.1")) {
+            return Result.Err(Error.Manifest);
+        }
+        if length(field_value(input, fields, section, 0, "native-dependencies")) != 0 && !same(platform, "wasm32-freestanding") && !same(platform, "wasm64-freestanding") {
+            return Result.Err(Error.Manifest);
+        }
+        const directory = try module_directory(&*graph, &*pool, owner, root, &mut disk);
+        const canonical = try directory_identity(directory, &mut physical);
+        const base = get(&*pool, source_identity);
+        if law && ((length(canonical) != 0 && (!below_directory(canonical, base) || same(canonical, base))) || is_nondirectory(directory)) {
+            return Result.Err(Error.Manifest);
+        }
+        const target = Target {
+            owner,
+            name: try put(pool, name),
+            root: try put(pool, root),
+            physical: try put(pool, canonical),
+            kind: try put(pool, kind),
+            platform: try put(pool, platform),
+            integration,
+            law,
+        };
+        try validate_target_overlap(&*graph, &*pool, target);
+        try append::<Target>(&mut (*graph).targets, target);
+    }
+    return Result.Ok();
+}
+
+fn is_nondirectory(path: Text) -> bool {
+    return match file.metadata(path) {
+        Result.Ok(metadata) => metadata.kind != file.EntryKind.Directory,
+        Result.Err(_) => false,
+    };
+}
+
+fn validate_target_keys(
+    input: Text,
+    fields: &vectors.Vec<Field>,
+    section: Text,
+    law: bool,
+) -> Result<void, Error> {
+    for index in 0..vectors.len::<Field>(fields) {
+        const field = *vectors.get::<Field>(fields, index);
+        if field.key.len == 0 || !same(at(input, field.section), section) {
+            continue;
+        }
+        const key = at(input, field.key);
+        if same(key, "root-module") {
+            continue;
+        }
+        if law {
+            return Result.Err(Error.Manifest);
+        }
+        if same(key, "kind") || same(key, "platform") || same(key, "world") || same(key, "wit-bindings") {
+            try string_value(at(input, field.value));
+        } else if same(key, "integration-test") || same(key, "single-threaded") {
+            const value = at(input, field.value);
+            if !same(value, "true") && !same(value, "false") {
+                return Result.Err(Error.Manifest);
+            }
+        } else if same(key, "native-dependencies") {
+            try validate_native_dependencies(input, fields, at(input, field.value));
+        } else {
+            return Result.Err(Error.Manifest);
+        }
+    }
+    return Result.Ok();
+}
+
+fn validate_native_dependencies(
+    input: Text,
+    fields: &vectors.Vec<Field>,
+    value: Text,
+) -> Result<void, Error> {
+    var cursor = Toml { input: value, offset: 0 };
+    try cursor.require(b'[');
+    cursor.lines();
+    while !cursor.eat(b']') {
+        const start = cursor.offset;
+        const alias = try string_value(at(value, try cursor.value(0)));
+        if length(field_value(input, fields, "dependencies", 0, alias)) == 0 {
+            return Result.Err(Error.Manifest);
+        }
+        var prior = Toml { input: value, offset: 1 };
+        prior.lines();
+        while prior.offset < start {
+            const previous = try string_value(at(value, try prior.value(0)));
+            if same(alias, previous) {
+                return Result.Err(Error.Manifest);
+            }
+            prior.lines();
+            try prior.require(b',');
+            prior.lines();
+        }
+        cursor.lines();
+        if cursor.eat(b']') {
+            break;
+        }
+        try cursor.require(b',');
+        cursor.lines();
+    }
+    return Result.Ok();
+}
+
+fn valid_world(text: Text) -> bool {
+    const bytes = core.text.bytes(text);
+    var start: usize = 0;
+    for delimiter in 0..3 {
+        const expected = if delimiter == 0 {
+            b':'
+        } else if delimiter == 1 {
+            b'/'
+        } else {
+            b'@'
+        };
+        var end = start;
+        while end < length(text) && bytes[end] != expected {
+            if !bare(bytes[end]) {
+                return false;
+            }
+            end = end + 1;
+        }
+        if end == start || end == length(text) {
+            return false;
+        }
+        start = end + 1;
+    }
+    const version = fragment(text, start, length(text) - start);
+    if core.bytes.starts_with(bytes, b"wasi:") {
+        return same(version, "0.3.0") || same(version, "0.3.1");
+    }
+    var dots: usize = 0;
+    var digits: usize = 0;
+    for index in start..length(text) {
+        const byte = bytes[index];
+        if byte == b'.' && digits != 0 {
+            dots = dots + 1;
+            digits = 0;
+        } else if byte >= b'0' && byte <= b'9' {
+            digits = digits + 1;
+        } else {
+            return false;
+        }
+    }
+    return dots == 2 && digits != 0;
+}
+
+fn validate_target_overlap(
+    graph: &Packages,
+    pool: &strings.StringBuilder,
+    target: Target,
+) -> Result<void, Error> {
+    for index in 0..vectors.len::<Target>(&(*graph).targets) {
+        const other = *vectors.get::<Target>(&(*graph).targets, index);
+        if other.owner != target.owner {
+            continue;
+        }
+        const root = get(pool, target.root);
+        const prior = get(pool, other.root);
+        const physical = get(pool, target.physical);
+        const previous = get(pool, other.physical);
+        if (other.law || target.law) && (same(get(pool, target.name), get(pool, other.name)) || within_module(root, prior) || within_module(prior, root) || below_directory(physical, previous) || below_directory(previous, physical)) {
+            return Result.Err(Error.Manifest);
+        }
+        if !other.law && !target.law && other.integration != target.integration && same(root, prior) {
+            return Result.Err(Error.Manifest);
+        }
+    }
+    return Result.Ok();
+}
+
+struct Inputs<'a> {
+    workspace: Text<'a>,
+    cache: Text<'a>,
+    lock: Text<'a>,
+}
+
+fn package_entry(
+    inputs: Inputs,
+    lock_fields: &vectors.Vec<Field>,
+    heap: &HeapAllocator,
+    directory: Text,
+    id: Text,
+    entry: usize,
+    depth: usize,
+    graph: &mut Packages,
+    pool: &mut strings.StringBuilder,
+) -> Result<usize, Error> {
+    if depth == GRAPH_DEPTH_LIMIT {
+        return Result.Err(Error.PackageDepth);
+    }
+    for index in 0..vectors.len::<Package>(&(*graph).entries) {
+        const previous = *vectors.get::<Package>(&(*graph).entries, index);
+        if same(get(&*pool, previous.id), id) || same(get(&*pool, previous.directory), directory) {
+            if previous.active {
+                return Result.Err(Error.PackageCycle);
+            }
+            if previous.lock_entry != entry || !same(get(&*pool, previous.directory), directory) {
+                return Result.Err(Error.Lock);
+            }
+            return Result.Ok(index);
+        }
+    }
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    const manifest = try build_text::<comptime 2>(&mut scratch,[directory, "/package.toml"]);
+    var buffer = match source.load(manifest, heap) {
+        Result.Ok(data) => move data,
+        Result.Err(_) => return Result.Err(Error.Read),
+    };
+    defer source.release(move buffer);
+    const input = match source.view(&buffer, source.SourceId.new(manifest)) {
+        Result.Ok(view) => view.text(),
+        Result.Err(_) => return Result.Err(Error.Manifest),
+    };
+    var fields = try vectors.heap::<Field>(heap, 0).map_err(storage);
+    defer vectors.release::<Field>(move fields);
+    try parse_toml(input, &mut fields);
+    if !same(field_value(input, &fields, "", 0, "manifest-version"), "1") {
+        return Result.Err(Error.Manifest);
+    }
+    const name = try manifest_string(input, &fields, "package", "name");
+    const version = try manifest_string(input, &fields, "package", "version");
+    const source_root = try manifest_string(input, &fields, "package", "source-root");
+    if !relative_source_root(source_root) {
+        return Result.Err(Error.Manifest);
+    }
+    const namespace = try optional_string(field_value(input, &fields, "package", 0, "namespace"));
+    if length(namespace) != 0 && (!module_path(namespace) || separator(namespace, b'.') != length(namespace)) {
+        return Result.Err(Error.Manifest);
+    }
+    if entry != 0 && (!same(try lock_read(inputs.lock, lock_fields, entry, "name"), name) || !same(try lock_read(inputs.lock, lock_fields, entry, "version"), version)) {
+        return Result.Err(Error.Lock);
+    }
+    var identity = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move identity);
+    const origin = try lock_read(inputs.lock, lock_fields, entry, "source");
+    const actual = if length(origin) == 0 || same(origin, "path") {
+        var relative = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move relative);
+        const location = try relative_directory(inputs.workspace, directory, &mut relative);
+        if entry != 0 && !same(location, try lock_read(inputs.lock, lock_fields, entry, "path")) {
+            return Result.Err(Error.Lock);
+        }
+        try package_id(&mut identity, name, location, "")
+    } else {
+        const prefix = length("registry:");
+        if length(origin) <= prefix || !same(fragment(origin, 0, prefix), "registry:") {
+            return Result.Err(Error.Lock);
+        }
+        try verify_payload(
+            heap,
+            directory,
+            source_root,
+            try lock_read(inputs.lock, lock_fields, entry, "content-hash"),
+        );
+        try package_id(
+            &mut identity,
+            name,
+            fragment(origin, prefix, length(origin) - prefix),
+            version,
+        )
+    };
+    if entry != 0 && !same(actual, id) {
+        return Result.Err(Error.Lock);
+    }
+    const package = Package {
+        id: try put(pool, actual),
+        directory: try put(pool, directory),
+        source_root: try put(pool, source_root),
+        name: try put(pool, name),
+        namespace: try put(pool, namespace),
+        lock_entry: entry,
+        active: true,
+    };
+    const owner = vectors.len::<Package>(&(*graph).entries);
+    try append::<Package>(&mut (*graph).entries, package);
+    try target_fields(input, &fields, owner, heap, graph, pool);
+    try dependencies(
+        inputs,
+        lock_fields,
+        heap,
+        input,
+        &fields,
+        Owner {
+            index: owner,
+            entry,
+            directory,
+            namespace,
+        },
+        depth,
+        graph,
+        pool,
+    );
+    (*vectors.get_mut::<Package>(&mut (*graph).entries, owner)).active = false;
+    return Result.Ok(owner);
+}
+
+struct Owner<'a> {
+    index: usize,
+    entry: usize,
+    directory: Text<'a>,
+    namespace: Text<'a>,
+}
+
+fn dependencies(
+    inputs: Inputs,
+    lock_fields: &vectors.Vec<Field>,
+    heap: &HeapAllocator,
+    input: Text,
+    fields: &vectors.Vec<Field>,
+    owner: Owner,
+    depth: usize,
+    graph: &mut Packages,
+    pool: &mut strings.StringBuilder,
+) -> Result<void, Error> {
+    var count: usize = 0;
+    for index in 0..vectors.len::<Field>(fields) {
+        const field = *vectors.get::<Field>(fields, index);
+        if field.key.len == 0 || !same(at(input, field.section), "dependencies") {
+            continue;
+        }
+        const alias = at(input, field.key);
+        if same(alias, owner.namespace) || !module_path(alias) || separator(alias, b'.') != length(alias) {
+            return Result.Err(Error.Manifest);
+        }
+        if owner.entry == 0 {
+            return Result.Err(Error.Lock);
+        }
+        const dep = try dependency(at(input, field.value));
+        const id = try string_value(field_value(inputs.lock, lock_fields, "packages.dependencies", owner.entry, alias));
+        const entry = try lock_lookup(inputs.lock, lock_fields, id);
+        const child = try load_dependency(
+            inputs,
+            lock_fields,
+            heap,
+            owner.directory,
+            dep,
+            id,
+            entry,
+            depth + 1,
+            graph,
+            pool,
+        );
+        const edge = Edge { owner: owner.index, alias: try put(pool, alias), child };
+        try append::<Edge>(&mut (*graph).edges, edge);
+        count = count + 1;
+    }
+    for index in 0..vectors.len::<Field>(lock_fields) {
+        const field = *vectors.get::<Field>(lock_fields, index);
+        if field.key.len != 0 && field.instance == owner.entry && same(at(inputs.lock, field.section), "packages.dependencies") {
+            if count == 0 {
+                return Result.Err(Error.Lock);
+            }
+            count = count - 1;
+        }
+    }
+    if count != 0 {
+        return Result.Err(Error.Lock);
+    }
+    return Result.Ok();
+}
+
+fn load_dependency(
+    inputs: Inputs,
+    lock_fields: &vectors.Vec<Field>,
+    heap: &HeapAllocator,
+    parent: Text,
+    dep: Dependency,
+    id: Text,
+    entry: usize,
+    depth: usize,
+    graph: &mut Packages,
+    pool: &mut strings.StringBuilder,
+) -> Result<usize, Error> {
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    var normalized = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move normalized);
+    var physical = try core.mem.allocate_heap(heap, ENTRY_CAPACITY, 0).map_err(storage);
+    defer core.mem.release(move physical);
+    const origin = try lock_read(inputs.lock, lock_fields, entry, "source");
+    if length(dep.path) != 0 {
+        if !same(origin, "path") {
+            return Result.Err(Error.Lock);
+        }
+        const declared = try portable_path(dep.path, &mut normalized);
+        const path = if absolute_prefix(declared) != 0 {
+            declared
+        } else {
+            try build_text::<comptime 3>(&mut scratch,[parent, "/", declared])
+        };
+        const actual = try directory_identity(path, &mut physical);
+        if length(actual) == 0 {
+            return Result.Err(Error.Read);
+        }
+        return package_entry(inputs, lock_fields, heap, actual, id, entry, depth, graph, pool);
+    }
+    const record = try build_text::<comptime 2>(&mut scratch,["registry:", dep.registry]);
+    if !same(origin, record) || !same(try lock_read(inputs.lock, lock_fields, entry, "name"), dep.name) || !same(try lock_read(inputs.lock, lock_fields, entry, "version"), dep.version) || !core.bytes.starts_with(
+        core.text.bytes(try lock_read(inputs.lock, lock_fields, entry, "content-hash")),
+        b"sha256:",
+    ) {
+        return Result.Err(Error.Lock);
+    }
+    const directory = try build_text::<comptime 7>(
+        &mut scratch,
+        [inputs.cache, "/", dep.registry, "/", dep.name, "/", dep.version],
+    );
+    const actual = try directory_identity(directory, &mut physical);
+    if length(actual) == 0 {
+        return Result.Err(Error.Read);
+    }
+    return package_entry(inputs, lock_fields, heap, actual, id, entry, depth, graph, pool);
+}
+
+fn relative_source_root(value: Text) -> bool {
+    const bytes = core.text.bytes(value);
+    if length(value) == 0 || bytes[0] == b'/' || bytes[0] == b'\\' || separator(value, b':') != length(value) {
+        return false;
+    }
+    var start: usize = 0;
+    for index in 0..length(value) + 1 {
+        if index == length(value) || bytes[index] == b'/' || bytes[index] == b'\\' {
+            if same(fragment(value, start, index - start), "..") {
+                return false;
+            }
+            start = index + 1;
+        }
+    }
+    return true;
+}

@@ -130,6 +130,49 @@ input, and generated precedence and recovery cases. The runner executes the
 native driver from a standalone directory with an empty executable search
 path and retains source bytes, commands, both streams, and a report.
 
+## Compare the development resolver
+
+Build the pinned Rust seed from the archived revision above. Build the
+candidate from the locked [compiler package](../compiler/package.toml).
+Give the resolver two distinct source locations with byte-identical locks
+and copies of the hydrated package cache. This example runs from the
+repository root and uses a clean archive of the committed candidate.
+Append `.exe` to executable paths on Windows.
+
+```sh
+target/seed-cargo/release/zeo fetch compiler/package.toml
+git diff --exit-code -- compiler/package.lock
+git archive -o target/resolver-clean.tar HEAD
+mkdir target/resolver-clean
+tar -xf target/resolver-clean.tar -C target/resolver-clean
+cp -R compiler/.zeo-packages target/resolver-clean/compiler/
+mise run toolchain -- target/seed-cargo/release/zeo build target/resolver-clean/compiler/package.toml --target zeo-dev --locked --profile iteration --runtime-checks on --linker system -o target/resolver-clean/zeo-dev
+mise run toolchain -- python benchmarks/resolver_differential.py --seed target/seed-cargo/release/zeo --driver target/resolver-clean/zeo-dev --compiler compiler --replay target/resolver-clean/compiler --out target/resolver-proof
+```
+
+The runner compares package and module identities, imports, source membership,
+functions, and call bindings on editable package graphs, preserving repeated
+rows, grouped callees, and call spans. Rust graph byte columns are converted to
+Unicode scalar columns for comparison. The corpus exercises canonical lock
+records, lexical shadowing, conflicting declarations, visibility, physical
+module aliases, aliased integration roots, and paired test and law selection.
+It checks grouped module calls, enum variants beside same-name constants,
+construction visibility, and law source identity for hard links and distinct
+files. Explicit specialization fixtures compare the selected function or
+constructor when declarations share a name and when local values shadow a
+name or module alias. They also check field visibility on constructor
+fallback. The runner compares the compiler's test closure and imports with
+the seed and checks the selected law roots in `examples/verified-parity`.
+The Windows `integration-case-0` through `integration-case-3` fixtures
+assert the seed's discovery and execution separately from the resolver's
+[physical integration root rule](../docs/self-hosting.md#observable-compatibility).
+It checks that ordinary builds exclude
+the test-only closure, and requires byte-identical records after relocation.
+A mutated published input must fail both resolvers. A syntax-only C11 check
+compiles the seed's emitted prototypes with the native directory adapter.
+Command receipts, streams, and successful comparison counts are retained in
+the output directory.
+
 ## Measure the reference
 
 Use the same native environment for a candidate measurement. Follow the [benchmark guide](README.md) and record load, power, and storage conditions in `--notes`. Three samples per compiler give three clean builds, each followed by a restart and a private implementation edit. The clean executable moves into its receipt before the edited build, which keeps the primed cache and the same output path. The edit changes one private symbol value so the same probe input folds to 43 instead of 42. Each invocation must publish an executable, emit exactly one successful phase timing record with optional JSON indentation, and produce the expected C bytes when run. The filesystem cache is left intact. The profile is iteration, runtime checks are on, floats are strict, and linking uses the system linker.

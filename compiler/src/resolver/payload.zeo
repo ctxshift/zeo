@@ -1,0 +1,182 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use std.file;
+
+struct PayloadFile {
+    path: TextId,
+    sum: TextId,
+}
+
+// Reuse the same buffer for all files in one verification pass.
+const PAYLOAD_READ_CAPACITY: usize = 32 * 1024;
+
+extern C fn zdev_payload_is_regular_entry(path: RawPointer, length: usize) -> u32;
+
+fn regular_payload_entry(path: Text) -> bool {
+    const bytes = core.text.bytes(path);
+    // SAFETY: The adapter inspects only this live slice during the call.
+    unsafe {
+        return zdev_payload_is_regular_entry(core.mem.raw_slice(bytes), core.mem.len(bytes)) == 1;
+    }
+}
+
+fn verify_payload(
+    heap: &HeapAllocator,
+    directory: Text,
+    source_root: Text,
+    expected: Text,
+) -> Result<void, Error> {
+    var pool = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move pool);
+    var files = try vectors.heap::<PayloadFile>(heap, 0).map_err(storage);
+    defer vectors.release::<PayloadFile>(move files);
+    var bytes = try core.mem.allocate_heap(heap, PAYLOAD_READ_CAPACITY, 0).map_err(storage);
+    defer core.mem.release(move bytes);
+    try payload_entry(heap, directory, "package.toml", 0, &mut bytes, &mut files, &mut pool);
+    try payload_entry(heap, directory, source_root, 0, &mut bytes, &mut files, &mut pool);
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    const wit_path = try build_text::<comptime 2>(&mut scratch,[directory, "/wit"]);
+    if is_directory(wit_path) {
+        try payload_entry(heap, directory, "wit", 0, &mut bytes, &mut files, &mut pool);
+    }
+    var digest = Digest.new();
+    digest.text("{\"schema\":\"zeo-package-integrity-v1\",\"value\":{");
+    for index in 0..vectors.len::<PayloadFile>(&files) {
+        const entry = *vectors.get::<PayloadFile>(&files, index);
+        if index != 0 {
+            digest.text(",");
+        }
+        json_string(&mut digest, get(&pool, entry.path));
+        digest.text(":");
+        json_string(&mut digest, get(&pool, entry.sum));
+    }
+    digest.text("}}");
+    const hex = digest.finish();
+    const hash = try build_text::<comptime 2>(&mut scratch,["sha256:", try digest_hex(&hex)]);
+    if !same(hash, expected) {
+        return Result.Err(Error.Integrity);
+    }
+    return Result.Ok();
+}
+
+fn payload_entry(
+    heap: &HeapAllocator,
+    root: Text,
+    relative: Text,
+    depth: usize,
+    bytes: &mut Buffer,
+    files: &mut vectors.Vec<PayloadFile>,
+    pool: &mut strings.StringBuilder,
+) -> Result<void, Error> {
+    if depth == GRAPH_DEPTH_LIMIT {
+        return Result.Err(Error.PackageDepth);
+    }
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    const path = try build_text::<comptime 3>(&mut scratch,[root, "/", relative]);
+    if !regular_payload_entry(path) {
+        return Result.Err(Error.Integrity);
+    }
+    const metadata = try file.metadata(path).map_err(read_error);
+    const name = try put(pool, relative);
+    match metadata.kind {
+        file.EntryKind.File => {
+            const hash = try file_digest(path, bytes);
+            const sum = try put(pool, try digest_hex(&hash));
+            return add_payload(files, &*pool, PayloadFile { path: name, sum });
+        },
+        file.EntryKind.Directory => {
+            const sum = try put(pool, "directory");
+            try add_payload(files, &*pool, PayloadFile { path: name, sum });
+            return payload_directory(heap, root, relative, path, depth, bytes, files, pool);
+        },
+        file.EntryKind.Other => return Result.Err(Error.Integrity),
+    }
+}
+
+fn payload_directory(
+    heap: &HeapAllocator,
+    root: Text,
+    relative: Text,
+    path: Text,
+    depth: usize,
+    bytes: &mut Buffer,
+    files: &mut vectors.Vec<PayloadFile>,
+    pool: &mut strings.StringBuilder,
+) -> Result<void, Error> {
+    var directory = match file.open_directory(path) {
+        Result.Ok(handle) => move handle,
+        Result.Err(_) => return Result.Err(Error.Read),
+    };
+    defer file.close_directory(move directory);
+    var entry_buffer = try core.mem.allocate_heap(heap, ENTRY_CAPACITY, 0).map_err(storage);
+    defer core.mem.release(move entry_buffer);
+    var joined = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move joined);
+    while true {
+        const entry = try file.next_entry(&mut directory, &mut entry_buffer).map_err(read_error);
+        const name = match entry {
+            Option.Some(text) => text,
+            Option.None => break,
+        };
+        if same(name, ".") || same(name, "..") {
+            continue;
+        }
+        const child = try build_text::<comptime 3>(&mut joined,[relative, "/", name]);
+        try payload_entry(heap, root, child, depth + 1, &mut *bytes, &mut *files, &mut *pool);
+    }
+    return Result.Ok();
+}
+
+fn add_payload(
+    files: &mut vectors.Vec<PayloadFile>,
+    pool: &strings.StringBuilder,
+    entry: PayloadFile,
+) -> Result<void, Error> {
+    try append::<PayloadFile>(files, entry);
+    var index = vectors.len::<PayloadFile>(&*files) - 1;
+    while index != 0 {
+        const prior = *vectors.get::<PayloadFile>(&*files, index - 1);
+        const order = core.text.compare(get(pool, entry.path), get(pool, prior.path));
+        if order == 0 {
+            return Result.Err(Error.Integrity);
+        }
+        if order > 0 {
+            break;
+        }
+        *vectors.get_mut::<PayloadFile>(&mut *files, index) = prior;
+        index = index - 1;
+    }
+    *vectors.get_mut::<PayloadFile>(files, index) = entry;
+    return Result.Ok();
+}
+
+fn file_digest(path: Text, bytes: &mut Buffer) -> Result<[u8; SHA256_HEX], Error> {
+    var input = try file.open(path, file.Mode.Read).map_err(read_error);
+    const result = stream_digest(&mut input, bytes);
+    const closed = file.close(move input);
+    match result {
+        Result.Ok(sum) => {
+            try closed.map_err(read_error);
+            return Result.Ok(sum);
+        },
+        Result.Err(problem) => {
+            _ = closed;
+            return Result.Err(problem);
+        },
+    }
+}
+
+fn stream_digest(input: &mut file.File, bytes: &mut Buffer) -> Result<[u8; SHA256_HEX], Error> {
+    var digest = Digest.new();
+    while true {
+        const part = try file.read_some(&mut *input, &mut *bytes).map_err(read_error);
+        digest.update(core.mem.subslice(core.mem.slice(&*bytes), 0, part.count));
+        if part.eof || part.count == 0 {
+            break;
+        }
+    }
+    return Result.Ok(digest.finish());
+}

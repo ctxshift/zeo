@@ -2,11 +2,12 @@ use core;
 use core.bytes;
 use core.decimal;
 use diagnostic;
+use resolver;
 use source;
 use std.console;
 use std.process;
 
-const HELP: Text = "Zeo compiler development driver\nusage: zeo-dev source FILE.zeo [--diagnostic-format=json]\n       zeo-dev lex FILE.zeo [--diagnostic-format=json]\n       zeo-dev parse FILE.zeo [--diagnostic-format=json]\n       zeo-dev diagnostic FILE.zeo START END [--diagnostic-format=json]\n       zeo-dev check FILE.zeo [--diagnostic-format=json]\nSTART and END are zero-based UTF-8 byte offsets in a half-open span.\ncheck loads the source and stops at the unimplemented frontend.\n";
+const HELP: Text = "Zeo compiler development driver\nusage: zeo-dev source FILE.zeo [--diagnostic-format=json]\n       zeo-dev lex FILE.zeo [--diagnostic-format=json]\n       zeo-dev parse FILE.zeo [--diagnostic-format=json]\n       zeo-dev resolve package.toml [--target NAME] [--mode build|test|law] [--locked] [--package-cache DIR] [--diagnostic-format=json]\n       zeo-dev diagnostic FILE.zeo START END [--diagnostic-format=json]\n       zeo-dev check FILE.zeo [--diagnostic-format=json]\nSTART and END are zero-based UTF-8 byte offsets in a half-open span.\ncheck loads the source and stops at the unimplemented frontend.\n";
 
 // Bound UTF-8 arguments read through the pinned Std process adapter.
 const ARGUMENT_CAPACITY: usize = 4096;
@@ -124,6 +125,9 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
             Result.Ok => return Exit.Success,
             Result.Err(_) => return error(heap, "could not write help output", format),
         }
+    }
+    if equals(command, "resolve") {
+        return resolve_package(heap, argc, format);
     }
     const stage = if equals(command, "source") {
         Stage.Source

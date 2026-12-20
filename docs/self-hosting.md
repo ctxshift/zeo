@@ -221,6 +221,17 @@ must fail explicitly and remain cutover blockers when the matrix requires them.
 Record every intentional compatibility difference with a reason, a corpus
 case and a release decision.
 
+On Windows, when an integration target declares root `IT` and the directory
+is spelled `it` on disk, the pinned Rust seed can discover the same test
+as both an integration test and a unit test. Selecting `app` can expose
+that integration test as a unit. The `integration-case-0` through
+`integration-case-3` differential fixtures record the seed's listings and
+execution. The Zeo resolver retains physical-directory exclusion for
+release, so the suite discovers the integration test once and `app` has
+no tests. Selecting `it` discovers the integration test in both compilers.
+The exact-case control excludes the directory from unit discovery in both.
+This follows the [test source model](testing-model.md#unit-tests).
+
 Compare `debug`, `iteration` and `shipping` under matching options.
 [ADR 0035](adr/0035-explicit-unchecked-builds.md) keeps runtime checks on
 by default in every profile. Exercise explicit unchecked mode with inputs
@@ -263,8 +274,54 @@ Select a development stage using the first argument to `zeo-dev`.
 | `source FILE.zeo` | Loads a regular loose source, validates UTF-8, and writes the original bytes to stdout. Success exits 0. |
 | `lex FILE.zeo` | Writes tokens through EOF and decodes quoted literals. Reports lexical errors and exits 1 if any occurred. |
 | `parse FILE.zeo` | Writes a postorder syntax tree for a loose source. Reports syntax errors and exits 1 if any occurred. |
+| `resolve package.toml` | Selects targets, validates the offline package graph and published payloads, and writes module, source, import, declaration, and binding records. Accepts `--target NAME`, `--mode build\|test\|law`, `--locked`, and `--package-cache DIR`. |
 | `diagnostic FILE.zeo START END` | Renders a synthetic error at an explicit byte span and exits 1. Pass `--diagnostic-format=json` to inspect both endpoints. |
 | `check FILE.zeo` | Validates the source input and explicitly fails at the unimplemented frontend. |
+
+The resolver uses the seed's package identity and payload encodings. A
+package with dependencies requires an existing lock, and `--locked` also
+requires one for a dependency-free package. The default cache is
+`.zeo-packages` beside the manifest. Editable lock records use canonical
+directories relative to the workspace and follow package ID order.
+Build mode selects one ordinary
+compilation graph and skips paired test and law files. Test mode discovers
+inline and paired tests throughout the root package. Selecting an integration
+target confines test discovery to its root module. Unit test discovery visits
+each physical directory once. Law mode discovers inline and paired laws in the
+default build target and loads declared law targets in the package suite.
+Selecting a declared law target
+confines discovery to its law root, even when the target imports a build
+module. The resolver checks physical law directories for aliases and overlap.
+Existing law roots must be directories. Unselected roots may be absent.
+Verification rejects repeated physical source files in the selected closure,
+including hard links. Distinct files may contain identical text.
+A paired file can bind the private functions in its exact-case implementation sibling.
+Its own private helper takes precedence over a helper in the sibling.
+File-private symbols include the filename in their identity. Shared symbols
+use the package, module, declaration namespace, and name. Values, types,
+and functions resolve in separate declaration namespaces.
+
+The development resolver handles the TOML forms used by the locked compiler
+and differential fixtures. General TOML string escapes, quoted keys, workspace
+generation, and registry acquisition remain outside this stage. Package
+resolution uses a static input snapshot.
+Binding records carry the caller's package, module, filename, reference spelling,
+kind, and half-open line and column span, followed by the resolved declaration's
+package, module, filename, and name. They cover statically identifiable
+imports and source declarations, including enum variants, tuple constructors,
+and named record initializers. Construction checks field visibility in the
+defining file, its paired test or law file, and the caller's module.
+Grouped callees retain their spelling through explicit specialization and
+comments before the opening parenthesis. Lookup uses the path components.
+An explicitly specialized direct call selects a visible generic function
+first, then a visible tuple constructor. Local values do not shadow names or
+module aliases in these calls. Ordinary expressions retain lexical shadowing.
+Constructors bind to their types. Record fields escape backslashes, tabs,
+and line endings.
+Foreign bindings, generated declarations, overload selection, type-dependent
+member resolution, and full semantic diagnostics remain later stages.
+See the [resolver differential](../benchmarks/compiler-differential.md#compare-the-development-resolver)
+for the comparison and clean checkout recipe.
 
 Errors go to stderr and exit 1. Source spans are half-open, with zero-based
 byte offsets and one-based line and Unicode scalar columns. LF advances the

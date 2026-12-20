@@ -1,0 +1,168 @@
+use core;
+use core.string_builder as strings;
+
+derive(Eq) struct FileIdentity(u64, u64);
+
+extern C fn zdev_source_identity(path: RawPointer, length: usize, output: RawPointer) -> u32;
+
+fn source_identity(path: Text) -> Result<FileIdentity, Error> {
+    const bytes = core.text.bytes(path);
+    var words: [u64; 2] = [0, 0];
+    const status: u32;
+    // SAFETY: The adapter reads only the live path slice and copies exactly two u64s.
+    unsafe {
+        status = zdev_source_identity(
+            core.mem.raw_slice(bytes),
+            core.mem.len(bytes),
+            core.mem.raw_ref_mut(&mut words),
+        );
+    }
+    if status != 1 {
+        return Result.Err(Error.Read);
+    }
+    return Result.Ok(FileIdentity(words[0], words[1]));
+}
+
+extern C fn zdev_canonical_directory(
+    path: RawPointer,
+    length: usize,
+    output: RawPointer,
+    capacity: usize,
+) -> usize;
+
+fn directory_identity<'a>(path: Text, scratch: &'a mut Buffer) -> Result<Text<'a>, Error> {
+    const bytes = core.text.bytes(path);
+    var count: usize = 0;
+    {
+        const output = core.mem.slice_mut(&mut *scratch);
+        // SAFETY: The adapter reads the input slice and writes at most output capacity.
+        unsafe {
+            count = zdev_canonical_directory(
+                core.mem.raw_slice(bytes),
+                core.mem.len(bytes),
+                core.mem.raw_slice_mut(&output),
+                core.mem.len(output),
+            );
+        }
+    }
+    return core.text.validate(core.mem.subslice(core.mem.slice(&*scratch), 0, count)).map_err(text_error);
+}
+
+fn below_directory(path: Text, root: Text) -> bool {
+    return length(root) != 0 && (same(path, root) || (length(path) > length(root) && core.text.bytes(path)[length(root)] == b'/' && same(fragment(path, 0, length(root)), root)));
+}
+
+fn absolute_prefix(path: Text) -> usize {
+    const bytes = core.text.bytes(path);
+    if length(path) != 0 && bytes[0] == b'/' {
+        if length(path) < 2 || bytes[1] != b'/' {
+            return 1;
+        }
+        // UNC roots contain the server and share before their first directory.
+        return next_component(path, next_component(path, 2));
+    }
+    if length(path) >= 3 && bytes[1] == b':' && bytes[2] == b'/' {
+        return 3;
+    }
+    return 0;
+}
+
+fn filename_start(path: Text) -> usize {
+    const bytes = core.text.bytes(path);
+    var start: usize = 0;
+    for index in 0..length(path) {
+        if bytes[index] == b'/' {
+            start = index + 1;
+        }
+    }
+    return start;
+}
+
+fn portable_path<'a>(
+    path: Text<'a>,
+    output: &'a mut strings.StringBuilder,
+) -> Result<Text<'a>, Error> {
+    comptime if core.comptime.is_windows() {
+        strings.clear(&mut *output);
+        var start: usize = 0;
+        const bytes = core.text.bytes(path);
+        for index in 0..length(path) {
+            if bytes[index] == b'\\' {
+                try strings.append(&mut *output, fragment(path, start, index - start)).map_err(storage);
+                try strings.append(&mut *output, "/").map_err(storage);
+                start = index + 1;
+            }
+        }
+        try strings.append(&mut *output, fragment(path, start, length(path) - start)).map_err(storage);
+        return strings.view(&*output).map_err(text_error);
+    } else {
+        return Result.Ok(path);
+    }
+}
+
+fn next_component(path: Text, start: usize) -> usize {
+    if start == length(path) {
+        return start;
+    }
+    const rest = fragment(path, start, length(path) - start);
+    const slash = separator(rest, b'/');
+    return if slash == length(rest) {
+        length(path)
+    } else {
+        start + slash + 1
+    };
+}
+
+fn directory_part(path: Text, start: usize, end: usize) -> Text {
+    const slash = end > start && core.text.bytes(path)[end - 1] == b'/';
+    return fragment(path, start, end - start - if slash {
+        1
+    } else {
+        0
+    });
+}
+
+fn relative_directory<'a>(
+    base: Text,
+    destination: Text,
+    output: &'a mut strings.StringBuilder,
+) -> Result<Text<'a>, Error> {
+    var base_offset = absolute_prefix(base);
+    var destination_offset = absolute_prefix(destination);
+    if base_offset == 0 || destination_offset == 0 || !same(fragment(base, 0, base_offset), fragment(destination, 0, destination_offset)) {
+        return Result.Err(Error.Lock);
+    }
+    while base_offset < length(base) && destination_offset < length(destination) {
+        const next_from = next_component(base, base_offset);
+        const next_to = next_component(destination, destination_offset);
+        if !same(
+            directory_part(base, base_offset, next_from),
+            directory_part(destination, destination_offset, next_to),
+        ) {
+            break;
+        }
+        base_offset = next_from;
+        destination_offset = next_to;
+    }
+    strings.clear(&mut *output);
+    while base_offset < length(base) {
+        if strings.len(&*output) != 0 {
+            try strings.append(&mut *output, "/").map_err(storage);
+        }
+        try strings.append(&mut *output, "..").map_err(storage);
+        base_offset = next_component(base, base_offset);
+    }
+    if destination_offset < length(destination) {
+        if strings.len(&*output) != 0 {
+            try strings.append(&mut *output, "/").map_err(storage);
+        }
+        try strings.append(
+            &mut *output,
+            fragment(destination, destination_offset, length(destination) - destination_offset),
+        ).map_err(storage);
+    }
+    if strings.len(&*output) == 0 {
+        try strings.append(&mut *output, ".").map_err(storage);
+    }
+    return strings.view(&*output).map_err(text_error);
+}

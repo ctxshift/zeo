@@ -1,0 +1,530 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use parser;
+use std.file;
+
+struct Module {
+    package: usize,
+    name: TextId,
+    physical: TextId,
+    discovery_name: TextId,
+    active: bool,
+}
+
+struct Source {
+    module: usize,
+    name: TextId,
+    identity: Option<FileIdentity>,
+}
+
+resource struct Modules {
+    modules: vectors.Vec<Module>,
+    files: vectors.Vec<Source>,
+    declarations: vectors.Vec<Declaration>,
+    members: vectors.Vec<DeclaredMember>,
+    initializers: vectors.Vec<TextId>,
+    imports: vectors.Vec<Import>,
+    references: vectors.Vec<Reference>,
+    bindings: vectors.Vec<Binding>,
+}
+
+fn modules(heap: &HeapAllocator) -> Result<Modules, Error> {
+    var modules = try vectors.heap::<Module>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Module>(move modules);
+    var files = try vectors.heap::<Source>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Source>(move files);
+    var declarations = try vectors.heap::<Declaration>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Declaration>(move declarations);
+    var members = try vectors.heap::<DeclaredMember>(heap, 0).map_err(storage);
+    errdefer vectors.release::<DeclaredMember>(move members);
+    var initializers = try vectors.heap::<TextId>(heap, 0).map_err(storage);
+    errdefer vectors.release::<TextId>(move initializers);
+    var imports = try vectors.heap::<Import>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Import>(move imports);
+    var references = try vectors.heap::<Reference>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Reference>(move references);
+    const bindings = try vectors.heap::<Binding>(heap, 0).map_err(storage);
+    return Result.Ok(Modules {
+        modules: move modules,
+        files: move files,
+        declarations: move declarations,
+        members: move members,
+        initializers: move initializers,
+        imports: move imports,
+        references: move references,
+        bindings: move bindings,
+    });
+}
+
+fn release_modules(state: Modules) -> void {
+    vectors.release::<Module>(move state.modules);
+    vectors.release::<Source>(move state.files);
+    vectors.release::<Declaration>(move state.declarations);
+    vectors.release::<DeclaredMember>(move state.members);
+    vectors.release::<TextId>(move state.initializers);
+    vectors.release::<Import>(move state.imports);
+    vectors.release::<Reference>(move state.references);
+    vectors.release::<Binding>(move state.bindings);
+}
+
+struct Selection<'a> {
+    mode: Mode,
+    target: Text<'a>,
+    units: bool,
+    inline_laws: bool,
+}
+
+derive(Eq) enum Discovery {
+    None,
+    Unit,
+    Integration,
+    Law,
+}
+
+fn select_targets<'a>(
+    request: Request<'a>,
+    graph: &Packages,
+    pool: &strings.StringBuilder,
+    chosen: &mut vectors.Vec<Target>,
+) -> Result<Selection<'a>, Error> {
+    const named = length(request.target) != 0;
+    var ordinary: usize = 0;
+    var executables: usize = 0;
+    var components = false;
+    var last: Option<Target> = Option.None();
+    var executable: Option<Target> = Option.None();
+    var units = !named;
+    var inline_laws = !named;
+    for index in 0..vectors.len::<Target>(&(*graph).targets) {
+        const target = *vectors.get::<Target>(&(*graph).targets, index);
+        if target.owner != 0 {
+            continue;
+        }
+        if named {
+            if !same(get(pool, target.name), request.target) || (target.law && request.mode != Mode.Law) {
+                continue;
+            }
+            try append::<Target>(chosen, target);
+            units = !target.integration;
+            inline_laws = !target.law;
+        } else if target.law {
+            if request.mode == Mode.Law {
+                try append::<Target>(chosen, target);
+            }
+        } else {
+            if request.mode == Mode.Test {
+                try append::<Target>(chosen, target);
+            }
+            if !target.integration {
+                ordinary = ordinary + 1;
+                last = Option.Some(target);
+                const kind = get(pool, target.kind);
+                components = components || same(kind, "component");
+                if same(kind, "executable") {
+                    executables = executables + 1;
+                    executable = Option.Some(target);
+                }
+            }
+        }
+    }
+    if !named && request.mode != Mode.Test && (ordinary != 0 || vectors.len::<Target>(&*chosen) == 0) {
+        const default = if ordinary == 1 {
+            last
+        } else if executables == 1 {
+            executable
+        } else {
+            Option.None()
+        };
+        match default {
+            Option.Some(target) => try append::<Target>(chosen, target),
+            Option.None => return Result.Err(Error.Target),
+        }
+    }
+    if vectors.len::<Target>(&*chosen) == 0 || (!named && request.mode == Mode.Test && ordinary != 1 && components) {
+        return Result.Err(Error.Target);
+    }
+    return Result.Ok(Selection { mode: request.mode, target: request.target, units, inline_laws });
+}
+
+fn resolve_targets(
+    request: Request,
+    graph: &Packages,
+    pool: &mut strings.StringBuilder,
+    heap: &HeapAllocator,
+) -> Result<void, Error> {
+    var state = try modules(heap);
+    defer release_modules(move state);
+    var selected = try vectors.heap::<Target>(heap, 0).map_err(storage);
+    defer vectors.release::<Target>(move selected);
+    const selection = try select_targets(request, graph, &*pool, &mut selected);
+    for index in 0..vectors.len::<Target>(&selected) {
+        const target = *vectors.get::<Target>(&selected, index);
+        try load_module(
+            graph,
+            heap,
+            selection,
+            ModuleRequest {
+                package: 0,
+                name: target.root,
+                law: target.law,
+                depth: 0,
+            },
+            &mut state,
+            pool,
+        );
+    }
+    if request.mode == Mode.Test && selection.units {
+        const root = try put(pool, "");
+        var visited = try vectors.heap::<TextId>(heap, 0).map_err(storage);
+        defer vectors.release::<TextId>(move visited);
+        try discover_units(graph, heap, selection, root, 0, &mut visited, &mut state, pool);
+    }
+    if request.mode == Mode.Test && !has_tests(&state, &selected) {
+        return Result.Err(Error.NoTests);
+    }
+    if request.mode == Mode.Law && !has_law(&state, 0, vectors.len::<Source>(&state.files)) {
+        return Result.Err(Error.NoLaws);
+    }
+    try bind_references(graph, &mut state, &*pool);
+    for index in 0..vectors.len::<Target>(&selected) {
+        const target = *vectors.get::<Target>(&selected, index);
+        try write_target(&*pool, target);
+    }
+    if request.mode == Mode.Test {
+        try write_tests(graph, &*pool, &state, &selected);
+    }
+    return write_resolution(graph, &state, &*pool, heap);
+}
+
+fn discovery(
+    graph: &Packages,
+    pool: &strings.StringBuilder,
+    selection: Selection,
+    request: ModuleRequest,
+    physical: Text,
+) -> Discovery {
+    if request.package != 0 {
+        return Discovery.None;
+    }
+    if request.law || (selection.mode == Mode.Law && selection.inline_laws) {
+        return Discovery.Law;
+    }
+    if selection.mode != Mode.Test {
+        return Discovery.None;
+    }
+    const module = get(pool, request.name);
+    var integration = false;
+    for index in 0..vectors.len::<Target>(&(*graph).targets) {
+        const target = *vectors.get::<Target>(&(*graph).targets, index);
+        if target.owner != 0 || !target.integration {
+            continue;
+        }
+        const root = get(pool, target.root);
+        if !within_module(module, root) && !below_directory(physical, get(pool, target.physical)) {
+            continue;
+        }
+        integration = true;
+        if at_target_root(pool, target, module, physical) && (length(selection.target) == 0 || same(selection.target, get(pool, target.name))) {
+            return Discovery.Integration;
+        }
+    }
+    if !integration && selection.units {
+        return Discovery.Unit;
+    }
+    return Discovery.None;
+}
+
+fn at_target_root(pool: &strings.StringBuilder, target: Target, module: Text, physical: Text) -> bool {
+    return module_spelling_matches(module, get(pool, target.root)) || (length(physical) != 0 && same(physical, get(pool, target.physical)));
+}
+
+fn write_target(pool: &strings.StringBuilder, target: Target) -> Result<void, Error> {
+    return output::<comptime 5>(
+        "target",
+        [
+            get(pool, target.name),
+            get(pool, target.root),
+            get(pool, target.kind),
+            get(pool, target.platform),
+            if target.integration {
+                "integration"
+            } else {
+                "ordinary"
+            },
+        ],
+    );
+}
+
+struct ModuleRequest {
+    package: usize,
+    name: TextId,
+    law: bool,
+    depth: usize,
+}
+
+fn module_directory<'a>(
+    graph: &Packages,
+    pool: &strings.StringBuilder,
+    package: usize,
+    name: Text,
+    scratch: &'a mut strings.StringBuilder,
+) -> Result<Text<'a>, Error> {
+    const entry = *vectors.get::<Package>(&(*graph).entries, package);
+    try build_text::<comptime 3>(scratch,[get(pool, entry.directory), "/", get(pool, entry.source_root)]);
+    var start: usize = 0;
+    const bytes = core.text.bytes(name);
+    for index in 0..length(name) + 1 {
+        if index == length(name) || bytes[index] == b'.' {
+            if index != start {
+                try strings.append(&mut *scratch, "/").map_err(storage);
+                try strings.append(&mut *scratch, fragment(name, start, index - start)).map_err(storage);
+            }
+            start = index + 1;
+        }
+    }
+    return strings.view(&*scratch).map_err(text_error);
+}
+
+fn proof_module(
+    graph: &Packages,
+    pool: &strings.StringBuilder,
+    package: usize,
+    name: Text,
+    physical: Text,
+) -> bool {
+    for index in 0..vectors.len::<Target>(&(*graph).targets) {
+        const target = *vectors.get::<Target>(&(*graph).targets, index);
+        if target.owner != package || !target.law {
+            continue;
+        }
+        const root = get(pool, target.root);
+        if within_module(name, root) || below_directory(physical, get(pool, target.physical)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn within_module(module: Text, root: Text) -> bool {
+    return module_spelling_matches(module, root) || (length(module) > length(root) && core.text.bytes(module)[length(root)] == b'.' && module_spelling_matches(fragment(module, 0, length(root)), root));
+}
+
+fn module_spelling_matches(left: Text, right: Text) -> bool {
+    comptime if core.comptime.is_windows() {
+        if length(left) != length(right) {
+            return false;
+        }
+        const a = core.text.bytes(left);
+        const b = core.text.bytes(right);
+        for index in 0..length(left) {
+            if ascii_lower(a[index]) != ascii_lower(b[index]) {
+                return false;
+            }
+        }
+        return true;
+    } else {
+        return same(left, right);
+    }
+}
+
+fn ascii_lower(byte: u8) -> u8 {
+    return if byte >= b'A' && byte <= b'Z' {
+        byte + (b'a' - b'A')
+    } else {
+        byte
+    };
+}
+
+fn load_module(
+    graph: &Packages,
+    heap: &HeapAllocator,
+    selection: Selection,
+    request: ModuleRequest,
+    state: &mut Modules,
+    pool: &mut strings.StringBuilder,
+) -> Result<usize, Error> {
+    if request.depth == GRAPH_DEPTH_LIMIT {
+        return Result.Err(Error.ModuleDepth);
+    }
+    var directory = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move directory);
+    const path = try module_directory(graph, &*pool, request.package, get(&*pool, request.name), &mut directory);
+    var canonical = try core.mem.allocate_heap(heap, ENTRY_CAPACITY, 0).map_err(storage);
+    defer core.mem.release(move canonical);
+    const identity = try directory_identity(path, &mut canonical);
+    if !request.law && proof_module(graph, &*pool, request.package, get(&*pool, request.name), identity) {
+        return Result.Err(Error.ProofModule);
+    }
+    for index in 0..vectors.len::<Module>(&(*state).modules) {
+        const node = *vectors.get::<Module>(&(*state).modules, index);
+        if node.package != request.package {
+            continue;
+        }
+        const logical_match = same(get(&*pool, node.name), get(&*pool, request.name));
+        const physical_match = length(identity) != 0 && same(get(&*pool, node.physical), identity);
+        if !logical_match && physical_match && selection.mode == Mode.Law && request.package == 0 {
+            return Result.Err(Error.ModuleAlias);
+        }
+        if logical_match || (physical_match && selection.mode == Mode.Test && request.package == 0) {
+            if node.active {
+                return Result.Err(Error.ModuleCycle);
+            }
+            return Result.Ok(index);
+        }
+    }
+    const module = vectors.len::<Module>(&(*state).modules);
+    const physical = try put(pool, identity);
+    try append::<Module>(
+        &mut (*state).modules,
+        Module {
+            package: request.package,
+            name: request.name,
+            physical,
+            discovery_name: request.name,
+            active: true,
+        },
+    );
+    const discover = discovery(graph, &*pool, selection, request, identity);
+
+    var names = try vectors.heap::<TextId>(heap, 0).map_err(storage);
+    defer vectors.release::<TextId>(move names);
+    try list_sources(heap, path, &mut names, pool);
+    const first_file = vectors.len::<Source>(&(*state).files);
+    for index in 0..vectors.len::<TextId>(&names) {
+        const name = *vectors.get::<TextId>(&names, index);
+        const text = get(&*pool, name);
+        if ends(text, b"_test.zeo") {
+            if discover != Discovery.Unit && discover != Discovery.Integration {
+                continue;
+            }
+            if discover == Discovery.Unit {
+                try require_pair(text, &names, &*pool);
+            }
+        } else if ends(text, b"_law.zeo") {
+            if request.law {
+                return Result.Err(Error.LawSource);
+            }
+            if discover != Discovery.Law {
+                continue;
+            }
+            try require_pair(text, &names, &*pool);
+        }
+        try load_source(
+            heap,
+            selection.mode,
+            discover,
+            request,
+            Source {
+                module,
+                name,
+                identity: Option.None(),
+            },
+            path,
+            state,
+            pool,
+        );
+    }
+    if vectors.len::<Source>(&(*state).files) == first_file && length(get(&*pool, request.name)) != 0 {
+        return Result.Err(Error.MissingModule);
+    }
+    const after_files = vectors.len::<Source>(&(*state).files);
+    if request.law && !has_law(&*state, first_file, after_files) {
+        return Result.Err(Error.LawSource);
+    }
+    try load_imports(graph, heap, selection, request, module, first_file, after_files, state, pool);
+    (*vectors.get_mut::<Module>(&mut (*state).modules, module)).active = false;
+    return Result.Ok(module);
+}
+
+fn has_law(state: &Modules, first_file: usize, after_files: usize) -> bool {
+    for index in 0..vectors.len::<Declaration>(&(*state).declarations) {
+        const declaration = *vectors.get::<Declaration>(&(*state).declarations, index);
+        if declaration.file >= first_file && declaration.file < after_files && declaration.kind == parser.Kind.Law {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The host directory adapter writes one UTF-8 filename at a time.
+const ENTRY_CAPACITY: usize = 4096;
+
+fn list_sources(
+    heap: &HeapAllocator,
+    path: Text,
+    names: &mut vectors.Vec<TextId>,
+    pool: &mut strings.StringBuilder,
+) -> Result<void, Error> {
+    var directory = match file.open_directory(path) {
+        Result.Ok(handle) => move handle,
+        Result.Err(_) => return Result.Err(Error.MissingModule),
+    };
+    defer file.close_directory(move directory);
+    var scratch = try core.mem.allocate_heap(heap, ENTRY_CAPACITY, 0).map_err(storage);
+    defer core.mem.release(move scratch);
+    var joined = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move joined);
+    while true {
+        const entry = try file.next_entry(&mut directory, &mut scratch).map_err(read_error);
+        const name = match entry {
+            Option.Some(text) => text,
+            Option.None => break,
+        };
+        if !ends(name, b".zeo") {
+            continue;
+        }
+        const full = try build_text::<comptime 3>(&mut joined,[path, "/", name]);
+        const metadata = try file.metadata(full).map_err(read_error);
+        if metadata.kind != file.EntryKind.File {
+            continue;
+        }
+        const id = try put(pool, name);
+        try insert_name(names, &*pool, id);
+    }
+    return Result.Ok();
+}
+
+fn insert_name(
+    names: &mut vectors.Vec<TextId>,
+    pool: &strings.StringBuilder,
+    id: TextId,
+) -> Result<void, Error> {
+    try append::<TextId>(names, id);
+    var index = vectors.len::<TextId>(&*names) - 1;
+    while index > 0 {
+        const prior = *vectors.get::<TextId>(&*names, index - 1);
+        if core.text.compare(get(pool, id), get(pool, prior)) >= 0 {
+            break;
+        }
+        *vectors.get_mut::<TextId>(&mut *names, index) = prior;
+        index = index - 1;
+    }
+    *vectors.get_mut::<TextId>(names, index) = id;
+    return Result.Ok();
+}
+
+fn paired(sidecar: Text, implementation: Text) -> bool {
+    const suffix = if ends(sidecar, b"_law.zeo") {
+        length("_law.zeo")
+    } else {
+        length("_test.zeo")
+    };
+    return (ends(sidecar, b"_law.zeo") || ends(sidecar, b"_test.zeo")) && length(sidecar) > suffix && ends(implementation, b".zeo") && !ends(implementation, b"_law.zeo") && !ends(implementation, b"_test.zeo") && same(
+        fragment(sidecar, 0, length(sidecar) - suffix),
+        fragment(implementation, 0, length(implementation) - length(".zeo")),
+    );
+}
+
+fn require_pair(
+    name: Text,
+    names: &vectors.Vec<TextId>,
+    pool: &strings.StringBuilder,
+) -> Result<void, Error> {
+    for index in 0..vectors.len::<TextId>(names) {
+        if paired(name, get(pool, *vectors.get::<TextId>(names, index))) {
+            return Result.Ok();
+        }
+    }
+    return Result.Err(Error.Sidecar);
+}

@@ -1,0 +1,91 @@
+use core;
+use core.vector as vectors;
+
+fn validate_lock(input: Text, fields: &vectors.Vec<Field>) -> Result<void, Error> {
+    var previous = "";
+    for index in 0..vectors.len::<Field>(fields) {
+        const field = *vectors.get::<Field>(fields, index);
+        const section = at(input, field.section);
+        const key = at(input, field.key);
+        if length(section) == 0 && field.instance == 0 {
+            if !same(key, "root") && !same(key, "lock-version") {
+                return Result.Err(Error.Lock);
+            }
+        } else if same(section, "packages") && field.instance != 0 {
+            if field.key.len == 0 {
+                if field.value.len != 1 {
+                    return Result.Err(Error.Lock);
+                }
+                try validate_lock_package(input, fields, field.instance);
+                const id = try lock_read(input, fields, field.instance, "id");
+                if core.text.compare(previous, id) >= 0 {
+                    return Result.Err(Error.Lock);
+                }
+                previous = id;
+            } else if !same(key, "id") && !same(key, "name") && !same(key, "version") && !same(key, "source") && !same(key, "path") && !same(key, "content-hash") {
+                return Result.Err(Error.Lock);
+            }
+        } else if same(section, "packages.dependencies") && field.instance != 0 {
+            if field.key.len == 0 {
+                if field.value.len != 0 {
+                    return Result.Err(Error.Lock);
+                }
+            } else {
+                if !module_path(key) || separator(key, b'.') < length(key) {
+                    return Result.Err(Error.Lock);
+                }
+                try string_value(at(input, field.value));
+            }
+        } else {
+            return Result.Err(Error.Lock);
+        }
+    }
+    return Result.Ok();
+}
+
+fn validate_lock_package(
+    input: Text,
+    fields: &vectors.Vec<Field>,
+    entry: usize,
+) -> Result<void, Error> {
+    const section = "packages";
+    try string_value(field_value(input, fields, section, entry, "id"));
+    try string_value(field_value(input, fields, section, entry, "name"));
+    try string_value(field_value(input, fields, section, entry, "version"));
+    const origin = try string_value(field_value(input, fields, section, entry, "source"));
+    const path = field_value(input, fields, section, entry, "path");
+    const hash = field_value(input, fields, section, entry, "content-hash");
+    if same(origin, "path") {
+        if length(hash) != 0 {
+            return Result.Err(Error.Lock);
+        }
+        try string_value(path);
+    } else {
+        if !core.bytes.starts_with(core.text.bytes(origin), b"registry:") || length(path) != 0 {
+            return Result.Err(Error.Lock);
+        }
+        const value = try string_value(hash);
+        const prefix = length("sha256:");
+        const bytes = core.text.bytes(value);
+        if length(value) != prefix + SHA256_HEX || !core.bytes.starts_with(bytes, b"sha256:") {
+            return Result.Err(Error.Lock);
+        }
+        for index in prefix..length(value) {
+            const byte = bytes[index];
+            if !(byte >= b'0' && byte <= b'9') && !(byte >= b'a' && byte <= b'f') {
+                return Result.Err(Error.Lock);
+            }
+        }
+    }
+    var dependencies = false;
+    for index in 0..vectors.len::<Field>(fields) {
+        const field = *vectors.get::<Field>(fields, index);
+        if field.instance == entry && field.key.len == 0 && same(at(input, field.section), "packages.dependencies") {
+            dependencies = true;
+        }
+    }
+    if !dependencies {
+        return Result.Err(Error.Lock);
+    }
+    return Result.Ok();
+}

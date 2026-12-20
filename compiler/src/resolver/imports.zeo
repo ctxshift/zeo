@@ -1,0 +1,969 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use lexer;
+use parser;
+use std.file;
+
+struct Import {
+    file: usize,
+    alias: TextId,
+    path: TextId,
+    destination: Destination,
+}
+
+enum Destination {
+    Pending,
+    Builtin(TextId),
+    Module(usize),
+}
+
+struct ImportPath {
+    package: usize,
+    module: TextId,
+}
+
+fn collect_import(
+    heap: &HeapAllocator,
+    collect: Collect,
+    tree: &parser.Tree,
+    index: usize,
+    state: &mut Modules,
+    pool: &mut strings.StringBuilder,
+) -> Result<void, Error> {
+    const first = tree.node(tree.node(index).first);
+    const path = spelling(collect.input, first.span);
+    var clean = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move clean);
+    var scanner = lexer.Scanner.new(path);
+    var last = "";
+    while true {
+        const token = next_token(&mut scanner);
+        if token.kind == lexer.Kind.Eof {
+            break;
+        }
+        const part = spelling(path, token.span);
+        if !same(part, ".") {
+            last = part;
+        }
+        try strings.append(&mut clean, part).map_err(storage);
+    }
+    const alias = if index > tree.node(index).first + 1 {
+        spelling(collect.input, tree.node(index - 1).span)
+    } else {
+        last
+    };
+    for prior in 0..vectors.len::<Import>(&(*state).imports) {
+        const entry = *vectors.get::<Import>(&(*state).imports, prior);
+        if entry.file == collect.file && same(get(&*pool, entry.alias), alias) {
+            return Result.Err(Error.ImportAlias);
+        }
+    }
+    const entry = Import {
+        file: collect.file,
+        alias: try put(pool, alias),
+        path: try put(pool, try strings.view(&clean).map_err(text_error)),
+        destination: Destination.Pending,
+    };
+    return append::<Import>(&mut (*state).imports, entry);
+}
+
+fn namespace(
+    graph: &Packages,
+    pool: &strings.StringBuilder,
+    owner: usize,
+    first: Text,
+) -> Option<usize> {
+    for index in 0..vectors.len::<Edge>(&(*graph).edges) {
+        const edge = *vectors.get::<Edge>(&(*graph).edges, index);
+        if edge.owner == owner && same(get(pool, edge.alias), first) {
+            return Option.Some(edge.child);
+        }
+    }
+    const own = *vectors.get::<Package>(&(*graph).entries, owner);
+    if length(first) != 0 && same(get(pool, own.namespace), first) {
+        return Option.Some(owner);
+    }
+    return Option.None();
+}
+
+fn builtin_family(target: Text) -> bool {
+    const families: [Text; 28] = [
+        "mem",
+        "num",
+        "arena",
+        "region",
+        "storage",
+        "map",
+        "text",
+        "atomic",
+        "cell",
+        "sync",
+        "env",
+        "io",
+        "fs",
+        "os",
+        "time",
+        "net",
+        "poll",
+        "cpu",
+        "thread",
+        "cancel",
+        "task",
+        "view",
+        "ffi",
+        "ownership",
+        "closure",
+        "comptime",
+        "test",
+        "intrinsic",
+    ];
+    for index in 0..28 {
+        if same(target, families[index]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn builtin_module(
+    graph: &Packages,
+    heap: &HeapAllocator,
+    pool: &strings.StringBuilder,
+    path: ImportPath,
+    scratch: &mut strings.StringBuilder,
+) -> Result<bool, Error> {
+    const package = *vectors.get::<Package>(&(*graph).entries, path.package);
+    const name = get(pool, package.name);
+    const module = get(pool, path.module);
+    if (!same(name, "zeo-core") && !same(name, "zeo-std")) || !builtin_family(module) {
+        return Result.Ok(false);
+    }
+    const directory = try module_directory(graph, pool, path.package, module, scratch);
+    return Result.Ok(!try module_present(heap, directory, Discovery.Unit));
+}
+
+fn is_directory(path: Text) -> bool {
+    return match file.metadata(path) {
+        Result.Ok(value) => value.kind == file.EntryKind.Directory,
+        Result.Err(_) => false,
+    };
+}
+
+fn module_present(heap: &HeapAllocator, path: Text, mode: Discovery) -> Result<bool, Error> {
+    if !is_directory(path) {
+        return Result.Ok(false);
+    }
+    var directory = try file.open_directory(path).map_err(read_error);
+    defer file.close_directory(move directory);
+    var name_buffer = try core.mem.allocate_heap(heap, ENTRY_CAPACITY, 0).map_err(storage);
+    defer core.mem.release(move name_buffer);
+    var joined = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move joined);
+    while true {
+        const entry = try file.next_entry(&mut directory, &mut name_buffer).map_err(read_error);
+        const name = match entry {
+            Option.Some(text) => text,
+            Option.None => return Result.Ok(false),
+        };
+        if !ends(name, b".zeo") || ends(name, b"_law.zeo") || (mode == Discovery.None && ends(name, b"_test.zeo")) {
+            continue;
+        }
+        if is_regular_file(try build_text::<comptime 3>(&mut joined,[path, "/", name])) {
+            return Result.Ok(true);
+        }
+    }
+    return Result.Ok(false);
+}
+
+fn load_imports(
+    graph: &Packages,
+    heap: &HeapAllocator,
+    selection: Selection,
+    request: ModuleRequest,
+    module: usize,
+    first_file: usize,
+    after_files: usize,
+    state: &mut Modules,
+    pool: &mut strings.StringBuilder,
+) -> Result<void, Error> {
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    for index in 0..vectors.len::<Import>(&(*state).imports) {
+        const entry = *vectors.get::<Import>(&(*state).imports, index);
+        if entry.file < first_file || entry.file >= after_files {
+            continue;
+        }
+        const path = get(&*pool, entry.path);
+        const dot = separator(path, b'.');
+        const first = fragment(path, 0, dot);
+        const rest_start = if dot == length(path) {
+            dot
+        } else {
+            dot + 1
+        };
+        const rest = TextId { start: entry.path.start + rest_start, len: entry.path.len - rest_start };
+        const destination = match namespace(graph, &*pool, request.package, first) {
+            Option.Some(package) => try follow_import(
+                graph,
+                heap,
+                selection,
+                request,
+                module,
+                ImportPath {
+                    package,
+                    module: rest,
+                },
+                &mut scratch,
+                state,
+                pool,
+            ),
+            Option.None => {
+                if same(first, "intrinsic") {
+                    if dot == length(path) {
+                        Destination.Builtin(entry.path)
+                    } else if builtin_family(get(&*pool, rest)) {
+                        Destination.Builtin(rest)
+                    } else {
+                        return Result.Err(Error.MissingModule);
+                    }
+                } else if same(first, "std") {
+                    return Result.Err(Error.MissingModule);
+                } else {
+                    try follow_import(
+                        graph,
+                        heap,
+                        selection,
+                        request,
+                        module,
+                        ImportPath {
+                            package: request.package,
+                            module: entry.path,
+                        },
+                        &mut scratch,
+                        state,
+                        pool,
+                    )
+                }
+            },
+        };
+        (*vectors.get_mut::<Import>(&mut (*state).imports, index)).destination = destination;
+        match destination {
+            Destination.Module(target) => {
+                const imported = *vectors.get::<Module>(&(*state).modules, target);
+                if imported.name.len == 0 {
+                    try namespace_imports(
+                        graph,
+                        heap,
+                        selection,
+                        request,
+                        entry,
+                        imported.package,
+                        &mut scratch,
+                        state,
+                        pool,
+                    );
+                }
+            },
+            _ => {
+            },
+        }
+    }
+    return Result.Ok();
+}
+
+fn follow_import(
+    graph: &Packages,
+    heap: &HeapAllocator,
+    selection: Selection,
+    request: ModuleRequest,
+    owner: usize,
+    path: ImportPath,
+    scratch: &mut strings.StringBuilder,
+    state: &mut Modules,
+    pool: &mut strings.StringBuilder,
+) -> Result<Destination, Error> {
+    if path.package == request.package && same(get(&*pool, path.module), get(&*pool, request.name)) {
+        return Result.Ok(Destination.Module(owner));
+    }
+    if try builtin_module(graph, heap, &*pool, path, scratch) {
+        return Result.Ok(Destination.Builtin(path.module));
+    }
+    const module = try load_module(
+        graph,
+        heap,
+        selection,
+        ModuleRequest {
+            package: path.package,
+            name: path.module,
+            law: false,
+            depth: request.depth + 1,
+        },
+        state,
+        pool,
+    );
+    return Result.Ok(Destination.Module(module));
+}
+
+fn namespace_imports(
+    graph: &Packages,
+    heap: &HeapAllocator,
+    selection: Selection,
+    request: ModuleRequest,
+    entry: Import,
+    package: usize,
+    scratch: &mut strings.StringBuilder,
+    state: &mut Modules,
+    pool: &mut strings.StringBuilder,
+) -> Result<void, Error> {
+    for index in 0..vectors.len::<Reference>(&(*state).references) {
+        const reference = *vectors.get::<Reference>(&(*state).references, index);
+        if reference.file != entry.file {
+            continue;
+        }
+        const path = get(&*pool, reference.path);
+        const dot = separator(path, b'.');
+        if !same(fragment(path, 0, dot), get(&*pool, entry.alias)) {
+            continue;
+        }
+        if dot == length(path) || library_intrinsic(graph, &*pool, package, fragment(path, dot + 1, length(path) - dot - 1)) {
+            continue;
+        }
+        const selected = try longest_module(graph, heap, selection, &*pool, reference.path, dot + 1, package, scratch);
+        match selected {
+            Option.None => {
+            },
+            Option.Some(name) => {
+                const alias = TextId {
+                    start: reference.path.start,
+                    len: name.start + name.len - reference.path.start,
+                };
+                if has_import(&*state, &*pool, reference.file, alias) {
+                    continue;
+                }
+                const owner = (*vectors.get::<Source>(&(*state).files, entry.file)).module;
+                const destination = try follow_import(
+                    graph,
+                    heap,
+                    selection,
+                    request,
+                    owner,
+                    ImportPath {
+                        package,
+                        module: name,
+                    },
+                    scratch,
+                    state,
+                    pool,
+                );
+                try append::<Import>(
+                    &mut (*state).imports,
+                    Import {
+                        file: entry.file,
+                        alias,
+                        path: name,
+                        destination,
+                    },
+                );
+            },
+        }
+    }
+    return Result.Ok();
+}
+
+fn library_intrinsic(
+    graph: &Packages,
+    pool: &strings.StringBuilder,
+    package: usize,
+    path: Text,
+) -> bool {
+    const entry = *vectors.get::<Package>(&(*graph).entries, package);
+    const name = get(pool, entry.name);
+    if !same(name, "zeo-core") && !same(name, "zeo-std") {
+        return false;
+    }
+    const dot = separator(path, b'.');
+    if dot == length(path) {
+        return false;
+    }
+    const family = fragment(path, 0, dot);
+    const rest = fragment(path, dot + 1, length(path) - dot - 1);
+    const operation = fragment(rest, 0, separator(rest, b'.'));
+    if same(family, "text") {
+        const operations: [Text; 20] = [
+            "validate",
+            "bytes",
+            "len",
+            "copy",
+            "c_string",
+            "c_string_heap",
+            "c_string_into",
+            "c_string_small",
+            "view",
+            "c_bytes",
+            "c_ptr",
+            "release",
+            "equals",
+            "is_ascii",
+            "starts_with",
+            "ends_with",
+            "find",
+            "find_byte",
+            "parse_i64",
+            "parse_u64",
+        ];
+        for index in 0..20 {
+            if same(operation, operations[index]) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if same(family, "ffi") {
+        return same(operation, "callback") || same(operation, "callback_null");
+    }
+    return builtin_family(family);
+}
+
+fn longest_module(
+    graph: &Packages,
+    heap: &HeapAllocator,
+    selection: Selection,
+    pool: &strings.StringBuilder,
+    path: TextId,
+    start: usize,
+    package: usize,
+    scratch: &mut strings.StringBuilder,
+) -> Result<Option<TextId>, Error> {
+    const text = get(pool, path);
+    const bytes = core.text.bytes(text);
+    var end = path.len;
+    while end > start {
+        end = end - 1;
+        if bytes[end] != b'.' {
+            continue;
+        }
+        const name = TextId { start: path.start + start, len: end - start };
+        const directory = try module_directory(graph, pool, package, get(pool, name), scratch);
+        const request = ModuleRequest { package, name, law: false, depth: 0 };
+        const mode = discovery(graph, pool, selection, request, "");
+        const sources = if mode == Discovery.Unit || mode == Discovery.Integration {
+            mode
+        } else {
+            Discovery.None
+        };
+        if try module_present(heap, directory, sources) {
+            return Result.Ok(Option.Some(name));
+        }
+    }
+    return Result.Ok(Option.None());
+}
+
+fn has_import(state: &Modules, pool: &strings.StringBuilder, file: usize, alias: TextId) -> bool {
+    for index in 0..vectors.len::<Import>(&(*state).imports) {
+        const entry = *vectors.get::<Import>(&(*state).imports, index);
+        if entry.file == file && same(get(pool, entry.alias), get(pool, alias)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn bind_references(
+    graph: &Packages,
+    state: &mut Modules,
+    pool: &strings.StringBuilder,
+) -> Result<void, Error> {
+    for index in 0..vectors.len::<Reference>(&(*state).references) {
+        const reference = *vectors.get::<Reference>(&(*state).references, index);
+        const requested = get(pool, reference.path);
+        var selected: Option<Import> = Option.None();
+        var best: usize = 0;
+        var intrinsic = false;
+        for candidate in 0..vectors.len::<Import>(&(*state).imports) {
+            const entry = *vectors.get::<Import>(&(*state).imports, candidate);
+            const len = entry.alias.len;
+            if entry.file != reference.file || len >= length(requested) || core.text.bytes(requested)[len] != b'.' || !same(fragment(requested, 0, len), get(pool, entry.alias)) {
+                continue;
+            }
+            match entry.destination {
+                Destination.Module(module) => {
+                    const root = *vectors.get::<Module>(&(*state).modules, module);
+                    if root.name.len == 0 && library_intrinsic(
+                        graph,
+                        pool,
+                        root.package,
+                        fragment(requested, len + 1, length(requested) - len - 1),
+                    ) {
+                        intrinsic = true;
+                    }
+                },
+                _ => {
+                },
+            }
+            if len > best {
+                selected = Option.Some(entry);
+                best = len;
+            }
+        }
+        if intrinsic {
+            continue;
+        }
+        const binding = match selected {
+            Option.Some(entry) => match entry.destination {
+                Destination.Module(module) => {
+                    const suffix = fragment(requested, best + 1, length(requested) - best - 1);
+                    resolve_reference(&*state, pool, reference, module, suffix, Access.Qualified)
+                },
+                _ => Result.Ok(Option.None()),
+            },
+            Option.None => {
+                const caller = *vectors.get::<Source>(&(*state).files, reference.file);
+                resolve_reference(&*state, pool, reference, caller.module, requested, Access.Local)
+            },
+        };
+        match try binding {
+            Option.Some(declaration) => {
+                try append::<Binding>(&mut (*state).bindings, Binding { reference, declaration });
+            },
+            Option.None => {
+            },
+        }
+    }
+    return Result.Ok();
+}
+
+derive(Eq) enum Access { Local, Qualified }
+
+enum Namespace<'a> {
+    Function,
+    Template,
+    Type,
+    Value,
+    Tuple,
+    Aggregate,
+    Variant(Text<'a>),
+}
+
+enum Candidate {
+    Visible(Declaration),
+    Hidden,
+    Missing,
+    Ambiguous,
+}
+
+fn resolve_reference(
+    state: &Modules,
+    pool: &strings.StringBuilder,
+    reference: Reference,
+    module: usize,
+    suffix: Text,
+    access: Access,
+) -> Result<Option<Declaration>, Error> {
+    const dot = separator(suffix, b'.');
+    const name = fragment(suffix, 0, dot);
+    const members = dot != length(suffix);
+    if members {
+        const rest = fragment(suffix, dot + 1, length(suffix) - dot - 1);
+        const variant = fragment(rest, 0, separator(rest, b'.'));
+        const enumeration = try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Variant(variant));
+        match enumeration {
+            Option.Some(_) => return Result.Ok(enumeration),
+            Option.None => {
+            },
+        }
+    }
+    var found = match reference.kind {
+        ReferenceKind.Type => try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Type),
+        ReferenceKind.Record => try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Type),
+        ReferenceKind.Value => try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Value),
+        ReferenceKind.SpecializedCall => {
+            if members {
+                try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Value)
+            } else {
+                try lookup_specialized_call(state, pool, reference.file, module, name, access)
+            }
+        },
+        ReferenceKind.Call => {
+            if members {
+                try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Value)
+            } else {
+                const function = try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Function);
+                match function {
+                    Option.Some(_) => function,
+                    Option.None => try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Tuple),
+                }
+            }
+        },
+    };
+    if members && !type_reference(reference.kind) {
+        match found {
+            Option.Some(_) => {
+            },
+            Option.None => found = try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Type),
+        }
+    }
+    return match found {
+        Option.Some(declaration) => {
+            if !members {
+                try check_construction(state, pool, reference, declaration);
+            }
+            Result.Ok(found)
+        },
+        Option.None => if access == Access.Qualified {
+            Result.Err(Error.MissingDeclaration)
+        } else {
+            Result.Ok(found)
+        },
+    };
+}
+
+fn lookup_specialized_call(
+    state: &Modules,
+    pool: &strings.StringBuilder,
+    caller: usize,
+    module: usize,
+    name: Text,
+    access: Access,
+) -> Result<Option<Declaration>, Error> {
+    const template = find_declaration(state, pool, caller, module, name, access, Namespace.Template);
+    const fallback_error = match template {
+        Candidate.Visible(declaration) => return Result.Ok(Option.Some(declaration)),
+        Candidate.Ambiguous => return Result.Err(Error.Conflict),
+        Candidate.Hidden => Error.PrivateAccess,
+        Candidate.Missing => Error.MissingSpecialization,
+    };
+    const record = find_declaration(state, pool, caller, module, name, access, Namespace.Aggregate);
+    return match record {
+        Candidate.Visible(declaration) => if declaration.form == Form.Tuple {
+            Result.Ok(Option.Some(declaration))
+        } else {
+            Result.Err(fallback_error)
+        },
+        Candidate.Ambiguous => Result.Err(Error.Conflict),
+        Candidate.Hidden => Result.Err(Error.PrivateAccess),
+        Candidate.Missing => Result.Err(fallback_error),
+    };
+}
+
+fn lookup_declaration(
+    state: &Modules,
+    pool: &strings.StringBuilder,
+    caller_file: usize,
+    module: usize,
+    name: Text,
+    access: Access,
+    space: Namespace,
+) -> Result<Option<Declaration>, Error> {
+    return match find_declaration(state, pool, caller_file, module, name, access, space) {
+        Candidate.Visible(declaration) => Result.Ok(Option.Some(declaration)),
+        Candidate.Hidden => Result.Err(Error.PrivateAccess),
+        Candidate.Missing => Result.Ok(Option.None()),
+        Candidate.Ambiguous => Result.Err(Error.Conflict),
+    };
+}
+
+derive(Eq) enum LookupPolicy {
+    Ordinary,
+    Template,
+    Aggregate,
+}
+
+fn find_declaration(
+    state: &Modules,
+    pool: &strings.StringBuilder,
+    caller_file: usize,
+    module: usize,
+    name: Text,
+    access: Access,
+    space: Namespace,
+) -> Candidate {
+    const policy = match space {
+        Namespace.Template => LookupPolicy.Template,
+        Namespace.Aggregate => LookupPolicy.Aggregate,
+        Namespace.Function => LookupPolicy.Ordinary,
+        Namespace.Type => LookupPolicy.Ordinary,
+        Namespace.Value => LookupPolicy.Ordinary,
+        Namespace.Tuple => LookupPolicy.Ordinary,
+        Namespace.Variant(_) => LookupPolicy.Ordinary,
+    };
+    var hidden = false;
+    var shared_conflict = false;
+    var shared: Option<Declaration> = Option.None();
+    var paired_helper: Option<Declaration> = Option.None();
+    const caller = *vectors.get::<Source>(&(*state).files, caller_file);
+    for index in 0..vectors.len::<Declaration>(&(*state).declarations) {
+        const declaration = *vectors.get::<Declaration>(&(*state).declarations, index);
+        const source = *vectors.get::<Source>(&(*state).files, declaration.file);
+        if source.module != module || !same(get(pool, declaration.name), name) {
+            continue;
+        }
+        if !in_namespace(state, pool, space, declaration) {
+            continue;
+        }
+        const file_private = access == Access.Local && declaration.visibility == Visibility.File;
+        const same_file = file_private && declaration.file == caller_file;
+        const paired_file = file_private && paired(get(pool, caller.name), get(pool, source.name));
+        const shared_visibility = declaration.visibility == Visibility.Public || (access == Access.Local && declaration.visibility == Visibility.Module);
+        if !same_file && !paired_file && !shared_visibility {
+            hidden = true;
+            continue;
+        }
+        if policy == LookupPolicy.Aggregate && (same_file || paired_file) {
+            match paired_helper {
+                Option.Some(_) => return Candidate.Ambiguous,
+                Option.None => paired_helper = Option.Some(declaration),
+            }
+        } else if policy != LookupPolicy.Ordinary {
+            match shared {
+                Option.Some(_) => shared_conflict = true,
+                Option.None => shared = Option.Some(declaration),
+            }
+        } else if same_file {
+            return Candidate.Visible(declaration);
+        } else if paired_file {
+            paired_helper = Option.Some(declaration);
+        } else {
+            shared = Option.Some(declaration);
+        }
+    }
+    match paired_helper {
+        Option.Some(declaration) => return Candidate.Visible(declaration),
+        Option.None => {
+        },
+    }
+    if shared_conflict {
+        return Candidate.Ambiguous;
+    }
+    return match shared {
+        Option.Some(declaration) => Candidate.Visible(declaration),
+        Option.None => if hidden {
+            Candidate.Hidden
+        } else {
+            Candidate.Missing
+        },
+    };
+}
+
+fn in_namespace(
+    state: &Modules,
+    pool: &strings.StringBuilder,
+    space: Namespace,
+    declaration: Declaration,
+) -> bool {
+    return match space {
+        Namespace.Function => declaration.kind == parser.Kind.Function,
+        Namespace.Template => declaration.form == Form.FunctionTemplate,
+        Namespace.Type => same(declaration_space(declaration.kind), "type"),
+        Namespace.Value => same(declaration_space(declaration.kind), "value"),
+        Namespace.Tuple => declaration.form == Form.Tuple,
+        Namespace.Aggregate => declaration.kind == parser.Kind.Struct || declaration.kind == parser.Kind.Enum,
+        Namespace.Variant(variant) => declaration.kind == parser.Kind.Enum && declares_variant(state, pool, declaration.members, variant),
+    };
+}
+
+fn declares_variant(
+    state: &Modules,
+    pool: &strings.StringBuilder,
+    members: MemberRange,
+    variant: Text,
+) -> bool {
+    for index in members.start..members.end {
+        const member = *vectors.get::<DeclaredMember>(&(*state).members, index);
+        if same(get(pool, member.name), variant) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn check_construction(
+    state: &Modules,
+    pool: &strings.StringBuilder,
+    reference: Reference,
+    declaration: Declaration,
+) -> Result<void, Error> {
+    if declaration.kind != parser.Kind.Struct {
+        return Result.Ok();
+    }
+    const tuple = call_reference(reference.kind) && declaration.form == Form.Tuple;
+    if !tuple && reference.kind != ReferenceKind.Record {
+        return Result.Ok();
+    }
+    const caller = *vectors.get::<Source>(&(*state).files, reference.file);
+    const owner = *vectors.get::<Source>(&(*state).files, declaration.file);
+    if reference.file == declaration.file {
+        return Result.Ok();
+    }
+    const same_module = caller.module == owner.module;
+    const pair = same_module && paired(get(pool, caller.name), get(pool, owner.name));
+    for index in declaration.members.start..declaration.members.end {
+        const field = *vectors.get::<DeclaredMember>(&(*state).members, index);
+        if field.visibility == Visibility.Public || pair || (same_module && field.visibility == Visibility.Module) {
+            continue;
+        }
+        if tuple || initializes_field(state, pool, reference.initializers, field.name) {
+            return Result.Err(Error.PrivateField);
+        }
+    }
+    return Result.Ok();
+}
+
+fn initializes_field(
+    state: &Modules,
+    pool: &strings.StringBuilder,
+    names: MemberRange,
+    field: TextId,
+) -> bool {
+    for index in names.start..names.end {
+        const name = *vectors.get::<TextId>(&(*state).initializers, index);
+        if same(get(pool, field), get(pool, name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn write_resolution(
+    graph: &Packages,
+    state: &Modules,
+    pool: &strings.StringBuilder,
+    heap: &HeapAllocator,
+) -> Result<void, Error> {
+    for index in 0..vectors.len::<Package>(&(*graph).entries) {
+        const package = *vectors.get::<Package>(&(*graph).entries, index);
+        try output::<comptime 2>("package",[get(pool, package.id), get(pool, package.name)]);
+    }
+    for index in 0..vectors.len::<Edge>(&(*graph).edges) {
+        const edge = *vectors.get::<Edge>(&(*graph).edges, index);
+        const owner = *vectors.get::<Package>(&(*graph).entries, edge.owner);
+        const child = *vectors.get::<Package>(&(*graph).entries, edge.child);
+        try output::<comptime 3>(
+            "dependency",
+            [get(pool, owner.id), get(pool, edge.alias), get(pool, child.id)],
+        );
+    }
+    for index in 0..vectors.len::<Module>(&(*state).modules) {
+        const module = *vectors.get::<Module>(&(*state).modules, index);
+        const package = *vectors.get::<Package>(&(*graph).entries, module.package);
+        try output::<comptime 2>("module",[get(pool, package.id), get(pool, module.name)]);
+    }
+    for index in 0..vectors.len::<Source>(&(*state).files) {
+        const file = *vectors.get::<Source>(&(*state).files, index);
+        const module = *vectors.get::<Module>(&(*state).modules, file.module);
+        const package = *vectors.get::<Package>(&(*graph).entries, module.package);
+        try output::<comptime 3>(
+            "source",
+            [get(pool, package.id), get(pool, module.name), get(pool, file.name)],
+        );
+    }
+    try write_imports(graph, state, pool);
+    for index in 0..vectors.len::<Declaration>(&(*state).declarations) {
+        const declaration = *vectors.get::<Declaration>(&(*state).declarations, index);
+        const source = *vectors.get::<Source>(&(*state).files, declaration.file);
+        const module = *vectors.get::<Module>(&(*state).modules, source.module);
+        const package = *vectors.get::<Package>(&(*graph).entries, module.package);
+        const scoped_file = declaration.visibility == Visibility.File || declaration.kind == parser.Kind.Test || declaration.kind == parser.Kind.Law;
+        try output::<comptime 6>(
+            "symbol",
+            [
+                get(pool, package.id),
+                get(pool, module.name),
+                if scoped_file {
+                    get(pool, source.name)
+                } else {
+                    ""
+                },
+                declaration_space(declaration.kind),
+                get(pool, declaration.name),
+                declaration.visibility.label(),
+            ],
+        );
+    }
+    var span = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move span);
+    for index in 0..vectors.len::<Binding>(&(*state).bindings) {
+        const binding = *vectors.get::<Binding>(&(*state).bindings, index);
+        const caller = *vectors.get::<Source>(&(*state).files, binding.reference.file);
+        const source = *vectors.get::<Source>(&(*state).files, binding.declaration.file);
+        const module = *vectors.get::<Module>(&(*state).modules, source.module);
+        const package = *vectors.get::<Package>(&(*graph).entries, module.package);
+        const origin = *vectors.get::<Module>(&(*state).modules, caller.module);
+        const origin_package = *vectors.get::<Package>(&(*graph).entries, origin.package);
+        const position = try binding_position(&mut span, binding.reference);
+        const kind = if call_reference(binding.reference.kind) && binding.declaration.kind == parser.Kind.Function {
+            "call"
+        } else if type_reference(binding.reference.kind) {
+            "type"
+        } else if call_reference(binding.reference.kind) {
+            declaration_space(binding.declaration.kind)
+        } else {
+            "value"
+        };
+        try output::<comptime 10>(
+            "binding",
+            [
+                get(pool, origin_package.id),
+                get(pool, origin.name),
+                get(pool, caller.name),
+                get(pool, binding.reference.written),
+                kind,
+                position,
+                get(pool, package.id),
+                get(pool, module.name),
+                get(pool, source.name),
+                get(pool, binding.declaration.name),
+            ],
+        );
+    }
+    return Result.Ok();
+}
+
+fn binding_position<'a>(
+    row: &'a mut strings.StringBuilder,
+    reference: Reference,
+) -> Result<Text<'a>, Error> {
+    strings.clear(&mut *row);
+    try strings.append_usize(&mut *row, reference.start.line).map_err(binding_format_error);
+    try strings.append(&mut *row, ":").map_err(storage);
+    try strings.append_usize(&mut *row, reference.start.column).map_err(binding_format_error);
+    try strings.append(&mut *row, "-").map_err(storage);
+    try strings.append_usize(&mut *row, reference.end.line).map_err(binding_format_error);
+    try strings.append(&mut *row, ":").map_err(storage);
+    try strings.append_usize(&mut *row, reference.end.column).map_err(binding_format_error);
+    return strings.view(&*row).map_err(text_error);
+}
+
+fn binding_format_error(_: core.fmt.FormatError) -> Error {
+    return Error.Output;
+}
+
+fn write_imports(
+    graph: &Packages,
+    state: &Modules,
+    pool: &strings.StringBuilder,
+) -> Result<void, Error> {
+    for index in 0..vectors.len::<Import>(&(*state).imports) {
+        const entry = *vectors.get::<Import>(&(*state).imports, index);
+        const source = *vectors.get::<Source>(&(*state).files, entry.file);
+        const owner = *vectors.get::<Module>(&(*state).modules, source.module);
+        const package = *vectors.get::<Package>(&(*graph).entries, owner.package);
+        const id = get(pool, package.id);
+        const module = get(pool, owner.name);
+        const file = get(pool, source.name);
+        const alias = get(pool, entry.alias);
+        match entry.destination {
+            Destination.Builtin(family) => try output::<comptime 6>("import",[id, module, file, alias, "builtin", get(pool, family)]),
+            Destination.Module(target) => {
+                const imported = *vectors.get::<Module>(&(*state).modules, target);
+                const dependency = *vectors.get::<Package>(&(*graph).entries, imported.package);
+                try output::<comptime 6>(
+                    "import",
+                    [id, module, file, alias, get(pool, dependency.id), get(pool, imported.name)],
+                );
+            },
+            Destination.Pending => return Result.Err(Error.MissingModule),
+        }
+    }
+    return Result.Ok();
+}

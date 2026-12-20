@@ -1,0 +1,112 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use source;
+
+pub struct Request<'a> {
+    pub manifest: Text<'a>,
+    pub target: Text<'a>,
+    pub cache: Text<'a>,
+    pub mode: Mode,
+    pub lock: LockPolicy,
+}
+
+pub derive(Eq) enum LockPolicy { IfPresent, Required }
+
+pub fn resolve(request: Request, heap: &HeapAllocator) -> Result<void, Error> {
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    var normalized = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move normalized);
+    var cache_buffer = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move cache_buffer);
+    const manifest = try portable_path(request.manifest, &mut normalized);
+    const filename = filename_start(manifest);
+    if !same(fragment(manifest, filename, length(manifest) - filename), "package.toml") {
+        return Result.Err(Error.Manifest);
+    }
+    const parent = if filename == 0 {
+        "."
+    } else {
+        fragment(manifest, 0, filename)
+    };
+    var physical = try core.mem.allocate_heap(heap, ENTRY_CAPACITY, 0).map_err(storage);
+    defer core.mem.release(move physical);
+    const workspace = try directory_identity(parent, &mut physical);
+    if length(workspace) == 0 {
+        return Result.Err(Error.Read);
+    }
+    const cache = if length(request.cache) != 0 {
+        request.cache
+    } else {
+        try build_text::<comptime 2>(&mut cache_buffer,[workspace, "/.zeo-packages"])
+    };
+    const lock_path = try build_text::<comptime 2>(&mut scratch,[workspace, "/package.lock"]);
+    match source.load(lock_path, heap) {
+        Result.Ok(data) => {
+            const buffer = move data;
+            defer source.release(move buffer);
+            const view = match source.view(&buffer, source.SourceId.new(lock_path)) {
+                Result.Ok(value) => value,
+                Result.Err(_) => return Result.Err(Error.Lock),
+            };
+            if length(view.text()) == 0 {
+                return Result.Err(Error.Lock);
+            }
+            return resolve_graph(request, workspace, cache, view.text(), heap);
+        },
+        Result.Err(problem) => match problem {
+            source.LoadError.Missing => {
+                if request.lock == LockPolicy.Required {
+                    return Result.Err(Error.Lock);
+                }
+                return resolve_graph(request, workspace, cache, "", heap);
+            },
+            _ => return Result.Err(Error.Lock),
+        },
+    }
+}
+
+fn resolve_graph(
+    request: Request,
+    workspace: Text,
+    cache: Text,
+    input: Text,
+    heap: &HeapAllocator,
+) -> Result<void, Error> {
+    var fields = try vectors.heap::<Field>(heap, 0).map_err(storage);
+    defer vectors.release::<Field>(move fields);
+    var pool = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move pool);
+    var graph = try packages(heap);
+    defer release_packages(move graph);
+    var root = "";
+    var entry: usize = 0;
+    if length(input) != 0 {
+        try parse_toml(input, &mut fields);
+        try validate_lock(input, &fields);
+        if !same(field_value(input, &fields, "", 0, "lock-version"), "1") {
+            return Result.Err(Error.Lock);
+        }
+        root = try manifest_string(input, &fields, "", "root");
+        entry = try lock_lookup(input, &fields, root);
+        if !same(try lock_read(input, &fields, entry, "source"), "path") || !same(try lock_read(input, &fields, entry, "path"), ".") {
+            return Result.Err(Error.Lock);
+        }
+    }
+    const inputs = Inputs { workspace, cache, lock: input };
+    try package_entry(inputs, &fields, heap, workspace, root, entry, 0, &mut graph, &mut pool);
+    if length(input) != 0 {
+        var entries: usize = 0;
+        for index in 0..vectors.len::<Field>(&fields) {
+            const field = *vectors.get::<Field>(&fields, index);
+            if same(at(input, field.section), "packages") && same(at(input, field.key), "id") {
+                entries = entries + 1;
+            }
+        }
+        if entries != vectors.len::<Package>(&graph.entries) {
+            return Result.Err(Error.Lock);
+        }
+    }
+    return resolve_targets(request, &graph, &mut pool, heap);
+}

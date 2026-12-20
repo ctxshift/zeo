@@ -197,6 +197,15 @@ pub struct Node {
     anchor: usize,
 }
 
+impl Node {
+    pub fn callee_span(self: Self) -> Option<lexer.Span> {
+        if self.kind != Kind.Call {
+            return Option.None();
+        }
+        return Option.Some(lexer.Span { start: self.span.start, end: self.anchor });
+    }
+}
+
 pub enum Expected {
     Arrow,
     As,

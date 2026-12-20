@@ -1,0 +1,245 @@
+use core;
+use core.vector as vectors;
+
+struct Field {
+    section: TextId,
+    instance: usize,
+    key: TextId,
+    value: TextId,
+}
+
+struct Assignment {
+    key: TextId,
+    value: TextId,
+}
+
+struct Toml<'a> {
+    input: Text<'a>,
+    offset: usize,
+}
+
+impl Toml {
+    fn peek(self: Self) -> u8 {
+        if self.offset == length(self.input) {
+            return 0;
+        }
+        return core.text.bytes(self.input)[self.offset];
+    }
+
+    fn eat(self: &mut Self, byte: u8) -> bool {
+        if self.peek() != byte || (*self).offset == length((*self).input) {
+            return false;
+        }
+        (*self).offset = (*self).offset + 1;
+        return true;
+    }
+
+    fn spaces(self: &mut Self) -> void {
+        while self.eat(b' ') || self.eat(b'\t') || self.eat(b'\r') {}
+    }
+
+    fn lines(self: &mut Self) -> void {
+        while true {
+            self.spaces();
+            if self.eat(b'#') {
+                while self.peek() != b'\n' && (*self).offset < length((*self).input) {
+                    (*self).offset = (*self).offset + 1;
+                }
+            }
+            if !self.eat(b'\n') {
+                break;
+            }
+        }
+    }
+
+    fn require(self: &mut Self, byte: u8) -> Result<void,
+    Error> {
+        if !self.eat(byte) {
+            return Result.Err(Error.Manifest);
+        }
+        return Result.Ok();
+    }
+
+    fn word(self: &mut Self) -> Result<TextId,
+    Error> {
+        const start = (*self).offset;
+        while bare(self.peek()) || self.peek() == b'.' {
+            (*self).offset = (*self).offset + 1;
+        }
+        if (*self).offset == start {
+            return Result.Err(Error.Manifest);
+        }
+        return Result.Ok(TextId { start, len: (*self).offset - start });
+    }
+
+    fn string(self: &mut Self) -> Result<void,
+    Error> {
+        const quote = self.peek();
+        (*self).offset = (*self).offset + 1;
+        while self.peek() != quote {
+            if self.peek() == 0 || self.peek() == b'\n' {
+                return Result.Err(Error.Manifest);
+            }
+            if quote == b'"' && self.eat(b'\\') {
+                if self.peek() == 0 || self.peek() == b'\n' {
+                    return Result.Err(Error.Manifest);
+                }
+            }
+            (*self).offset = (*self).offset + 1;
+        }
+        return self.require(quote);
+    }
+
+    fn value(self: &mut Self, depth: usize) -> Result<TextId,
+    Error> {
+        if depth > TOML_DEPTH_LIMIT {
+            return Result.Err(Error.Manifest);
+        }
+        const start = (*self).offset;
+        if self.peek() == b'"' || self.peek() == b'\'' {
+            try self.string();
+        } else if self.eat(b'[') {
+            self.lines();
+            while !self.eat(b']') {
+                try self.value(depth + 1);
+                self.lines();
+                if !self.eat(b',') {
+                    try self.require(b']');
+                    break;
+                }
+                self.lines();
+            }
+        } else if self.eat(b'{') {
+            self.spaces();
+            while !self.eat(b'}') {
+                try self.assignment(depth + 1);
+                self.spaces();
+                if !self.eat(b',') {
+                    try self.require(b'}');
+                    break;
+                }
+                self.spaces();
+            }
+        } else {
+            try self.word();
+        }
+        return Result.Ok(TextId { start, len: (*self).offset - start });
+    }
+
+    fn assignment(self: &mut Self, depth: usize) -> Result<Assignment,
+    Error> {
+        const key = try self.word();
+        self.spaces();
+        try self.require(b'=');
+        self.spaces();
+        const value = try self.value(depth);
+        return Result.Ok(Assignment { key, value });
+    }
+}
+
+// Manifest tables need only shallow arrays and inline tables.
+const TOML_DEPTH_LIMIT: usize = 32;
+
+fn bare(byte: u8) -> bool {
+    return (byte >= b'a' && byte <= b'z') || (byte >= b'A' && byte <= b'Z') || (byte >= b'0' && byte <= b'9') || byte == b'_' || byte == b'-';
+}
+
+fn at<'a>(input: Text<'a>, id: TextId) -> Text<'a> {
+    return fragment(input, id.start, id.len);
+}
+
+fn parse_toml(input: Text, fields: &mut vectors.Vec<Field>) -> Result<void, Error> {
+    var cursor = Toml { input, offset: 0 };
+    var section = TextId { start: 0, len: 0 };
+    var instance: usize = 0;
+    cursor.lines();
+    while cursor.offset < length(input) {
+        if cursor.eat(b'[') {
+            const array = cursor.eat(b'[');
+            cursor.spaces();
+            section = try cursor.word();
+            cursor.spaces();
+            try cursor.require(b']');
+            if array {
+                try cursor.require(b']');
+                instance = instance + 1;
+            }
+            for index in 0..vectors.len::<Field>(&*fields) {
+                const field = *vectors.get::<Field>(&*fields, index);
+                if field.key.len == 0 && field.instance == instance && same(at(input, field.section), at(input, section)) {
+                    return Result.Err(Error.Manifest);
+                }
+            }
+            // Header rows preserve empty tables and distinguish array elements.
+            const key = TextId { start: 0, len: 0 };
+            const value = TextId { start: 0, len: if array {
+                1
+            } else {
+                0
+            } };
+            try append::<Field>(fields, Field { section, instance, key, value });
+        } else {
+            const entry = try cursor.assignment(0);
+            const key = entry.key;
+            const value = entry.value;
+            for index in 0..vectors.len::<Field>(&*fields) {
+                const field = *vectors.get::<Field>(&*fields, index);
+                if field.instance == instance && same(at(input, field.section), at(input, section)) && same(at(input, field.key), at(input, key)) {
+                    return Result.Err(Error.Manifest);
+                }
+            }
+            try append::<Field>(fields, Field { section, instance, key, value });
+        }
+        cursor.spaces();
+        if cursor.offset < length(input) && cursor.peek() != b'\n' && cursor.peek() != b'#' {
+            return Result.Err(Error.Manifest);
+        }
+        cursor.lines();
+    }
+    return Result.Ok();
+}
+
+fn field_value<'a>(
+    input: Text<'a>,
+    fields: &vectors.Vec<Field>,
+    section: Text,
+    instance: usize,
+    key: Text,
+) -> Text<'a> {
+    for index in 0..vectors.len::<Field>(fields) {
+        const field = *vectors.get::<Field>(fields, index);
+        if field.instance == instance && same(at(input, field.section), section) && same(at(input, field.key), key) {
+            return at(input, field.value);
+        }
+    }
+    return "";
+}
+
+fn string_value(value: Text) -> Result<Text, Error> {
+    const bytes = core.text.bytes(value);
+    const len = length(value);
+    if len < 2 || (bytes[0] != b'"' && bytes[0] != b'\'') || bytes[len - 1] != bytes[0] {
+        return Result.Err(Error.Manifest);
+    }
+    const text = fragment(value, 1, len - 2);
+    if length(text) == 0 || separator(text, b'\t') < length(text) || (bytes[0] == b'"' && separator(text, b'\\') < length(text)) {
+        return Result.Err(Error.Manifest);
+    }
+    return Result.Ok(text);
+}
+
+fn optional_string(value: Text) -> Result<Text, Error> {
+    if length(value) == 0 {
+        return Result.Ok("");
+    }
+    return string_value(value);
+}
+
+fn manifest_string<'a>(
+    input: Text<'a>,
+    fields: &vectors.Vec<Field>,
+    section: Text,
+    key: Text,
+) -> Result<Text<'a>, Error> {
+    return string_value(field_value(input, fields, section, 0, key));
+}

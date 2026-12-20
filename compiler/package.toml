@@ -1,4 +1,5 @@
 manifest-version = 1
+common-sources = ["src/native/payload_path.c"]
 
 [package]
 name = "zeo-compiler"
