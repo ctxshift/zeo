@@ -122,6 +122,12 @@ fn call(
                 }
             }
         }
+        if arguments == END && local_type(s, tree, place_root(s, tree, receiver), &*state) == END {
+            const compile_time = try comptime_call_type(s, tree, cx, node, head, expected, state);
+            if compile_time != END {
+                return Result.Ok(compile_time);
+            }
+        }
         const intrinsic = try bootstrap_call(s, tree, cx, node, head, arguments, state);
         if intrinsic != END {
             return Result.Ok(intrinsic);
@@ -289,11 +295,19 @@ fn resolve_function_arguments(
     var parameter = first_child(s, tree, parameters);
     var reversed = END;
     while argument != arguments {
-        const ty = try resolve_type(s, tree, owner, first_child(s, tree, argument), state).map_err(specialization_type_problem);
-        while parameter != parameters && node_kind(s, tree, parameter) != parser.Kind.TypeParameter {
+        while parameter != parameters && node_kind(s, tree, parameter) == parser.Kind.LifetimeParameter {
             parameter = next_child(s, tree, parameters, parameter);
         }
-        try validate_specialization(s, tree, function, parameter, ty, written, head, state);
+        const ty = if node_kind(s, tree, parameter) == parser.Kind.ValueParameter {
+            try resolve_value_argument(s, tree, owner, function, parameter, argument, state)
+        } else {
+            if node_kind(s, tree, argument) == parser.Kind.ValueArgument {
+                return Result.Err(at_node(s, tree, head, ProblemKind.GenericArgumentKind));
+            }
+            const ty = try resolve_type(s, tree, owner, first_child(s, tree, argument), state).map_err(specialization_type_problem);
+            try validate_specialization(s, tree, function, parameter, ty, written, head, state);
+            ty
+        };
         parameter = next_child(s, tree, parameters, parameter);
         reversed = try state.intern(Shape.Pair(ty, reversed));
         argument = next_child(s, tree, arguments, argument);
@@ -394,7 +408,8 @@ fn numeric_conversion(
     state: &mut State,
 ) -> Result<usize, Problem> {
     const path = node_text(s, tree, head);
-    if !same(path, "core.num.assert_exact") && !same(path, "std.num.assert_exact") {
+    const truncate = same(path, "core.num.truncate") || same(path, "std.num.truncate");
+    if !truncate && !same(path, "core.num.assert_exact") && !same(path, "std.num.assert_exact") {
         return Result.Ok(END);
     }
     if !has_import(s, tree, fragment(path, 0, path_dot(path))) {
@@ -415,9 +430,11 @@ fn numeric_conversion(
     const literal = converted_literal(s, tree, value);
     if literal == END {
         const input = try expression(s, tree, cx, value, END, state);
-        if !is_integer(&*state, input) && !is_float(&*state, input) {
+        if !is_integer(&*state, input) && (truncate || !is_float(&*state, input)) {
             return Result.Err(at_node(s, tree, head, ProblemKind.ConversionSource));
         }
+    } else if truncate && float_spelling(node_text(s, tree, literal)) {
+        return Result.Err(at_node(s, tree, head, ProblemKind.ConversionSource));
     } else if !valid_conversion_literal(node_text(s, tree, literal)) {
         return Result.Err(at_node(s, tree, ungroup(s, tree, value), ProblemKind.MalformedConversionLiteral));
     }
@@ -776,10 +793,7 @@ fn verify_specialization(
     while cursor > tree.node(params).first {
         const param = cursor - 1;
         const kind = node_kind(s, tree, param);
-        if kind == parser.Kind.ValueParameter {
-            return Result.Err(at_node(s, tree, site, ProblemKind.Unsupported));
-        }
-        if kind == parser.Kind.TypeParameter {
+        if kind == parser.Kind.TypeParameter || kind == parser.Kind.ValueParameter {
             var ty = END;
             for i in frame..vectors.len::<Substitution>(&(*state).substitutions) {
                 const bound = *vectors.get::<Substitution>(&(*state).substitutions, i);
@@ -798,7 +812,9 @@ fn verify_specialization(
             } else {
                 site
             };
-            try validate_specialization(s, tree, owner, param, ty, site, origin, state);
+            if kind == parser.Kind.TypeParameter {
+                try validate_specialization(s, tree, owner, param, ty, site, origin, state);
+            }
             arguments = try state.intern(Shape.Pair(ty, arguments));
         }
         cursor = tree.node(param).first;

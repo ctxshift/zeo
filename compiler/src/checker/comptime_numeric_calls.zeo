@@ -1,0 +1,204 @@
+use core;
+use parser;
+
+derive(Eq) enum OverflowMode {
+    Wrap,
+    Saturate,
+    Checked,
+}
+
+struct NumericOperation {
+    mode: OverflowMode,
+    operation: IntegerOp,
+}
+
+fn numeric_operation(path: Text) -> Option<NumericOperation> {
+    const bytes = core.text.bytes(path);
+    const mode = if core.bytes.starts_with(bytes, b"num.wrapping_") {
+        OverflowMode.Wrap
+    } else if core.bytes.starts_with(bytes, b"num.saturating_") {
+        OverflowMode.Saturate
+    } else if core.bytes.starts_with(bytes, b"num.checked_") {
+        OverflowMode.Checked
+    } else {
+        return Option.None();
+    };
+    const start: usize = match mode {
+        OverflowMode.Wrap => 13,
+        OverflowMode.Saturate => 15,
+        OverflowMode.Checked => 12,
+    };
+    const name = fragment(path, start, length(path));
+    const operation = if same(name, "add") {
+        IntegerOp.Add
+    } else if same(name, "sub") {
+        IntegerOp.Subtract
+    } else if same(name, "mul") {
+        IntegerOp.Multiply
+    } else {
+        return Option.None();
+    };
+    return Option.Some(NumericOperation { mode, operation });
+}
+
+fn numeric_arguments(s: Text, tree: &parser.Tree, node: usize) -> (usize, usize) {
+    const first = next_child(s, tree, node, first_child(s, tree, node));
+    return (first, next_child(s, tree, node, first));
+}
+
+fn numeric_hint(
+    s: Text,
+    tree: &parser.Tree,
+    first: usize,
+    second: usize,
+    expected: usize,
+    op: NumericOperation,
+    state: &mut State,
+) -> usize {
+    const left = binary_hint(s, tree, first, state);
+    if left != END {
+        return left;
+    }
+    const right = binary_hint(s, tree, second, state);
+    if right != END {
+        return right;
+    }
+    if op.mode == OverflowMode.Checked {
+        return match state.shape(expected) {
+            Shape.Optional(ty) => ty,
+            _ => END,
+        };
+    }
+    return expected;
+}
+
+fn check_numeric_operation(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    expected: usize,
+    op: NumericOperation,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const arguments = numeric_arguments(s, tree, node);
+    const first = arguments.0;
+    const second = arguments.1;
+    if first == node || second == node || next_child(s, tree, node, second) != node {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.Call));
+    }
+    const hint = numeric_hint(s, tree, first, second, expected, op, state);
+    const ty = try infer(s, tree, cx, first, hint, state);
+    if !is_integer(&*state, ty) {
+        return Result.Err(at_anchor(s, tree, first, ProblemKind.ComptimeIntegerOperand));
+    }
+    try expression(s, tree, cx, second, ty, state);
+    return if op.mode == OverflowMode.Checked {
+        state.intern(Shape.Optional(ty))
+    } else {
+        Result.Ok(ty)
+    };
+}
+
+fn fold_numeric_operation(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    expected: usize,
+    op: NumericOperation,
+    state: &mut State,
+) -> Result<FoldValue, Problem> {
+    const arguments = numeric_arguments(s, tree, node);
+    const first = arguments.0;
+    const second = arguments.1;
+    if first == node || second == node || next_child(s, tree, node, second) != node {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.Call));
+    }
+    const left = try fold_expression(
+        s,
+        tree,
+        first,
+        numeric_hint(s, tree, first, second, expected, op, state),
+        FoldMode.Scalar,
+        state,
+    );
+    const right = try fold_expression(s, tree, second, left.ty, FoldMode.Scalar, state);
+    const a = match left.data {
+        FoldData.Integer(value) => value,
+        _ => return Result.Err(at_anchor(s, tree, first, ProblemKind.ComptimeIntegerOperand)),
+    };
+    const b = match right.data {
+        FoldData.Integer(value) => value,
+        _ => return Result.Err(at_anchor(s, tree, second, ProblemKind.ComptimeIntegerOperand)),
+    };
+    const ty = left.ty;
+    if op.mode == OverflowMode.Checked {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.Unsupported));
+    }
+    if op.mode == OverflowMode.Wrap {
+        const raw = match op.operation {
+            IntegerOp.Add => core.num.wrapping_add(integer_bits(a), integer_bits(b)),
+            IntegerOp.Subtract => core.num.wrapping_sub(integer_bits(a), integer_bits(b)),
+            IntegerOp.Multiply => core.num.wrapping_mul(integer_bits(a), integer_bits(b)),
+            _ => return Result.Err(at_anchor(s, tree, node, ProblemKind.Unsupported)),
+        };
+        return Result.Ok(integer_fold(ty, from_bits(&*state, ty, raw)));
+    }
+    match fold_arithmetic(&*state, ty, op.operation, a, b) {
+        Result.Ok(value) => return Result.Ok(integer_fold(ty, value)),
+        Result.Err(_) => {
+            const negative = match op.operation {
+                IntegerOp.Add => a.negative,
+                IntegerOp.Subtract => compare_integers(a, b) < 0,
+                IntegerOp.Multiply => a.negative != b.negative,
+                _ => return Result.Err(at_anchor(s, tree, node, ProblemKind.Unsupported)),
+            };
+            const limit = match integer_limit(&*state, ty, negative) {
+                Option.Some(limit) => limit,
+                Option.None => 0,
+            };
+            return Result.Ok(integer_fold(ty, folded_integer(limit, negative)));
+        },
+    }
+}
+
+fn fold_integer_conversion(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    truncate: bool,
+    state: &mut State,
+) -> Result<FoldValue, Problem> {
+    const arguments = numeric_arguments(s, tree, node);
+    const destination = arguments.0;
+    const source = arguments.1;
+    const ty = try named_type(s, tree, node, destination, node_text(s, tree, destination), state);
+    if !is_integer(&*state, ty) {
+        return Result.Err(at_node(s, tree, destination, ProblemKind.Unsupported));
+    }
+    const literal = converted_literal(s, tree, source);
+    const number = if literal == END {
+        const input = try fold_expression(s, tree, source, END, FoldMode.Scalar, state);
+        match input.data {
+            FoldData.Integer(value) => value,
+            _ => return Result.Err(at_node(s, tree, source, ProblemKind.Unsupported)),
+        }
+    } else {
+        const text = node_text(s, tree, literal);
+        const magnitude = match integer_value(text, ~0) {
+            Result.Ok(value) => value,
+            Result.Err(_) => return Result.Err(at_node(s, tree, source, ProblemKind.ComptimeConversion)),
+        };
+        folded_integer(
+            magnitude,
+            core.text.bytes(node_text(s, tree, ungroup(s, tree, source)))[0] == b'-',
+        )
+    };
+    if truncate {
+        return Result.Ok(integer_fold(ty, from_bits(&*state, ty, integer_bits(number))));
+    }
+    if !integer_fits(&*state, ty, number) {
+        return Result.Err(at_node(s, tree, source, ProblemKind.ComptimeConversion));
+    }
+    return Result.Ok(integer_fold(ty, number));
+}

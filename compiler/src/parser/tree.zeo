@@ -193,6 +193,7 @@ pub struct Node {
     pub kind: Kind,
     pub span: lexer.Span,
     pub first: usize,
+    pub compile_time: bool,
     // The seed diagnoses at the expression token, which can follow its start.
     anchor: usize,
 }

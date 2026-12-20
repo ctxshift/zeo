@@ -1,0 +1,380 @@
+use core;
+use core.vector as vectors;
+use lexer;
+use parser;
+use std.time as clock;
+
+// Only an imported builtin family can provide these operations.
+fn comptime_operation<'a>(s: Text<'a>, tree: &parser.Tree, head: usize) -> Option<Text<'a>> {
+    if node_kind(s, tree, head) != parser.Kind.Member {
+        return Option.None();
+    }
+    const path = node_text(s, tree, head);
+    const raw = core.text.bytes(path);
+    var split: usize = 0;
+    while split < length(path) && raw[split] != b'.' {
+        split = split + 1;
+    }
+    if split == length(path) {
+        return Option.None();
+    }
+    const prefix = fragment(path, 0, split);
+    const operation = fragment(path, split + 1, length(path));
+    const builtin = core.bytes.starts_with(core.text.bytes(operation), b"comptime.") || core.bytes.starts_with(core.text.bytes(operation), b"num.");
+    const root = tree.len() - 1;
+    var node = first_child(s, tree, root);
+    while node != root {
+        if node_kind(s, tree, node) == parser.Kind.Import {
+            const module = first_child(s, tree, node);
+            const alias = next_child(s, tree, node, module);
+            const family = node_text(s, tree, module);
+            const name = if alias == node {
+                family
+            } else {
+                node_text(s, tree, alias)
+            };
+            if same(prefix, name) {
+                if builtin && (same(family, "intrinsic") || same(family, "core") || same(family, "std")) {
+                    return Option.Some(operation);
+                }
+                if same(family, "comptime") {
+                    return Option.Some(path);
+                }
+                return Option.None();
+            }
+        }
+        node = next_child(s, tree, root, node);
+    }
+    return Option.None();
+}
+
+fn fold_call(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    expected: usize,
+    mode: FoldMode,
+    state: &mut State,
+) -> Result<FoldValue, Problem> {
+    const head = first_child(s, tree, node);
+    const op = match comptime_operation(s, tree, head) {
+        Option.Some(value) => value,
+        Option.None => {
+            if (*state).executing && mode == FoldMode.Scalar {
+                return execute_call(s, tree, node, head, expected, state);
+            }
+            return Result.Err(at_anchor(s, tree, node, ProblemKind.NotConstant));
+        },
+    };
+    const arg = next_child(s, tree, node, head);
+    const platform = (*state).target.platform;
+    const arch = (*state).target.architecture;
+    const wasm = arch == Architecture.Wasm;
+    const result = if same(op, "comptime.pointer_bits") {
+        const ty = if expected != END && is_integer(&*state, expected) {
+            expected
+        } else {
+            try default_integer(state)
+        };
+        const value = folded_integer(core.num.assert_exact(u128, (*state).target.bits), false);
+        if !integer_fits(&*state, ty, value) {
+            return Result.Err(fold_width(s, tree, head, ty, ProblemKind.Width, mode));
+        }
+        integer_fold(ty, value)
+    } else if same(op, "comptime.is_windows") {
+        boolean_fold(platform == Platform.Windows)
+    } else if same(op, "comptime.is_linux") {
+        boolean_fold(platform == Platform.Linux)
+    } else if same(op, "comptime.is_macos") {
+        boolean_fold(platform == Platform.Macos)
+    } else if same(op, "comptime.is_unix") {
+        boolean_fold(platform == Platform.Linux || platform == Platform.Macos)
+    } else if same(op, "comptime.is_host") {
+        boolean_fold(!wasm)
+    } else if same(op, "comptime.is_wasm") {
+        boolean_fold(wasm)
+    } else if same(op, "comptime.is_wasi") {
+        boolean_fold(platform == Platform.Wasi)
+    } else if same(op, "comptime.is_freestanding") {
+        boolean_fold(platform == Platform.Freestanding)
+    } else if same(op, "comptime.is_x86_64") {
+        boolean_fold(arch == Architecture.X64)
+    } else if same(op, "comptime.is_aarch64") {
+        boolean_fold(arch == Architecture.Arm64)
+    } else if same(op, "comptime.has_atomics") {
+        boolean_fold(!wasm)
+    } else if same(op, "comptime.single_threaded") {
+        boolean_fold(platform == Platform.Freestanding)
+    } else if core.bytes.starts_with(core.text.bytes(op), b"comptime.input.") {
+        const name = fragment(op, length("comptime.input."), length(op));
+        try fold_input(s, tree, node, head, name, expected, mode, state)
+    } else {
+        if mode == FoldMode.Scalar {
+            match numeric_operation(op) {
+                Option.Some(operation) => return fold_numeric_operation(s, tree, node, expected, operation, state),
+                Option.None => {
+                },
+            };
+        }
+        if (*state).executing && mode == FoldMode.Scalar {
+            if same(op, "num.truncate") || same(op, "num.assert_exact") {
+                return fold_integer_conversion(s, tree, node, same(op, "num.truncate"), state);
+            }
+            if same(op, "comptime.eval") {
+                match folded(&(*state).folds, node) {
+                    Option.Some(value) => return Result.Ok(value),
+                    Option.None => {
+                    },
+                };
+            }
+            return execute_call(s, tree, node, head, expected, state);
+        }
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.NotConstant));
+    };
+    if arg != node {
+        return Result.Err(at_anchor(s, tree, head, ProblemKind.ComptimePropertyArity));
+    }
+    return Result.Ok(result);
+}
+
+fn fold_input(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    head: usize,
+    name: Text,
+    expected: usize,
+    mode: FoldMode,
+    state: &mut State,
+) -> Result<FoldValue, Problem> {
+    const ty = if expected != END && is_integer(&*state, expected) {
+        expected
+    } else {
+        try default_integer(state)
+    };
+    const raw = match (*state).inputs.get(name) {
+        Option.Some(value) => value,
+        Option.None => {
+            var issue = at_anchor(s, tree, head, ProblemKind.ComptimeInput);
+            const end = tree.node(head).span.end;
+            issue.subject = lexer.Span { start: end - length(name), end };
+            issue.span = tree.node(node).call_open();
+            return Result.Err(issue);
+        },
+    };
+    const text = trim_input(raw);
+    if same(text, "true") || same(text, "false") {
+        return Result.Ok(boolean_fold(same(text, "true")));
+    }
+    const negative = length(text) != 0 && core.text.bytes(text)[0] == b'-';
+    const digits = if negative {
+        fragment(text, 1, length(text))
+    } else {
+        text
+    };
+    const value = match integer_magnitude(digits, ~0) {
+        Result.Ok(magnitude) => folded_integer(magnitude, negative),
+        Result.Err(kind) => {
+            var issue = fold_width(s, tree, head, ty, kind, mode);
+            if kind == ProblemKind.MalformedInteger {
+                issue.kind = ProblemKind.ComptimeInputInteger;
+            }
+            issue.span = tree.node(node).call_open();
+            return Result.Err(issue);
+        },
+    };
+    if !integer_fits(&*state, ty, value) {
+        var issue = fold_width(s, tree, head, ty, ProblemKind.Width, mode);
+        issue.span = tree.node(node).call_open();
+        return Result.Err(issue);
+    }
+    return Result.Ok(integer_fold(ty, value));
+}
+
+fn trim_input(text: Text) -> Text {
+    var start = length(text);
+    var end = start;
+    var offset: usize = 0;
+    while offset < length(text) {
+        const next = match core.text.next_scalar(text, offset) {
+            Result.Ok(value) => value,
+            Result.Err(_) => return text,
+        };
+        const scalar = match next {
+            Option.Some(value) => value,
+            Option.None => break,
+        };
+        if !input_whitespace(scalar.value) {
+            if start == length(text) {
+                start = offset;
+            }
+            end = scalar.next_byte;
+        }
+        offset = scalar.next_byte;
+    }
+    return fragment(text, start, end);
+}
+
+// Unicode White_Space, the same property the seed uses to trim input files.
+fn input_whitespace(scalar: u32) -> bool {
+    return (scalar >= 0x09 && scalar <= 0x0d) || scalar == 0x20 || scalar == 0x85 || scalar == 0xa0 || scalar == 0x1680 || (scalar >= 0x2000 && scalar <= 0x200a) || scalar == 0x2028 || scalar == 0x2029 || scalar == 0x202f || scalar == 0x205f || scalar == 0x3000;
+}
+
+fn comptime_tick(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const steps = (*state).steps + 1;
+    (*state).steps = steps;
+    const limits = (*state).limits;
+    if steps > limits.steps {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeSteps));
+    }
+    if steps > limits.memory / COMPTIME_STEP_BYTES {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeMemory));
+    }
+    const start = (*state).started;
+    const now = clock.now().ticks_ns;
+    if now >= start && (now - start) / NANOSECONDS_PER_MILLISECOND >= limits.milliseconds {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeTime));
+    }
+    return Result.Ok();
+}
+
+fn comptime_call_type(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const op = match comptime_operation(s, tree, head) {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(END),
+    };
+    match numeric_operation(op) {
+        Option.Some(operation) => return check_numeric_operation(s, tree, cx, node, expected, operation, state),
+        Option.None => {
+        },
+    }
+    if same(op, "comptime.eval") {
+        const first = next_child(s, tree, node, first_child(s, tree, node));
+        if first == node || next_child(s, tree, node, first) != node {
+            return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEvalArity));
+        }
+        const ty = try expression(s, tree, cx, first, expected, state);
+        if !is_integer(&*state, ty) && ty != BOOL {
+            return Result.Err(at_anchor(s, tree, node, ProblemKind.Unsupported));
+        }
+        if vectors.len::<Substitution>(&(*state).substitutions) != 0 {
+            return Result.Err(at_anchor(s, tree, node, ProblemKind.Unsupported));
+        }
+        try queue_eval(node, ty, state);
+        return Result.Ok(ty);
+    }
+    if core.bytes.starts_with(core.text.bytes(op), b"comptime.") {
+        const value = try fold_call(s, tree, node, expected, FoldMode.Scalar, state);
+        return Result.Ok(value.ty);
+    }
+    return Result.Ok(END);
+}
+
+fn queue_eval(node: usize, ty: usize, state: &mut State) -> Result<void, Problem> {
+    const count = vectors.len::<Binding>(&(*state).locals);
+    try push::<Row>(
+        &mut (*state).evaluation_jobs,
+        Row {
+            kind: RowKind.Evaluate,
+            node,
+            target: count,
+            ty,
+            fold: Option.None(),
+        },
+    );
+    for index in 0..count {
+        const binding = *vectors.get::<Binding>(&(*state).locals, index);
+        try push::<Row>(
+            &mut (*state).evaluation_jobs,
+            Row {
+                kind: RowKind.EvaluationLocal,
+                node: binding.name,
+                target: binding.type_source,
+                ty: binding.ty,
+                fold: Option.None(),
+            },
+        );
+    }
+    return Result.Ok();
+}
+
+fn run_comptime_jobs(s: Text, tree: &parser.Tree, state: &mut State) -> Result<void, Problem> {
+    const count = vectors.len::<Row>(&(*state).evaluation_jobs);
+    (*state).started = clock.now().ticks_ns;
+    (*state).executing = true;
+    defer {
+        (*state).executing = false;
+    }
+    var index: usize = 0;
+    while index < count {
+        const job = *vectors.get::<Row>(&(*state).evaluation_jobs, index);
+        const start = index + 1;
+        index = start + job.target;
+        if node_kind(s, tree, job.node) == parser.Kind.Static {
+            match fold_static(s, tree, job.node - 1, job.ty, state) {
+                Result.Ok(fold) => match fold {
+                    Option.Some(value) => try publish_fold(state, job.node, value),
+                    Option.None => {
+                    },
+                },
+                Result.Err(error) => {
+                    var issue = error;
+                    issue.span = tree.node(name_node(s, tree, job.node)).span;
+                    issue.static_initializer = true;
+                    return Result.Err(issue);
+                },
+            }
+            continue;
+        }
+        try run_comptime_job(s, tree, job, start, index, state);
+    }
+    return Result.Ok();
+}
+
+fn run_comptime_job(
+    s: Text,
+    tree: &parser.Tree,
+    job: Row,
+    first_local: usize,
+    end: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const scope = vectors.len::<Binding>(&(*state).locals);
+    defer restore::<Binding>(&mut (*state).locals, scope);
+    for index in first_local..end {
+        const local = *vectors.get::<Row>(&(*state).evaluation_jobs, index);
+        try push::<Binding>(
+            &mut (*state).locals,
+            Binding {
+                name: local.node,
+                type_source: local.target,
+                ty: local.ty,
+                mutable: false,
+                fold: Option.None(),
+            },
+        );
+    }
+    const node = job.node;
+    const first = next_child(s, tree, node, first_child(s, tree, node));
+    return match fold_expression(s, tree, first, job.ty, FoldMode.Scalar, state) {
+        Result.Ok(value) => publish_fold(state, node, value),
+        Result.Err(issue) => {
+            var anchored = issue;
+            anchored.span = tree.node(node).call_open();
+            Result.Err(anchored)
+        },
+    };
+}

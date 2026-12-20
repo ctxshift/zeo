@@ -179,7 +179,13 @@ impl Parser {
         anchor: usize,
     ) -> Result<void,
     Error> {
-        return self.add(Node { kind, span: lexer.Span { start: mark.start, end }, first: mark.first, anchor });
+        return self.add(Node {
+            kind,
+            span: lexer.Span { start: mark.start, end },
+            first: mark.first,
+            anchor,
+            compile_time: false,
+        });
     }
 
     fn finish_at(self: &mut Self, mark: Mark, kind: Kind, anchor: usize) -> Result<void,
@@ -326,6 +332,7 @@ impl Parser {
                 const rest = self.mark();
                 if failures < DIAGNOSTIC_LIMIT {
                     try self.add(Node {
+                        compile_time: false,
                         kind: Kind.Error,
                         span: lexer.Span { start: rest.start, end: length },
                         first: rest.first,
@@ -338,6 +345,7 @@ impl Parser {
             },
         }
         return self.add(Node {
+            compile_time: false,
             kind: Kind.File,
             span: lexer.Span { start: 0, end: length },
             first: 0,

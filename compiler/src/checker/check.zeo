@@ -13,6 +13,7 @@ pub derive(Eq) enum Mode {
     Check,
     Types,
     Inventory,
+    Folds,
 }
 
 const MAX_CHECK_DIAGNOSTICS: usize = 20;
@@ -23,8 +24,11 @@ pub fn check(
     heap: &HeapAllocator,
     mode: Mode,
     format: diagnostic.Format,
+    target: Target,
+    limits: Limits,
+    inputs: ComptimeInputs,
 ) -> Result<bool, Problem> {
-    var state = try state(heap);
+    var state = try state(heap, target, limits, move inputs);
     defer release(move state);
     var buffer = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move buffer);
@@ -36,7 +40,7 @@ pub fn check(
     var first_unsupported: Option<Problem> = Option.None();
     const s = input.text();
     const root = tree.len() - 1;
-    match constant_conflict(s, tree, root) {
+    match constant_problem(s, tree, root, &mut state) {
         Option.Some(issue) => {
             try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
             try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
@@ -133,6 +137,7 @@ pub fn check(
     const rows = vectors.len::<Row>(&state.rows);
     failures = try report_expansion_bodies(input, tree, heap, mode, format, &mut state, &mut message, &mut batch);
     restore::<Row>(&mut state.rows, rows);
+    restore::<Row>(&mut state.evaluation_jobs, 0);
     if failures != 0 {
         try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
         return Result.Ok(false);
@@ -140,16 +145,17 @@ pub fn check(
     var node = first_child(s, tree, root);
     while node != root && failures < MAX_CHECK_DIAGNOSTICS {
         if shadowed_aggregate(s, tree, node) {
-            if mode != Mode.Check {
+            if mode == Mode.Types || mode == Mode.Inventory {
                 try disposition(s, tree, node, "shadowed", &mut buffer);
             }
             node = next_child(s, tree, root, node);
             continue;
         }
         const scope = vectors.len::<Row>(&state.rows);
+        const jobs = vectors.len::<Row>(&state.evaluation_jobs);
         match declaration(s, tree, node, &mut state) {
             Result.Ok => {
-                if mode != Mode.Check {
+                if mode == Mode.Types || mode == Mode.Inventory {
                     const status = if node_kind(s, tree, node) == parser.Kind.Import {
                         "discovered"
                     } else {
@@ -160,6 +166,7 @@ pub fn check(
             },
             Result.Err(problem) => {
                 restore::<Row>(&mut state.rows, scope);
+                restore::<Row>(&mut state.evaluation_jobs, jobs);
                 if !unsupported(problem.kind) {
                     try report_issue(input, tree, heap, format, &state, problem, &mut message, &mut batch, failures);
                     failures = failures + 1;
@@ -193,7 +200,27 @@ pub fn check(
         try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
         return Result.Ok(false);
     }
-    if mode != Mode.Check {
+    match run_comptime_jobs(s, tree, &mut state) {
+        Result.Ok => {
+        },
+        Result.Err(issue) => {
+            try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+            try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+            return Result.Ok(false);
+        },
+    }
+    if mode == Mode.Folds {
+        try write_folds(s, tree, &state, heap, &mut buffer);
+    } else if mode != Mode.Check {
+        const inventory = match strings.view(&buffer) {
+            Result.Ok(text) => text,
+            Result.Err(_) => return Result.Err(storage(AllocError.OutOfMemory)),
+        };
+        match console.print(inventory) {
+            Result.Ok => {
+            },
+            Result.Err(_) => return Result.Err(storage(AllocError.OutOfMemory)),
+        }
         for index in 0..vectors.len::<Row>(&state.rows) {
             try write_row(s, tree, &state, *vectors.get::<Row>(&state.rows, index), &mut buffer);
         }
@@ -756,7 +783,7 @@ fn unsupported(kind: ProblemKind) -> bool {
     };
 }
 
-fn constant_conflict(s: Text, tree: &parser.Tree, root: usize) -> Option<Problem> {
+fn constant_problem(s: Text, tree: &parser.Tree, root: usize, state: &mut State) -> Option<Problem> {
     var node = first_child(s, tree, root);
     while node != root {
         if node_kind(s, tree, node) == parser.Kind.Constant {
@@ -764,6 +791,15 @@ fn constant_conflict(s: Text, tree: &parser.Tree, root: usize) -> Option<Problem
             const spelling = node_text(s, tree, name);
             if next_named(s, tree, root, node, parser.Kind.Constant) != root || named_child(s, tree, root, parser.Kind.Static, spelling) != root || named_child(s, tree, root, parser.Kind.Function, spelling) != root {
                 return Option.Some(at_node(s, tree, name, ProblemKind.DuplicateGlobal));
+            }
+            match fold_constant(s, tree, node, state) {
+                Result.Ok(_) => {
+                },
+                Result.Err(issue) => {
+                    if !unsupported(issue.kind) {
+                        return Option.Some(issue);
+                    }
+                },
             }
         }
         node = next_child(s, tree, root, node);
@@ -829,7 +865,10 @@ fn declaration(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> R
         parser.Kind.Function => function(s, tree, node, state),
         parser.Kind.Struct => checked_aggregate(s, tree, node, state),
         parser.Kind.Enum => checked_aggregate(s, tree, node, state),
-        parser.Kind.Constant => global(s, tree, node, state),
+        parser.Kind.Constant => {
+            const value = try fold_constant(s, tree, node, state);
+            state.row(RowKind.Local, name_node(s, tree, node), node, value.ty)
+        },
         parser.Kind.Static => global(s, tree, node, state),
         parser.Kind.Interface => {
             try unique_member(
@@ -845,7 +884,7 @@ fn declaration(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> R
         parser.Kind.Implementation => methods(s, tree, node, state),
         parser.Kind.Import => {
             const path = node_text(s, tree, first_child(s, tree, node));
-            if same(path, "core") || same(path, "std") {
+            if same(path, "core") || same(path, "std") || same(path, "intrinsic") || same(path, "comptime") {
                 return Result.Ok();
             }
             Result.Err(at_node(s, tree, node, ProblemKind.Unsupported))
@@ -982,6 +1021,19 @@ fn global(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Result
             return Result.Err(issue);
         },
     };
+    if !static_fold_supported(&*state, ty) {
+        return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
+    }
+    try push::<Row>(
+        &mut (*state).evaluation_jobs,
+        Row {
+            kind: RowKind.Evaluate,
+            node,
+            target: 0,
+            ty,
+            fold: Option.None(),
+        },
+    );
     return state.row(RowKind.Local, name_node(s, tree, node), node, ty);
 }
 
@@ -1024,6 +1076,7 @@ fn function_with(
     if phase == FunctionPhase.Signature {
         return Result.Ok();
     }
+    try bind_value_parameters(s, tree, node, state);
     try state.row(RowKind.Return, name_node(s, tree, node), node, returns);
     if body != node {
         const checked = check_block(
@@ -1115,6 +1168,7 @@ fn bind_parameters(
             tree,
             state,
             Binding {
+                fold: Option.None(),
                 name,
                 type_source: annotation(s, tree, param),
                 ty,
@@ -1308,6 +1362,7 @@ fn derive_eq_field(
         Shape.ObligationFrame(_, _) => Result.Ok(true),
         Shape.TemplateLayout(_) => Result.Ok(true),
         Shape.CheckedBounds(_) => Result.Ok(true),
+        Shape.Value(_, _, _) => Result.Ok(true),
         Shape.LifetimeLayout(_) => Result.Ok(true),
         Shape.ExpansionLayout(_, _) => Result.Ok(true),
     };
@@ -1375,6 +1430,7 @@ fn derive_payload_owns(
         Shape.ObligationFrame(_, _) => Result.Ok(false),
         Shape.TemplateLayout(_) => Result.Ok(false),
         Shape.CheckedBounds(_) => Result.Ok(false),
+        Shape.Value(_, _, _) => Result.Ok(false),
         Shape.LifetimeLayout(_) => Result.Ok(false),
         Shape.ExpansionLayout(_, _) => Result.Ok(false),
     };
@@ -1553,13 +1609,12 @@ fn disposition(
     status: Text,
     buffer: &mut strings.StringBuilder,
 ) -> Result<void, Problem> {
-    strings.clear(&mut *buffer);
     try add(buffer, status);
     try add(buffer, "\t");
     try add(buffer, node_kind(s, tree, node).label());
     try add(buffer, "\t");
     try number(buffer, tree.node(node).span.start);
-    return write(&*buffer);
+    return add(buffer, "\n");
 }
 
 fn write_row(
@@ -1579,6 +1634,7 @@ fn write_row(
         RowKind.BuiltinSignature => "builtin_signature",
         RowKind.Field => "field",
         RowKind.Variant => "variant",
+        _ => return Result.Err(storage(AllocError.OutOfMemory)),
     };
     try add(buffer, name);
     try add(buffer, "\t");
@@ -1761,6 +1817,12 @@ fn describe(
     issue: Problem,
     message: &mut strings.StringBuilder,
 ) -> Result<void, Problem> {
+    if issue.static_initializer {
+        try add(message, "static initializer: ");
+    }
+    for index in 0..issue.constant_references {
+        try add(message, "invalid referenced constant: ");
+    }
     return match issue.kind {
         ProblemKind.Mismatch => describe_mismatch(s, tree, state, issue, message),
         ProblemKind.BranchMismatch => describe_mismatch(s, tree, state, issue, message),
@@ -1857,7 +1919,22 @@ fn describe(
         },
         ProblemKind.Width => width_message(s, tree, state, issue, message),
         ProblemKind.ConstantWidth => width_message(s, tree, state, issue, message),
-        _ => Result.Ok(),
+        ProblemKind.ComptimeOverflow => {
+            try add(message, "comptime integer overflow for ");
+            render_type(s, tree, state, issue.expected, TypeText.Diagnostic, message)
+        },
+        ProblemKind.ComptimeInput => quoted(
+            s,
+            issue.subject,
+            "undeclared comptime input '",
+            "'; declare it with --comptime-input NAME=FILE",
+            message,
+        ),
+        _ => if issue.constant_references != 0 || issue.static_initializer {
+            add(message, issue.kind.message())
+        } else {
+            Result.Ok()
+        },
     };
 }
 

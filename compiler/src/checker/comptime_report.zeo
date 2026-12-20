@@ -1,0 +1,78 @@
+use core;
+use core.decimal;
+use core.string_builder as strings;
+use core.vector as vectors;
+use parser;
+
+// The unsigned 128-bit magnitude occupies at most 39 decimal digits.
+const MAX_U128_DECIMAL_DIGITS: usize = 39;
+
+fn write_folds(
+    s: Text,
+    tree: &parser.Tree,
+    state: &State,
+    heap: &HeapAllocator,
+    buffer: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    var digits = try core.mem.allocate_heap(heap, MAX_U128_DECIMAL_DIGITS, 0).map_err(storage);
+    defer core.mem.release(move digits);
+    for index in 0..vectors.len::<Row>(&(*state).folds) {
+        const entry = *vectors.get::<Row>(&(*state).folds, index);
+        const value = match entry.fold {
+            Option.Some(value) => value,
+            Option.None => continue,
+        };
+        const kind = node_kind(s, tree, entry.node);
+        const site = if kind == parser.Kind.Constant || kind == parser.Kind.Static {
+            name_node(s, tree, entry.node)
+        } else {
+            entry.node
+        };
+        strings.clear(buffer);
+        try add(
+            buffer,
+            if kind == parser.Kind.Static {
+                "static"
+            } else if kind == parser.Kind.Constant {
+                "constant"
+            } else {
+                "eval"
+            },
+        );
+        try add(buffer, "\t");
+        try number(buffer, tree.node(site).span.start);
+        try add(buffer, "\t");
+        try render_type(s, tree, state, value.ty, TypeText.Inventory, buffer);
+        try add(buffer, "\t");
+        match value.data {
+            FoldData.Boolean(value) => try add(buffer, if value {
+                "true"
+            } else {
+                "false"
+            }),
+            FoldData.Integer(value) => try write_integer_fold(value, &mut digits, buffer),
+            FoldData.Literal(node) => try add(buffer, node_text(s, tree, node)),
+        }
+        try write(&*buffer);
+    }
+    return Result.Ok();
+}
+
+fn write_integer_fold(
+    value: FoldInteger,
+    digits: &mut Buffer,
+    buffer: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    if value.negative {
+        try add(buffer, "-");
+    }
+    const count = match decimal.format_u128(value.magnitude, core.mem.slice_mut(&mut *digits)) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(storage(AllocError.OutOfMemory)),
+    };
+    const text = match core.text.validate(core.mem.subslice(core.mem.slice(&*digits), 0, count)) {
+        Result.Ok(text) => text,
+        Result.Err(_) => return Result.Err(storage(AllocError.OutOfMemory)),
+    };
+    return add(buffer, text);
+}

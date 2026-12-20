@@ -194,7 +194,18 @@ fn binding_at(
     state: &State,
     floor: usize,
 ) -> Option<Binding> {
-    var count = vectors.len::<Binding>(&(*state).locals);
+    return binding_between(s, tree, node, state, floor, vectors.len::<Binding>(&(*state).locals));
+}
+
+fn binding_between(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    state: &State,
+    floor: usize,
+    limit: usize,
+) -> Option<Binding> {
+    var count = limit;
     while count > floor {
         count = count - 1;
         const binding = *vectors.get::<Binding>(&(*state).locals, count);
@@ -267,22 +278,17 @@ fn validate_generic_rewrites(
         }
     } else if kind == parser.Kind.Specialize {
         return Result.Err(specialization_expression_problem(s, tree, node));
-    } else if kind == parser.Kind.If && core.bytes.starts_with(core.text.bytes(node_text(s, tree, node)), b"comptime") {
+    } else if tree.node(node).compile_time {
         const condition = first_child(s, tree, node);
         try validate_generic_rewrites(s, tree, owner, condition, state);
-        const value = ungroup(s, tree, condition);
-        if node_kind(s, tree, value) == parser.Kind.Literal {
-            const yes = next_child(s, tree, node, condition);
-            const spelling = node_text(s, tree, value);
-            if same(spelling, "true") {
-                return validate_generic_rewrites(s, tree, owner, yes, state);
-            }
-            if same(spelling, "false") {
-                const no = next_child(s, tree, node, yes);
-                if no != node {
-                    return validate_generic_rewrites(s, tree, owner, no, state);
+        match comptime_branch(s, tree, node, state) {
+            Result.Ok(selected) => {
+                if selected != node {
+                    return validate_generic_rewrites(s, tree, owner, selected, state);
                 }
-            }
+            },
+            Result.Err(_) => {
+            },
         }
         return Result.Ok();
     }
@@ -441,6 +447,16 @@ fn binary_hint(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> u
             hint_result(resolve_type_shape(s, tree, function, annotation(s, tree, function), state))
         },
         parser.Kind.If => {
+            if tree.node(value).compile_time {
+                return match comptime_branch(s, tree, value, state) {
+                    Result.Ok(selected) => if selected == value {
+                        END
+                    } else {
+                        binary_hint(s, tree, selected, state)
+                    },
+                    Result.Err(_) => END,
+                };
+            }
             const yes = next_child(s, tree, value, first);
             const no = next_child(s, tree, value, yes);
             const left = binary_hint(s, tree, yes, state);
@@ -750,11 +766,21 @@ fn statement(
                     Result.Err(issue) => return Result.Err(related(issue, tree, type_node, RelatedLabel.LocalType)),
                 }
             };
+            const mutable = declaration_keyword(node_text(s, tree, node), "var");
+            const fold = if !mutable && node - 1 != type_node {
+                match fold_expression(s, tree, node - 1, value, FoldMode.Scalar, state) {
+                    Result.Ok(fold) => Option.Some(fold),
+                    Result.Err(_) => Option.None(),
+                }
+            } else {
+                Option.None()
+            };
             try bind_local(
                 s,
                 tree,
                 state,
                 Binding {
+                    fold,
                     name: first,
                     type_source: if type_node == node {
                         first
@@ -762,7 +788,7 @@ fn statement(
                         type_node
                     },
                     ty: value,
-                    mutable: declaration_keyword(node_text(s, tree, node), "var"),
+                    mutable,
                 },
             );
             try state.row(RowKind.Local, first, cx.owner, value);
@@ -808,8 +834,21 @@ fn conditional(
     expected: usize,
     state: &mut State,
 ) -> Result<usize, Problem> {
-    if core.bytes.starts_with(core.text.bytes(node_text(s, tree, node)), b"comptime") {
-        return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
+    if tree.node(node).compile_time {
+        const condition = first_child(s, tree, node);
+        const selected = match comptime_branch(s, tree, node, state) {
+            Result.Ok(value) => value,
+            Result.Err(issue) => {
+                if issue.kind == ProblemKind.ComptimeCondition {
+                    try expression(s, tree, cx, condition, BOOL, state);
+                }
+                return Result.Err(issue);
+            },
+        };
+        if selected == node {
+            return Result.Ok(VOID);
+        }
+        return infer(s, tree, cx, selected, expected, state);
     }
     const condition = first_child(s, tree, node);
     const yes = next_child(s, tree, node, condition);
@@ -1076,6 +1115,7 @@ fn for_loop(
     try push::<Binding>(
         &mut (*state).locals,
         Binding {
+            fold: Option.None(),
             name: binding,
             type_source: binding,
             ty,
@@ -1102,10 +1142,7 @@ fn repeated_array(
     state: &mut State,
 ) -> Result<usize, Problem> {
     const length_node = node - 1;
-    const size = match decimal.parse_usize(node_text(s, tree, length_node)) {
-        Result.Ok(value) => value,
-        Result.Err(_) => return Result.Err(at_node(s, tree, length_node, ProblemKind.Unsupported)),
-    };
+    const size = try array_length(s, tree, cx.owner, length_node, state);
     const hint = match state.shape(expected) {
         Shape.Array(element, _) => element,
         _ => END,
@@ -1247,18 +1284,15 @@ fn comparison_hint(
     if kind == parser.Kind.If {
         const yes = next_child(s, tree, value, first);
         const no = next_child(s, tree, value, yes);
-        if core.bytes.starts_with(core.text.bytes(node_text(s, tree, value)), b"comptime") {
-            const condition = node_text(s, tree, ungroup(s, tree, first));
-            if same(condition, "true") {
-                return comparison_hint(s, tree, cx, yes, mode, state);
-            }
-            if same(condition, "false") {
-                return if no == value {
+        if tree.node(value).compile_time {
+            return match comptime_branch(s, tree, value, state) {
+                Result.Ok(selected) => if selected == value {
                     END
                 } else {
-                    comparison_hint(s, tree, cx, no, mode, state)
-                };
-            }
+                    comparison_hint(s, tree, cx, selected, mode, state)
+                },
+                Result.Err(_) => END,
+            };
         }
         const hint = comparison_hint(s, tree, cx, yes, mode, state);
         return if hint != END || no == value {
@@ -1440,6 +1474,7 @@ fn indexed_type_hint(base: usize, state: &mut State) -> usize {
         Shape.ObligationFrame(_, _) => END,
         Shape.TemplateLayout(_) => END,
         Shape.CheckedBounds(_) => END,
+        Shape.Value(_, _, _) => END,
         Shape.LifetimeLayout(_) => END,
         Shape.ExpansionLayout(_, _) => END,
     };
@@ -1595,6 +1630,7 @@ fn has_comparison_method(
         Shape.ObligationFrame(_, _) => Result.Ok(false),
         Shape.TemplateLayout(_) => Result.Ok(false),
         Shape.CheckedBounds(_) => Result.Ok(false),
+        Shape.Value(_, _, _) => Result.Ok(false),
         Shape.LifetimeLayout(_) => Result.Ok(false),
         Shape.ExpansionLayout(_, _) => Result.Ok(false),
     };
@@ -1642,6 +1678,7 @@ fn require_builtin_comparison(
         Shape.ObligationFrame(_, _) => missing,
         Shape.TemplateLayout(_) => missing,
         Shape.CheckedBounds(_) => missing,
+        Shape.Value(_, _, _) => missing,
         Shape.LifetimeLayout(_) => missing,
         Shape.ExpansionLayout(_, _) => missing,
     };

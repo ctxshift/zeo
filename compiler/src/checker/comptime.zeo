@@ -1,0 +1,559 @@
+use core;
+use core.vector as vectors;
+use lexer;
+use parser;
+
+derive(Eq) enum FoldMode {
+    Constant,
+    ConstantComparison,
+    Scalar,
+}
+
+fn folded(entries: &vectors.Vec<Row>, node: usize) -> Option<FoldValue> {
+    var index = vectors.len::<Row>(entries);
+    while index != 0 {
+        index = index - 1;
+        const entry = *vectors.get::<Row>(entries, index);
+        if entry.node == node {
+            return entry.fold;
+        }
+    }
+    return Option.None();
+}
+
+fn publish_fold(state: &mut State, node: usize, value: FoldValue) -> Result<void, Problem> {
+    return push::<Row>(
+        &mut (*state).folds,
+        Row {
+            kind: RowKind.Fold,
+            node,
+            target: END,
+            ty: value.ty,
+            fold: Option.Some(value),
+        },
+    );
+}
+
+fn boolean_fold(value: bool) -> FoldValue {
+    return FoldValue { ty: BOOL, data: FoldData.Boolean(value) };
+}
+
+fn integer_fold(ty: usize, value: FoldInteger) -> FoldValue {
+    return FoldValue { ty, data: FoldData.Integer(value) };
+}
+
+fn comptime_branch(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const condition = first_child(s, tree, node);
+    const yes = next_child(s, tree, node, condition);
+    const value = match fold_expression(s, tree, condition, BOOL, FoldMode.Scalar, state) {
+        Result.Ok(value) => value,
+        Result.Err(issue) => {
+            if issue.kind != ProblemKind.NotConstant && issue.kind != ProblemKind.ConstantMismatch {
+                return Result.Err(issue);
+            }
+            return Result.Err(at_anchor(s, tree, condition, ProblemKind.ComptimeCondition));
+        },
+    };
+    return match value.data {
+        FoldData.Boolean(taken) => Result.Ok(if taken {
+            yes
+        } else {
+            next_child(s, tree, node, yes)
+        }),
+        _ => Result.Err(at_anchor(s, tree, condition, ProblemKind.ComptimeCondition)),
+    };
+}
+
+fn fold_constant(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    state: &mut State,
+) -> Result<FoldValue, Problem> {
+    match folded(&(*state).folds, node) {
+        Option.Some(value) => return Result.Ok(value),
+        Option.None => {
+        },
+    }
+    const name = name_node(s, tree, node);
+    const active = (*state).constant_depth;
+    for index in 0..active {
+        if (*state).constant_stack[index] == node {
+            return Result.Err(at_node(s, tree, name, ProblemKind.ConstantCycle));
+        }
+    }
+    if active >= CONSTANT_REFERENCE_LIMIT {
+        return Result.Err(at_node(s, tree, name, ProblemKind.ConstantCycle));
+    }
+    const annotated = annotation(s, tree, node);
+    if annotated == node || node_kind(s, tree, annotated) != parser.Kind.TypeName {
+        return Result.Err(at_anchor(s, tree, annotated, ProblemKind.ConstantScalar));
+    }
+    const ty = try resolve_type(s, tree, node, annotated, state);
+    if !is_integer(&*state, ty) && ty != BOOL && (*state).shape(ty) != Shape.Text && !is_float(&*state, ty) {
+        return Result.Err(at_anchor(s, tree, annotated, ProblemKind.ConstantType));
+    }
+    (*state).constant_stack[active] = node;
+    (*state).constant_depth = active + 1;
+    defer {
+        (*state).constant_depth = active;
+    }
+    const value = try fold_expression(s, tree, node - 1, ty, FoldMode.Constant, state);
+    try publish_fold(state, node, value);
+    return Result.Ok(value);
+}
+
+fn fold_expression(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    expected: usize,
+    mode: FoldMode,
+    state: &mut State,
+) -> Result<FoldValue, Problem> {
+    if (*state).executing && mode == FoldMode.Scalar && node_kind(s, tree, node) != parser.Kind.Group {
+        try comptime_tick(s, tree, node, state);
+    }
+    const value = try fold_inner(s, tree, node, expected, mode, state);
+    if expected != END && expected != value.ty {
+        return Result.Err(at_node(s, tree, node, ProblemKind.ConstantMismatch));
+    }
+    return Result.Ok(value);
+}
+
+fn fold_inner(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    expected: usize,
+    mode: FoldMode,
+    state: &mut State,
+) -> Result<FoldValue, Problem> {
+    const first = first_child(s, tree, node);
+    const kind = node_kind(s, tree, node);
+    match kind {
+        parser.Kind.Literal => return fold_literal(s, tree, node, expected, mode, state),
+        parser.Kind.Group => return fold_expression(s, tree, first, expected, mode, state),
+        parser.Kind.Name => {
+            if mode == FoldMode.Scalar {
+                if (*state).executing && (*state).evaluation_depth == 0 && local_type(s, tree, node, &*state) != END {
+                    return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeRuntimeLocal));
+                }
+                const limit = if (*state).executing && (*state).evaluation_limit != END {
+                    (*state).evaluation_limit
+                } else {
+                    vectors.len::<Binding>(&(*state).locals)
+                };
+                match binding_between(s, tree, node, &*state, (*state).evaluation_floor, limit) {
+                    Option.Some(binding) => return match binding.fold {
+                        Option.Some(value) => Result.Ok(value),
+                        Option.None => Result.Err(at_anchor(s, tree, node, ProblemKind.NotConstant)),
+                    },
+                    Option.None => {
+                    },
+                };
+            }
+            const root = tree.len() - 1;
+            const declaration = named_child(s, tree, root, parser.Kind.Constant, node_text(s, tree, node));
+            if declaration != root {
+                const value = match fold_constant(s, tree, declaration, state) {
+                    Result.Ok(value) => value,
+                    Result.Err(issue) => {
+                        var referenced = issue;
+                        referenced.span = tree.node(node).diagnostic_anchor();
+                        referenced.constant_references = issue.constant_references + 1;
+                        return Result.Err(referenced);
+                    },
+                };
+                if expected != END && expected != value.ty {
+                    return Result.Err(at_anchor(s, tree, node, ProblemKind.ConstantReferenceType));
+                }
+                return Result.Ok(value);
+            }
+            if mode != FoldMode.Scalar && !has_external_types(s, tree) {
+                return Result.Err(at_anchor(s, tree, node, ProblemKind.UnknownConstant));
+            }
+        },
+        parser.Kind.Unary => return fold_unary(s, tree, node, expected, mode, state),
+        parser.Kind.Binary => return fold_binary(s, tree, node, expected, mode, state),
+        parser.Kind.Call => return fold_call(s, tree, node, expected, mode, state),
+        parser.Kind.If => {
+            if tree.node(node).compile_time {
+                const yes = next_child(s, tree, node, first);
+                const condition = try fold_expression(s, tree, first, BOOL, mode, state);
+                const taken = match condition.data {
+                    FoldData.Boolean(value) => value,
+                    _ => return Result.Err(at_anchor(s, tree, first, ProblemKind.NotConstant)),
+                };
+                const branch = if taken {
+                    yes
+                } else {
+                    next_child(s, tree, node, yes)
+                };
+                if branch != node {
+                    return fold_expression(s, tree, branch, expected, mode, state);
+                }
+            }
+        },
+        parser.Kind.Block => {
+            if first != node && next_child(s, tree, node, first) == node && node_kind(s, tree, first) == parser.Kind.Tail {
+                return fold_expression(s, tree, first_child(s, tree, first), expected, mode, state);
+            }
+        },
+        _ => {
+        },
+    }
+    return Result.Err(at_anchor(s, tree, node, ProblemKind.NotConstant));
+}
+
+fn fold_literal(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    expected: usize,
+    mode: FoldMode,
+    state: &mut State,
+) -> Result<FoldValue, Problem> {
+    const text = node_text(s, tree, node);
+    const bytes = core.text.bytes(text);
+    if same(text, "true") || same(text, "false") {
+        return Result.Ok(boolean_fold(same(text, "true")));
+    }
+    if bytes[0] == b'"' || is_float(&*state, expected) || float_spelling(number_magnitude(text)) {
+        const ty = try literal(s, tree, node, expected, state);
+        return Result.Ok(FoldValue { ty, data: FoldData.Literal(node) });
+    }
+    if core.bytes.starts_with(bytes, b"b'") {
+        if expected != END && (*state).shape(expected) != Shape.Integer(false, 8) {
+            return Result.Err(at_anchor(s, tree, node, ProblemKind.ConstantByteType));
+        }
+        const ty = try state.intern(Shape.Integer(false, 8));
+        const token = lexer.Token { kind: lexer.Kind.ByteCharacter, span: tree.node(node).span };
+        const decoded = match lexer.decode_byte(token, core.text.bytes(s)) {
+            Result.Ok(value) => value,
+            Result.Err(_) => return Result.Err(at_anchor(s, tree, node, ProblemKind.NotConstant)),
+        };
+        return Result.Ok(integer_fold(ty, folded_integer(core.num.assert_exact(u128, decoded), false)));
+    }
+    if expected != END && !is_integer(&*state, expected) {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.ConstantMismatch));
+    }
+    const ty = if expected == END {
+        try default_integer(state)
+    } else {
+        expected
+    };
+    const value = match integer_value(text, ~0) {
+        Result.Ok(value) => folded_integer(value, bytes[0] == b'-'),
+        Result.Err(kind) => return Result.Err(fold_width(s, tree, node, ty, kind, mode)),
+    };
+    if !integer_fits(&*state, ty, value) {
+        return Result.Err(fold_width(s, tree, node, ty, ProblemKind.Width, mode));
+    }
+    return Result.Ok(integer_fold(ty, value));
+}
+
+fn fold_width(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    ty: usize,
+    kind: ProblemKind,
+    mode: FoldMode,
+) -> Problem {
+    var issue = at_node(
+        s,
+        tree,
+        node,
+        if kind == ProblemKind.Width && mode == FoldMode.Constant {
+            ProblemKind.ConstantWidth
+        } else {
+            kind
+        },
+    );
+    issue.expected = ty;
+    return issue;
+}
+
+fn fold_unary(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    expected: usize,
+    mode: FoldMode,
+    state: &mut State,
+) -> Result<FoldValue, Problem> {
+    const op = core.text.bytes(node_text(s, tree, node))[0];
+    const operand = first_child(s, tree, node);
+    const bare = ungroup(s, tree, operand);
+    if mode == FoldMode.Constant && op == b'-' && is_integer(&*state, expected) && node_kind(s, tree, bare) == parser.Kind.Literal {
+        const text = node_text(s, tree, bare);
+        const start = core.text.bytes(text)[0];
+        if start >= b'0' && start <= b'9' {
+            const magnitude = match integer_magnitude(text, ~0) {
+                Result.Ok(value) => value,
+                Result.Err(kind) => return Result.Err(fold_width(s, tree, node, expected, kind, mode)),
+            };
+            const signed = folded_integer(magnitude, true);
+            if !integer_fits(&*state, expected, signed) {
+                return Result.Err(fold_width(s, tree, node, expected, ProblemKind.Width, mode));
+            }
+            return Result.Ok(integer_fold(expected, signed));
+        }
+    }
+    const inner = try fold_expression(s, tree, operand, expected, mode, state);
+    match inner.data {
+        FoldData.Boolean(value) => {
+            if op == b'!' {
+                return Result.Ok(boolean_fold(!value));
+            }
+        },
+        FoldData.Integer(value) => {
+            if op == b'-' {
+                const result = folded_integer(value.magnitude, !value.negative);
+                if integer_fits(&*state, inner.ty, result) {
+                    return Result.Ok(integer_fold(inner.ty, result));
+                }
+                return Result.Err(fold_operation_error(s, tree, node, inner.ty, ProblemKind.ComptimeOverflow, mode));
+            }
+            if op == b'~' && mode == FoldMode.Scalar {
+                return Result.Ok(integer_fold(inner.ty, from_bits(&*state, inner.ty, ~integer_bits(value))));
+            }
+        },
+        _ => {
+        },
+    }
+    return Result.Err(at_anchor(s, tree, node, ProblemKind.NotConstant));
+}
+
+fn fold_operation_error(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    ty: usize,
+    kind: ProblemKind,
+    mode: FoldMode,
+) -> Problem {
+    var issue = at_anchor(s, tree, node, kind);
+    issue.expected = ty;
+    if mode == FoldMode.Constant {
+        issue.kind = if kind == ProblemKind.ComptimeOverflow {
+            ProblemKind.ConstantWidth
+        } else {
+            ProblemKind.NotConstant
+        };
+    }
+    return issue;
+}
+
+// Module constants participate in scalar comparison inference even though
+// the ordinary expression checker gives module names different literal hints.
+fn fold_operand_hint(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    mode: FoldMode,
+    state: &mut State,
+) -> usize {
+    const value = ungroup(s, tree, node);
+    const first = first_child(s, tree, value);
+    match node_kind(s, tree, value) {
+        parser.Kind.Name => {
+            if mode == FoldMode.Scalar {
+                const local = local_type(s, tree, value, &*state);
+                if local != END {
+                    return local;
+                }
+            }
+            const root = tree.len() - 1;
+            const declaration = named_child(s, tree, root, parser.Kind.Constant, node_text(s, tree, value));
+            if declaration != root {
+                return hint_result(resolve_type_shape(s, tree, declaration, annotation(s, tree, declaration), state));
+            }
+        },
+        parser.Kind.Literal => {
+            if core.bytes.starts_with(core.text.bytes(node_text(s, tree, value)), b"b'") {
+                return hint_result(state.intern(Shape.Integer(false, 8)));
+            }
+        },
+        parser.Kind.Unary => return fold_operand_hint(s, tree, first, mode, state),
+        parser.Kind.Binary => {
+            const operator = next_child(s, tree, value, first);
+            const left = fold_operand_hint(s, tree, first, mode, state);
+            if left != END || same(node_text(s, tree, operator), "<<") || same(node_text(s, tree, operator), ">>") {
+                return left;
+            }
+            return fold_operand_hint(s, tree, next_child(s, tree, value, operator), mode, state);
+        },
+        parser.Kind.If => {
+            if tree.node(value).compile_time {
+                return match comptime_branch(s, tree, value, state) {
+                    Result.Ok(selected) => if selected == value {
+                        END
+                    } else {
+                        fold_operand_hint(s, tree, selected, mode, state)
+                    },
+                    Result.Err(_) => END,
+                };
+            }
+        },
+        parser.Kind.Block => {
+            if first != value && node_kind(s, tree, value - 1) == parser.Kind.Tail {
+                return fold_operand_hint(s, tree, first_child(s, tree, value - 1), mode, state);
+            }
+        },
+        _ => {
+        },
+    }
+    return if mode == FoldMode.Scalar {
+        binary_hint(s, tree, value, state)
+    } else {
+        END
+    };
+}
+
+fn fold_binary(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    expected: usize,
+    mode: FoldMode,
+    state: &mut State,
+) -> Result<FoldValue, Problem> {
+    const lhs = first_child(s, tree, node);
+    const operator = next_child(s, tree, node, lhs);
+    const rhs = next_child(s, tree, node, operator);
+    const op = node_text(s, tree, operator);
+    if same(op, "&&") || same(op, "||") {
+        const left = try fold_expression(s, tree, lhs, BOOL, mode, state);
+        match left.data {
+            FoldData.Boolean(value) => {
+                if value == same(op, "||") {
+                    return Result.Ok(left);
+                }
+                return fold_expression(s, tree, rhs, BOOL, mode, state);
+            },
+            _ => return Result.Err(at_anchor(s, tree, operator, ProblemKind.NotConstant)),
+        }
+    }
+    const comparison = same(op, "==") || same(op, "!=") || same(op, "<") || same(op, ">") || same(op, "<=") || same(op, ">=");
+    const shift = same(op, "<<") || same(op, ">>");
+    const operand_mode = if comparison && mode == FoldMode.Constant {
+        FoldMode.ConstantComparison
+    } else {
+        mode
+    };
+    const hint = if comparison || expected == END {
+        const left = fold_operand_hint(s, tree, lhs, operand_mode, state);
+        if left != END || shift {
+            left
+        } else {
+            fold_operand_hint(s, tree, rhs, operand_mode, state)
+        }
+    } else {
+        expected
+    };
+    const comparison_site = if comparison && mode == FoldMode.Constant {
+        operator
+    } else {
+        END
+    };
+    const left = try fold_comparison_operand(s, tree, lhs, hint, operand_mode, comparison_site, state);
+    const right = try fold_comparison_operand(
+        s,
+        tree,
+        rhs,
+        if shift {
+            END
+        } else {
+            left.ty
+        },
+        operand_mode,
+        comparison_site,
+        state,
+    );
+    match left.data {
+        FoldData.Integer(a) => match right.data {
+            FoldData.Integer(b) => {
+                if comparison {
+                    return Result.Ok(boolean_fold(compare_fold(op, compare_integers(a, b))));
+                }
+                if mode == FoldMode.Constant && (shift || same(op, "|") || same(op, "&") || same(op, "^")) {
+                    return Result.Err(at_anchor(s, tree, operator, ProblemKind.NotConstant));
+                }
+                match fold_operator(op) {
+                    Option.Some(operation) => match fold_arithmetic(&*state, left.ty, operation, a, b) {
+                        Result.Ok(result) => return Result.Ok(integer_fold(left.ty, result)),
+                        Result.Err(kind) => return Result.Err(fold_operation_error(s, tree, operator, left.ty, kind, mode)),
+                    },
+                    Option.None => {
+                    },
+                }
+            },
+            _ => {
+            },
+        },
+        FoldData.Boolean(a) => match right.data {
+            FoldData.Boolean(b) => {
+                if same(op, "==") || same(op, "!=") {
+                    return Result.Ok(boolean_fold((a == b) == same(op, "==")));
+                }
+            },
+            _ => {
+            },
+        },
+        _ => {
+        },
+    }
+    return Result.Err(at_anchor(s, tree, operator, ProblemKind.NotConstant));
+}
+
+fn fold_comparison_operand(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    expected: usize,
+    mode: FoldMode,
+    comparison: usize,
+    state: &mut State,
+) -> Result<FoldValue, Problem> {
+    return match fold_expression(s, tree, node, expected, mode, state) {
+        Result.Ok(value) => Result.Ok(value),
+        Result.Err(issue) => {
+            if comparison != END && issue.constant_references == 0 {
+                match issue.kind {
+                    ProblemKind.Width => return Result.Err(at_anchor(s, tree, comparison, ProblemKind.NotConstant)),
+                    ProblemKind.ConstantReferenceType => return Result.Err(at_anchor(s, tree, comparison, ProblemKind.NotConstant)),
+                    ProblemKind.ConstantMismatch => return Result.Err(at_anchor(s, tree, comparison, ProblemKind.NotConstant)),
+                    ProblemKind.ComptimeOverflow => return Result.Err(at_anchor(s, tree, comparison, ProblemKind.NotConstant)),
+                    ProblemKind.ComptimeDivideByZero => return Result.Err(at_anchor(s, tree, comparison, ProblemKind.NotConstant)),
+                    ProblemKind.ComptimeShift => return Result.Err(at_anchor(s, tree, comparison, ProblemKind.NotConstant)),
+                    _ => {
+                    },
+                };
+            }
+            Result.Err(issue)
+        },
+    };
+}
+
+fn compare_fold(op: Text, ordering: i32) -> bool {
+    return if same(op, "==") {
+        ordering == 0
+    } else if same(op, "!=") {
+        ordering != 0
+    } else if same(op, "<") {
+        ordering < 0
+    } else if same(op, ">") {
+        ordering > 0
+    } else if same(op, "<=") {
+        ordering <= 0
+    } else {
+        ordering >= 0
+    };
+}

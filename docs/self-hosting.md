@@ -524,11 +524,40 @@ resolution and Buffer support. During generic or derived-method expansion, dupli
 statics are diagnosed as duplicate generated initializer functions. Package-wide type resolution, associated types
 and constants, foreign declarations and dependent calls, and the remaining
 pattern, floating operation, and intrinsic forms are outside current coverage. Lifetime arguments can appear in the checked source, with lifetime
-relationships, ownership, and cleanup belonging to a later stage. Constant
-evaluation, lowering, and native code generation are separate stages.
+relationships, ownership, and cleanup belonging to a later stage. Checked
+IR, lowering, and native code generation remain separate stages.
 The [type differential](../benchmarks/compiler-differential.md#compare-the-development-checker)
 records the compiler corpus by declaration and compares supported witnesses
 against the pinned Rust tools.
+
+The standalone checker validates module constants before signature and body
+diagnostics. It folds integer and boolean expressions, propagates local
+constant values when selecting `comptime if` branches, and applies the
+selected target's pointer width to word integers and array lengths.
+Fixed-width integer folds use signed magnitudes through 128 bits, with
+range checks before every result is accepted. Function specializations
+can bind literal comptime integer or boolean arguments and use bound integer
+values in array lengths. The resolver uses this path for `build_text`'s
+dependent array parameter. The digest's length constants, fixed-width
+initializer arrays, wrapping operations and explicit conversions are covered
+in the standalone source and locked package replays.
+
+The checker evaluates scalar `comptime.eval` jobs after body checking. It
+supports direct scalar calls, locals, conditional blocks, simple assignment
+and bounded loops. Static scalar initializers, array literals and tuple
+struct fields use the same integer operations. The checked, saturating and wrapping integer
+intrinsics keep their own contracts. Disabling native runtime checks leaves
+required compile-time failures in place. Use
+[`types --folds`](../benchmarks/compiler-differential.md#compare-the-development-comptime-checker)
+to inspect the folded scalar results. The driver reads only explicitly
+declared input files, bounds each read and folds their contents as scalar
+literals.
+
+The package integration gate still needs cross-file constant and value
+argument lookup for resolver calls, as well as foreign declarations and
+the native adapter calls in the Windows source and directory modules.
+Reflection, general aggregate and floating-point evaluation, and exact
+accounting for all evaluator operations remain parity work.
 
 The driver comparison checks byte-preserving loads, error categories and
 locations against the Rust seed. It uses four Rust diagnostics as coordinate

@@ -1,0 +1,209 @@
+use checker;
+use core;
+use core.decimal;
+use std.file;
+
+struct CheckOptions {
+    mode: checker.Mode,
+    target: checker.Target,
+    limits: checker.Limits,
+}
+
+fn check_options(
+    heap: &HeapAllocator,
+    argc: usize,
+    args: &mut Buffer,
+    mode: checker.Mode,
+    inputs: &mut checker.ComptimeInputs,
+) -> Result<CheckOptions, Text<'static>> {
+    var options = CheckOptions { mode, target: checker.host_target(), limits: checker.default_limits() };
+    var values = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Result.Err("could not allocate option buffer"),
+    };
+    defer core.mem.release(move values);
+    var index: usize = 3;
+    var selected_target = false;
+    var fixed_width_target = false;
+    var pointer_bits: Option<u32> = Option.None();
+    while index < argc {
+        const flag = try argument(index, args).map_err(argument_message);
+        index = index + 1;
+        if equals(flag, "--partial") || equals(flag, "--folds") {
+            if options.mode != checker.Mode.Types {
+                return Result.Err("type output mode can only be selected once");
+            }
+            options.mode = if equals(flag, "--partial") {
+                checker.Mode.Inventory
+            } else {
+                checker.Mode.Folds
+            };
+            continue;
+        }
+        if index == argc {
+            return Result.Err("expected a check option value");
+        }
+        const value = try argument(index, &mut values).map_err(argument_message);
+        index = index + 1;
+        if equals(flag, "--native-target") || equals(flag, "--platform") {
+            if selected_target {
+                return Result.Err("select one target");
+            }
+            options.target = try parse_check_target(flag, value);
+            selected_target = true;
+            fixed_width_target = !equals(flag, "--platform") || !equals(value, "host");
+        } else if equals(flag, "--comptime-input") {
+            try read_comptime_input(heap, value, inputs);
+        } else if equals(flag, "--target-pointer-bits") {
+            pointer_bits = Option.Some(try parse_pointer_width(value));
+        } else if equals(flag, "--runtime-checks") {
+            if !equals(value, "on") && !equals(value, "off") {
+                return Result.Err("--runtime-checks expects on or off");
+            }
+            // This driver stops at checking. Required constant evaluation
+            // applies even when native runtime checks are disabled.
+        } else if equals(flag, "--comptime-steps") {
+            options.limits.steps = try parse_eval_limit(value);
+        } else if equals(flag, "--comptime-memory") {
+            options.limits.memory = try parse_eval_limit(value);
+        } else if equals(flag, "--comptime-ms") {
+            options.limits.milliseconds = try parse_eval_limit(value);
+        } else {
+            return Result.Err("unknown check option");
+        }
+    }
+    match pointer_bits {
+        Option.Some(bits) => {
+            if fixed_width_target && options.target.bits != bits {
+                return Result.Err("pointer width conflicts with the selected target");
+            }
+            options.target.bits = bits;
+        },
+        Option.None => {
+        },
+    }
+    return Result.Ok(options);
+}
+
+fn parse_eval_limit(value: Text) -> Result<u64, Text<'static>> {
+    return match decimal.parse_u64(value) {
+        Result.Ok(number) => Result.Ok(number),
+        Result.Err(_) => Result.Err("expected a nonnegative integer limit"),
+    };
+}
+
+fn parse_pointer_width(value: Text) -> Result<u32, Text<'static>> {
+    return if equals(value, "16") {
+        Result.Ok(16)
+    } else if equals(value, "32") {
+        Result.Ok(32)
+    } else if equals(value, "64") {
+        Result.Ok(64)
+    } else {
+        Result.Err("target pointer bits must be 16, 32 or 64")
+    };
+}
+
+fn parse_check_target(flag: Text, value: Text) -> Result<checker.Target, Text<'static>> {
+    if equals(flag, "--platform") {
+        if equals(value, "host") {
+            return Result.Ok(checker.host_target());
+        }
+        if equals(value, "wasm32-wasip3") {
+            return Result.Ok(checker.Target {
+                platform: checker.Platform.Wasi,
+                architecture: checker.Architecture.Wasm,
+                bits: 32,
+            });
+        }
+        const bits: u32 = if equals(value, "wasm32-freestanding") {
+            32
+        } else if equals(value, "wasm64-freestanding") {
+            64
+        } else {
+            return Result.Err("unknown check platform");
+        };
+        return Result.Ok(checker.Target {
+            platform: checker.Platform.Freestanding,
+            architecture: checker.Architecture.Wasm,
+            bits,
+        });
+    }
+    const split = argument_separator(value, b'-');
+    const bytes = core.text.bytes(value);
+    if split == core.mem.len(bytes) {
+        return Result.Err("--native-target expects ARCH-OS");
+    }
+    const arch = option_fragment(bytes, 0, split);
+    const os = option_fragment(bytes, split + 1, core.mem.len(bytes));
+    const architecture = if equals(arch, "x86_64") {
+        checker.Architecture.X64
+    } else if equals(arch, "aarch64") {
+        checker.Architecture.Arm64
+    } else {
+        return Result.Err("unsupported native architecture");
+    };
+    const platform = if equals(os, "windows") {
+        checker.Platform.Windows
+    } else if equals(os, "linux") {
+        checker.Platform.Linux
+    } else if equals(os, "macos") {
+        checker.Platform.Macos
+    } else {
+        return Result.Err("--native-target expects ARCH-OS (linux, windows, or macos)");
+    };
+    return Result.Ok(checker.Target { platform, architecture, bits: 64 });
+}
+
+fn argument_separator(value: Text, separator: u8) -> usize {
+    const bytes = core.text.bytes(value);
+    for index in 0..core.mem.len(bytes) {
+        if bytes[index] == separator {
+            return index;
+        }
+    }
+    return core.mem.len(bytes);
+}
+
+fn option_fragment<'a>(bytes: Slice<'a>, start: usize, end: usize) -> Text<'a> {
+    return match core.text.validate(core.mem.subslice(bytes, start, end - start)) {
+        Result.Ok(value) => value,
+        Result.Err(_) => "",
+    };
+}
+
+fn read_comptime_input(
+    heap: &HeapAllocator,
+    value: Text,
+    inputs: &mut checker.ComptimeInputs,
+) -> Result<void, Text<'static>> {
+    const split = argument_separator(value, b'=');
+    const bytes = core.text.bytes(value);
+    const length = core.mem.len(bytes);
+    if split == length {
+        return Result.Err("--comptime-input expects NAME=FILE");
+    }
+    const name = option_fragment(bytes, 0, split);
+    const path = option_fragment(bytes, split + 1, length);
+    var contents = match file.read_whole(path, heap, checker.COMPTIME_INPUT_MAX_BYTES) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => return Result.Err(match problem.kind {
+            file.ErrorKind.TooLarge => "comptime input exceeds 4096 bytes",
+            _ => "could not read declared comptime input",
+        }),
+    };
+    defer file.release_contents(move contents);
+    const text = match core.text.validate(file.contents_view(&contents)) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err("comptime input must be UTF-8"),
+    };
+    return match inputs.insert(name, text) {
+        Result.Ok => Result.Ok(),
+        Result.Err(problem) => Result.Err(match problem {
+            checker.InputError.Identifier => "comptime input needs an identifier",
+            checker.InputError.Duplicate => "duplicate comptime input",
+            checker.InputError.TooLarge => "comptime input exceeds 4096 bytes",
+            checker.InputError.Storage => "could not allocate comptime input storage",
+        }),
+    };
+}

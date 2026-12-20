@@ -412,7 +412,18 @@ fn bind_pattern_field(
 ) -> Result<void, Problem> {
     const ty = try field_type(s, tree, owner, args, field, state);
     if !same(node_text(s, tree, name), "_") {
-        try bind_local(s, tree, state, Binding { name, type_source: name, ty, mutable: false });
+        try bind_local(
+            s,
+            tree,
+            state,
+            Binding {
+                fold: Option.None(),
+                name,
+                type_source: name,
+                ty,
+                mutable: false,
+            },
+        );
     }
     return Result.Ok();
 }

@@ -1,0 +1,195 @@
+use core;
+
+fn folded_integer(magnitude: u128, negative: bool) -> FoldInteger {
+    return FoldInteger { magnitude, negative: negative && magnitude != 0 };
+}
+
+fn integer_fits(state: &State, ty: usize, value: FoldInteger) -> bool {
+    return match integer_limit(state, ty, value.negative) {
+        Option.Some(limit) => value.magnitude <= limit,
+        Option.None => false,
+    };
+}
+
+fn folded_bits(state: &State, ty: usize) -> u32 {
+    return match state.shape(ty) {
+        Shape.Integer(_, bits) => bits,
+        Shape.Word(_) => (*state).target.bits,
+        _ => 0,
+    };
+}
+
+fn signed_integer(state: &State, ty: usize) -> bool {
+    return match state.shape(ty) {
+        Shape.Integer(signed, _) => signed,
+        Shape.Word(signed) => signed,
+        _ => false,
+    };
+}
+
+fn bit_mask(bits: u32) -> u128 {
+    return if bits == 128 {
+        ~0
+    } else {
+        (1 << bits) - 1
+    };
+}
+
+fn integer_bits(value: FoldInteger) -> u128 {
+    return if value.negative {
+        core.num.wrapping_sub(0, value.magnitude)
+    } else {
+        value.magnitude
+    };
+}
+
+fn from_bits(state: &State, ty: usize, raw: u128) -> FoldInteger {
+    const bits = folded_bits(state, ty);
+    const mask = bit_mask(bits);
+    const value = raw & mask;
+    if signed_integer(state, ty) && (value >> (bits - 1)) != 0 {
+        return folded_integer(core.num.wrapping_sub(0, value) & mask, true);
+    }
+    return folded_integer(value, false);
+}
+
+fn compare_integers(left: FoldInteger, right: FoldInteger) -> i32 {
+    if left.negative != right.negative {
+        return if left.negative {
+            -1
+        } else {
+            1
+        };
+    }
+    if left.magnitude == right.magnitude {
+        return 0;
+    }
+    return if (left.magnitude < right.magnitude) != left.negative {
+        -1
+    } else {
+        1
+    };
+}
+
+fn add_integers(left: FoldInteger, right: FoldInteger) -> Option<FoldInteger> {
+    if left.negative == right.negative {
+        const magnitude = core.num.checked_add(left.magnitude, right.magnitude);
+        return match magnitude {
+            Option.Some(value) => Option.Some(folded_integer(value, left.negative)),
+            Option.None => Option.None(),
+        };
+    }
+    return Option.Some(if left.magnitude >= right.magnitude {
+        folded_integer(left.magnitude - right.magnitude, left.negative)
+    } else {
+        folded_integer(right.magnitude - left.magnitude, right.negative)
+    });
+}
+
+derive(Eq) enum IntegerOp {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Remainder,
+    LeftShift,
+    RightShift,
+    And,
+    Or,
+    Xor,
+}
+
+fn fold_operator(op: Text) -> Option<IntegerOp> {
+    return if same(op, "+") {
+        Option.Some(IntegerOp.Add)
+    } else if same(op, "-") {
+        Option.Some(IntegerOp.Subtract)
+    } else if same(op, "*") {
+        Option.Some(IntegerOp.Multiply)
+    } else if same(op, "/") {
+        Option.Some(IntegerOp.Divide)
+    } else if same(op, "%") {
+        Option.Some(IntegerOp.Remainder)
+    } else if same(op, "<<") {
+        Option.Some(IntegerOp.LeftShift)
+    } else if same(op, ">>") {
+        Option.Some(IntegerOp.RightShift)
+    } else if same(op, "&") {
+        Option.Some(IntegerOp.And)
+    } else if same(op, "|") {
+        Option.Some(IntegerOp.Or)
+    } else if same(op, "^") {
+        Option.Some(IntegerOp.Xor)
+    } else {
+        Option.None()
+    };
+}
+
+fn fold_arithmetic(
+    state: &State,
+    ty: usize,
+    op: IntegerOp,
+    left: FoldInteger,
+    right: FoldInteger,
+) -> Result<FoldInteger, ProblemKind> {
+    const bits = folded_bits(state, ty);
+    const a = left.magnitude;
+    const b = right.magnitude;
+    const value = match op {
+        IntegerOp.Add => add_integers(left, right),
+        IntegerOp.Subtract => add_integers(left, folded_integer(b, !right.negative)),
+        IntegerOp.Multiply => match core.num.checked_mul(a, b) {
+            Option.Some(magnitude) => Option.Some(folded_integer(magnitude, left.negative != right.negative)),
+            Option.None => Option.None(),
+        },
+        IntegerOp.Divide => {
+            if b == 0 {
+                return Result.Err(ProblemKind.ComptimeDivideByZero);
+            }
+            Option.Some(folded_integer(a / b, left.negative != right.negative))
+        },
+        IntegerOp.Remainder => {
+            if b == 0 {
+                return Result.Err(ProblemKind.ComptimeDivideByZero);
+            }
+            Option.Some(folded_integer(a % b, left.negative))
+        },
+        IntegerOp.And => return Result.Ok(from_bits(state, ty, integer_bits(left) & integer_bits(right))),
+        IntegerOp.Or => return Result.Ok(from_bits(state, ty, integer_bits(left) | integer_bits(right))),
+        IntegerOp.Xor => return Result.Ok(from_bits(state, ty, integer_bits(left) ^ integer_bits(right))),
+        IntegerOp.LeftShift => {
+            if right.negative || b >= core.num.assert_exact(u128, bits) {
+                return Result.Err(ProblemKind.ComptimeShift);
+            }
+            const shift = core.num.assert_exact(u32, b);
+            if a >(~0 >> shift) {
+                return Result.Err(ProblemKind.ComptimeOverflow);
+            }
+            Option.Some(folded_integer(a << shift, left.negative))
+        },
+        IntegerOp.RightShift => {
+            if right.negative || b >= core.num.assert_exact(u128, bits) {
+                return Result.Err(ProblemKind.ComptimeShift);
+            }
+            const shift = core.num.assert_exact(u32, b);
+            const truncated = a >> shift;
+            const lost = a & bit_mask(shift);
+            return Result.Ok(folded_integer(
+                if left.negative && lost != 0 {
+                    truncated + 1
+                } else {
+                    truncated
+                },
+                left.negative,
+            ));
+        },
+    };
+    return match value {
+        Option.Some(result) => if integer_fits(state, ty, result) {
+            Result.Ok(result)
+        } else {
+            Result.Err(ProblemKind.ComptimeOverflow)
+        },
+        Option.None => Result.Err(ProblemKind.ComptimeOverflow),
+    };
+}

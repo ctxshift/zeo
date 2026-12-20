@@ -32,7 +32,7 @@ impl Parser {
                     const item = self.mark();
                     var tail = false;
                     if self.at("if") || self.comptime_if() {
-                        const has_else = try self.parse_if(IfMode.BlockItem);
+                        const has_else = try self.parse_if(IfMode.BlockItem, false);
                         tail = has_else && self.at("}");
                         if has_else && !tail {
                             self.eat(";");
@@ -120,7 +120,7 @@ impl Parser {
             try self.expect(Expected.Semicolon);
             Kind.Return
         } else if self.at("if") || self.comptime_if() {
-            try self.parse_if(IfMode.Statement);
+            try self.parse_if(IfMode.Statement, false);
             return Result.Ok();
         } else if self.label_start() || self.at("while") || self.at("for") {
             if self.label_start() {
@@ -178,18 +178,19 @@ impl Parser {
         return Result.Ok(kind);
     }
 
-    fn parse_if(self: &mut Self, mode: IfMode) -> Result<bool,
+    fn parse_if(self: &mut Self, mode: IfMode, inherited: bool) -> Result<bool,
     Error> {
         try self.descend();
-        const result = self.if_inner(mode);
+        const result = self.if_inner(mode, inherited);
         self.ascend();
         return result;
     }
 
-    fn if_inner(self: &mut Self, mode: IfMode) -> Result<bool,
+    fn if_inner(self: &mut Self, mode: IfMode, inherited: bool) -> Result<bool,
     Error> {
         const start = self.mark();
-        self.eat("comptime");
+        const explicit = self.eat("comptime");
+        const compile_time = explicit || inherited;
         try self.expect(Expected.If);
         try self.expression(RecordMode.Stop);
         const block_mode = match mode {
@@ -204,7 +205,7 @@ impl Parser {
                     IfMode.Statement => IfMode.Statement,
                     _ => IfMode.Expression,
                 };
-                try self.parse_if(nested);
+                try self.parse_if(nested, compile_time);
             } else {
                 try self.block(block_mode);
             }
@@ -220,7 +221,14 @@ impl Parser {
                 },
             }
         }
-        try self.finish(start, Kind.If);
+        const end = (*self).end;
+        try self.add(Node {
+            kind: Kind.If,
+            span: lexer.Span { start: start.start, end },
+            first: start.first,
+            anchor: start.start,
+            compile_time,
+        });
         return Result.Ok(has_else);
     }
 

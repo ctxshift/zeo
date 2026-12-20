@@ -251,7 +251,7 @@ impl Parser {
             try self.expect(Expected.CloseBracket);
             Kind.Array
         } else if self.at("if") || self.comptime_if() {
-            try self.parse_if(IfMode.Expression);
+            try self.parse_if(IfMode.Expression, false);
             return Result.Ok(Kind.If);
         } else if self.at("match") {
             try self.match_form(Kind.Match);

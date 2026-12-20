@@ -1,0 +1,88 @@
+use parser;
+
+fn static_fold_supported(state: &State, ty: usize) -> bool {
+    match state.shape(ty) {
+        Shape.Array(element, _) => return static_fold_supported(state, element),
+        Shape.Bool => return true,
+        Shape.Text => return true,
+        Shape.Float(_) => return true,
+        Shape.Nominal(_, _) => return true,
+        _ => return is_integer(state, ty),
+    }
+}
+
+fn fold_static(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    ty: usize,
+    state: &mut State,
+) -> Result<Option<FoldValue>, Problem> {
+    const value = ungroup(s, tree, node);
+    match (*state).shape(ty) {
+        Shape.Array(element, _) => {
+            try comptime_tick(s, tree, value, state);
+            const first = first_child(s, tree, value);
+            const kind = node_kind(s, tree, value);
+            if kind == parser.Kind.Repeat {
+                try fold_static(s, tree, first, element, state);
+            } else if kind == parser.Kind.Array {
+                var child = first;
+                while child != value {
+                    try fold_static(s, tree, child, element, state);
+                    child = next_child(s, tree, value, child);
+                }
+            } else {
+                return Result.Err(at_anchor(s, tree, value, ProblemKind.Unsupported));
+            }
+            return Result.Ok(Option.None());
+        },
+        Shape.Nominal(owner, arguments) => {
+            try fold_static_record(s, tree, value, owner, arguments, state);
+            return Result.Ok(Option.None());
+        },
+        _ => {
+        },
+    }
+    const scalar = try fold_expression(s, tree, value, ty, FoldMode.Scalar, state);
+    return Result.Ok(Option.Some(scalar));
+}
+
+fn fold_static_record(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    owner: usize,
+    arguments: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    if node_kind(s, tree, node) != parser.Kind.Call || node_kind(s, tree, owner) != parser.Kind.Struct {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.Unsupported));
+    }
+    const written = first_child(s, tree, node);
+    const callee = ungroup(s, tree, written);
+    const head = if node_kind(s, tree, callee) == parser.Kind.Specialize {
+        ungroup(s, tree, first_child(s, tree, callee))
+    } else {
+        callee
+    };
+    const root = tree.len() - 1;
+    const name = node_text(s, tree, name_node(s, tree, owner));
+    if node_kind(s, tree, head) != parser.Kind.Name || !same(name, node_text(s, tree, head)) || named_child(s, tree, root, parser.Kind.Function, name) != root {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.Unsupported));
+    }
+    try comptime_tick(s, tree, node, state);
+    const fields = child_kind(s, tree, owner, parser.Kind.Fields);
+    var field = first_child(s, tree, fields);
+    var argument = next_child(s, tree, node, written);
+    while argument != node && field != fields {
+        const element = try field_type(s, tree, owner, arguments, field, state);
+        try fold_static(s, tree, argument, element, state);
+        field = next_child(s, tree, fields, field);
+        argument = next_child(s, tree, node, argument);
+    }
+    if argument != node || field != fields {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.Unsupported));
+    }
+    return Result.Ok();
+}

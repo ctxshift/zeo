@@ -1,0 +1,162 @@
+use core;
+use core.buffer as bytes_buffer;
+
+// Match the seed's constant stack. This bounds chains of dependent declarations.
+const CONSTANT_REFERENCE_LIMIT: usize = 64;
+
+// The seed evaluator rejects nested calls beyond this many active frames.
+const COMPTIME_CALL_DEPTH_LIMIT: usize = 128;
+
+// Match the seed's per-compilation step budget when no override is supplied.
+const DEFAULT_COMPTIME_STEPS: u64 = 100_000;
+
+// The seed's default 16 MiB budget caps cumulative charges without refunds.
+const DEFAULT_COMPTIME_MEMORY_BYTES: u64 = 16_777_216;
+
+// The seed allows one second of evaluation unless the caller overrides it.
+const DEFAULT_COMPTIME_MILLISECONDS: u64 = 1_000;
+
+// Match the seed's per-step charge so both evaluators exhaust memory at the same rate.
+const COMPTIME_STEP_BYTES: u64 = 1_024;
+
+// Convert the monotonic clock to the millisecond units used by the timeout.
+const NANOSECONDS_PER_MILLISECOND: u64 = 1_000_000;
+
+// Match the seed's input file limit so oversized values fail before evaluation.
+pub const COMPTIME_INPUT_MAX_BYTES: usize = 4_096;
+
+pub derive(Eq) enum Platform {
+    Windows,
+    Linux,
+    Macos,
+    Wasi,
+    Freestanding,
+}
+
+pub derive(Eq) enum Architecture {
+    X64,
+    Arm64,
+    Wasm,
+}
+
+pub struct Target {
+    pub platform: Platform,
+    pub architecture: Architecture,
+    pub bits: u32,
+}
+
+pub fn host_target() -> Target {
+    const platform = comptime if core.comptime.is_windows() {
+        Platform.Windows
+    } else if core.comptime.is_macos() {
+        Platform.Macos
+    } else {
+        Platform.Linux
+    };
+    const architecture = comptime if core.comptime.is_aarch64() {
+        Architecture.Arm64
+    } else {
+        Architecture.X64
+    };
+    return Target { platform, architecture, bits: core.comptime.pointer_bits() };
+}
+
+pub struct Limits {
+    pub steps: u64,
+    pub memory: u64,
+    pub milliseconds: u64,
+}
+
+pub fn default_limits() -> Limits {
+    return Limits {
+        steps: DEFAULT_COMPTIME_STEPS,
+        memory: DEFAULT_COMPTIME_MEMORY_BYTES,
+        milliseconds: DEFAULT_COMPTIME_MILLISECONDS,
+    };
+}
+
+pub resource struct ComptimeInputs<'a> {
+    bytes: bytes_buffer.ByteBuffer,
+}
+
+pub fn comptime_inputs<'a>(heap: &'a HeapAllocator) -> Result<ComptimeInputs<'a>, Problem> {
+    var bytes = try bytes_buffer.heap(heap, 0).map_err(storage);
+    return Result.Ok(ComptimeInputs { bytes: move bytes });
+}
+
+pub fn release_inputs(inputs: ComptimeInputs) -> void {
+    bytes_buffer.release(move inputs.bytes);
+}
+
+pub derive(Eq) enum InputError {
+    Identifier,
+    Duplicate,
+    TooLarge,
+    Storage,
+}
+
+fn input_storage(_: AllocError) -> InputError {
+    return InputError.Storage;
+}
+
+impl ComptimeInputs {
+    pub fn insert(self: &mut Self, name: Text, value: Text) -> Result<void,
+    InputError> {
+        if length(name) == 0 {
+            return Result.Err(InputError.Identifier);
+        }
+        const bytes = core.text.bytes(name);
+        for index in 0..length(name) {
+            const byte = bytes[index];
+            if byte != b'_' && !((byte >= b'a' && byte <= b'z') || (byte >= b'A' && byte <= b'Z')) && !(index > 0 && byte >= b'0' && byte <= b'9') {
+                return Result.Err(InputError.Identifier);
+            }
+        }
+        if length(name) > COMPTIME_INPUT_MAX_BYTES || length(value) > COMPTIME_INPUT_MAX_BYTES {
+            return Result.Err(InputError.TooLarge);
+        }
+        match self.get(name) {
+            Option.Some(_) => return Result.Err(InputError.Duplicate),
+            Option.None => {
+            },
+        }
+        // A length prefix keeps embedded zero bytes in a declared input.
+        const name_length = length(name);
+        const value_length = length(value);
+        const header: [u8; 4] = [
+            core.num.truncate(u8, name_length),
+            core.num.truncate(u8, name_length >> 8),
+            core.num.truncate(u8, value_length),
+            core.num.truncate(u8, value_length >> 8),
+        ];
+        try bytes_buffer.reserve(&mut (*self).bytes, 4 + name_length + value_length).map_err(input_storage);
+        for index in 0..4 {
+            try bytes_buffer.push(&mut (*self).bytes, header[index]).map_err(input_storage);
+        }
+        try bytes_buffer.append(&mut (*self).bytes, bytes).map_err(input_storage);
+        return bytes_buffer.append(&mut (*self).bytes, core.text.bytes(value)).map_err(input_storage);
+    }
+
+    fn get<'b>(self: &'b Self, name: Text) -> Option<Text<'b>> {
+        const bytes = bytes_buffer.view(&(*self).bytes);
+        var index: usize = 0;
+        while index < core.mem.len(bytes) {
+            const name_length = input_length(bytes, index);
+            const value_length = input_length(bytes, index + 2);
+            const start = index + 4;
+            const boundary = start + name_length;
+            if core.bytes.compare(core.mem.subslice(bytes, start, name_length), core.text.bytes(name)) == 0 {
+                return match core.text.validate(core.mem.subslice(bytes, boundary, value_length)) {
+                    Result.Ok(value) => Option.Some(value),
+                    Result.Err(_) => Option.None(),
+                };
+            }
+            index = boundary + value_length;
+        }
+        return Option.None();
+    }
+}
+
+fn input_length(bytes: Slice, start: usize) -> usize {
+    return core.num.assert_exact(usize, bytes[start]) | (core.num.assert_exact(usize, bytes[start + 1]) << 8);
+}

@@ -138,6 +138,7 @@ fn requires_transfer(s: Text, tree: &parser.Tree, state: &State, ty: usize) -> b
         Shape.ObligationFrame(_, _) => false,
         Shape.TemplateLayout(_) => false,
         Shape.CheckedBounds(_) => false,
+        Shape.Value(_, _, _) => false,
         Shape.LifetimeLayout(_) => false,
         Shape.ExpansionLayout(_, _) => false,
     };
@@ -256,6 +257,7 @@ fn builtin_eq_type(
         Shape.ObligationFrame(_, _) => Result.Ok(false),
         Shape.TemplateLayout(_) => Result.Ok(false),
         Shape.CheckedBounds(_) => Result.Ok(false),
+        Shape.Value(_, _, _) => Result.Ok(false),
         Shape.LifetimeLayout(_) => Result.Ok(false),
         Shape.ExpansionLayout(_, _) => Result.Ok(false),
     };
@@ -466,6 +468,7 @@ fn eq_receiver_type(state: &State, signature: usize) -> usize {
         Shape.Array(_, _) => END,
         Shape.TemplateLayout(_) => END,
         Shape.CheckedBounds(_) => END,
+        Shape.Value(_, _, _) => END,
         Shape.LifetimeLayout(_) => END,
         Shape.ExpansionLayout(_, _) => END,
         Shape.ObligationFrame(_, _) => END,
@@ -524,19 +527,15 @@ fn discover_eq_instances(
     } else if kind == parser.Kind.Specialize {
         return Result.Err(specialization_expression_problem(s, tree, node));
     }
-    if kind == parser.Kind.If && core.bytes.starts_with(core.text.bytes(node_text(s, tree, node)), b"comptime") {
-        const condition = first_child(s, tree, node);
-        const yes = next_child(s, tree, node, condition);
-        const value = node_text(s, tree, ungroup(s, tree, condition));
-        const selected = if same(value, "true") {
-            yes
-        } else if same(value, "false") {
-            next_child(s, tree, node, yes)
-        } else {
-            node
-        };
-        if selected != node {
-            try discover_eq_instances(s, tree, owner, selected, instances, state);
+    if tree.node(node).compile_time {
+        match comptime_branch(s, tree, node, state) {
+            Result.Ok(selected) => {
+                if selected != node {
+                    try discover_eq_instances(s, tree, owner, selected, instances, state);
+                }
+            },
+            Result.Err(_) => {
+            },
         }
         return Result.Ok();
     }
@@ -613,6 +612,7 @@ fn eq_frame(state: &State, frame: usize) -> Option<EqFrame> {
         Shape.Array(_, _) => Option.None(),
         Shape.TemplateLayout(_) => Option.None(),
         Shape.CheckedBounds(_) => Option.None(),
+        Shape.Value(_, _, _) => Option.None(),
         Shape.LifetimeLayout(_) => Option.None(),
         Shape.ExpansionLayout(_, _) => Option.None(),
         Shape.Function(_, _) => Option.None(),
@@ -714,6 +714,8 @@ fn derived_eq_demand(
         },
         Shape.ExpansionLayout(_, _) => {
         },
+        Shape.Value(_, _, _) => {
+        },
         Shape.LifetimeLayout(_) => {
         },
     }
@@ -777,6 +779,7 @@ fn eq_element_demand(state: &State, field: usize, ty: usize, source: EqElementSo
         Shape.ObligationFrame(_, _) => false,
         Shape.TemplateLayout(_) => false,
         Shape.CheckedBounds(_) => false,
+        Shape.Value(_, _, _) => false,
         Shape.LifetimeLayout(_) => false,
         Shape.ExpansionLayout(_, _) => false,
     };
@@ -845,6 +848,7 @@ fn eq_application_demand(
             Shape.ObligationFrame(_, _) => Result.Ok(false),
             Shape.TemplateLayout(_) => Result.Ok(false),
             Shape.CheckedBounds(_) => Result.Ok(false),
+            Shape.Value(_, _, _) => Result.Ok(false),
             Shape.LifetimeLayout(_) => Result.Ok(false),
             Shape.ExpansionLayout(_, _) => Result.Ok(false),
         };
@@ -1022,6 +1026,7 @@ fn copyable_with(
         Shape.ObligationFrame(_, _) => Result.Ok(true),
         Shape.TemplateLayout(_) => Result.Ok(true),
         Shape.CheckedBounds(_) => Result.Ok(true),
+        Shape.Value(_, _, _) => Result.Ok(true),
         Shape.LifetimeLayout(_) => Result.Ok(true),
         Shape.ExpansionLayout(_, _) => Result.Ok(true),
     };
@@ -1107,6 +1112,8 @@ fn implements(
         },
         Shape.ExpansionLayout(_, _) => {
         },
+        Shape.Value(_, _, _) => {
+        },
         Shape.LifetimeLayout(_) => {
         },
     }
@@ -1178,6 +1185,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.ObligationFrame(_, _) => false,
             Shape.TemplateLayout(_) => false,
             Shape.CheckedBounds(_) => false,
+            Shape.Value(_, _, _) => false,
             Shape.LifetimeLayout(_) => false,
             Shape.ExpansionLayout(_, _) => false,
         },
@@ -1206,6 +1214,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.ObligationFrame(_, _) => false,
             Shape.TemplateLayout(_) => false,
             Shape.CheckedBounds(_) => false,
+            Shape.Value(_, _, _) => false,
             Shape.LifetimeLayout(_) => false,
             Shape.ExpansionLayout(_, _) => false,
         },
@@ -1234,6 +1243,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.ObligationFrame(_, _) => false,
             Shape.TemplateLayout(_) => false,
             Shape.CheckedBounds(_) => false,
+            Shape.Value(_, _, _) => false,
             Shape.LifetimeLayout(_) => false,
             Shape.ExpansionLayout(_, _) => false,
         },
@@ -1262,6 +1272,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.ObligationFrame(_, _) => false,
             Shape.TemplateLayout(_) => false,
             Shape.CheckedBounds(_) => false,
+            Shape.Value(_, _, _) => false,
             Shape.LifetimeLayout(_) => false,
             Shape.ExpansionLayout(_, _) => false,
         },
@@ -1290,6 +1301,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.ObligationFrame(_, _) => false,
             Shape.TemplateLayout(_) => false,
             Shape.CheckedBounds(_) => false,
+            Shape.Value(_, _, _) => false,
             Shape.LifetimeLayout(_) => false,
             Shape.ExpansionLayout(_, _) => false,
         },
@@ -1318,6 +1330,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.ObligationFrame(_, _) => false,
             Shape.TemplateLayout(_) => false,
             Shape.CheckedBounds(_) => false,
+            Shape.Value(_, _, _) => false,
             Shape.LifetimeLayout(_) => false,
             Shape.ExpansionLayout(_, _) => false,
         },
@@ -1346,6 +1359,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.ObligationFrame(_, _) => false,
             Shape.TemplateLayout(_) => false,
             Shape.CheckedBounds(_) => false,
+            Shape.Value(_, _, _) => false,
             Shape.LifetimeLayout(_) => false,
             Shape.ExpansionLayout(_, _) => false,
         },
@@ -1365,6 +1379,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
         Shape.ObligationFrame(_, _) => false,
         Shape.TemplateLayout(_) => false,
         Shape.CheckedBounds(_) => false,
+        Shape.Value(_, _, _) => false,
         Shape.LifetimeLayout(_) => false,
         Shape.ExpansionLayout(_, _) => false,
     };
@@ -1414,6 +1429,7 @@ fn obligation_active(
             Shape.Array(_, _) => break,
             Shape.TemplateLayout(_) => break,
             Shape.CheckedBounds(_) => break,
+            Shape.Value(_, _, _) => break,
             Shape.LifetimeLayout(_) => break,
             Shape.ExpansionLayout(_, _) => break,
         }
@@ -1481,6 +1497,7 @@ fn pending_result(
         Shape.ObligationFrame(_, _) => Result.Ok(false),
         Shape.TemplateLayout(_) => Result.Ok(false),
         Shape.CheckedBounds(_) => Result.Ok(false),
+        Shape.Value(_, _, _) => Result.Ok(false),
         Shape.LifetimeLayout(_) => Result.Ok(false),
         Shape.ExpansionLayout(_, _) => Result.Ok(false),
     };
@@ -1584,6 +1601,7 @@ fn validate_nominal_arguments(
                 Shape.ObligationFrame(_, _) => break,
                 Shape.TemplateLayout(_) => break,
                 Shape.CheckedBounds(_) => break,
+                Shape.Value(_, _, _) => break,
                 Shape.LifetimeLayout(_) => break,
                 Shape.ExpansionLayout(_, _) => break,
             }

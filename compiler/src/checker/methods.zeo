@@ -1122,6 +1122,8 @@ fn signature_type_key(ty: usize, state: &mut State) -> Result<usize, Problem> {
         },
         Shape.CheckedBounds(_) => {
         },
+        Shape.Value(_, _, _) => {
+        },
         Shape.LifetimeLayout(_) => {
         },
         Shape.ExpansionLayout(_, _) => {

@@ -259,6 +259,7 @@ fn require_storable_elements(
             Shape.ObligationFrame(_, _) => break,
             Shape.TemplateLayout(_) => break,
             Shape.CheckedBounds(_) => break,
+            Shape.Value(_, _, _) => break,
             Shape.LifetimeLayout(_) => break,
             Shape.ExpansionLayout(_, _) => break,
         }
@@ -353,10 +354,7 @@ fn resolve_type_shape_with(
                 nested_resolution(resolution),
                 state,
             );
-            const size = match decimal.parse_usize(node_text(s, tree, node - 1)) {
-                Result.Ok(value) => value,
-                Result.Err(_) => return Result.Err(at_node(s, tree, node - 1, ProblemKind.Unsupported)),
-            };
+            const size = try array_length(s, tree, owner, node - 1, state);
             if resolves_storage(resolution) {
                 try typed_storage(s, tree, node, &*state, element);
             }
@@ -626,6 +624,8 @@ fn builtin_type(
                 },
                 Shape.ExpansionLayout(_, _) => {
                 },
+                Shape.Value(_, _, _) => {
+                },
                 Shape.LifetimeLayout(_) => {
                 },
             }
@@ -677,6 +677,8 @@ fn builtin_type(
         Shape.CheckedBounds(_) => {
         },
         Shape.ExpansionLayout(_, _) => {
+        },
+        Shape.Value(_, _, _) => {
         },
         Shape.LifetimeLayout(_) => {
         },
@@ -899,6 +901,7 @@ fn reverse_type_list(
             Shape.ObligationFrame(_, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.TemplateLayout(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.CheckedBounds(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
+            Shape.Value(_, _, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.LifetimeLayout(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.ExpansionLayout(_, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
         }
@@ -1011,10 +1014,11 @@ fn verify_type_arity_count(
     var expected: usize = 0;
     var param = first_child(s, tree, generic);
     while generic != owner && param != generic {
-        if node_kind(s, tree, param) == parser.Kind.ValueParameter {
+        const kind = node_kind(s, tree, param);
+        if kind == parser.Kind.ValueParameter && node_kind(s, tree, owner) != parser.Kind.Function {
             return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
         }
-        if node_kind(s, tree, param) == parser.Kind.TypeParameter {
+        if kind == parser.Kind.TypeParameter || kind == parser.Kind.ValueParameter {
             expected = expected + 1;
         }
         param = next_child(s, tree, generic, param);
@@ -1044,7 +1048,8 @@ fn bind_arguments(
     var rest = arguments;
     var param = first_child(s, tree, generic);
     while generic != owner && param != generic {
-        if node_kind(s, tree, param) == parser.Kind.TypeParameter {
+        const kind = node_kind(s, tree, param);
+        if kind == parser.Kind.TypeParameter || kind == parser.Kind.ValueParameter {
             match state.shape(rest) {
                 Shape.Pair(ty, next) => {
                     try push::<Substitution>(&mut (*state).substitutions, Substitution { parameter: param, ty });
@@ -1098,6 +1103,8 @@ fn bind_arguments(
                 },
                 Shape.ExpansionLayout(_, _) => {
                 },
+                Shape.Value(_, _, _) => {
+                },
                 Shape.LifetimeLayout(_) => {
                 },
             }
@@ -1145,7 +1152,7 @@ fn integer_limit(state: &State, ty: usize, negative: bool) -> Option<u128> {
             if negative && !signed {
                 return Option.None();
             }
-            const bits = core.num.assert_exact(u32, core.mem.size_of(usize) * 8);
+            const bits = (*state).target.bits;
             if signed {
                 bits - 1
             } else {
@@ -1174,6 +1181,7 @@ fn integer_limit(state: &State, ty: usize, negative: bool) -> Option<u128> {
         Shape.ObligationFrame(_, _) => return Option.None(),
         Shape.TemplateLayout(_) => return Option.None(),
         Shape.CheckedBounds(_) => return Option.None(),
+        Shape.Value(_, _, _) => return Option.None(),
         Shape.LifetimeLayout(_) => return Option.None(),
         Shape.ExpansionLayout(_, _) => return Option.None(),
     };
@@ -1214,6 +1222,7 @@ fn is_integer(state: &State, ty: usize) -> bool {
         Shape.ObligationFrame(_, _) => false,
         Shape.TemplateLayout(_) => false,
         Shape.CheckedBounds(_) => false,
+        Shape.Value(_, _, _) => false,
         Shape.LifetimeLayout(_) => false,
         Shape.ExpansionLayout(_, _) => false,
     };
@@ -1233,7 +1242,10 @@ fn number_magnitude<'a>(text: Text<'a>) -> Text<'a> {
 }
 
 fn integer_value(text: Text, limit: u128) -> Result<u128, ProblemKind> {
-    const digits_text = number_magnitude(text);
+    return integer_magnitude(number_magnitude(text), limit);
+}
+
+fn integer_magnitude(digits_text: Text, limit: u128) -> Result<u128, ProblemKind> {
     const bytes = core.text.bytes(digits_text);
     var offset: usize = 0;
     var radix: u128 = 10;
@@ -1325,6 +1337,7 @@ fn type_count(state: &State, list: usize) -> usize {
             Shape.ObligationFrame(_, _) => break,
             Shape.TemplateLayout(_) => break,
             Shape.CheckedBounds(_) => break,
+            Shape.Value(_, _, _) => break,
             Shape.LifetimeLayout(_) => break,
             Shape.ExpansionLayout(_, _) => break,
         }

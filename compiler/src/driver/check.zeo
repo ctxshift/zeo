@@ -10,7 +10,9 @@ fn check_source(
     heap: &HeapAllocator,
     input: source.View,
     format: diagnostic.Format,
-    mode: checker.Mode,
+    default_mode: checker.Mode,
+    argc: usize,
+    args: &mut Buffer,
 ) -> Exit {
     var tree = match parser.parse(input.text(), heap) {
         Result.Ok(value) => move value,
@@ -28,14 +30,34 @@ fn check_source(
             Result.Err(_) => return error(heap, "could not report syntax errors", format),
         }
     }
-    return match checker.check(input, &tree, heap, mode, format) {
-        Result.Ok(accepted) => if accepted {
-            Exit.Success
-        } else {
-            Exit.Failure
-        },
-        Result.Err(problem) => error(heap, problem.kind.message(), format),
+    var inputs = match checker.comptime_inputs(heap) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate comptime inputs", format),
     };
+    const options = check_options(heap, argc, args, default_mode, &mut inputs);
+    match options {
+        Result.Ok(value) => return match checker.check(
+            input,
+            &tree,
+            heap,
+            value.mode,
+            format,
+            value.target,
+            value.limits,
+            move inputs,
+        ) {
+            Result.Ok(accepted) => if accepted {
+                Exit.Success
+            } else {
+                Exit.Failure
+            },
+            Result.Err(problem) => error(heap, problem.kind.message(), format),
+        },
+        Result.Err(message) => {
+            checker.release_inputs(move inputs);
+            return error(heap, message, format);
+        },
+    }
 }
 
 fn check_parse_problems(

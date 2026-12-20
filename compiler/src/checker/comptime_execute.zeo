@@ -1,0 +1,243 @@
+use core;
+use core.vector as vectors;
+use parser;
+
+enum EvalFlow {
+    Next,
+    Returned(FoldValue),
+    Break,
+    Continue,
+}
+
+fn execute_call(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    head: usize,
+    _: usize,
+    state: &mut State,
+) -> Result<FoldValue, Problem> {
+    if node_kind(s, tree, head) != parser.Kind.Name {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEffect));
+    }
+    const root = tree.len() - 1;
+    const function = named_child(s, tree, root, parser.Kind.Function, node_text(s, tree, head));
+    if function == root {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEffect));
+    }
+    const body = child_kind(s, tree, function, parser.Kind.Block);
+    if foreign_function(s, tree, function) || body == function {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeForeign));
+    }
+    const depth = (*state).evaluation_depth;
+    if depth >= COMPTIME_CALL_DEPTH_LIMIT {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeDepth));
+    }
+    const params = child_kind(s, tree, function, parser.Kind.Parameters);
+    const returns = try resolve_type(s, tree, function, annotation(s, tree, function), state);
+    if returns != BOOL && !is_integer(&*state, returns) {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEffect));
+    }
+    const frame = vectors.len::<Binding>(&(*state).locals);
+    defer restore::<Binding>(&mut (*state).locals, frame);
+    const limit = (*state).evaluation_limit;
+    if limit == END {
+        (*state).evaluation_limit = frame;
+    }
+    defer {
+        (*state).evaluation_limit = limit;
+    }
+    var argument = next_child(s, tree, node, head);
+    var parameter = first_child(s, tree, params);
+    while argument != node && parameter != params {
+        const type_source = annotation(s, tree, parameter);
+        const ty = try resolve_type(s, tree, function, type_source, state);
+        if ty != BOOL && !is_integer(&*state, ty) {
+            return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEffect));
+        }
+        const value = try fold_expression(s, tree, argument, ty, FoldMode.Scalar, state);
+        try push::<Binding>(
+            &mut (*state).locals,
+            Binding {
+                name: name_node(s, tree, parameter),
+                type_source,
+                ty,
+                mutable: false,
+                fold: Option.Some(value),
+            },
+        );
+        argument = next_child(s, tree, node, argument);
+        parameter = next_child(s, tree, params, parameter);
+    }
+    if argument != node || parameter != params {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.Call));
+    }
+    const floor = (*state).evaluation_floor;
+    (*state).evaluation_floor = frame;
+    (*state).evaluation_limit = END;
+    (*state).evaluation_depth = depth + 1;
+    defer {
+        (*state).evaluation_floor = floor;
+        (*state).evaluation_depth = depth;
+    }
+    return match try execute_block(s, tree, function, body, returns, state) {
+        EvalFlow.Returned(value) => Result.Ok(value),
+        _ => Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEffect)),
+    };
+}
+
+fn execute_block(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    block: usize,
+    returns: usize,
+    state: &mut State,
+) -> Result<EvalFlow, Problem> {
+    const scope = vectors.len::<Binding>(&(*state).locals);
+    defer restore::<Binding>(&mut (*state).locals, scope);
+    var statement = first_child(s, tree, block);
+    while statement != block {
+        const first = first_child(s, tree, statement);
+        const kind = node_kind(s, tree, statement);
+        try comptime_tick(s, tree, statement, state);
+        match kind {
+            parser.Kind.Return => return Result.Ok(EvalFlow.Returned(try fold_expression(s, tree, first, returns, FoldMode.Scalar, state))),
+            parser.Kind.TailReturn => return Result.Ok(EvalFlow.Returned(try fold_expression(s, tree, first, returns, FoldMode.Scalar, state))),
+            parser.Kind.Tail => return Result.Ok(EvalFlow.Returned(try fold_expression(s, tree, first, returns, FoldMode.Scalar, state))),
+            parser.Kind.Local => {
+                const type_source = annotation(s, tree, statement);
+                const expected = if type_source == statement {
+                    END
+                } else {
+                    try resolve_type(s, tree, owner, type_source, state)
+                };
+                if statement - 1 == type_source {
+                    return Result.Err(at_anchor(s, tree, statement, ProblemKind.ComptimeEffect));
+                }
+                const value = try fold_expression(s, tree, statement - 1, expected, FoldMode.Scalar, state);
+                try push::<Binding>(
+                    &mut (*state).locals,
+                    Binding {
+                        name: first,
+                        type_source,
+                        ty: value.ty,
+                        mutable: declaration_keyword(node_text(s, tree, statement), "var"),
+                        fold: Option.Some(value),
+                    },
+                );
+            },
+            parser.Kind.Block => {
+                match try execute_block(s, tree, owner, statement, returns, state) {
+                    EvalFlow.Next => {
+                    },
+                    EvalFlow.Returned(value) => return Result.Ok(EvalFlow.Returned(value)),
+                    EvalFlow.Break => return Result.Ok(EvalFlow.Break),
+                    EvalFlow.Continue => return Result.Ok(EvalFlow.Continue),
+                }
+            },
+            parser.Kind.If => {
+                const chosen = try execute_branch(s, tree, statement, state);
+                if chosen != statement {
+                    if node_kind(s, tree, chosen) != parser.Kind.Block {
+                        return Result.Err(at_anchor(s, tree, chosen, ProblemKind.ComptimeEffect));
+                    }
+                    match try execute_block(s, tree, owner, chosen, returns, state) {
+                        EvalFlow.Next => {
+                        },
+                        EvalFlow.Returned(value) => return Result.Ok(EvalFlow.Returned(value)),
+                        EvalFlow.Break => return Result.Ok(EvalFlow.Break),
+                        EvalFlow.Continue => return Result.Ok(EvalFlow.Continue),
+                    };
+                }
+            },
+            parser.Kind.While => {
+                while try execute_condition(s, tree, first, state) {
+                    match try execute_block(s, tree, owner, statement - 1, returns, state) {
+                        EvalFlow.Next => {
+                        },
+                        EvalFlow.Continue => {
+                        },
+                        EvalFlow.Break => break,
+                        EvalFlow.Returned(value) => return Result.Ok(EvalFlow.Returned(value)),
+                    }
+                }
+            },
+            parser.Kind.Break => return Result.Ok(EvalFlow.Break),
+            parser.Kind.Continue => return Result.Ok(EvalFlow.Continue),
+            parser.Kind.ExpressionStatement => try execute_expression_statement(s, tree, first, state),
+            _ => return Result.Err(at_anchor(s, tree, statement, ProblemKind.ComptimeEffect)),
+        }
+        statement = next_child(s, tree, block, statement);
+    }
+    return Result.Ok(EvalFlow.Next);
+}
+
+fn execute_branch(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    var branch = node;
+    while node_kind(s, tree, branch) == parser.Kind.If {
+        const condition = first_child(s, tree, branch);
+        const yes = next_child(s, tree, branch, condition);
+        const selected = if tree.node(branch).compile_time {
+            try comptime_branch(s, tree, branch, state)
+        } else if try execute_condition(s, tree, condition, state) {
+            yes
+        } else {
+            next_child(s, tree, branch, yes)
+        };
+        if selected == branch {
+            return Result.Ok(node);
+        }
+        branch = selected;
+    }
+    return Result.Ok(branch);
+}
+
+fn execute_condition(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    const value = try fold_expression(s, tree, node, BOOL, FoldMode.Scalar, state);
+    return match value.data {
+        FoldData.Boolean(value) => Result.Ok(value),
+        _ => Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeCondition)),
+    };
+}
+
+fn execute_expression_statement(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    if node_kind(s, tree, node) != parser.Kind.Assignment {
+        try fold_expression(s, tree, node, END, FoldMode.Scalar, state);
+        return Result.Ok();
+    }
+    try comptime_tick(s, tree, node, state);
+    const lhs = first_child(s, tree, node);
+    const operator = next_child(s, tree, node, lhs);
+    if node_kind(s, tree, lhs) != parser.Kind.Name || !same(node_text(s, tree, operator), "=") {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEffect));
+    }
+    var index = vectors.len::<Binding>(&(*state).locals);
+    while index >(*state).evaluation_floor {
+        index = index - 1;
+        const binding = *vectors.get::<Binding>(&(*state).locals, index);
+        if same(node_text(s, tree, binding.name), node_text(s, tree, lhs)) {
+            const value = try fold_expression(s, tree, node - 1, binding.ty, FoldMode.Scalar, state);
+            var changed = binding;
+            changed.fold = Option.Some(value);
+            *vectors.get_mut::<Binding>(&mut (*state).locals, index) = changed;
+            return Result.Ok();
+        }
+    }
+    return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeRuntimeLocal));
+}

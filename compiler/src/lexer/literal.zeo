@@ -50,6 +50,22 @@ pub fn decode(token: Token, input: Slice, buffer: &mut Buffer) -> Result<usize, 
     return Result.Ok(length);
 }
 
+pub fn decode_byte(token: Token, input: Slice) -> Result<u8, Problem> {
+    const raw = token.span.bytes(input);
+    const width = core.mem.len(raw);
+    const escape = token.span.start + 2;
+    if width == 4 && raw[2] != b'\\' && raw[2] < 0x80 {
+        return Result.Ok(raw[2]);
+    }
+    if width == 5 && raw[2] == b'\\' {
+        return simple_escape(raw[3], escape);
+    }
+    if width == 7 && raw[2] == b'\\' && raw[3] == b'x' {
+        return hex_byte(raw, 4, escape);
+    }
+    return Result.Err(point(token.span.start, ErrorKind.ByteCharacterWidth));
+}
+
 enum Literal {
     Text,
     Bytes,

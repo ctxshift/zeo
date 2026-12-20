@@ -332,3 +332,44 @@ The reference and its repeat each captured 52 observations, including 24 structu
 | Incremental private edit | 1.468, 1.420, 1.442 | 1.442 / 1.468 | 31.71 / 31.89 | 348,672 |
 
 Each clean sample compiled 81 objects and produced `int folded(void) { return 42; }`. Each private edit compiled one object, reused 68 generated objects and 12 native source objects, and produced `int folded(void) { return 43; }`.
+
+
+## Compare the development comptime checker
+
+Use the [pinned Rust seed](#reconstruct-and-run) and the
+[clean locked development driver build](#compare-the-development-resolver).
+Pass the verified SHA-256 digest of the seed executable. On Windows, append
+`.exe` to the executable paths. Run from the repository root with a fresh
+output directory.
+
+```sh
+mise run toolchain -- python benchmarks/comptime_differential.py --seed target/seed-cargo/release/zeo --seed-sha256 SEED_SHA256 --driver target/resolver-clean/zeo-dev --compiler target/resolver-clean/compiler --out target/comptime-proof
+```
+
+The driver accepts loose source files. `zeo-dev types FILE.zeo --folds`
+emits a tab-separated kind, source byte offset, type and value for each
+folded scalar declaration and `comptime.eval` site. It accepts
+`--native-target ARCH-OS`, `--platform PLATFORM`, `--target-pointer-bits N`
+and declared `--comptime-input NAME=FILE` values. The scalar evaluator
+accepts `--comptime-steps N`, `--comptime-memory N` (bytes) and
+`--comptime-ms N`. The checker enforces compile-time arithmetic requirements
+under both `--runtime-checks on` and `--runtime-checks off`.
+
+The differential runs seed executables to observe accepted folded values in
+debug, iteration and shipping profiles. It compares complete structured
+diagnostics for signed and unsigned limits, competing declaration failures,
+missing inputs and exhausted evaluation budgets. Target controls select
+Windows and Linux branches and 32- and 64-bit WebAssembly widths. The
+runner changes a declared input in place, rebuilds the same output path
+and checks native exit statuses of 9, 12 and 9. A saved stale executable
+serves as a negative control. Fold comparisons include each source byte
+offset so swapped values fail even when their types match. The locked
+platform controls check the constructor sites selected by `host_target`. Resolver
+controls extract the actual digest constants and static arrays, then
+exercise the same five-element specialization used at the resolver call.
+Locked fixtures also check the digest's wrapping and shift operations and
+select both branches using the predicates from the directory and Windows
+source modules. The full [resolver differential](#compare-the-development-resolver) and
+locked package tests exercise the development driver's native source and
+directory paths. Each run retains input bytes, command arguments, output
+streams and executable digests.
