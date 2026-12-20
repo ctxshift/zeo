@@ -4,6 +4,9 @@ From the repository root, follow the [quickstart](../README.md#quickstart) to bu
 
 ## Compiler development
 
+The [self-hosting plan](self-hosting.md) defines the Rust reference, bootstrap
+hosts, and evidence required before switching the default compiler.
+
 Run the full Rust and end-to-end suite with `mise run test`. To run a single test by name:
 
 ```sh

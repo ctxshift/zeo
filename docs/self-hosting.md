@@ -1,0 +1,247 @@
+# Zeo self-hosting plan
+
+Matrix revision **1** covers the Phase 2 transition from the Rust implementation
+to a Zeo implementation with a generated C source bootstrap. The matrix is an
+acceptance contract. Its witnesses describe the Rust baseline and the work
+required to qualify a candidate. Update the revision when changing a required
+feature, a host, the stage inputs, or a compatibility rule.
+
+## Reference inputs
+
+The Rust seed and independent comparison implementation are pinned to
+`b5e698e39a356f5495461ce2b74c758d22140e81`, the completed verification
+foundation revision. It reports Zeo `0.3.5` in the [manifest](../Cargo.toml).
+Reconstruct the seed by checking out the full commit and running
+`cargo build --release --locked --bins`. Keep a separate Rust executable and
+target directory for differential runs. The tag and version string alone
+cannot identify this checkout.
+
+| Input | Revision or lock |
+| --- | --- |
+| Rust and Cargo | `1.91.1` from [rust-toolchain.toml](../rust-toolchain.toml) and [.mise.toml](../.mise.toml). The observed Rust commit on Windows x64 is `ed61e7d7e242494fb7057f2657300d9e77bb4fcb`. |
+| Rust workspace | Root [Cargo.lock](../Cargo.lock), Git blob `7c333fa3b42b2f2ec35a03626caa6dd79917714b` at the seed, pins registry dependencies and checksums. The local `zeo-build` and `zeo-playground` crates come from the same checkout. |
+| Published Zeo packages | The [package pins](#published-package-pins) identify the seed's templates and proposed compiler prerequisites. A compiler `package.toml` and its locked graph are deliverables of the prerequisite and resolver work. The Rust seed itself has no Zeo std dependency. |
+| C and C++ platform inputs | Capture actual C/C++ driver, linker, archiver, SDK, system headers/libraries, target and flags per host. The Windows native CI recipe pins LLVM `23.1.2` by architecture-specific archive digest for `libclang`. Linux and macOS CI select system tools whose versions must be recorded in each run. See [native CI](../.github/workflows/native-ci.yml). |
+| Guest targets | Managed WASI SDK `34.0`, Wasmtime `49.0.1`, wasm-tools `1.259.0`, wit-bindgen `0.62.0`. Use the per-host SHA-256 pins in [the tool manifest](../src/foreign/wasm_toolchain.rs) and preserve the selection receipt. Capture any Zig or Binaryen executable version and digest for comparisons that use it. |
+| Lean verification | Lean `4.24.0` from [lean-toolchain](../verification/lean/lean-toolchain). [lake-manifest.json](../verification/lean/lake-manifest.json) has an empty external package graph at the seed. |
+| VS Code | Node `25.6.1`, [package-lock.json](../editors/vscode/package-lock.json), Git blob `20f2c8354cec7a416269acaf28fef5111c8be011`. Use `npm ci` in `editors/vscode`. Stage the LZ4 editor fixture at `aa4647fad575d01a874aaaadcdbe8e6a40e072f5` with the file digests in [the CI preparation script](../examples/lz4-inspector/prepare.ps1) before running the full LSP corpus. |
+| Benchmark fixtures | Keep the [test runner package lock](../benchmarks/fixtures/test-runner/package.lock), [WASI TCP fixture lock](../benchmarks/fixtures/wasi-tcp/Cargo.lock), and [Typhon adapter lock](../benchmarks/typhon-http/adapter/Cargo.lock) at the recorded corpus commit when exercising those workloads. |
+
+From a fresh seed checkout, use `git rev-parse HEAD` and
+`git rev-parse HEAD:Cargo.lock HEAD:editors/vscode/package-lock.json` to verify
+the source and lock identities. Use `rustc -vV` and `cargo -V` to record
+the executable versions. Run Rust builds and tests with `--locked`; initial
+registry hydration may be needed. Preserve the locked sources and Rust
+toolchain inputs needed to reconstruct the reference independently of the C
+snapshot. Use [the contributor check commands](contributing.md#compiler-development)
+for native tests.
+
+### Published package pins
+
+The seed's [init implementation](../src/tools/init.rs) selects the following
+templates. The revisions are peeled release tag commits in the first-party
+stdlib repository. The digests identify the downloaded release archives.
+The package resolver records its own payload hashes in `package.lock`.
+Keep both identities with baseline logs.
+
+| Package | Used by | Source commit | Archive SHA-256 |
+| --- | --- | --- | --- |
+| `zeo-std 0.2.6` | Hosted Windows x64 and Linux x64 templates | `5f6d96f00c73c0ada4ee1778bd7e51355570e3bc` | `b2209b12f17a08bb25061729a8311fa7d8e02b125c595cefe19b1aa879af8971` |
+| `zeo-std 0.2.7` | Hosted macOS Arm64 template | `2430685d592f5f5a480e78900e748888d0a71f03` | `b7bdd03ebf1f7ddb621a8fbef1cedffcb9efadbbfbfa2b0aeed59d04ad2772ed` |
+| `zeo-std 0.2.8` | Hosted Linux Arm64 template | `d61325c55030fbcf3ed26f5752c23b5b28a846ec` | `50c2e6ffee0335de3cfa7ab215fb11c7efd5c8f0be9674083d01e13c2fcddaf4` |
+| `zeo-std 0.2.11` | Hosted Windows Arm64 template and initial compiler prerequisite probes | `59df92b73078f87db49562b3c1d2c3d0cb1ee43c` | `9cc9a310c79bf79b70ec1ab40b5334b404a3dc6b130e38e50022aaa9698ff351` |
+| `zeo-std 0.2.4` | WASI command and HTTP command templates | `d0a4673ca1f55f879dabbddcff773a283920fcc4` | `28087afe2191a73fc53397a58036c4eebcbf681c79b2031535c906d396e30a67` |
+| `zeo-http 0.2.5` | WASI HTTP command template | `d74f2d38a1750f9ef60910e8ef96b977378c2435` | `28faf47a9db32f1485bf3cec5bf94d59725d651a7b3737050d5f33cd7d89f03c` |
+| `zeo-core 0.2.3` | Std `0.2.4` | `a2a0c4f55d5919a6db44f9e04d507e133be9ded5` | `8969c09fdd93219d76b92a029968cd2359648ce7e1bb7679004b86e9111bd8c8` |
+| `zeo-core 0.2.4` | Std `0.2.6`, `0.2.7`, `0.2.8` | `b98c57e72e0ae50bb20ec8458dafaf8552739ad9` | `b2cc532a0c42c898332faf1ab543b51485dbac8b5a7a2495f6eddef6037c3596` |
+| `zeo-core 0.2.7` | Std `0.2.11` and locked test runner fixture | `59df92b73078f87db49562b3c1d2c3d0cb1ee43c` | `4bc2a5af51f8ff9e250432a8b59246268a9a546015fb6bc668d51e7a5110d0e9` |
+
+Use Std `0.2.11` with Core `0.2.7` as the initial prerequisite probe inputs.
+That archive declares native assets for all five candidate hosts. Probe the
+actual file and process APIs, including their native dependencies, before
+accepting the compiler dependency graph. Keep whatever sources and build inputs
+the compiler needs in the offline release closure. For example, if a native
+library is needed by that graph, provide its pinned build inputs or qualify
+it explicitly as a system prerequisite on each applicable host. A hosted
+template's vendored binary asset alone is insufficient evidence for a C source
+bootstrap. Any alternative Std/Core pin must update the matrix and be verified
+from a fresh checkout with the committed compiler lockfile.
+
+In a fresh Windows x64 seed checkout, a hosted template switched to Std
+`0.2.11` passed locked checking, testing and execution. The generated lock
+recorded Std payload SHA-256
+`e715851081491a832ca51cbd30ba6c5f52ff0c4a0e6a50c2bf1544100239a501` and Core
+payload SHA-256
+`50bad86cbd53eca06c5fb66267b878c40a95b2ba81f689d9172a7aeb329b59d7`.
+This smoke case exercises package resolution, compilation and console output.
+The compiler prerequisite probes provide the remaining workload coverage.
+
+## Feature matrix
+
+**Bootstrap** rows must work to compile or exercise the compiler on each
+candidate host. **Parity** rows must be exercised before cutover on every
+applicable supported host or output target. **Consumer** rows have separate
+entry points and release checks. They can retain their host adapters outside
+the compiler's bootstrap build closure. Links to existing tests identify Rust
+witnesses to bring into the shared corpus. Named gates describe the candidate
+work that remains.
+
+| Capability | Scope | Rust surface and acceptance witness |
+| --- | --- | --- |
+| Implementation substrate | Bootstrap | Use modules, sized signed/unsigned integers and bytes, structs, variants, matching, generics, static calls and recursion, explicit storage (vectors, maps, arenas and recursive data through typed handles or references), ownership and cleanup, `Result`/`Option`/`try`, UTF-8 text, file and directory I/O, environment, arguments and child process status/streams. [Integer fixture](../tests/fixtures/native_integer_edges.zeo), [memory](../tests/suite/memory.rs), [maps](../tests/suite/map.rs), [host I/O](../tests/suite/host_io.rs), [OS primitives](../tests/suite/os_primitives.rs), [text](../tests/suite/text.rs). **Prerequisite probes** must check the actual compiler workload and errors on each host. Resolve any uncovered capability or qualify a tested alternative before relying on it. |
+| Driver, sources and diagnostics | Bootstrap and parity | [CLI dispatch](../src/tools/cli.rs), [diagnostics](../src/diagnostics.rs) and [project discovery](../src/workspace/project.rs). **Driver and diagnostic gate** covers loose sources and packages, missing inputs, Unicode and CRLF, logical source identity, span rendering and exit codes. Replay [CLI tests](../tests/cli_help.rs) and the [incorrect type](../tests/fixtures/incorrect_type.zeo) fixture. |
+| Lexer and parser | Bootstrap subset, full grammar at parity | [Syntax](../src/frontend/syntax/) includes literal widths and escapes, comments, grammar and recovery. **Lexer** and **parser gates** compare normalized tokens/trees and spans on the compiler, [malformed source](../tests/fixtures/malformed.zeo), and the [foundation package](../examples/verified-parity/), including tests, contracts and all three law layouts. |
+| Packages, modules and symbols | Bootstrap subset, full workflows at parity | [Resolver](../src/workspace/packages.rs), [package fetch](../src/workspace/package_fetch.rs), [symbols](../src/symbols.rs), [manifest config](../src/workspace/config/). **Resolver gate** requires offline locked compiler closure, stable ordering, target selection, visibility and cycle/conflict rejection. At parity also cover `init`, offline `lock`, HTTP/registry `fetch` and integrity failures, and discovery of named tests, integration targets and proof-only sources. Use [init tests](../tests/suite/init.rs), [project modules](../src/workspace/project/), and [test layout](../tests/fixtures/test_layout/). |
+| Type system, generics and patterns | Bootstrap subset, full semantics at parity | [Checker](../src/semantic/check/) and [generic processing](../src/frontend/generics/). **Type checking gate** compares inference, resolution, integer widths and conversions, signatures and selected calls, recursive data, and exhaustive matches. Replay [generic tests](../tests/suite/generics.rs), [interface tests](../tests/suite/interfaces.rs) and rejection cases. |
+| Comptime, targets and arithmetic | Bootstrap subset, full semantics at parity | [Evaluator](../src/semantic/comptime/) and [reflection](../src/frontend/reflection/). **Comptime gate** compares constant folding, exact integer boundaries, target widths and `comptime if` pruning, then reflection, evaluator limits and external inputs at parity. Use [generics and comptime](generics-and-comptime.md), [declared inputs](adr/0004-track-external-comptime-inputs.md), and [the generics suite](../tests/suite/generics.rs). |
+| Ownership, borrows and cleanup | Bootstrap and parity | [Ownership](../src/semantic/check/ownership.rs), [loans](../src/semantic/check/borrow.rs), [lifetimes](../src/semantic/check/lifetimes.rs) and [cleanup](../src/semantic/check/cleanup.rs). **Ownership gate** compares use after move, aliasing, escaping references, branch joins, double cleanup, early returns and deferred cleanup order. Use [memory](../tests/suite/memory.rs) and [permissions](../tests/suite/permissions.rs). |
+| Checked IR and lowering | Bootstrap and parity | [Checked IR](../src/semantic/check/ir.rs), [checker](../src/semantic/check.rs) and [emitter](../src/codegen/). **Checked IR gate** compares resolved identities, control flow, layout, effects and source provenance. Check [short-circuit evaluation](../tests/fixtures/control_flow.zeo) and [early returns during array initialization](../examples/verified-parity/src/app/main.zeo). In [the deferred cleanup suite](../tests/suite/programs/results_defer.rs), run `runs_result_cleanup_on_every_structured_exit` for cleanup order and `panic_terminates_without_running_deferred_cleanup` for a division-by-zero trap that bypasses cleanup. Preserve the checked program seam used by verification. |
+| Generated C, runtime and ABI | Bootstrap subset, full supported C path at parity | [C emitter](../src/codegen/c/) and [runtime](../src/codegen/runtime/) generate separately compiled units per [ADR 0012](adr/0012-c-output-first.md). **C emission gate** checks execution, ABI/layout, trap locations, and explicit checked/unchecked and float modes. At parity replay [programs](../tests/suite/programs.rs), [runtime failures](../tests/suite/panic_locations.rs), [async and cancellation](../tests/suite/async_tasks.rs), [dynamic interfaces](../tests/suite/interfaces.rs), and the other runtime suites in [the integration corpus](../tests/suite/). |
+| Build commands, native toolchain and workspace cache | Bootstrap uses `check`, `emit-c`, `build`, `run`, `test` and the locked native executable path. Parity covers the full CLI build workflow. | [Build driver](../src/tools/cli/driver.rs), [toolchain](../src/workspace/toolchain/), [cache](../src/workspace/cache/), [test runner](../src/tools/test_runner.rs). **Build orchestration gate** builds and runs the compiler and tests without a Rust fallback. Exercise profiles, toolchain selection, native artifact kinds and link inputs, named tests, controlled/uncontrolled build steps, cache invalidation, failed publication and no stale execution. Replay [build steps](../tests/suite/build_steps.rs), [native cache](../tests/suite/build_cache.rs), [native artifacts](../tests/interop/native_artifacts.rs) and [test execution](../tests/suite/testing.rs). |
+| Foreign interfaces | Bootstrap uses the C ABI needed by selected runtime adapters. Header import and wrappers are parity. | [C import](../src/foreign/c_import.rs), [C++ import](../src/foreign/cpp_import/), [interop](../src/foreign/interop/). **Parity qualification** covers supported header and binding contracts, exported symbols, layout, callbacks, C++ exceptions, and native/cross toolchain restrictions. Replay [interop tests](../tests/interop/) with `ZEO_REQUIRE_LIBCLANG=1`. Qualify the bootstrap closure with libclang and a C++ toolchain unavailable. |
+| Output targets | Bootstrap produces the compiler for its native host. Cross-native, freestanding Wasm and WASI are parity. | **Parity qualification** replays [native cross builds](../tests/interop/native_cross.rs), [freestanding](../tests/suite/wasm_freestanding.rs), [direct Wasm](../tests/suite/direct_wasm.rs), [WASI CLI](../tests/suite/wasi_cli.rs), [HTTP](../tests/suite/wasi_http.rs) and [WIT async](../tests/wasi_wit_async.rs). Include platform restrictions, C backend, experimental direct-Wasm supported subset, WIT bindings, setup/doctor, component inspect, run/serve and capability grants. |
+| Source tools | Parity | [Formatter](../src/tools/formatter.rs), [source tools](../src/tools/source_tools/) and [analysis](../src/tools/analysis.rs) support `fmt`/`fmt --check`, lint, JSON diagnostics and checked graphs. **Source tool and editor gate** checks formatting stability, comments/literals, warning exit status, graph visibility and malformed input. Replay [fmt](../tests/suite/fmt.rs), [source tool](../tests/suite/source_tools.rs) and [graph tests](../tests/check_graph.rs). |
+| Lean verification | Parity, opt-in | [Verification implementation](../src/tools/verification/) and [checked source verification ADR](adr/0043-checked-source-verification.md). **Existing verification gate** replays export/suggest/check, audited obligations and the existing translation and backend evidence at their documented coverage. Preserve separation between source, checked IR, C and restricted backend checks. Run the [verification suite](../tests/verify_cli.rs) and [foundation qualification](../examples/verified-parity/qualify.py), including false and stale evidence, visibility and Lean-free build and export. |
+| LSP and VS Code | Consumer of frontend analysis, required release interface | [Analysis API and protocol](language-server.md), [stdio executable](../src/bin/zeo-lsp.rs), [VS Code client and grammar](../editors/vscode/). **Source tool and editor gate** replays [analysis](../tests/analysis.rs), [LSP corpus](../tests/lsp.rs) and packaged activation. Check UTF-16 ranges, overlays, invalidation/cancellation, navigation, completions, edits, formatting, diagnostics and vocabulary. Keep protocol framing, packaging and the client separate from host compiler construction. |
+| Build SDK | Consumer API plus backend functionality used by the compiler | [Rust `zeo-build` crate](../crates/zeo-build/) provides native detection/probing, workers, validated link inputs and mixed direct-Wasm compile/link/cache support. **Build orchestration** and **parity qualification** cover equivalent compiler behavior without a Rust launcher. Preserve the separate Rust SDK and its [independent frontend probe](../crates/zeo-build/tests/independent_frontend.rs) while it remains in use. |
+| Browser playground and policy tooling | Separate consumers | [Playground crate](../crates/zeo-playground/) consumes the host-disabled frontend through Wasm. The [policy prototype](../tools/zeo-policy/README.md) consumes the direct-Wasm artifact through a separate Python/Wasmtime host. Keep their current entry points operational during cutover. Check the playground build through [docs CI](../.github/workflows/docs.yml) and run the policy integration test on the example built by the candidate as part of **parity qualification**. |
+
+The initial compiler uses the smallest tested set in the bootstrap column.
+Full parity requires the remaining implemented language and runtime behavior
+exercised by the baseline corpus. Porting the editor, SDK and playground to Zeo
+does not belong to the bootstrap. Defer new verification systems and proofs
+of the compiler, a new native backend, experimental target expansion,
+unrestricted build generators, and independent trust verification to later
+work. Retain the existing supported behavior of the experimental direct-Wasm
+backend within its documented limits.
+
+## Host and output matrix
+
+The intersection of the [native CI](../.github/workflows/native-ci.yml) and
+[release archive](../.github/workflows/release.yml) matrices supplies the five
+required candidate hosts. This is evidence of the Rust testing and packaging
+scope. Each candidate needs its own C-only and fixed-point results before it
+may be advertised as a bootstrap host. No C bootstrap has been qualified at
+matrix revision 1.
+
+| Native bootstrap host candidate | Rust CI / release runner | Native C baseline to qualify | Evidence status |
+| --- | --- | --- | --- |
+| Windows x64 | `windows-latest` / `windows-latest` | x64 MSVC, Windows SDK and native linker | Phase 1 verified from a clean x64 checkout. C bootstrap pending. |
+| Windows Arm64 | `windows-11-arm` / `windows-11-arm` | Arm64 MSVC, Windows SDK and native linker | CI and archive recipe. Hosted std smoke is skipped by the pinned release workflow on this host. Require an explicit locked hosted smoke and C bootstrap run. |
+| Linux x64 | `ubuntu-24.04` / `ubuntu-22.04` | GCC/system linker and GNU libc | CI and archive recipe. Qualify source installation and bootstrap using the release environment as well as the CI runner if they differ. |
+| Linux Arm64 | `ubuntu-24.04-arm` / `ubuntu-24.04-arm` | GCC/system linker and GNU libc, with separate Clang strict-float parity | CI and archive recipe. C bootstrap pending. |
+| macOS Arm64 | `macos-15` / `macos-15` | Apple Clang, system linker, `ar` and macOS SDK | CI and archive recipe. C bootstrap pending. |
+
+Output targets are a separate axis. Hosted output includes native executables,
+static libraries and shared libraries on the supported native targets.
+[ADR 0042](adr/0042-native-targets-with-zig.md) defines Zig cross output to
+`x86_64-linux`, `aarch64-linux` and `aarch64-macos`; verify artifacts on the
+target or an explicitly identified runner. The portable outputs are
+`wasm32-freestanding`, `wasm64-freestanding` and `wasm32-wasip3`, including
+supported WASI 0.3.0 and 0.3.1 worlds. None adds a bootstrap host. Adding
+macOS x64, another OS/architecture, or a Wasm-hosted compiler requires a new
+matrix revision and qualification.
+
+## Observable compatibility
+
+The **differential harness** runs both compilers on the same immutable fixture
+inputs. Capture the command, exit status, stdout, stderr and resulting files.
+Positive cases compare resolved package/target identity, observable program
+output, status, checked traps, cleanup order, generated interfaces and ABI.
+Compare graph, syntax and checked IR records by stable logical source,
+declaration and type identity. Preserve semantic ordering and spans. Internal
+indices and generated C layout may differ between Rust and Zeo when
+execution, ABI, runtime checks and source provenance agree.
+
+Rejection cases compare status, diagnostic severity and code when present,
+logical file, primary range, relevant related spans and notes, and diagnostic
+ordering. Compare the actionable message for unstructured failures, including
+usage errors and missing tools. Normalize checkout prefixes, path separators
+where equivalent, color and platform stream line endings. Keep CRLF and UTF-8
+source bytes fixed and preserve corresponding byte/range information. Reject
+unexpected success, panic, crash, extra or missing diagnostics, Rust fallback,
+or output publication after a failed build. Unsupported cases during the port
+must fail explicitly and remain cutover blockers when the matrix requires them.
+Record every intentional compatibility difference with a reason, a corpus
+case and a release decision.
+
+Compare `debug`, `iteration` and `shipping` under matching options.
+[ADR 0035](adr/0035-explicit-unchecked-builds.md) keeps runtime checks on
+by default in every profile. Exercise explicit unchecked mode with inputs
+meeting its preconditions, and verify that checked-result operations and
+compile-time rejections retain their contracts. Pin strict/fast floating-point
+policy independently. Check both clean and warm build behavior. Capture
+timing, peak memory and output sizes using [the benchmark methodology](../benchmarks/README.md)
+with the same inputs, toolchains and measurement boundaries.
+
+## Stages and fixed inputs
+
+The **Rust seed** builds the first runnable Zeo-written compiler. Use that
+compiler to emit the initial snapshot of the matching Zeo sources. Preserve
+its generator identity and the Rust seed revision. The release bootstrap
+then starts from the archived snapshot.
+
+| Stage | Inputs and result |
+| --- | --- |
+| Stage 0 (C seed) | Build the archived separate C units, headers and support sources with the declared host C toolchain. The result is a runnable Zeo compiler. |
+| Stage 1 (rebuilt compiler) | Use Stage 0 to build the matching locked Zeo compiler sources. Save the resulting compiler and the complete input/build record. |
+| Stage 2 (next compiler) | Use Stage 1 to build those same sources under the same inputs. Save the compiler and build record independently. |
+
+Run the shared corpus with Stage 1 and Stage 2, then use each to emit C
+for the matching compiler sources into separate clean directories. Compare the
+complete relative file list, unit and header bytes, support files and
+deterministic build metadata byte for byte on each host. Qualify the
+snapshot's regeneration independently with its declared generator and verify
+that an intentionally changed stage artifact fails comparison.
+
+Fix the source revision and file bytes, target/ABI and platform selection,
+package and tool locks, native support sources, driver arguments, compiler and
+linker identities, SDK and include inputs, optimization/check/float policies,
+declared comptime and build-step inputs, environment allowlist, locale, and
+source/path mapping. Use separate fresh output and cache directories or
+explicitly disable reuse for stage comparison. Repeat from another checkout
+root. Keep local paths, timings and invocation logs in the evidence receipt
+outside the deterministic payload. Scope comparisons to a common declared
+input tuple. Host-dependent emissions may yield distinct snapshots.
+
+The **C snapshot** must have a versioned manifest with the compiler source
+commit, generator identity and provenance, per-host inputs, flags, relative
+paths and digests of every required payload file. Include all C11/C17
+translation units, headers, runtime/support C, build metadata, and offline
+instructions sufficient to reproduce the executable through ordinary host
+build utilities. Account for every dependency needed to rebuild the matching
+Zeo sources in Stage 1. Verify the manifest against the actual unpacked files
+and normalize archive order and recorded timestamps and modes. Prove that a
+missing or modified required file fails before it can silently change the
+compiler. Use separate units per ADR 0012.
+
+## Release gates and trust
+
+1. **Parity qualification.** Both compilers pass the shared positive, negative,
+   runtime, interop, verification and source-tool corpus on applicable rows.
+   Candidate editor and SDK consumer checks pass. Capture clean and warm
+   self-build performance and resolve unexplained differences.
+2. **C snapshot and source install.** Verify the versioned snapshot and source
+   closure from a clean unpacked candidate archive on every declared host.
+   Build Stage 0 and rebuild Stage 1 offline with Rust, Cargo, an existing Zeo
+   executable and Lean unavailable. The package cache must be empty or seeded
+   solely from the archive's recorded assets.
+3. **Fixed-point qualification.** Stage 1 and Stage 2 pass the corpus and agree
+   on compiler C artifacts and deterministic metadata under fixed inputs.
+   Check deliberate mismatch detection. Record per-host commands, tool
+   versions, file digests and corpus results for the same release source
+   revision.
+4. **Release cutover.** Rehearse install and rollback from clean archives.
+   Record default compiler selection, Rust seed reconstruction, release
+   gates in CI, and rollback to the known Rust compiler release path. Preserve
+   the Rust implementation as an independent reference through acceptance,
+   and preserve historical source and locked build inputs after any later
+   retirement decision.
+
+The trusted inputs include the Rust seed and its toolchain for initial
+generation, the Zeo and support sources, generated C, C compiler/linker and
+SDK, host build utilities, and the evidence process. Hashes establish artifact
+identity and repeated stages establish agreement in that environment. A shared
+bug or deliberately inherited behavior can survive both stages. Native binary
+byte equality requires a separately controlled reproducible-link setup.
+Independent trust claims would require independent evidence beyond this plan.

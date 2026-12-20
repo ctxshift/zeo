@@ -40,6 +40,7 @@ Start with the [language tour](language-tour.md) to read and write Zeo, or read 
 
 For current behavior, use the guides above. The records here explain design choices and the history of the implementation.
 
+- [Self-hosting plan and parity matrix](self-hosting.md)
 - [Documentation Alignment Plan](documentation-alignment-plan.md) — completed documentation alignment checklist
 
 - [Core Values](core-values.md): ordered design principles that guide Zeo and inform ADRs
