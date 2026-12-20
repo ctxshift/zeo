@@ -1,0 +1,136 @@
+use core.decimal;
+
+enum Representation { C, Transparent }
+
+enum FieldMode {
+    Named,
+    Tuple,
+    Payload,
+}
+
+// The seed accepts repr(C, align(...)) only through this power of two.
+const MAX_ALIGNMENT: usize = 8192;
+
+impl Parser {
+    fn representation(self: &mut Self) -> Result<Representation,
+    Error> {
+        try self.expect(Expected.OpenParen);
+        if self.eat("transparent") {
+            if self.at(",") {
+                return Result.Err(syntax(point((*self).current.span.start), Message.TransparentOptions));
+            }
+            try self.expect(Expected.CloseParen);
+            return Result.Ok(Representation.Transparent);
+        }
+        if !self.eat("C") {
+            return Result.Err(syntax(point((*self).current.span.start), Message.RepresentationKind));
+        }
+        var packed = false;
+        var aligned = false;
+        while self.eat(",") {
+            const option = (*self).current.span.start;
+            if self.at("packed") && !packed {
+                self.take();
+                packed = true;
+            } else if self.at("align") && !aligned {
+                self.take();
+                aligned = true;
+                try self.expect(Expected.OpenParen);
+                const token = self.take();
+                const value = match decimal.parse_usize(spelling((*self).input, token)) {
+                    Result.Ok(value) => value,
+                    Result.Err(_) => return Result.Err(syntax(point(token.span.start), Message.AlignmentDecimal)),
+                };
+                if value == 0 || value > MAX_ALIGNMENT || (value & (value - 1)) != 0 {
+                    return Result.Err(syntax(point(token.span.start), Message.AlignmentRange));
+                }
+                try self.expect(Expected.CloseParen);
+            } else {
+                self.take();
+                return Result.Err(syntax(point(option), Message.InvalidRepresentationOption));
+            }
+        }
+        const close = (*self).current.span.start;
+        try self.expect(Expected.CloseParen);
+        if packed && aligned {
+            return Result.Err(syntax(point(close), Message.PackedWithAlignment));
+        }
+        return Result.Ok(Representation.C);
+    }
+
+    fn derives(self: &mut Self) -> Result<usize,
+    Error> {
+        try self.expect(Expected.OpenParen);
+        const first = (*self).current.span.start;
+        if self.at(")") {
+            return Result.Err(syntax(point(first), Message.DeriveRequiresAtLeastOneInterface));
+        }
+        var equality = false;
+        var ordering = false;
+        while !self.at(")") {
+            const option = (*self).current.span.start;
+            const eq = self.at("Eq");
+            const ord = self.at("Ord");
+            try self.name();
+            if eq {
+                if equality {
+                    return Result.Err(syntax(point(option), Message.DuplicateDeriveOption));
+                }
+                equality = true;
+            } else if ord {
+                if ordering {
+                    return Result.Err(syntax(point(option), Message.DuplicateDeriveOption));
+                }
+                ordering = true;
+            } else {
+                return Result.Err(syntax(point(option), Message.UnknownDeriveOptionExpectedEqOrOrd));
+            }
+            if !try self.comma() {
+                break;
+            }
+        }
+        try self.expect(Expected.CloseParen);
+        return Result.Ok(first);
+    }
+
+    fn fields(self: &mut Self, mode: FieldMode) -> Result<usize,
+    Error> {
+        const fields = self.mark();
+        const close: Text<'static> = match mode {
+            FieldMode.Named => { try self.expect(Expected.OpenBrace); "}" },
+            _ => { try self.expect(Expected.OpenParen); ")" },
+        };
+        var count: usize = 0;
+        while !self.at(close) {
+            const field = self.mark();
+            match mode {
+                FieldMode.Named => {
+                    if !self.eat("pub") {
+                        self.eat("private");
+                    }
+                    try self.name();
+                    try self.expect(Expected.Colon);
+                },
+                FieldMode.Tuple => {
+                    if !self.eat("pub") {
+                        self.eat("private");
+                    }
+                },
+                FieldMode.Payload => {
+                },
+            }
+            try self.parse_type();
+            try self.finish(field, Kind.Field);
+            count = count + 1;
+            if !try self.comma() {
+                break;
+            }
+        }
+        match mode {
+            FieldMode.Named => try self.expect(Expected.CloseBrace),
+            _ => try self.expect(Expected.CloseParen),
+        }
+        try self.finish(fields, Kind.Fields);
+        return Result.Ok(count);
+    }
+}

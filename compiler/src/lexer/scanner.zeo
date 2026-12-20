@@ -5,7 +5,7 @@ const KEYWORD_COUNT: usize = 43;
 
 const MULTI_CHAR_OPERATOR_COUNT: usize = 22;
 
-pub enum Kind {
+pub derive(Eq) enum Kind {
     Identifier,
     Keyword,
     Lifetime,

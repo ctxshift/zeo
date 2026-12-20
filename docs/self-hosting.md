@@ -262,6 +262,7 @@ Select a development stage using the first argument to `zeo-dev`.
 | --- | --- |
 | `source FILE.zeo` | Loads a regular loose source, validates UTF-8, and writes the original bytes to stdout. Success exits 0. |
 | `lex FILE.zeo` | Writes tokens through EOF and decodes quoted literals. Reports lexical errors and exits 1 if any occurred. |
+| `parse FILE.zeo` | Writes a postorder syntax tree for a loose source. Reports syntax errors and exits 1 if any occurred. |
 | `diagnostic FILE.zeo START END` | Renders a synthetic error at an explicit byte span and exits 1. Pass `--diagnostic-format=json` to inspect both endpoints. |
 | `check FILE.zeo` | Validates the source input and explicitly fails at the unimplemented frontend. |
 
@@ -290,6 +291,27 @@ and an unterminated quote or comment ends at EOF. A closed literal with
 invalid content still has a token record and reports its decoding error.
 Run the [lexer differential](../benchmarks/compiler-differential.md#compare-the-development-lexer)
 to compare records, decoded bytes and error spans with the pinned Rust lexer.
+
+The parser emits four tab-separated fields per node: kind, start byte, end
+byte, and the zero-based index of the first node in its subtree. The node
+itself ends that subtree. Read immediate children backwards by stepping
+from a child to the node before its subtree, or reverse the result for source
+order. The final `File` node covers the complete input, including a BOM,
+comments, and whitespace. Slice the original input using a node's byte
+range to recover its spelling and the punctuation and trivia between its
+children. The syntax tree retains grouping and modifiers, including forms
+the Rust AST desugars. Resolving names and checking types are subsequent
+stages.
+
+The parser keeps declarations that completed successfully and represents
+skipped input with `Error` nodes. Recovery resumes at the seed's declaration
+boundaries and records up to 20 syntax diagnostics. A lexical scanning error
+retains the parsed prefix and reports the first lexical diagnostic, as the
+seed does. The development parser caps grammar recursion at 128 calls
+to protect the native stack. The differential has a 64-parenthesis
+witness that exceeds this bound and that the seed accepts. Run the
+[parser differential](../benchmarks/compiler-differential.md#compare-the-development-parser)
+for the seed comparison and replay commands.
 
 The driver comparison checks byte-preserving loads, error categories and
 locations against the Rust seed. It uses four Rust diagnostics as coordinate

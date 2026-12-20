@@ -1,0 +1,52 @@
+use core;
+use core.testing;
+
+test "syntax stores operator order and parentheses with byte ranges" {
+    var heap = core.mem.heap();
+    defer core.mem.end(move heap);
+    var tree = match parse("const v: i32 = (1 + 2) * 3;", &heap) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return testing.expect(false),
+    };
+    defer release(move tree);
+    try testing.expect(tree.problem_count() == 0);
+    const root = tree.node(tree.len() - 1);
+    const constant = tree.node(tree.len() - 2);
+    const product = tree.node(tree.len() - 3);
+    const multiply = tree.node(tree.len() - 5);
+    const group = tree.node(tree.len() - 6);
+    const addition = tree.node(tree.len() - 7);
+    try testing.expect(core.text.compare(root.kind.label(), "File") == 0);
+    try testing.expect(core.text.compare(constant.kind.label(), "Constant") == 0);
+    try testing.expect(core.text.compare(product.kind.label(), "Binary") == 0);
+    try testing.expect(core.text.compare(multiply.kind.label(), "Operator") == 0);
+    try testing.expect(core.text.compare(group.kind.label(), "Group") == 0);
+    try testing.expect(core.text.compare(addition.kind.label(), "Binary") == 0);
+    try testing.expect(product.span.start == 15 && product.span.end == 26);
+    try testing.expect(group.span.start == 15 && group.span.end == 22);
+    try testing.expect(addition.span.start == 16 && addition.span.end == 21);
+    try testing.expect(root.first == 0 && product.first == addition.first);
+    return Result.Ok();
+}
+
+test "parser recovery discards a failed declaration and preserves the next one" {
+    var heap = core.mem.heap();
+    defer core.mem.end(move heap);
+    var tree = match parse("const broken: i32 = ;\nfn next() -> void {}", &heap) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return testing.expect(false),
+    };
+    defer release(move tree);
+    try testing.expect(tree.problem_count() == 1);
+    const problem = tree.problem(0);
+    try testing.expect(problem.span.start == 20 && problem.span.end == 21);
+    try testing.expect(core.text.compare(problem.message.text().prefix, "expected expression") == 0);
+    const next = tree.node(tree.len() - 2);
+    try testing.expect(core.text.compare(next.kind.label(), "Function") == 0);
+    try testing.expect(next.span.start == 22);
+    try testing.expect(next.first == 1);
+    const rejected = tree.node(0);
+    try testing.expect(core.text.compare(rejected.kind.label(), "Error") == 0);
+    try testing.expect(rejected.span.start == 0 && rejected.span.end == 21);
+    return Result.Ok();
+}

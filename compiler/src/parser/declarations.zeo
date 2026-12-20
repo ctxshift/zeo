@@ -1,0 +1,516 @@
+use lexer;
+
+enum FunctionForm {
+    Plain,
+    Requirement,
+    External,
+    Export,
+    Method,
+    Generated,
+}
+
+enum MemberForm {
+    Requirement,
+    InterfaceImpl,
+    Inherent,
+}
+
+impl Parser {
+    fn declaration(self: &mut Self, heap: &HeapAllocator) -> Result<void,
+    Error> {
+        const start = self.mark();
+        const kind = if self.eat("use") {
+            try self.path();
+            if self.eat("as") {
+                try self.name();
+            }
+            try self.expect(Expected.Semicolon);
+            Kind.Import
+        } else if self.at("c") || self.at("cpp") {
+            try self.foreign_import(heap);
+            return Result.Ok();
+        } else if self.eat("test") {
+            try self.quoted_label(heap, LabelKind.Test);
+            try self.block(BlockMode.Statements);
+            Kind.Test
+        } else if self.eat("law") {
+            const name = (*self).current;
+            try self.name();
+            try self.parameters();
+            if self.at("requires") {
+                try self.predicate(Kind.Requires, RecordMode.Allow);
+            }
+            if !self.at("ensures") {
+                try self.expect(Expected.Ensures);
+            }
+            try self.predicate(Kind.Ensures, RecordMode.Allow);
+            try self.expect(Expected.Semicolon);
+            try self.unique_law(start, name);
+            Kind.Law
+        } else {
+            const visible = self.eat("pub") || self.eat("private");
+            try self.visible_declaration(visible)
+        };
+        return self.finish(start, kind);
+    }
+
+    fn visible_declaration(self: &mut Self, visible: bool) -> Result<Kind,
+    Error> {
+        if self.at("const") || self.at("static") {
+            const is_static = self.at("static");
+            self.take();
+            if is_static {
+                self.eat("mut");
+            }
+            try self.name();
+            try self.expect(Expected.Colon);
+            try self.parse_type();
+            try self.expect(Expected.Equals);
+            try self.expression(RecordMode.Allow);
+            try self.expect(Expected.Semicolon);
+            return Result.Ok(if is_static {
+                Kind.Static
+            } else {
+                Kind.Constant
+            });
+        }
+        if self.at("schema") || self.at("comptime") {
+            const schema = self.eat("schema");
+            if !schema {
+                self.take();
+                if self.at("fn") {
+                    try self.function(FunctionForm.Generated);
+                    return Result.Ok(Kind.Function);
+                }
+                try self.expect(Expected.Struct);
+            }
+            try self.name();
+            try self.expect(Expected.Equals);
+            try self.expression(RecordMode.Allow);
+            try self.expect(Expected.Semicolon);
+            return Result.Ok(if schema {
+                Kind.Schema
+            } else {
+                Kind.GeneratedRecord
+            });
+        }
+        if self.at("extern") || self.at("export") {
+            const form = if self.eat("extern") {
+                FunctionForm.External
+            } else {
+                self.take();
+                FunctionForm.Export
+            };
+            try self.expect(Expected.CAbi);
+            try self.function(form);
+            return Result.Ok(Kind.Function);
+        }
+
+        var repr: Option<Representation> = Option.None();
+        var derive_at: Option<usize> = Option.None();
+        while self.at("repr") || self.at("derive") {
+            const modifier = self.mark();
+            if self.eat("repr") {
+                match repr {
+                    Option.Some(_) => return Result.Err(syntax(point(modifier.start), Message.DuplicateReprModifier)),
+                    Option.None => {
+                    },
+                }
+                repr = Option.Some(try self.representation());
+            } else {
+                self.take();
+                match derive_at {
+                    Option.Some(_) => return Result.Err(syntax(point(modifier.start), Message.DuplicateDeriveModifier)),
+                    Option.None => {
+                    },
+                }
+                derive_at = Option.Some(try self.derives());
+            }
+            try self.finish(modifier, Kind.Modifier);
+        }
+        const local = self.eat("local");
+        const is_resource = self.at("resource");
+        const structure = self.at("struct");
+        match repr {
+            Option.Some(representation) => match representation {
+                Representation.C => {
+                    if !structure {
+                        return Result.Err(syntax(point((*self).current.span.start), Message.ReprCRequiresAStruct));
+                    }
+                },
+                Representation.Transparent => {
+                    if !structure && !is_resource {
+                        return Result.Err(syntax(point((*self).current.span.start), Message.ReprRequiresAStruct));
+                    }
+                },
+            },
+            Option.None => {
+            },
+        }
+        if is_resource || structure {
+            if is_resource {
+                self.take();
+            }
+            try self.expect(Expected.Struct);
+            const name = (*self).current.span.start;
+            try self.name();
+            try self.generics(GenericContext.Type);
+            const count = if self.at("(") {
+                const count = try self.fields(FieldMode.Tuple);
+                try self.expect(Expected.Semicolon);
+                count
+            } else {
+                try self.fields(FieldMode.Named)
+            };
+            match repr {
+                Option.Some(representation) => match representation {
+                    Representation.Transparent => {
+                        if count != 1 {
+                            return Result.Err(syntax(point(name), Message.TransparentArity));
+                        }
+                    },
+                    Representation.C => {
+                    },
+                },
+                _ => {
+                },
+            }
+            if is_resource {
+                match derive_at {
+                    Option.Some(at) => return Result.Err(syntax(
+                        point(at),
+                        Message.DeriveResource,
+                    )),
+                    Option.None => {
+                    },
+                }
+            }
+            return Result.Ok(Kind.Struct);
+        }
+        if local {
+            return Result.Err(syntax(point((*self).current.span.start), Message.LocalRequiresAStructDeclaration));
+        }
+        if self.eat("enum") {
+            try self.name();
+            try self.generics(GenericContext.Type);
+            try self.expect(Expected.OpenBrace);
+            while !self.at("}") {
+                const variant = self.mark();
+                try self.name();
+                if self.at("(") {
+                    try self.fields(FieldMode.Payload);
+                } else if self.at("{") {
+                    try self.fields(FieldMode.Named);
+                }
+                try self.finish(variant, Kind.Variant);
+                if !try self.comma() {
+                    break;
+                }
+            }
+            try self.expect(Expected.CloseBrace);
+            return Result.Ok(Kind.Enum);
+        }
+        match derive_at {
+            Option.Some(at) => return Result.Err(syntax(point(at), Message.DeriveRequiresAStructOrEnum)),
+            Option.None => {
+            },
+        }
+        if self.eat("interface") {
+            try self.name();
+            try self.members(MemberForm.Requirement);
+            return Result.Ok(Kind.Interface);
+        }
+        if self.at("impl") {
+            if visible {
+                return Result.Err(syntax(
+                    point((*self).current.span.start),
+                    Message.ImplementationVisibility,
+                ));
+            }
+            self.take();
+            try self.generics(GenericContext.Function);
+            const target = self.mark();
+            try self.parse_type();
+            if self.eat("for") {
+                match (*self).tree.node((*self).tree.len() - 1).kind {
+                    Kind.TypeName => {
+                    },
+                    _ => return Result.Err(syntax(
+                        point(target.start),
+                        Message.ExpectedInterfaceName,
+                    )),
+                }
+                try self.parse_type();
+                try self.members(MemberForm.InterfaceImpl);
+            } else {
+                try self.members(MemberForm.Inherent);
+            }
+            return Result.Ok(Kind.Implementation);
+        }
+        try self.function(FunctionForm.Plain);
+        return Result.Ok(Kind.Function);
+    }
+
+    fn parameters(self: &mut Self) -> Result<void,
+    Error> {
+        const list = self.mark();
+        try self.expect(Expected.OpenParen);
+        while !self.at(")") {
+            const parameter = self.mark();
+            try self.name();
+            try self.expect(Expected.Colon);
+            try self.parse_type();
+            try self.finish(parameter, Kind.Parameter);
+            if !try self.comma() {
+                break;
+            }
+        }
+        try self.expect(Expected.CloseParen);
+        return self.finish(list, Kind.Parameters);
+    }
+
+    fn predicate(self: &mut Self, kind: Kind, mode: RecordMode) -> Result<void,
+    Error> {
+        const clause = self.mark();
+        self.take();
+        try self.expect(Expected.OpenParen);
+        try self.expression(mode);
+        try self.expect(Expected.CloseParen);
+        return self.finish(clause, kind);
+    }
+
+    fn function(self: &mut Self, form: FunctionForm) -> Result<void,
+    Error> {
+        const inline = self.eat("inline");
+        const portable = self.eat("portable");
+        const asynchronous = self.eat("async");
+        if portable && !asynchronous {
+            return Result.Err(syntax(point((*self).current.span.start), Message.PortableRequiresAnAsyncFunction));
+        }
+        if inline && asynchronous {
+            return Result.Err(syntax(point((*self).current.span.start), Message.InlineCannotBeUsedOnAsyncFunctions));
+        }
+        try self.expect(Expected.Fn);
+        const name = (*self).current.span.start;
+        try self.name();
+        const generic = try self.generics(GenericContext.Function);
+        const requirement = match form {
+            FunctionForm.Requirement => true,
+            FunctionForm.External => true,
+            FunctionForm.Plain => false,
+            FunctionForm.Export => false,
+            FunctionForm.Method => false,
+            FunctionForm.Generated => false,
+        };
+        if asynchronous && requirement {
+            return Result.Err(syntax(
+                point(name),
+                Message.AsyncSignature,
+            ));
+        }
+        try self.parameters();
+        try self.expect(Expected.Arrow);
+        try self.parse_type();
+        const where_start = self.mark();
+        if self.eat("where") {
+            var more = true;
+            while more {
+                const bound = self.mark();
+                try self.lifetime();
+                try self.expect(Expected.Colon);
+                try self.lifetime();
+                try self.finish(bound, Kind.Bound);
+                more = self.eat(",");
+            }
+            try self.finish(where_start, Kind.Where);
+        }
+        const generated = match form {
+            FunctionForm.Generated => true,
+            FunctionForm.Plain => false,
+            FunctionForm.Requirement => false,
+            FunctionForm.External => false,
+            FunctionForm.Export => false,
+            FunctionForm.Method => false,
+        };
+        var requires = false;
+        var ensures = false;
+        var non_plain_contract: Option<lexer.Span> = Option.None();
+        while self.at("requires") || self.at("ensures") {
+            const keyword = (*self).current.span;
+            if requirement || generated || asynchronous || generic.present {
+                self.take();
+                return Result.Err(syntax(keyword, Message.ContractSignature));
+            }
+            match non_plain_contract {
+                Option.None => { non_plain_contract = Option.Some(keyword); },
+                Option.Some(_) => {
+                },
+            }
+            if self.at("requires") {
+                if requires {
+                    self.take();
+                    return Result.Err(syntax(keyword, Message.DuplicateRequiresClause));
+                }
+                requires = true;
+                try self.predicate(Kind.Requires, RecordMode.Stop);
+            } else {
+                if ensures {
+                    self.take();
+                    return Result.Err(syntax(keyword, Message.DuplicateEnsuresClause));
+                }
+                ensures = true;
+                try self.predicate(Kind.Ensures, RecordMode.Stop);
+            }
+        }
+        const signature = requirement && self.eat(";");
+        if generated {
+            try self.expect(Expected.Equals);
+            try self.expression(RecordMode.Allow);
+            try self.expect(Expected.Semicolon);
+        } else if !signature {
+            try self.block(BlockMode.Statements);
+        }
+        const reject_contract = match form {
+            FunctionForm.Method => true,
+            FunctionForm.External => true,
+            FunctionForm.Export => true,
+            FunctionForm.Plain => false,
+            FunctionForm.Requirement => false,
+            FunctionForm.Generated => false,
+        };
+        if reject_contract {
+            match non_plain_contract {
+                Option.Some(span) => return Result.Err(syntax(span, Message.ContractBoundary)),
+                Option.None => {
+                },
+            }
+        }
+        match form {
+            FunctionForm.External => {
+                if inline {
+                    return Result.Err(syntax(point(name), Message.InlineCannotBeUsedOnExternCDeclarations));
+                }
+                if !signature {
+                    return Result.Err(syntax(point(name), Message.ExternFunctionBody));
+                }
+                if generic.non_lifetime {
+                    return Result.Err(syntax(point(name), Message.ForeignGenericParameters));
+                }
+            },
+            FunctionForm.Export => {
+                if inline {
+                    return Result.Err(syntax(point(name), Message.InlineCannotBeUsedOnExportCDeclarations));
+                }
+                if generic.non_lifetime {
+                    return Result.Err(syntax(point(name), Message.ForeignGenericParameters));
+                }
+            },
+            FunctionForm.Requirement => {
+                if inline && signature {
+                    return Result.Err(syntax(point(name), Message.InlineRequiresAFunctionBody));
+                }
+            },
+            FunctionForm.Plain => {
+            },
+            FunctionForm.Method => {
+            },
+            FunctionForm.Generated => {
+            },
+        }
+        return Result.Ok();
+    }
+
+    fn members(self: &mut Self, form: MemberForm) -> Result<void,
+    Error> {
+        try self.expect(Expected.OpenBrace);
+        while !self.at("}") {
+            const item = self.mark();
+            if self.at("type") || self.at("const") {
+                const associated_type = self.at("type");
+                match form {
+                    MemberForm.Inherent => return Result.Err(syntax(
+                        point(item.start),
+                        if associated_type {
+                            Message.AssociatedTypeWithoutInterface
+                        } else {
+                            Message.AssociatedConstantWithoutInterface
+                        },
+                    )),
+                    _ => {
+                    },
+                }
+                self.take();
+                const name = (*self).current.span.start;
+                try self.name();
+                if !associated_type {
+                    try self.expect(Expected.Colon);
+                    try self.parse_type();
+                }
+                if self.eat("=") {
+                    if associated_type {
+                        try self.parse_type();
+                    } else {
+                        try self.expression(RecordMode.Allow);
+                    }
+                } else {
+                    match form {
+                        MemberForm.Requirement => {
+                        },
+                        _ => return Result.Err(syntax(
+                            point(name),
+                            if associated_type {
+                                Message.MissingAssociatedTypeDefinition
+                            } else {
+                                Message.MissingAssociatedConstantValue
+                            },
+                        )),
+                    }
+                }
+                try self.expect(Expected.Semicolon);
+                try self.finish(
+                    item,
+                    if associated_type {
+                        Kind.AssociatedType
+                    } else {
+                        Kind.AssociatedConstant
+                    },
+                );
+            } else {
+                const function_form = match form {
+                    MemberForm.Requirement => FunctionForm.Requirement,
+                    _ => {
+                        const visible = self.eat("pub") || self.eat("private");
+                        match form {
+                            MemberForm.InterfaceImpl => {
+                                if visible {
+                                    return Result.Err(syntax(
+                                        point(item.start),
+                                        Message.InterfaceMethodVisibility,
+                                    ));
+                                }
+                                if self.at("async") {
+                                    return Result.Err(syntax(
+                                        point((*self).current.span.start),
+                                        Message.AsyncInterfaceMethod,
+                                    ));
+                                }
+                            },
+                            _ => {
+                                if self.at("async") {
+                                    return Result.Err(syntax(
+                                        point((*self).current.span.start),
+                                        Message.AsyncInherentMethod,
+                                    ));
+                                }
+                            },
+                        }
+                        FunctionForm.Method
+                    },
+                };
+                try self.function(function_form);
+                try self.finish(item, Kind.Function);
+            }
+        }
+        return self.expect(Expected.CloseBrace);
+    }
+}

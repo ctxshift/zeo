@@ -1,0 +1,76 @@
+use core;
+use core.string_builder as builder;
+use diagnostic;
+use parser;
+use source;
+use std.console;
+
+fn parse_source(heap: &HeapAllocator, input: source.View, format: diagnostic.Format) -> Exit {
+    return match write_parse_tree(heap, input, format) {
+        Result.Ok(status) => status,
+        Result.Err(_) => error(heap, "could not construct or write syntax tree", format),
+    };
+}
+
+fn write_parse_tree(
+    heap: &HeapAllocator,
+    input: source.View,
+    format: diagnostic.Format,
+) -> Result<Exit, LexOutputError> {
+    var tree = match parser.parse(input.text(), heap) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Result.Err(LexOutputError.Buffer),
+    };
+    defer parser.release(move tree);
+    var row = try builder.heap(heap, TOKEN_RECORD_CAPACITY).map_err(lex_allocation_error);
+    defer builder.release(move row);
+    for index in 0..tree.len() {
+        const node = tree.node(index);
+        builder.clear(&mut row);
+        try builder.append(&mut row, node.kind.label()).map_err(lex_allocation_error);
+        try append_field(&mut row, node.span.start);
+        try append_field(&mut row, node.span.end);
+        try append_field(&mut row, node.first);
+        const text = match builder.view(&row) {
+            Result.Ok(value) => value,
+            Result.Err(_) => return Result.Err(LexOutputError.Buffer),
+        };
+        match console.println(text) {
+            Result.Ok => {
+            },
+            Result.Err(_) => return Result.Err(LexOutputError.Output),
+        }
+    }
+    for index in 0..tree.problem_count() {
+        const problem = tree.problem(index);
+        const span = match source.span(input, problem.span.start, problem.span.end) {
+            Result.Ok(value) => value,
+            Result.Err(_) => return Result.Err(LexOutputError.Span),
+        };
+        builder.clear(&mut row);
+        const text = problem.message.text();
+        const message = match text.suffix {
+            Option.Some(ending) => {
+                try builder.append(&mut row, text.prefix).map_err(lex_allocation_error);
+                const bytes = problem.span.bytes(core.text.bytes(input.text()));
+                const name = match core.text.validate(bytes) {
+                    Result.Ok(value) => value,
+                    Result.Err(_) => return Result.Err(LexOutputError.Span),
+                };
+                try builder.append(&mut row, name).map_err(lex_allocation_error);
+                try builder.append(&mut row, ending).map_err(lex_allocation_error);
+                match builder.view(&row) {
+                    Result.Ok(text) => text,
+                    Result.Err(_) => return Result.Err(LexOutputError.Buffer),
+                }
+            },
+            Option.None => text.prefix,
+        };
+        diagnostic.report(heap, diagnostic.at_span(span, "E0001", message), format);
+    }
+    return Result.Ok(if tree.problem_count() == 0 {
+        Exit.Success
+    } else {
+        Exit.Failure
+    });
+}

@@ -1,0 +1,303 @@
+use lexer;
+
+enum BlockMode { Statements, Value }
+
+enum IfMode {
+    Statement,
+    BlockItem,
+    Expression,
+}
+
+impl Parser {
+    fn block(self: &mut Self, mode: BlockMode) -> Result<Option<usize>,
+    Error> {
+        try self.descend();
+        const result = self.block_inner(mode);
+        self.ascend();
+        return result;
+    }
+
+    fn block_inner(self: &mut Self, mode: BlockMode) -> Result<Option<usize>,
+    Error> {
+        const start = self.mark();
+        try self.expect(Expected.OpenBrace);
+        var anchor: Option<usize> = Option.None();
+        while !self.at("}") {
+            if self.at("") {
+                return Result.Err(syntax(point((*self).current.span.start), Message.Expected(Expected.CloseBrace)));
+            }
+            match mode {
+                BlockMode.Statements => try self.statement(),
+                BlockMode.Value => {
+                    const item = self.mark();
+                    var tail = false;
+                    if self.at("if") || self.comptime_if() {
+                        const has_else = try self.parse_if(IfMode.BlockItem);
+                        tail = has_else && self.at("}");
+                        if has_else && !tail {
+                            self.eat(";");
+                        }
+                    } else if self.at("match") {
+                        try self.match_form(Kind.Match);
+                        tail = self.at("}");
+                        if !tail {
+                            self.eat(";");
+                        }
+                    } else if self.statement_start() {
+                        try self.statement();
+                    } else {
+                        try self.expression(RecordMode.Allow);
+                        tail = self.at("}");
+                        if !tail {
+                            try self.expect(Expected.Semicolon);
+                            try self.finish(item, Kind.ExpressionStatement);
+                        }
+                    }
+                    if tail {
+                        anchor = Option.Some((*self).tree.node((*self).tree.len() - 1).anchor);
+                        try self.finish(item, Kind.Tail);
+                    }
+                },
+            }
+        }
+        try self.expect(Expected.CloseBrace);
+        try self.finish(start, Kind.Block);
+        return Result.Ok(anchor);
+    }
+
+    fn statement_start(self: &Self) -> bool {
+        return self.at("unsafe") || self.at("defer") || self.at("errdefer") || self.at("const") || self.at("var") || self.at("return") || self.at("while") || self.at("break") || self.at("continue") || self.at("{") || self.at("dispatch") || (self.at("tail") && self.followed_by("return")) || self.label_start();
+    }
+
+    fn label_start(self: &Self) -> bool {
+        return match (*self).current.kind {
+            lexer.Kind.Lifetime => self.followed_by(":"),
+            _ => false,
+        };
+    }
+
+    fn comptime_if(self: &Self) -> bool {
+        return self.at("comptime") && self.followed_by("if");
+    }
+
+    fn statement(self: &mut Self) -> Result<void,
+    Error> {
+        const start = self.mark();
+        const kind = if self.eat("unsafe") {
+            try self.block(BlockMode.Statements);
+            Kind.Unsafe
+        } else if self.eat("defer") || self.eat("errdefer") {
+            if self.at("{") {
+                try self.block(BlockMode.Statements);
+            } else {
+                try self.expression(RecordMode.Allow);
+                try self.expect(Expected.Semicolon);
+            }
+            Kind.Defer
+        } else if self.eat("const") || self.eat("var") {
+            try self.name();
+            if self.eat(":") {
+                try self.parse_type();
+            }
+            if self.eat("=") {
+                try self.expression(RecordMode.Allow);
+            }
+            try self.expect(Expected.Semicolon);
+            Kind.Local
+        } else if self.at("tail") && self.followed_by("return") {
+            self.take();
+            self.take();
+            if self.at(";") {
+                return Result.Err(syntax(point((*self).current.span.start), Message.TailReturnRequiresACallExpression));
+            }
+            try self.expression(RecordMode.Allow);
+            try self.expect(Expected.Semicolon);
+            Kind.TailReturn
+        } else if self.eat("return") {
+            if !self.at(";") {
+                try self.expression(RecordMode.Allow);
+            }
+            try self.expect(Expected.Semicolon);
+            Kind.Return
+        } else if self.at("if") || self.comptime_if() {
+            try self.parse_if(IfMode.Statement);
+            return Result.Ok();
+        } else if self.label_start() || self.at("while") || self.at("for") {
+            if self.label_start() {
+                try self.lifetime();
+                try self.expect(Expected.Colon);
+            }
+            if self.eat("for") {
+                try self.name();
+                try self.expect(Expected.In);
+                try self.expression(RecordMode.Stop);
+                if !self.eat("..=") {
+                    try self.expect(Expected.Range);
+                }
+                try self.expression(RecordMode.Stop);
+                try self.block(BlockMode.Statements);
+                Kind.For
+            } else {
+                try self.expect(Expected.While);
+                try self.expression(RecordMode.Stop);
+                try self.block(BlockMode.Statements);
+                Kind.While
+            }
+        } else if self.at("dispatch") && self.followed_by("match") {
+            return self.match_form(Kind.Dispatch);
+        } else if self.at("match") {
+            return self.match_form(Kind.Match);
+        } else if self.at("break") || self.at("continue") {
+            const kind = try self.jump();
+            try self.expect(Expected.Semicolon);
+            kind
+        } else if self.at("{") {
+            try self.block(BlockMode.Statements);
+            return Result.Ok();
+        } else {
+            try self.expression(RecordMode.Allow);
+            try self.expect(Expected.Semicolon);
+            Kind.ExpressionStatement
+        };
+        return self.finish(start, kind);
+    }
+
+    fn jump(self: &mut Self) -> Result<Kind,
+    Error> {
+        const kind = if self.eat("break") {
+            Kind.Break
+        } else {
+            try self.expect(Expected.Continue);
+            Kind.Continue
+        };
+        match (*self).current.kind {
+            lexer.Kind.Lifetime => try self.lifetime(),
+            _ => {
+            },
+        }
+        return Result.Ok(kind);
+    }
+
+    fn parse_if(self: &mut Self, mode: IfMode) -> Result<bool,
+    Error> {
+        try self.descend();
+        const result = self.if_inner(mode);
+        self.ascend();
+        return result;
+    }
+
+    fn if_inner(self: &mut Self, mode: IfMode) -> Result<bool,
+    Error> {
+        const start = self.mark();
+        self.eat("comptime");
+        try self.expect(Expected.If);
+        try self.expression(RecordMode.Stop);
+        const block_mode = match mode {
+            IfMode.Statement => BlockMode.Statements,
+            _ => BlockMode.Value,
+        };
+        const tail = try self.block(block_mode);
+        const has_else = self.eat("else");
+        if has_else {
+            if self.at("if") || self.comptime_if() {
+                const nested = match mode {
+                    IfMode.Statement => IfMode.Statement,
+                    _ => IfMode.Expression,
+                };
+                try self.parse_if(nested);
+            } else {
+                try self.block(block_mode);
+            }
+        } else {
+            match mode {
+                IfMode.Expression => try self.expect(Expected.Else),
+                IfMode.BlockItem => match tail {
+                    Option.Some(anchor) => return Result.Err(syntax(point(anchor), Message.Expected(Expected.Semicolon))),
+                    Option.None => {
+                    },
+                },
+                IfMode.Statement => {
+                },
+            }
+        }
+        try self.finish(start, Kind.If);
+        return Result.Ok(has_else);
+    }
+
+    fn match_form(self: &mut Self, kind: Kind) -> Result<void,
+    Error> {
+        const start = self.mark();
+        self.eat("dispatch");
+        try self.expect(Expected.Match);
+        try self.expression(RecordMode.Stop);
+        try self.expect(Expected.OpenBrace);
+        while !self.at("}") {
+            const arm = self.mark();
+            try self.pattern();
+            if self.eat("if") {
+                try self.expression(RecordMode.Allow);
+            }
+            try self.expect(Expected.FatArrow);
+            if self.at("{") {
+                try self.block(BlockMode.Value);
+                self.eat(",");
+            } else {
+                const body = self.mark();
+                const kind = if self.eat("return") {
+                    if !self.at(",") && !self.at("}") {
+                        try self.expression(RecordMode.Allow);
+                    }
+                    Kind.Return
+                } else if self.at("break") || self.at("continue") {
+                    try self.jump()
+                } else {
+                    try self.expression(RecordMode.Allow);
+                    Kind.Tail
+                };
+                try self.finish(body, kind);
+                if !self.at("}") {
+                    try self.expect(Expected.Comma);
+                }
+            }
+            try self.finish(arm, Kind.Arm);
+        }
+        try self.expect(Expected.CloseBrace);
+        return self.finish(start, kind);
+    }
+
+    fn pattern(self: &mut Self) -> Result<void,
+    Error> {
+        const start = self.mark();
+        if is_number((*self).current) || (self.at("-") && is_number((*self).next)) {
+            self.eat("-");
+            self.take();
+            return self.finish(start, Kind.IntegerPattern);
+        }
+        try self.path();
+        if self.eat("(") {
+            while !self.at(")") {
+                try self.name();
+                if !try self.comma() {
+                    break;
+                }
+            }
+            try self.expect(Expected.CloseParen);
+            return self.finish(start, Kind.TuplePattern);
+        } else if self.eat("{") {
+            while !self.at("}") {
+                const field = self.mark();
+                try self.name();
+                if self.eat(":") {
+                    try self.name();
+                }
+                try self.finish(field, Kind.PatternField);
+                if !try self.comma() {
+                    break;
+                }
+            }
+            try self.expect(Expected.CloseBrace);
+            return self.finish(start, Kind.RecordPattern);
+        }
+        return self.finish(start, Kind.Pattern);
+    }
+}

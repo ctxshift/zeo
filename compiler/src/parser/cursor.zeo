@@ -1,0 +1,351 @@
+use core;
+use core.vector as vectors;
+use lexer;
+
+// Match the seed diagnostic cap, including failures suppressed by a lexical error.
+const DIAGNOSTIC_LIMIT: usize = 20;
+// Bound recursion in grammar rules before exhausting the native call stack.
+const NESTING_LIMIT: usize = 128;
+
+struct Mark {
+    start: usize,
+    first: usize,
+}
+
+resource struct Parser<'a> {
+    input: Slice<'a>,
+    scanner: lexer.Scanner<'a>,
+    current: lexer.Token,
+    next: lexer.Token,
+    end: usize,
+    depth: usize,
+    tree: Tree<'a>,
+}
+
+pub fn parse<'a>(input: Text, heap: &'a HeapAllocator) -> Result<Tree<'a>, Error> {
+    var nodes = try vectors.heap::<Node>(heap, 0).map_err(storage_error);
+    var problems = match vectors.heap::<Problem>(heap, 0) {
+        Result.Ok(items) => move items,
+        Result.Err(_) => {
+            vectors.release::<Node>(move nodes);
+            return Result.Err(Error.Storage);
+        },
+    };
+    var scanner = lexer.Scanner.new(input);
+    const current = scanned(&mut scanner);
+    const next = scanned(&mut scanner);
+    var parser = Parser {
+        input: core.text.bytes(input),
+        scanner,
+        current,
+        next,
+        end: 0,
+        depth: 0,
+        tree: Tree { nodes: move nodes, problems: move problems },
+    };
+    const result = parser.file(heap, first_lexical_error(input));
+    return match result {
+        Result.Ok => Result.Ok(move parser.tree),
+        Result.Err(problem) => {
+            release(move parser.tree);
+            return Result.Err(problem);
+        },
+    };
+}
+
+fn first_lexical_error(input: Text) -> Option<lexer.Problem> {
+    var scanner = lexer.Scanner.new(input);
+    while true {
+        match scanner.next() {
+            lexer.Item.Error(problem) => return Option.Some(problem),
+            lexer.Item.Token(token) => {
+                if token.span.start == token.span.end {
+                    return Option.None();
+                }
+            },
+        }
+    }
+    return Option.None();
+}
+
+fn scanned(scanner: &mut lexer.Scanner) -> lexer.Token {
+    return match scanner.next() {
+        lexer.Item.Token(token) => token,
+        lexer.Item.Error(problem) => lexer.Token {
+            kind: lexer.Kind.Eof,
+            span: point(problem.span.start),
+        },
+    };
+}
+
+fn point(offset: usize) -> lexer.Span {
+    return lexer.Span { start: offset, end: offset };
+}
+
+fn spelling<'a>(input: Slice<'a>, token: lexer.Token) -> Text<'a> {
+    // The scanner always cuts tokens on UTF-8 boundaries.
+    return match core.text.validate(token.span.bytes(input)) {
+        Result.Ok(text) => text,
+        Result.Err(_) => "",
+    };
+}
+
+fn syntax(span: lexer.Span, message: Message) -> Error {
+    return Error.Syntax(Problem { span, message });
+}
+
+impl Parser {
+    fn unique_law(self: &Self, item: Mark, name: lexer.Token) -> Result<void,
+    Error> {
+        const wanted = name.span.bytes((*self).input);
+        var index = item.first;
+        while index > 0 {
+            const previous = (*self).tree.node(index - 1);
+            match previous.kind {
+                Kind.Law => {
+                    const earlier = (*self).tree.node(previous.first).span.bytes((*self).input);
+                    if core.bytes.compare(earlier, wanted) == 0 {
+                        return Result.Err(syntax(name.span, Message.DuplicateLaw));
+                    }
+                },
+                _ => {
+                },
+            }
+            index = previous.first;
+        }
+        return Result.Ok();
+    }
+
+    fn word(self: &Self) -> Text {
+        return spelling((*self).input, (*self).current);
+    }
+
+    fn at(self: &Self, text: Text) -> bool {
+        return core.text.compare(self.word(), text) == 0;
+    }
+
+    fn followed_by(self: &Self, text: Text) -> bool {
+        return core.text.compare(spelling((*self).input, (*self).next), text) == 0;
+    }
+
+    fn take(self: &mut Self) -> lexer.Token {
+        const token = (*self).current;
+        if token.span.start != token.span.end {
+            (*self).end = token.span.end;
+            (*self).current = (*self).next;
+            (*self).next = scanned(&mut (*self).scanner);
+        }
+        return token;
+    }
+
+    fn eat(self: &mut Self, text: Text) -> bool {
+        if !self.at(text) {
+            return false;
+        }
+        self.take();
+        return true;
+    }
+
+    fn expect(self: &mut Self, expected: Expected) -> Result<void,
+    Error> {
+        if !self.eat(expected.label()) {
+            return Result.Err(Error.Syntax(Problem {
+                span: (*self).current.span,
+                message: Message.Expected(expected),
+            }));
+        }
+        return Result.Ok();
+    }
+
+    fn fail(self: &Self, message: Message) -> Error {
+        return syntax((*self).current.span, message);
+    }
+
+    fn mark(self: &Self) -> Mark {
+        return Mark { start: (*self).current.span.start, first: (*self).tree.len() };
+    }
+
+    fn finish(self: &mut Self, mark: Mark, kind: Kind) -> Result<void,
+    Error> {
+        const end = (*self).end;
+        return self.finish_range(mark, kind, end, mark.start);
+    }
+
+    fn finish_range(
+        self: &mut Self,
+        mark: Mark,
+        kind: Kind,
+        end: usize,
+        anchor: usize,
+    ) -> Result<void,
+    Error> {
+        return self.add(Node { kind, span: lexer.Span { start: mark.start, end }, first: mark.first, anchor });
+    }
+
+    fn finish_at(self: &mut Self, mark: Mark, kind: Kind, anchor: usize) -> Result<void,
+    Error> {
+        const end = (*self).end;
+        return self.finish_range(mark, kind, end, anchor);
+    }
+
+    fn add(self: &mut Self, node: Node) -> Result<void,
+    Error> {
+        match vectors.push::<Node>(&mut (*self).tree.nodes, node) {
+            Result.Ok => return Result.Ok(),
+            Result.Err(_) => return Result.Err(Error.Storage),
+        }
+    }
+
+    fn report(self: &mut Self, problem: Problem) -> Result<void,
+    Error> {
+        match vectors.push::<Problem>(&mut (*self).tree.problems, problem) {
+            Result.Ok => return Result.Ok(),
+            Result.Err(_) => return Result.Err(Error.Storage),
+        }
+    }
+
+    fn descend(self: &mut Self) -> Result<void,
+    Error> {
+        if (*self).depth == NESTING_LIMIT {
+            return Result.Err(self.fail(Message.NestingLimit));
+        }
+        (*self).depth = (*self).depth + 1;
+        return Result.Ok();
+    }
+
+    fn ascend(self: &mut Self) -> void {
+        (*self).depth = (*self).depth - 1;
+    }
+
+    fn name(self: &mut Self) -> Result<void,
+    Error> {
+        const mark = self.mark();
+        const token = self.take();
+        match token.kind {
+            lexer.Kind.Identifier => return self.finish(mark, Kind.Name),
+            _ => return Result.Err(syntax(token.span, Message.ExpectedIdentifier)),
+        }
+    }
+
+    fn path(self: &mut Self) -> Result<void,
+    Error> {
+        const mark = self.mark();
+        const token = self.take();
+        match token.kind {
+            lexer.Kind.Identifier => {
+            },
+            _ => return Result.Err(syntax(token.span, Message.ExpectedIdentifier)),
+        }
+        while self.eat(".") {
+            if self.at("comptime") || self.at("test") || self.at("closure") || self.at("var") {
+                self.take();
+            } else {
+                const part = self.take();
+                match part.kind {
+                    lexer.Kind.Identifier => {
+                    },
+                    _ => return Result.Err(syntax(part.span, Message.ExpectedIdentifier)),
+                }
+            }
+        }
+        return self.finish(mark, Kind.Name);
+    }
+
+    fn lifetime(self: &mut Self) -> Result<void,
+    Error> {
+        const mark = self.mark();
+        const token = self.take();
+        match token.kind {
+            lexer.Kind.Lifetime => return self.finish(mark, Kind.Name),
+            _ => return Result.Err(syntax(point(token.span.start), Message.ExpectedLifetime)),
+        }
+    }
+
+    fn angle_close(self: &Self) -> bool {
+        return self.at(">") || self.at(">>");
+    }
+
+    fn close_angle(self: &mut Self) -> Result<void,
+    Error> {
+        if self.at(">>") {
+            (*self).current.span.start = (*self).current.span.start + 1;
+            (*self).end = (*self).current.span.start;
+            return Result.Ok();
+        }
+        return self.expect(Expected.CloseAngle);
+    }
+
+    fn comma(self: &mut Self) -> Result<bool,
+    Error> {
+        if self.at(")") || self.at("]") || self.at("}") {
+            return Result.Ok(false);
+        }
+        try self.expect(Expected.Comma);
+        return Result.Ok(true);
+    }
+
+    fn file(self: &mut Self, heap: &HeapAllocator, lexical: Option<lexer.Problem>) -> Result<void,
+    Error> {
+        const length = core.mem.len((*self).input);
+        var failures: usize = 0;
+        while !self.at("") {
+            const mark = self.mark();
+            match self.declaration(heap) {
+                Result.Ok => {
+                },
+                Result.Err(error) => {
+                    const problem = match error {
+                        Error.Storage => return Result.Err(Error.Storage),
+                        Error.Syntax(problem) => problem,
+                    };
+                    while (*self).tree.len() > mark.first {
+                        vectors.pop::<Node>(&mut (*self).tree.nodes);
+                    }
+                    match lexical {
+                        Option.None => try self.report(problem),
+                        Option.Some(_) => {
+                        },
+                    }
+                    failures = failures + 1;
+                    if failures == DIAGNOSTIC_LIMIT {
+                        try self.finish_range(mark, Kind.Error, length, mark.start);
+                        break;
+                    }
+                    if (*self).current.span.start == mark.start {
+                        self.take();
+                    }
+                    while !self.at("") && !self.recovery_start() {
+                        self.take();
+                    }
+                    try self.finish(mark, Kind.Error);
+                },
+            }
+        }
+        match lexical {
+            Option.Some(problem) => {
+                const rest = self.mark();
+                if failures < DIAGNOSTIC_LIMIT {
+                    try self.add(Node {
+                        kind: Kind.Error,
+                        span: lexer.Span { start: rest.start, end: length },
+                        first: rest.first,
+                        anchor: rest.start,
+                    });
+                }
+                try self.report(Problem { span: problem.span, message: Message.Lexical(problem.kind) });
+            },
+            Option.None => {
+            },
+        }
+        return self.add(Node {
+            kind: Kind.File,
+            span: lexer.Span { start: 0, end: length },
+            first: 0,
+            anchor: 0,
+        });
+    }
+
+    fn recovery_start(self: &Self) -> bool {
+        return self.at("fn") || self.at("inline") || self.at("test") || self.at("law") || self.at("pub") || self.at("private") || self.at("struct") || self.at("enum") || self.at("static") || self.at("const") || self.at("cpp");
+    }
+}

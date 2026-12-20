@@ -105,8 +105,8 @@ class Run:
             self.driver_env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
         self.counts = dict(files=0, tokens=0, lexical_errors=0, literal_errors=0, recovered=0)
 
-    def command(self, label, *argv, env=None):
-        result = subprocess.run(argv, cwd=self.inputs, env=env, capture_output=True, timeout=60)
+    def command(self, label, *argv, env=None, timeout=60):
+        result = subprocess.run(argv, cwd=self.inputs, env=env, capture_output=True, timeout=timeout)
         (self.logs / f"{label}.stdout").write_bytes(result.stdout)
         (self.logs / f"{label}.stderr").write_bytes(result.stderr)
         (self.logs / f"{label}.json").write_text(

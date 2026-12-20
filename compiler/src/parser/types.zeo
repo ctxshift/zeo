@@ -1,0 +1,228 @@
+use core;
+use lexer;
+
+enum ArgumentMode {
+    Type,
+    Callback,
+    Specialization(RecordMode),
+}
+
+enum GenericContext { Type, Function }
+
+struct GenericSummary {
+    present: bool,
+    non_lifetime: bool,
+}
+
+impl Parser {
+    fn generics(self: &mut Self, context: GenericContext) -> Result<GenericSummary,
+    Error> {
+        const list = self.mark();
+        if !self.eat("<") {
+            return Result.Ok(GenericSummary { present: false, non_lifetime: false });
+        }
+        var non_lifetime = false;
+        while true {
+            const item = self.mark();
+            const value = self.eat("comptime") || self.eat("const");
+            const token = (*self).current;
+            const kind = match token.kind {
+                lexer.Kind.Lifetime => {
+                    if value {
+                        try self.name();
+                    }
+                    try self.lifetime();
+                    try self.unique_generic(list, item, token, context);
+                    Kind.LifetimeParameter
+                },
+                _ => {
+                    non_lifetime = true;
+                    try self.name();
+                    try self.unique_generic(list, item, token, context);
+                    if value {
+                        try self.expect(Expected.Colon);
+                        try self.parse_type();
+                        Kind.ValueParameter
+                    } else {
+                        if self.eat(":") {
+                            var bounds = true;
+                            while bounds {
+                                const bound = self.mark();
+                                try self.path();
+                                try self.finish(bound, Kind.Bound);
+                                bounds = self.eat("+");
+                            }
+                        }
+                        Kind.TypeParameter
+                    }
+                },
+            };
+            try self.finish(item, kind);
+            if self.angle_close() {
+                try self.close_angle();
+                try self.finish(list, Kind.Generics);
+                return Result.Ok(GenericSummary { present: true, non_lifetime });
+            }
+            try self.expect(Expected.Comma);
+        }
+        return Result.Ok(GenericSummary { present: true, non_lifetime });
+    }
+
+    fn unique_generic(
+        self: &Self,
+        list: Mark,
+        item: Mark,
+        token: lexer.Token,
+        context: GenericContext,
+    ) -> Result<void,
+    Error> {
+        var index = item.first;
+        const tree = &(*self).tree;
+        const wanted = token.span.bytes((*self).input);
+        while index > list.first {
+            const prior = tree.node(index - 1);
+            const name = tree.node(prior.first).span.bytes((*self).input);
+            if core.bytes.compare(wanted, name) == 0 {
+                const message = match token.kind {
+                    lexer.Kind.Lifetime => Message.DuplicateLifetime,
+                    _ => match context {
+                        GenericContext.Type => Message.DuplicateTypeParameter,
+                        GenericContext.Function => Message.DuplicateGenericParameter,
+                    },
+                };
+                return Result.Err(syntax(point(token.span.start), message));
+            }
+            index = prior.first;
+        }
+        return Result.Ok();
+    }
+
+    fn type_arguments(self: &mut Self, mode: ArgumentMode) -> Result<void,
+    Error> {
+        const list = self.mark();
+        try self.expect(Expected.OpenAngle);
+        while true {
+            const item = self.mark();
+            const kind = match mode {
+                ArgumentMode.Specialization(record_mode) => {
+                    if self.eat("comptime") {
+                        try self.prefix_mode(record_mode);
+                        Kind.ValueArgument
+                    } else {
+                        try self.type_argument();
+                        Kind.TypeArgument
+                    }
+                },
+                ArgumentMode.Type => {
+                    self.eat("comptime");
+                    try self.type_argument();
+                    Kind.TypeArgument
+                },
+                ArgumentMode.Callback => { try self.parse_type(); Kind.TypeArgument },
+            };
+            try self.finish(item, kind);
+            if self.angle_close() {
+                try self.close_angle();
+                return self.finish(list, Kind.GenericArguments);
+            }
+            try self.expect(Expected.Comma);
+        }
+        return Result.Ok();
+    }
+
+    fn type_argument(self: &mut Self) -> Result<void,
+    Error> {
+        const item = self.mark();
+        if self.eat("true") || self.eat("false") {
+            return self.finish(item, Kind.TypeName);
+        }
+        return self.parse_type();
+    }
+
+    fn parse_type(self: &mut Self) -> Result<void,
+    Error> {
+        try self.descend();
+        const result = self.type_inner();
+        self.ascend();
+        return result;
+    }
+
+    fn type_inner(self: &mut Self) -> Result<void,
+    Error> {
+        const item = self.mark();
+        if self.eat("[") {
+            try self.parse_type();
+            try self.expect(Expected.Semicolon);
+            try self.length_token();
+            try self.expect(Expected.CloseBracket);
+            return self.finish(item, Kind.TypeArray);
+        }
+        if self.eat("(") {
+            try self.parse_type();
+            try self.expect(Expected.Comma);
+            while !self.at(")") {
+                try self.parse_type();
+                if !try self.comma() {
+                    break;
+                }
+            }
+            try self.expect(Expected.CloseParen);
+            return self.finish(item, Kind.TypeTuple);
+        }
+        if self.eat("&") {
+            match (*self).current.kind {
+                lexer.Kind.Lifetime => try self.lifetime(),
+                _ => {
+                },
+            }
+            self.eat("mut");
+            try self.parse_type();
+            return self.finish(item, Kind.TypeReference);
+        }
+        if self.at("-") {
+            match (*self).next.kind {
+                lexer.Kind.Number => {
+                    self.take();
+                    self.take();
+                    return self.finish(item, Kind.TypeName);
+                },
+                _ => {
+                },
+            }
+        }
+        match (*self).current.kind {
+            lexer.Kind.Number => {
+                self.take();
+                return self.finish(item, Kind.TypeName);
+            },
+            lexer.Kind.Lifetime => {
+                try self.lifetime();
+                return self.finish(item, Kind.TypeName);
+            },
+            _ => {
+            },
+        }
+        try self.path();
+        if self.at("<") {
+            try self.type_arguments(ArgumentMode.Type);
+            return self.finish(item, Kind.TypeApplied);
+        }
+        return self.finish(item, Kind.TypeName);
+    }
+
+    fn length_token(self: &mut Self) -> Result<void,
+    Error> {
+        const item = self.mark();
+        match (*self).current.kind {
+            lexer.Kind.Identifier => return self.path(),
+            lexer.Kind.Keyword => return self.path(),
+            _ => {
+            },
+        }
+        const token = self.take();
+        if token.span.start == token.span.end {
+            return Result.Ok();
+        }
+        return self.finish(item, Kind.Literal);
+    }
+}

@@ -1,0 +1,440 @@
+use core;
+use core.ascii;
+use lexer;
+
+enum LabelKind {
+    Test,
+    CHeader,
+    CppHeader,
+}
+
+impl Parser {
+    fn quoted_label(self: &mut Self, heap: &HeapAllocator, label: LabelKind) -> Result<void,
+    Error> {
+        const item = self.mark();
+        const token = self.take();
+        match token.kind {
+            lexer.Kind.TextLiteral => {
+            },
+            _ => return Result.Err(match label {
+                LabelKind.Test => syntax(point(token.span.start), Message.TestRequiresAQuotedName),
+                LabelKind.CHeader => syntax(token.span, Message.CImportRequiresAQuotedHeader),
+                LabelKind.CppHeader => syntax(token.span, Message.CppImportRequiresAQuotedHeader),
+            }),
+        }
+        var decoded = try core.mem.allocate_heap(heap, token.span.end - token.span.start, 0).map_err(storage_error);
+        defer core.mem.release(move decoded);
+        const length = match lexer.decode(token, (*self).input, &mut decoded) {
+            Result.Ok(value) => value,
+            Result.Err(problem) => return Result.Err(Error.Syntax(Problem {
+                span: problem.span,
+                message: Message.Lexical(problem.kind),
+            })),
+        };
+        const bytes = core.mem.subslice(core.mem.slice(&decoded), 0, length);
+        match label {
+            LabelKind.Test => {
+                if length == 0 {
+                    return Result.Err(syntax(point(token.span.start), Message.TestNameMustNotBeEmpty));
+                }
+                var index: usize = 0;
+                while index < length {
+                    const byte = bytes[index];
+                    if byte < 0x20 || byte == 0x7f || (byte == 0xc2 && index + 1 < length && bytes[index + 1] < 0xa0) {
+                        return Result.Err(syntax(point(token.span.start), Message.TestNameMustNotContainControlCharacters));
+                    }
+                    index = index + 1;
+                }
+            },
+            _ => {
+                if length == 0 || has_nul(bytes) {
+                    return Result.Err(invalid_label_utf8(label, token.span));
+                }
+            },
+        }
+        return self.finish(item, Kind.Literal);
+    }
+
+    fn foreign_import(self: &mut Self, heap: &HeapAllocator) -> Result<void,
+    Error> {
+        const item = self.mark();
+        const is_cpp = self.eat("cpp");
+        if !is_cpp {
+            try self.expect(Expected.CImport);
+        }
+        try self.expect(Expected.Import);
+        const alias = (*self).current.span;
+        try self.name();
+        try self.expect(Expected.From);
+        try self.quoted_label(heap, if is_cpp {
+            LabelKind.CppHeader
+        } else {
+            LabelKind.CHeader
+        });
+        if is_cpp && self.eat(";") {
+            return self.finish(item, Kind.CppImport);
+        }
+        try self.expect(Expected.OpenBrace);
+        const empty = self.at("}");
+        var captured = false;
+        while !self.at("}") && !self.at("") {
+            const selection = self.mark();
+            if is_cpp && self.eat("catch") {
+                try self.cpp_name(CppName.Qualified);
+                try self.expect(Expected.As);
+                try self.name();
+                try self.expect(Expected.Semicolon);
+            } else if is_cpp && self.at("capture") && self.followed_by("what") {
+                const capture = self.take().span;
+                self.take();
+                try self.expect(Expected.Semicolon);
+                if captured {
+                    return Result.Err(syntax(capture, Message.DuplicateCppMessageCapture));
+                }
+                captured = true;
+            } else {
+                const macro = self.eat("macro");
+                const candidate = (*self).next;
+                const value_name = if is_cpp {
+                    cpp_name_start(candidate, (*self).input)
+                } else {
+                    is_identifier(candidate)
+                };
+                const value = self.at("value") && !self.followed_by("as") && value_name;
+                if value {
+                    const modifier = self.take().span;
+                    if macro || self.at("macro") {
+                        return Result.Err(if is_cpp {
+                            syntax(modifier, Message.CppValueMacro)
+                        } else {
+                            syntax(point(modifier.start), Message.CValueMacro)
+                        });
+                    }
+                }
+                if is_cpp {
+                    const first = (*self).current.span.start;
+                    try self.cpp_name(CppName.Qualified);
+                    const range = lexer.Span { start: first, end: (*self).end };
+                    const signature = self.at("(");
+                    const const_method = try self.cpp_signature();
+                    if self.eat("as") {
+                        try self.name();
+                    }
+                    const members = self.at("{");
+                    if members {
+                        if value {
+                            return Result.Err(syntax(range, Message.CppValueSelectionCannotListClassMembers));
+                        }
+                        if macro {
+                            return Result.Err(syntax(range, Message.CppMacroSelectionCannotListClassMembers));
+                        }
+                        try self.cpp_members();
+                    } else {
+                        try self.expect(Expected.Semicolon);
+                    }
+                    if signature {
+                        if value || macro || members {
+                            return Result.Err(syntax(range, Message.CppSignatureTarget));
+                        }
+                        if const_method {
+                            return Result.Err(syntax(range, Message.CppFreeFunctionSelectionsCannotSpecifyConst));
+                        }
+                    }
+                } else {
+                    try self.name();
+                    if self.eat("as") {
+                        try self.name();
+                    }
+                    try self.expect(Expected.Semicolon);
+                }
+            }
+            try self.finish(selection, Kind.ForeignSelection);
+        }
+        try self.expect(Expected.CloseBrace);
+        if empty {
+            return Result.Err(syntax(
+                alias,
+                if is_cpp {
+                    Message.CppImportMustSelectAtLeastOneDeclaration
+                } else {
+                    Message.CImportMustSelectAtLeastOneDeclaration
+                },
+            ));
+        }
+        return self.finish(item, if is_cpp {
+            Kind.CppImport
+        } else {
+            Kind.CImport
+        });
+    }
+
+    fn cpp_name(self: &mut Self, form: CppName) -> Result<void,
+    Error> {
+        const item = self.mark();
+        const initial = (*self).current;
+        if !cpp_name_start(initial, (*self).input) {
+            return Result.Err(self.fail(Message.ExpectedAQualifiedCppName));
+        }
+        if self.at("as") {
+            return Result.Err(syntax(initial.span, Message.IncompleteCppName));
+        }
+        var depth: usize = 0;
+        var colons: usize = 0;
+        var invalid_separator = false;
+        var incomplete = false;
+        var signed_argument = false;
+        while !self.at("") && !self.at(";") && !self.at("}") {
+            if depth == 0 && (self.at("as") || self.at("{") || self.at("(")) {
+                break;
+            }
+            const token = self.take();
+            const word = spelling((*self).input, token);
+            if same(word, ":") {
+                colons = colons + 1;
+                incomplete = true;
+                signed_argument = false;
+                continue;
+            }
+            invalid_separator = invalid_separator || (colons != 0 && colons != 2);
+            colons = 0;
+            incomplete = same(word, "<") || same(word, ",") || same(word, "*") || same(word, "&");
+            if same(word, "<") {
+                depth = depth + 1;
+            } else if same(word, ">") || same(word, ">>") {
+                const count: usize = token.span.end - token.span.start;
+                if count > depth {
+                    return Result.Err(syntax(token.span, Message.UnmatchedCppAngle));
+                }
+                depth = depth - count;
+                if depth == 0 {
+                    match form {
+                        CppName.MemberTemplate => break,
+                        CppName.Qualified => {
+                        },
+                    }
+                }
+            } else if !(incomplete || cpp_word(token, (*self).input) || (depth > 0 && signed_argument && (same(word, "+") || same(word, "-")))) {
+                return Result.Err(syntax(
+                    token.span,
+                    if depth > 0 {
+                        Message.CppTemplateToken
+                    } else {
+                        Message.InvalidCppNameToken
+                    },
+                ));
+            }
+            signed_argument = same(word, "<") || same(word, ",");
+        }
+        const span = lexer.Span { start: item.start, end: (*self).end };
+        if depth != 0 {
+            return Result.Err(syntax(span, Message.UnclosedCppAngle));
+        }
+        if incomplete {
+            return Result.Err(syntax(span, Message.IncompleteCppName));
+        }
+        if invalid_separator {
+            return Result.Err(syntax(span, Message.InvalidCppNamespace));
+        }
+        return self.finish(item, Kind.Name);
+    }
+
+    fn cpp_signature(self: &mut Self) -> Result<bool,
+    Error> {
+        const item = self.mark();
+        if !self.eat("(") {
+            return Result.Ok(false);
+        }
+        if !self.at(")") {
+            var more = true;
+            while more {
+                const parameter = self.mark();
+                try self.cpp_parameter();
+                try self.finish(parameter, Kind.ForeignType);
+                more = self.eat(",");
+            }
+        }
+        try self.expect(Expected.CloseParen);
+        const constant = self.eat("const");
+        try self.finish(item, Kind.ForeignSignature);
+        return Result.Ok(constant);
+    }
+
+    fn cpp_members(self: &mut Self) -> Result<void,
+    Error> {
+        const open = (*self).current.span.start;
+        try self.expect(Expected.OpenBrace);
+        const empty = self.at("}");
+        while !self.at("}") && !self.at("") {
+            const member = self.mark();
+            const template = !self.at("operator") && self.followed_by("<");
+            const operator = self.at("operator");
+            const constructor = self.at("new");
+            if template {
+                try self.cpp_name(CppName.MemberTemplate);
+            } else {
+                try self.name();
+            }
+            if operator {
+                const item = self.mark();
+                const symbol = self.take();
+                if symbol.kind == lexer.Kind.Eof {
+                    return Result.Err(syntax(symbol.span, Message.ExpectedACppOperatorName));
+                }
+                const word = spelling((*self).input, symbol);
+                if same(word, "(") {
+                    try self.expect(Expected.CloseParen);
+                } else if same(word, "[") {
+                    try self.expect(Expected.CloseBracket);
+                } else {
+                    const conversion = is_identifier(symbol) && !same(word, "as");
+                    if !conversion {
+                        while (*self).current.span.start == (*self).end && !self.at("") && !self.at(";") && !self.at("}") && !self.at("(") && !is_identifier((*self).current) {
+                            self.take();
+                        }
+                    }
+                    const op_span = lexer.Span { start: item.start, end: (*self).end };
+                    const op = lexer.Token { kind: lexer.Kind.Symbol, span: op_span };
+                    if !conversion && !cpp_operator(spelling((*self).input, op)) {
+                        return Result.Err(syntax(op_span, Message.ExpectedACppOperatorName));
+                    }
+                }
+                try self.finish(item, Kind.Operator);
+            }
+            const name_end = (*self).end;
+            const signature = self.at("(");
+            const constant = try self.cpp_signature();
+            const span = lexer.Span { start: member.start, end: name_end };
+            if template && (constructor || !signature) {
+                return Result.Err(syntax(span, Message.CppMemberTemplateSignature));
+            }
+            if constructor && constant {
+                return Result.Err(syntax(span, Message.CppConstructorsCannotSpecifyConst));
+            }
+            if self.eat("as") {
+                try self.name();
+            } else if operator || template {
+                return Result.Err(syntax(
+                    span,
+                    if operator {
+                        Message.CppOperatorSelectionRequiresAnAlias
+                    } else {
+                        Message.CppMemberTemplateSelectionRequiresAnAlias
+                    },
+                ));
+            }
+            try self.expect(Expected.Semicolon);
+            try self.finish(member, Kind.ForeignSelection);
+        }
+        try self.expect(Expected.CloseBrace);
+        if empty {
+            return Result.Err(syntax(
+                lexer.Span { start: open, end: (*self).end },
+                Message.CppEmptyClassSelection,
+            ));
+        }
+        return Result.Ok();
+    }
+
+    fn cpp_parameter(self: &mut Self) -> Result<void,
+    Error> {
+        // Validate both closers of a single >> against the stack before
+        // consuming the token, so a mismatch covers its full source range.
+        var closers: [Expected; NESTING_LIMIT] = [Expected.CloseAngle; NESTING_LIMIT];
+        var depth: usize = 0;
+        const start = (*self).current.span.start;
+        while true {
+            if depth == 0 && (self.at(")") || self.at(",")) {
+                if (*self).current.span.start != start {
+                    return Result.Ok();
+                }
+                return Result.Err(self.fail(Message.ExpectedACppParameterType));
+            }
+            if self.at("<") || self.at("(") || self.at("[") {
+                if depth == NESTING_LIMIT {
+                    return Result.Err(self.fail(Message.NestingLimit));
+                }
+                closers[depth] = if self.eat("<") {
+                    Expected.CloseAngle
+                } else if self.eat("(") {
+                    Expected.CloseParen
+                } else {
+                    self.take();
+                    Expected.CloseBracket
+                };
+                depth = depth + 1;
+            } else if self.at(">>") {
+                if depth < 2 || !same(closers[depth - 1].label(), ">") || !same(closers[depth - 2].label(), ">") {
+                    return Result.Err(self.fail(Message.ExpectedACppParameterType));
+                }
+                self.take();
+                depth = depth - 2;
+            } else if self.at(">") || self.at(")") || self.at("]") {
+                if depth == 0 || !self.at(closers[depth - 1].label()) {
+                    return Result.Err(self.fail(Message.ExpectedACppParameterType));
+                }
+                self.take();
+                depth = depth - 1;
+            } else if self.at(":") && self.followed_by(":") {
+                self.take();
+                self.take();
+            } else if cpp_word((*self).current, (*self).input) || self.at("*") || self.at("&") || self.at("&&") || self.at("+") || self.at("-") || self.at(",") {
+                self.take();
+            } else {
+                return Result.Err(self.fail(Message.ExpectedACppParameterType));
+            }
+        }
+        return Result.Ok();
+    }
+}
+
+enum CppName { Qualified, MemberTemplate }
+
+fn cpp_word(token: lexer.Token, source: Slice) -> bool {
+    const bytes = token.span.bytes(source);
+    if core.mem.len(bytes) == 0 {
+        return false;
+    }
+    for index in 0..core.mem.len(bytes) {
+        const byte = bytes[index];
+        if !ascii.is_alpha(byte) && !ascii.is_digit(byte) && byte != b'_' {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn is_identifier(token: lexer.Token) -> bool {
+    return token.kind == lexer.Kind.Identifier;
+}
+
+fn cpp_name_start(token: lexer.Token, source: Slice) -> bool {
+    if token.span.start == token.span.end {
+        return false;
+    }
+    const first = source[token.span.start];
+    return ascii.is_alpha(first) || first == b'_';
+}
+
+fn cpp_operator(text: Text) -> bool {
+    return same(text, "+") || same(text, "-") || same(text, "*") || same(text, "/") || same(text, "%") || same(text, "^") || same(text, "&") || same(text, "|") || same(text, "~") || same(text, "!") || same(text, "=") || same(text, "<") || same(text, ">") || same(text, "+=") || same(text, "-=") || same(text, "*=") || same(text, "/=") || same(text, "%=") || same(text, "^=") || same(text, "&=") || same(text, "|=") || same(text, "<<") || same(text, ">>") || same(text, "<<=") || same(text, ">>=") || same(text, "==") || same(text, "!=") || same(text, "<=") || same(text, ">=") || same(text, "<=>") || same(text, "&&") || same(text, "||") || same(text, "++") || same(text, "--") || same(text, ",") || same(text, "->") || same(text, "->*");
+}
+
+fn invalid_label_utf8(label: LabelKind, span: lexer.Span) -> Error {
+    return syntax(
+        span,
+        match label {
+            LabelKind.Test => Message.TestNameMustNotBeEmpty,
+            LabelKind.CHeader => Message.InvalidCHeader,
+            LabelKind.CppHeader => Message.InvalidCppHeader,
+        },
+    );
+}
+
+fn has_nul(bytes: Slice) -> bool {
+    for index in 0..core.mem.len(bytes) {
+        if bytes[index] == 0 {
+            return true;
+        }
+    }
+    return false;
+}

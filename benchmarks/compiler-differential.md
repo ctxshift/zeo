@@ -83,7 +83,52 @@ errors. Point ranges preserve the raw Rust diagnostic offsets. The runner
 also checks the driver's line and Unicode scalar columns. It copies the
 native driver into its own directory with an empty executable search path
 and retains both streams, commands, statuses, input bytes and a summary.
-Numeric typing and parser parity belong to subsequent stages.
+Numeric typing belongs to a subsequent stage.
+
+## Compare the development parser
+
+From the candidate repository root, build a clean copy of the native
+development driver with the pinned seed and committed package lock.
+Create an empty `target/parse-clean` directory first and proceed after
+each command succeeds. Append `.exe` to the driver and seed executable
+paths on Windows.
+
+```sh
+git archive --format=tar -o target/parse-clean.tar HEAD
+tar -xf target/parse-clean.tar -C target/parse-clean
+target/seed-cargo/release/zeo fetch target/parse-clean/compiler/package.toml
+git diff --no-index --exit-code compiler/package.lock target/parse-clean/compiler/package.lock
+target/seed-cargo/release/zeo fmt target/parse-clean/compiler --check
+target/seed-cargo/release/zeo check target/parse-clean/compiler/package.toml --target zeo-dev --locked
+mise run toolchain -- target/seed-cargo/release/zeo test target/parse-clean/compiler/package.toml --target zeo-dev --locked
+mise run toolchain -- target/seed-cargo/release/zeo build target/parse-clean/compiler/package.toml --target zeo-dev --locked --profile iteration --runtime-checks on --linker system -o target/parse-clean/zeo-dev
+mise exec -- python benchmarks/parser_differential.py --driver target/parse-clean/zeo-dev --out target/parse-diff
+```
+
+Use a new output directory per comparison. The runner archives the Rust seed
+revision, builds the oracle with Rust 1.91.1 and the archived Cargo lock, and
+records accepted declaration ranges and raw diagnostic offsets. Its syntax
+projection compares declaration and contract anchors, generic parameter
+ranges, ordered function and test bodies, initializers, expression children,
+type arguments, representative ranges, control forms, type starts and
+pattern bindings. It preserves return values and the separate results of
+each conditional branch and match arm. Record heads include their ordered
+type arguments, with plain comptime names and literals normalized to the
+seed's type-name representation. Before folding qualified names, the runner
+checks that each member spans its receiver through its selector and that
+only a dot and optional whitespace or comments separate them. It validates
+subtree intervals and diagnostic coordinates independently. Deliberate mutations remove or reorder
+expressions and selectors, including record heads and arguments, returns,
+branch results, and a foundation law call. Stream validation or expression
+comparison must reject each mutation.
+A separate witness records the development parser's nesting bound and
+confirms recovery at the next declaration.
+The oracle observes the seed parser before later compiler stages can desugar
+or discard declarations. The checked files include every compiler source,
+the verification foundation and compiler-prerequisite fixtures, malformed
+input, and generated precedence and recovery cases. The runner executes the
+native driver from a standalone directory with an empty executable search
+path and retains source bytes, commands, both streams, and a report.
 
 ## Measure the reference
 

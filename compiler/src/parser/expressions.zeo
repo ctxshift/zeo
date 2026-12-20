@@ -1,0 +1,428 @@
+use core;
+
+use lexer;
+
+enum RecordMode { Allow, Stop }
+
+const ASSIGNMENT: usize = 1;
+
+const COMPARISON: usize = 4;
+
+fn precedence(operator: Text) -> usize {
+    if same(operator, "=") || same(operator, "+=") || same(operator, "-=") || same(operator, "*=") || same(operator, "/=") || same(operator, "%=") || same(operator, "&=") || same(operator, "|=") || same(operator, "^=") || same(operator, "<<=") || same(operator, ">>=") {
+        return ASSIGNMENT;
+    }
+    if same(operator, "||") {
+        return 2;
+    }
+    if same(operator, "&&") {
+        return 3;
+    }
+    if same(operator, "==") || same(operator, "!=") || same(operator, "<") || same(operator, "<=") || same(operator, ">") || same(operator, ">=") {
+        return COMPARISON;
+    }
+    if same(operator, "|") {
+        return 5;
+    }
+    if same(operator, "^") {
+        return 6;
+    }
+    if same(operator, "&") {
+        return 7;
+    }
+    if same(operator, "<<") || same(operator, ">>") {
+        return 8;
+    }
+    if same(operator, "+") || same(operator, "-") {
+        return 9;
+    }
+    if same(operator, "*") || same(operator, "/") || same(operator, "%") {
+        return 10;
+    }
+    return 0;
+}
+
+impl Parser {
+    fn expression(self: &mut Self, mode: RecordMode) -> Result<void,
+    Error> {
+        return self.binary(mode, ASSIGNMENT);
+    }
+
+    fn binary(self: &mut Self, mode: RecordMode, minimum: usize) -> Result<void,
+    Error> {
+        try self.descend();
+        const result = self.binary_inner(mode, minimum);
+        self.ascend();
+        return result;
+    }
+
+    fn binary_inner(self: &mut Self, mode: RecordMode, minimum: usize) -> Result<void,
+    Error> {
+        const start = self.mark();
+        try self.prefix_mode(mode);
+        var compared = false;
+        while precedence(self.word()) >= minimum {
+            const operator = self.mark();
+            const power = precedence(self.word());
+            const token = self.take();
+            if power == COMPARISON && compared {
+                return Result.Err(syntax(point(token.span.start), Message.ChainedComparison));
+            }
+            compared = compared || power == COMPARISON;
+            try self.finish(operator, Kind.Operator);
+            if power == ASSIGNMENT {
+                try self.binary(mode, ASSIGNMENT);
+                try self.finish_at(start, Kind.Assignment, operator.start);
+            } else {
+                try self.binary(mode, power + 1);
+                try self.finish_at(start, Kind.Binary, operator.start);
+            }
+        }
+        return Result.Ok();
+    }
+
+    fn prefix_mode(self: &mut Self, mode: RecordMode) -> Result<Kind,
+    Error> {
+        try self.descend();
+        const result = self.prefix_inner(mode);
+        self.ascend();
+        return result;
+    }
+
+    fn prefix_inner(self: &mut Self, mode: RecordMode) -> Result<Kind,
+    Error> {
+        const start = self.mark();
+        var kind = try self.atom(mode);
+        while true {
+            const suffix = (*self).current.span.start;
+            const receiver = (*self).tree.node((*self).tree.len() - 1);
+            if self.eat(".") {
+                const field = self.mark();
+                match (*self).current.kind {
+                    lexer.Kind.Number => {
+                        const token = self.take();
+                        try self.numeric_members(start, receiver, token);
+                    },
+                    _ => {
+                        if self.eat("comptime") || self.eat("test") || self.eat("closure") || self.eat("var") {
+                            try self.finish(field, Kind.Name);
+                        } else {
+                            try self.name();
+                        }
+                        const anchor = if self.name_expression((*self).tree.len() - 2) {
+                            receiver.anchor
+                        } else {
+                            field.start
+                        };
+                        try self.finish_at(start, Kind.Member, anchor);
+                    },
+                }
+                kind = match kind {
+                    Kind.Name => Kind.Name,
+                    _ => Kind.Member,
+                };
+            } else if self.at("<") && self.callback_head() {
+                try self.type_arguments(ArgumentMode.Callback);
+                try self.finish_at(start, Kind.Specialize, receiver.anchor);
+                kind = Kind.Specialize;
+            } else if self.at(":") && self.followed_by(":") {
+                self.take();
+                self.take();
+                try self.type_arguments(ArgumentMode.Specialization(mode));
+                try self.finish_at(start, Kind.Specialize, receiver.anchor);
+                kind = match kind {
+                    Kind.Name => {
+                        if self.record_arguments((*self).tree.len() - 2) {
+                            Kind.Specialize
+                        } else {
+                            Kind.Call
+                        }
+                    },
+                    _ => Kind.Call,
+                };
+            } else if self.eat("[") {
+                try self.expression(RecordMode.Allow);
+                try self.expect(Expected.CloseBracket);
+                try self.finish_at(start, Kind.Index, suffix);
+                kind = Kind.Index;
+            } else if self.eat("(") {
+                try self.expression_list(")");
+                try self.expect(Expected.CloseParen);
+                try self.finish_at(start, Kind.Call, suffix);
+                kind = Kind.Call;
+            } else if self.at("{") && record_head(mode, kind) {
+                self.take();
+                while !self.at("}") {
+                    const field = self.mark();
+                    try self.name();
+                    if self.eat(":") {
+                        try self.expression(RecordMode.Allow);
+                    }
+                    try self.finish(field, Kind.Initializer);
+                    if !try self.comma() {
+                        break;
+                    }
+                }
+                try self.expect(Expected.CloseBrace);
+                try self.finish_at(start, Kind.Record, receiver.anchor);
+                kind = Kind.Record;
+            } else {
+                return Result.Ok(kind);
+            }
+        }
+        return Result.Ok(kind);
+    }
+
+    fn callback_head(self: &Self) -> bool {
+        const tree = &(*self).tree;
+        const atom = tree.node(self.ungroup(tree.len() - 1));
+        return atom.kind == Kind.Name && core.bytes.compare(atom.span.bytes((*self).input), b"Callback") == 0;
+    }
+
+    fn numeric_members(
+        self: &mut Self,
+        start: Mark,
+        receiver: Node,
+        token: lexer.Token,
+    ) -> Result<void,
+    Error> {
+        const path = self.name_expression((*self).tree.len() - 1);
+        if path {
+            const member = Mark { start: token.span.start, first: (*self).tree.len() };
+            try self.finish(member, Kind.Name);
+            return self.finish_at(start, Kind.Member, receiver.anchor);
+        }
+        // A decimal-shaped token after a value can contain several selectors.
+        // Keep each selector's spelling and the seed's shared diagnostic anchor.
+        const bytes = (*self).input;
+        var begin = token.span.start;
+        var end = begin;
+        while end < token.span.end {
+            if bytes[end] == b'.' {
+                const member = Mark { start: begin, first: (*self).tree.len() };
+                try self.finish_range(member, Kind.Name, end, token.span.start);
+                try self.finish_range(start, Kind.Member, end, token.span.start);
+                begin = end + 1;
+            }
+            end = end + 1;
+        }
+        const member = Mark { start: begin, first: (*self).tree.len() };
+        try self.finish_range(member, Kind.Name, end, token.span.start);
+        return self.finish_at(start, Kind.Member, token.span.start);
+    }
+
+    fn atom(self: &mut Self, mode: RecordMode) -> Result<Kind,
+    Error> {
+        const start = self.mark();
+        const token = (*self).current;
+        if self.eat("(") {
+            if self.eat(")") {
+                try self.finish(start, Kind.Void);
+                return Result.Ok(Kind.Void);
+            }
+            try self.expression(RecordMode.Allow);
+            if self.eat(",") {
+                try self.expression_list(")");
+                const close = (*self).current.span.start;
+                try self.expect(Expected.CloseParen);
+                try self.finish_at(start, Kind.Tuple, close);
+                return Result.Ok(Kind.Tuple);
+            }
+            try self.expect(Expected.CloseParen);
+            const expression = (*self).tree.len() - 1;
+            const inner = self.group_head(expression);
+            const anchor = (*self).tree.node(expression).anchor;
+            try self.finish_at(start, Kind.Group, anchor);
+            return Result.Ok(inner);
+        }
+        const kind = if self.eat("[") {
+            if !self.at("]") {
+                try self.expression(RecordMode.Allow);
+                if self.eat(";") {
+                    try self.length_token();
+                    try self.expect(Expected.CloseBracket);
+                    try self.finish(start, Kind.Repeat);
+                    return Result.Ok(Kind.Repeat);
+                }
+                if try self.comma() {
+                    try self.expression_list("]");
+                }
+            }
+            try self.expect(Expected.CloseBracket);
+            Kind.Array
+        } else if self.at("if") || self.comptime_if() {
+            try self.parse_if(IfMode.Expression);
+            return Result.Ok(Kind.If);
+        } else if self.at("match") {
+            try self.match_form(Kind.Match);
+            return Result.Ok(Kind.Match);
+        } else if self.at("closure") && !self.followed_by(".") {
+            self.take();
+            try self.expect(Expected.OpenBracket);
+            while !self.at("]") {
+                if !self.at("&") && !self.at("move") {
+                    return Result.Err(syntax(point((*self).current.span.start), Message.ImplicitCapture));
+                }
+                try self.expression(RecordMode.Allow);
+                if !self.eat(",") {
+                    break;
+                }
+            }
+            try self.expect(Expected.CloseBracket);
+            try self.path();
+            Kind.Closure
+        } else if self.eat("dyn") {
+            self.eat("own");
+            try self.path();
+            try self.expect(Expected.OpenParen);
+            try self.expression(RecordMode.Allow);
+            try self.expect(Expected.CloseParen);
+            Kind.View
+        } else if self.at("-") && is_number((*self).next) {
+            self.take();
+            self.take();
+            Kind.Literal
+        } else if self.eat("&") {
+            self.eat("mut");
+            try self.prefix_mode(mode);
+            Kind.Borrow
+        } else if self.at("*") || self.at("!") || self.at("-") || self.at("~") || self.at("try") || self.at("move") || self.at("await") {
+            const operator = if self.at("*") {
+                Kind.Dereference
+            } else if self.at("try") {
+                Kind.Try
+            } else if self.at("move") {
+                Kind.Move
+            } else if self.at("await") {
+                Kind.Await
+            } else {
+                Kind.Unary
+            };
+            self.take();
+            try self.prefix_mode(mode);
+            operator
+        } else if self.eat("true") || self.eat("false") {
+            Kind.Literal
+        } else if self.eat("comptime") || (self.at("closure") && self.followed_by(".")) {
+            if token.span.start == (*self).current.span.start {
+                self.take();
+            }
+            Kind.Name
+        } else {
+            self.take();
+            match token.kind {
+                lexer.Kind.Identifier => Kind.Name,
+                lexer.Kind.Number => Kind.Literal,
+                lexer.Kind.TextLiteral => Kind.Literal,
+                lexer.Kind.ByteString => Kind.Literal,
+                lexer.Kind.ByteCharacter => Kind.Literal,
+                _ => return Result.Err(syntax(token.span, Message.ExpectedExpression)),
+            }
+        };
+        try self.finish(start, kind);
+        return Result.Ok(kind);
+    }
+
+    fn expression_list(self: &mut Self, close: Text) -> Result<void,
+    Error> {
+        while !self.at(close) {
+            try self.expression(RecordMode.Allow);
+            if !try self.comma() {
+                break;
+            }
+        }
+        return Result.Ok();
+    }
+
+    fn ungroup(self: &Self, index: usize) -> usize {
+        var expression = index;
+        while true {
+            match (*self).tree.node(expression).kind {
+                Kind.Group => { expression = expression - 1; },
+                _ => return expression,
+            }
+        }
+        return expression;
+    }
+
+    fn name_expression(self: &Self, index: usize) -> bool {
+        var expression = self.ungroup(index);
+        while true {
+            match (*self).tree.node(expression).kind {
+                Kind.Name => return true,
+                Kind.Member => { expression = self.ungroup(expression - 2); },
+                _ => return false,
+            }
+        }
+        return false;
+    }
+
+    fn group_head(self: &Self, index: usize) -> Kind {
+        const tree = &(*self).tree;
+        const expression = self.ungroup(index);
+        if self.name_expression(expression) {
+            return Kind.Name;
+        }
+        const kind = tree.node(expression).kind;
+        return match kind {
+            Kind.Specialize => {
+                const arguments = expression - 1;
+                if self.name_expression(tree.node(arguments).first - 1) && self.record_arguments(arguments) {
+                    Kind.Specialize
+                } else {
+                    Kind.Call
+                }
+            },
+            _ => kind,
+        };
+    }
+
+    fn record_arguments(self: &Self, arguments: usize) -> bool {
+        const tree = &(*self).tree;
+        var index = arguments;
+        const first = tree.node(arguments).first;
+        while index > first {
+            const argument = tree.node(index - 1);
+            match argument.kind {
+                Kind.ValueArgument => {
+                    const expression = self.ungroup(index - 2);
+                    match tree.node(expression).kind {
+                        Kind.Literal => {
+                        },
+                        _ => {
+                            if !self.name_expression(expression) {
+                                return false;
+                            }
+                        },
+                    }
+                },
+                _ => {
+                },
+            }
+            index = argument.first;
+        }
+        return true;
+    }
+}
+
+fn is_number(token: lexer.Token) -> bool {
+    return match token.kind {
+        lexer.Kind.Number => true,
+        _ => false,
+    };
+}
+
+fn record_head(mode: RecordMode, kind: Kind) -> bool {
+    return match mode {
+        RecordMode.Stop => false,
+        RecordMode.Allow => match kind {
+            Kind.Name => true,
+            Kind.Specialize => true,
+            _ => false,
+        },
+    };
+}
+
+fn same(left: Text, right: Text) -> bool {
+    return core.text.compare(left, right) == 0;
+}
