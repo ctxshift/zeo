@@ -1,0 +1,20 @@
+manifest-version = 1
+
+[package]
+name = "zeo-compiler"
+version = "0.1.0"
+source-root = "src"
+
+[dependencies]
+core = { registry = "zeo", package = "zeo-core", version = "0.2.7" }
+std = { registry = "zeo", package = "zeo-std", version = "0.2.11" }
+
+[c.windows-x64]
+sources = ["src/native/windows_path.c"]
+
+[c.windows-arm64]
+sources = ["src/native/windows_path.c"]
+
+[targets.zeo-dev]
+kind = "executable"
+root-module = "driver"

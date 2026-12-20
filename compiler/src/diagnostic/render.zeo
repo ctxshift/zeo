@@ -1,0 +1,184 @@
+use core;
+use core.fmt as formatting;
+use core.json_writer as json;
+use core.string_builder as builder;
+use source;
+use std.console;
+
+// Starting capacity for the growable text used by both diagnostic formats.
+const INITIAL_TEXT_CAPACITY: usize = 256;
+
+// Space for JSON keys, punctuation, and the decimal coordinates in one diagnostic.
+const JSON_FIXED_CAPACITY: usize = 512;
+
+// Escaping one control byte as \u00xx takes six bytes.
+const JSON_ESCAPE_EXPANSION: usize = 6;
+
+pub enum Format { Human, Json }
+
+enum Origin<'a> {
+    None,
+    Path(Text<'a>),
+    Span(source.Location<'a>),
+}
+
+pub struct Error<'a> {
+    private code: Text<'a>,
+    private message: Text<'a>,
+    private origin: Origin<'a>,
+}
+
+pub fn plain<'a>(message: Text<'a>) -> Error<'a> {
+    return Error { code: "E9000", message, origin: Origin.None() };
+}
+
+pub fn on_path<'a>(path: Text<'a>, message: Text<'a>) -> Error<'a> {
+    return Error { code: "E9000", message, origin: Origin.Path(path) };
+}
+
+pub fn at_span<'a>(span: source.Span<'a>, code: Text<'a>, message: Text<'a>) -> Error<'a> {
+    return Error { code, message, origin: Origin.Span(source.location(span)) };
+}
+
+enum RenderError { Buffer, Output }
+
+pub fn report(heap: &HeapAllocator, error: Error, format: Format) -> void {
+    const result = match format {
+        Format.Human => human(heap, error),
+        Format.Json => structured(heap, error),
+    };
+    match result {
+        Result.Ok => {
+        },
+        Result.Err(_) => {
+            _ = console.eprintln("error: could not render diagnostic [E9000]");
+        },
+    }
+}
+
+fn human(heap: &HeapAllocator, error: Error) -> Result<void, RenderError> {
+    var output = try builder.heap(heap, INITIAL_TEXT_CAPACITY).map_err(allocation_error);
+    defer builder.release(move output);
+    match error.origin {
+        Origin.Span(location) => {
+            try builder.append(&mut output, location.id.path()).map_err(allocation_error);
+            try builder.append(&mut output, ":").map_err(allocation_error);
+            try builder.append_usize(&mut output, location.start.line).map_err(format_error);
+            try builder.append(&mut output, ":").map_err(allocation_error);
+            try builder.append_usize(&mut output, location.start.column).map_err(format_error);
+            try builder.append(&mut output, ": ").map_err(allocation_error);
+        },
+        Origin.None => {
+        },
+        Origin.Path(_) => {
+        },
+    }
+    try builder.append(&mut output, "error: ").map_err(allocation_error);
+    try append_message(&mut output, error);
+    try builder.append(&mut output, " [").map_err(allocation_error);
+    try builder.append(&mut output, error.code).map_err(allocation_error);
+    try builder.append(&mut output, "]").map_err(allocation_error);
+    const text = try builder.view(&output).map_err(text_error);
+    return console.eprintln(text).map_err(output_error);
+}
+
+fn append_message(output: &mut builder.StringBuilder, error: Error) -> Result<void, RenderError> {
+    match error.origin {
+        Origin.Path(path) => {
+            try builder.append(output, path).map_err(allocation_error);
+            try builder.append(output, ": ").map_err(allocation_error);
+        },
+        Origin.None => {
+        },
+        Origin.Span(_) => {
+        },
+    }
+    return builder.append(output, error.message).map_err(allocation_error);
+}
+
+fn structured(heap: &HeapAllocator, error: Error) -> Result<void, RenderError> {
+    var message = try builder.heap(heap, INITIAL_TEXT_CAPACITY).map_err(allocation_error);
+    defer builder.release(move message);
+    try append_message(&mut message, error);
+    const value = try builder.view(&message).map_err(text_error);
+
+    const message_bytes = core.mem.len(core.text.bytes(value));
+    var buffer = try core.mem.allocate_heap(
+        heap,
+        JSON_FIXED_CAPACITY + JSON_ESCAPE_EXPANSION * (message_bytes + primary_path_len(error)),
+        0,
+    ).map_err(allocation_error);
+    defer core.mem.release(move buffer);
+    var writer = json.buffer(core.mem.slice_mut(&mut buffer));
+    try write_error(&mut writer, error, value).map_err(json_error);
+    const output = try writer.finish().map_err(json_error);
+    return console.eprintln(output).map_err(output_error);
+}
+
+fn primary_path_len(error: Error) -> usize {
+    return match error.origin {
+        Origin.Span(location) => core.mem.len(core.text.bytes(location.id.path())),
+        Origin.None => 0,
+        Origin.Path(_) => 0,
+    };
+}
+
+fn write_error(writer: &mut json.Writer, error: Error, message: Text) -> Result<void, json.Error> {
+    try writer.begin_object();
+    try writer.write_key("diagnostics");
+    try writer.begin_array();
+    try writer.begin_object();
+    try writer.write_key("code");
+    try writer.write_string(error.code);
+    try writer.write_key("severity");
+    try writer.write_string("error");
+    try writer.write_key("message");
+    try writer.write_string(message);
+    try writer.write_key("primary");
+    match error.origin {
+        Origin.Span(location) => { try write_location(writer, location); },
+        Origin.None => { try writer.write_null(); },
+        Origin.Path(_) => { try writer.write_null(); },
+    }
+    try writer.end();
+    try writer.end();
+    return writer.end();
+}
+
+fn write_location(writer: &mut json.Writer, location: source.Location) -> Result<void, json.Error> {
+    try writer.begin_object();
+    try writer.write_key("path");
+    try writer.write_string(location.id.path());
+    try number_field(writer, "byte_start", location.byte_start);
+    try number_field(writer, "byte_end", location.byte_end);
+    try number_field(writer, "line", location.start.line);
+    try number_field(writer, "column", location.start.column);
+    try number_field(writer, "end_line", location.end.line);
+    try number_field(writer, "end_column", location.end.column);
+    return writer.end();
+}
+
+fn number_field(writer: &mut json.Writer, key: Text, value: usize) -> Result<void, json.Error> {
+    try writer.write_key(key);
+    return writer.write_u64(core.num.assert_exact(u64, value));
+}
+
+fn allocation_error(_: AllocError) -> RenderError {
+    return RenderError.Buffer;
+}
+
+fn format_error(_: formatting.FormatError) -> RenderError {
+    return RenderError.Buffer;
+}
+
+fn text_error(_: TextError) -> RenderError {
+    return RenderError.Buffer;
+}
+
+fn json_error(_: json.Error) -> RenderError {
+    return RenderError.Buffer;
+}
+
+fn output_error(_: console.WriteError) -> RenderError {
+    return RenderError.Output;
+}

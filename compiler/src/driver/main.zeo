@@ -1,0 +1,216 @@
+use core;
+use core.bytes;
+use core.decimal;
+use diagnostic;
+use source;
+use std.console;
+use std.process;
+
+const HELP: Text = "Zeo compiler development driver\nusage: zeo-dev source FILE.zeo [--diagnostic-format=json]\n       zeo-dev diagnostic FILE.zeo START END [--diagnostic-format=json]\n       zeo-dev check FILE.zeo [--diagnostic-format=json]\nSTART and END are zero-based UTF-8 byte offsets in a half-open span.\ncheck loads the source and stops at the unimplemented frontend.\n";
+
+// Bound UTF-8 arguments read through the pinned Std process adapter.
+const ARGUMENT_CAPACITY: usize = 4096;
+
+enum Stage {
+    Source,
+    Diagnostic,
+    Check,
+}
+
+enum Exit { Success, Failure }
+
+enum ArgumentError {
+    Missing,
+    Read,
+    Offset,
+}
+
+impl Exit {
+    fn status(self: Self) -> i32 {
+        return match self {
+            Exit.Success => 0,
+            Exit.Failure => 1
+        };
+    }
+}
+
+fn argument<'a>(index: usize, buffer: &'a mut Buffer) -> Result<Text<'a>, ArgumentError> {
+    return match process.argument(index, buffer) {
+        Result.Ok(entry) => match entry {
+            Option.Some(value) => Result.Ok(value),
+            Option.None => Result.Err(ArgumentError.Missing),
+        },
+        Result.Err(_) => Result.Err(ArgumentError.Read),
+    };
+}
+
+fn parse_offset(index: usize, scratch: &mut Buffer) -> Result<usize, ArgumentError> {
+    const text = try argument(index, scratch);
+    return match decimal.parse_usize(text) {
+        Result.Ok(value) => Result.Ok(value),
+        Result.Err(_) => Result.Err(ArgumentError.Offset),
+    };
+}
+
+fn error(heap: &HeapAllocator, message: Text, format: diagnostic.Format) -> Exit {
+    diagnostic.report(heap, diagnostic.plain(message), format);
+    return Exit.Failure;
+}
+
+fn argument_message(problem: ArgumentError) -> Text<'static> {
+    return match problem {
+        ArgumentError.Missing => "missing argument",
+        ArgumentError.Read => "could not read argument as UTF-8 within the argument size limit",
+        ArgumentError.Offset => "expected a nonnegative decimal byte offset",
+    };
+}
+
+fn source_error(problem: source.LoadError) -> Text<'static> {
+    return match problem {
+        source.LoadError.Missing => "source file not found",
+        source.LoadError.InvalidPath => "invalid source path",
+        source.LoadError.NotAFile => "source path must be a regular file",
+        source.LoadError.InvalidUtf8 => "stream did not contain valid UTF-8",
+        source.LoadError.TooLarge => "source file is too large",
+        source.LoadError.ChangedSize => "source file grew while loading",
+        source.LoadError.Allocation => "could not allocate source buffer",
+        source.LoadError.ReadFailed => "could not read source file",
+    };
+}
+
+fn span_error(problem: source.SpanError) -> Text<'static> {
+    return match problem {
+        source.SpanError.OutOfRange => "byte span must be ordered and within the source",
+        source.SpanError.InsideScalar => "byte span endpoints must lie on UTF-8 scalar boundaries",
+    };
+}
+
+fn equals(left: Text, right: Text) -> bool {
+    return core.text.compare(left, right) == 0;
+}
+
+fn run(heap: &HeapAllocator, count: usize) -> Exit {
+    var scratch = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
+        Result.Ok(storage) => move storage,
+        Result.Err(_) => return error(heap, "could not allocate argument buffer", diagnostic.Format.Human),
+    };
+    defer core.mem.release(move scratch);
+    var format = diagnostic.Format.Human;
+    var argc = count;
+    if argc > 1 {
+        const last = match argument(argc - 1, &mut scratch) {
+            Result.Ok(value) => value,
+            Result.Err(problem) => return error(heap, argument_message(problem), format),
+        };
+        if equals(last, "--diagnostic-format=json") {
+            format = diagnostic.Format.Json;
+            argc = argc - 1;
+        } else if equals(last, "--diagnostic-format=human") {
+            argc = argc - 1;
+        }
+    }
+    if argc < 2 {
+        return error(heap, "expected a command (see --help)", format);
+    }
+
+    const command = match argument(1, &mut scratch) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => return error(heap, argument_message(problem), format),
+    };
+    if equals(command, "--help") && argc == 2 {
+        match console.print(HELP) {
+            Result.Ok => return Exit.Success,
+            Result.Err(_) => return error(heap, "could not write help output", format),
+        }
+    }
+    const stage = if equals(command, "source") {
+        Stage.Source
+    } else if equals(command, "diagnostic") {
+        Stage.Diagnostic
+    } else if equals(command, "check") {
+        Stage.Check
+    } else {
+        return error(heap, "command is unsupported in the development driver (see --help)", format);
+    };
+    const expected: usize = match stage {
+        Stage.Diagnostic => 5,
+        Stage.Source => 3,
+        Stage.Check => 3,
+    };
+    if argc != expected {
+        return error(heap, "wrong number of arguments for command (see --help)", format);
+    }
+
+    var path_buffer = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
+        Result.Ok(storage) => move storage,
+        Result.Err(_) => return error(heap, "could not allocate path buffer", format),
+    };
+    defer core.mem.release(move path_buffer);
+    const path = match argument(2, &mut path_buffer) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => return error(heap, argument_message(problem), format),
+    };
+    if !bytes.ends_with(core.text.bytes(path), b".zeo") {
+        diagnostic.report(
+            heap,
+            diagnostic.on_path(path, "only loose .zeo sources are supported"),
+            format,
+        );
+        return Exit.Failure;
+    }
+    const buffer = match source.load(path, heap) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            diagnostic.report(heap, diagnostic.on_path(path, source_error(problem)), format);
+            return Exit.Failure;
+        },
+    };
+    defer source.release(move buffer);
+    const input = match source.view(&buffer, source.SourceId.new(path)) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => {
+            diagnostic.report(heap, diagnostic.on_path(path, source_error(problem)), format);
+            return Exit.Failure;
+        },
+    };
+    return match stage {
+        Stage.Source => match console.print(input.text()) {
+            Result.Ok => Exit.Success,
+            Result.Err(_) => error(heap, "could not write source output", format),
+        },
+        Stage.Check => error(heap, "compiler frontend is unsupported in this stage", format),
+        Stage.Diagnostic => render_span(heap, input, &mut scratch, format),
+    };
+}
+
+fn render_span(
+    heap: &HeapAllocator,
+    input: source.View,
+    scratch: &mut Buffer,
+    format: diagnostic.Format,
+) -> Exit {
+    const start = match parse_offset(3, scratch) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => return error(heap, argument_message(problem), format),
+    };
+    const end = match parse_offset(4, scratch) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => return error(heap, argument_message(problem), format),
+    };
+    const span = match source.span(input, start, end) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => return error(heap, span_error(problem), format),
+    };
+    diagnostic.report(heap, diagnostic.at_span(span, "EDEV", "requested source span"), format);
+    return Exit.Failure;
+}
+
+fn main() -> i32 {
+    var heap = core.mem.heap();
+    defer core.mem.end(move heap);
+    const count = match process.argument_count() {
+        Result.Ok(value) => value,
+        Result.Err(_) => return error(&heap, "could not read process arguments", diagnostic.Format.Human).status(),
+    };
+    return run(&heap, count).status();
+}

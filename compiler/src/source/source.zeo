@@ -1,0 +1,210 @@
+use core;
+use core.text as utf8;
+use std.file;
+
+pub struct SourceId<'a>(private Text<'a>);
+
+impl SourceId {
+    pub fn new<'a>(logical_path: Text<'a>) -> SourceId<'a> {
+        return SourceId(logical_path);
+    }
+
+    pub fn path(self: Self) -> Text {
+        return self.0;
+    }
+}
+
+pub resource struct SourceBuffer<'a> {
+    private bytes: Buffer<'a>,
+    private length: usize,
+}
+
+pub enum LoadError {
+    Missing,
+    InvalidPath,
+    NotAFile,
+    InvalidUtf8,
+    TooLarge,
+    ChangedSize,
+    Allocation,
+    ReadFailed,
+}
+
+// The hosted Std adapter reports ENOENT from libc and its negative form from libuv.
+const FILE_NOT_FOUND: i32 = 2;
+
+fn file_error(error: file.FileError) -> LoadError {
+    return match error.kind {
+        file.ErrorKind.Native => {
+            if error.native_code == FILE_NOT_FOUND || error.native_code == -FILE_NOT_FOUND {
+                return LoadError.Missing;
+            }
+            return LoadError.ReadFailed;
+        },
+        file.ErrorKind.InvalidPath => LoadError.InvalidPath,
+        file.ErrorKind.Allocation => LoadError.Allocation,
+        file.ErrorKind.TooLarge => LoadError.ChangedSize,
+        _ => LoadError.ReadFailed,
+    };
+}
+
+fn load_file<'a>(disk_path: Text, heap: &'a HeapAllocator) -> Result<SourceBuffer<'a>, LoadError> {
+    const metadata = try file.metadata(disk_path).map_err(file_error);
+    if metadata.kind != file.EntryKind.File {
+        return Result.Err(LoadError.NotAFile);
+    }
+    var input = try file.open(disk_path, file.Mode.Read).map_err(file_error);
+    const result = read_file(&mut input, metadata.size, heap);
+    const close_error: Option<LoadError> = match file.close(move input) {
+        Result.Ok => Option.None(),
+        Result.Err(error) => Option.Some(file_error(error)),
+    };
+    const buffer = try move result;
+    match close_error {
+        Option.None => return Result.Ok(move buffer),
+        Option.Some(error) => {
+            release(move buffer);
+            return Result.Err(error);
+        },
+    }
+}
+
+fn read_file<'a>(
+    input: &mut file.File,
+    size: u64,
+    heap: &'a HeapAllocator,
+) -> Result<SourceBuffer<'a>, LoadError> {
+    var bytes = try allocate_source(size, heap);
+    errdefer core.mem.release(move bytes);
+    const capacity = core.mem.len(core.mem.slice(&bytes));
+    var length: usize = 0;
+    while length < capacity {
+        const output = core.mem.slice_mut(&mut bytes);
+        const tail = core.mem.subslice_mut(move output, length, capacity - length);
+        const part = try file.read_some_slice(input, move tail).map_err(file_error);
+        length = length + part.count;
+        if part.eof || part.count == 0 {
+            break;
+        }
+    }
+    if length == capacity {
+        return Result.Err(LoadError.ChangedSize);
+    }
+    return Result.Ok(source_buffer(move bytes, length));
+}
+
+fn allocate_source<'a>(size: u64, heap: &'a HeapAllocator) -> Result<Buffer<'a>, LoadError> {
+    const length = core.num.exact(usize, size);
+    if !core.num.is_ok(length) {
+        return Result.Err(LoadError.TooLarge);
+    }
+    // Reserve a byte past the observed size to detect file growth during the read.
+    const capacity = core.num.checked_add(core.num.value_or(length, 0), 1);
+    if !core.num.is_ok(capacity) {
+        return Result.Err(LoadError.TooLarge);
+    }
+    return match core.mem.allocate_heap(heap, core.num.value_or(capacity, 0), 0) {
+        Result.Ok(bytes) => Result.Ok(move bytes),
+        Result.Err(_) => Result.Err(LoadError.Allocation),
+    };
+}
+
+fn source_buffer<'a>(bytes: Buffer<'a>, length: usize) -> SourceBuffer<'a> {
+    return SourceBuffer { bytes: move bytes, length };
+}
+
+pub fn release(buffer: SourceBuffer) -> void {
+    core.mem.release(move buffer.bytes);
+}
+
+pub struct View<'a> {
+    private id: SourceId<'a>,
+    private text: Text<'a>,
+}
+
+pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError> {
+    const bytes = core.mem.subslice(core.mem.slice(&(*buffer).bytes), 0, (*buffer).length);
+    const text = match core.text.validate(bytes) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(LoadError.InvalidUtf8),
+    };
+    return Result.Ok(from_text(id, text));
+}
+
+pub fn from_text<'a>(id: SourceId<'a>, text: Text<'a>) -> View<'a> {
+    return View { id, text };
+}
+
+impl View {
+    pub fn text(self: Self) -> Text {
+        return self.text;
+    }
+}
+
+pub fn span<'a>(input: View<'a>, start: usize, end: usize) -> Result<Span<'a>, SpanError> {
+    if start > end || end > core.mem.len(core.text.bytes(input.text)) {
+        return Result.Err(SpanError.OutOfRange);
+    }
+    if !scalar_boundary(input.text, start) || !scalar_boundary(input.text, end) {
+        return Result.Err(SpanError.InsideScalar);
+    }
+    return Result.Ok(Span { source: input, start, end });
+}
+
+fn scalar_boundary(text: Text, offset: usize) -> bool {
+    return match utf8.next_scalar(text, offset) {
+        Result.Ok(_) => true,
+        Result.Err(_) => false,
+    };
+}
+
+pub enum SpanError { OutOfRange, InsideScalar }
+
+pub struct Position {
+    pub line: usize,
+    pub column: usize,
+}
+
+pub struct Span<'a> {
+    private source: View<'a>,
+    private start: usize,
+    private end: usize,
+}
+
+pub struct Location<'a> {
+    pub id: SourceId<'a>,
+    pub start: Position,
+    pub end: Position,
+    pub byte_start: usize,
+    pub byte_end: usize,
+}
+
+pub fn location<'a>(span: Span<'a>) -> Location<'a> {
+    const bytes = core.text.bytes(span.source.text);
+    var line: usize = 1;
+    var column: usize = 1;
+    var start = Position { line, column };
+    for offset in 0..span.end {
+        if offset == span.start {
+            start = Position { line, column };
+        }
+        const byte = bytes[offset];
+        if byte == b'\n' {
+            line = line + 1;
+            column = 1;
+        } else if byte & 0xc0 != 0x80 {
+                // A validated UTF-8 scalar has one leading byte and zero or more continuation bytes.
+            column = column + 1;
+        }
+    }
+    if span.start == span.end {
+        start = Position { line, column };
+    }
+    return Location {
+        id: span.source.id,
+        start,
+        end: Position { line, column },
+        byte_start: span.start,
+        byte_end: span.end,
+    };
+}

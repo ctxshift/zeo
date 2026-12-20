@@ -1,5 +1,6 @@
 /target/
 /build/
+/compiler/build/
 /.wrangler/
 /tests/fixtures/test_layout/build/
 /examples/*/build/

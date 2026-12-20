@@ -1,0 +1,116 @@
+use core;
+use std;
+
+// Open statuses from the native path adapter.
+const OPENED: u32 = 0;
+
+const MISSING: u32 = 1;
+
+const INVALID_PATH: u32 = 2;
+
+const NOT_A_FILE: u32 = 3;
+
+extern C fn zdev_windows_open(
+    path: RawPointer,
+    length: usize,
+    handle: RawPointer,
+    size: RawPointer,
+) -> u32;
+
+extern C fn zdev_windows_read(
+    handle: RawPointer,
+    output: RawPointer,
+    capacity: usize,
+    count: RawPointer,
+) -> u32;
+
+extern C fn zdev_windows_close(handle: RawPointer) -> i32;
+
+resource struct WindowsSource {
+    handle: RawPointer,
+}
+
+fn close_windows(file: WindowsSource) -> i32 {
+    var closed: i32 = 0;
+    // SAFETY: Only a successful Windows open creates this owner. Close consumes it once.
+    unsafe {
+        comptime if std.comptime.is_windows() {
+            closed = zdev_windows_close(file.handle);
+        }
+        std.ownership.assume_released(move file);
+    }
+    return closed;
+}
+
+pub fn load<'a>(path: Text, heap: &'a HeapAllocator) -> Result<SourceBuffer<'a>, LoadError> {
+    comptime if std.comptime.is_windows() {
+        const bytes = core.text.bytes(path);
+        var handle = core.mem.raw_null();
+        var size: u64 = 0;
+        const status: u32;
+        // SAFETY: Open reads the live path slice and writes only the handle and size slots.
+        unsafe {
+            status = zdev_windows_open(
+                core.mem.raw_slice(bytes),
+                core.mem.len(bytes),
+                core.mem.raw_ref_mut(&mut handle),
+                core.mem.raw_ref_mut(&mut size),
+            );
+        }
+        match status {
+            OPENED => {
+            },
+            MISSING => return Result.Err(LoadError.Missing),
+            INVALID_PATH => return Result.Err(LoadError.InvalidPath),
+            NOT_A_FILE => return Result.Err(LoadError.NotAFile),
+            _ => return Result.Err(LoadError.ReadFailed),
+        }
+
+        const file = WindowsSource { handle };
+        const result = read_windows(&file, size, heap);
+        const closed = close_windows(move file);
+        const buffer = try move result;
+        if closed == 0 {
+            release(move buffer);
+            return Result.Err(LoadError.ReadFailed);
+        }
+        return Result.Ok(move buffer);
+    } else {
+        return load_file(path, heap);
+    }
+}
+
+fn read_windows<'a>(
+    file: &WindowsSource,
+    size: u64,
+    heap: &'a HeapAllocator,
+) -> Result<SourceBuffer<'a>, LoadError> {
+    comptime if std.comptime.is_windows() {
+        var bytes = try allocate_source(size, heap);
+        errdefer core.mem.release(move bytes);
+        const capacity = core.mem.len(core.mem.slice(&bytes));
+        var count: usize = 0;
+        const error: u32;
+        {
+            const output = core.mem.slice_mut(&mut bytes);
+            // SAFETY: The handle stays open. Read writes within output and the count slot.
+            unsafe {
+                error = zdev_windows_read(
+                    file.handle,
+                    core.mem.raw_slice_mut(&output),
+                    capacity,
+                    core.mem.raw_ref_mut(&mut count),
+                );
+            }
+        }
+        if error != 0 {
+            return Result.Err(LoadError.ReadFailed);
+        }
+        if count == capacity {
+            return Result.Err(LoadError.ChangedSize);
+        }
+        return Result.Ok(source_buffer(move bytes, count));
+    } else {
+        return Result.Err(LoadError.ReadFailed);
+    }
+}

@@ -230,6 +230,62 @@ policy independently. Check both clean and warm build behavior. Capture
 timing, peak memory and output sizes using [the benchmark methodology](../benchmarks/README.md)
 with the same inputs, toolchains and measurement boundaries.
 
+## Developing the Zeo driver
+
+[The compiler package](../compiler/package.toml) builds `zeo-dev` directly
+from Zeo source. Its [lockfile](../compiler/package.lock) uses the Std 0.2.11
+and Core 0.2.7 payloads qualified by the prerequisite package. The Rust seed
+is a build input and a separate comparison executable. The native
+development driver has no compiler subprocess dispatch.
+
+Build the seed from its [pinned revision](#reference-inputs) using the
+[archive and Cargo commands](../benchmarks/compiler-differential.md#reconstruct-and-run).
+From the candidate repository root, run the following commands in order.
+On Windows append `.exe` to both executable paths. Initial package hydration
+requires network access. Check that fetching leaves the committed lockfile
+byte-identical. The remaining package operations use `--locked` and can replay
+with the hydrated package cache.
+
+```sh
+target/seed-cargo/release/zeo fetch compiler/package.toml
+git diff --exit-code -- compiler/package.lock
+target/seed-cargo/release/zeo fmt compiler --check
+target/seed-cargo/release/zeo check compiler/package.toml --target zeo-dev --locked
+mise run toolchain -- target/seed-cargo/release/zeo test compiler/package.toml --target zeo-dev --locked
+mise run toolchain -- target/seed-cargo/release/zeo build compiler/package.toml --target zeo-dev --locked --profile iteration --runtime-checks on --linker system -o target/zeo-dev
+python scripts/verify-compiler-driver.py --seed target/seed-cargo/release/zeo --driver target/zeo-dev --out target/driver-proof
+```
+
+Select a development stage using the first argument to `zeo-dev`.
+
+| Command | Behavior |
+| --- | --- |
+| `source FILE.zeo` | Loads a regular loose source, validates UTF-8, and writes the original bytes to stdout. Success exits 0. |
+| `diagnostic FILE.zeo START END` | Renders a synthetic error at an explicit byte span and exits 1. Pass `--diagnostic-format=json` to inspect both endpoints. |
+| `check FILE.zeo` | Validates the source input and explicitly fails at the unimplemented frontend. |
+
+Errors go to stderr and exit 1. Source spans are half-open, with zero-based
+byte offsets and one-based line and Unicode scalar columns. LF advances the
+line, CRLF occupies two source bytes, and EOF allows a zero-width span.
+Offsets inside a UTF-8 scalar, reversed spans and offsets past EOF fail.
+The source API accepts a logical path separately from the file it reads.
+The loose-file CLI uses the supplied path as its identity, including its
+directory spelling. Package identity and path canonicalization belong to
+package discovery.
+
+The driver comparison checks byte-preserving loads, error categories and
+locations against the Rust seed. It uses four Rust diagnostics as coordinate
+oracles and supplies their byte offsets to the synthetic diagnostic stage.
+This stage emits the location header and primary JSON range. Snippets,
+related locations, and full diagnostic schema parity remain part of the
+driver and diagnostic gate. Missing files use portable wording in the
+development driver and retain the caller's path. The runner also tests
+unsupported package and compiler commands with the native driver copied to
+its own directory and an empty executable search path. It checks that the
+commands publish no files and retains both streams and exit status per run.
+The [full differential harness](../benchmarks/compiler-differential.md)
+remains the parity gate for the later compiler stages.
+
 ## Stages and fixed inputs
 
 The **Rust seed** builds the first runnable Zeo-written compiler. Use that

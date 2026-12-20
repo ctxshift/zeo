@@ -1,0 +1,47 @@
+use core;
+use core.testing;
+
+test "span locations count scalars and preserve byte offsets" {
+    const id = SourceId.new("logic/input.zeo");
+    const input = from_text(id, "é🙂\r\nx");
+    const selected = match span(input, 2, 8) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return testing.expect(false),
+    };
+    const site = location(selected);
+    try testing.expect(core.text.compare(site.id.path(), "logic/input.zeo") == 0);
+    try testing.expect(site.byte_start == 2);
+    try testing.expect(site.byte_end == 8);
+    try testing.expect(site.start.line == 1 && site.start.column == 2);
+    try testing.expect(site.end.line == 2 && site.end.column == 1);
+    return Result.Ok();
+}
+
+test "spans reject invalid ranges and allow empty sources" {
+    const input = from_text(SourceId.new("input.zeo"), "é");
+    match span(input, 1, 2) {
+        Result.Err(problem) => match problem {
+            SpanError.InsideScalar => {
+            },
+            SpanError.OutOfRange => return testing.expect(false),
+        },
+        Result.Ok(_) => return testing.expect(false),
+    }
+    match span(input, 2, 0) {
+        Result.Err(problem) => match problem {
+            SpanError.OutOfRange => {
+            },
+            SpanError.InsideScalar => return testing.expect(false),
+        },
+        Result.Ok(_) => return testing.expect(false),
+    }
+    const empty = from_text(SourceId.new("empty.zeo"), "");
+    const selected = match span(empty, 0, 0) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return testing.expect(false),
+    };
+    const site = location(selected);
+    try testing.expect(site.start.line == 1 && site.start.column == 1);
+    try testing.expect(site.end.line == 1 && site.end.column == 1);
+    return Result.Ok();
+}
