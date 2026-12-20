@@ -1,6 +1,6 @@
 interface:
   display_name: "Implement Zeo"
-  short_description: "Implement Zeo with independent review"
-  default_prompt: "Use $implement-zeo to implement this Zeo issue with Sol High and an independent Astra High review."
+  short_description: "Implement Zeo with parallel independent reviews"
+  default_prompt: "Use $implement-zeo to implement this Zeo issue with one Sol High writer and independent Astra High reviews in parallel for broad issues."
 policy:
   allow_implicit_invocation: false

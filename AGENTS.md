@@ -32,8 +32,8 @@ directory such as `C:\Program Files\LLVM\bin` if another `clang` is on `PATH`.
 
 - For substantive compiler, language, runtime, stdlib, or tooling issues, follow
   [the implement-zeo skill](.agents/skills/implement-zeo/SKILL.md) by default
-  (single-writer Sol High implementer reused across repair rounds + fresh,
-  diff-scoped adversarial Astra High reviewer). Reserve direct single-agent
+  (one Sol High writer, parallel independent Astra High reviews for broad
+  issues, consolidated repairs and focused rechecks). Reserve direct single-agent
   edits for trivial docs, config, or small follow-ups.
 - Track and deliver work with [bees-commits](.agents/skills/bees-commits/SKILL.md),
   [task-commits](.agents/skills/task-commits/SKILL.md), and
