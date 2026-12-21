@@ -1,116 +1,157 @@
 use parser;
 
+// Report whether execution can reach the end of the emitted statement.
 fn c_statement(
     w: &mut CWriter,
     input: CheckInput,
     tree: &parser.Tree,
     state: &State,
     index: usize,
-    destination: usize,
-) -> Result<void, Problem> {
+    destination: Option<usize>,
+) -> Result<bool, Problem> {
     const node = try c_node(input, tree, state, index);
     match node.operation {
         CheckedOperation.Block(items, cleanup) => {
             try w.put("{\n");
             var item = c_optional(items.first);
-            while item != NO_NODE {
-                try c_statement(w, input, tree, state, item, destination);
+            var continues = true;
+            while item != NO_NODE && continues {
+                continues = try c_statement(w, input, tree, state, item, destination);
                 item = c_next(input, tree, state, item);
             }
-            try c_cleanups(w, input, tree, state, cleanup, FlowOutcome.Normal, 0, VOID);
-            return w.put("}\n");
+            if continues {
+                try c_cleanups(w, input, tree, state, cleanup, FlowOutcome.Normal, Option.None());
+            }
+            try w.put("}\n");
+            return Result.Ok(continues);
         },
         CheckedOperation.Declare(binding, init) => {
-            const value = match init {
-                Option.Some(item) => try c_expression(w, input, tree, state, item),
-                Option.None => 0,
+            const value: Option<usize> = match init {
+                Option.Some(item) => match try c_operand(w, input, tree, state, item) {
+                    Option.Some(temporary) => Option.Some(temporary),
+                    Option.None => return Result.Ok(false),
+                },
+                Option.None => Option.None(),
             };
             try c_type(w, input, tree, state, node.ty);
             try w.ids(" zl@", binding, 0, 0, 0);
-            if value != 0 {
-                try w.ids(" = zv@", value, 0, 0, 0);
-            }
-            return w.put(";\n");
-        },
-        CheckedOperation.Return(value, cleanup, outcome) => {
-            const result = match value {
-                Option.Some(item) => try c_expression(w, input, tree, state, item),
-                Option.None => 0,
-            };
-            const ty = match value {
-                Option.Some(item) => (try c_node(input, tree, state, item)).ty,
-                Option.None => VOID,
-            };
-            if result == 0 && ty != VOID {
-                return Result.Ok();
-            }
-            try c_cleanups(w, input, tree, state, cleanup, outcome, result, ty);
-            return if result == 0 {
-                w.put("return;\n")
-            } else {
-                w.ids("return zv@;\n", result, 0, 0, 0)
-            };
-        },
-        CheckedOperation.If(condition, yes, no) => {
-            const value = try c_expression(w, input, tree, state, condition);
-            try w.ids("if (zv@) {\n", value, 0, 0, 0);
-            try c_statement(w, input, tree, state, yes, destination);
-            match no {
-                Option.Some(other) => {
-                    try w.put("} else {\n");
-                    try c_statement(w, input, tree, state, other, destination);
-                },
+            match value {
+                Option.Some(temporary) => try w.ids(" = zv@", temporary, 0, 0, 0),
                 Option.None => {
                 },
             }
-            return w.put("}\n");
+            try w.put(";\n");
+            return Result.Ok(true);
+        },
+        CheckedOperation.Return(value, cleanup, outcome) => {
+            const result: Option<(usize, usize)> = match value {
+                Option.Some(item) => match try c_expression(w, input, tree, state, item) {
+                    CExpression.Value(temporary) => Option.Some((temporary, (try c_node(input, tree, state, item)).ty)),
+                    CExpression.Void => Option.None(),
+                    CExpression.Diverges => return Result.Ok(false),
+                },
+                Option.None => Option.None(),
+            };
+            try c_cleanups(w, input, tree, state, cleanup, outcome, result);
+            match result {
+                Option.Some(item) => try w.ids("return zv@;\n", item.0, 0, 0, 0),
+                Option.None => try w.put("return;\n"),
+            }
+            return Result.Ok(false);
+        },
+        CheckedOperation.If(condition, yes, no) => {
+            const value = match try c_operand(w, input, tree, state, condition) {
+                Option.Some(temporary) => temporary,
+                Option.None => return Result.Ok(false),
+            };
+            try w.ids("if (zv@) {\n", value, 0, 0, 0);
+            const yes_continues = try c_statement(w, input, tree, state, yes, destination);
+            const no_continues = match no {
+                Option.Some(other) => {
+                    try w.put("} else {\n");
+                    try c_statement(w, input, tree, state, other, destination)
+                },
+                Option.None => true,
+            };
+            try w.put("}\n");
+            return Result.Ok(yes_continues || no_continues);
         },
         CheckedOperation.Match(subject, arms) => return c_match(w, input, tree, state, subject, arms, destination),
         CheckedOperation.While(condition, body) => {
-            const previous = (*w).loop_next;
-            (*w).loop_next = 0;
             try w.put("for (;;) {\n");
-            const value = try c_expression(w, input, tree, state, condition);
+            // Jumps in the condition belong to the enclosing Zeo loop.
+            const value = match try c_operand(w, input, tree, state, condition) {
+                Option.Some(temporary) => temporary,
+                Option.None => {
+                    try w.put("}\n");
+                    return Result.Ok(false);
+                },
+            };
             try w.ids("if (!zv@) break;\n", value, 0, 0, 0);
-            try c_statement(w, input, tree, state, body, 0);
-            (*w).loop_next = previous;
-            return w.put("}\n");
+            const label = w.fresh();
+            const previous = (*w).loop_label;
+            (*w).loop_label = Option.Some(label);
+            _ = try c_statement(w, input, tree, state, body, Option.None());
+            (*w).loop_label = previous;
+            try w.ids("zn@: ;\n}\nzb@: ;\n", label, label, 0, 0);
+            return Result.Ok(true);
         },
         CheckedOperation.ForRange(binding, lower, upper, body, end) => return c_range(w, input, tree, state, node.ty, binding, lower, upper, body, end),
         CheckedOperation.Unsafe(body) => return c_statement(w, input, tree, state, body, destination),
-        CheckedOperation.Defer(_) => return Result.Ok(),
+        CheckedOperation.Defer(_) => return Result.Ok(true),
         CheckedOperation.Break(cleanup) => {
-            try c_cleanups(w, input, tree, state, cleanup, FlowOutcome.Normal, 0, VOID);
-            return w.put("break;\n");
+            try c_cleanups(w, input, tree, state, cleanup, FlowOutcome.Normal, Option.None());
+            const label = match (*w).loop_label {
+                Option.Some(target) => target,
+                Option.None => return Result.Err(checked_invariant()),
+            };
+            try w.ids("goto zb@;\n", label, 0, 0, 0);
+            return Result.Ok(false);
         },
         CheckedOperation.Continue(cleanup) => {
-            try c_cleanups(w, input, tree, state, cleanup, FlowOutcome.Normal, 0, VOID);
-            const next = (*w).loop_next;
-            return if next == 0 {
-                w.put("continue;\n")
-            } else {
-                w.ids("goto zn@;\n", next, 0, 0, 0)
+            try c_cleanups(w, input, tree, state, cleanup, FlowOutcome.Normal, Option.None());
+            const label = match (*w).loop_label {
+                Option.Some(target) => target,
+                Option.None => return Result.Err(checked_invariant()),
             };
+            try w.ids("goto zn@;\n", label, 0, 0, 0);
+            return Result.Ok(false);
         },
         CheckedOperation.Evaluate(value) => {
-            _ = try c_expression(w, input, tree, state, value);
-            return Result.Ok();
+            const result = try c_expression(w, input, tree, state, value);
+            return Result.Ok(match result {
+                CExpression.Diverges => false,
+                CExpression.Value(_) => true,
+                CExpression.Void => true,
+            });
         },
         CheckedOperation.Tail(value) => {
             const result = try c_expression(w, input, tree, state, value);
-            if destination != 0 && result != 0 {
-                try w.ids("zv@ = zv@;\n", destination, result, 0, 0);
-            }
-            return Result.Ok();
+            return c_write_tail(w, destination, result);
         },
         _ => {
             const result = try c_expression(w, input, tree, state, index);
-            if destination != 0 && result != 0 {
-                try w.ids("zv@ = zv@;\n", destination, result, 0, 0);
-            }
-            return Result.Ok();
+            return c_write_tail(w, destination, result);
         },
     }
+}
+
+fn c_write_tail(
+    w: &mut CWriter,
+    destination: Option<usize>,
+    result: CExpression,
+) -> Result<bool, Problem> {
+    match result {
+        CExpression.Value(temporary) => match destination {
+            Option.Some(target) => try w.ids("zv@ = zv@;\n", target, temporary, 0, 0),
+            Option.None => {
+            },
+        },
+        CExpression.Diverges => return Result.Ok(false),
+        CExpression.Void => {
+        },
+    }
+    return Result.Ok(true);
 }
 
 fn c_cleanups(
@@ -120,8 +161,7 @@ fn c_cleanups(
     state: &State,
     cleanup: CheckedCleanup,
     outcome: FlowOutcome,
-    value: usize,
-    ty: usize,
+    result: Option<(usize, usize)>,
 ) -> Result<void, Problem> {
     var cursor = c_optional(cleanup.head);
     const stop = c_optional(cleanup.stop);
@@ -136,11 +176,15 @@ fn c_cleanups(
                         },
                         FlowOutcome.Error => _ = try c_expression(w, input, tree, state, action),
                         FlowOutcome.Either => {
-                            const tag: usize = match (*state).shape(ty) {
+                            const value = match result {
+                                Option.Some(item) => item,
+                                Option.None => return Result.Err(checked_invariant()),
+                            };
+                            const tag: usize = match (*state).shape(value.1) {
                                 Shape.Optional(_) => 0,
                                 _ => 1,
                             };
-                            try w.ids("if (zv@.tag == @) {\n", value, tag, 0, 0);
+                            try w.ids("if (zv@.tag == @) {\n", value.0, tag, 0, 0);
                             _ = try c_expression(w, input, tree, state, action);
                             try w.put("}\n");
                         },
@@ -165,12 +209,16 @@ fn c_range(
     upper: usize,
     body: usize,
     end: RangeEnd,
-) -> Result<void, Problem> {
-    const first = try c_expression(w, input, tree, state, lower);
-    const last = try c_expression(w, input, tree, state, upper);
+) -> Result<bool, Problem> {
+    const first = match try c_operand(w, input, tree, state, lower) {
+        Option.Some(temporary) => temporary,
+        Option.None => return Result.Ok(false),
+    };
+    const last = match try c_operand(w, input, tree, state, upper) {
+        Option.Some(temporary) => temporary,
+        Option.None => return Result.Ok(false),
+    };
     const label = w.fresh();
-    const previous = (*w).loop_next;
-    (*w).loop_next = label;
     const integer = try c_integer(input, tree, state, ty);
     const inclusive = match end {
         RangeEnd.Inclusive => true,
@@ -202,7 +250,10 @@ fn c_range(
         try w.ids("zv@", last, 0, 0, 0);
     }
     try w.put(") break;\n");
-    try c_statement(w, input, tree, state, body, 0);
+    const previous = (*w).loop_label;
+    (*w).loop_label = Option.Some(label);
+    _ = try c_statement(w, input, tree, state, body, Option.None());
+    (*w).loop_label = previous;
     try w.ids("zn@: ;\n", label, 0, 0, 0);
     if inclusive {
         if integer.width > 64 {
@@ -222,8 +273,8 @@ fn c_range(
     } else {
         try w.ids("++zl@;\n", binding, 0, 0, 0);
     }
-    (*w).loop_next = previous;
-    return w.put("}\n}\n");
+    try w.ids("}\n}\nzb@: ;\n", label, 0, 0, 0);
+    return Result.Ok(true);
 }
 
 fn c_match(
@@ -233,11 +284,15 @@ fn c_match(
     state: &State,
     subject: usize,
     arms: CheckedSequence,
-    destination: usize,
-) -> Result<void, Problem> {
-    const value = try c_expression(w, input, tree, state, subject);
+    destination: Option<usize>,
+) -> Result<bool, Problem> {
+    const value = match try c_operand(w, input, tree, state, subject) {
+        Option.Some(temporary) => temporary,
+        Option.None => return Result.Ok(false),
+    };
     const ty = (try c_node(input, tree, state, subject)).ty;
     const done = w.fresh();
+    var continues = false;
     var index = c_optional(arms.first);
     while index != NO_NODE {
         const arm = try c_node(input, tree, state, index);
@@ -266,14 +321,24 @@ fn c_match(
                 try c_pattern_bindings(w, input, tree, state, value, tag, pattern.bindings);
                 match guard {
                     Option.Some(condition) => {
-                        const test = try c_expression(w, input, tree, state, condition);
-                        try w.ids("if (zv@) {\n", test, 0, 0, 0);
-                        try c_statement(w, input, tree, state, body, destination);
-                        try w.ids("goto zm@;\n}\n", done, 0, 0, 0);
+                        match try c_operand(w, input, tree, state, condition) {
+                            Option.Some(test) => {
+                                try w.ids("if (zv@) {\n", test, 0, 0, 0);
+                                if try c_statement(w, input, tree, state, body, destination) {
+                                    try w.ids("goto zm@;\n", done, 0, 0, 0);
+                                    continues = true;
+                                }
+                                try w.put("}\n");
+                            },
+                            Option.None => {
+                            },
+                        }
                     },
                     Option.None => {
-                        try c_statement(w, input, tree, state, body, destination);
-                        try w.ids("goto zm@;\n", done, 0, 0, 0);
+                        if try c_statement(w, input, tree, state, body, destination) {
+                            try w.ids("goto zm@;\n", done, 0, 0, 0);
+                            continues = true;
+                        }
                     },
                 }
                 try w.put("}\n");
@@ -283,7 +348,10 @@ fn c_match(
         index = c_next(input, tree, state, index);
     }
     try w.put("zdev_unreachable();\n");
-    return w.ids("zm@: ;\n", done, 0, 0, 0);
+    if continues {
+        try w.ids("zm@: ;\n", done, 0, 0, 0);
+    }
+    return Result.Ok(continues);
 }
 
 fn c_pattern_bindings(

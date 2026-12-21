@@ -1,0 +1,251 @@
+export C fn identity(value: i32) -> i32 {
+    return value;
+}
+
+export C fn predicate(value: i32) -> bool {
+    return value == 2;
+}
+
+export C fn offset(value: i32) -> usize {
+    return 0;
+}
+
+fn observe(trace: &mut i32, digit: i32) -> i32 {
+    *trace = *trace * 10 + digit;
+    return digit;
+}
+
+fn condition(trace: &mut i32, early: bool) -> i32 {
+    defer {
+        _ = observe(trace, 9);
+    }
+    if predicate(if early {
+        return 3;
+    } else {
+        return 4;
+    }) {
+        return 8;
+    }
+    return 7;
+}
+
+fn loop_condition(trace: &mut i32, early: bool) -> i32 {
+    defer {
+        _ = observe(trace, 9);
+    }
+    while predicate(if early {
+        return 3;
+    } else {
+        return 4;
+    }) {
+        return 8;
+    }
+    return 7;
+}
+
+fn assignment(trace: &mut i32, early: bool) -> i32 {
+    defer {
+        _ = observe(trace, 9);
+    }
+    var items: [i32; 1] = [0];
+    items[offset(observe(trace, 8))] = identity(if early {
+        return 3;
+    } else {
+        return 4;
+    });
+    return items[0];
+}
+
+fn compound(trace: &mut i32, early: bool) -> i32 {
+    defer {
+        _ = observe(trace, 9);
+    }
+    var items: [i32; 1] = [0];
+    items[offset(if early {
+        return 3;
+    } else {
+        return 4;
+    })] += observe(trace, 1);
+    return items[0];
+}
+
+fn binary_left(trace: &mut i32, early: bool) -> i32 {
+    defer {
+        _ = observe(trace, 9);
+    }
+    return identity(if early {
+        return 3;
+    } else {
+        return 4;
+    }) + observe(trace, 8);
+}
+
+fn binary_right(trace: &mut i32, early: bool) -> i32 {
+    defer {
+        _ = observe(trace, 9);
+    }
+    return identity(observe(trace, 1) + identity(if early {
+        return 3;
+    } else {
+        return 4;
+    }));
+}
+
+fn and_then(trace: &mut i32, visit: bool, early: bool) -> i32 {
+    defer {
+        _ = observe(trace, 9);
+    }
+    if visit && predicate(if early {
+        return 3;
+    } else {
+        return 4;
+    }) {
+        return 8;
+    }
+    return 7;
+}
+
+fn or_else(trace: &mut i32, visit: bool, early: bool) -> i32 {
+    defer {
+        _ = observe(trace, 9);
+    }
+    if !visit || predicate(if early {
+        return 3;
+    } else {
+        return 4;
+    }) {
+        return 8;
+    }
+    return 7;
+}
+
+fn array_index(trace: &mut i32, early: bool) -> i32 {
+    defer {
+        _ = observe(trace, 9);
+    }
+    const items: [i32; 1] = [8];
+    return items[offset(if early {
+        return 3;
+    } else {
+        return 4;
+    })];
+}
+
+fn slice_index(trace: &mut i32, early: bool) -> i32 {
+    defer {
+        _ = observe(trace, 9);
+    }
+    const items = b"A";
+    _ = items[offset(if early {
+        return 3;
+    } else {
+        return 4;
+    })];
+    return 8;
+}
+
+fn partial(trace: &mut i32, early: bool) -> i32 {
+    defer {
+        _ = observe(trace, 9);
+    }
+    return observe(trace, 1) + if early {
+        identity(if predicate(observe(trace, 2)) {
+            return 3;
+        } else {
+            return 4;
+        })
+    } else {
+        observe(trace, 5)
+    }
+    + observe(trace, 6);
+}
+
+fn check(trace: &mut i32, actual: i32, expected: i32, digits: i32) -> bool {
+    const matches = actual == expected && *trace == digits;
+    *trace = 0;
+    return matches;
+}
+
+fn nested_condition() -> i32 {
+    for i in 0..1 {
+        while predicate(if i == 0 {
+            break;
+        } else {
+            return 4;
+        }) {}
+        return 9;
+    }
+    return 42;
+}
+
+fn main() -> i32 {
+    var trace: i32 = 0;
+    for branch in 0..2 {
+        const early = branch == 0;
+        const expected: i32 = if early {
+            3
+        } else {
+            4
+        };
+        const if_result = condition(&mut trace, early);
+        if !check(&mut trace, if_result, expected, 9) {
+            return 1;
+        }
+        const while_result = loop_condition(&mut trace, early);
+        if !check(&mut trace, while_result, expected, 9) {
+            return 2;
+        }
+        const assigned = assignment(&mut trace, early);
+        if !check(&mut trace, assigned, expected, 9) {
+            return 3;
+        }
+        const compounded = compound(&mut trace, early);
+        if !check(&mut trace, compounded, expected, 19) {
+            return 4;
+        }
+        const left = binary_left(&mut trace, early);
+        if !check(&mut trace, left, expected, 9) {
+            return 5;
+        }
+        const right = binary_right(&mut trace, early);
+        if !check(&mut trace, right, expected, 19) {
+            return 6;
+        }
+        const and_result = and_then(&mut trace, true, early);
+        if !check(&mut trace, and_result, expected, 9) {
+            return 7;
+        }
+        const or_result = or_else(&mut trace, true, early);
+        if !check(&mut trace, or_result, expected, 9) {
+            return 8;
+        }
+        const indexed = array_index(&mut trace, early);
+        if !check(&mut trace, indexed, expected, 9) {
+            return 9;
+        }
+        const sliced = slice_index(&mut trace, early);
+        if !check(&mut trace, sliced, expected, 9) {
+            return 10;
+        }
+    }
+    const and_skipped = and_then(&mut trace, false, true);
+    if !check(&mut trace, and_skipped, 7, 9) {
+        return 11;
+    }
+    const or_skipped = or_else(&mut trace, false, true);
+    if !check(&mut trace, or_skipped, 8, 9) {
+        return 12;
+    }
+    const partial_exit = partial(&mut trace, true);
+    if !check(&mut trace, partial_exit, 3, 129) {
+        return 13;
+    }
+    const partial_value = partial(&mut trace, false);
+    if !check(&mut trace, partial_value, 12, 1569) {
+        return 14;
+    }
+    if nested_condition() != 42 {
+        return 15;
+    }
+    return 0;
+}

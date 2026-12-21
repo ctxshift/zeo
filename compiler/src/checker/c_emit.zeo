@@ -17,7 +17,7 @@ pub struct COutput<'a> {
 resource struct CWriter {
     text: strings.StringBuilder,
     next: usize,
-    loop_next: usize,
+    loop_label: Option<usize>,
 }
 
 impl CWriter {
@@ -202,9 +202,17 @@ fn emit_checked_c(
     heap: &HeapAllocator,
     output: COutput,
 ) -> Result<void, Problem> {
-    var w = CWriter { text: try strings.heap(heap, 0).map_err(storage), next: 0, loop_next: 0 };
+    var w = CWriter {
+        text: try strings.heap(heap, 0).map_err(storage),
+        next: 0,
+        loop_label: Option.None(),
+    };
     defer strings.release(move w.text);
-    var path = CWriter { text: try strings.heap(heap, 0).map_err(storage), next: 0, loop_next: 0 };
+    var path = CWriter {
+        text: try strings.heap(heap, 0).map_err(storage),
+        next: 0,
+        loop_label: Option.None(),
+    };
     defer strings.release(move path.text);
     try w.put("#ifndef ZEO_PROGRAM_H\n#define ZEO_PROGRAM_H\n");
     if output.locations {
@@ -277,7 +285,7 @@ fn emit_checked_c(
             w.next = 0;
             try c_signature(&mut w, input, tree, state, item);
             try w.put(" {\n");
-            try c_statement(&mut w, input, tree, state, body, 0);
+            _ = try c_statement(&mut w, input, tree, state, body, Option.None());
             if node_kind(input.text(), tree, item.declaration) == parser.Kind.Test {
                 try w.put("return (");
                 try c_type(&mut w, input, tree, state, item.result);

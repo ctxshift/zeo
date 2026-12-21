@@ -1,0 +1,87 @@
+fn note(trace: &mut i32, digit: i32) -> void {
+    *trace = *trace * 10 + digit;
+}
+
+fn for_parent(trace: &mut i32, stop: bool) -> void {
+    defer {
+        note(trace, 9);
+    }
+    for i in 0..2 {
+        defer {
+            note(trace, 8);
+        }
+        var first = true;
+        while if first {
+            first = false;
+            defer {
+                note(trace, 7);
+            }
+            if stop {
+                break;
+            }
+            continue;
+        } else {
+            false
+        }
+        {
+            note(trace, 6);
+        }
+        note(trace, 5);
+    }
+    note(trace, 4);
+}
+
+fn while_parent(trace: &mut i32, stop: bool) -> void {
+    defer {
+        note(trace, 9);
+    }
+    var i = 0;
+    while i < 2 {
+        i += 1;
+        defer {
+            note(trace, 8);
+        }
+        var first = true;
+        while if first {
+            first = false;
+            defer {
+                note(trace, 7);
+            }
+            if stop {
+                break;
+            }
+            continue;
+        } else {
+            false
+        }
+        {
+            note(trace, 6);
+        }
+        note(trace, 5);
+    }
+    note(trace, 4);
+}
+
+fn main() -> i32 {
+    var trace: i32 = 0;
+    for_parent(&mut trace, true);
+    if trace != 7849 {
+        return 1;
+    }
+    trace = 0;
+    for_parent(&mut trace, false);
+    if trace != 787849 {
+        return 2;
+    }
+    trace = 0;
+    while_parent(&mut trace, true);
+    if trace != 7849 {
+        return 3;
+    }
+    trace = 0;
+    while_parent(&mut trace, false);
+    if trace != 787849 {
+        return 4;
+    }
+    return 0;
+}

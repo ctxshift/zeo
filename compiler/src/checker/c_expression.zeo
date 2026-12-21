@@ -28,13 +28,33 @@ fn c_storage(
     return Result.Ok(id);
 }
 
+enum CExpression {
+    Value(usize),
+    Void,
+    Diverges,
+}
+
+fn c_operand(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    index: usize,
+) -> Result<Option<usize>, Problem> {
+    return match try c_expression(w, input, tree, state, index) {
+        CExpression.Value(temporary) => Result.Ok(Option.Some(temporary)),
+        CExpression.Diverges => Result.Ok(Option.None()),
+        CExpression.Void => Result.Err(checked_invariant()),
+    };
+}
+
 fn c_expression(
     w: &mut CWriter,
     input: CheckInput,
     tree: &parser.Tree,
     state: &State,
     index: usize,
-) -> Result<usize, Problem> {
+) -> Result<CExpression, Problem> {
     const node = try c_node(input, tree, state, index);
     match node.operation {
         CheckedOperation.Integer(value) => {
@@ -42,7 +62,7 @@ fn c_expression(
             try w.put(" = ");
             try c_integer_literal(w, input, tree, state, node.ty, value);
             try w.put(";\n");
-            return Result.Ok(result);
+            return Result.Ok(CExpression.Value(result));
         },
         CheckedOperation.Boolean(value) => {
             const result = try c_temp(w, input, tree, state, node.ty);
@@ -51,33 +71,33 @@ fn c_expression(
             } else {
                 " = false;\n"
             });
-            return Result.Ok(result);
+            return Result.Ok(CExpression.Value(result));
         },
         CheckedOperation.Bytes(items) => return c_bytes(w, input, tree, state, node.ty, items),
-        CheckedOperation.Void => return Result.Ok(0),
+        CheckedOperation.Void => return Result.Ok(CExpression.Void),
         CheckedOperation.Transfer(value) => return c_expression(w, input, tree, state, value),
         CheckedOperation.Reborrow(value) => return c_expression(w, input, tree, state, value),
-        CheckedOperation.Discard(value) => {
-            _ = try c_expression(w, input, tree, state, value);
-            return Result.Ok(0);
-        },
-        CheckedOperation.Discharge(_, value) => {
-            _ = try c_expression(w, input, tree, state, value);
-            return Result.Ok(0);
-        },
+        CheckedOperation.Discard(value) => return c_discard(w, input, tree, state, value),
+        CheckedOperation.Discharge(_, value) => return c_discard(w, input, tree, state, value),
         CheckedOperation.Borrow(value) => {
-            const place = try c_place(w, input, tree, state, value);
+            const place = match try c_place(w, input, tree, state, value) {
+                Option.Some(temporary) => temporary,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
             const out = try c_temp(w, input, tree, state, node.ty);
             try w.put(" = (");
             try c_type(w, input, tree, state, node.ty);
             try w.ids(")(void *)zp@;\n", place, 0, 0, 0);
-            return Result.Ok(out);
+            return Result.Ok(CExpression.Value(out));
         },
         CheckedOperation.BorrowTemporary(value) => {
-            const saved = try c_expression(w, input, tree, state, value);
+            const saved = match try c_operand(w, input, tree, state, value) {
+                Option.Some(temporary) => temporary,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
             const result = try c_temp(w, input, tree, state, node.ty);
             try w.ids(" = &zv@;\n", saved, 0, 0, 0);
-            return Result.Ok(result);
+            return Result.Ok(CExpression.Value(result));
         },
         CheckedOperation.Local(_) => return c_load(w, input, tree, state, index, node.ty),
         CheckedOperation.Static(_) => return c_load(w, input, tree, state, index, node.ty),
@@ -86,19 +106,34 @@ fn c_expression(
         CheckedOperation.Index(_, _, _) => return c_load(w, input, tree, state, index, node.ty),
         CheckedOperation.SliceIndex(_, _) => return c_load(w, input, tree, state, index, node.ty),
         CheckedOperation.Unary(op, item) => {
-            const value = try c_expression(w, input, tree, state, item);
-            return c_unary(w, input, tree, state, node, op, value);
+            const value = match try c_operand(w, input, tree, state, item) {
+                Option.Some(temporary) => temporary,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
+            return Result.Ok(CExpression.Value(try c_unary(w, input, tree, state, node, op, value)));
         },
         CheckedOperation.Binary(op, left, right) => return c_binary(w, input, tree, state, node, op, left, right),
         CheckedOperation.Assign(place, item) => {
-            const value = try c_expression(w, input, tree, state, item);
-            const target = try c_place(w, input, tree, state, place);
+            const value = match try c_operand(w, input, tree, state, item) {
+                Option.Some(temporary) => temporary,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
+            const target = match try c_place(w, input, tree, state, place) {
+                Option.Some(temporary) => temporary,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
             try w.ids("memcpy(zp@, &zv@, sizeof zv@);\n", target, value, value, 0);
-            return Result.Ok(0);
+            return Result.Ok(CExpression.Void);
         },
         CheckedOperation.CompoundAssign(op, place, item) => {
-            const rhs = try c_expression(w, input, tree, state, item);
-            const target = try c_place(w, input, tree, state, place);
+            const rhs = match try c_operand(w, input, tree, state, item) {
+                Option.Some(temporary) => temporary,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
+            const target = match try c_place(w, input, tree, state, place) {
+                Option.Some(temporary) => temporary,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
             const ty = (try c_node(input, tree, state, place)).ty;
             const lhs = try c_load_place(w, input, tree, state, target, ty);
             const value = try c_arithmetic(
@@ -114,7 +149,7 @@ fn c_expression(
                 rhs,
             );
             try w.ids("memcpy(zp@, &zv@, sizeof zv@);\n", target, value, value, 0);
-            return Result.Ok(0);
+            return Result.Ok(CExpression.Void);
         },
         CheckedOperation.Call(declaration, types, args) => return c_call(w, input, tree, state, declaration, types, args),
         CheckedOperation.Intrinsic(op, args) => return c_intrinsic(w, input, tree, state, node, op, args),
@@ -122,7 +157,7 @@ fn c_expression(
         CheckedOperation.Raw(op, args) => return c_raw(w, input, tree, state, node, op, args),
         CheckedOperation.Numeric(op, args) => return c_numeric(w, input, tree, state, node, op, args),
         CheckedOperation.Convert(mode, destination, value) => return c_convert(w, input, tree, state, node, mode, destination, value),
-        CheckedOperation.ConvertedInteger(mode, destination, folded) => return c_folded_conversion(w, input, tree, state, node, mode, destination, folded),
+        CheckedOperation.ConvertedInteger(mode, destination, folded) => return Result.Ok(CExpression.Value(try c_folded_conversion(w, input, tree, state, node, mode, destination, folded))),
         CheckedOperation.Aggregate(fields) => return c_aggregate(w, input, tree, state, node.ty, NO_NODE, fields),
         CheckedOperation.VariantFields(tag, fields) => return c_aggregate(w, input, tree, state, node.ty, tag, fields),
         CheckedOperation.Variant(tag, value) => {
@@ -130,26 +165,31 @@ fn c_expression(
             try w.ids("zv@.tag = @;\n", result, tag, 0, 0);
             match value {
                 Option.Some(item) => {
-                    const field = try c_expression(w, input, tree, state, item);
-                    if field != 0 {
-                        try w.ids("zv@.payload.v@.f0 = zv@;\n", result, tag, field, 0);
+                    match try c_expression(w, input, tree, state, item) {
+                        CExpression.Value(field) => try w.ids("zv@.payload.v@.f0 = zv@;\n", result, tag, field, 0),
+                        CExpression.Void => {
+                        },
+                        CExpression.Diverges => return Result.Ok(CExpression.Diverges),
                     }
                 },
                 Option.None => {
                 },
             }
-            return Result.Ok(result);
+            return Result.Ok(CExpression.Value(result));
         },
         CheckedOperation.Array(items) => return c_array(w, input, tree, state, node.ty, items),
         CheckedOperation.Repeat(item, count) => {
-            const value = try c_expression(w, input, tree, state, item);
+            const value = match try c_operand(w, input, tree, state, item) {
+                Option.Some(temporary) => temporary,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
             const result = try c_zero(w, input, tree, state, node.ty);
             if count != 0 {
                 const loop = w.fresh();
                 try w.ids("for (uintptr_t zi@ = 0; zi@ < @; ++zi@) ", loop, loop, count, loop);
                 try w.ids("zv@.items[zi@] = zv@;\n", result, loop, value, 0);
             }
-            return Result.Ok(result);
+            return Result.Ok(CExpression.Value(result));
         },
         CheckedOperation.Try(value, returns, cleanup) => return c_try(w, input, tree, state, node.ty, value, returns, cleanup),
         CheckedOperation.MapError(value, mapper) => return c_map_error(w, input, tree, state, node.ty, value, mapper),
@@ -163,6 +203,21 @@ fn c_expression(
     }
 }
 
+fn c_discard(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    value: usize,
+) -> Result<CExpression, Problem> {
+    const result = try c_expression(w, input, tree, state, value);
+    return Result.Ok(match result {
+        CExpression.Diverges => CExpression.Diverges,
+        CExpression.Value(_) => CExpression.Void,
+        CExpression.Void => CExpression.Void,
+    });
+}
+
 fn c_control_value(
     w: &mut CWriter,
     input: CheckInput,
@@ -170,14 +225,20 @@ fn c_control_value(
     state: &State,
     index: usize,
     ty: usize,
-) -> Result<usize, Problem> {
-    const result: usize = if ty == VOID || ty == NEVER {
-        0
+) -> Result<CExpression, Problem> {
+    const destination: Option<usize> = if ty == VOID || ty == NEVER {
+        Option.None()
     } else {
-        try c_storage(w, input, tree, state, ty)
+        Option.Some(try c_storage(w, input, tree, state, ty))
     };
-    try c_statement(w, input, tree, state, index, result);
-    return Result.Ok(result);
+    const continues = try c_statement(w, input, tree, state, index, destination);
+    if !continues || ty == NEVER {
+        return Result.Ok(CExpression.Diverges);
+    }
+    return Result.Ok(match destination {
+        Option.Some(result) => CExpression.Value(result),
+        Option.None => CExpression.Void,
+    });
 }
 
 fn c_load(
@@ -187,9 +248,12 @@ fn c_load(
     state: &State,
     index: usize,
     ty: usize,
-) -> Result<usize, Problem> {
-    const place = try c_place(w, input, tree, state, index);
-    return c_load_place(w, input, tree, state, place, ty);
+) -> Result<CExpression, Problem> {
+    const place = match try c_place(w, input, tree, state, index) {
+        Option.Some(temporary) => temporary,
+        Option.None => return Result.Ok(CExpression.Diverges),
+    };
+    return Result.Ok(CExpression.Value(try c_load_place(w, input, tree, state, place, ty)));
 }
 
 fn c_load_place(
@@ -211,18 +275,24 @@ fn c_place(
     tree: &parser.Tree,
     state: &State,
     index: usize,
-) -> Result<usize, Problem> {
+) -> Result<Option<usize>, Problem> {
     const item = try c_node(input, tree, state, index);
     const result = w.fresh();
     match item.operation {
         CheckedOperation.Local(binding) => try w.ids("uint8_t *zp@ = (uint8_t *)(void *)&zl@;\n", result, binding, 0, 0),
         CheckedOperation.Static(declaration) => try w.ids("uint8_t *zp@ = (uint8_t *)(void *)&zs@;\n", result, declaration, 0, 0),
         CheckedOperation.Dereference(value) => {
-            const ptr = try c_expression(w, input, tree, state, value);
+            const ptr = match try c_operand(w, input, tree, state, value) {
+                Option.Some(temporary) => temporary,
+                Option.None => return Result.Ok(Option.None()),
+            };
             try w.ids("uint8_t *zp@ = (uint8_t *)(void *)zv@;\n", result, ptr, 0, 0);
         },
         CheckedOperation.Field(base, field) => {
-            const ptr = try c_place(w, input, tree, state, base);
+            const ptr = match try c_place(w, input, tree, state, base) {
+                Option.Some(temporary) => temporary,
+                Option.None => return Result.Ok(Option.None()),
+            };
             const ty = (try c_node(input, tree, state, base)).ty;
             try w.ids("uint8_t *zp@ = zp@", result, ptr, 0, 0);
             if !c_transparent(input, tree, state, ty) {
@@ -233,8 +303,14 @@ fn c_place(
             try w.put(";\n");
         },
         CheckedOperation.Index(base, at, size) => {
-            const ptr = try c_place(w, input, tree, state, base);
-            const subscript = try c_expression(w, input, tree, state, at);
+            const ptr = match try c_place(w, input, tree, state, base) {
+                Option.Some(temporary) => temporary,
+                Option.None => return Result.Ok(Option.None()),
+            };
+            const subscript = match try c_operand(w, input, tree, state, at) {
+                Option.Some(temporary) => temporary,
+                Option.None => return Result.Ok(Option.None()),
+            };
             const word = try c_index_guard(w, input, tree, state, at);
             try w.ids("zv@, @, \"array index out of bounds\", ", subscript, size, 0, 0);
             try c_site(w, input, tree, state, item);
@@ -246,8 +322,14 @@ fn c_place(
             try w.put(");\n");
         },
         CheckedOperation.SliceIndex(base, at) => {
-            const slice = try c_expression(w, input, tree, state, base);
-            const subscript = try c_expression(w, input, tree, state, at);
+            const slice = match try c_operand(w, input, tree, state, base) {
+                Option.Some(temporary) => temporary,
+                Option.None => return Result.Ok(Option.None()),
+            };
+            const subscript = match try c_operand(w, input, tree, state, at) {
+                Option.Some(temporary) => temporary,
+                Option.None => return Result.Ok(Option.None()),
+            };
             const word = try c_index_guard(w, input, tree, state, at);
             try w.ids(
                 "zv@, zv@.length, \"slice index out of bounds\", ",
@@ -269,11 +351,14 @@ fn c_place(
             try w.put(";\n");
         },
         _ => {
-            const value = try c_expression(w, input, tree, state, index);
+            const value = match try c_operand(w, input, tree, state, index) {
+                Option.Some(temporary) => temporary,
+                Option.None => return Result.Ok(Option.None()),
+            };
             try w.ids("uint8_t *zp@ = (uint8_t *)(void *)&zv@;\n", result, value, 0, 0);
         },
     }
-    return Result.Ok(result);
+    return Result.Ok(Option.Some(result));
 }
 
 // The guard consumes the full index before the address uses its low word.
@@ -314,7 +399,7 @@ fn c_aggregate(
     ty: usize,
     tag: usize,
     fields: CheckedSequence,
-) -> Result<usize, Problem> {
+) -> Result<CExpression, Problem> {
     const result = try c_zero(w, input, tree, state, ty);
     if tag != NO_NODE {
         try w.ids("zv@.tag = @;\n", result, tag, 0, 0);
@@ -324,7 +409,10 @@ fn c_aggregate(
         const item = try c_node(input, tree, state, cursor);
         match item.operation {
             CheckedOperation.FieldValue(field, value) => {
-                const rhs = try c_expression(w, input, tree, state, value);
+                const rhs = match try c_operand(w, input, tree, state, value) {
+                    Option.Some(temporary) => temporary,
+                    Option.None => return Result.Ok(CExpression.Diverges),
+                };
                 if tag != NO_NODE {
                     try w.ids("zv@.payload.v@.f@ = zv@;\n", result, tag, field, rhs);
                 } else if c_transparent(input, tree, state, ty) {
@@ -337,7 +425,7 @@ fn c_aggregate(
         }
         cursor = c_next(input, tree, state, cursor);
     }
-    return Result.Ok(result);
+    return Result.Ok(CExpression.Value(result));
 }
 
 fn c_array(
@@ -347,21 +435,20 @@ fn c_array(
     state: &State,
     ty: usize,
     items: CheckedSequence,
-) -> Result<usize, Problem> {
+) -> Result<CExpression, Problem> {
     const result = try c_zero(w, input, tree, state, ty);
     var cursor = c_optional(items.first);
     var i: usize = 0;
     while cursor != NO_NODE {
-        const value = try c_expression(w, input, tree, state, cursor);
-        // A diverging element already exited the enclosing function or loop.
-        if value == 0 {
-            break;
-        }
+        const value = match try c_operand(w, input, tree, state, cursor) {
+            Option.Some(temporary) => temporary,
+            Option.None => return Result.Ok(CExpression.Diverges),
+        };
         try w.ids("zv@.items[@] = zv@;\n", result, i, value, 0);
         cursor = c_next(input, tree, state, cursor);
         i += 1;
     }
-    return Result.Ok(result);
+    return Result.Ok(CExpression.Value(result));
 }
 
 fn c_bytes(
@@ -371,7 +458,7 @@ fn c_bytes(
     state: &State,
     ty: usize,
     items: CheckedSequence,
-) -> Result<usize, Problem> {
+) -> Result<CExpression, Problem> {
     const result = try c_temp(w, input, tree, state, ty);
     try w.put(" = {(const uint8_t *)\"");
     var count: usize = 0;
@@ -386,7 +473,7 @@ fn c_bytes(
         cursor = c_next(input, tree, state, cursor);
     }
     try w.ids("\", @};\n", count, 0, 0, 0);
-    return Result.Ok(result);
+    return Result.Ok(CExpression.Value(result));
 }
 
 fn c_call(
@@ -397,20 +484,22 @@ fn c_call(
     declaration: usize,
     types: usize,
     args: CheckedSequence,
-) -> Result<usize, Problem> {
+) -> Result<CExpression, Problem> {
     const callee = try c_find_function(input, tree, state, declaration, types);
     // The operand chain is evaluated before opening the call expression.
     // Temporaries from nested operands need not be consecutive.
     const count = match try c_save_operands(w, input, tree, state, args) {
         Option.Some(saved) => saved,
-        Option.None => return Result.Ok(0),
+        Option.None => return Result.Ok(CExpression.Diverges),
     };
-    const result: usize = if callee.result == VOID || callee.result == NEVER {
-        0
+    const result = if callee.result == NEVER {
+        CExpression.Diverges
+    } else if callee.result == VOID {
+        CExpression.Void
     } else {
         const result = try c_temp(w, input, tree, state, callee.result);
         try w.put(" = ");
-        result
+        CExpression.Value(result)
     };
     try c_symbol(w, input, tree, state, callee);
     try w.put("(");
@@ -441,10 +530,10 @@ fn c_save_operands(
     (*w).next += length;
     cursor = c_optional(args.first);
     for i in 0..length {
-        const value = try c_expression(w, input, tree, state, cursor);
-        if value == 0 {
-            return Result.Ok(Option.None());
-        }
+        const value = match try c_operand(w, input, tree, state, cursor) {
+            Option.Some(temporary) => temporary,
+            Option.None => return Result.Ok(Option.None()),
+        };
         try c_type(w, input, tree, state, (try c_node(input, tree, state, cursor)).ty);
         try w.ids(" zv@ = zv@;\n", first + i, value, 0, 0);
         cursor = c_next(input, tree, state, cursor);
@@ -461,8 +550,11 @@ fn c_try(
     operand: usize,
     returns: usize,
     cleanup: CheckedCleanup,
-) -> Result<usize, Problem> {
-    const value = try c_expression(w, input, tree, state, operand);
+) -> Result<CExpression, Problem> {
+    const value = match try c_operand(w, input, tree, state, operand) {
+        Option.Some(temporary) => temporary,
+        Option.None => return Result.Ok(CExpression.Diverges),
+    };
     const operand_type = (try c_node(input, tree, state, operand)).ty;
     const optional = match (*state).shape(operand_type) {
         Shape.Optional(_) => true,
@@ -485,14 +577,14 @@ fn c_try(
         _ => {
         },
     }
-    try c_cleanups(w, input, tree, state, cleanup, FlowOutcome.Error, 0, VOID);
+    try c_cleanups(w, input, tree, state, cleanup, FlowOutcome.Error, Option.None());
     try w.ids("return zv@;\n}\n", failure, 0, 0, 0);
     if ty == VOID {
-        return Result.Ok(0);
+        return Result.Ok(CExpression.Void);
     }
     const result = try c_temp(w, input, tree, state, ty);
     try w.ids(" = zv@.payload.v@.f0;\n", value, 1 - error, 0, 0);
-    return Result.Ok(result);
+    return Result.Ok(CExpression.Value(result));
 }
 
 fn c_map_error(
@@ -503,8 +595,11 @@ fn c_map_error(
     ty: usize,
     operand: usize,
     mapper: usize,
-) -> Result<usize, Problem> {
-    const value = try c_expression(w, input, tree, state, operand);
+) -> Result<CExpression, Problem> {
+    const value = match try c_operand(w, input, tree, state, operand) {
+        Option.Some(temporary) => temporary,
+        Option.None => return Result.Ok(CExpression.Diverges),
+    };
     const callee = try c_find_function(input, tree, state, mapper, END);
     const result = try c_zero(w, input, tree, state, ty);
     try w.ids("zv@.tag = zv@.tag;\nif (zv@.tag == 1) {\n", result, value, value, 0);
@@ -522,7 +617,7 @@ fn c_map_error(
         _ => return Result.Err(checked_invariant()),
     }
     try w.put("}\n");
-    return Result.Ok(result);
+    return Result.Ok(CExpression.Value(result));
 }
 
 fn c_statics(

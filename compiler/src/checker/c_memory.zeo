@@ -8,16 +8,16 @@ fn c_intrinsic(
     node: CheckedNode,
     op: BootstrapIntrinsic,
     args: CheckedSequence,
-) -> Result<usize, Problem> {
+) -> Result<CExpression, Problem> {
     const operands = match try c_save_operands(w, input, tree, state, args) {
         Option.Some(saved) => saved,
-        Option.None => return Result.Ok(0),
+        Option.None => return Result.Ok(CExpression.Diverges),
     };
     const a = operands.1;
     const b = a + 1;
     const c = a + 2;
     match op {
-        BootstrapIntrinsic.Bytes => return Result.Ok(a),
+        BootstrapIntrinsic.Bytes => return Result.Ok(CExpression.Value(a)),
         BootstrapIntrinsic.ValidateText => {
             const operand = try c_node(input, tree, state, c_optional(args.first));
             const slice = match (*state).shape(operand.ty) {
@@ -37,12 +37,12 @@ fn c_intrinsic(
                 slice,
                 result,
             );
-            return Result.Ok(result);
+            return Result.Ok(CExpression.Value(result));
         },
-        BootstrapIntrinsic.EndHeap => return Result.Ok(0),
+        BootstrapIntrinsic.EndHeap => return Result.Ok(CExpression.Void),
         BootstrapIntrinsic.ReleaseBuffer => {
             try w.ids("zeo_release(zv@);\n", a, 0, 0, 0);
-            return Result.Ok(0);
+            return Result.Ok(CExpression.Void);
         },
         BootstrapIntrinsic.Copy => {
             try w.ids(
@@ -54,24 +54,24 @@ fn c_intrinsic(
             );
             try c_site(w, input, tree, state, node);
             try w.ids(");\nzeo_raw_copy(zv@.data, zv@.data, zv@.length);\n", a, b, b, 0);
-            return Result.Ok(0);
+            return Result.Ok(CExpression.Void);
         },
         BootstrapIntrinsic.Fill => {
             try w.ids("zeo_fill_range(zv@, 0, zv@);\n", a, b, 0, 0);
-            return Result.Ok(0);
+            return Result.Ok(CExpression.Void);
         },
-        BootstrapIntrinsic.Heap => return c_zero(w, input, tree, state, node.ty),
+        BootstrapIntrinsic.Heap => return Result.Ok(CExpression.Value(try c_zero(w, input, tree, state, node.ty))),
         BootstrapIntrinsic.Resize => {
             const result = try c_zero(w, input, tree, state, node.ty);
             try w.ids("zv@.tag = !zeo_resize(zv@, zv@, zv@);\n", result, a, b, c);
-            return Result.Ok(result);
+            return Result.Ok(CExpression.Value(result));
         },
-        BootstrapIntrinsic.FixedAllocate => return c_allocate(w, input, tree, state, node, a, false, false),
-        BootstrapIntrinsic.FixedAllocateOrPanic => return c_allocate(w, input, tree, state, node, a, false, true),
-        BootstrapIntrinsic.HeapAllocate => return c_allocate(w, input, tree, state, node, a, true, false),
-        BootstrapIntrinsic.HeapAllocateOrPanic => return c_allocate(w, input, tree, state, node, a, true, true),
-        BootstrapIntrinsic.Subslice => return c_subslice(w, input, tree, state, node, a, b, c),
-        BootstrapIntrinsic.MutableSubslice => return c_subslice(w, input, tree, state, node, a, b, c),
+        BootstrapIntrinsic.FixedAllocate => return Result.Ok(CExpression.Value(try c_allocate(w, input, tree, state, node, a, false, false))),
+        BootstrapIntrinsic.FixedAllocateOrPanic => return Result.Ok(CExpression.Value(try c_allocate(w, input, tree, state, node, a, false, true))),
+        BootstrapIntrinsic.HeapAllocate => return Result.Ok(CExpression.Value(try c_allocate(w, input, tree, state, node, a, true, false))),
+        BootstrapIntrinsic.HeapAllocateOrPanic => return Result.Ok(CExpression.Value(try c_allocate(w, input, tree, state, node, a, true, true))),
+        BootstrapIntrinsic.Subslice => return Result.Ok(CExpression.Value(try c_subslice(w, input, tree, state, node, a, b, c))),
+        BootstrapIntrinsic.MutableSubslice => return Result.Ok(CExpression.Value(try c_subslice(w, input, tree, state, node, a, b, c))),
         _ => {
         },
     }
@@ -92,7 +92,7 @@ fn c_intrinsic(
         BootstrapIntrinsic.Fixed => try c_from_array(w, input, tree, state, args, a, true),
         _ => return Result.Err(checked_invariant()),
     }
-    return Result.Ok(result);
+    return Result.Ok(CExpression.Value(result));
 }
 
 fn c_from_array(
@@ -182,10 +182,10 @@ fn c_raw(
     node: CheckedNode,
     op: RawOperation,
     args: CheckedSequence,
-) -> Result<usize, Problem> {
+) -> Result<CExpression, Problem> {
     const operands = match try c_save_operands(w, input, tree, state, args) {
         Option.Some(saved) => saved,
-        Option.None => return Result.Ok(0),
+        Option.None => return Result.Ok(CExpression.Diverges),
     };
     const a = operands.1;
     const result = try c_temp(w, input, tree, state, node.ty);
@@ -197,7 +197,7 @@ fn c_raw(
         RawOperation.Buffer => try w.ids(" = zv@->data;\n", a, 0, 0, 0),
         RawOperation.None => return Result.Err(checked_invariant()),
     }
-    return Result.Ok(result);
+    return Result.Ok(CExpression.Value(result));
 }
 
 fn c_vector(
@@ -209,10 +209,10 @@ fn c_vector(
     op: VectorOperation,
     element: usize,
     args: CheckedSequence,
-) -> Result<usize, Problem> {
+) -> Result<CExpression, Problem> {
     const operands = match try c_save_operands(w, input, tree, state, args) {
         Option.Some(saved) => saved,
-        Option.None => return Result.Ok(0),
+        Option.None => return Result.Ok(CExpression.Diverges),
     };
     const a = operands.1;
     const b = a + 1;
@@ -227,23 +227,23 @@ fn c_vector(
             );
             try c_site(w, input, tree, state, node);
             try w.ids(");\nif (zv@.heap) free(zv@.data);\n", a, a, 0, 0);
-            return Result.Ok(0);
+            return Result.Ok(CExpression.Void);
         },
         VectorOperation.Clear => {
             try w.ids("zv@->length = 0;\n", a, 0, 0, 0);
-            return Result.Ok(0);
+            return Result.Ok(CExpression.Void);
         },
-        VectorOperation.Get => return c_vector_get(w, input, tree, state, node, element, a, b),
-        VectorOperation.GetMut => return c_vector_get(w, input, tree, state, node, element, a, b),
+        VectorOperation.Get => return Result.Ok(CExpression.Value(try c_vector_get(w, input, tree, state, node, element, a, b))),
+        VectorOperation.GetMut => return Result.Ok(CExpression.Value(try c_vector_get(w, input, tree, state, node, element, a, b))),
         VectorOperation.Len => {
             const result = try c_temp(w, input, tree, state, node.ty);
             try w.ids(" = zv@->length;\n", a, 0, 0, 0);
-            return Result.Ok(result);
+            return Result.Ok(CExpression.Value(result));
         },
         VectorOperation.Capacity => {
             const result = try c_temp(w, input, tree, state, node.ty);
             try w.ids(" = zv@->capacity;\n", a, 0, 0, 0);
-            return Result.Ok(result);
+            return Result.Ok(CExpression.Value(result));
         },
         _ => {
         },
@@ -274,7 +274,7 @@ fn c_vector(
     } else {
         try w.put("));\n");
     }
-    return Result.Ok(result);
+    return Result.Ok(CExpression.Value(result));
 }
 
 fn c_vector_get(

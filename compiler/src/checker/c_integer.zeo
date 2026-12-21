@@ -189,18 +189,24 @@ fn c_binary(
     op: CheckedOperator,
     lhs: usize,
     rhs: usize,
-) -> Result<usize, Problem> {
-    const left = try c_expression(w, input, tree, state, lhs);
+) -> Result<CExpression, Problem> {
+    const left = match try c_operand(w, input, tree, state, lhs) {
+        Option.Some(temporary) => temporary,
+        Option.None => return Result.Ok(CExpression.Diverges),
+    };
     match op {
         CheckedOperator.AndThen => return c_short_circuit(w, input, tree, state, left, rhs, true),
         CheckedOperator.OrElse => return c_short_circuit(w, input, tree, state, left, rhs, false),
         _ => {
         },
     }
-    const right = try c_expression(w, input, tree, state, rhs);
+    const right = match try c_operand(w, input, tree, state, rhs) {
+        Option.Some(temporary) => temporary,
+        Option.None => return Result.Ok(CExpression.Diverges),
+    };
     const ty = (try c_node(input, tree, state, lhs)).ty;
     if c_opcode(op) != NO_NODE {
-        return c_arithmetic(
+        const result = try c_arithmetic(
             w,
             input,
             tree,
@@ -212,6 +218,7 @@ fn c_binary(
             left,
             right,
         );
+        return Result.Ok(CExpression.Value(result));
     }
     const result = try c_temp(w, input, tree, state, BOOL);
     const wide = match (*state).shape(ty) {
@@ -234,7 +241,7 @@ fn c_binary(
         try w.put(op.text());
         try w.ids(" zv@;\n", right, 0, 0, 0);
     }
-    return Result.Ok(result);
+    return Result.Ok(CExpression.Value(result));
 }
 
 fn c_short_circuit(
@@ -245,7 +252,7 @@ fn c_short_circuit(
     left: usize,
     rhs: usize,
     and_then: bool,
-) -> Result<usize, Problem> {
+) -> Result<CExpression, Problem> {
     const result = try c_temp(w, input, tree, state, BOOL);
     try w.ids(" = zv@;\n", left, 0, 0, 0);
     try w.put(if and_then {
@@ -254,9 +261,13 @@ fn c_short_circuit(
         "if (!"
     });
     try w.ids("zv@) {\n", result, 0, 0, 0);
-    const right = try c_expression(w, input, tree, state, rhs);
-    try w.ids("zv@ = zv@;\n}\n", result, right, 0, 0);
-    return Result.Ok(result);
+    match try c_operand(w, input, tree, state, rhs) {
+        Option.Some(right) => try w.ids("zv@ = zv@;\n", result, right, 0, 0),
+        Option.None => {
+        },
+    }
+    try w.put("}\n");
+    return Result.Ok(CExpression.Value(result));
 }
 
 fn c_numeric(
@@ -267,24 +278,33 @@ fn c_numeric(
     node: CheckedNode,
     op: RuntimeNumeric,
     args: CheckedSequence,
-) -> Result<usize, Problem> {
+) -> Result<CExpression, Problem> {
     const first = c_optional(args.first);
-    const left = try c_expression(w, input, tree, state, first);
+    const left = match try c_operand(w, input, tree, state, first) {
+        Option.Some(temporary) => temporary,
+        Option.None => return Result.Ok(CExpression.Diverges),
+    };
     const ty = (try c_node(input, tree, state, first)).ty;
     match op {
         RuntimeNumeric.IsOk => {
             const result = try c_temp(w, input, tree, state, node.ty);
             try w.ids(" = zv@.tag == 1;\n", left, 0, 0, 0);
-            return Result.Ok(result);
+            return Result.Ok(CExpression.Value(result));
         },
         RuntimeNumeric.ValueOr => {
-            const right = try c_expression(w, input, tree, state, c_next(input, tree, state, first));
+            const right = match try c_operand(w, input, tree, state, c_next(input, tree, state, first)) {
+                Option.Some(temporary) => temporary,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
             const result = try c_temp(w, input, tree, state, node.ty);
             try w.ids(" = zv@.tag == 1 ? zv@.payload.v1.f0 : zv@;\n", left, left, right, 0);
-            return Result.Ok(result);
+            return Result.Ok(CExpression.Value(result));
         },
         RuntimeNumeric.Arithmetic(arithmetic) => {
-            const right = try c_expression(w, input, tree, state, c_next(input, tree, state, first));
+            const right = match try c_operand(w, input, tree, state, c_next(input, tree, state, first)) {
+                Option.Some(temporary) => temporary,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
             const integer = try c_integer(input, tree, state, ty);
             const operation: usize = match arithmetic.operation {
                 IntegerOp.Add => 0,
@@ -327,13 +347,13 @@ fn c_numeric(
                 );
                 try c_decode(w, integer, ".bits", number);
                 try w.put("; }\n");
-                return Result.Ok(result);
+                return Result.Ok(CExpression.Value(result));
             }
             const result = try c_temp(w, input, tree, state, node.ty);
             try w.put(" = ");
             try c_decode(w, integer, ".bits", number);
             try w.put(";\n");
-            return Result.Ok(result);
+            return Result.Ok(CExpression.Value(result));
         },
     }
 }
@@ -347,8 +367,11 @@ fn c_convert(
     mode: ConversionMode,
     destination: usize,
     source_node: usize,
-) -> Result<usize, Problem> {
-    const value = try c_expression(w, input, tree, state, source_node);
+) -> Result<CExpression, Problem> {
+    const value = match try c_operand(w, input, tree, state, source_node) {
+        Option.Some(temporary) => temporary,
+        Option.None => return Result.Ok(CExpression.Diverges),
+    };
     const origin = try c_integer(input, tree, state, (try c_node(input, tree, state, source_node)).ty);
     const target = try c_integer(input, tree, state, destination);
     const number = w.fresh();
@@ -376,7 +399,7 @@ fn c_convert(
         );
         try c_decode(w, target, bits, number);
         try w.put("; }\n");
-        return Result.Ok(result);
+        return Result.Ok(CExpression.Value(result));
     }
     if mode == ConversionMode.Assert {
         try w.ids("zeo_require_conversion(zc@.error, ", number, 0, 0, 0);
@@ -387,7 +410,7 @@ fn c_convert(
     try w.put(" = ");
     try c_decode(w, target, bits, number);
     try w.put(";\n");
-    return Result.Ok(result);
+    return Result.Ok(CExpression.Value(result));
 }
 
 fn c_folded_conversion(
@@ -428,9 +451,15 @@ fn c_equal(
     state: &State,
     lhs: usize,
     rhs: usize,
-) -> Result<usize, Problem> {
-    const left = try c_expression(w, input, tree, state, lhs);
-    const right = try c_expression(w, input, tree, state, rhs);
+) -> Result<CExpression, Problem> {
+    const left = match try c_operand(w, input, tree, state, lhs) {
+        Option.Some(temporary) => temporary,
+        Option.None => return Result.Ok(CExpression.Diverges),
+    };
+    const right = match try c_operand(w, input, tree, state, rhs) {
+        Option.Some(temporary) => temporary,
+        Option.None => return Result.Ok(CExpression.Diverges),
+    };
     const ty = match (*state).shape((try c_node(input, tree, state, lhs)).ty) {
         Shape.Reference(_, ty) => ty,
         _ => return Result.Err(checked_invariant()),
@@ -442,7 +471,7 @@ fn c_equal(
     const result = try c_temp(w, input, tree, state, BOOL);
     try w.put(" = true;\n");
     try c_compare_fields(w, input, tree, state, ty, a, b, result);
-    return Result.Ok(result);
+    return Result.Ok(CExpression.Value(result));
 }
 
 fn c_compare_fields(

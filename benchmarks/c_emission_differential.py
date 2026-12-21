@@ -53,7 +53,8 @@ def payload_package(out, source, compiler, package_cache):
 
 
 def compare(args, source, status=0, *, profile="debug", checks="on", float_mode="strict",
-            package=False, abi=False, guard_probe=False, trap=None, seed_bad_initializer=False, wide_slice=False):
+            package=False, abi=False, guard_probe=False, trap=None, seed_bad_initializer=False,
+            wide_slice=False, divergent_operands=False):
     out = args.out / f"{source.stem}-{profile}-{checks}-{float_mode}"
     out.mkdir()
     native = ["src/native.c"] if abi else []
@@ -96,6 +97,19 @@ def compare(args, source, status=0, *, profile="debug", checks="on", float_mode=
         ))
         if b"E9000" not in stderr or not syntax_error or (out / "seed.exe").exists():
             raise SystemExit(f"Wrong reference failure for diverging initializer in {out}")
+        expected = (b"", b"")
+    elif divergent_operands:
+        run(out, "seed-emit", [args.seed, "emit-c", compiler_args[0], "-o", "seed-c",
+                              *flags, *compiler_args[1:]])
+        missing = any(re.search(r"(?m)^if \(\) \{$", unit.read_text(encoding="utf-8"))
+                      for unit in (out / "seed-c").glob("*.c"))
+        _, stderr = run(out, "seed-build", seed_build, status=1)
+        syntax_error = b"error C2059" in stderr or b"error: expected expression" in stderr
+        if not missing or not syntax_error or b"E9000" not in stderr or (out / "seed.exe").exists():
+            raise SystemExit(f"Wrong reference failure for diverging operands in {out}")
+        for name in first:
+            if name.endswith(".c") and re.search(r"\bz[vp]0\b", (out / "generated" / name).read_text()):
+                raise SystemExit(f"Absent temporary in {out / 'generated' / name}")
         expected = (b"", b"")
     elif wide_slice:
         # The seed requires usize for Slice. Check the candidate against the fixture directly.
@@ -142,7 +156,9 @@ def compare(args, source, status=0, *, profile="debug", checks="on", float_mode=
             raise SystemExit(f"Unexpected native output in {out}")
         if abi:
             assert_alignment_oracle(out, driver, header, index, sources)
-    reference = " (pinned seed rejects generated C)" if seed_bad_initializer else ""
+        if divergent_operands and profile == "debug" and checks == "on":
+            assert_missing_temporary_oracle(out, driver, index)
+    reference = " (pinned seed rejects generated C)" if seed_bad_initializer or divergent_operands else ""
     if wide_slice:
         reference = " (candidate only, seed requires usize)"
     print(f"{source.name} {profile} {checks} {float_mode}: {status}{reference}", flush=True)
@@ -163,6 +179,21 @@ def assert_alignment_oracle(out, driver, header, index, sources):
     stdout, stderr = run(out, f"abi-corrupt-{index}", [*driver, *compile_args], status=None)
     if b"Zeo explicit record alignment mismatch" not in stdout + stderr:
         raise SystemExit(f"Alignment corruption failed for the wrong reason in {out}")
+
+
+def assert_missing_temporary_oracle(out, driver, index):
+    directory = out / f"missing-temporary-{index}"
+    shutil.copytree(out / "generated", directory)
+    unit = directory / "zeo_unit_0.c"
+    corrupted, count = re.subn(r"\breturn zv[1-9][0-9]*;", "return zv0;", unit.read_text(), count=1)
+    if count != 1:
+        raise SystemExit(f"No emitted return temporary to corrupt in {unit}")
+    unit.write_text(corrupted, encoding="utf-8")
+    output = directory / "corrupt.obj"
+    compile_args = ["/c", unit, f"/Fo{output}"] if os.name == "nt" else ["-c", unit, "-o", output]
+    stdout, stderr = run(out, f"missing-temporary-{index}", [*driver, *compile_args], status=None)
+    if not any(b"zv0" in line and b"undeclared" in line for line in (stdout + stderr).splitlines()):
+        raise SystemExit(f"Missing temporary failed for the wrong reason in {out}")
 
 
 def float_surface(args):
@@ -236,6 +267,9 @@ def main():
             compare(args, FIXTURES / "wide-slice.zeo", profile=profile, checks=checks, wide_slice=True)
             compare(args, FIXTURES / "record-vector.zeo", profile=profile, checks=checks, package=True)
             compare(args, FIXTURES / "diverging-call", profile=profile, checks=checks)
+            compare(args, FIXTURES / "loop-condition-jumps", profile=profile, checks=checks)
+            compare(args, FIXTURES / "diverging-operands", profile=profile, checks=checks,
+                    divergent_operands=True)
             compare(args, FIXTURES / "diverging-local.zeo", profile=profile, checks=checks,
                     seed_bad_initializer=True)
         compare(args, FIXTURES / "wide-slice-high.zeo", status=101, profile=profile,

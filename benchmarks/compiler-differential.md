@@ -533,6 +533,18 @@ in-range low word. The valid wide index, empty record storage, and C call
 operand fixtures run in debug, iteration, and shipping with checks enabled
 and disabled. The C call fixture verifies full divergence, partial
 divergence, left-to-right operand evaluation, argument positions and cleanup.
+The nested operand fixture exercises both exits in conditions, assignments,
+binary expressions, short-circuit expressions, and array and slice indexing.
+Its trace checks evaluation order, skipped operands and exactly-once cleanup.
+A partial divergence case carries a real value through the continuing path.
+A divergent call operand in a nested while condition also checks that a break
+exits the enclosing loop. The loop condition jump fixture compares break and
+continue against the seed for both counted and while parents, with a trace
+that records condition, loop-body, and function cleanup order.
+The runner records the pinned seed's missing-temporary failure and checks the
+candidate against the fixture's expected exit status and output. In checked
+debug builds it also replaces one emitted return operand with an undeclared
+temporary and requires each C driver to diagnose that operand.
 The seed requires a usize index for byte slices. The runner confirms that
 diagnostic and checks the Zeo compiler independently with a valid u128
 slice index in both modes and a nonzero high word with checks enabled. The typed local
