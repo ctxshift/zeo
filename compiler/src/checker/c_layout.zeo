@@ -169,6 +169,12 @@ fn c_forward(
     match (*state).shape(ty) {
         Shape.Reference(_, inner) => return c_forward(w, input, tree, state, inner, emitted),
         Shape.Array(inner, _) => try c_forward(w, input, tree, state, inner, &mut *emitted),
+        Shape.MemoryOwner(owner) => match owner {
+            // Vector allocation and growth emit sizeof(element) even when
+            // the checked closure never reads or returns an element.
+            MemoryOwner.VectorStorage(element) => return c_forward(w, input, tree, state, element, emitted),
+            _ => return Result.Ok(),
+        },
         Shape.Optional(inner) => try c_forward(w, input, tree, state, inner, &mut *emitted),
         Shape.Result(ok, err) => {
             try c_forward(w, input, tree, state, ok, &mut *emitted);

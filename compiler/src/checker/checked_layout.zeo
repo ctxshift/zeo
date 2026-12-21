@@ -35,6 +35,10 @@ fn collect_checked_type(
         Shape.Reference(_, inner) => return collect_checked_type(s, tree, inner, state),
         Shape.Array(inner, _) => return collect_checked_type(s, tree, inner, state),
         Shape.Tuple(items) => return collect_checked_type(s, tree, items, state),
+        Shape.MemoryOwner(owner) => match owner {
+            MemoryOwner.VectorStorage(element) => return collect_checked_type(s, tree, element, state),
+            _ => return Result.Ok(),
+        },
         Shape.Result(first, rest) => {
             try collect_checked_type(s, tree, first, state);
             return collect_checked_type(s, tree, rest, state);

@@ -625,17 +625,21 @@ both `cl.exe` and `link.exe`. Use `mise run toolchain` to initialize the
 Windows x64 Visual Studio environment. Debug uses `/Od` and includes Zeo trap
 locations. Iteration and shipping use `/O2`. The C floating-point option and
 Zeo's runtime-check option are applied independently. `run` passes arguments
-after `--` to the program and returns its exit status.
+after `--` to the program and preserves its Windows exit status, including
+negative `i32` values. The compiler, linker, and `--explain` write diagnostics
+to stderr so stdout carries only the program's output during `run`.
 
 Each native build uses a private staging directory beside its output.
 The compiler preprocesses each C unit and compiles that snapshot to an object.
 The object cache beside the output includes the preprocessed bytes, compiler
-component digests and relevant flags in its key. The driver copies and verifies
-a complete cached record before using its object. On a miss it compiles and
+component digests and relevant flags in its key. Each record stores the key
+and the object's digest. The driver copies and verifies the record against
+the requested key and object bytes before using it. On a miss it compiles and
 atomically publishes a replacement cache record. The driver always relinks with
-the current libraries and rereads the preprocessed inputs before replacing the
-executable. A failed compilation, link or input recheck preserves the previous
-image. `run` starts the successful build's private image. `--no-cache` disables
+private copies of the declared libraries. Before replacing the executable it
+rereads the C inputs and compares the declared libraries with their copies.
+A failed compilation, link or input recheck preserves the previous image.
+`run` starts the successful build's private image. `--no-cache` disables
 object reuse and `--explain` reports the outcome for each unit.
 
 The controlled `zeo:template` step for editable packages reads declared files
@@ -664,10 +668,14 @@ links that snapshot into Stage 0. Stage 0 builds Stage 1 in a fresh unpack,
 and Stage 1 builds Stage 2 in another fresh unpack. Each build after the Rust
 seed uses an executable search path limited to the C toolchain
 and Windows system tools. Checking and C emission use an empty path. The
-runner compares C bytes, exercises deliberate mismatch detection, and uses
-Stage 2 on the native build fixture. Its receipts record command lines, exit
-codes, executable and input hashes, C artifacts, cache behavior and the
-toolchain environment.
+runner checks the seed executable against the recorded Windows x64 digest,
+compares C bytes, exercises deliberate mismatch detection, and runs all five
+compiler package tests from a clean unpack using Stage 2. It compares clean and
+warm self-build images and runs the native fixture with normal, extended, empty,
+and missing search paths. The fixture checks damaged and misplaced cache records,
+dependency and library changes, and failed publication. The receipts record
+command lines, exit codes, executable and input hashes, C artifacts, cache
+behavior and the toolchain environment.
 
 #### Remaining build parity
 

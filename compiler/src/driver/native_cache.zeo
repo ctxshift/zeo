@@ -32,10 +32,10 @@ fn native_copy(input: &mut file.File, output: &mut file.File, bytes: &mut Buffer
     return Result.Ok();
 }
 
-fn native_copy_image(heap: &HeapAllocator, image: Text, staging: Text) -> Result<void, NativeError> {
+fn native_copy_file(heap: &HeapAllocator, source: Text, staging: Text) -> Result<void, NativeError> {
     var bytes = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
     defer core.mem.release(move bytes);
-    var input = try file.open(image, file.Mode.Read).map_err(native_file_error);
+    var input = try file.open(source, file.Mode.Read).map_err(native_file_error);
     defer { _ = file.close(move input); }
     var output = try file.open(staging, file.Mode.Write).map_err(native_file_error);
     defer { _ = file.close(move output); }
@@ -43,9 +43,14 @@ fn native_copy_image(heap: &HeapAllocator, image: Text, staging: Text) -> Result
     return file.flush(&mut output).map_err(native_file_error);
 }
 
-fn native_read_record(record: Text, object: Text, bytes: &mut Buffer) -> Result<bool, NativeError> {
+fn native_read_record(record: Text, key: Text, object: Text, bytes: &mut Buffer) -> Result<bool, NativeError> {
     var input = try file.open(record, file.Mode.Read).map_err(native_file_error);
     defer { _ = file.close(move input); }
+    var stored_key: [u8; 64] = [0; 64];
+    try file.read_exact_slice(&mut input, core.mem.slice_mut_from_array(&mut stored_key)).map_err(native_file_error);
+    if !equals(key, try native_digest_text(&stored_key)) {
+        return Result.Ok(false);
+    }
     var expected: [u8; 64] = [0; 64];
     try file.read_exact_slice(&mut input, core.mem.slice_mut_from_array(&mut expected)).map_err(native_file_error);
     {
@@ -58,13 +63,14 @@ fn native_read_record(record: Text, object: Text, bytes: &mut Buffer) -> Result<
     return Result.Ok(equals(try native_digest_text(&expected), try native_digest_text(&hash)));
 }
 
-fn native_write_record(record: Text, object: Text, scratch: Text, bytes: &mut Buffer) -> Result<void, NativeError> {
+fn native_write_record(record: Text, key: Text, object: Text, scratch: Text, bytes: &mut Buffer) -> Result<void, NativeError> {
     const hash = try native_digest(object, bytes);
     var input = try file.open(object, file.Mode.Read).map_err(native_file_error);
     defer { _ = file.close(move input); }
     {
         var output = try file.open(scratch, file.Mode.Write).map_err(native_file_error);
         defer { _ = file.close(move output); }
+        try file.write_all(&mut output, core.text.bytes(key)).map_err(native_file_error);
         try native_record_contents(&mut input, &mut output, &hash, bytes);
         try file.flush(&mut output).map_err(native_file_error);
     }
@@ -78,8 +84,8 @@ fn native_record_contents(input: &mut file.File, output: &mut file.File, hash: &
 
 fn native_cache_report(cache: NativeCache, hit: bool, source: Text) -> void {
     if cache.explain {
-        _ = console.print(if hit { "native cache hit " } else { "native compile " });
-        _ = console.println(source);
+        _ = console.eprint(if hit { "native cache hit " } else { "native compile " });
+        _ = console.eprintln(source);
     }
 }
 
@@ -89,7 +95,7 @@ fn native_cache_identity(
 ) -> Result<void, NativeError> {
     var bytes = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
     defer core.mem.release(move bytes);
-    try strings.append(identity, "msvc-x64-v1-").map_err(native_alloc);
+    try strings.append(identity, "msvc-x64-v2-").map_err(native_alloc);
     try strings.append(identity, if request.profile == BuildProfile.Debug { "od-" } else { "o2-" }).map_err(native_alloc);
     try strings.append(identity, if request.fast_float { "fast-" } else { "strict-" }).map_err(native_alloc);
     const files = ["cl.exe", "c1.dll", "c2.dll"];

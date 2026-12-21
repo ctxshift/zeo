@@ -2,16 +2,26 @@
 """Qualify a Windows x64 Zeo compiler from independent archived checkouts."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import time
 
 from c_emission_differential import ROOT, hashes, run
 from c_emission_replay import FLAGS, PACKAGE, SEED_REVISION, digest, native_inputs, unpack
 
 FIXTURE = Path("tests/fixtures/native-bootstrap")
+PINNED_SEED_SHA256 = "97839379ac8fbb9f2db1b3175ce7cfb09d7ec904258d56c40f00ac64066b2d40"
+COMPILER_TESTS = {
+    b"ok span locations count scalars and preserve byte offsets",
+    b"ok spans reject invalid ranges and allow empty sources",
+    b"ok syntax stores operator order and parentheses with byte ranges",
+    b"ok parser recovery discards a failed declaration and preserves the next one",
+    b"ok SHA-256 hashes empty and split input",
+}
 
 
 def require(condition, message):
@@ -70,15 +80,15 @@ def stage_zero(out, checkout, emitted, cc, env):
     return image, {path.relative_to(checkout).as_posix(): digest(path) for path in sources + libraries}
 
 
-def build(out, label, checkout, driver, env):
-    image = checkout / "bin/zeo-dev.exe"
+def build(out, label, checkout, driver, env, image_name="zeo-dev.exe"):
+    image = checkout / "bin" / image_name
     invoke(out, label, [driver, "build", PACKAGE, *FLAGS, "--linker", "system", "--explain", "-o", image],
            cwd=checkout, env=env, timeout=1200)
     require(image.is_file(), f"{label} did not publish a compiler")
     return image
 
 
-def fixture(out, checkout, driver, env):
+def fixture(out, checkout, driver, env, ordinary_path, cc):
     package = FIXTURE / "package.toml"
     image = checkout / "bin/witness.exe"
     env = {**env, "ZEO_WITNESS_BIAS": "2"}
@@ -93,25 +103,63 @@ def fixture(out, checkout, driver, env):
     action = [package, "--locked", "--runtime-root", checkout, "-o", image, "--explain"]
     cli("fixture-check", "check", package, "--locked")
     cli("fixture-test", "test", package, "--locked")
-    first, _ = cli("fixture-clean", "build", *action)
+    _, first = cli("fixture-clean", "build", *action)
     require(b"native compile " in first, "Clean build did not compile objects")
     clean = digest(image)
-    warm, _ = cli("fixture-warm", "build", *action)
+    _, warm = cli("fixture-warm", "build", *action)
     require(b"native cache hit " in warm and b"native compile " not in warm, "Warm build missed the object cache")
     require(digest(image) == clean, "Clean and warm fixture images differ")
     stdout, _ = cli("fixture-run", "run", *action, "--", "user argument")
-    require(stdout.splitlines()[-2:] == [b"42", b"user argument"], "Unexpected run output")
+    require(stdout.splitlines() == [b"42", b"user argument"], "Unexpected run output")
+    for label, path in [
+        ("fixture-ordinary-path", ordinary_path),
+        ("fixture-long-path", (str(checkout / "unused-path") + os.pathsep) * 64 + env["PATH"]),
+    ]:
+        if label == "fixture-long-path":
+            require(len(path.encode("utf-8")) > 4096 and path.index(str(cc.parent)) > 4096,
+                    "Long PATH did not place MSVC beyond the old limit")
+        stdout, _ = invoke(out, label, [driver, "run", *action], cwd=checkout, env={**env, "PATH": path})
+        require(stdout.splitlines() == [b"42"], f"{label} failed discovery or polluted program stdout")
+    save(out / "path-lengths.json", {"ordinary_bytes": len(ordinary_path.encode("utf-8")),
+                                     "long_bytes": len(path.encode("utf-8"))})
+    negative = checkout / "negative.zeo"
+    negative.write_text("fn main() -> i32 { return -7; }\n", encoding="utf-8")
+    stdout, _ = cli("fixture-negative-exit", "run", negative, "-o", checkout / "bin/negative.exe",
+                    "--no-cache", status=2**32 - 7)
+    require(stdout == b"", "The toolchain wrote to the program's stdout")
 
-    cache = image.parent / ".zeo-cache/zeo-native-v1"
+    cache = image.parent / ".zeo-cache/zeo-native-v2"
     fixture_entries = set(cache.iterdir())
     # The caller gives this fixture its own output parent and cache.
     entry = sorted(fixture_entries)[0]
     original = entry.read_bytes()
     entry.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
-    repaired, _ = cli("fixture-cache-corruption", "build", *action)
+    _, repaired = cli("fixture-cache-corruption", "build", *action)
     require(b"native compile " in repaired and digest(image) == clean, "Corrupt cache record was not repaired")
 
     header = checkout / FIXTURE / "native/include/witness.h"
+    clean_entries = set(cache.iterdir())
+    header.write_text("#define WITNESS_OFFSET 8\n", encoding="utf-8")
+    _, edited = cli("fixture-cache-key-edit", "build", *action)
+    require(execute("fixture-cache-key-image") == [b"48"], "Edited offset did not reach the image")
+    new_entries = set(cache.iterdir()) - clean_entries
+    require(edited.count(b"native compile ") == 1 and len(new_entries) == 1, "Expected a single native cache miss")
+    key_eight = new_entries.pop()
+
+    # In a fresh cache for offset eight the old offset-two key is absent.
+    alternate = checkout / "offset-eight"
+    cli("fixture-cache-key-isolation", "build", package, "--locked", "--runtime-root", checkout,
+        "-o", alternate / "witness.exe")
+    current_keys = {p.name for p in (alternate / ".zeo-cache/zeo-native-v2").iterdir()}
+    old_records = [p for p in clean_entries if p.name not in current_keys]
+    require(len(old_records) == 1, "Unable to isolate the offset-two record")
+    intact = old_records[0].read_bytes()
+    require(intact[:64] == old_records[0].name.encode(), "Cache record omitted its key")
+    key_eight.write_bytes(intact)
+    _, repaired = cli("fixture-cache-key-mismatch", "build", *action)
+    require(repaired.count(b"native compile ") == 1 and execute("fixture-cache-key-repaired-image") == [b"48"],
+            "An intact record stored under the wrong key was reused")
+
     header.write_text("#define WITNESS_OFFSET 5\n", encoding="utf-8")
     cli("fixture-header-edit", "build", *action)
     require(execute("fixture-header-image") == [b"45"], "Native header edit did not reach the image")
@@ -130,11 +178,84 @@ def fixture(out, checkout, driver, env):
     require(b"fixture compile failure" in stdout + stderr and b"52" not in stdout.splitlines(),
             "Failed build did not report the C error or launched the stale image")
     require(published == digest(image), "Failed build changed the published image")
-    missing, _ = invoke(out, "fixture-no-toolchain", [driver, "run", *action],
-                        cwd=checkout, env={**env, "PATH": ""}, status=1)
-    require(b"52" not in missing.splitlines() and published == digest(image),
-            "A build without the C toolchain changed or ran the published image")
+    header.write_text("#define WITNESS_OFFSET 5\n", encoding="utf-8")
+    for label, missing_env in [
+        ("fixture-empty-path", {**env, "PATH": ""}),
+        ("fixture-missing-path", {key: value for key, value in env.items() if key != "PATH"}),
+        ("fixture-missing-tools", {**env, "PATH": str(checkout)}),
+    ]:
+        stdout, stderr = invoke(out, label, [driver, "run", *action], cwd=checkout, env=missing_env, status=1)
+        require(stdout == b"" and b"could not find the Windows x64 MSVC toolchain on PATH" in stderr
+                and published == digest(image), f"{label} changed or ran the image, or failed without a toolchain diagnostic")
     save(out / "fixture.sha256.json", {"clean": clean, "edited": published})
+    library_fixture(out, checkout, driver, env, cc, action, image)
+
+
+def library_fixture(out, checkout, driver, env, cc, action, image):
+    package = checkout / FIXTURE
+    dependency = package / "offset"
+    manifest = dependency / "package.toml"
+    witness = package / "src/native/witness.c"
+    with manifest.open("a", encoding="utf-8") as stream:
+        stream.write('\n[c.windows-x64]\nlink-inputs = ["offset.lib"]\n')
+    data = witness.read_bytes().replace(b"return WITNESS_OFFSET;", b"return WITNESS_OFFSET + witness_library();")
+    witness.write_bytes(b"#include <stdint.h>\nint32_t witness_library(void);\n" + data)
+    library = dependency / "offset.lib"
+
+    def make_library(value):
+        source = dependency / "library.c"
+        obj = dependency / "library.obj"
+        source.write_text(f"int witness_library(void) {{ return {value}; }}\n", encoding="utf-8")
+        invoke(out, f"library-compile-{value}", [cc, "/nologo", "/c", f"/Fo{obj}", source], cwd=dependency, env=env)
+        invoke(out, f"library-archive-{value}", [cc.with_name("lib.exe"), "/nologo", f"/OUT:{library}", obj],
+               cwd=dependency, env=env)
+
+    argv = [driver, "run", *action]
+    make_library(3)
+    old = library.read_bytes()
+    stdout, _ = invoke(out, "library-first", argv, cwd=checkout, env=env)
+    require(stdout.splitlines() == [b"55"], "Initial dependency library was not linked")
+    make_library(9)
+    stdout, _ = invoke(out, "library-edit", argv, cwd=checkout, env=env)
+    require(stdout.splitlines() == [b"61"], "Edited dependency library was not linked")
+    prior = digest(image)
+    replacement = library.with_suffix(".replacement")
+    replacement.write_bytes(old)
+    label = "library-changed-during-verification"
+    started = time.perf_counter()
+    changed = False
+    with (out / f"{label}.stdout").open("wb") as stdout, (out / f"{label}.stderr").open("wb") as stderr:
+        with subprocess.Popen(argv, cwd=checkout, env=env, stdout=stdout, stderr=stderr) as child:
+            deadline = time.monotonic() + 30
+            while child.poll() is None and time.monotonic() < deadline:
+                if any(image.parent.glob(".zeo-build-*/verify.i")):
+                    replacement.replace(library)
+                    changed = True
+                    break
+                time.sleep(0.002)
+            try:
+                child.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                raise
+    save(out / f"{label}.json", {"argv": [str(arg) for arg in argv], "cwd": str(checkout),
+                                  "exit": child.returncode, "changed_during_verification": changed,
+                                  "seconds": time.perf_counter() - started, "executable_sha256": digest(driver),
+                                  "prior_image_sha256": prior, "resulting_image_sha256": digest(image)})
+    require(changed and child.returncode == 1 and prior == digest(image) and (out / f"{label}.stdout").stat().st_size == 0
+            and b"native C inputs changed during the build" in (out / f"{label}.stderr").read_bytes(),
+            "A library edit during verification did not prevent output publication or execution")
+    stdout, _ = invoke(out, "library-restored", argv, cwd=checkout, env=env)
+    require(stdout.splitlines() == [b"55"], "The next build did not use the library's current bytes")
+
+
+def compiler_tests(out, archive_path, cache, driver, env):
+    checkout = out / "compiler-tests"
+    unpack(archive_path, checkout, cache)
+    stdout, _ = invoke(out, "stage2-compiler-tests", [driver, "test", PACKAGE, *FLAGS], cwd=checkout, env=env,
+                       timeout=1200)
+    lines = stdout.splitlines()
+    require(len(lines) == 5 and set(lines) == COMPILER_TESTS, "The rebuilt compiler did not pass all five package tests")
 
 
 def main():
@@ -146,10 +267,12 @@ def main():
     parser.add_argument("--package-cache", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
+    seed = args.seed.resolve(strict=True)
+    require(args.seed_sha256.lower() == PINNED_SEED_SHA256,
+            "The requested SHA-256 does not identify the pinned Windows x64 Rust seed")
+    require(digest(seed) == PINNED_SEED_SHA256, "Unexpected Rust seed SHA-256")
     out = args.out.resolve()
     out.mkdir(parents=True)
-    seed = args.seed.resolve(strict=True)
-    require(digest(seed) == args.seed_sha256.lower(), "Unexpected Rust seed SHA-256")
     cc_name = shutil.which("cl.exe")
     require(cc_name, "Run through mise run toolchain with Windows x64 MSVC")
     cc = Path(cc_name)
@@ -186,10 +309,23 @@ def main():
     unpack(candidate_tar, second, cache)
     stage1 = build(out, "stage0-build", first, stage0, env)
     stage2 = build(out, "stage1-build", second, stage1, env)
-    invoke(out, "stage2-check", [stage2, "check", PACKAGE, "--target", "zeo-dev", "--locked"],
-           cwd=second, env=offline, timeout=900)
-    _, c1 = emit(out, "stage1-c", first, stage1, offline)
-    altered_dir, c2 = emit(out, "stage2-c", second, stage2, offline)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        check = pool.submit(invoke, out, "stage2-check", [stage2, "check", PACKAGE, "--target", "zeo-dev", "--locked"],
+                            cwd=second, env=offline, timeout=900)
+        c1_job = pool.submit(emit, out, "stage1-c", first, stage1, offline)
+        c2_job = pool.submit(emit, out, "stage2-c", second, stage2, offline)
+        tests = pool.submit(compiler_tests, out, candidate_tar, cache, stage2, env)
+        warm_job = pool.submit(build, out, "stage0-warm", first, stage0, env, "warm.exe")
+        check.result()
+        _, c1 = c1_job.result()
+        altered_dir, c2 = c2_job.result()
+        tests.result()
+        warm = warm_job.result()
+    warm_log = (out / "stage0-warm.stderr").read_bytes()
+    object_count = sum(name.endswith(".c") for name in native)
+    cache_hits = warm_log.count(b"native cache hit ")
+    require(cache_hits == object_count and b"native compile " not in warm_log and digest(warm) == digest(stage1),
+            "Warm self-build did not reuse the complete closure or reproduce the image")
     require(original == c1 == c2, "Generated C differs across stages")
     altered = altered_dir / "zeo_entry.c"
     with altered.open("ab") as stream:
@@ -198,7 +334,7 @@ def main():
     altered.write_bytes((first / "c/zeo_entry.c").read_bytes())
     witness = out / "witness"
     unpack(candidate_tar, witness, cache)
-    fixture(out, witness, stage2, env)
+    fixture(out, witness, stage2, env, os.environ["PATH"], cc)
     locked = checkout / "compiler/.zeo-packages"
     save(out / "bootstrap.json", {
         "candidate_revision": revision,
@@ -207,6 +343,7 @@ def main():
         "uplift_archive_sha256": digest(uplift_tar),
         "seed_revision": SEED_REVISION,
         "seed_sha256": digest(seed),
+        "seed_identity": "matched pinned Windows x64 seed digest",
         "compiler_images": {p.relative_to(out).as_posix(): digest(p) for p in (generator, stage0, stage1, stage2)},
         "msvc_sha256": {n: digest(cc.with_name(n)) for n in ("cl.exe", "c1.dll", "c2.dll", "link.exe")},
         "locked_payload": {p.relative_to(locked).as_posix(): digest(p) for p in locked.rglob("*") if p.is_file()},
@@ -218,6 +355,8 @@ def main():
             for p in sorted((checkout / folder).rglob("*")) if p.is_file()
         },
         "generated_c": original,
+        "compiler_tests": len(COMPILER_TESTS),
+        "warm_self_build": {"cache_hits": cache_hits, "image_sha256": digest(warm)},
         "mismatch_rejected": True,
     })
     print(f"Qualified {len(original)} generated C artifacts. See {out / 'bootstrap.json'}.")

@@ -2,6 +2,7 @@ use core;
 use core.fmt as formatting;
 use core.string_builder as strings;
 use resolver;
+use std.console_native;
 use std.file;
 use std.process;
 use std.random;
@@ -128,9 +129,48 @@ fn native_wait(command: &process.Command) -> Result<i32, NativeError> {
     const child = try command.spawn(process.ChildStdio {
         stdin: process.Stdio.Inherit, stdout: process.Stdio.Inherit, stderr: process.Stdio.Inherit,
     }).map_err(native_process_error);
+    return native_child_status(move child);
+}
+
+fn native_tool_wait(command: &process.Command) -> Result<i32, NativeError> {
+    var child = try command.spawn(process.ChildStdio {
+        stdin: process.Stdio.Null, stdout: process.Stdio.Piped, stderr: process.Stdio.Inherit,
+    }).map_err(native_process_error);
+    match native_tool_output(&mut child) {
+        Result.Err(problem) => {
+            _ = process.Child.close(move child);
+            return Result.Err(problem);
+        },
+        Result.Ok => {},
+    }
+    return native_child_status(move child);
+}
+
+fn native_tool_output(child: &mut process.Child) -> Result<void, NativeError> {
+    var pipe = match child.take_stdout() {
+        Option.Some(value) => move value,
+        Option.None => return Result.Err(NativeError.Process),
+    };
+    defer { _ = process.ChildReader.close(move pipe); }
+    var bytes: [u8; 4096] = [0; 4096];
+    while true {
+        const chunk = try pipe.read_some(core.mem.slice_mut_from_array(&mut bytes)).map_err(native_process_error);
+        if chunk.eof {
+            return Result.Ok();
+        }
+        const outcome = console_native.write(core.mem.subslice(core.mem.slice_from_array(&bytes), 0, chunk.count), 2);
+        if outcome.code != 0 || outcome.written != chunk.count {
+            return Result.Err(NativeError.Process);
+        }
+    }
+    return Result.Ok();
+}
+
+fn native_child_status(child: process.Child) -> Result<i32, NativeError> {
     const status = try process.Child.close(move child).map_err(native_process_error);
     return Result.Ok(match status {
-        process.ExitStatus.Exited(code) => if code >= 0 && code <= 2147483647 { core.num.assert_exact(i32, code) } else { 1 },
+        // Windows reports the exit code as a DWORD.
+        process.ExitStatus.Exited(code) => core.num.truncate(i32, code),
         process.ExitStatus.Signalled(_) => 1,
     });
 }
@@ -162,7 +202,9 @@ fn native_link(
     heap: &HeapAllocator, request: BuildRequest, stage: Text, runtime: Text,
     inputs: Option<&resolver.NativeInputs>, output: Text, parent: Text,
 ) -> Result<void, NativeError> {
-    var environment = try native_buffer(heap);
+    // A Windows environment value can occupy up to 32,767 UTF-16 units.
+    // Reserve enough space for its UTF-8 representation.
+    var environment = try core.mem.allocate_heap(heap, 3 * 32767, 0).map_err(native_alloc);
     defer core.mem.release(move environment);
     try native_clean_environment(&mut environment, "CL");
     try native_clean_environment(&mut environment, "_CL_");
@@ -181,7 +223,10 @@ fn native_link(
     defer strings.release(move scratch);
     var bin_path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move bin_path);
-    const env = try process.environment("PATH", &mut environment).map_err(native_process_error);
+    const env = match process.environment("PATH", &mut environment) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(NativeError.Toolchain),
+    };
     const search = match env {
         Option.Some(value) => value,
         Option.None => return Result.Err(NativeError.Toolchain),
@@ -203,7 +248,7 @@ fn native_link(
     var identity = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move identity);
     if request.cache {
-        const cache = try native_join::<comptime 2>(&mut cache_path, [parent, ".zeo-cache/zeo-native-v1"]);
+        const cache = try native_join::<comptime 2>(&mut cache_path, [parent, ".zeo-cache/zeo-native-v2"]);
         try file.create_directory_all(cache).map_err(native_file_error);
         try native_cache_identity(heap, bin, request, &mut scratch, &mut identity);
     }
@@ -219,19 +264,27 @@ fn native_link(
         },
     };
     try native_units(heap, build, &mut link, NativePass.Compile);
-    if try native_wait(&link) != 0 {
+    try native_libraries(heap, build, &mut link, NativePass.Compile);
+    if try native_tool_wait(&link) != 0 {
         return Result.Err(NativeError.Link);
     }
     try native_units(heap, build, &mut link, NativePass.Verify);
     const image = try native_join::<comptime 2>(&mut scratch, [stage, "/image.exe"]);
-    if request.mode == BuildMode.Build {
-        return file.rename(image, output).map_err(native_file_error);
-    }
     var staging_data = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move staging_data);
-    const staging = try native_join::<comptime 2>(&mut staging_data, [stage, "/publish.exe"]);
-    try native_copy_image(heap, image, staging);
-    return file.rename(staging, output).map_err(native_file_error);
+    const publication = if request.mode == BuildMode.Build {
+        image
+    } else {
+        try native_stage_image(heap, stage, image, &mut staging_data)
+    };
+    try native_libraries(heap, build, &mut link, NativePass.Verify);
+    return file.rename(publication, output).map_err(native_file_error);
+}
+
+fn native_stage_image<'a>(heap: &HeapAllocator, stage: Text, image: Text, scratch: &'a mut strings.StringBuilder) -> Result<Text<'a>, NativeError> {
+    const path = try native_join::<comptime 2>(scratch, [stage, "/publish.exe"]);
+    try native_copy_file(heap, image, path);
+    return Result.Ok(path);
 }
 
 fn native_msvc(search: Text, scratch: &mut strings.StringBuilder, bin: &mut strings.StringBuilder) -> Result<void, NativeError> {
@@ -289,9 +342,48 @@ fn native_link_inputs(
         if kind == resolver.NativeKind.Source {
             try native_unit(heap, build, assets.path(index), next, &mut *link, pass);
             next += 1;
-        } else if kind == resolver.NativeKind.Library && pass == NativePass.Compile {
-            try link.arg(assets.path(index)).map_err(native_process_error);
         }
+    }
+    return Result.Ok();
+}
+
+fn native_libraries(heap: &HeapAllocator, build: NativeBuild, link: &mut process.Command, pass: NativePass) -> Result<void, NativeError> {
+    const assets = match build.inputs {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(),
+    };
+    var name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move name);
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    var bytes = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
+    defer core.mem.release(move bytes);
+    for index in 0..assets.count() {
+        if assets.kind(index) != resolver.NativeKind.Library {
+            continue;
+        }
+        const original = assets.path(index);
+        const suffix = try native_join::<comptime 2>(&mut scratch, ["-", native_basename(original)]);
+        const library = try native_index(&mut name, "library-", index, suffix);
+        const snapshot = try native_join::<comptime 3>(&mut scratch, [build.stage, "/", library]);
+        if pass == NativePass.Compile {
+            try native_copy_file(heap, original, snapshot);
+            try link.arg(library).map_err(native_process_error);
+        } else {
+            try native_verify_library(original, snapshot, &mut bytes);
+        }
+    }
+    return Result.Ok();
+}
+
+fn native_verify_library(original: Text, snapshot: Text, bytes: &mut Buffer) -> Result<void, NativeError> {
+    const expected = try native_digest(snapshot, &mut *bytes);
+    const observed = match native_digest(original, bytes) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(NativeError.ChangedInputs),
+    };
+    if !equals(try native_digest_text(&expected), try native_digest_text(&observed)) {
+        return Result.Err(NativeError.ChangedInputs);
     }
     return Result.Ok();
 }
@@ -351,13 +443,16 @@ fn native_object(
     const absolute = try native_join::<comptime 3>(&mut object_path, [build.stage, "/", object]);
     var cache_path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move cache_path);
+    const key_data = if build.request.cache {
+        const inputs = try native_join::<comptime 3>(&mut scratch, [build.cache.identity, digest, preprocessed]);
+        resolver.native_text_digest(inputs)
+    } else { [0; 64] };
+    const key = try native_digest_text(&key_data);
     const record = if build.request.cache {
-        const key = try native_join::<comptime 3>(&mut scratch, [build.cache.identity, digest, preprocessed]);
-        const sum = resolver.native_text_digest(key);
-        try native_join::<comptime 3>(&mut cache_path, [build.cache.directory, "/", try native_digest_text(&sum)])
+        try native_join::<comptime 3>(&mut cache_path, [build.cache.directory, "/", key])
     } else { "" };
     if build.request.cache && native_exists(record) {
-        match native_read_record(record, absolute, &mut *bytes) {
+        match native_read_record(record, key, absolute, &mut *bytes) {
             Result.Ok(hit) => {
                 if hit {
                     native_cache_report(build.cache, true, source);
@@ -375,12 +470,12 @@ fn native_object(
     // The preprocessor output becomes the precise source consumed by the compiler.
     try compile.arg(try native_join::<comptime 2>(&mut scratch, ["/Fo", object])).map_err(native_process_error);
     try compile.arg(try native_join::<comptime 2>(&mut scratch, ["/Tc", preprocessed])).map_err(native_process_error);
-    if try native_wait(&compile) != 0 {
+    if try native_tool_wait(&compile) != 0 {
         return Result.Err(NativeError.Compile);
     }
     if build.request.cache {
         const staging = try native_join::<comptime 2>(&mut scratch, [build.stage, "/cache-record"]);
-        _ = native_write_record(record, absolute, staging, bytes);
+        _ = native_write_record(record, key, absolute, staging, bytes);
     }
     return Result.Ok();
 }
@@ -410,7 +505,7 @@ fn native_preprocess(heap: &HeapAllocator, build: NativeBuild, source: Text, pre
         Option.None => {},
     }
     try command.arg(try native_join::<comptime 2>(&mut scratch, ["/Tc", source])).map_err(native_process_error);
-    if try native_wait(&command) != 0 {
+    if try native_tool_wait(&command) != 0 {
         return Result.Err(NativeError.Preprocess);
     }
     return Result.Ok();
