@@ -157,7 +157,7 @@ class DifferentialTests(unittest.TestCase):
                          differential.Step("emit", "valid", ("emit-c", "package.toml"), artifact="c"),
                          differential.Step("last", "other", ("check", "package.toml"))]
 
-                def invoke(command, cwd, receipt, timeout):
+                def invoke(command, cwd, receipt, timeout, *, env=None):
                     receipt.mkdir(parents=True)
                     output = lane / "outputs"
                     if receipt.name == "emit":

@@ -918,11 +918,74 @@ emitted the compiler at `12bc5231105aca6abb0a0d64b1f502c172a16428`.
 The compiler and runtime inputs are identical at snapshot source revision
 `d8a701a0f25a586dbf7062ea23699bb7a64fb6ac`. Use each artifact's `h0/bundle`
 and the checked `h0/manifest.sha256` to assemble the corresponding snapshot.
-To qualify a snapshot on the matrix, transfer only its archive and trusted
-digests to the matching host, use the offline Stage 0 and Stage 1 commands,
-and retain both evidence directories. The earlier host I/O run qualifies the
-original C and libuv inputs. The versioned archives have their own source
-install and fixed-point release gates.
+The earlier host I/O run qualifies the original C and libuv inputs. The
+versioned archives have their own source install and fixed-point release gates.
+
+### Qualify offline Stage 0 and Stage 1
+
+Dispatch `native-ci.yml` from the `bootstrap-snapshot/zeo-576` branch to run the
+[C snapshot workflow](../.github/workflows/bootstrap-snapshot.yml) on Windows
+x64 and Arm64, Linux x64 and Arm64, and macOS Arm64.
+
+```sh
+gh workflow run native-ci.yml --ref bootstrap-snapshot/zeo-576
+```
+
+The preparation job downloads the earlier host I/O artifacts and the pinned
+Std/Core release payloads. It verifies the published package archive digests
+before extraction and reproduces each snapshot against both digests in the
+[index](bootstrap-snapshot-v1.json). It uploads the snapshot archives and a
+small replay kit with the verifier, index and shared corpus fixtures. Each
+native job starts on a fresh runner with the replay kit and archives. Linux
+runs the replay in a network namespace and macOS uses a process sandbox that
+denies networking. The Windows replay uses the native MSVC and SDK tools with
+the same restricted subprocess environment and local inputs. It can also be
+run on a disconnected Windows machine.
+
+To repeat preparation locally, place the downloaded artifacts under `BUNDLES`
+as `bootstrap-host-io-HOST/h0/bundle`. Run from a checkout with the indexed
+source revisions in its Git history. Omit `--package-cache` to download the
+published payloads during preparation. Supply `--package-cache CACHE` to reuse
+a hydrated cache that the packer will verify against the published lock.
+
+```sh
+python -E -B scripts/qualify-bootstrap-snapshot.py prepare --bundles BUNDLES --out target/prepared
+```
+
+Transfer the matching archive and the replay kit to the consumer. Run from
+the kit or the project root with the system C toolchain, Python, CMake and
+Ninja available. On Windows use the native MSVC developer shell or prefix the
+command with `mise run toolchain --` when developing from the checkout. Use a
+new short output path for each run.
+
+```sh
+python -E -B scripts/qualify-bootstrap-snapshot.py replay --archive ARCHIVE.tar --out replay
+```
+
+The replay checks the archive digest before unpacking and verifies the manifest
+and every required file before running an archived script. A missing header,
+native source or locked package file is reported by its relative path. Both
+builds use private outputs and the package cache inside the snapshot. The
+runner checks that Rust, Cargo, existing Zeo and Lean tools are absent from
+the executable search path. It records commands, tool and SDK versions, hashes
+for both compiler executables, and hashes for all Stage 1 C files. CI retains
+the executables, Stage 1 C files, and receipts in
+`bootstrap-qualification-HOST`.
+
+Stage 1 runs the [shared compiler corpus](../benchmarks/compiler-differential.md)
+with the development driver's output-directory syntax and explicit snapshot
+runtime path. The prerequisite probe uses the snapshot's source-only Std
+projection. Qualification requires the valid check and C emission, the
+invalid fixture's structured rejection, and compilation and execution of the
+valid fixture's emitted C with the host C compiler and archived support
+headers. `evidence/corpus.json` records all observed exits and oracle failures.
+The development driver's unsupported test listing and proof export, diagnostic
+and lowering differences, and its Windows x64 native link interface affect
+full CLI parity. The source-only Std projection also leaves the direct driver
+link without libuv link inputs for the probe's native tests. The CMake snapshot
+recipe builds and links libuv for both compiler stages. The corpus records
+these parity failures separately from failed qualification witnesses or
+missing bootstrap inputs. Stage 2 remains a separate release gate.
 
 ## Release gates and trust
 

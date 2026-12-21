@@ -14,8 +14,18 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/bootstrap-host-io/')
     uses: ./.github/workflows/bootstrap-host-io.yml
 
+  bootstrap-snapshot:
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/bootstrap-snapshot/')
+    uses: ./.github/workflows/bootstrap-snapshot.yml
+    permissions:
+      actions: read
+      contents: read
+
   native:
-    if: github.event_name != 'workflow_dispatch' || !startsWith(github.ref, 'refs/heads/bootstrap-host-io/')
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      (!startsWith(github.ref, 'refs/heads/bootstrap-host-io/') &&
+       !startsWith(github.ref, 'refs/heads/bootstrap-snapshot/'))
     name: Native tests (${{ matrix.host }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45

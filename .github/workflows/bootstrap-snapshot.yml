@@ -1,0 +1,145 @@
+name: Offline C snapshot bootstrap
+
+on:
+  workflow_call:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.14'
+
+      - name: Read the indexed host I/O run
+        id: index
+        run: |
+          python -I -B - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import os
+          from pathlib import Path
+          import re
+
+          url = json.loads(Path("docs/bootstrap-snapshot-v1.json").read_bytes())["host_io_run"]
+          prefix = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/"
+          if not url.startswith(prefix) or not re.fullmatch(r"[0-9]+", url[len(prefix):]):
+              raise SystemExit(f"Expected a same-repository run: {url}")
+          print(f"run-id={url[len(prefix):]}")
+          PY
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.index.outputs.run-id }}
+          pattern: bootstrap-host-io-*
+          path: target/host-io
+
+      - name: Reproduce the indexed archives
+        run: python -E -B scripts/qualify-bootstrap-snapshot.py prepare --bundles target/host-io --out target/prepared
+
+      - name: Export the verifier and shared fixtures
+        run: |
+          mkdir -p target/replay-kit
+          git archive HEAD \
+            docs/bootstrap-snapshot-v1.json \
+            scripts/qualify-bootstrap-snapshot.py scripts/bootstrap-snapshot.py scripts/bootstrap-host-io.py \
+            scripts/compiler_prerequisite_workload.py scripts/setup-msvc.ps1 scripts/with-msvc.ps1 \
+            benchmarks/compiler_differential.py benchmarks/report_paths.py benchmarks/run.py \
+            tests/fixtures/test_layout tests/fixtures/compiler-prerequisites examples/verified-parity \
+            | tar -xf - -C target/replay-kit
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        with:
+          name: indexed-bootstrap-snapshots
+          path: target/prepared/archives/*.tar
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        with:
+          name: bootstrap-replay-kit
+          path: target/replay-kit/
+          if-no-files-found: error
+
+  replay:
+    name: C snapshot (${{ matrix.host }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: windows-x64
+            runner: windows-latest
+            arch: x64
+          - host: windows-arm64
+            runner: windows-11-arm
+            arch: arm64
+          - host: linux-x64
+            runner: ubuntu-24.04
+            arch: x64
+          - host: linux-arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
+          - host: macos-arm64
+            runner: macos-15
+            arch: arm64
+    steps:
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.14'
+          architecture: ${{ matrix.arch }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: indexed-bootstrap-snapshots
+          path: ${{ runner.temp }}/archives
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bootstrap-replay-kit
+          path: ${{ runner.temp }}/replay-kit
+
+      - name: Verify and replay the locked source bootstrap
+        shell: bash
+        env:
+          BOOTSTRAP_HOST: ${{ matrix.host }}
+        run: |
+          temp=$RUNNER_TEMP
+          if [[ "$RUNNER_OS" == Windows ]]; then temp=$(cygpath -u "$temp"); fi
+          cd "$temp"
+          shopt -s nullglob
+          archives=(archives/zeo-bootstrap-v1-"$BOOTSTRAP_HOST"-*.tar)
+          test "${#archives[@]}" -eq 1
+          args=(python -E -B replay-kit/scripts/qualify-bootstrap-snapshot.py replay --archive "${archives[0]}" --out zb)
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            pwsh -NoProfile -ExecutionPolicy Bypass -File replay-kit/scripts/with-msvc.ps1 "${args[@]}"
+          elif [[ "$RUNNER_OS" == Linux ]]; then
+            sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env "PATH=$PATH" "${args[@]}"
+          else
+            sandbox-exec -p '(version 1) (allow default) (deny network*)' "${args[@]}"
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always()
+        with:
+          name: bootstrap-qualification-${{ matrix.host }}
+          path: |
+            ${{ runner.temp }}/zb/evidence/
+            ${{ runner.temp }}/zb/stage0/evidence/
+            ${{ runner.temp }}/zb/stage0/build/bin/
+            ${{ runner.temp }}/zb/stage1/evidence/
+            ${{ runner.temp }}/zb/stage1/build/bin/
+            ${{ runner.temp }}/zb/stage1/generated-c/
+            ${{ runner.temp }}/zb/corpus/evidence/
+          if-no-files-found: warn

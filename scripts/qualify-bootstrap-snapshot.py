@@ -1,0 +1,229 @@
+"""Prepare indexed Zeo C snapshots and replay Stage 0 and Stage 1."""
+
+import argparse
+from hashlib import file_digest
+from importlib import import_module
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import sys
+import tarfile
+from urllib.request import urlopen
+
+from compiler_prerequisite_workload import Evidence, digest, require
+
+
+snapshot = import_module("bootstrap-snapshot")
+io = snapshot.io
+ROOT = Path(__file__).resolve().parents[1]
+INDEX = ROOT / "docs/bootstrap-snapshot-v1.json"
+
+
+def read_index():
+    index = json.loads(INDEX.read_bytes())
+    require(index["format"] == 1 and set(index["hosts"]) == set(snapshot.HOSTS), "Unexpected snapshot index")
+    return index
+
+
+def archive_name(index, host):
+    return f"zeo-bootstrap-v1-{host}-{index['source_revision'][:12]}.tar"
+
+
+def unpack_verified(archive, checksum, destination):
+    with archive.open("rb") as stream:
+        require(file_digest(stream, "sha256").hexdigest() == checksum, f"Archive SHA-256 mismatch: {archive.name}")
+        stream.seek(0)
+        destination.mkdir(parents=True)
+        with tarfile.open(fileobj=stream) as tar:
+            tar.extractall(destination, filter="data")
+
+
+def hydrate(cache):
+    published = import_module("verify-compiler-prerequisites")
+    for name, version, checksum in published.ARCHIVES:
+        filename = f"{name}-{version}.tar.gz"
+        url = f"{published.STDLIB}/releases/download/{name}-v{version}/{filename}"
+        archive = cache.parent / filename
+        with urlopen(url, timeout=120) as response, archive.open("xb") as stream:
+            stream.write(response.read(64 * 1024 * 1024 + 1))
+        unpack_verified(archive, checksum, cache / "zeo" / name / version)
+
+
+def prepare(args, index, out):
+    cache = args.package_cache.resolve(strict=True) if args.package_cache else out / "packages"
+    if not args.package_cache:
+        hydrate(cache)
+    archives = out / "archives"
+    archives.mkdir()
+    for host, entry in index["hosts"].items():
+        bundle = args.bundles / f"bootstrap-host-io-{host}" / "h0/bundle"
+        packed = out / host
+        packed.mkdir()
+        snapshot.pack(argparse.Namespace(bundle=bundle, bundle_sha256=entry["host_io_manifest_sha256"],
+                                        revision=index["source_revision"], package_cache=cache,
+                                        regenerate_with=None), packed)
+        archive = packed / archive_name(index, host)
+        require(digest(archive) == entry["archive_sha256"], f"Indexed archive mismatch: {host}")
+        require(digest(packed / "snapshot/snapshot.json") == entry["manifest_sha256"],
+                f"Indexed manifest mismatch: {host}")
+        shutil.copyfile(archive, archives / archive.name)
+
+
+def offline_tools(out, evidence):
+    cc = io.tool("cl.exe" if os.name == "nt" else os.environ.get("CC", "cc"))
+    cmake, ninja = io.tool("cmake"), io.tool("ninja")
+    env = io.offline_environment(cc, out)
+    # The archived runner resolves these build utilities before narrowing PATH for its children.
+    directories = [str(cmake.parent), str(ninja.parent), *env["PATH"].split(os.pathsep)]
+    env["PATH"] = os.pathsep.join(dict.fromkeys(directories))
+    if os.name != "nt":
+        env["CC"] = str(cc)
+    for name in ("rustc", "cargo", "zeo", "zeo-dev", "lean", "lake", "elan"):
+        require(not shutil.which(name + io.EXE, path=env["PATH"]), f"Fallback tool on offline PATH: {name}")
+    evidence.record("environment", env)
+    evidence.record("python", {"executable": sys.executable, "version": sys.version})
+    if os.name == "nt":
+        evidence.run("linker", cc.parent / "link.exe", "/?", cwd=out, env=env, codes=(0, 1100))
+    elif platform.system() == "Darwin":
+        evidence.run("linker", "/usr/bin/ld", "-v", cwd=out, env=env, codes=(0, 1))
+        evidence.run("sdk", "/usr/bin/xcrun", "--show-sdk-version", cwd=out, env=env)
+    else:
+        linker = evidence.run("linker-path", cc, "-print-prog-name=ld", cwd=out, env=env).stdout.decode().strip()
+        path = shutil.which(linker, path=env["PATH"])
+        require(path, f"Required linker unavailable: {linker}")
+        evidence.run("linker", path, "--version", cwd=out, env=env)
+        evidence.run("sdk", "/usr/bin/getconf", "GNU_LIBC_VERSION", cwd=out, env=env)
+    return env
+
+
+def project_probe(fixture, std):
+    manifest = fixture / "package.toml"
+    manifest.write_bytes(snapshot.replace_once(manifest.read_bytes().replace(b"\r\n", b"\n"),
+                                             b'std = { registry = "zeo",', b'std = { registry = "bootstrap",'))
+    lock = fixture / "package.lock"
+    data = lock.read_bytes().replace(b"\r\n", b"\n")
+    require(data.count(std["published_id"].encode()) == 2, "Unexpected probe Std lock references")
+    lock.write_bytes(snapshot.replace_once(data.replace(std["published_id"].encode(), std["id"].encode()),
+                                           f'source = "registry:zeo"\ncontent-hash = "{std["published_content_hash"]}"'.encode(),
+                                           f'source = "registry:bootstrap"\ncontent-hash = "{std["content_hash"]}"'.encode()))
+
+
+def development_args(args, output, runtime):
+    command = args[0]
+    if command in ("build", "emit-c"):
+        cache = args.index("--cache-dir")
+        del args[cache:cache + 2]
+    if command == "emit-c":
+        # The development driver writes separate C units to a positional directory.
+        del args[2:4]
+        flags = []
+        for name in ("--profile", "--runtime-checks", "--float-mode"):
+            if name in args:
+                position = args.index(name)
+                flags.extend(args[position:position + 2])
+                del args[position:position + 2]
+        args[2:2] = [str(output), *flags]
+    if command in ("build", "test"):
+        position = next((i for i, arg in enumerate(args) if arg.startswith("--diagnostic-format=")), len(args))
+        args[position:position] = ["--runtime-root", str(runtime), "--no-cache"]
+    return args
+
+
+def run_emitted_program(root, generated, out, env, evidence):
+    hashes = snapshot.emitted_files(generated)
+    units = [generated / name for name in hashes if name.endswith(".c")]
+    includes = (root / "source/compiler/src/native", root / "source/src/codegen/runtime")
+    work = out / "native-witness"
+    work.mkdir()
+    binary = work / ("app" + io.EXE)
+    if os.name == "nt":
+        cc = shutil.which("cl.exe", path=env["PATH"])
+        flags = ["/nologo", "/std:c17", "/utf-8", "/fp:strict", "/MT", f"/Fe{binary}",
+                 *(f"/I{directory}" for directory in includes)]
+    else:
+        cc = env["CC"]
+        flags = ["-std=c17", "-ffp-contract=off", "-frounding-math", "-fexcess-precision=standard",
+                 "-o", binary, *(f"-I{directory}" for directory in includes)]
+    evidence.run("compile-emitted", cc, *flags, *units, cwd=work, env=env)
+    result = evidence.run("run-emitted", binary, cwd=work, env=env)
+    require(result.stdout == result.stderr == b"", "Unexpected output from emitted corpus executable")
+    evidence.record("emitted-program", {"c": hashes, "sha256": digest(binary)})
+
+
+def verify_corpus(compiler, root, record, out, env, evidence):
+    sys.path.insert(0, str(ROOT / "benchmarks"))
+    corpus = import_module("compiler_differential")
+    fixtures = out / "fixtures"
+    corpus.prepare_fixtures(fixtures)
+    project_probe(fixtures / "probe", record["dependencies"]["packages"]["zeo-std"])
+    inputs = {path.name: corpus.inventory(path) for path in sorted(fixtures.iterdir())}
+    lane = out / "corpus"
+    results, failures, _ = corpus.run_corpus(
+        compiler, lane, fixtures, inputs, root / "packages", 180, env=env,
+        adapt_args=lambda args, output: development_args(args, output, root / "source"),
+    )
+    witnesses = {"valid-check", "valid-emit", "invalid-check", "invalid-emit-c"}
+    failed_names = {failure.split(":", 1)[0] for failure in failures}
+    unavailable = {name for name, result in results.items() if result.exit is None}
+    blockers = sorted(unavailable | (witnesses & failed_names) | (witnesses - results.keys()))
+    parity = [failure for failure in failures if failure.split(":", 1)[0] in results.keys() - set(blockers)]
+    integrity = [failure for failure in failures if failure.split(":", 1)[0] not in results]
+    evidence.record("corpus", {"compiler_sha256": digest(compiler), "fixture_inputs": inputs,
+                               "observed": {name: result.exit for name, result in results.items()},
+                               "required_bootstrap_witnesses": sorted(witnesses), "bootstrap_blockers": blockers,
+                               "parity_failures": parity, "integrity_failures": integrity})
+    require(not blockers and not integrity, f"Bootstrap corpus requirements failed. See {evidence.directory}")
+    run_emitted_program(root, lane / "outputs/valid-emit", out, env, evidence)
+    print(f"Shared corpus: {len(results)} observations, {len(parity)} parity failures")
+
+
+def replay(args, index, out):
+    host = io.host()
+    entry = index["hosts"][host]
+    archive = args.archive.resolve(strict=True)
+    evidence = Evidence(out / "evidence")
+    evidence.record("archive", {"host": host, "machine": platform.machine(), "os_release": platform.release(),
+                                "index_sha256": digest(INDEX), "source_revision": index["source_revision"],
+                                "path": str(archive), **entry})
+    root = out / "snapshot"
+    unpack_verified(archive, entry["archive_sha256"], root)
+    record = snapshot.verified(root, entry["manifest_sha256"])
+    require((record["host"], record["source_revision"]) == (host, index["source_revision"]),
+            "Snapshot host or revision does not match the index")
+    env = offline_tools(out, evidence)
+    tool = (sys.executable, "-E", "-B", root / "scripts/bootstrap-snapshot.py", "build", "--snapshot", root,
+            "--manifest-sha256", entry["manifest_sha256"], "--jobs", str(args.jobs))
+    binary = Path("build/bin") / ("zeo-dev" + io.EXE)
+    stage0, stage1 = out / "stage0", out / "stage1"
+    evidence.run("stage0", *tool, "--out", stage0, cwd=out, env=env, timeout=1800)
+    evidence.run("stage1", *tool, "--out", stage1, "--stage0", stage0 / binary, cwd=out, env=env, timeout=1800)
+    emitted = snapshot.emitted_files(stage1 / "generated-c")
+    evidence.record("stages", {"stage0": digest(stage0 / binary), "stage1": digest(stage1 / binary),
+                               "stage1_c": emitted, "matches_snapshot_c": emitted == snapshot.emitted_files(root / "c")})
+    verify_corpus(stage1 / binary, root, record, out, env, evidence)
+    snapshot.verified(root, entry["manifest_sha256"])
+    evidence.record("qualified", {"host": host, "source_revision": record["source_revision"]})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="mode", required=True)
+    preparation = commands.add_parser("prepare")
+    preparation.add_argument("--bundles", type=Path, required=True)
+    preparation.add_argument("--package-cache", type=Path)
+    qualification = commands.add_parser("replay")
+    qualification.add_argument("--archive", type=Path, required=True)
+    qualification.add_argument("--jobs", type=int, default=4)
+    for command in (preparation, qualification):
+        command.add_argument("--out", type=Path, required=True, help="new directory for outputs and evidence")
+    args = parser.parse_args()
+    index = read_index()
+    out = args.out.resolve()
+    out.mkdir(parents=True)
+    (prepare if args.mode == "prepare" else replay)(args, index, out)
+
+
+if __name__ == "__main__":
+    main()

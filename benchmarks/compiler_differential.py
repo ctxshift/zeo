@@ -321,10 +321,9 @@ def corpus():
     yield Step("probe-build", "probe", ("build", MANIFEST, "--target", "probe", *LOCKED, "--profile", "iteration", *NATIVE), artifact="native")
 
 
-def program(binary, cwd, receipt, timeout, paths, name, probe=False, trap=False, profile="", folded=42):
+def program(binary, cwd, receipt, timeout, paths, name, probe=False, trap=False, profile="", folded=42, env=None):
     cwd.mkdir(parents=True)
     args = ()
-    env = None
     if probe:
         sources = cwd / "source files"
         sources.mkdir()
@@ -333,7 +332,7 @@ def program(binary, cwd, receipt, timeout, paths, name, probe=False, trap=False,
         if source is not None:
             (sources / "module.zeo").write_bytes(source)
         args = ("missing assembler" if name == "missing-assembler" else "compile module",)
-        env = dict(os.environ, ZEO_PROBE_PROFILE="checked")
+        env = dict(os.environ if env is None else env, ZEO_PROBE_PROFILE="checked")
         env.pop("ZEO_PROBE_MISSING", None)
     inputs = inventory(cwd)
     result, stdout, stderr = capture((binary, *args), cwd, receipt, timeout, env=env)
@@ -359,7 +358,7 @@ def program(binary, cwd, receipt, timeout, paths, name, probe=False, trap=False,
     return value, expected and (not probe or inventory(cwd, exclude="output") == inputs)
 
 
-def run_corpus(compiler, directory, fixtures, inputs, packages, timeout):
+def run_corpus(compiler, directory, fixtures, inputs, packages, timeout, *, env=None, adapt_args=None):
     directory.mkdir()
     dependency_input = inventory(packages)
     shutil.copytree(packages, directory / "packages", symlinks=True)
@@ -399,8 +398,10 @@ def run_corpus(compiler, directory, fixtures, inputs, packages, timeout):
             destination = {"c": "unit.c", "native": EXE, "proof": "proof"}[step.artifact]
             position = len(args) if step.artifact == "proof" else 2
             args[position:position] = ("-o", f"../outputs/{step.name}/{destination}")
+        if adapt_args is not None:
+            args = adapt_args(args, output)
         receipt = directory / "evidence" / step.name
-        result, stdout, stderr = capture((compiler, *args), workspace, receipt, timeout)
+        result, stdout, stderr = capture((compiler, *args), workspace, receipt, timeout, env=env)
         files = inventory(output)
         publications[output] = inventory(output, directories=True)
         if is_test:
@@ -455,7 +456,7 @@ def run_corpus(compiler, directory, fixtures, inputs, packages, timeout):
             runtime = directory / "runtime-cases" / name
             value, expected = program(output / EXE, runtime, directory / "evidence" / name, timeout,
                                       paths, name=case, probe=probe, trap=step.fixture == "runtime",
-                                      profile=step.name.removeprefix("trap-"))
+                                      profile=step.name.removeprefix("trap-"), env=env)
             results[name] = value
             artifact_kinds[name] = None
             expected_children[runtime.parent].add(name)
