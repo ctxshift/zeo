@@ -1,0 +1,418 @@
+use core;
+use core.vector as vectors;
+use parser;
+
+fn checked_type_at(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    cx: Lowering,
+    kind: RowKind,
+    state: &State,
+) -> Result<usize, Problem> {
+    return match checked_row(state, cx.rows, node, kind) {
+        Option.Some(row) => Result.Ok(row.ty),
+        Option.None => Result.Err(at_node(s, tree, node, ProblemKind.LoweringInvariant)),
+    };
+}
+
+fn checked_parameters(state: &State, cx: Lowering, node: usize) -> usize {
+    match checked_row(state, cx.rows, node, RowKind.Signature) {
+        Option.Some(signature) => {
+            return match state.shape(signature.ty) {
+                Shape.Function(parameters, _) => parameters,
+                _ => END,
+            };
+        },
+        Option.None => return END,
+    }
+}
+
+fn lower_value_bindings(
+    s: Text,
+    tree: &parser.Tree,
+    function: usize,
+    state: &mut State,
+) -> Result<CheckedSequence, Problem> {
+    const parameters = child_kind(s, tree, function, parser.Kind.Generics);
+    var sequence = checked_empty();
+    if parameters == function {
+        return Result.Ok(sequence);
+    }
+    var previous = parameters;
+    while true {
+        // The seed installs these immutable locals in reverse name order.
+        var selected = parameters;
+        var item = first_child(s, tree, parameters);
+        while item != parameters {
+            if node_kind(s, tree, item) == parser.Kind.ValueParameter {
+                const name = core.text.bytes(node_text(s, tree, name_node(s, tree, item)));
+                if (previous == parameters || core.bytes.compare(name, core.text.bytes(node_text(s, tree, name_node(s, tree, previous)))) < 0) && (selected == parameters || core.bytes.compare(name, core.text.bytes(node_text(s, tree, name_node(s, tree, selected)))) > 0) {
+                    selected = item;
+                }
+            }
+            item = next_child(s, tree, parameters, item);
+        }
+        if selected == parameters {
+            break;
+        }
+        const binding = name_node(s, tree, selected);
+        const span = tree.node(binding).span;
+        const folded = match value_argument(&*state, selected) {
+            Option.Some(value) => value,
+            Option.None => return Result.Err(at_node(s, tree, selected, ProblemKind.LoweringInvariant)),
+        };
+        const operation = try lower_folded_constant(s, tree, binding, folded, state);
+        const value = try checked_add(state, operation, folded.ty, span, Option.None());
+        const local = try checked_add(
+            state,
+            CheckedOperation.Declare(binding, Option.Some(value)),
+            folded.ty,
+            span,
+            Option.None(),
+        );
+        sequence = checked_append(state, sequence, local);
+        previous = selected;
+    }
+    return Result.Ok(sequence);
+}
+
+fn lower_call(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    ty: usize,
+    cx: Lowering,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const written = first_child(s, tree, node);
+    const head = ungroup(s, tree, written);
+    const first = next_child(s, tree, node, written);
+    const span = tree.node(node).span;
+    match checked_row(&*state, cx.rows, node, RowKind.MapError) {
+        Option.Some(mapping) => {
+            const value = try lower_expression(s, tree, first_child(s, tree, head), cx, state);
+            return checked_add(
+                state,
+                CheckedOperation.MapError(value, mapping.target),
+                ty,
+                span,
+                Option.None(),
+            );
+        },
+        Option.None => {
+        },
+    }
+    const call = match checked_row(&*state, cx.rows, node, RowKind.Call) {
+        Option.Some(row) => row,
+        Option.None => return Result.Err(at_node(s, tree, node, ProblemKind.LoweringUnsupported)),
+    };
+    match call.fold {
+        Option.Some(value) => {
+            if value.ty != ty {
+                return Result.Err(at_node(s, tree, node, ProblemKind.LoweringInvariant));
+            }
+            const operation = try lower_folded_constant(s, tree, node, value, state);
+            return checked_add(state, operation, ty, span, Option.None());
+        },
+        Option.None => {
+        },
+    }
+    const parameters = checked_parameters(&*state, cx, node);
+    match call.flow {
+        Option.Some(entry) => match entry {
+            FlowEntry.CheckedIntrinsic(operation) => {
+                const operands = try lower_operands(s, tree, node, first, cx, parameters, state);
+                return checked_add(
+                    state,
+                    CheckedOperation.Intrinsic(operation, operands),
+                    ty,
+                    span,
+                    Option.Some(tree.node(node).call_open().start),
+                );
+            },
+            FlowEntry.CheckedRaw(operation) => {
+                const operands = try lower_operands(s, tree, node, first, cx, parameters, state);
+                return checked_add(
+                    state,
+                    CheckedOperation.Raw(operation, operands),
+                    ty,
+                    span,
+                    Option.Some(tree.node(node).call_open().start),
+                );
+            },
+            FlowEntry.CheckedNumeric(operation) => {
+                const operands = try lower_operands(s, tree, node, first, cx, parameters, state);
+                return checked_add(
+                    state,
+                    CheckedOperation.Numeric(operation, operands),
+                    ty,
+                    span,
+                    Option.Some(tree.node(node).call_open().start),
+                );
+            },
+            FlowEntry.CheckedVector(operation, element) => {
+                const argument = if operation == VectorOperation.Heap && child_count(s, tree, node, first) == 3 {
+                    next_child(s, tree, node, first)
+                } else {
+                    first
+                };
+                const operands = try lower_operands(s, tree, node, argument, cx, parameters, state);
+                return checked_add(
+                    state,
+                    CheckedOperation.Vector(operation, element, operands),
+                    ty,
+                    span,
+                    Option.Some(tree.node(node).call_open().start),
+                );
+            },
+            FlowEntry.CheckedConversion(operation, destination) => {
+                const value = next_child(s, tree, node, first);
+                return lower_conversion(s, tree, node, value, ty, operation, destination, cx, state);
+            },
+            FlowEntry.CheckedOwnership(operation) => {
+                const operand = try lower_expression(s, tree, first, cx, state);
+                return checked_add(
+                    state,
+                    CheckedOperation.Discharge(operation, operand),
+                    ty,
+                    span,
+                    Option.Some(tree.node(head).span.start),
+                );
+            },
+            _ => return Result.Err(at_node(s, tree, node, ProblemKind.LoweringInvariant)),
+        },
+        Option.None => {
+        },
+    }
+    match lowered_variant(s, tree, node, cx, &*state) {
+        Option.Some(tag) => {
+            return lower_constructor(s, tree, node, first, call.target, tag, ty, cx, state);
+        },
+        Option.None => {
+        },
+    }
+    if node_kind(s, tree, call.target) == parser.Kind.Struct {
+        return lower_tuple_fields(s, tree, node, first, ty, cx, state);
+    }
+    if node_kind(s, tree, call.target) != parser.Kind.Function {
+        return Result.Err(at_node(s, tree, node, ProblemKind.LoweringUnsupported));
+    }
+    match checked_row(&*state, cx.rows, node, RowKind.Signature) {
+        Option.Some(signature) => {
+            if signature.target != call.target {
+                return Result.Err(at_node(s, tree, node, ProblemKind.LoweringInvariant));
+            }
+        },
+        Option.None => return Result.Err(at_node(s, tree, node, ProblemKind.LoweringInvariant)),
+    }
+    const direct = match tree.bound(node) {
+        Option.Some(target) => target == call.target,
+        Option.None => false,
+    };
+    const method = method_container(s, tree, call.target) != call.target;
+    if !method && !direct && node_kind(s, tree, head) != parser.Kind.Name && node_kind(s, tree, head) != parser.Kind.Specialize {
+        return Result.Err(at_node(s, tree, node, ProblemKind.LoweringUnsupported));
+    }
+    const args = match checked_row(&*state, cx.rows, node, RowKind.Instantiation) {
+        Option.Some(row) => row.ty,
+        Option.None => END,
+    };
+    if args == END && has_type_parameters(s, tree, call.target) {
+        return Result.Err(at_node(s, tree, node, ProblemKind.LoweringUnsupported));
+    }
+    const operands = if method && method_has_call_receiver(s, tree, node, head, first, call.target) {
+        try lower_method_operands(s, tree, node, head, first, cx, parameters, state)
+    } else {
+        try lower_operands(s, tree, node, first, cx, parameters, state)
+    };
+    const site = if method {
+        tree.node(head).diagnostic_anchor().start
+    } else {
+        tree.node(head).span.start
+    };
+    return checked_add(
+        state,
+        CheckedOperation.Call(call.target, args, operands),
+        ty,
+        span,
+        Option.Some(site),
+    );
+}
+
+fn lower_constructor(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    first: usize,
+    target: usize,
+    tag: usize,
+    ty: usize,
+    cx: Lowering,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const declared = node_kind(s, tree, target) == parser.Kind.Variant;
+    const fields = child_kind(s, tree, target, parser.Kind.Fields);
+    const operation = if declared && fields != target {
+        const members = if node_kind(s, tree, node) == parser.Kind.Record {
+            Option.Some(fields)
+        } else {
+            Option.None()
+        };
+        CheckedOperation.VariantFields(tag, try lower_initializers(s, tree, node, first, members, cx, state))
+    } else if first == node {
+        CheckedOperation.Variant(tag, Option.None())
+    } else {
+        if next_child(s, tree, node, first) != node {
+            return Result.Err(at_node(s, tree, node, ProblemKind.LoweringInvariant));
+        }
+        CheckedOperation.Variant(tag, Option.Some(try lower_expression(s, tree, first, cx, state)))
+    };
+    return checked_add(state, operation, ty, tree.node(node).span, Option.None());
+}
+
+fn lower_conversion(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    value: usize,
+    ty: usize,
+    mode: ConversionMode,
+    destination: usize,
+    cx: Lowering,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const literal = converted_literal(s, tree, value);
+    const operation = if literal == END {
+        CheckedOperation.Convert(mode, destination, try lower_expression(s, tree, value, cx, state))
+    } else {
+        const spelling = node_text(s, tree, literal);
+        if !is_integer(&*state, destination) || float_spelling(spelling) {
+            return Result.Err(at_node(s, tree, value, ProblemKind.LoweringUnsupported));
+        }
+        const magnitude = match integer_value(spelling, ~0) {
+            Result.Ok(number) => number,
+            Result.Err(_) => return Result.Err(at_node(s, tree, value, ProblemKind.LoweringUnsupported)),
+        };
+        const negative = core.text.bytes(node_text(s, tree, ungroup(s, tree, value)))[0] == b'-';
+        const original = folded_integer(magnitude, negative);
+        const converted = from_bits(&*state, destination, integer_bits(original));
+        const failed = mode != ConversionMode.Truncate && !integer_fits(&*state, destination, original);
+        CheckedOperation.ConvertedInteger(mode, destination, CheckedIntegerConversion {
+            value: converted,
+            failed,
+        })
+    };
+    return checked_add(
+        state,
+        operation,
+        ty,
+        tree.node(node).span,
+        Option.Some(tree.node(node).call_open().start),
+    );
+}
+
+fn runtime_variant(variant: BuiltinVariant) -> Option<usize> {
+    return match variant {
+        BuiltinVariant.None => Option.Some(0),
+        BuiltinVariant.Ok => Option.Some(0),
+        BuiltinVariant.Some => Option.Some(1),
+        BuiltinVariant.Err => Option.Some(1),
+        BuiltinVariant.Other => Option.None(),
+    };
+}
+
+fn declared_variant_index(s: Text, tree: &parser.Tree, owner: usize, target: usize) -> Option<usize> {
+    var index: usize = 0;
+    var item = first_child(s, tree, owner);
+    while item != owner {
+        if node_kind(s, tree, item) == parser.Kind.Variant {
+            if item == target {
+                return Option.Some(index);
+            }
+            index += 1;
+        }
+        item = next_child(s, tree, owner, item);
+    }
+    return Option.None();
+}
+
+fn lowered_variant(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    cx: Lowering,
+    state: &State,
+) -> Option<usize> {
+    const written = if node_kind(s, tree, node) == parser.Kind.Call {
+        first_child(s, tree, node)
+    } else {
+        node
+    };
+    const head = ungroup(s, tree, written);
+    const ty = flow_info(state, cx.facts, node, FlowFactKind.Typed).ty;
+    match checked_row(state, cx.rows, node, RowKind.Call) {
+        Option.Some(call) => {
+            if node_kind(s, tree, call.target) == parser.Kind.Variant {
+                return match state.shape(ty) {
+                    Shape.Nominal(owner, _) => declared_variant_index(s, tree, owner, call.target),
+                    _ => Option.None(),
+                };
+            }
+            if call.target == written && node_kind(s, tree, head) == parser.Kind.Member && is_builtin_sum(state, ty) {
+                return runtime_variant(builtin_constructor(s, tree, first_child(s, tree, head), head - 1));
+            }
+        },
+        Option.None => {
+            if state.shape(ty) == Shape.AllocError && same(node_text(s, tree, head), "AllocError.OutOfMemory") {
+                return Option.Some(0);
+            }
+        },
+    }
+    return Option.None();
+}
+
+fn checked_invariant() -> Problem {
+    var issue = storage(AllocError.OutOfMemory);
+    issue.kind = ProblemKind.LoweringInvariant;
+    return issue;
+}
+
+fn method_has_call_receiver(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    head: usize,
+    first: usize,
+    target: usize,
+) -> bool {
+    if node_kind(s, tree, head) != parser.Kind.Member || !has_receiver(s, tree, target) {
+        return false;
+    }
+    const params = child_kind(s, tree, target, parser.Kind.Parameters);
+    return child_count(s, tree, node, first) + 1 == child_count(s, tree, params, first_child(s, tree, params));
+}
+
+fn lower_method_operands(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    head: usize,
+    first: usize,
+    cx: Lowering,
+    parameters: usize,
+    state: &mut State,
+) -> Result<CheckedSequence, Problem> {
+    const receiver = first_child(s, tree, head);
+    const formal = flow_parameter(parameters, &*state);
+    const operand = try lower_argument(s, tree, receiver, cx, formal.0, state);
+    const arguments = try lower_operands(s, tree, node, first, cx, formal.1, state);
+    const row = vectors.get_mut::<Row>(&mut (*state).checked.nodes, operand);
+    match arguments.first {
+        Option.Some(index) => {
+            (*row).target = index;
+            return Result.Ok(CheckedSequence { first: Option.Some(operand), last: arguments.last });
+        },
+        Option.None => return Result.Ok(checked_append(state, checked_empty(), operand)),
+    }
+}

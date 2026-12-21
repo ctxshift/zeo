@@ -200,7 +200,7 @@ fn check_package_closure(
     input: CheckInput,
     tree: &parser.Tree,
     main: usize,
-    inventory: bool,
+    mode: Mode,
     heap: &HeapAllocator,
     state: &mut State,
     buffer: &mut strings.StringBuilder,
@@ -262,7 +262,10 @@ fn check_package_closure(
         if !checked {
             return Result.Ok(Option.Some(at_node(s, tree, name_node(s, tree, callable.node), ProblemKind.Unsupported)));
         }
-        if inventory {
+        if mode == Mode.Checked {
+            try lower_package_instance(s, tree, callable.node, callable.ty, state);
+        }
+        if mode == Mode.Inventory {
             try inventory_site(input, tree, callable.node, "reachable", buffer);
             try add(buffer, "\t");
             try render_list(s, tree, &*state, callable.ty, TypeText.Identity, buffer);

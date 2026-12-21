@@ -175,15 +175,6 @@ fn validate_c_boundary(
     return Result.Ok();
 }
 
-derive(Eq) enum RawOperation {
-    None,
-    Null,
-    Slice,
-    SliceMut,
-    RefMut,
-    Buffer,
-}
-
 fn raw_operation(path: Text) -> RawOperation {
     if same(path, "core.mem.raw_null") || same(path, "std.mem.raw_null") {
         return RawOperation.Null;
@@ -262,6 +253,16 @@ fn raw_call(
         }
     }
     const ty = try state.intern(Shape.RawPointer);
-    try state.row(RowKind.Call, node, head, ty);
+    try push::<Row>(
+        &mut (*state).rows,
+        Row {
+            kind: RowKind.Call,
+            node,
+            target: head,
+            ty,
+            flow: Option.Some(FlowEntry.CheckedRaw(op)),
+            fold: Option.None(),
+        },
+    );
     return Result.Ok(ty);
 }

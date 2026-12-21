@@ -14,6 +14,7 @@ pub derive(Eq) enum Mode {
     Types,
     Inventory,
     Folds,
+    Checked,
 }
 
 const MAX_CHECK_DIAGNOSTICS: usize = 20;
@@ -195,11 +196,16 @@ fn check_input(
         const scope = vectors.len::<Row>(&state.rows);
         const jobs = vectors.len::<Row>(&state.evaluation_jobs);
         const kind = node_kind(s, tree, node);
+        state.lower = mode == Mode.Checked && tree.file_count() == 0;
+        if state.lower && kind != parser.Kind.Function && kind != parser.Kind.Constant && kind != parser.Kind.Static && kind != parser.Kind.Struct && kind != parser.Kind.Enum {
+            remember_lowering_problem(&mut state, at_node(s, tree, node, ProblemKind.LoweringUnsupported));
+        }
         const checked = if state.record_evidence && kind == parser.Kind.Implementation {
             package_methods(input, tree, node, package_inventory, &mut state, &mut buffer)
         } else {
             declaration(s, tree, node, &mut state)
         };
+        state.lower = false;
         match checked {
             Result.Ok => {
                 if state.record_evidence && kind == parser.Kind.Function && !has_type_parameters(s, tree, node) {
@@ -272,7 +278,7 @@ fn check_input(
                 match entry {
                     Option.Some(module) => {
                         const main = package_main(s, tree, module);
-                        first_unsupported = try check_package_closure(input, tree, main, package_inventory, heap, &mut state, &mut buffer);
+                        first_unsupported = try check_package_closure(input, tree, main, mode, heap, &mut state, &mut buffer);
                     },
                     Option.None => {
                     },
@@ -300,7 +306,7 @@ fn check_input(
         try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
         return Result.Ok(false);
     }
-    match run_comptime_jobs(s, tree, &mut state) {
+    match run_comptime_jobs(s, tree, mode == Mode.Checked, &mut state) {
         Result.Ok => {
         },
         Result.Err(issue) => {
@@ -308,6 +314,32 @@ fn check_input(
             try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
             return Result.Ok(false);
         },
+    }
+    if mode == Mode.Checked {
+        if tree.file_count() != 0 && !closed {
+            remember_lowering_problem(&mut state, at_node(s, tree, root, ProblemKind.LoweringUnsupported));
+        }
+        match state.lowering_problem {
+            Option.Some(issue) => {
+                try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+                try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+                return Result.Ok(false);
+            },
+            Option.None => {
+                match collect_checked_layouts(s, tree, &mut state) {
+                    Result.Ok => {
+                    },
+                    Result.Err(issue) => {
+                        try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+                        try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+                        return Result.Ok(false);
+                    },
+                }
+                try write_checked_program(input, tree, &state, &mut buffer);
+                try write(&buffer);
+                return Result.Ok(true);
+            },
+        }
     }
     if mode == Mode.Folds {
         try write_folds(s, tree, &state, heap, &mut buffer);
@@ -490,7 +522,7 @@ fn entry_problem(
         Option.None => top_named(s, tree, first_child(s, tree, root), parser.Kind.Function, "main"),
     };
     if main == root || has_type_parameters(s, tree, main) {
-        if mode == Mode.Check || tree.file_count() != 0 {
+        if mode == Mode.Check || mode == Mode.Checked || tree.file_count() != 0 {
             var issue = at_node(s, tree, root, ProblemKind.MissingEntry);
             issue.span = lexer.Span { start: 0, end: initial_span_end(s) };
             return Result.Ok(Option.Some(issue));
@@ -502,6 +534,9 @@ fn entry_problem(
     const integer = try default_integer(state);
     if first_child(s, tree, params) != params || returns != integer {
         return Result.Ok(Option.Some(at_node(s, tree, name_node(s, tree, main), ProblemKind.MainSignature)));
+    }
+    if mode == Mode.Checked {
+        (*state).checked.entry = Option.Some(main);
     }
     return Result.Ok(Option.None());
 }
@@ -1338,8 +1373,15 @@ fn function_with(
         restore::<Row>(&mut (*state).flow_facts, facts);
         (*state).record_flow = previous_flow;
     }
+    const rows = vectors.len::<Row>(&(*state).rows);
     const returns = try function_signature(s, tree, node, phase, state);
-    if phase == FunctionPhase.Signature || (foreign && body == node) {
+    if phase == FunctionPhase.Signature {
+        return Result.Ok();
+    }
+    if foreign && body == node {
+        if (*state).lower {
+            capture_lowering(s, tree, node, body, facts, rows, returns, state);
+        }
         return Result.Ok();
     }
     try bind_value_parameters(s, tree, node, state);
@@ -1375,6 +1417,9 @@ fn function_with(
             return Result.Err(issue);
         }
         try check_flow(s, tree, node, body, returns, facts, state);
+        if (*state).lower {
+            capture_lowering(s, tree, node, body, facts, rows, returns, state);
+        }
     } else if method_container(s, tree, node) == node {
         return Result.Err(at_node(s, tree, name_node(s, tree, node), ProblemKind.Unsupported));
     }

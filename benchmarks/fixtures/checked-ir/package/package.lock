@@ -1,0 +1,11 @@
+lock-version = 1
+root = "checked-ir-witness@editable:c3885c540d14e6bbdc7502434cd954812107f2f978e6d594202eec0128ba41c7"
+
+[[packages]]
+id = "checked-ir-witness@editable:c3885c540d14e6bbdc7502434cd954812107f2f978e6d594202eec0128ba41c7"
+name = "checked-ir-witness"
+version = "0.1.0"
+source = "path"
+path = "."
+
+[packages.dependencies]

@@ -1,0 +1,29 @@
+fn add(value: i32) -> i32 {
+    return value + 1;
+}
+
+fn read(value: &[i32; 1]) -> i32 {
+    return value[0];
+}
+
+fn write(value: &mut[i32; 1]) -> void {
+    value[0] = (add)(3);
+}
+
+fn divide(value: &mut i32, divisor: i32) -> void {
+    *value /= divisor;
+}
+
+fn main() -> i32 {
+    var items = [0];
+    write(&mut items);
+    var value = read(&items);
+    const result = if value > 0 {
+        value = 2;
+        value
+    } else {
+        0
+    };
+    divide(&mut value, 2);
+    return result + move value;
+}

@@ -1,0 +1,11 @@
+static DATA: [i32; 2] = [4, 8];
+
+static UNREAD: bool = false;
+
+fn lookup(index: usize) -> i32 {
+    return DATA[index];
+}
+
+fn main() -> i32 {
+    return lookup(1) - 8;
+}

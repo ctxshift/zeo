@@ -1,0 +1,9 @@
+use core;
+
+fn main() -> i32 {
+    const heap = core.mem.heap();
+    defer core.mem.end(move heap);
+    const buffer = core.mem.allocate_heap_or_panic(&heap, 4, 0);
+    core.mem.release(move buffer);
+    return 0;
+}

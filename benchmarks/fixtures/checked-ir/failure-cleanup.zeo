@@ -1,0 +1,40 @@
+fn append(value: &mut i32, digit: i32) -> void {
+    *value = *value * 10 + digit;
+}
+
+fn acquire(mode: u8) -> Result<i32, i32> {
+    var value = 0;
+    defer append(&mut value, 1);
+    errdefer append(&mut value, 2);
+    if mode == 0 {
+        return Result.Err(7);
+    }
+    return Result.Ok(1);
+}
+
+fn forward(mode: u8) -> Result<i32, i32> {
+    var value = 0;
+    defer append(&mut value, 1);
+    errdefer append(&mut value, 2);
+    return acquire(mode);
+}
+
+fn propagate(mode: u8) -> Result<i32, i32> {
+    var value = 0;
+    defer append(&mut value, 1);
+    errdefer append(&mut value, 2);
+    const result = try acquire(mode);
+    return Result.Ok(result + 1);
+}
+
+fn none() -> Option<i32> {
+    return Option.None();
+}
+
+fn some(value: i32) -> Option<i32> {
+    return Option.Some(value);
+}
+
+fn main() -> i32 {
+    return 0;
+}

@@ -60,6 +60,9 @@ fn check_options(
             if !equals(value, "on") && !equals(value, "off") {
                 return Result.Err("--runtime-checks expects on or off");
             }
+            if options.mode == checker.Mode.Checked && equals(value, "off") {
+                return Result.Err("checked lowering requires runtime checks");
+            }
             // This driver stops at checking. Required constant evaluation
             // applies even when native runtime checks are disabled.
         } else if equals(flag, "--comptime-steps") {

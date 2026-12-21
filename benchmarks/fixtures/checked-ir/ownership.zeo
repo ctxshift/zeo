@@ -1,0 +1,20 @@
+use std;
+
+local resource struct Handle {
+    descriptor: i32,
+}
+
+extern C fn checked_fixture_close(descriptor: i32) -> void;
+
+fn release(handle: Handle) -> void {
+    unsafe {
+        checked_fixture_close(handle.descriptor);
+        std.ownership.assume_released(move handle);
+    }
+}
+
+fn main() -> i32 {
+    release(Handle { descriptor: 1 });
+    std.ownership.leak(Handle { descriptor: 2 });
+    return 0;
+}

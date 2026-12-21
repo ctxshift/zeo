@@ -1,0 +1,23 @@
+use core;
+
+struct Target {
+    pointer_bits: u32,
+    hosted: bool,
+}
+
+fn get() -> Target {
+    const hosted = comptime if core.comptime.is_host() {
+        true
+    } else {
+        false
+    };
+    return Target { pointer_bits: core.comptime.pointer_bits(), hosted };
+}
+
+fn main() -> i32 {
+    const target = get();
+    if target.pointer_bits >= 32 && target.hosted {
+        return 0;
+    }
+    return 1;
+}

@@ -1,32 +1,23 @@
 use parser;
 
-derive(Eq) enum BootstrapIntrinsic {
-    Bytes,
-    ValidateText,
-    TextLength,
-    Length,
-    TextCompare,
-    BytesCompare,
-    BytePredicate,
-    Subslice,
-    MutableSubslice,
-    Heap,
-    Fixed,
-    FixedAllocate,
-    FixedAllocateOrPanic,
-    HeapAllocate,
-    HeapAllocateOrPanic,
-    Resize,
-    EndHeap,
-    ReleaseBuffer,
-    BufferSlice,
-    MutableBufferSlice,
-    ArraySlice,
-    MutableArraySlice,
-    SharedSliceView,
-    MutableSliceView,
-    Copy,
-    Fill,
+fn typed_builtin_call(
+    node: usize,
+    head: usize,
+    ty: usize,
+    resolution: FlowEntry,
+    state: &mut State,
+) -> Result<void, Problem> {
+    return push::<Row>(
+        &mut (*state).rows,
+        Row {
+            kind: RowKind.Call,
+            node,
+            target: head,
+            ty,
+            flow: Option.Some(resolution),
+            fold: Option.None(),
+        },
+    );
 }
 
 fn bootstrap_call(
@@ -60,8 +51,10 @@ fn bootstrap_call(
         BootstrapIntrinsic.TextCompare
     } else if same(path, "bytes.compare") {
         BootstrapIntrinsic.BytesCompare
-    } else if same(path, "bytes.starts_with") || same(path, "bytes.ends_with") {
-        BootstrapIntrinsic.BytePredicate
+    } else if same(path, "bytes.starts_with") {
+        BootstrapIntrinsic.StartsWith
+    } else if same(path, "bytes.ends_with") {
+        BootstrapIntrinsic.EndsWith
     } else if same(path, "mem.subslice") {
         BootstrapIntrinsic.Subslice
     } else if same(path, "mem.subslice_mut") {
@@ -175,7 +168,12 @@ fn bootstrap_call(
             try expression(s, tree, cx, second, bytes, state);
             integer
         },
-        BootstrapIntrinsic.BytePredicate => {
+        BootstrapIntrinsic.StartsWith => {
+            try expression(s, tree, cx, first, bytes, state);
+            try expression(s, tree, cx, second, bytes, state);
+            BOOL
+        },
+        BootstrapIntrinsic.EndsWith => {
             try expression(s, tree, cx, first, bytes, state);
             try expression(s, tree, cx, second, bytes, state);
             BOOL
@@ -233,7 +231,17 @@ fn bootstrap_call(
             VOID
         },
     };
-    try state.row(RowKind.Call, node, head, ty);
+    try push::<Row>(
+        &mut (*state).rows,
+        Row {
+            kind: RowKind.Call,
+            node,
+            target: head,
+            ty,
+            flow: Option.Some(FlowEntry.CheckedIntrinsic(op)),
+            fold: Option.None(),
+        },
+    );
     return Result.Ok(ty);
 }
 

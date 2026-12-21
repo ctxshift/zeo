@@ -1,0 +1,47 @@
+fn original(ok: bool) -> Result<i32, i32> {
+    if ok {
+        return Result.Ok(7);
+    }
+    return Result.Err(6);
+}
+
+fn convert(_: i32) -> u8 {
+    return 3;
+}
+
+fn mapped(ok: bool) -> Result<i32, u8> {
+    const value = try original(ok).map_err(convert);
+    return Result.Ok(value + 1);
+}
+
+fn selected(ok: bool) -> i32 {
+    return match original(ok) {
+        Result.Ok(value) if value > 0 => value + 1,
+        Result.Ok(_) => 0,
+        Result.Err(error) => error,
+    };
+}
+
+fn cleanup_loop() -> i32 {
+    var value = 0;
+    while true {
+        defer {
+            value = value + 1;
+        }
+        break;
+    }
+    return value;
+}
+
+const MESSAGE: Text = "escaped\n\u{3b1}";
+
+fn message() -> Text<'static> {
+    return MESSAGE;
+}
+
+fn main() -> i32 {
+    if selected(true) != 8 || selected(false) != 6 {
+        return 1;
+    }
+    return cleanup_loop() - 1;
+}

@@ -1,0 +1,9 @@
+use math;
+
+private fn divide(numerator: i32, denominator: i32) -> i32 {
+    return numerator / denominator;
+}
+
+fn main() -> i32 {
+    return divide(math.divide(84, 3), 7);
+}

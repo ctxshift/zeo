@@ -1,0 +1,19 @@
+use core;
+
+fn convert(value: i32) -> usize {
+    return core.num.assert_exact(usize, value);
+}
+
+fn main() -> i32 {
+    const top = core.num.assert_exact(u8, 255);
+    const largest: u8 = core.num.wrapping_sub(0, 1);
+    const checked = core.num.checked_add(top, 1);
+    const saturated = core.num.saturating_add(top, 1);
+    const fallback = core.num.value_or(checked, largest);
+    const invalid = core.num.exact(u8, 256);
+    const truncated = core.num.truncate(u8, 257);
+    if fallback == saturated && !core.num.is_ok(invalid) && convert(1) == 1 && truncated == 1 {
+        return 0;
+    }
+    return 1;
+}

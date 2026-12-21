@@ -1,0 +1,24 @@
+use core;
+
+fn main() -> i32 {
+    const heap = core.mem.heap();
+    defer core.mem.end(move heap);
+    var items = match core.storage.heap(i32, &heap, 2) {
+        Result.Ok(storage) => move storage,
+        Result.Err(_) => { return 1; },
+    };
+    defer core.storage.end(move items);
+    match core.storage.push(&mut items, 5) {
+        Result.Ok => {
+        },
+        Result.Err(_) => { return 2; },
+    }
+    if core.storage.capacity(&items) != 2 || core.storage.len(&items) != 1 {
+        return 3;
+    }
+    *core.storage.get_mut(&mut items, 0) = 6;
+    if *core.storage.get(&items, 0) == 6 {
+        return 0;
+    }
+    return 4;
+}

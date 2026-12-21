@@ -1,17 +1,5 @@
 use parser;
 
-derive(Eq) enum VectorOperation {
-    Heap,
-    End,
-    Len,
-    Grow,
-    Push,
-    Pop,
-    Clear,
-    Get,
-    GetMut,
-}
-
 fn storage_call(
     s: Text,
     tree: &parser.Tree,
@@ -26,8 +14,10 @@ fn storage_call(
         VectorOperation.Heap
     } else if same(path, "core.storage.end") {
         VectorOperation.End
-    } else if same(path, "core.storage.len") || same(path, "core.storage.capacity") {
+    } else if same(path, "core.storage.len") {
         VectorOperation.Len
+    } else if same(path, "core.storage.capacity") {
+        VectorOperation.Capacity
     } else if same(path, "core.storage.grow") {
         VectorOperation.Grow
     } else if same(path, "core.storage.push") {
@@ -97,6 +87,7 @@ fn storage_call(
         VectorOperation.Heap => return Result.Err(at_node(s, tree, head, ProblemKind.Call)),
         VectorOperation.End => VOID,
         VectorOperation.Len => word,
+        VectorOperation.Capacity => word,
         VectorOperation.Grow => {
             const error = try state.intern(Shape.AllocError);
             try state.intern(Shape.Result(VOID, error))
@@ -119,7 +110,7 @@ fn storage_call(
     };
     const params = try state.intern(Shape.Pair(vector, tail));
     const signature = try state.intern(Shape.Function(params, ty));
-    try state.row(RowKind.Call, node, head, ty);
+    try typed_builtin_call(node, head, ty, FlowEntry.CheckedVector(operation, item), state);
     try state.row(RowKind.Signature, node, head, signature);
     return Result.Ok(ty);
 }
@@ -173,7 +164,7 @@ fn storage_heap(
     const storage = try state.intern(Shape.MemoryOwner(MemoryOwner.VectorStorage(element)));
     const error = try state.intern(Shape.AllocError);
     const ty = try state.intern(Shape.Result(storage, error));
-    try state.row(RowKind.Call, node, head, ty);
+    try typed_builtin_call(node, head, ty, FlowEntry.CheckedVector(VectorOperation.Heap, element), state);
     return Result.Ok(ty);
 }
 

@@ -1,0 +1,28 @@
+struct Cell<T> {
+    item: T,
+}
+
+fn inner<T: Copy>(value: T) -> T {
+    return value;
+}
+
+fn identity<T: Copy>(value: T) -> T {
+    return inner::<T>(value);
+}
+
+fn value<comptime A: usize, comptime Z: usize>() -> usize {
+    return A + Z;
+}
+
+fn main() -> i32 {
+    const first = Cell::<u8> { item: identity::<u8>(3) };
+    const second = Cell::<u16> { item: identity::<u16>(4) };
+    const third = value::<comptime 0,
+    comptime 3>();
+    const fourth = value::<comptime 1,
+    comptime 3>();
+    if first.item == 3 && second.item == 4 && third == 3 && fourth == 4 {
+        return 0;
+    }
+    return 1;
+}

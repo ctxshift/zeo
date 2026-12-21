@@ -1,0 +1,384 @@
+use core;
+use parser;
+
+fn lower_match(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    cx: Lowering,
+    ty: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const subject = first_child(s, tree, node);
+    const actual = flow_info(&*state, cx.facts, ungroup(s, tree, subject), FlowFactKind.Typed).ty;
+    var value = try lower_expression(s, tree, subject, cx, state);
+    if actual != base_type(&*state, actual) {
+        value = try checked_dereference(tree, subject, value, actual, state);
+    }
+    var arms = checked_empty();
+    var arm = next_child(s, tree, node, subject);
+    while arm != node {
+        const selection = try lower_match_arm(s, tree, arm, base_type(&*state, actual), cx, ty, state);
+        arms = checked_append(state, arms, selection);
+        arm = next_child(s, tree, node, arm);
+    }
+    return checked_add(
+        state,
+        CheckedOperation.Match(value, arms),
+        ty,
+        tree.node(node).span,
+        Option.None(),
+    );
+}
+
+fn lower_match_arm(
+    s: Text,
+    tree: &parser.Tree,
+    arm: usize,
+    subject_type: usize,
+    cx: Lowering,
+    ty: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const pattern = first_child(s, tree, arm);
+    const body = arm - 1;
+    var guard: Option<usize> = Option.None();
+    const condition = next_child(s, tree, arm, pattern);
+    if condition != body {
+        guard = Option.Some(try lower_expression(s, tree, condition, cx, state));
+    }
+    const checked = try lower_match_pattern(s, tree, pattern, subject_type, state);
+    const branch = if node_kind(s, tree, body) == parser.Kind.Block {
+        try lower_block(s, tree, body, cx, ty, state)
+    } else {
+        try lower_statement(s, tree, body, cx, state)
+    };
+    return checked_add(
+        state,
+        CheckedOperation.Arm(checked, guard, branch),
+        ty,
+        tree.node(arm).span,
+        Option.None(),
+    );
+}
+
+fn lower_match_pattern(
+    s: Text,
+    tree: &parser.Tree,
+    pattern: usize,
+    ty: usize,
+    state: &mut State,
+) -> Result<CheckedPattern, Problem> {
+    var bindings = checked_empty();
+    if wildcard(s, tree, pattern) {
+        return Result.Ok(CheckedPattern { selector: MatchSelector.Any, bindings });
+    }
+    if is_integer(&*state, ty) {
+        const literal = if node_kind(s, tree, pattern) == parser.Kind.IntegerPattern {
+            pattern
+        } else {
+            first_child(s, tree, pattern)
+        };
+        const operation = if literal == pattern {
+            try checked_literal(s, tree, literal, ty, state)
+        } else {
+            try checked_constant(s, tree, literal, ty, state)
+        };
+        const number = match operation {
+            CheckedOperation.Integer(value) => value,
+            _ => return Result.Err(at_node(s, tree, pattern, ProblemKind.LoweringInvariant)),
+        };
+        return Result.Ok(CheckedPattern { selector: MatchSelector.Integer(number), bindings });
+    }
+    const first = next_child(s, tree, pattern, first_child(s, tree, pattern));
+    if is_builtin_sum(&*state, ty) {
+        const variant = builtin_variant(s, tree, pattern);
+        const tag = match runtime_variant(variant) {
+            Option.Some(value) => value,
+            Option.None => return Result.Err(at_node(s, tree, pattern, ProblemKind.LoweringInvariant)),
+        };
+        if first != pattern && !same(node_text(s, tree, first), "_") {
+            const field_type = payload(&*state, variant, ty);
+            const item = try checked_add(
+                state,
+                CheckedOperation.PatternBinding(0, first),
+                field_type,
+                tree.node(first).span,
+                Option.None(),
+            );
+            bindings = checked_append(state, bindings, item);
+        }
+        return Result.Ok(CheckedPattern { selector: MatchSelector.Tag(tag), bindings });
+    }
+    const owner = match state.shape(ty) {
+        Shape.Nominal(owner, args) => (owner, args),
+        _ => return Result.Err(at_node(s, tree, pattern, ProblemKind.LoweringUnsupported)),
+    };
+    const name = match variant_path(s, tree, pattern) {
+        VariantPath.Qualified(_, name) => name,
+        VariantPath.Invalid => return Result.Err(at_node(s, tree, pattern, ProblemKind.LoweringInvariant)),
+    };
+    const variant = named_child(s, tree, owner.0, parser.Kind.Variant, name);
+    const tag = match declared_variant_index(s, tree, owner.0, variant) {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(at_node(s, tree, pattern, ProblemKind.LoweringInvariant)),
+    };
+    const fields = child_kind(s, tree, variant, parser.Kind.Fields);
+    const named = node_kind(s, tree, pattern) == parser.Kind.RecordPattern;
+    var cursor = first;
+    var position = first_child(s, tree, fields);
+    while cursor != pattern {
+        const field = if named {
+            const key = name_node(s, tree, cursor);
+            select_field(s, tree, fields, node_text(s, tree, key))
+        } else {
+            position
+        };
+        const binding = if named {
+            cursor - 1
+        } else {
+            cursor
+        };
+        if !same(node_text(s, tree, binding), "_") {
+            const index = try checked_field_index(s, tree, fields, field);
+            const field_ty = try field_type(s, tree, owner.0, owner.1, field, state);
+            const item = try checked_add(
+                state,
+                CheckedOperation.PatternBinding(index, binding),
+                field_ty,
+                tree.node(binding).span,
+                Option.None(),
+            );
+            bindings = checked_append(state, bindings, item);
+        }
+        if !named {
+            position = next_child(s, tree, fields, position);
+        }
+        cursor = next_child(s, tree, pattern, cursor);
+    }
+    return Result.Ok(CheckedPattern { selector: MatchSelector.Tag(tag), bindings });
+}
+
+fn checked_field_index(
+    s: Text,
+    tree: &parser.Tree,
+    fields: usize,
+    field: usize,
+) -> Result<usize, Problem> {
+    var item = first_child(s, tree, fields);
+    var index: usize = 0;
+    while item != fields {
+        if item == field {
+            return Result.Ok(index);
+        }
+        if node_kind(s, tree, item) == parser.Kind.Field {
+            index += 1;
+        }
+        item = next_child(s, tree, fields, item);
+    }
+    return Result.Err(at_node(s, tree, fields, ProblemKind.LoweringInvariant));
+}
+
+fn checked_dereference(
+    tree: &parser.Tree,
+    node: usize,
+    value: usize,
+    ty: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    var result = value;
+    var current = ty;
+    while place_reference(&*state, current) != PlaceReference.Value {
+        current = match state.shape(current) {
+            Shape.Reference(_, inner) => inner,
+            _ => return Result.Err(checked_invariant()),
+        };
+        result = try checked_add(
+            state,
+            CheckedOperation.Dereference(result),
+            current,
+            tree.node(node).span,
+            Option.None(),
+        );
+    }
+    return Result.Ok(result);
+}
+
+fn lower_member(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    ty: usize,
+    cx: Lowering,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const receiver = first_child(s, tree, node);
+    const actual = flow_info(&*state, cx.facts, ungroup(s, tree, receiver), FlowFactKind.Typed).ty;
+    if actual == END {
+        const operation = try checked_constant(s, tree, node, ty, state);
+        return checked_add(state, operation, ty, tree.node(node).span, Option.None());
+    }
+    const base = try lower_expression(s, tree, receiver, cx, state);
+    var result = try checked_dereference(tree, receiver, base, actual, state);
+    var current = base_type(&*state, actual);
+    const spelling = node_text(s, tree, node - 1);
+    var offset: usize = 0;
+    while offset < length(spelling) {
+        const tail = fragment(spelling, offset, length(spelling));
+        const length = path_dot(tail);
+        const key = fragment(tail, 0, length);
+        const access = try checked_member(s, tree, node, current, key, state);
+        result = try checked_add(
+            state,
+            CheckedOperation.Field(result, access.0),
+            access.1,
+            tree.node(node).span,
+            Option.None(),
+        );
+        current = access.1;
+        offset += length + 1;
+    }
+    if current != ty {
+        return Result.Err(at_node(s, tree, node, ProblemKind.LoweringInvariant));
+    }
+    return Result.Ok(result);
+}
+
+fn checked_member(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    ty: usize,
+    key: Text,
+    state: &mut State,
+) -> Result<(usize, usize), Problem> {
+    return match state.shape(ty) {
+        Shape.Nominal(owner, args) => {
+            const fields = child_kind(s, tree, owner, parser.Kind.Fields);
+            const field = select_field(s, tree, fields, key);
+            const index = try checked_field_index(s, tree, fields, field);
+            Result.Ok((index, try field_type(s, tree, owner, args, field, state)))
+        },
+        Shape.Tuple(items) => {
+            const index = match core.decimal.parse_usize(key) {
+                Result.Ok(value) => value,
+                Result.Err(_) => return Result.Err(at_node(s, tree, node, ProblemKind.LoweringInvariant)),
+            };
+            Result.Ok((index, tuple_type_at(&*state, items, index)))
+        },
+        _ => Result.Err(at_node(s, tree, node, ProblemKind.LoweringUnsupported)),
+    };
+}
+
+fn lower_aggregate_equality(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    left: usize,
+    right: usize,
+    op: usize,
+    cx: Lowering,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const operator = node_text(s, tree, op);
+    const root = tree.len() - 1;
+    if (!same(operator, "==") && !same(operator, "!=")) || top_named(s, tree, op, parser.Kind.Interface, "Eq") != root {
+        return Result.Err(at_node(s, tree, op, ProblemKind.LoweringUnsupported));
+    }
+    const left_type = flow_info(&*state, cx.facts, ungroup(s, tree, left), FlowFactKind.Typed).ty;
+    const right_type = flow_info(&*state, cx.facts, ungroup(s, tree, right), FlowFactKind.Typed).ty;
+    const ty = base_type(&*state, left_type);
+    if ty != base_type(&*state, right_type) {
+        return Result.Err(at_node(s, tree, op, ProblemKind.LoweringUnsupported));
+    }
+    if !try supports_derived_equality(s, tree, ty, 0, state) {
+        return Result.Err(at_node(s, tree, op, ProblemKind.LoweringUnsupported));
+    }
+    const reference = try state.intern(Shape.Reference(false, ty));
+    const lhs_ref = try lower_argument(s, tree, left, cx, reference, state);
+    const rhs_ref = try lower_argument(s, tree, right, cx, reference, state);
+    const span = tree.node(node).span;
+    const operation = match state.shape(ty) {
+        Shape.Nominal(owner, _) => if node_kind(s, tree, owner) == parser.Kind.Enum {
+            CheckedOperation.VariantEqual(lhs_ref, rhs_ref)
+        } else {
+            CheckedOperation.RecordEqual(lhs_ref, rhs_ref)
+        },
+        _ => return Result.Err(at_node(s, tree, op, ProblemKind.LoweringInvariant)),
+    };
+    const equal = try checked_add(
+        state,
+        operation,
+        BOOL,
+        span,
+        Option.None(),
+    );
+    if same(operator, "!=") {
+        return checked_add(
+            state,
+            CheckedOperation.Unary(CheckedOperator.Not, equal),
+            BOOL,
+            span,
+            Option.None(),
+        );
+    }
+    return Result.Ok(equal);
+}
+
+fn supports_derived_equality(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    if ty == BOOL || is_integer(&*state, ty) {
+        return Result.Ok(true);
+    }
+    const nominal = match state.shape(ty) {
+        Shape.Nominal(owner, arguments) => (owner, arguments),
+        _ => return Result.Ok(false),
+    };
+    const owner = nominal.0;
+    if depth == MAX_LAYOUT_DEPTH || !derives(s, tree, owner, "Eq") {
+        return Result.Ok(false);
+    }
+    if node_kind(s, tree, owner) == parser.Kind.Struct {
+        return checked_equality_fields(s, tree, owner, nominal.1, owner, depth, state);
+    }
+    if node_kind(s, tree, owner) != parser.Kind.Enum {
+        return Result.Ok(false);
+    }
+    var variant = first_child(s, tree, owner);
+    while variant != owner {
+        if node_kind(s, tree, variant) == parser.Kind.Variant && !try checked_equality_fields(s, tree, owner, nominal.1, variant, depth, state) {
+            return Result.Ok(false);
+        }
+        variant = next_child(s, tree, owner, variant);
+    }
+    return Result.Ok(true);
+}
+
+fn checked_equality_fields(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    arguments: usize,
+    container: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    const fields = child_kind(s, tree, container, parser.Kind.Fields);
+    if fields == container {
+        return Result.Ok(true);
+    }
+    var field = first_child(s, tree, fields);
+    while field != fields {
+        const element = try field_type(s, tree, owner, arguments, field, state);
+        if !try supports_derived_equality(s, tree, element, depth + 1, state) {
+            return Result.Ok(false);
+        }
+        field = next_child(s, tree, fields, field);
+    }
+    return Result.Ok(true);
+}

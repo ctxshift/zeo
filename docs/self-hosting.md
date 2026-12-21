@@ -572,6 +572,27 @@ the native adapter calls in the Windows source and directory modules.
 Reflection, general aggregate and floating-point evaluation, and exact
 accounting for all evaluator operations remain parity work.
 
+The development driver's `checked` command lowers checked functions to typed
+bodies. It retains source-local spans, ordered operands, resolved calls and
+local bindings, checked arithmetic and bounds sites, decoded literals,
+record and enum layouts, and C ABI boundaries. Short-circuit operators carry
+conditional evaluation of their right operand. Verified flow facts distinguish
+normal cleanup, error cleanup, propagation, and ownership transfer. Loop jumps
+and defer sites retain the information needed by verification barriers. An
+error in checking or lowering prevents publication of the program.
+
+Package lowering uses the checked executable closure. The
+[checked IR replay](../benchmarks/compiler-differential.md#compare-checked-bodies)
+compares the fixture corpus and the locked `zeo-dev` executable closure with
+the final checked program from the pinned Rust seed. It covers concrete
+specializations, method receivers, foreign calls, static initializers, typed
+intrinsics, explicit transfers, record qualifiers, and normal and error
+exits. The comparison validates the typed calls to synthesized equality
+helpers before projecting their bodies into checked equality operations. The
+gate qualifies checked IR for subsequent C emission. C emission and verifier
+integration still have their own gates. The verifier currently consumes the
+Rust checked program.
+
 The driver comparison checks byte-preserving loads, error categories and
 locations against the Rust seed. It uses four Rust diagnostics as coordinate
 oracles and supplies their byte offsets to the synthetic diagnostic stage.

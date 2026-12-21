@@ -262,8 +262,14 @@ fn comptime_call_type(
     match numeric_operation(op) {
         Option.Some(operation) => {
             const ty = try check_numeric_operation(s, tree, cx, node, expected, operation, state);
-            if (*state).record_evidence {
-                try state.row(RowKind.Call, node, head, ty);
+            if (*state).record_evidence || (*state).lower {
+                try typed_builtin_call(
+                    node,
+                    head,
+                    ty,
+                    FlowEntry.CheckedNumeric(RuntimeNumeric.Arithmetic(operation)),
+                    state,
+                );
             }
             return Result.Ok(ty);
         },
@@ -304,6 +310,19 @@ fn comptime_call_type(
     }
     if core.bytes.starts_with(core.text.bytes(op), b"comptime.") {
         const value = try fold_call(s, tree, node, expected, FoldMode.Scalar, state);
+        if (*state).lower {
+            try push::<Row>(
+                &mut (*state).rows,
+                Row {
+                    kind: RowKind.Call,
+                    node,
+                    target: head,
+                    ty: value.ty,
+                    flow: Option.None(),
+                    fold: Option.Some(value),
+                },
+            );
+        }
         return Result.Ok(value.ty);
     }
     return Result.Ok(END);
@@ -339,7 +358,12 @@ fn queue_eval(node: usize, ty: usize, state: &mut State) -> Result<void, Problem
     return Result.Ok();
 }
 
-fn run_comptime_jobs(s: Text, tree: &parser.Tree, state: &mut State) -> Result<void, Problem> {
+fn run_comptime_jobs(
+    s: Text,
+    tree: &parser.Tree,
+    lower: bool,
+    state: &mut State,
+) -> Result<void, Problem> {
     const count = vectors.len::<Row>(&(*state).evaluation_jobs);
     (*state).started = clock.now().ticks_ns;
     (*state).executing = true;
@@ -352,12 +376,9 @@ fn run_comptime_jobs(s: Text, tree: &parser.Tree, state: &mut State) -> Result<v
         const start = index + 1;
         index = start + job.target;
         if node_kind(s, tree, job.node) == parser.Kind.Static {
-            match fold_static(s, tree, job.node - 1, job.ty, state) {
-                Result.Ok(fold) => match fold {
-                    Option.Some(value) => try publish_fold(state, job.node, value),
-                    Option.None => {
-                    },
-                },
+            const supported = lower && checked_static_type(&*state, job.ty);
+            match fold_static(s, tree, job.node - 1, job.ty, supported, state) {
+                Result.Ok(fold) => { try publish_static_fold(s, tree, job, fold, lower, state); },
                 Result.Err(error) => {
                     var issue = error;
                     issue.span = tree.node(name_node(s, tree, job.node)).span;

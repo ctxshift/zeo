@@ -1,0 +1,39 @@
+derive(Eq) enum Inner {
+    Empty,
+    Flag(bool),
+}
+
+derive(Eq) struct Pair(Inner, bool);
+
+derive(Eq) enum Outcome {
+    Unit,
+    Single(i32),
+    Ordered(i32, i32),
+    Named { left: i32, right: i32 },
+    Nested(Inner),
+}
+
+fn get(value: Outcome) -> i32 {
+    return match value {
+        Outcome.Unit => 0,
+        Outcome.Single(number) => number,
+        Outcome.Ordered(left, right) => left - right,
+        Outcome.Named { left, right } => left - right,
+        Outcome.Nested(_) => 0,
+    };
+}
+
+fn main() -> i32 {
+    if Outcome.Ordered(2, 9) == Outcome.Ordered(9, 2) || Outcome.Unit == Outcome.Single(0) {
+        return 1;
+    }
+    if Outcome.Nested(Inner.Flag(true)) == Outcome.Nested(Inner.Empty) {
+        return 2;
+    }
+    if Pair(Inner.Empty, false) == Pair(Inner.Empty, true) {
+        return 3;
+    }
+    const left = get(Outcome.Ordered(9, 2));
+    const right = get(Outcome.Named { right: 2, left: 9 });
+    return left + get(Outcome.Single(0)) - right;
+}

@@ -370,6 +370,44 @@ from the inventory.
 The locked closure replay separately checks package-wide type resolution
 across imported modules.
 
+## Compare checked bodies
+
+Use the pinned seed archive and release profile from the reference build above.
+Install the observer in that archive so it can read the final Rust
+`check::Program` without adding a command to either compiler. The following
+commands use a POSIX shell. Add `.exe` to executable paths on Windows.
+
+```sh
+cp benchmarks/checked_ir_oracle.rs target/seed-src/src/
+patch -d target/seed-src -p1 < benchmarks/checked_ir_oracle.patch
+printf '\npub mod checked_ir_oracle;\n' >> target/seed-src/src/lib.rs
+printf 'fn main() -> Result<(), Box<dyn std::error::Error>> { zeo::checked_ir_oracle::main() }\n' > target/seed-src/src/bin/checked-ir-oracle.rs
+mise exec -- cargo build --release --locked --bin checked-ir-oracle --manifest-path target/seed-src/Cargo.toml --target-dir target/seed-cargo
+python benchmarks/checked_ir_differential.py --oracle target/seed-cargo/release/checked-ir-oracle --candidate target/resolver-clean/zeo-dev --compiler target/resolver-clean/compiler --out target/checked-ir-proof
+```
+
+`--compiler` qualifies the full locked executable closure of `zeo-dev` in
+addition to the standalone and package fixtures. The input is the real
+compiler source tree from the candidate build with its locked dependencies.
+The report retains both programs, normalized records for each comparison,
+and diagnostics for required rejections. The runner exits nonzero on any
+required rejection or mismatch. Choose a new output directory for each run.
+
+The observer records concrete type and value substitutions at the seed's
+generic expansion site and joins them to the final program by symbol. It
+also records explicit moves and ownership discharge at semantic checking
+sites and obtains declaration extents from the Rust parser. The replay
+compares typed call targets and operands, evaluation order, match fallthrough,
+record representation and qualifiers, check sites, and normal and error
+cleanup. The locked run includes separate heap, slice, numeric, typed vector,
+and ownership witnesses. The candidate runs with an empty `PATH`.
+
+Required corruption controls include a synthesized equality call retargeted
+to a different enum, an omitted explicit move, retyped transfers, flipped
+statement match fallthrough, changed record qualifiers, a declaration
+extended into another function, and a nonterminal match arm tail. The proof
+also retains controls for check sites, specializations, and cleanup edges.
+
 ## Measure the reference
 
 Use the same native environment for a candidate measurement. Follow the [benchmark guide](README.md) and record load, power, and storage conditions in `--notes`. Three samples per compiler give three clean builds, each followed by a restart and a private implementation edit. The clean executable moves into its receipt before the edited build, which keeps the primed cache and the same output path. The edit changes one private symbol value so the same probe input folds to 43 instead of 42. Each invocation must publish an executable, emit exactly one successful phase timing record with optional JSON indentation, and produce the expected C bytes when run. The filesystem cache is left intact. The profile is iteration, runtime checks are on, floats are strict, and linking uses the system linker.

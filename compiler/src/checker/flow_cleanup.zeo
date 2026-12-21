@@ -145,12 +145,6 @@ fn flow_function_scope(s: Text, tree: &parser.Tree, flow: &Flow) -> usize {
     return child_kind(s, tree, (*flow).owner, parser.Kind.Block);
 }
 
-derive(Eq) enum FlowOutcome {
-    Normal,
-    Error,
-    Either,
-}
-
 fn flow_outcome(s: Text, tree: &parser.Tree, node: usize, ty: usize, state: &State) -> FlowOutcome {
     const optional = match state.shape(ty) {
         Shape.Optional(_) => true,

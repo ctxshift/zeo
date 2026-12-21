@@ -112,7 +112,8 @@ fn call(
         };
         head = callee;
     }
-    if same(node_text(s, tree, head), "std.ownership.assume_released") || same(node_text(s, tree, head), "std.ownership.leak") {
+    const assumed = same(node_text(s, tree, head), "std.ownership.assume_released");
+    if assumed || same(node_text(s, tree, head), "std.ownership.leak") {
         if !has_import(s, tree, head, "std") {
             return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
         }
@@ -124,7 +125,12 @@ fn call(
         if !try derive_payload_owns(s, tree, tree.len() - 1, ty, state) {
             return Result.Err(at_anchor(s, tree, node, ProblemKind.FlowReleaseValue));
         }
-        try state.row(RowKind.Call, node, head, VOID);
+        const operation = if assumed {
+            OwnershipOperation.AssumeReleased
+        } else {
+            OwnershipOperation.Leak
+        };
+        try typed_builtin_call(node, head, VOID, FlowEntry.CheckedOwnership(operation), state);
         return Result.Ok(VOID);
     }
     const kind = node_kind(s, tree, head);
@@ -519,7 +525,14 @@ fn numeric_conversion(
     } else {
         target
     };
-    try state.row(RowKind.Call, node, head, ty);
+    const mode = if truncate {
+        ConversionMode.Truncate
+    } else if checked {
+        ConversionMode.Exact
+    } else {
+        ConversionMode.Assert
+    };
+    try typed_builtin_call(node, head, ty, FlowEntry.CheckedConversion(mode, target), state);
     return Result.Ok(ty);
 }
 

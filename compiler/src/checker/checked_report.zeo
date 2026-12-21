@@ -1,0 +1,615 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use parser;
+
+fn write_checked_program(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    buffer: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    try add(buffer, "checked-program\t7");
+    try checked_column(buffer, core.num.assert_exact(usize, (*state).target.bits));
+    try add(buffer, "\n");
+    try add(buffer, "entry");
+    try checked_optional(buffer, (*state).checked.entry);
+    try add(buffer, "\n");
+    try write_checked_sources(input, buffer);
+    const s = input.text();
+    try write_checked_layouts(s, tree, state, buffer);
+    try write_checked_statics(s, tree, state, buffer);
+    for index in 0..(*state).checked.function_count() {
+        const row = (*state).checked.function_row(index);
+        const item = match row.flow {
+            Option.Some(entry) => match entry {
+                FlowEntry.CheckedFunction(value) => value,
+                _ => return Result.Err(checked_invariant()),
+            },
+            _ => return Result.Err(checked_invariant()),
+        };
+        const span = tree.node(item.declaration).span;
+        try add(buffer, "function");
+        try checked_column(buffer, item.declaration);
+        try checked_site(tree, span.start, span.end, buffer);
+        try checked_column(
+            buffer,
+            tree.node(name_node(s, tree, item.declaration)).span.start - span.start,
+        );
+        try add(buffer, "\t");
+        try add(buffer, node_text(s, tree, name_node(s, tree, item.declaration)));
+        try add(buffer, "\t");
+        try render_list(s, tree, state, item.arguments, TypeText.Identity, buffer);
+        try add(buffer, "\t");
+        try render_type(s, tree, state, item.result, TypeText.Identity, buffer);
+        try checked_optional(buffer, item.parameters.first);
+        match item.body {
+            CheckedBody.Zeo(body) => {
+                try checked_column(buffer, body);
+                try add(buffer, "\tzeo");
+            },
+            CheckedBody.CImport => try add(buffer, "\t-\tc-import"),
+            CheckedBody.CExport(body) => {
+                try checked_column(buffer, body);
+                try add(buffer, "\tc-export");
+            },
+        }
+        try add(buffer, "\n");
+    }
+    for index in 0..(*state).checked.node_count() {
+        const row = (*state).checked.node_row(index);
+        const item = match row.flow {
+            Option.Some(entry) => match entry {
+                FlowEntry.CheckedNode(value) => value,
+                _ => return Result.Err(checked_invariant()),
+            },
+            _ => return Result.Err(checked_invariant()),
+        };
+        try add(buffer, "node");
+        try checked_column(buffer, index);
+        try checked_site(tree, item.span.start, item.span.end, buffer);
+        const base = match tree.file_of_byte(item.span.start) {
+            Option.Some(file) => tree.file_region(file).byte_start,
+            Option.None => 0,
+        };
+        const check = match item.check {
+            Option.Some(offset) => Option.Some(offset - base),
+            Option.None => Option.None(),
+        };
+        try checked_optional(buffer, check);
+        try add(buffer, "\t");
+        try render_type(s, tree, state, item.ty, TypeText.Identity, buffer);
+        if row.target == NO_NODE {
+            try checked_optional(buffer, Option.None());
+        } else {
+            try checked_column(buffer, row.target);
+        }
+        try write_checked_operation(s, tree, state, item.operation, buffer);
+        try add(buffer, "\n");
+    }
+    return Result.Ok();
+}
+
+fn write_checked_statics(
+    s: Text,
+    tree: &parser.Tree,
+    state: &State,
+    buffer: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    for index in 0..vectors.len::<Row>(&(*state).checked.statics) {
+        const row = *vectors.get::<Row>(&(*state).checked.statics, index);
+        const item = match row.flow {
+            Option.Some(entry) => match entry {
+                FlowEntry.CheckedStatic(value) => value,
+                _ => return Result.Err(checked_invariant()),
+            },
+            _ => return Result.Err(checked_invariant()),
+        };
+        const span = tree.node(item.declaration).span;
+        const name = name_node(s, tree, item.declaration);
+        try add(buffer, "static");
+        try checked_column(buffer, item.declaration);
+        try checked_site(tree, span.start, span.end, buffer);
+        try checked_column(buffer, tree.node(name).span.start - span.start);
+        try add(buffer, "\t");
+        try add(buffer, node_text(s, tree, name));
+        try add(buffer, if item.mutable {
+            "\ttrue\t"
+        } else {
+            "\tfalse\t"
+        });
+        try add(
+            buffer,
+            match item.visibility {
+                CheckedVisibility.Public => "Public",
+                CheckedVisibility.Module => "Module",
+                CheckedVisibility.Private => "Private",
+            },
+        );
+        try add(buffer, "\t");
+        try render_type(s, tree, state, item.ty, TypeText.Identity, buffer);
+        try checked_column(buffer, item.initializer);
+        try add(buffer, "\n");
+    }
+    return Result.Ok();
+}
+
+fn write_checked_sources(
+    input: CheckInput,
+    buffer: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    const program = match input.program {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(),
+    };
+    for index in 0..program.source_count() {
+        try add(buffer, "source");
+        try checked_column(buffer, index);
+        try add(buffer, "\t");
+        try add(buffer, program.source_file(index).logical_path);
+        try add(buffer, "\n");
+    }
+    return Result.Ok();
+}
+
+fn checked_site(
+    tree: &parser.Tree,
+    start: usize,
+    end: usize,
+    buffer: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    const base = match tree.file_of_byte(start) {
+        Option.Some(file) => {
+            try checked_column(buffer, file);
+            tree.file_region(file).byte_start
+        },
+        Option.None => { try checked_optional(buffer, Option.None()); 0 },
+    };
+    try checked_column(buffer, start - base);
+    return checked_column(buffer, end - base);
+}
+
+fn checked_column(buffer: &mut strings.StringBuilder, value: usize) -> Result<void, Problem> {
+    try add(buffer, "\t");
+    return number(buffer, value);
+}
+
+fn checked_optional(
+    buffer: &mut strings.StringBuilder,
+    value: Option<usize>,
+) -> Result<void, Problem> {
+    return match value {
+        Option.Some(index) => checked_column(buffer, index),
+        Option.None => add(buffer, "\t-"),
+    };
+}
+
+fn write_checked_operation(
+    s: Text,
+    tree: &parser.Tree,
+    state: &State,
+    operation: CheckedOperation,
+    buffer: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    match operation {
+        CheckedOperation.Parameter(binding) => {
+            try add(buffer, "\tparameter");
+            try checked_column(buffer, binding);
+        },
+        CheckedOperation.Declare(binding, init) => {
+            try add(buffer, "\tdeclare");
+            try checked_column(buffer, binding);
+            try checked_optional(buffer, init);
+        },
+        CheckedOperation.Return(value, cleanup, outcome) => {
+            try add(buffer, "\treturn");
+            try checked_optional(buffer, value);
+            try write_checked_cleanup(buffer, cleanup);
+            try add(
+                buffer,
+                match outcome {
+                    FlowOutcome.Normal => "\tnormal",
+                    FlowOutcome.Error => "\terror",
+                    FlowOutcome.Either => "\tbranch",
+                },
+            );
+        },
+        CheckedOperation.Block(body, cleanup) => {
+            try add(buffer, "\tblock");
+            try checked_optional(buffer, body.first);
+            try write_checked_cleanup(buffer, cleanup);
+        },
+        CheckedOperation.If(condition, yes, no) => {
+            try add(buffer, "\tif");
+            try checked_column(buffer, condition);
+            try checked_column(buffer, yes);
+            try checked_optional(buffer, no);
+        },
+        CheckedOperation.Match(value, arms) => {
+            try add(buffer, "\tmatch");
+            try checked_column(buffer, value);
+            try checked_optional(buffer, arms.first);
+        },
+        CheckedOperation.Arm(pattern, guard, body) => {
+            try add(buffer, "\tarm");
+            match pattern.selector {
+                MatchSelector.Any => { try add(buffer, "\tany\t-"); },
+                MatchSelector.Tag(tag) => {
+                    try add(buffer, "\ttag");
+                    try checked_column(buffer, tag);
+                },
+                MatchSelector.Integer(value) => {
+                    try add(buffer, "\tinteger\t");
+                    try render_integer_value(value.magnitude, value.negative, buffer);
+                },
+            }
+            try checked_optional(buffer, pattern.bindings.first);
+            try checked_optional(buffer, guard);
+            try checked_column(buffer, body);
+        },
+        CheckedOperation.PatternBinding(index, id) => {
+            try add(buffer, "\tpattern-binding");
+            try checked_column(buffer, index);
+            try checked_column(buffer, id);
+        },
+        CheckedOperation.Field(base, index) => {
+            try add(buffer, "\tfield");
+            try checked_column(buffer, base);
+            try checked_column(buffer, index);
+        },
+        CheckedOperation.While(condition, body) => {
+            try add(buffer, "\twhile");
+            try checked_column(buffer, condition);
+            try checked_column(buffer, body);
+        },
+        CheckedOperation.ForRange(binding, lower, upper, body, end) => {
+            try add(buffer, "\tfor");
+            try checked_column(buffer, binding);
+            try checked_column(buffer, lower);
+            try checked_column(buffer, upper);
+            try checked_column(buffer, body);
+            try add(
+                buffer,
+                match end {
+                    RangeEnd.Exclusive => "\texclusive",
+                    RangeEnd.Inclusive => "\tinclusive",
+                },
+            );
+        },
+        CheckedOperation.Unsafe(body) => {
+            try add(buffer, "\tunsafe");
+            try checked_column(buffer, body);
+        },
+        CheckedOperation.Break(cleanup) => {
+            try add(buffer, "\tbreak");
+            try write_checked_cleanup(buffer, cleanup);
+        },
+        CheckedOperation.Continue(cleanup) => {
+            try add(buffer, "\tcontinue");
+            try write_checked_cleanup(buffer, cleanup);
+        },
+        CheckedOperation.Defer(link) => {
+            try add(buffer, "\tdefer");
+            try checked_column(buffer, link);
+        },
+        CheckedOperation.Cleanup(action, parent, condition) => {
+            try add(buffer, "\tcleanup");
+            try checked_column(buffer, action);
+            try checked_optional(buffer, parent);
+            try add(
+                buffer,
+                match condition {
+                    CleanupCondition.Always => "\talways",
+                    CleanupCondition.OnError => "\ton-error",
+                },
+            );
+        },
+        CheckedOperation.Evaluate(value) => {
+            try add(buffer, "\tevaluate");
+            try checked_column(buffer, value);
+        },
+        CheckedOperation.Tail(value) => {
+            try add(buffer, "\ttail");
+            try checked_column(buffer, value);
+        },
+        CheckedOperation.Local(binding) => {
+            try add(buffer, "\tlocal");
+            try checked_column(buffer, binding);
+        },
+        CheckedOperation.Static(declaration) => {
+            try add(buffer, "\tstatic");
+            try checked_column(buffer, declaration);
+        },
+        CheckedOperation.Integer(value) => {
+            try add(buffer, "\tinteger");
+            try add(buffer, "\t");
+            try render_integer_value(value.magnitude, value.negative, buffer);
+        },
+        CheckedOperation.Boolean(value) => {
+            try add(buffer, "\tboolean");
+            try add(buffer, if value {
+                "\ttrue"
+            } else {
+                "\tfalse"
+            });
+        },
+        CheckedOperation.Bytes(bytes) => {
+            try add(buffer, "\tbytes");
+            try checked_optional(buffer, bytes.first);
+        },
+        CheckedOperation.Void => { try add(buffer, "\tvoid"); },
+        CheckedOperation.Unary(operator, value) => {
+            try add(buffer, "\tunary");
+            try add(buffer, "\t");
+            try add(buffer, operator.text());
+            try checked_column(buffer, value);
+        },
+        CheckedOperation.Binary(operator, left, right) => {
+            try add(buffer, "\tbinary");
+            try add(buffer, "\t");
+            try add(buffer, operator.text());
+            try checked_column(buffer, left);
+            try checked_column(buffer, right);
+        },
+        CheckedOperation.VariantEqual(left, right) => {
+            try add(buffer, "\tvariant-equal");
+            try checked_column(buffer, left);
+            try checked_column(buffer, right);
+        },
+        CheckedOperation.RecordEqual(left, right) => {
+            try add(buffer, "\trecord-equal");
+            try checked_column(buffer, left);
+            try checked_column(buffer, right);
+        },
+        CheckedOperation.Assign(place, value) => {
+            try add(buffer, "\tassign");
+            try checked_column(buffer, place);
+            try checked_column(buffer, value);
+        },
+        CheckedOperation.CompoundAssign(operator, place, value) => {
+            try add(buffer, "\tcompound-assign");
+            try add(buffer, "\t");
+            try add(buffer, operator.text());
+            try checked_column(buffer, place);
+            try checked_column(buffer, value);
+        },
+        CheckedOperation.Discard(value) => {
+            try add(buffer, "\tdiscard");
+            try checked_column(buffer, value);
+        },
+        CheckedOperation.Discharge(operation, value) => {
+            try add(buffer, "\tdischarge\t");
+            try add(
+                buffer,
+                match operation {
+                    OwnershipOperation.AssumeReleased => "assume_released",
+                    OwnershipOperation.Leak => "leak",
+                },
+            );
+            try checked_column(buffer, value);
+        },
+        CheckedOperation.Call(callee, arguments, operands) => {
+            try add(buffer, "\tcall");
+            try checked_column(buffer, callee);
+            try add(buffer, "\t");
+            try render_list(s, tree, state, arguments, TypeText.Identity, buffer);
+            try checked_optional(buffer, operands.first);
+        },
+        CheckedOperation.Intrinsic(operation, operands) => {
+            try add(buffer, "\tintrinsic\t");
+            try add(buffer, checked_intrinsic_name(operation));
+            try checked_optional(buffer, operands.first);
+        },
+        CheckedOperation.Numeric(operation, operands) => {
+            try add(buffer, "\tnumeric\t");
+            match operation {
+                RuntimeNumeric.IsOk => try add(buffer, "is_ok"),
+                RuntimeNumeric.ValueOr => try add(buffer, "value_or"),
+                RuntimeNumeric.Arithmetic(arithmetic) => {
+                    try add(
+                        buffer,
+                        match arithmetic.mode {
+                            OverflowMode.Wrap => "wrapping_",
+                            OverflowMode.Saturate => "saturating_",
+                            OverflowMode.Checked => "checked_",
+                        },
+                    );
+                    try add(
+                        buffer,
+                        match arithmetic.operation {
+                            IntegerOp.Add => "add",
+                            IntegerOp.Subtract => "sub",
+                            IntegerOp.Multiply => "mul",
+                            _ => return Result.Err(checked_invariant()),
+                        },
+                    );
+                },
+            }
+            try checked_optional(buffer, operands.first);
+        },
+        CheckedOperation.Convert(mode, destination, value) => {
+            try add(buffer, "\tconvert\t");
+            try write_conversion(s, tree, state, mode, destination, buffer);
+            try checked_column(buffer, value);
+        },
+        CheckedOperation.Vector(operation, element, operands) => {
+            try add(buffer, "\tvector\t");
+            try add(
+                buffer,
+                match operation {
+                    VectorOperation.Heap => "Heap",
+                    VectorOperation.End => "End",
+                    VectorOperation.Len => "Length",
+                    VectorOperation.Capacity => "Capacity",
+                    VectorOperation.Grow => "Grow",
+                    VectorOperation.Push => "Push",
+                    VectorOperation.Pop => "Pop",
+                    VectorOperation.Clear => "Clear",
+                    VectorOperation.Get => "Get",
+                    VectorOperation.GetMut => "GetMut",
+                },
+            );
+            try add(buffer, "\t");
+            try render_type(s, tree, state, element, TypeText.Identity, buffer);
+            try checked_optional(buffer, operands.first);
+        },
+        CheckedOperation.ConvertedInteger(mode, destination, result) => {
+            try add(buffer, "\tconverted-integer\t");
+            try write_conversion(s, tree, state, mode, destination, buffer);
+            try add(buffer, "\t");
+            try render_integer_value(result.value.magnitude, result.value.negative, buffer);
+            try add(buffer, if result.failed {
+                "\ttrue"
+            } else {
+                "\tfalse"
+            });
+        },
+        CheckedOperation.Raw(operation, operands) => {
+            try add(buffer, "\tintrinsic\t");
+            try add(
+                buffer,
+                match operation {
+                    RawOperation.None => return Result.Err(checked_invariant()),
+                    RawOperation.Null => "raw-null",
+                    RawOperation.Slice => "raw-slice",
+                    RawOperation.SliceMut => "raw-slice-mut",
+                    RawOperation.RefMut => "raw-ref-mut",
+                    RawOperation.Buffer => "raw-buffer",
+                },
+            );
+            try checked_optional(buffer, operands.first);
+        },
+        CheckedOperation.Aggregate(fields) => {
+            try add(buffer, "\taggregate");
+            try checked_optional(buffer, fields.first);
+        },
+        CheckedOperation.FieldValue(index, value) => {
+            try add(buffer, "\tfield-value");
+            try checked_column(buffer, index);
+            try checked_column(buffer, value);
+        },
+        CheckedOperation.MapError(value, mapper) => {
+            try add(buffer, "\tmap-error");
+            try checked_column(buffer, value);
+            try checked_column(buffer, mapper);
+        },
+        CheckedOperation.Transfer(value) => {
+            try add(buffer, "\ttransfer");
+            try checked_column(buffer, value);
+        },
+        CheckedOperation.Variant(tag, value) => {
+            try add(buffer, "\tvariant");
+            try checked_column(buffer, tag);
+            try checked_optional(buffer, value);
+        },
+        CheckedOperation.VariantFields(tag, fields) => {
+            try add(buffer, "\tvariant-fields");
+            try checked_column(buffer, tag);
+            try checked_optional(buffer, fields.first);
+        },
+        CheckedOperation.Try(value, returns, cleanup) => {
+            try add(buffer, "\ttry");
+            try checked_column(buffer, value);
+            try add(buffer, "\t");
+            try render_type(s, tree, state, returns, TypeText.Identity, buffer);
+            try write_checked_cleanup(buffer, cleanup);
+        },
+        CheckedOperation.Array(operands) => {
+            try add(buffer, "\tarray");
+            try checked_optional(buffer, operands.first);
+        },
+        CheckedOperation.Repeat(value, count) => {
+            try add(buffer, "\trepeat");
+            try checked_column(buffer, value);
+            try checked_column(buffer, count);
+        },
+        CheckedOperation.Index(array, index, count) => {
+            try add(buffer, "\tindex");
+            try checked_column(buffer, array);
+            try checked_column(buffer, index);
+            try checked_column(buffer, count);
+        },
+        CheckedOperation.SliceIndex(slice, index) => {
+            try add(buffer, "\tslice-index");
+            try checked_column(buffer, slice);
+            try checked_column(buffer, index);
+        },
+        CheckedOperation.Borrow(value) => {
+            try add(buffer, "\tborrow");
+            try checked_column(buffer, value);
+        },
+        CheckedOperation.BorrowTemporary(value) => {
+            try add(buffer, "\tborrow-temporary");
+            try checked_column(buffer, value);
+        },
+        CheckedOperation.Reborrow(value) => {
+            try add(buffer, "\treborrow");
+            try checked_column(buffer, value);
+        },
+        CheckedOperation.Dereference(value) => {
+            try add(buffer, "\tdereference");
+            try checked_column(buffer, value);
+        },
+    }
+    return Result.Ok();
+}
+
+fn write_checked_cleanup(
+    buffer: &mut strings.StringBuilder,
+    cleanup: CheckedCleanup,
+) -> Result<void, Problem> {
+    try checked_optional(buffer, cleanup.head);
+    return checked_optional(buffer, cleanup.stop);
+}
+
+fn write_conversion(
+    s: Text,
+    tree: &parser.Tree,
+    state: &State,
+    mode: ConversionMode,
+    destination: usize,
+    buffer: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    try add(
+        buffer,
+        match mode {
+            ConversionMode.Truncate => "Truncate",
+            ConversionMode.Exact => "Exact",
+            ConversionMode.Assert => "Assert",
+        },
+    );
+    try add(buffer, "\t");
+    return render_type(s, tree, state, destination, TypeText.Identity, buffer);
+}
+
+fn checked_intrinsic_name(operation: BootstrapIntrinsic) -> Text<'static> {
+    return match operation {
+        BootstrapIntrinsic.Bytes => "text-bytes",
+        BootstrapIntrinsic.ValidateText => "text-validate",
+        BootstrapIntrinsic.TextLength => "text-length",
+        BootstrapIntrinsic.Length => "length",
+        BootstrapIntrinsic.TextCompare => "text-compare",
+        BootstrapIntrinsic.BytesCompare => "bytes-compare",
+        BootstrapIntrinsic.StartsWith => "starts-with",
+        BootstrapIntrinsic.EndsWith => "ends-with",
+        BootstrapIntrinsic.Subslice => "subslice",
+        BootstrapIntrinsic.MutableSubslice => "subslice-mut",
+        BootstrapIntrinsic.Heap => "heap",
+        BootstrapIntrinsic.Fixed => "fixed",
+        BootstrapIntrinsic.FixedAllocate => "fixed-allocate",
+        BootstrapIntrinsic.FixedAllocateOrPanic => "fixed-allocate-or-panic",
+        BootstrapIntrinsic.HeapAllocate => "heap-allocate",
+        BootstrapIntrinsic.HeapAllocateOrPanic => "heap-allocate-or-panic",
+        BootstrapIntrinsic.Resize => "resize",
+        BootstrapIntrinsic.EndHeap => "end",
+        BootstrapIntrinsic.ReleaseBuffer => "release",
+        BootstrapIntrinsic.BufferSlice => "slice",
+        BootstrapIntrinsic.MutableBufferSlice => "slice-mut",
+        BootstrapIntrinsic.ArraySlice => "array-slice",
+        BootstrapIntrinsic.MutableArraySlice => "array-slice-mut",
+        BootstrapIntrinsic.SharedSliceView => "shared-slice-view",
+        BootstrapIntrinsic.MutableSliceView => "mutable-slice-view",
+        BootstrapIntrinsic.Copy => "copy",
+        BootstrapIntrinsic.Fill => "fill",
+    };
+}

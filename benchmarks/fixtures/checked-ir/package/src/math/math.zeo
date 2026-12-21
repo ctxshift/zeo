@@ -1,0 +1,3 @@
+pub fn divide(numerator: i32, denominator: i32) -> i32 {
+    return numerator / denominator;
+}

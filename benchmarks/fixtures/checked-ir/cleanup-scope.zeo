@@ -1,0 +1,17 @@
+fn choose(result: &mut i32, early: bool) -> i32 {
+    defer {
+        const next = *result + 1;
+        *result = next;
+    }
+    if early {
+        return 3;
+    }
+    return 4;
+}
+
+fn main() -> i32 {
+    var count: i32 = 0;
+    const first = choose(&mut count, true);
+    const second = choose(&mut count, false);
+    return first + second + count - 9;
+}

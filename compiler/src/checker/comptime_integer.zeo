@@ -86,19 +86,6 @@ fn add_integers(left: FoldInteger, right: FoldInteger) -> Option<FoldInteger> {
     });
 }
 
-derive(Eq) enum IntegerOp {
-    Add,
-    Subtract,
-    Multiply,
-    Divide,
-    Remainder,
-    LeftShift,
-    RightShift,
-    And,
-    Or,
-    Xor,
-}
-
 fn fold_operator(op: Text) -> Option<IntegerOp> {
     return if same(op, "+") {
         Option.Some(IntegerOp.Add)

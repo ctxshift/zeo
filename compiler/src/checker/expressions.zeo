@@ -123,7 +123,10 @@ fn infer_value(
                 return Result.Err(at_node(s, tree, node - 1, ProblemKind.ArrayIndex));
             }
             match state.shape(base_type(&*state, container)) {
-                Shape.Array(element, _) => Result.Ok(element),
+                Shape.Array(element, count) => {
+                    try check_constant_index(s, tree, node - 1, subscript, count, state);
+                    Result.Ok(element)
+                },
                 Shape.Slice => state.intern(Shape.Integer(false, 8)),
                 Shape.SliceMut => state.intern(Shape.Integer(false, 8)),
                 _ => Result.Err(at_node(s, tree, node, ProblemKind.Unsupported)),
@@ -1826,6 +1829,40 @@ fn index_hint(s: Text, tree: &parser.Tree, index: usize, word: usize) -> usize {
     } else {
         END
     };
+}
+
+// The seed checks indexes that become integer literals during checking.
+// Immutable runtime locals still use the checked indexing operation.
+fn check_constant_index(
+    s: Text,
+    tree: &parser.Tree,
+    index: usize,
+    ty: usize,
+    count: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const value = ungroup(s, tree, index);
+    const kind = node_kind(s, tree, value);
+    if kind != parser.Kind.Literal && kind != parser.Kind.Name && kind != parser.Kind.Member {
+        return Result.Ok();
+    }
+    if kind == parser.Kind.Name && local_type(s, tree, value, &*state) != END {
+        return Result.Ok();
+    }
+    const folded = match fold_expression(s, tree, value, ty, FoldMode.Scalar, state) {
+        Result.Ok(fold) => fold,
+        Result.Err(_) => return Result.Ok(),
+    };
+    match folded.data {
+        FoldData.Integer(integer) => {
+            if integer.negative || integer.magnitude >= core.num.assert_exact(u128, count) {
+                return Result.Err(at_node(s, tree, value, ProblemKind.ArrayBounds));
+            }
+        },
+        _ => {
+        },
+    }
+    return Result.Ok();
 }
 
 derive(Eq) enum WriteAccess {

@@ -1,0 +1,18 @@
+fn bump(value: &mut i32) -> void {
+    *value += 1;
+}
+
+fn read(value: &i32) -> i32 {
+    return *value;
+}
+
+fn relay(value: &mut i32) -> i32 {
+    bump(value);
+    bump(&mut *value);
+    return read(&*value);
+}
+
+fn main() -> i32 {
+    var value = 0;
+    return relay(&mut value) - 2;
+}

@@ -1,0 +1,28 @@
+use core;
+
+fn write(bytes: &mut SliceMut, index: usize) -> void {
+    bytes[index] = 5;
+}
+
+fn read(bytes: Slice, index: usize) -> u8 {
+    return bytes[index];
+}
+
+fn main() -> i32 {
+    var data: [u8; 2] = [3, 4];
+    var bytes = core.mem.slice_mut_from_array(&mut data);
+    write(&mut bytes, 1);
+    const view = core.mem.slice_as_const(&bytes);
+    const letters: [u8; 1] = [b'a'];
+    const text = match core.text.validate(&letters) {
+        Result.Ok(value) => value,
+        Result.Err(_) => { return 2; },
+    };
+    if core.text.len(text) != 1 || core.text.bytes(text)[0] != b'a' {
+        return 3;
+    }
+    if read(core.mem.subslice(view, 1, 1), 0) == 5 {
+        return 0;
+    }
+    return 1;
+}

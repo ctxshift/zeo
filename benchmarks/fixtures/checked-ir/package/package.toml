@@ -1,0 +1,8 @@
+manifest-version = 1
+[package]
+name = "checked-ir-witness"
+version = "0.1.0"
+source-root = "src"
+[targets.app]
+kind = "executable"
+root-module = "app"

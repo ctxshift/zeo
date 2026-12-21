@@ -1,0 +1,18 @@
+repr(C, align(8)) struct Pair {
+    left: i32,
+    right: i32,
+}
+
+extern C fn checked_fixture_echo(value: i32) -> i32;
+
+fn main() -> i32 {
+    var value: i32 = 0;
+    const first: i32 = 1;
+    for counter in first..=3 {
+        value += counter;
+    }
+    const pair = Pair { right: value, left: 2 };
+    unsafe {
+        return checked_fixture_echo(pair.left + pair.right);
+    }
+}

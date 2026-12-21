@@ -1,4 +1,84 @@
+use core.vector as vectors;
+use lexer;
 use parser;
+
+struct StaticFold {
+    scalar: Option<FoldValue>,
+    initializer: Option<usize>,
+}
+
+fn checked_static_type(state: &State, ty: usize) -> bool {
+    return match state.shape(ty) {
+        Shape.Array(element, _) => checked_static_type(state, element),
+        Shape.Bool => true,
+        _ => is_integer(state, ty),
+    };
+}
+
+fn static_storage(s: Text, tree: &parser.Tree, declaration: usize) -> (bool, CheckedVisibility) {
+    const start = tree.node(declaration).span.start;
+    const end = tree.node(name_node(s, tree, declaration)).span.start;
+    const prefix = fragment(s, start, end);
+    var scanner = lexer.Scanner.new(prefix);
+    var mutable = false;
+    var visibility = CheckedVisibility.Module;
+    while true {
+        match scanner.next() {
+            lexer.Item.Token(token) => {
+                if token.kind == lexer.Kind.Eof {
+                    break;
+                }
+                const word = fragment(prefix, token.span.start, token.span.end);
+                if same(word, "mut") {
+                    mutable = true;
+                }
+                if same(word, "pub") {
+                    visibility = CheckedVisibility.Public;
+                }
+                if same(word, "private") {
+                    visibility = CheckedVisibility.Private;
+                }
+                continue;
+            },
+            lexer.Item.Error(_) => break,
+        }
+    }
+    return (mutable, visibility);
+}
+
+fn publish_static_fold(
+    s: Text,
+    tree: &parser.Tree,
+    job: Row,
+    fold: StaticFold,
+    lower: bool,
+    state: &mut State,
+) -> Result<void, Problem> {
+    match fold.scalar {
+        Option.Some(value) => { try publish_fold(state, job.node, value); },
+        Option.None => {
+        },
+    }
+    if !lower {
+        return Result.Ok();
+    }
+    const initializer = match fold.initializer {
+        Option.Some(root) => root,
+        Option.None => {
+            remember_lowering_problem(state, at_node(s, tree, job.node, ProblemKind.LoweringUnsupported));
+            return Result.Ok();
+        },
+    };
+    const storage = static_storage(s, tree, job.node);
+    const item = CheckedStatic {
+        declaration: job.node,
+        initializer,
+        ty: job.ty,
+        mutable: storage.0,
+        visibility: storage.1,
+    };
+    return push_flow_entry(&mut (*state).checked.statics, FlowEntry.CheckedStatic(item));
+}
 
 fn static_fold_supported(state: &State, ty: usize) -> bool {
     match state.shape(ty) {
@@ -16,36 +96,70 @@ fn fold_static(
     tree: &parser.Tree,
     node: usize,
     ty: usize,
+    lower: bool,
     state: &mut State,
-) -> Result<Option<FoldValue>, Problem> {
+) -> Result<StaticFold, Problem> {
     const value = ungroup(s, tree, node);
     match (*state).shape(ty) {
-        Shape.Array(element, _) => {
+        Shape.Array(element, size) => {
             try comptime_tick(s, tree, value, state);
             const first = first_child(s, tree, value);
             const kind = node_kind(s, tree, value);
+            var initializer: Option<usize> = Option.None();
             if kind == parser.Kind.Repeat {
-                try fold_static(s, tree, first, element, state);
+                const item = try fold_static(s, tree, first, element, lower, state);
+                match item.initializer {
+                    Option.Some(index) => {
+                        initializer = Option.Some(try checked_add(
+                            state,
+                            CheckedOperation.Repeat(index, size),
+                            ty,
+                            tree.node(value).span,
+                            Option.None(),
+                        ));
+                    },
+                    Option.None => {
+                    },
+                }
             } else if kind == parser.Kind.Array {
                 var child = first;
+                var items = checked_empty();
                 while child != value {
-                    try fold_static(s, tree, child, element, state);
+                    const item = try fold_static(s, tree, child, element, lower, state);
+                    match item.initializer {
+                        Option.Some(index) => { items = checked_append(state, items, index); },
+                        Option.None => {
+                        },
+                    }
                     child = next_child(s, tree, value, child);
+                }
+                if lower {
+                    initializer = Option.Some(try checked_add(state, CheckedOperation.Array(items), ty, tree.node(value).span, Option.None()));
                 }
             } else {
                 return Result.Err(at_anchor(s, tree, value, ProblemKind.Unsupported));
             }
-            return Result.Ok(Option.None());
+            return Result.Ok(StaticFold { scalar: Option.None(), initializer });
         },
         Shape.Nominal(owner, arguments) => {
             try fold_static_record(s, tree, value, owner, arguments, state);
-            return Result.Ok(Option.None());
+            return Result.Ok(StaticFold { scalar: Option.None(), initializer: Option.None() });
         },
         _ => {
         },
     }
     const scalar = try fold_expression(s, tree, value, ty, FoldMode.Scalar, state);
-    return Result.Ok(Option.Some(scalar));
+    const initializer = if lower {
+        const operation = match scalar.data {
+            FoldData.Integer(integer) => CheckedOperation.Integer(integer),
+            FoldData.Boolean(boolean) => CheckedOperation.Boolean(boolean),
+            _ => return Result.Err(at_node(s, tree, value, ProblemKind.LoweringInvariant)),
+        };
+        Option.Some(try checked_add(state, operation, ty, tree.node(value).span, Option.None()))
+    } else {
+        Option.None()
+    };
+    return Result.Ok(StaticFold { scalar: Option.Some(scalar), initializer });
 }
 
 fn fold_static_record(
@@ -77,7 +191,7 @@ fn fold_static_record(
     var argument = next_child(s, tree, node, written);
     while argument != node && field != fields {
         const element = try field_type(s, tree, owner, arguments, field, state);
-        try fold_static(s, tree, argument, element, state);
+        try fold_static(s, tree, argument, element, false, state);
         field = next_child(s, tree, fields, field);
         argument = next_child(s, tree, node, argument);
     }

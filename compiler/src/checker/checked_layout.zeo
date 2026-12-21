@@ -1,0 +1,249 @@
+use core;
+use core.decimal;
+use core.string_builder as strings;
+use core.vector as vectors;
+use lexer;
+use parser;
+
+fn collect_checked_layouts(s: Text, tree: &parser.Tree, state: &mut State) -> Result<void, Problem> {
+    for index in 0..(*state).checked.function_count() {
+        const row = (*state).checked.function_row(index);
+        match row.flow {
+            Option.Some(entry) => match entry {
+                FlowEntry.CheckedFunction(function) => try collect_checked_type(s, tree, function.result, state),
+                _ => return Result.Err(checked_invariant()),
+            },
+            Option.None => return Result.Err(checked_invariant()),
+        }
+    }
+    for index in 0..(*state).checked.node_count() {
+        const row = (*state).checked.node_row(index);
+        try collect_checked_type(s, tree, row.ty, state);
+    }
+    return Result.Ok();
+}
+
+fn collect_checked_type(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    match state.shape(ty) {
+        Shape.Nominal(owner, args) => return collect_nominal_layout(s, tree, ty, owner, args, state),
+        Shape.Optional(inner) => return collect_checked_type(s, tree, inner, state),
+        Shape.Reference(_, inner) => return collect_checked_type(s, tree, inner, state),
+        Shape.Array(inner, _) => return collect_checked_type(s, tree, inner, state),
+        Shape.Tuple(items) => return collect_checked_type(s, tree, items, state),
+        Shape.Result(first, rest) => {
+            try collect_checked_type(s, tree, first, state);
+            return collect_checked_type(s, tree, rest, state);
+        },
+        Shape.Pair(first, rest) => {
+            try collect_checked_type(s, tree, first, state);
+            return collect_checked_type(s, tree, rest, state);
+        },
+        _ => return Result.Ok(),
+    }
+}
+
+fn collect_nominal_layout(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    owner: usize,
+    args: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    for index in 0..vectors.len::<Row>(&(*state).checked.layouts) {
+        const row = *vectors.get::<Row>(&(*state).checked.layouts, index);
+        if row.ty == ty {
+            return Result.Ok();
+        }
+    }
+    if node_kind(s, tree, owner) == parser.Kind.Struct {
+        const repr = try checked_representation(s, tree, owner);
+        const prefix = fragment(
+            s,
+            tree.node(owner).span.start,
+            tree.node(name_node(s, tree, owner)).span.start,
+        );
+        const is_resource = declaration_keyword(prefix, "resource");
+        const is_local = declaration_keyword(prefix, "local");
+        try save_layout(state, ty, CheckedLayout.Record(ty, owner, repr, is_resource, is_local));
+        return collect_layout_fields(s, tree, ty, owner, owner, args, Option.None(), state);
+    }
+    if node_kind(s, tree, owner) != parser.Kind.Enum {
+        return Result.Err(at_node(s, tree, owner, ProblemKind.LoweringUnsupported));
+    }
+    try save_layout(state, ty, CheckedLayout.Enum(ty, owner));
+    var child = first_child(s, tree, owner);
+    var index: usize = 0;
+    while child != owner {
+        if node_kind(s, tree, child) == parser.Kind.Variant {
+            try save_layout(state, ty, CheckedLayout.Variant(ty, index, child));
+            try collect_layout_fields(s, tree, ty, owner, child, args, Option.Some(index), state);
+            index += 1;
+        }
+        child = next_child(s, tree, owner, child);
+    }
+    return Result.Ok();
+}
+
+fn collect_layout_fields(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    owner: usize,
+    declaration: usize,
+    args: usize,
+    variant: Option<usize>,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const fields = child_kind(s, tree, declaration, parser.Kind.Fields);
+    if fields == declaration {
+        return Result.Ok();
+    }
+    var child = first_child(s, tree, fields);
+    var index: usize = 0;
+    while child != fields {
+        const field_ty = try field_type(s, tree, owner, args, child, state);
+        try save_layout(state, ty, CheckedLayout.Field(ty, variant, index, child, field_ty));
+        try collect_checked_type(s, tree, field_ty, state);
+        index += 1;
+        child = next_child(s, tree, fields, child);
+    }
+    return Result.Ok();
+}
+
+fn save_layout(state: &mut State, ty: usize, layout: CheckedLayout) -> Result<void, Problem> {
+    return push::<Row>(
+        &mut (*state).checked.layouts,
+        Row {
+            kind: RowKind.Field,
+            node: 0,
+            target: NO_NODE,
+            ty,
+            flow: Option.Some(FlowEntry.CheckedLayout(layout)),
+            fold: Option.None(),
+        },
+    );
+}
+
+fn checked_representation(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+) -> Result<CheckedRepresentation, Problem> {
+    var child = first_child(s, tree, owner);
+    while child != owner && node_kind(s, tree, child) == parser.Kind.Modifier {
+        const text = node_text(s, tree, child);
+        var scanner = lexer.Scanner.new(text);
+        if same(c_token(text, &mut scanner), "repr") {
+            _ = c_token(text, &mut scanner);
+            const form = c_token(text, &mut scanner);
+            if same(form, "transparent") {
+                return Result.Ok(CheckedRepresentation.Transparent);
+            }
+            if !same(form, "C") {
+                return Result.Err(at_node(s, tree, child, ProblemKind.LoweringInvariant));
+            }
+            var packed = false;
+            var alignment: Option<usize> = Option.None();
+            while same(c_token(text, &mut scanner), ",") {
+                const modifier = c_token(text, &mut scanner);
+                if same(modifier, "packed") {
+                    packed = true;
+                } else if same(modifier, "align") {
+                    _ = c_token(text, &mut scanner);
+                    const value = match decimal.parse_usize(c_token(text, &mut scanner)) {
+                        Result.Ok(value) => value,
+                        Result.Err(_) => return Result.Err(at_node(s, tree, child, ProblemKind.LoweringInvariant)),
+                    };
+                    alignment = Option.Some(value);
+                    _ = c_token(text, &mut scanner);
+                } else {
+                    return Result.Err(at_node(s, tree, child, ProblemKind.LoweringInvariant));
+                }
+            }
+            return Result.Ok(CheckedRepresentation.C(packed, alignment));
+        }
+        child = next_child(s, tree, owner, child);
+    }
+    return Result.Ok(CheckedRepresentation.Native);
+}
+
+fn write_checked_layouts(
+    s: Text,
+    tree: &parser.Tree,
+    state: &State,
+    buffer: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    for i in 0..vectors.len::<Row>(&(*state).checked.layouts) {
+        const row = *vectors.get::<Row>(&(*state).checked.layouts, i);
+        const layout = match row.flow {
+            Option.Some(entry) => match entry {
+                FlowEntry.CheckedLayout(value) => value,
+                _ => return Result.Err(checked_invariant()),
+            },
+            Option.None => return Result.Err(checked_invariant()),
+        };
+        match layout {
+            CheckedLayout.Record(ty, _, repr, is_resource, is_local) => {
+                try add(buffer, "layout\t");
+                try render_type(s, tree, state, ty, TypeText.Identity, buffer);
+                match repr {
+                    CheckedRepresentation.Native => try add(buffer, "\trecord\tnative\t-"),
+                    CheckedRepresentation.Transparent => try add(buffer, "\trecord\ttransparent\t-"),
+                    CheckedRepresentation.C(packed, alignment) => {
+                        try add(buffer, if packed {
+                            "\trecord\tpacked"
+                        } else {
+                            "\trecord\tc"
+                        });
+                        try checked_optional(buffer, alignment);
+                    },
+                }
+                try add(buffer, if is_resource {
+                    "\tresource"
+                } else {
+                    "\t-"
+                });
+                try add(buffer, if is_local {
+                    "\tlocal"
+                } else {
+                    "\t-"
+                });
+            },
+            CheckedLayout.Enum(ty, _) => {
+                try add(buffer, "layout\t");
+                try render_type(s, tree, state, ty, TypeText.Identity, buffer);
+                try add(buffer, "\tenum\tnative\t-");
+            },
+            CheckedLayout.Variant(ty, index, node) => {
+                try add(buffer, "layout-variant\t");
+                try render_type(s, tree, state, ty, TypeText.Identity, buffer);
+                try checked_column(buffer, index);
+                try add(buffer, "\t");
+                try add(buffer, node_text(s, tree, name_node(s, tree, node)));
+            },
+            CheckedLayout.Field(ty, variant, index, node, field) => {
+                try add(buffer, "layout-field\t");
+                try render_type(s, tree, state, ty, TypeText.Identity, buffer);
+                try checked_optional(buffer, variant);
+                try checked_column(buffer, index);
+                try add(buffer, "\t");
+                const name = name_node(s, tree, node);
+                try add(buffer, if name == node {
+                    "-"
+                } else {
+                    node_text(s, tree, name)
+                });
+                try add(buffer, "\t");
+                try render_type(s, tree, state, field, TypeText.Identity, buffer);
+            },
+        }
+        try add(buffer, "\n");
+    }
+    return Result.Ok();
+}

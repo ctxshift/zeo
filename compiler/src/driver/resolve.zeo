@@ -13,6 +13,7 @@ derive(Eq) enum PackageCommand {
     Resolve,
     Check,
     Inventory,
+    Checked,
 }
 
 fn package_command(
@@ -144,6 +145,8 @@ fn package_command(
         defer resolver.release_program(move program);
         const checking = if partial {
             checker.Mode.Inventory
+        } else if command == PackageCommand.Checked {
+            checker.Mode.Checked
         } else {
             checker.Mode.Check
         };

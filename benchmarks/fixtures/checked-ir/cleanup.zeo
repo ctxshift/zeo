@@ -1,0 +1,31 @@
+fn record(value: &mut i32, digit: i32) -> void {
+    *value = *value * 10 + digit;
+}
+
+fn accumulate(value: &mut i32, condition: bool) -> i32 {
+    defer record(value, 1);
+    {
+        defer record(value, 2);
+        if condition {
+            return 25 / *value;
+        }
+    }
+    return 13;
+}
+
+fn read(value: &i32) -> i32 {
+    return *value;
+}
+
+fn peek(value: &i32) -> i32 {
+    return read(value);
+}
+
+fn main() -> i32 {
+    var value: i32 = 5;
+    const result = accumulate(&mut value, true);
+    if result != 5 || peek(&value) != 521 {
+        return 1;
+    }
+    return 0;
+}

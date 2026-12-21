@@ -1,0 +1,30 @@
+derive(Eq) enum Digit { One, Two }
+
+impl Digit {
+    fn read_value(self: Self) -> i32 {
+        return self.read();
+    }
+
+    fn read(self: &Self) -> i32 {
+        return match *self {
+            Digit.One => 1,
+            Digit.Two => 2,
+        };
+    }
+}
+
+fn make() -> Digit {
+    return Digit.Two;
+}
+
+fn read_borrowed(digit: &mut Digit) -> i32 {
+    return (*digit).read();
+}
+
+fn main() -> i32 {
+    var digit = Digit.One;
+    if digit != Digit.One || make() == Digit.One {
+        return 1;
+    }
+    return read_borrowed(&mut digit) + make().read_value();
+}

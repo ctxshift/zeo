@@ -1,0 +1,145 @@
+--- a/src/frontend/generics/specialize.rs
++++ b/src/frontend/generics/specialize.rs
+@@ -46,6 +46,7 @@
+             &self.project.sources[owner].logical,
+             &function.name.text,
+         );
++        let mut observed_arguments = Vec::with_capacity(arguments.len());
+         for (parameter, argument) in function.generics.iter().zip(arguments) {
+             match (parameter, argument) {
+                 (P::Type(name, bounds), A::Type(expression)) => {
+@@ -60,6 +61,7 @@
+                     }
+                     let target_expr = expression.clone();
+                     identity.push_type(&format!("{ty:?}"));
++                    observed_arguments.push(serde_json::json!({"type": ty}));
+                     expression.kind = TypeKind::Resolved(ty);
+                     env.types.insert(name.text.clone(), expression);
+                     if self.project.symbols.is_some() {
+@@ -107,6 +109,7 @@
+                     }
+                     let value = literal(value, ty, self.project.settings.pointer_bits)?;
+                     identity.push_value(&ty.token.text, &value.token.text);
++                    observed_arguments.push(serde_json::json!({"value": [&ty.token.text, &value.token.text]}));
+                     env.values.insert(name.text.clone(), value);
+                     env.value_types.insert(name.text.clone(), ty.clone());
+                 }
+@@ -129,6 +132,13 @@
+             ));
+         }
+         let name = identity.symbol();
++        crate::checked_ir_oracle::record_specialization(
++            &self.project.sources[owner].module,
++            &name,
++            &function.name.text,
++            function.name.offset,
++            observed_arguments,
++        );
+         self.specializations
+             .insert(identity_key, (owner, name.clone()));
+         function.name.text.clone_from(&name);
+--- a/src/semantic/check/ownership.rs
++++ b/src/semantic/check/ownership.rs
+@@ -157,8 +157,14 @@
+                 "ownership operation requires a resource-owning value",
+             ));
+         }
++        let operation = if name == "leak" {
++            "leak"
++        } else {
++            "assume_released"
++        };
++        crate::checked_ir_oracle::record_ownership(self.file, token.offset, operation);
+         Ok(Expression {
+-            source_offset: None,
++            source_offset: Some(token.offset),
+             ty: Type::Void,
+             kind: ExpressionKind::Discard(Box::new(value)),
+         })
+--- a/src/frontend/syntax/mod.rs
++++ b/src/frontend/syntax/mod.rs
+@@ -58,6 +58,13 @@
+     let mut schemas = Vec::new();
+     let mut generated_records = Vec::new();
+     let mut errors = Vec::new();
++    fn observe_declaration(parser: &Parser, start: usize, name: usize) {
++        crate::checked_ir_oracle::record_declaration(
++            name,
++            parser.tokens[start].offset,
++            parser.tokens[parser.index - 1].end,
++        );
++    }
+     while !parser.at("") {
+         let start = parser.index;
+         let result = (|| -> Result<()> {
+@@ -230,6 +237,7 @@
+                 parser.expect("=")?;
+                 let value = parser.expression(0)?;
+                 parser.expect(";")?;
++                observe_declaration(&parser, start, name.offset);
+                 let initializer = format!("$static_{}", name.text);
+                 functions.push(Function {
+                     asynchronous: false,
+@@ -266,7 +274,9 @@
+             if parser.at("schema") || parser.at("comptime") {
+                 let schema = parser.take().text == "schema";
+                 if !schema && parser.at("fn") {
+-                    functions.push(parser.function(visibility, false, true)?);
++                    let function = parser.function(visibility, false, true)?;
++                    observe_declaration(&parser, start, function.name.offset);
++                    functions.push(function);
+                     return Ok(());
+                 }
+                 if !schema {
+@@ -321,6 +331,7 @@
+                     ));
+                 }
+                 function.boundary = Some(boundary);
++                observe_declaration(&parser, start, function.name.offset);
+                 functions.push(function);
+                 return Ok(());
+             }
+@@ -625,6 +636,7 @@
+                         }
+                         constants.push(parser.associated_constant(false)?);
+                     } else {
++                        let start = parser.index;
+                         let method_visibility = if parser.at("pub") {
+                             parser.take();
+                             Visibility::Public
+@@ -652,6 +664,7 @@
+                         }
+                         let method = parser.function(method_visibility, false, false)?;
+                         reject_non_plain_contracts(&method)?;
++                        observe_declaration(&parser, start, method.name.offset);
+                         methods.push(method);
+                     }
+                 }
+@@ -666,7 +679,9 @@
+                     constants,
+                 });
+             } else {
+-                functions.push(parser.function(visibility, false, false)?);
++                let function = parser.function(visibility, false, false)?;
++                observe_declaration(&parser, start, function.name.offset);
++                functions.push(function);
+             }
+             Ok(())
+         })();
+--- a/src/semantic/check/expressions.rs
++++ b/src/semantic/check/expressions.rs
+@@ -270,7 +270,13 @@
+                     "generic specialization requires a direct function call",
+                 ));
+             }
+-            E::Move(inner) => return self.move_value(inner),
++            E::Move(inner) => {
++                let mut checked = self.move_value(inner)?;
++                let span = value.span();
++                crate::checked_ir_oracle::record_move(self.file, span.start, span.end);
++                checked.source_offset = Some(span.start);
++                return Ok(checked);
++            }
+             E::Try(inner) => {
+                 if self.in_deferred {
+                     return Err(Diagnostic::new(

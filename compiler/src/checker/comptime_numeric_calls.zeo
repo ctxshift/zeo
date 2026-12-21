@@ -1,17 +1,6 @@
 use core;
 use parser;
 
-derive(Eq) enum OverflowMode {
-    Wrap,
-    Saturate,
-    Checked,
-}
-
-struct NumericOperation {
-    mode: OverflowMode,
-    operation: IntegerOp,
-}
-
 fn numeric_operation(path: Text) -> Option<NumericOperation> {
     const bytes = core.text.bytes(path);
     const mode = if core.bytes.starts_with(bytes, b"num.wrapping_") {
@@ -256,6 +245,11 @@ fn checked_numeric_consumer(
     } else {
         BOOL
     };
-    try state.row(RowKind.Call, node, head, ty);
+    const operation = if fallback {
+        RuntimeNumeric.ValueOr
+    } else {
+        RuntimeNumeric.IsOk
+    };
+    try typed_builtin_call(node, head, ty, FlowEntry.CheckedNumeric(operation), state);
     return Result.Ok(ty);
 }

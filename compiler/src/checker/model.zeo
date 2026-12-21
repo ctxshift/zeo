@@ -10,6 +10,8 @@ fn empty_tuple_variant_message() -> Text<'static> {
 
 pub derive(Eq) enum ProblemKind {
     MissingEntry,
+    LoweringUnsupported,
+    LoweringInvariant,
     FlowLoopConsume,
     FlowOwningMatch,
     FlowOwningPayload,
@@ -69,6 +71,7 @@ pub derive(Eq) enum ProblemKind {
     MapErrorType,
     TryReturnType,
     ArrayIndex,
+    ArrayBounds,
     InvalidPlace,
     UnknownPlace,
     SharedMutation,
@@ -299,6 +302,7 @@ impl ProblemKind {
             ProblemKind.ExclusiveReceiver => "E0302",
             ProblemKind.QualifiedPattern => "E0301",
             ProblemKind.ArrayIndex => "E0302",
+            ProblemKind.ArrayBounds => "E0302",
             ProblemKind.InvalidPlace => "E0302",
             ProblemKind.UnknownPlace => "E0201",
             ProblemKind.SharedMutation => "E0302",
@@ -366,6 +370,8 @@ impl ProblemKind {
             ProblemKind.MalformedFloat => "E0302",
             ProblemKind.MalformedInteger => "E0302",
             ProblemKind.Unsupported => "EDEV",
+            ProblemKind.LoweringUnsupported => "EDEV",
+            ProblemKind.LoweringInvariant => "EDEV",
             ProblemKind.DeferredSlice => "EDEV",
             ProblemKind.DeferredMutableSlice => "EDEV",
             _ => "E0001",
@@ -489,6 +495,7 @@ impl ProblemKind {
             ProblemKind.UndeclaredLifetime => "undeclared lifetime parameter",
             ProblemKind.MissingEntry => "missing entry point: fn main() -> i32",
             ProblemKind.ArrayIndex => "array index must be an integer",
+            ProblemKind.ArrayBounds => "array index is out of bounds",
             ProblemKind.InvalidPlace => "assignment or borrow requires a local place",
             ProblemKind.UnknownPlace => "unknown binding",
             ProblemKind.SharedMutation => "cannot mutate through a shared reference",
@@ -528,6 +535,8 @@ impl ProblemKind {
             ProblemKind.MissingQualifiedMethod => "type does not provide the qualified interface method",
             ProblemKind.Storage => "could not allocate type-checking storage",
             ProblemKind.Unsupported => "type checking is not implemented for this construct",
+            ProblemKind.LoweringUnsupported => "checked lowering is not implemented for this construct",
+            ProblemKind.LoweringInvariant => "inconsistent checked program during lowering",
             ProblemKind.DeferredSlice => "type checking is not implemented for this construct",
             ProblemKind.DeferredMutableSlice => "type checking is not implemented for this construct",
             ProblemKind.UnknownType => "unknown type",
@@ -830,6 +839,284 @@ enum FlowLoopEdge {
     Back(usize),
 }
 
+enum CheckedOperator {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Remainder,
+    ShiftLeft,
+    ShiftRight,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Equal,
+    NotEqual,
+    Less,
+    Greater,
+    AtMost,
+    AtLeast,
+    AndThen,
+    OrElse,
+    Not,
+    Negate,
+    Complement,
+}
+
+derive(Eq) enum BootstrapIntrinsic {
+    Bytes,
+    ValidateText,
+    TextLength,
+    Length,
+    TextCompare,
+    BytesCompare,
+    StartsWith,
+    EndsWith,
+    Subslice,
+    MutableSubslice,
+    Heap,
+    Fixed,
+    FixedAllocate,
+    FixedAllocateOrPanic,
+    HeapAllocate,
+    HeapAllocateOrPanic,
+    Resize,
+    EndHeap,
+    ReleaseBuffer,
+    BufferSlice,
+    MutableBufferSlice,
+    ArraySlice,
+    MutableArraySlice,
+    SharedSliceView,
+    MutableSliceView,
+    Copy,
+    Fill,
+}
+
+derive(Eq) enum FlowOutcome {
+    Normal,
+    Error,
+    Either,
+}
+
+derive(Eq) enum RawOperation {
+    None,
+    Null,
+    Slice,
+    SliceMut,
+    RefMut,
+    Buffer,
+}
+
+enum OwnershipOperation {
+    Leak,
+    AssumeReleased,
+}
+
+derive(Eq) enum IntegerOp {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Remainder,
+    LeftShift,
+    RightShift,
+    And,
+    Or,
+    Xor,
+}
+
+derive(Eq) enum OverflowMode {
+    Wrap,
+    Saturate,
+    Checked,
+}
+
+struct NumericOperation {
+    mode: OverflowMode,
+    operation: IntegerOp,
+}
+
+enum RuntimeNumeric {
+    Arithmetic(NumericOperation),
+    IsOk,
+    ValueOr,
+}
+
+derive(Eq) enum ConversionMode {
+    Truncate,
+    Exact,
+    Assert,
+}
+
+derive(Eq) enum VectorOperation {
+    Heap,
+    End,
+    Len,
+    Capacity,
+    Grow,
+    Push,
+    Pop,
+    Clear,
+    Get,
+    GetMut,
+}
+
+enum CheckedOperation {
+    Parameter(usize),
+    Declare(usize, Option<usize>),
+    Return(Option<usize>, CheckedCleanup, FlowOutcome),
+    Block(CheckedSequence, CheckedCleanup),
+    If(usize, usize, Option<usize>),
+    Match(usize, CheckedSequence),
+    Arm(CheckedPattern, Option<usize>, usize),
+    PatternBinding(usize, usize),
+    Field(usize, usize),
+    While(usize, usize),
+    ForRange(usize, usize, usize, usize, RangeEnd),
+    Unsafe(usize),
+    Break(CheckedCleanup),
+    Continue(CheckedCleanup),
+    // A defer site is a verification barrier even if it has no runtime exit.
+    Defer(usize),
+    Cleanup(usize, Option<usize>, CleanupCondition),
+    Evaluate(usize),
+    Tail(usize),
+    Local(usize),
+    Static(usize),
+    Integer(FoldInteger),
+    Boolean(bool),
+    Bytes(CheckedSequence),
+    Void,
+    Unary(CheckedOperator, usize),
+    // AndThen and OrElse conditionally evaluate the right operand.
+    Binary(CheckedOperator, usize, usize),
+    VariantEqual(usize, usize),
+    RecordEqual(usize, usize),
+    Assign(usize, usize),
+    CompoundAssign(CheckedOperator, usize, usize),
+    Discard(usize),
+    Discharge(OwnershipOperation, usize),
+    Call(usize, usize, CheckedSequence),
+    Intrinsic(BootstrapIntrinsic, CheckedSequence),
+    Numeric(RuntimeNumeric, CheckedSequence),
+    Vector(VectorOperation, usize, CheckedSequence),
+    Convert(ConversionMode, usize, usize),
+    ConvertedInteger(ConversionMode, usize, CheckedIntegerConversion),
+    Raw(RawOperation, CheckedSequence),
+    Aggregate(CheckedSequence),
+    FieldValue(usize, usize),
+    Transfer(usize),
+    Variant(usize, Option<usize>),
+    VariantFields(usize, CheckedSequence),
+    Try(usize, usize, CheckedCleanup),
+    MapError(usize, usize),
+    Array(CheckedSequence),
+    Repeat(usize, usize),
+    Index(usize, usize, usize),
+    SliceIndex(usize, usize),
+    Borrow(usize),
+    BorrowTemporary(usize),
+    Reborrow(usize),
+    Dereference(usize),
+}
+
+enum RangeEnd {
+    Exclusive,
+    Inclusive,
+}
+
+struct CheckedIntegerConversion {
+    value: FoldInteger,
+    failed: bool,
+}
+
+enum MatchSelector {
+    Any,
+    Tag(usize),
+    Integer(FoldInteger),
+}
+
+struct CheckedPattern {
+    selector: MatchSelector,
+    bindings: CheckedSequence,
+}
+
+struct CheckedNode {
+    operation: CheckedOperation,
+    ty: usize,
+    span: lexer.Span,
+    check: Option<usize>,
+}
+
+struct CheckedSequence {
+    first: Option<usize>,
+    last: Option<usize>,
+}
+
+// Cleanup follows head links in reverse registration order, stopping before
+// the first still-live enclosing scope. Checked traps have no cleanup edge.
+enum CleanupCondition {
+    Always,
+    OnError,
+}
+
+struct CheckedCleanup {
+    head: Option<usize>,
+    stop: Option<usize>,
+}
+
+struct CheckedFunction {
+    declaration: usize,
+    arguments: usize,
+    result: usize,
+    parameters: CheckedSequence,
+    body: CheckedBody,
+}
+
+struct CheckedStatic {
+    declaration: usize,
+    initializer: usize,
+    ty: usize,
+    mutable: bool,
+    visibility: CheckedVisibility,
+}
+
+enum CheckedVisibility {
+    Public,
+    Module,
+    Private,
+}
+
+enum CheckedBody {
+    Zeo(usize),
+    CImport,
+    CExport(usize),
+}
+
+enum CheckedRepresentation {
+    Native,
+    Transparent,
+    C(bool, Option<usize>),
+}
+
+enum CheckedLayout {
+    Record(usize, usize, CheckedRepresentation, bool, bool),
+    Enum(usize, usize),
+    Variant(usize, usize, usize),
+    Field(usize, Option<usize>, usize, usize, usize),
+}
+
+resource struct CheckedProgram {
+    entry: Option<usize>,
+    // Row storage reuses the seed's existing vector instantiations. Each
+    // arena has a single payload kind, and target links siblings in nodes.
+    nodes: vectors.Vec<Row>,
+    functions: vectors.Vec<Row>,
+    statics: vectors.Vec<Row>,
+    layouts: vectors.Vec<Row>,
+}
+
 enum FlowEntry {
     Fact(FlowFact),
     Change(FlowChange),
@@ -838,6 +1125,16 @@ enum FlowEntry {
     LoopEdge(FlowLoopEdge),
     Number(usize),
     Evidence(PackageEvidence),
+    CheckedNode(CheckedNode),
+    CheckedFunction(CheckedFunction),
+    CheckedStatic(CheckedStatic),
+    CheckedIntrinsic(BootstrapIntrinsic),
+    CheckedNumeric(RuntimeNumeric),
+    CheckedVector(VectorOperation, usize),
+    CheckedConversion(ConversionMode, usize),
+    CheckedRaw(RawOperation),
+    CheckedOwnership(OwnershipOperation),
+    CheckedLayout(CheckedLayout),
 }
 
 struct Row {
@@ -863,6 +1160,10 @@ resource struct State<'a> {
     program: Option<&'a resolver.Program>,
     flow_facts: vectors.Vec<Row>,
     record_flow: bool,
+    lower: bool,
+    lowering_arguments: usize,
+    lowering_problem: Option<Problem>,
+    checked: CheckedProgram,
     unsupported_instance: Option<Problem>,
     record_evidence: bool,
     evidence: vectors.Vec<Row>,
@@ -924,6 +1225,8 @@ fn state<'a>(
     inputs: ComptimeInputs<'a>,
 ) -> Result<State<'a>, Problem> {
     errdefer release_inputs(move inputs);
+    const checked = try checked_program(heap);
+    errdefer release_checked_program(move checked);
     var evaluation_jobs = try vectors.heap::<Row>(heap, 0).map_err(storage);
     errdefer vectors.release::<Row>(move evaluation_jobs);
     var folds = try vectors.heap::<Row>(heap, 0).map_err(storage);
@@ -950,6 +1253,10 @@ fn state<'a>(
         program,
         flow_facts: move flow_facts,
         record_flow: false,
+        lower: false,
+        lowering_arguments: END,
+        lowering_problem: Option.None(),
+        checked: move checked,
         unsupported_instance: Option.None(),
         record_evidence: false,
         evidence: move evidence,
@@ -978,6 +1285,7 @@ fn state<'a>(
 }
 
 fn release(state: State) -> void {
+    release_checked_program(move state.checked);
     vectors.release::<Row>(move state.evidence);
     vectors.release::<Row>(move state.flow_facts);
     release_inputs(move state.inputs);
