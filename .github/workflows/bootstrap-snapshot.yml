@@ -71,7 +71,7 @@ jobs:
           if-no-files-found: error
 
   replay:
-    name: C snapshot (${{ matrix.host }})
+    name: C snapshot fixed point (${{ matrix.host }})
     needs: prepare
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -110,7 +110,7 @@ jobs:
           name: bootstrap-replay-kit
           path: ${{ runner.temp }}/replay-kit
 
-      - name: Verify and replay the locked source bootstrap
+      - name: Replay the locked source bootstrap through Stage 2
         shell: bash
         env:
           BOOTSTRAP_HOST: ${{ matrix.host }}
@@ -141,5 +141,14 @@ jobs:
             ${{ runner.temp }}/zb/stage1/evidence/
             ${{ runner.temp }}/zb/stage1/build/bin/
             ${{ runner.temp }}/zb/stage1/generated-c/
-            ${{ runner.temp }}/zb/corpus/evidence/
+            ${{ runner.temp }}/zb/stage1/*.json
+            ${{ runner.temp }}/zb/stage1/witnesses/evidence/
+            ${{ runner.temp }}/zb/stage1/witnesses/corpus/evidence/
+            ${{ runner.temp }}/zb/stage2/evidence/
+            ${{ runner.temp }}/zb/stage2/build/bin/
+            ${{ runner.temp }}/zb/stage2/generated-c/
+            ${{ runner.temp }}/zb/stage2/*.json
+            ${{ runner.temp }}/zb/stage2/witnesses/evidence/
+            ${{ runner.temp }}/zb/stage2/witnesses/corpus/evidence/
+            ${{ runner.temp }}/zb/stage2-emission/
           if-no-files-found: warn

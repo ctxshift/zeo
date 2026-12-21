@@ -921,14 +921,14 @@ and the checked `h0/manifest.sha256` to assemble the corresponding snapshot.
 The earlier host I/O run qualifies the original C and libuv inputs. The
 versioned archives have their own source install and fixed-point release gates.
 
-### Qualify offline Stage 0 and Stage 1
+### Replay the offline bootstrap through Stage 2
 
-Dispatch `native-ci.yml` from the `bootstrap-snapshot/zeo-576` branch to run the
+Dispatch `native-ci.yml` from a `bootstrap-snapshot/<candidate>` branch to run the
 [C snapshot workflow](../.github/workflows/bootstrap-snapshot.yml) on Windows
 x64 and Arm64, Linux x64 and Arm64, and macOS Arm64.
 
 ```sh
-gh workflow run native-ci.yml --ref bootstrap-snapshot/zeo-576
+gh workflow run native-ci.yml --ref bootstrap-snapshot/CANDIDATE
 ```
 
 The preparation job downloads the earlier host I/O artifacts and the pinned
@@ -964,31 +964,57 @@ python -E -B scripts/qualify-bootstrap-snapshot.py replay --archive ARCHIVE.tar 
 
 The replay checks the archive digest before unpacking and verifies the manifest
 and every required file before running an archived script. A missing header,
-native source or locked package file is reported by its relative path. Both
-builds use private outputs and the package cache inside the snapshot. The
-runner checks that Rust, Cargo, existing Zeo and Lean tools are absent from
-the executable search path. It records commands, tool and SDK versions, hashes
-for both compiler executables, and hashes for all Stage 1 C files. CI retains
-the executables, Stage 1 C files, and receipts in
-`bootstrap-qualification-HOST`.
+native source or locked package file is reported by its relative path. Stage 0
+builds the indexed C. Stage 0 emits the C used to link Stage 1 and Stage 1
+emits the C used to link Stage 2. Stage 2 emits C once more to measure the
+output of both rebuilt executables. Each build and the final emission use
+separate verified source roots, private outputs and a package cache unpacked
+from the archive. The runner checks the restricted executable search path for
+Rust, Cargo, existing Zeo and Lean tools and invokes each predecessor directly.
+The archived v1 builder uses `--stage0` for the predecessor argument in both
+rebuilds. The top-level stage receipts show which executable each call used.
 
-Stage 1 runs the [shared compiler corpus](../benchmarks/compiler-differential.md)
+Each of the three emissions must reproduce the complete indexed C file set,
+including the header. The verified snapshot manifest binds the support
+sources, build recipe, locked packages, compiler sources and libuv archive.
+The runner compares canonical `emission.json` records for all three emissions
+and `build-inputs.json` for the Stage 1 and Stage 2 native builds. Those
+records preserve actual emit, configure and build arguments with declared
+root substitutions. The native build metadata includes CMake, Ninja and C
+compiler digests, and the raw receipts record the matching SDK environment.
+An altered header and altered metadata on a separate copy must both fail the
+comparison. CI retains the C artifacts, metadata, executable digests,
+executables and raw command receipts in `bootstrap-qualification-HOST`.
+
+Stage 1 and Stage 2 each run the [shared compiler corpus](../benchmarks/compiler-differential.md)
 with the development driver's output-directory syntax and explicit snapshot
-runtime path. The prerequisite probe uses the snapshot's source-only Std
-projection. Qualification requires the valid check and C emission, the
-invalid fixture's structured rejection, and compilation and execution of the
-valid fixture's emitted C with the host C compiler and archived support
-headers. `evidence/corpus.json` records all observed exits and oracle failures.
+runtime path. Each lane uses fresh fixtures, a fresh copy of the projected
+package cache and private native build outputs. The bootstrap witnesses
+require the valid check and C emission, the invalid fixture's structured
+rejection, and compilation and execution of the valid fixture's emitted C
+with the host C compiler and archived support
+headers. The per-stage corpus receipts record all observed exits and oracle
+failures. `evidence/corpus-comparison.json` compares the observations of both
+stages by exit, normalized streams and output files. For linked native
+outputs it compares their relative file sets and runs the existing program
+oracles. It records each stage's broader oracle failures separately.
 The development driver's unsupported test listing and proof export, diagnostic
 and lowering differences, and its Windows x64 native link interface affect
 full CLI parity. The source-only Std projection also leaves the direct driver
 link without libuv link inputs for the probe's native tests. The CMake snapshot
-recipe builds and links libuv for both compiler stages. The corpus records
+recipe builds and links libuv for all three compiler stages. The corpus records
 these parity failures separately from failed qualification witnesses or
 missing bootstrap inputs. Replay checks the complete fixture path list before
 running the corpus. A missing fixture, a compiler timeout, or a compiler exit
 outside the normal success and diagnostic codes fails qualification. Compiled
 programs have separate exit expectations, including intentional traps.
+`evidence/qualified.json` records `fixed_point` only after the bootstrap
+witnesses and stage comparisons pass. `full_corpus_passed` requires every
+shared corpus oracle to pass in both stages. Full corpus parity remains a
+release gate even on a host that demonstrates the fixed point.
+
+### Prior Stage 0 and Stage 1 results
+
 The [five-host replay](https://github.com/ctxshift/zeo/actions/runs/50800452367)
 at `066b1069` reproduced all 54 indexed C artifacts on each host. Each rebuilt
 compiler passed locked checking and emitted a program that compiled and ran.
@@ -999,8 +1025,7 @@ sandbox.
 
 The shared corpus recorded 20 differences in 48 observations on Windows x64,
 27 in 41 on Windows Arm64, and 31 in 41 on each Unix host. These results
-establish the C bootstrap. Full corpus parity and Stage 2 remain separate
-release gates.
+establish the earlier C bootstrap through Stage 1.
 
 ## Release gates and trust
 
@@ -1030,5 +1055,8 @@ generation, the Zeo and support sources, generated C, C compiler/linker and
 SDK, host build utilities, and the evidence process. Hashes establish artifact
 identity and repeated stages establish agreement in that environment. A shared
 bug or deliberately inherited behavior can survive both stages. Native binary
-byte equality requires a separately controlled reproducible-link setup.
-Independent trust claims would require independent evidence beyond this plan.
+byte equality requires a separately controlled reproducible-link setup. For
+example, the PE file header and debug directory can carry link timestamps even
+when source, build inputs and behavior agree. Preserve raw binary digests and
+linker and SDK identities to investigate differences. Independent trust claims
+require independent evidence beyond this plan.

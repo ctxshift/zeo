@@ -358,7 +358,8 @@ def program(binary, cwd, receipt, timeout, paths, name, probe=False, trap=False,
     return value, expected and (not probe or inventory(cwd, exclude="output") == inputs)
 
 
-def run_corpus(compiler, directory, fixtures, inputs, packages, timeout, *, env=None, adapt_args=None):
+def run_corpus(compiler, directory, fixtures, inputs, packages, timeout, *, env=None, adapt_args=None,
+               extra_paths=()):
     directory.mkdir()
     dependency_input = inventory(packages)
     shutil.copytree(packages, directory / "packages", symlinks=True)
@@ -376,6 +377,7 @@ def run_corpus(compiler, directory, fixtures, inputs, packages, timeout, *, env=
     compiler_sha256 = benchmark.digest(compiler)
     paths = [(directory / fixture, f"<fixture:{fixture}>") for fixture in inputs]
     paths.extend([(directory / "packages", "<packages>"), (directory / "outputs", "<outputs>")])
+    paths.extend(extra_paths)
     for step in corpus():
         workspace = directory / step.fixture
         is_test = step.args[0] == "test"

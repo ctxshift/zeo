@@ -1,6 +1,7 @@
 """Regression checks for the indexed replay boundary and corpus CLI adapter."""
 
 from importlib import import_module
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -65,6 +66,52 @@ class QualificationTests(unittest.TestCase):
             "build", "bad.zeo", "-o", "out/app", "--runtime-root", "runtime", "--no-cache",
             "--diagnostic-format=json",
         ])
+
+    def test_emission_metadata_maps_roots_and_preserves_flags(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            def record(name, profile):
+                root = Path(scratch) / name / "snapshot"
+                output = Path(scratch) / name / "output"
+                receipt = output / "evidence/emit-c.json"
+                receipt.parent.mkdir(parents=True)
+                receipt.write_text(json.dumps({
+                    "command": [str(root / "producer"), "emit-c", "compiler/package.toml",
+                                str(output / "generated-c"), "--profile", profile,
+                                "--locked", "--package-cache", str(root / "packages")],
+                    "cwd": str(root / "source"), "exit": 0,
+                }), encoding="utf-8")
+                return replay.emission_metadata(output, root, "manifest-digest")
+
+            first = record("first", "iteration")
+            self.assertEqual(first, record("second", "iteration"))
+            self.assertNotEqual(first, record("third", "shipping"))
+            self.assertNotIn(scratch, json.dumps(first))
+
+    def test_artifact_comparison_rejects_missing_extra_and_altered(self):
+        reference = {"generated-c/zeo_unit_0.c": "c", "generated-c/zeo_program.h": "h", "emission.json": "meta"}
+        for candidate, mismatch in (
+            ({**reference, "generated-c/extra.c": "extra"}, "extra.c"),
+            ({key: value for key, value in reference.items() if key != "generated-c/zeo_unit_0.c"}, "zeo_unit_0.c"),
+            ({**reference, "generated-c/zeo_program.h": "changed"}, "zeo_program.h"),
+            ({**reference, "emission.json": "changed"}, "emission.json"),
+        ):
+            with self.subTest(mismatch=mismatch), self.assertRaisesRegex(SystemExit, mismatch):
+                replay.compare_artifacts(reference, candidate)
+        replay.compare_artifacts(reference, dict(reversed(list(reference.items()))))
+
+    def test_mismatch_controls_use_real_files_and_restore_control_copy(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            out = Path(scratch)
+            source = out / "stage"
+            generated = source / "generated-c"
+            generated.mkdir(parents=True)
+            (generated / "zeo_program.h").write_bytes(b"header\n")
+            (source / "emission.json").write_bytes(b"{}\n")
+            reference = replay.snapshot.inventory(source)
+            result = replay.mismatch_controls(source, reference, out)
+            self.assertEqual(set(result), {"generated-c/zeo_program.h", "emission.json"})
+            self.assertEqual(replay.snapshot.inventory(source), reference)
+            self.assertEqual(replay.snapshot.inventory(out / "mismatch-control"), reference)
 
 
 if __name__ == "__main__":

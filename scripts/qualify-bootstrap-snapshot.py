@@ -1,7 +1,7 @@
-"""Prepare indexed Zeo C snapshots and replay Stage 0 and Stage 1."""
+"""Prepare indexed Zeo C snapshots and replay the compiler fixed point."""
 
 import argparse
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 from importlib import import_module
 import json
 import os
@@ -225,9 +225,11 @@ def verify_corpus(compiler, root, record, out, env, evidence):
     inputs = {path.name: corpus.inventory(path) for path in sorted(fixtures.iterdir())}
     check_fixture_paths(inputs)
     lane = out / "corpus"
-    results, failures, _ = corpus.run_corpus(
+    env = dict(env, TMP=str(out), TEMP=str(out), TMPDIR=str(out))
+    results, failures, kinds = corpus.run_corpus(
         compiler, lane, fixtures, inputs, root / "packages", 180, env=env,
         adapt_args=lambda args, output: development_args(args, output, root / "source"),
+        extra_paths=[(lane, "<corpus>"), (out, "<witnesses>"), (root, "<snapshot>")],
     )
     witnesses = {"valid-check", "valid-emit", "invalid-check", "invalid-emit-c"}
     failed_names = {failure.split(":", 1)[0] for failure in failures}
@@ -242,6 +244,97 @@ def verify_corpus(compiler, root, record, out, env, evidence):
     require(not blockers and not integrity, f"Bootstrap corpus requirements failed. See {evidence.directory}")
     run_emitted_program(root, lane / "outputs/valid-emit", out, env, evidence)
     print(f"Shared corpus: {len(results)} observations, {len(parity)} parity failures")
+    return corpus, results, kinds, inputs, parity
+
+
+def command_metadata(receipt, locations, executable):
+    data = json.loads(receipt.read_bytes())
+
+    def relocate(value):
+        prefix, option, argument = value.partition("=") if value.startswith("-D") else ("", "", value)
+        for path, logical in locations:
+            if argument == str(path) or argument.startswith(str(path) + os.sep):
+                suffix = argument[len(str(path)):].replace(os.sep, "/")
+                return prefix + option + logical + suffix
+        return value
+
+    return {"command": [executable, *map(relocate, data["command"][1:])],
+            "cwd": relocate(data["cwd"]), "exit": data["exit"]}
+
+
+def emission_metadata(path, root, manifest):
+    return {"format": 1, "snapshot_manifest_sha256": manifest,
+            "emit": command_metadata(path / "evidence/emit-c.json",
+                                     [(path, "<output>"), (root, "<snapshot>")], "<predecessor>")}
+
+
+def build_metadata(stage, root):
+    configure = stage / "evidence/configure.json"
+    command = json.loads(configure.read_bytes())["command"]
+    tools = {"cmake": Path(command[0])}
+    for name, option in (("cc", "-DCMAKE_C_COMPILER="), ("ninja", "-DCMAKE_MAKE_PROGRAM=")):
+        tools[name] = Path(next(arg.removeprefix(option) for arg in command if arg.startswith(option)))
+    locations = [(stage, "<output>"), (root, "<snapshot>"),
+                 *((path, f"<{name}>") for name, path in tools.items())]
+    return {"tools": {name: digest(path) for name, path in tools.items()},
+            "configure": command_metadata(configure, locations, "<cmake>"),
+            "build": command_metadata(stage / "evidence/build.json", locations, "<cmake>")}
+
+
+def build_environment(stage):
+    env = json.loads((stage / "evidence/environment.json").read_bytes())
+    for key in ("TMP", "TEMP", "TMPDIR"):
+        require(env.pop(key) == str(stage), f"{stage.name} has no private {key} directory")
+    return env
+
+
+def save_metadata(path, metadata):
+    path.write_bytes((json.dumps(metadata, sort_keys=True, indent=2) + "\n").encode())
+    return digest(path)
+
+
+def differences(reference, candidate):
+    return {"missing": sorted(reference.keys() - candidate.keys()),
+            "extra": sorted(candidate.keys() - reference.keys()),
+            "changed": sorted(name for name in reference.keys() & candidate.keys()
+                              if reference[name] != candidate[name])}
+
+
+def compare_artifacts(reference, candidate):
+    result = differences(reference, candidate)
+    require(not any(result.values()), f"Fixed-point artifact mismatch: {result}")
+
+
+def mismatch_controls(source, reference, out):
+    control = out / "mismatch-control"
+    shutil.copytree(source / "generated-c", control / "generated-c")
+    shutil.copyfile(source / "emission.json", control / "emission.json")
+    results = {}
+    for name, delta in (("generated-c/zeo_program.h", b"\n/* mismatch */\n"), ("emission.json", b" ")):
+        path = control / name
+        original = path.read_bytes()
+        path.write_bytes(original + delta)
+        candidate = snapshot.inventory(control)
+        try:
+            compare_artifacts(reference, candidate)
+        except SystemExit as error:
+            require(differences(reference, candidate) == {"missing": [], "extra": [], "changed": [name]},
+                    f"Mismatch control affected unexpected artifacts: {name}")
+            results[name] = str(error)
+        else:
+            raise SystemExit(f"Fixed-point comparison accepted altered {name}")
+        path.write_bytes(original)
+    compare_artifacts(reference, snapshot.inventory(control))
+    return results
+
+
+def emission_inventory(path, root, manifest):
+    # Only deterministic outputs belong here. Raw commands and producer IDs stay in evidence.
+    emitted = path / "generated-c"
+    generated = snapshot.emitted_files(emitted)
+    result = {"generated-c": "directory", **{f"generated-c/{name}": checksum for name, checksum in generated.items()}}
+    result["emission.json"] = save_metadata(path / "emission.json", emission_metadata(path, root, manifest))
+    return result
 
 
 def replay(args, index, out):
@@ -252,24 +345,73 @@ def replay(args, index, out):
     evidence.record("archive", {"host": host, "machine": platform.machine(), "os_release": platform.release(),
                                 "index_sha256": digest(INDEX), "source_revision": index["source_revision"],
                                 "path": str(archive), **entry})
-    root = out / "snapshot"
-    unpack_verified(archive, entry["archive_sha256"], root)
-    record = snapshot.verified(root, entry["manifest_sha256"])
-    require((record["host"], record["source_revision"]) == (host, index["source_revision"]),
-            "Snapshot host or revision does not match the index")
-    env = offline_tools(out, evidence)
-    tool = (sys.executable, "-E", "-B", root / "scripts/bootstrap-snapshot.py", "build", "--snapshot", root,
-            "--manifest-sha256", entry["manifest_sha256"], "--jobs", str(args.jobs))
     binary = Path("build/bin") / ("zeo-dev" + io.EXE)
-    stage0, stage1 = out / "stage0", out / "stage1"
-    evidence.run("stage0", *tool, "--out", stage0, cwd=out, env=env, timeout=1800)
-    evidence.run("stage1", *tool, "--out", stage1, "--stage0", stage0 / binary, cwd=out, env=env, timeout=1800)
-    emitted = snapshot.emitted_files(stage1 / "generated-c")
-    evidence.record("stages", {"stage0": digest(stage0 / binary), "stage1": digest(stage1 / binary),
-                               "stage1_c": emitted, "matches_snapshot_c": emitted == snapshot.emitted_files(root / "c")})
-    verify_corpus(stage1 / binary, root, record, out, env, evidence)
-    snapshot.verified(root, entry["manifest_sha256"])
-    evidence.record("qualified", {"host": host, "source_revision": record["source_revision"]})
+    stages = [out / f"stage{number}" for number in range(3)]
+    roots = [out / f"src{number}" for number in range(4)]
+    for number, root in enumerate(roots):
+        unpack_verified(archive, entry["archive_sha256"], root)
+        record = snapshot.verified(root, entry["manifest_sha256"])
+        require((record["host"], record["source_revision"]) == (host, index["source_revision"]),
+                "Snapshot host or revision does not match the index")
+        if number == 0:
+            env = offline_tools(out, evidence)
+        if number == 3:
+            break
+        stage = stages[number]
+        tool = (sys.executable, "-E", "-B", root / "scripts/bootstrap-snapshot.py", "build", "--snapshot", root,
+                "--manifest-sha256", entry["manifest_sha256"], "--jobs", str(args.jobs), "--out", stage)
+        # The indexed v1 runner calls any predecessor passed to build "stage0".
+        predecessor = ("--stage0", stages[number - 1] / binary) if number else ()
+        evidence.run(stage.name, *tool, *predecessor, cwd=out, env=env, timeout=1800)
+
+    emitted = out / "stage2-emission"
+    emitted.mkdir()
+    emission = Evidence(emitted / "evidence")
+    emission.record("producer", {"path": str(stages[2] / binary), "sha256": digest(stages[2] / binary)})
+    generated = emitted / "generated-c"
+    generated.mkdir()
+    snapshot.emit(emission, stages[2] / binary, roots[3], generated, io.offline_environment(
+        io.tool("cl.exe" if os.name == "nt" else env["CC"]), emitted))
+
+    indexed_c = snapshot.emitted_files(roots[0] / "c")
+    outputs = [*stages[1:], emitted]
+    inventories = [emission_inventory(path, root, entry["manifest_sha256"])
+                   for path, root in zip(outputs, roots[1:], strict=True)]
+    builds = [save_metadata(stage / "build-inputs.json", build_metadata(stage, root))
+              for stage, root in zip(stages[1:], roots[1:3], strict=True)]
+    binaries = {stage.name: digest(stage / binary) for stage in stages}
+    same_environment = build_environment(stages[1]) == build_environment(stages[2])
+    evidence.record("stages", {"binaries": binaries, "same_build_environment": same_environment,
+                               "indexed_c": indexed_c,
+                               "emissions": dict(zip((stage.name for stage in stages), inventories, strict=True)),
+                               "build_metadata": dict(zip((stage.name for stage in stages[1:]), builds, strict=True))})
+    for path in outputs:
+        compare_artifacts(indexed_c, snapshot.emitted_files(path / "generated-c"))
+    for candidate in inventories[1:]:
+        compare_artifacts(inventories[0], candidate)
+    require(builds[0] == builds[1], "Fixed-point native build metadata mismatch")
+    require(same_environment, "Fixed-point SDK or subprocess environment mismatch")
+    evidence.record("mismatch-controls", mismatch_controls(emitted, inventories[2], out))
+
+    lanes = []
+    for number in (1, 2):
+        lane = stages[number] / "witnesses"
+        lane.mkdir()
+        lanes.append(verify_corpus(stages[number] / binary, roots[number], record, lane, env, Evidence(lane / "evidence")))
+    corpus, left, kinds, inputs, failures = lanes[0]
+    _, right, other_kinds, other_inputs, other_failures = lanes[1]
+    comparison = corpus.compare(left, right, {**kinds, **other_kinds})
+    evidence.record("corpus-comparison", {**comparison, "same_inputs": inputs == other_inputs,
+                                          "stage1_parity_failures": failures, "stage2_parity_failures": other_failures})
+    require(inputs == other_inputs and kinds == other_kinds and not comparison["mismatches"],
+            "Fixed-point corpus observations differ between Stage 1 and Stage 2")
+    require(failures == other_failures, "Fixed-point corpus oracle results differ between Stage 1 and Stage 2")
+    for stage in stages:
+        require(digest(stage / binary) == binaries[stage.name], f"{stage.name} executable changed during corpus replay")
+    for root in roots:
+        snapshot.verified(root, entry["manifest_sha256"])
+    evidence.record("qualified", {"host": host, "source_revision": record["source_revision"],
+                                  "fixed_point": True, "full_corpus_passed": not failures})
 
 
 def main():
