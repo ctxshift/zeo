@@ -74,6 +74,7 @@ details::details-content{display:block;content-visibility:visible}
 <div class="wrap">
 <div class="label">Zeo &nbsp; / &nbsp; Compiler internals &nbsp; / &nbsp; Snapshot v1</div>
 <h1>How Zeo builds itself</h1>
+<p><b>Which compiler is which?</b> <code>zeo</code> is the Rust reference compiler. <code>zeo-dev</code> is the development compiler written in Zeo. Each bootstrap stage builds a separate copy of <code>zeo-dev</code> (<code>zeo-dev.exe</code> on Windows). The stage number tells you how that copy was built.</p>
 <p><b>Do I need an older Zeo?</b> No, if you have the matching C snapshot. A native C toolchain builds your first compiler from that archive. With only Zeo source, you need a compiler that already understands it. The project started with a compiler written in Rust.</p>
 <figure>
 <div class="rail">
