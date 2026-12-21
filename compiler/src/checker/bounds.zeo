@@ -501,8 +501,8 @@ struct EqInstances {
     count: usize,
 }
 
-// The pinned expansion limits a compilation to 256 distinct specializations.
-const MAX_EQ_INSTANCES: usize = 256;
+// Bound specialization growth while leaving room for the compiler's host driver.
+const MAX_EQ_INSTANCES: usize = 1024;
 
 fn ordered_eq_instances(bodies: usize, state: &mut State) -> Result<usize, Problem> {
     var ordered = END;
