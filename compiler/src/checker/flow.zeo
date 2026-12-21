@@ -214,7 +214,7 @@ fn check_flow(
     try push_flow_entry(&mut flow.loans, FlowEntry.Loan(FlowLoan.None));
     try flow_signature(s, tree, &flow, state);
     const params = child_kind(s, tree, owner, parser.Kind.Parameters);
-    var param = first_child(s, tree, params);
+    var param = if params == owner { params } else { first_child(s, tree, params) };
     var version: usize = 0;
     while param != params {
         const name = name_node(s, tree, param);

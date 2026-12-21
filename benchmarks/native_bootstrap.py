@@ -90,9 +90,9 @@ def fixture(out, checkout, driver, env):
         stdout, _ = invoke(out, label, [image], cwd=checkout, env=env)
         return stdout.splitlines()
 
-    action = [package, "--runtime-root", checkout, "-o", image, "--explain"]
-    cli("fixture-check", "check", package)
-    cli("fixture-test", "test", package)
+    action = [package, "--locked", "--runtime-root", checkout, "-o", image, "--explain"]
+    cli("fixture-check", "check", package, "--locked")
+    cli("fixture-test", "test", package, "--locked")
     first, _ = cli("fixture-clean", "build", *action)
     require(b"native compile " in first, "Clean build did not compile objects")
     clean = digest(image)
@@ -115,10 +115,10 @@ def fixture(out, checkout, driver, env):
     header.write_text("#define WITNESS_OFFSET 5\n", encoding="utf-8")
     cli("fixture-header-edit", "build", *action)
     require(execute("fixture-header-image") == [b"45"], "Native header edit did not reach the image")
-    failed, _ = cli("fixture-failing-test", "test", package, status=1)
+    failed, _ = cli("fixture-failing-test", "test", package, "--locked", status=1)
     require(b"FAILED the generated answer includes" in failed and b"ok the test process continues" in failed,
             "Named tests did not report the failing assertion and continue")
-    dependency = checkout / FIXTURE / "offset/src/offset/value.zeo"
+    dependency = checkout / FIXTURE / "offset/src/value.zeo"
     dependency.write_text("pub fn value() -> i32 { return 5; }\n", encoding="utf-8")
     template = checkout / FIXTURE / "templates/answer.inc"
     template.write_text("40\n", encoding="utf-8")
@@ -130,6 +130,10 @@ def fixture(out, checkout, driver, env):
     require(b"fixture compile failure" in stdout + stderr and b"52" not in stdout.splitlines(),
             "Failed build did not report the C error or launched the stale image")
     require(published == digest(image), "Failed build changed the published image")
+    missing, _ = invoke(out, "fixture-no-toolchain", [driver, "run", *action],
+                        cwd=checkout, env={**env, "PATH": ""}, status=1)
+    require(b"52" not in missing.splitlines() and published == digest(image),
+            "A build without the C toolchain changed or ran the published image")
     save(out / "fixture.sha256.json", {"clean": clean, "edited": published})
 
 
@@ -160,7 +164,8 @@ def main():
             "A fallback executable is on the bootstrap PATH")
     offline = {**env, "PATH": ""}
     invoke(out, "cl-version", [cc, "/Bv"], status=None, env=env)
-    invoke(out, "link-version", [cc.with_name("link.exe"), "/?"], env=env)
+    version, error = invoke(out, "link-version", [cc.with_name("link.exe"), "/?"], status=None, env=env)
+    require(b"Linker Version" in version + error, "Could not record MSVC linker version")
     invoke(out, "seed-identity", [seed, "--build-info"], env=env)
     save(out / "toolchain-environment.json", env)
 
@@ -207,6 +212,11 @@ def main():
         "locked_payload": {p.relative_to(locked).as_posix(): digest(p) for p in locked.rglob("*") if p.is_file()},
         "compiler_lock_sha256": digest(checkout / "compiler/package.lock"),
         "snapshot_native_inputs": native,
+        "runtime_sources": {
+            p.relative_to(checkout).as_posix(): digest(p)
+            for folder in ("compiler/src/native", "src/codegen/runtime")
+            for p in sorted((checkout / folder).rglob("*")) if p.is_file()
+        },
         "generated_c": original,
         "mismatch_rejected": True,
     })

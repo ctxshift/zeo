@@ -1,5 +1,5 @@
 manifest-version = 1
-native-sources = ["native/witness.c"]
+native-sources = ["src/native/witness.c"]
 
 [package]
 name = "native-bootstrap-witness"

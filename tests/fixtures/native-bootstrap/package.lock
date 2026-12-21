@@ -1,0 +1,21 @@
+lock-version = 1
+root = "native-bootstrap-witness@editable:7fea0bbc8aacc164ae94f074384b595c6493a96fd0330d92542b1158384b915f"
+
+[[packages]]
+id = "native-bootstrap-witness@editable:7fea0bbc8aacc164ae94f074384b595c6493a96fd0330d92542b1158384b915f"
+name = "native-bootstrap-witness"
+version = "0.1.0"
+source = "path"
+path = "."
+
+[packages.dependencies]
+offset = "offset@editable:37834f1aa6dcf10c90c6bea285570cad6e8b94158375a4211af9b97baab78d0b"
+
+[[packages]]
+id = "offset@editable:37834f1aa6dcf10c90c6bea285570cad6e8b94158375a4211af9b97baab78d0b"
+name = "offset"
+version = "0.1.0"
+source = "path"
+path = "offset"
+
+[packages.dependencies]

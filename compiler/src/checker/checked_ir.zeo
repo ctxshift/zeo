@@ -193,7 +193,7 @@ fn lower_function(
     }
     const params = child_kind(s, tree, declaration, parser.Kind.Parameters);
     var sequence = checked_empty();
-    var param = first_child(s, tree, params);
+    var param = if params == declaration { params } else { first_child(s, tree, params) };
     while param != params {
         const name = name_node(s, tree, param);
         const ty = try checked_type_at(s, tree, name, cx, RowKind.Parameter, &*state);
