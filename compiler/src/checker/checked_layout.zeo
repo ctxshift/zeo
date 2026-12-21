@@ -20,6 +20,19 @@ fn collect_checked_layouts(s: Text, tree: &parser.Tree, state: &mut State) -> Re
         const row = (*state).checked.node_row(index);
         try collect_checked_type(s, tree, row.ty, state);
     }
+    for index in 0..(*state).checked.node_count() {
+        const row = (*state).checked.node_row(index);
+        match row.flow {
+            Option.Some(entry) => match entry {
+                FlowEntry.CheckedNode(node) => match node.operation {
+                    CheckedOperation.Vector(_, element, _) => try collect_checked_type(s, tree, element, state),
+                    _ => {},
+                },
+                _ => return Result.Err(checked_invariant()),
+            },
+            Option.None => return Result.Err(checked_invariant()),
+        }
+    }
     return Result.Ok();
 }
 
@@ -35,10 +48,6 @@ fn collect_checked_type(
         Shape.Reference(_, inner) => return collect_checked_type(s, tree, inner, state),
         Shape.Array(inner, _) => return collect_checked_type(s, tree, inner, state),
         Shape.Tuple(items) => return collect_checked_type(s, tree, items, state),
-        Shape.MemoryOwner(owner) => match owner {
-            MemoryOwner.VectorStorage(element) => return collect_checked_type(s, tree, element, state),
-            _ => return Result.Ok(),
-        },
         Shape.Result(first, rest) => {
             try collect_checked_type(s, tree, first, state);
             return collect_checked_type(s, tree, rest, state);
