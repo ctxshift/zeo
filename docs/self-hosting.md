@@ -959,7 +959,7 @@ command with `mise run toolchain --` when developing from the checkout. Use a
 new short output path for each run.
 
 ```sh
-python -E -B scripts/qualify-bootstrap-snapshot.py replay --archive ARCHIVE.tar --out replay
+python -E -B scripts/qualify-bootstrap-snapshot.py replay --bootstrap-only --archive ARCHIVE.tar --out replay
 ```
 
 The replay checks the archive digest before unpacking and verifies the manifest
@@ -1008,6 +1008,11 @@ missing bootstrap inputs. Replay checks the complete fixture path list before
 running the corpus. A missing fixture, a compiler timeout, or a compiler exit
 outside the normal success and diagnostic codes fails qualification. Compiled
 programs have separate exit expectations, including intentional traps.
+The focused workflow passes `--bootstrap-only` to measure convergence while
+reporting shared oracle failures. Omit the flag for release qualification.
+By default any shared oracle failure prevents publication of the qualification
+receipt. The runner checks tool digests before and after each build, including
+Scoop shim targets, and compares version output for the two rebuilds.
 `evidence/qualified.json` records `fixed_point` only after the bootstrap
 witnesses and stage comparisons pass. `full_corpus_passed` requires every
 shared corpus oracle to pass in both stages. Full corpus parity remains a

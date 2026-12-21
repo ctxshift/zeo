@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import sys
 import tarfile
@@ -268,6 +269,16 @@ def emission_metadata(path, root, manifest):
                                      [(path, "<output>"), (root, "<snapshot>")], "<predecessor>")}
 
 
+def tool_identity(path):
+    result = {"launcher": digest(path)}
+    shim = path.with_suffix(".shim")
+    if path.suffix.lower() == ".exe" and shim.is_file():
+        match = re.search(r'(?m)^path\s*=\s*"([^"]+)"\s*$', shim.read_text(encoding="utf-8-sig"))
+        require(match and Path(match[1]).is_absolute(), f"Unknown tool shim: {shim}")
+        result.update(shim=digest(shim), target=digest(Path(match[1])))
+    return result
+
+
 def build_metadata(stage, root):
     configure = stage / "evidence/configure.json"
     command = json.loads(configure.read_bytes())["command"]
@@ -276,7 +287,9 @@ def build_metadata(stage, root):
         tools[name] = Path(next(arg.removeprefix(option) for arg in command if arg.startswith(option)))
     locations = [(stage, "<output>"), (root, "<snapshot>"),
                  *((path, f"<{name}>") for name, path in tools.items())]
-    return {"tools": {name: digest(path) for name, path in tools.items()},
+    return {"tools": {name: tool_identity(path) for name, path in tools.items()},
+            "versions": {name: [digest(stage / "evidence" / f"{name}.{stream}")
+                                for stream in ("stdout", "stderr")] for name in tools},
             "configure": command_metadata(configure, locations, "<cmake>"),
             "build": command_metadata(stage / "evidence/build.json", locations, "<cmake>")}
 
@@ -337,6 +350,10 @@ def emission_inventory(path, root, manifest):
     return result
 
 
+def require_parity(failures, bootstrap_only):
+    require(bootstrap_only or not failures, "Full corpus failed. See evidence/corpus-comparison.json")
+
+
 def replay(args, index, out):
     host = io.host()
     entry = index["hosts"][host]
@@ -348,6 +365,7 @@ def replay(args, index, out):
     binary = Path("build/bin") / ("zeo-dev" + io.EXE)
     stages = [out / f"stage{number}" for number in range(3)]
     roots = [out / f"src{number}" for number in range(4)]
+    builds = []
     for number, root in enumerate(roots):
         unpack_verified(archive, entry["archive_sha256"], root)
         record = snapshot.verified(root, entry["manifest_sha256"])
@@ -362,7 +380,14 @@ def replay(args, index, out):
                 "--manifest-sha256", entry["manifest_sha256"], "--jobs", str(args.jobs), "--out", stage)
         # The indexed v1 runner calls any predecessor passed to build "stage0".
         predecessor = ("--stage0", stages[number - 1] / binary) if number else ()
+        programs = {"cmake": "cmake", "ninja": "ninja", "cc": env.get("CC", "cl.exe")}
+        before = {name: tool_identity(Path(shutil.which(program, path=env["PATH"])))
+                  for name, program in programs.items()}
         evidence.run(stage.name, *tool, *predecessor, cwd=out, env=env, timeout=1800)
+        metadata = build_metadata(stage, root)
+        require(before == metadata["tools"], f"Tool changed during {stage.name}")
+        if number:
+            builds.append(save_metadata(stage / "build-inputs.json", metadata))
 
     emitted = out / "stage2-emission"
     emitted.mkdir()
@@ -377,8 +402,6 @@ def replay(args, index, out):
     outputs = [*stages[1:], emitted]
     inventories = [emission_inventory(path, root, entry["manifest_sha256"])
                    for path, root in zip(outputs, roots[1:], strict=True)]
-    builds = [save_metadata(stage / "build-inputs.json", build_metadata(stage, root))
-              for stage, root in zip(stages[1:], roots[1:3], strict=True)]
     binaries = {stage.name: digest(stage / binary) for stage in stages}
     same_environment = build_environment(stages[1]) == build_environment(stages[2])
     evidence.record("stages", {"binaries": binaries, "same_build_environment": same_environment,
@@ -400,7 +423,7 @@ def replay(args, index, out):
         lanes.append(verify_corpus(stages[number] / binary, roots[number], record, lane, env, Evidence(lane / "evidence")))
     corpus, left, kinds, inputs, failures = lanes[0]
     _, right, other_kinds, other_inputs, other_failures = lanes[1]
-    comparison = corpus.compare(left, right, {**kinds, **other_kinds})
+    comparison = corpus.compare(left, right, {**kinds, **other_kinds}, cross_implementation=True)
     evidence.record("corpus-comparison", {**comparison, "same_inputs": inputs == other_inputs,
                                           "stage1_parity_failures": failures, "stage2_parity_failures": other_failures})
     require(inputs == other_inputs and kinds == other_kinds and not comparison["mismatches"],
@@ -410,7 +433,9 @@ def replay(args, index, out):
         require(digest(stage / binary) == binaries[stage.name], f"{stage.name} executable changed during corpus replay")
     for root in roots:
         snapshot.verified(root, entry["manifest_sha256"])
+    require_parity(failures, args.bootstrap_only)
     evidence.record("qualified", {"host": host, "source_revision": record["source_revision"],
+                                  "bootstrap_only": args.bootstrap_only,
                                   "fixed_point": True, "full_corpus_passed": not failures})
 
 
@@ -421,6 +446,8 @@ def main():
     preparation.add_argument("--bundles", type=Path, required=True)
     preparation.add_argument("--package-cache", type=Path)
     qualification = commands.add_parser("replay")
+    qualification.add_argument("--bootstrap-only", action="store_true",
+                               help="require convergence but report shared oracle failures separately")
     qualification.add_argument("--archive", type=Path, required=True)
     qualification.add_argument("--jobs", type=int, default=4)
     for command in (preparation, qualification):

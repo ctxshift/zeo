@@ -121,7 +121,7 @@ jobs:
           shopt -s nullglob
           archives=(archives/zeo-bootstrap-v1-"$BOOTSTRAP_HOST"-*.tar)
           test "${#archives[@]}" -eq 1
-          args=(python -E -B replay-kit/scripts/qualify-bootstrap-snapshot.py replay --archive "${archives[0]}" --out zb)
+          args=(python -E -B replay-kit/scripts/qualify-bootstrap-snapshot.py replay --bootstrap-only --archive "${archives[0]}" --out zb)
           if [[ "$RUNNER_OS" == Windows ]]; then
             pwsh -NoProfile -ExecutionPolicy Bypass -File replay-kit/scripts/with-msvc.ps1 "${args[@]}"
           elif [[ "$RUNNER_OS" == Linux ]]; then

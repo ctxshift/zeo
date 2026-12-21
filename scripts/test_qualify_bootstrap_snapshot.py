@@ -13,6 +13,23 @@ replay = import_module("qualify-bootstrap-snapshot")
 
 
 class QualificationTests(unittest.TestCase):
+    def test_matching_failures_do_not_qualify_for_release(self):
+        with self.assertRaisesRegex(SystemExit, "Full corpus failed"):
+            replay.require_parity(["valid-tests"], bootstrap_only=False)
+        replay.require_parity(["valid-tests"], bootstrap_only=True)
+        replay.require_parity([], bootstrap_only=False)
+
+    def test_shim_target_change_is_visible(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            launcher = Path(scratch) / "tool.exe"
+            launcher.write_bytes(b"launcher")
+            target = launcher.with_name("target.exe")
+            launcher.with_suffix(".shim").write_text(f'path = "{target}"\n', encoding="utf-8")
+            target.write_bytes(b"original")
+            original = replay.tool_identity(launcher)
+            target.write_bytes(b"replacement")
+            self.assertNotEqual(original, replay.tool_identity(launcher))
+
     def test_fallback_command_shim(self):
         with patch.object(replay.shutil, "which", side_effect=lambda name, path: "zeo.cmd" if name == "zeo" else None):
             with self.assertRaisesRegex(SystemExit, "Fallback tool.*zeo"):
