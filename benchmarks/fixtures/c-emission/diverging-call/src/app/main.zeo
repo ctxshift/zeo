@@ -1,0 +1,50 @@
+export C fn identity(value: i32) -> i32 {
+    return value;
+}
+
+export C fn combine(first: i32, second: i32, third: i32) -> i32 {
+    return first * 100 + second * 10 + third;
+}
+
+fn observe(trace: &mut i32, digit: i32) -> i32 {
+    *trace = *trace * 10 + digit;
+    return digit;
+}
+
+fn partial(trace: &mut i32, early: bool) -> i32 {
+    defer {
+        _ = observe(trace, 4);
+    }
+    return combine(
+        observe(trace, 1),
+        if early {
+            return 7;
+        } else {
+            observe(trace, 2)
+        },
+        observe(trace, 3),
+    );
+}
+
+fn both(early: bool) -> i32 {
+    return identity(if early {
+        return 3;
+    } else {
+        return 4;
+    });
+}
+
+fn main() -> i32 {
+    var trace: i32 = 0;
+    if partial(&mut trace, true) != 7 || trace != 14 {
+        return 1;
+    }
+    trace = 0;
+    if partial(&mut trace, false) != 123 || trace != 1234 {
+        return 2;
+    }
+    if both(true) != 3 || both(false) != 4 {
+        return 3;
+    }
+    return 0;
+}

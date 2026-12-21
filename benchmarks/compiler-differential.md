@@ -502,16 +502,22 @@ streams and executable digests.
 
 ## Compare native C emission
 
-Build the development driver with the pinned Rust seed and hydrate
-`compiler/.zeo-packages` from the compiler's committed lock. Run from the
-repository root with fresh output directories. Pass profile, runtime-check
-and float-mode options before package selection options.
+Build the development driver through the
+[bootstrap chain](../docs/self-hosting.md#reproduce-the-build-orchestration-gate)
+and hydrate the package cache from the compiler's committed lock. Use the
+pinned Rust seed independently as the reference for the fixtures. Run from
+the repository root with fresh output directories. Pass `--package-cache`
+to reuse a hydrated cache outside `compiler/.zeo-packages`.
 
 ```powershell
 mise run toolchain -- python benchmarks/c_emission_differential.py --seed target/seed-cargo/release/zeo.exe --candidate target/zeo-dev.exe --cc cl --cc clang-cl --out target/c-emission-proof
 New-Item -ItemType Directory target/compiler-c
 target/zeo-dev.exe emit-c compiler/package.toml target/compiler-c --profile iteration --runtime-checks on --target zeo-dev --locked
 ```
+
+On macOS Arm64, link the emitted compiler with Apple Clang and the
+platform's locked native inputs. Provide that executable as `--candidate`
+and pass `--cc clang` to run the fixture differential.
 
 The differential compares exact exit status and output against the seed for
 arithmetic, branches, cleanup, heap storage, C ABI round trips and traps.
@@ -520,8 +526,20 @@ emission byte for byte. An alignment corruption control removes the emitted
 alignment specifier and requires the generated C assertion to fail.
 The returning-array witness exits before evaluating any of its out-of-bounds
 elements. Checked overflow traps in debug and iteration profiles. Debug
-includes the source location. A valid indexing and arithmetic fixture
-checks preprocessed guard selection. Explicit wrapping, checked and
+includes the source location. The valid indexing and arithmetic fixtures
+check preprocessed guard selection. Wide array indices cover an in-range
+low word, an out-of-range low word, and a nonzero high word paired with an
+in-range low word. The valid wide index, empty record storage, and C call
+operand fixtures run in debug, iteration, and shipping with checks enabled
+and disabled. The C call fixture verifies full divergence, partial
+divergence, left-to-right operand evaluation, argument positions and cleanup.
+The seed requires a usize index for byte slices. The runner confirms that
+diagnostic and checks the Zeo compiler independently with a valid u128
+slice index in both modes and a nonzero high word with checks enabled. The typed local
+initializer fixture checks that both return branches run cleanup exactly
+once. The pinned seed emits an empty C initializer for that fixture, so the
+runner records the seed build failure and checks the candidate against the
+fixture's expected result. Explicit wrapping, checked and
 saturating arithmetic retain their results in both runtime-check modes.
 Invalid subslice, copy, allocation and vector-end operations trap in both
 modes. See [ADR 0035](../docs/adr/0035-explicit-unchecked-builds.md) for the

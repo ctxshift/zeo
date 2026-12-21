@@ -65,13 +65,19 @@ static inline void zdev_number_check(int error, const char *file, int line) {
     zeo_require_number((zeo_number){0, error}, file, line);
 }
 
-static inline void zdev_bound(uintptr_t index, uintptr_t length, const char *reason,
+static inline void zdev_bound(uint64_t index, uintptr_t length, const char *reason,
                               const char *file, int line) {
     zdev_require(index < length, reason, file, line);
+}
+
+static inline void zdev_bound_wide(zeo_wide index, uintptr_t length, const char *reason,
+                                   const char *file, int line) {
+    zdev_require(index.hi == 0 && index.lo < length, reason, file, line);
 }
 #else
 #define zdev_number_check(error, file, line) ((void)0)
 #define zdev_bound(index, length, reason, file, line) ((void)0)
+#define zdev_bound_wide(index, length, reason, file, line) ((void)0)
 #endif
 
 static inline void zdev_unreachable(void) {

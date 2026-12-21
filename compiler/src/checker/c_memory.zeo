@@ -9,7 +9,10 @@ fn c_intrinsic(
     op: BootstrapIntrinsic,
     args: CheckedSequence,
 ) -> Result<usize, Problem> {
-    const operands = try c_save_operands(w, input, tree, state, args);
+    const operands = match try c_save_operands(w, input, tree, state, args) {
+        Option.Some(saved) => saved,
+        Option.None => return Result.Ok(0),
+    };
     const a = operands.1;
     const b = a + 1;
     const c = a + 2;
@@ -180,7 +183,10 @@ fn c_raw(
     op: RawOperation,
     args: CheckedSequence,
 ) -> Result<usize, Problem> {
-    const operands = try c_save_operands(w, input, tree, state, args);
+    const operands = match try c_save_operands(w, input, tree, state, args) {
+        Option.Some(saved) => saved,
+        Option.None => return Result.Ok(0),
+    };
     const a = operands.1;
     const result = try c_temp(w, input, tree, state, node.ty);
     match op {
@@ -204,7 +210,10 @@ fn c_vector(
     element: usize,
     args: CheckedSequence,
 ) -> Result<usize, Problem> {
-    const operands = try c_save_operands(w, input, tree, state, args);
+    const operands = match try c_save_operands(w, input, tree, state, args) {
+        Option.Some(saved) => saved,
+        Option.None => return Result.Ok(0),
+    };
     const a = operands.1;
     const b = a + 1;
     match op {

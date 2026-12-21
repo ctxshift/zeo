@@ -1,0 +1,22 @@
+fn both(trace: &mut i32, early: bool) -> i32 {
+    defer {
+        *trace = *trace + 1;
+    }
+    const value: i32 = if early {
+        return 3;
+    } else {
+        return 4;
+    };
+    return value;
+}
+
+fn main() -> i32 {
+    var trace: i32 = 0;
+    if both(&mut trace, true) != 3 || trace != 1 {
+        return 1;
+    }
+    if both(&mut trace, false) != 4 || trace != 2 {
+        return 2;
+    }
+    return 0;
+}

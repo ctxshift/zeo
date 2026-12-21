@@ -41,6 +41,9 @@ fn c_statement(
                 Option.Some(item) => (try c_node(input, tree, state, item)).ty,
                 Option.None => VOID,
             };
+            if result == 0 && ty != VOID {
+                return Result.Ok();
+            }
             try c_cleanups(w, input, tree, state, cleanup, outcome, result, ty);
             return if result == 0 {
                 w.put("return;\n")

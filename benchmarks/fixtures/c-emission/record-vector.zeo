@@ -1,0 +1,19 @@
+use core;
+
+struct Item {
+    value: i32,
+}
+
+fn main() -> i32 {
+    const heap = core.mem.heap();
+    defer core.mem.end(move heap);
+    const items = match core.storage.heap(Item, &heap, 2) {
+        Result.Ok(storage) => move storage,
+        Result.Err(_) => { return 1; },
+    };
+    defer core.storage.end(move items);
+    if core.storage.len(&items) == 0 && core.storage.capacity(&items) == 2 {
+        return 0;
+    }
+    return 2;
+}

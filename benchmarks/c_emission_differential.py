@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Compare emitted native C with a pinned Rust seed on Windows."""
+"""Compare emitted native C with a pinned Rust seed using native C toolchains."""
 
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -40,10 +41,10 @@ def hashes(directory):
     }
 
 
-def payload_package(out, source, compiler):
+def payload_package(out, source, compiler, package_cache):
     for name in ("package.toml", "package.lock"):
         shutil.copy2(compiler / name, out / name)
-    shutil.copytree(compiler / ".zeo-packages", out / ".zeo-packages")
+    shutil.copytree(package_cache, out / ".zeo-packages")
     shutil.copytree(compiler / "src/native", out / "src/native")
     module = out / "src/driver"
     module.mkdir()
@@ -52,16 +53,15 @@ def payload_package(out, source, compiler):
 
 
 def compare(args, source, status=0, *, profile="debug", checks="on", float_mode="strict",
-            package=False, abi=False, guard_probe=False, trap=None):
+            package=False, abi=False, guard_probe=False, trap=None, seed_bad_initializer=False, wide_slice=False):
     out = args.out / f"{source.stem}-{profile}-{checks}-{float_mode}"
     out.mkdir()
-    native = []
-    if abi:
+    native = ["src/native.c"] if abi else []
+    if source.is_dir():
         shutil.copytree(source, out, dirs_exist_ok=True)
         compiler_args = ["package.toml", "--target", "app"]
-        native = ["src/native.c"]
     elif package:
-        compiler_args = payload_package(out, source, args.compiler)
+        compiler_args = payload_package(out, source, args.compiler, args.package_cache)
     else:
         copied = out / source.name
         shutil.copy2(source, copied)
@@ -83,22 +83,52 @@ def compare(args, source, status=0, *, profile="debug", checks="on", float_mode=
     if f"#define ZDEV_FLOAT_FAST {int(float_mode == 'fast')}\n" not in header:
         raise SystemExit(f"Wrong float policy in {out}")
 
-    run(out, "seed-build", [
-        args.seed, "build", *compiler_args, *flags, "--linker", "system", "-o", "seed.exe",
-    ])
-    expected = run(out, "seed-run", [out / "seed.exe"], status)
+    seed_build = [args.seed, "build", *compiler_args, *flags, "--linker", "system", "-o", "seed.exe"]
+    if seed_bad_initializer:
+        # The pinned seed emits an empty C initializer after both branches return.
+        run(out, "seed-emit", [args.seed, "emit-c", compiler_args[0], "-o", "seed.c", *flags])
+        emitted = (out / "seed.c").read_text(encoding="utf-8")
+        if not re.search(r"(?m)^int32_t zeo_v\d+ = ;$", emitted):
+            raise SystemExit(f"Missing pinned seed initializer defect in {out}")
+        _, stderr = run(out, "seed-build", seed_build, status=1)
+        syntax_error = any(marker in stderr for marker in (
+            b"error C2059", b"error: expected expression", b"error: expected primary-expression",
+        ))
+        if b"E9000" not in stderr or not syntax_error or (out / "seed.exe").exists():
+            raise SystemExit(f"Wrong reference failure for diverging initializer in {out}")
+        expected = (b"", b"")
+    elif wide_slice:
+        # The seed requires usize for Slice. Check the candidate against the fixture directly.
+        _, stderr = run(out, "seed-check", [args.seed, "check", copied], status=1)
+        if b"E0301" not in stderr or b"expected usize, found u128" not in stderr:
+            raise SystemExit(f"Unexpected reference slice diagnostic in {out}")
+        message = ""
+        if trap:
+            message = f"Zeo panic: {trap}{os.linesep}"
+            if profile == "debug":
+                message += f"  at {copied}:2{os.linesep}"
+        expected = (b"", message.encode())
+    else:
+        run(out, "seed-build", seed_build)
+        expected = run(out, "seed-run", [out / "seed.exe"], status)
     if trap and f"Zeo panic: {trap}".encode() not in expected[1]:
         raise SystemExit(f"Wrong reference trap in {out}")
     for index, cc in enumerate(args.cc):
         objects = out / f"native-{index}"
         objects.mkdir()
         sources = sorted(Path("generated") / name for name in first if name.endswith(".c"))
-        driver = [
-            cc, "/nologo", "/std:c17",
-            f"/I{ROOT / 'compiler/src/native'}", f"/I{ROOT / 'src/codegen/runtime'}",
-        ]
+        includes = [ROOT / "compiler/src/native", ROOT / "src/codegen/runtime"]
+        executable = objects / "probe.exe"
+        if os.name == "nt":
+            driver = [cc, "/nologo", "/std:c17", *(f"/I{path}" for path in includes)]
+            preprocess = ["/EP"]
+            build = ["/O2", *sources, *native, f"/Fo{objects}/", f"/Fe{executable}"]
+        else:
+            driver = [cc, "-std=c17", *(f"-I{path}" for path in includes)]
+            preprocess = ["-E", "-P"]
+            build = ["-O2", *sources, *native, "-o", executable]
         if guard_probe:
-            preprocessed, _ = run(out, f"guards-{index}", [*driver, "/EP", "generated/zeo_unit_0.c"])
+            preprocessed, _ = run(out, f"guards-{index}", [*driver, *preprocess, "generated/zeo_unit_0.c"])
             observed = (
                 b"array index out of bounds" in preprocessed,
                 b"zdev_number_check(zc" in preprocessed,
@@ -106,15 +136,16 @@ def compare(args, source, status=0, *, profile="debug", checks="on", float_mode=
             )
             if observed != (checks == "on", checks == "on", checks == "off"):
                 raise SystemExit(f"Wrong implicit guard selection in {out}")
-        run(out, f"compile-{index}", [
-            *driver, "/O2", *sources, *native, f"/Fo{objects}/", f"/Fe{objects / 'probe.exe'}",
-        ])
-        actual = run(out, f"run-{index}", [objects / "probe.exe"], status)
+        run(out, f"compile-{index}", [*driver, *build])
+        actual = run(out, f"run-{index}", [executable], status)
         if actual != expected:
-            raise SystemExit(f"Output differs from the Rust seed in {out}")
+            raise SystemExit(f"Unexpected native output in {out}")
         if abi:
             assert_alignment_oracle(out, driver, header, index, sources)
-    print(f"{source.name} {profile} {checks} {float_mode}: {status}", flush=True)
+    reference = " (pinned seed rejects generated C)" if seed_bad_initializer else ""
+    if wide_slice:
+        reference = " (candidate only, seed requires usize)"
+    print(f"{source.name} {profile} {checks} {float_mode}: {status}{reference}", flush=True)
 
 
 def assert_alignment_oracle(out, driver, header, index, sources):
@@ -126,9 +157,10 @@ def assert_alignment_oracle(out, driver, header, index, sources):
     directory = out / f"abi-corrupt-{index}"
     shutil.copytree(out / "generated", directory)
     (directory / "zeo_program.h").write_text(corrupted, encoding="utf-8")
-    stdout, stderr = run(out, f"abi-corrupt-{index}", [
-        *driver, "/c", directory / sources[0].name, f"/Fo{directory / 'corrupt.obj'}",
-    ], status=None)
+    source = directory / sources[0].name
+    output = directory / "corrupt.obj"
+    compile_args = ["/c", source, f"/Fo{output}"] if os.name == "nt" else ["-c", source, "-o", output]
+    stdout, stderr = run(out, f"abi-corrupt-{index}", [*driver, *compile_args], status=None)
     if b"Zeo explicit record alignment mismatch" not in stdout + stderr:
         raise SystemExit(f"Alignment corruption failed for the wrong reason in {out}")
 
@@ -170,9 +202,14 @@ def main():
     parser.add_argument("--seed", required=True, type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--candidate", required=True, type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--compiler", default=ROOT / "compiler", type=lambda value: Path(value).resolve(strict=True))
-    parser.add_argument("--cc", required=True, action="append", help="MSVC or clang-cl command")
+    parser.add_argument("--package-cache", type=lambda value: Path(value).resolve(strict=True),
+                        help="hydrated locked cache (defaults to COMPILER/.zeo-packages)")
+    parser.add_argument("--cc", required=True, action="append",
+                        help="MSVC-compatible driver on Windows or a C17 driver on Unix")
     parser.add_argument("--out", required=True, type=lambda value: Path(value).resolve())
     args = parser.parse_args()
+    if args.package_cache is None:
+        args.package_cache = args.compiler / ".zeo-packages"
     args.out.mkdir(parents=True)
     for source in (IR / "array-return.zeo", IR / "cleanup.zeo", IR / "cleanup-scope.zeo", IR / "matching.zeo"):
         compare(args, source)
@@ -193,6 +230,18 @@ def main():
             (IR / "vector.zeo", "vector storage still owns values"),
         ):
             compare(args, source, status=101, profile="iteration", checks=checks, package=True, trap=trap)
+    for profile in ("debug", "iteration", "shipping"):
+        for checks in ("on", "off"):
+            compare(args, FIXTURES / "wide-index.zeo", profile=profile, checks=checks, guard_probe=True)
+            compare(args, FIXTURES / "wide-slice.zeo", profile=profile, checks=checks, wide_slice=True)
+            compare(args, FIXTURES / "record-vector.zeo", profile=profile, checks=checks, package=True)
+            compare(args, FIXTURES / "diverging-call", profile=profile, checks=checks)
+            compare(args, FIXTURES / "diverging-local.zeo", profile=profile, checks=checks,
+                    seed_bad_initializer=True)
+        compare(args, FIXTURES / "wide-slice-high.zeo", status=101, profile=profile,
+                wide_slice=True, trap="slice index out of bounds")
+        for source in ("bounds-wide.zeo", "bounds-high.zeo"):
+            compare(args, FIXTURES / source, status=101, profile=profile, trap="array index out of bounds")
     float_surface(args)
 
 

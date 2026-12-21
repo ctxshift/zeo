@@ -1,0 +1,10 @@
+fn read<'a>(bytes: Slice<'a>, at: u128) -> u8 {
+    return bytes[at];
+}
+
+fn main() -> i32 {
+    if read(b"AB", 0x1_0000_0000_0000_0001) == b'B' {
+        return 0;
+    }
+    return 1;
+}

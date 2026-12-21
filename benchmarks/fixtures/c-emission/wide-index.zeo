@@ -1,0 +1,8 @@
+fn read(at: u128) -> i32 {
+    const values: [i32; 2] = [20, 42];
+    return values[at];
+}
+
+fn main() -> i32 {
+    return read(1) - 42;
+}

@@ -235,18 +235,22 @@ fn c_place(
         CheckedOperation.Index(base, at, size) => {
             const ptr = try c_place(w, input, tree, state, base);
             const subscript = try c_expression(w, input, tree, state, at);
-            try w.ids("zdev_bound(zv@, @, \"array index out of bounds\", ", subscript, size, 0, 0);
+            const word = try c_index_guard(w, input, tree, state, at);
+            try w.ids("zv@, @, \"array index out of bounds\", ", subscript, size, 0, 0);
             try c_site(w, input, tree, state, item);
             try w.put(");\n");
-            try w.ids("uint8_t *zp@ = zp@ + zv@ * sizeof(", result, ptr, subscript, 0);
+            try w.ids("uint8_t *zp@ = zp@ + zv@", result, ptr, subscript, 0);
+            try w.put(word);
+            try w.put(" * sizeof(");
             try c_type(w, input, tree, state, item.ty);
             try w.put(");\n");
         },
         CheckedOperation.SliceIndex(base, at) => {
             const slice = try c_expression(w, input, tree, state, base);
             const subscript = try c_expression(w, input, tree, state, at);
+            const word = try c_index_guard(w, input, tree, state, at);
             try w.ids(
-                "zdev_bound(zv@, zv@.length, \"slice index out of bounds\", ",
+                "zv@, zv@.length, \"slice index out of bounds\", ",
                 subscript,
                 slice,
                 0,
@@ -255,12 +259,14 @@ fn c_place(
             try c_site(w, input, tree, state, item);
             try w.put(");\n");
             try w.ids(
-                "uint8_t *zp@ = (uint8_t *)(void *)zv@.data + zv@;\n",
+                "uint8_t *zp@ = (uint8_t *)(void *)zv@.data + zv@",
                 result,
                 slice,
                 subscript,
                 0,
             );
+            try w.put(word);
+            try w.put(";\n");
         },
         _ => {
             const value = try c_expression(w, input, tree, state, index);
@@ -268,6 +274,24 @@ fn c_place(
         },
     }
     return Result.Ok(result);
+}
+
+// The guard consumes the full index before the address uses its low word.
+fn c_index_guard(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    index: usize,
+) -> Result<Text<'static>, Problem> {
+    const ty = (try c_node(input, tree, state, index)).ty;
+    const integer = try c_integer(input, tree, state, ty);
+    if integer.width > 64 {
+        try w.put("zdev_bound_wide(");
+        return Result.Ok(".lo");
+    }
+    try w.put("zdev_bound(");
+    return Result.Ok("");
 }
 
 fn c_zero(
@@ -377,7 +401,10 @@ fn c_call(
     const callee = try c_find_function(input, tree, state, declaration, types);
     // The operand chain is evaluated before opening the call expression.
     // Temporaries from nested operands need not be consecutive.
-    const count = try c_save_operands(w, input, tree, state, args);
+    const count = match try c_save_operands(w, input, tree, state, args) {
+        Option.Some(saved) => saved,
+        Option.None => return Result.Ok(0),
+    };
     const result: usize = if callee.result == VOID || callee.result == NEVER {
         0
     } else {
@@ -403,7 +430,7 @@ fn c_save_operands(
     tree: &parser.Tree,
     state: &State,
     args: CheckedSequence,
-) -> Result<(usize, usize), Problem> {
+) -> Result<Option<(usize, usize)>, Problem> {
     var length: usize = 0;
     var cursor = c_optional(args.first);
     while cursor != NO_NODE {
@@ -415,11 +442,14 @@ fn c_save_operands(
     cursor = c_optional(args.first);
     for i in 0..length {
         const value = try c_expression(w, input, tree, state, cursor);
+        if value == 0 {
+            return Result.Ok(Option.None());
+        }
         try c_type(w, input, tree, state, (try c_node(input, tree, state, cursor)).ty);
         try w.ids(" zv@ = zv@;\n", first + i, value, 0, 0);
         cursor = c_next(input, tree, state, cursor);
     }
-    return Result.Ok((length, first));
+    return Result.Ok(Option.Some((length, first)));
 }
 
 fn c_try(
