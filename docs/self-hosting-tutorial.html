@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How Zeo builds itself · A guide to the C bootstrap</title>
+<style>
+:root{--ink:#132f38;--teal:#006957;--lime:#cafa84;--rule:#c8d7cf;--paper:#fafaf4;--soft:#e5f1ea}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--paper);font:1.04rem/1.63 system-ui,sans-serif;overflow-wrap:anywhere}
+header,pre{background:var(--ink);color:#fff}
+.wrap,main,nav{width:min(94%,64rem);margin:auto}
+header{padding:2rem 0 3rem}
+h1,h2,h3{line-height:1.12;letter-spacing:-.035em;text-wrap:balance}
+h1{font-size:clamp(2.8rem,7vw,5.6rem);margin:.4em 0}
+h2{font-size:clamp(1.9rem,4vw,2.8rem);margin:.4em 0 .8em}
+h3{font-size:1.32rem;margin:1.6em 0 .5em}
+p{max-width:76ch;margin:.65em 0}
+header p{font-size:1.2rem;max-width:65ch}
+b,.label,nav,summary{color:var(--teal)}
+header b,header .label{color:var(--lime)}
+.label,code,pre,nav,summary{font-family:ui-monospace,Consolas,monospace}
+.label{font-size:.83rem;text-transform:uppercase;letter-spacing:.12em;font-weight:bold}
+nav{display:flex;flex-wrap:wrap;gap:.6em 1.6em;font-size:.94rem;padding:1.2rem 0}
+a{color:inherit;text-underline-offset:.24em}
+:focus-visible{outline:3px solid #da6918;outline-offset:3px}
+section,footer{border-top:1px solid var(--rule);padding:3rem 0}
+.grid,.rail{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}
+article,aside{padding:1.3rem;background:var(--soft);border-radius:.6rem}
+article h3{margin-top:0}
+aside{border-left:.32rem solid var(--teal);margin:1.5rem 0}
+figure{margin:2em 0 1em}
+.rail{grid-template-columns:repeat(4,minmax(0,1fr));gap:2rem}
+.rail div{position:relative;border:1px solid #76aba5;border-radius:.6rem;padding:1rem;line-height:1.35}
+.rail div+div:before{position:absolute;content:"→";left:-1.72rem;top:35%;font-size:1.5rem;color:var(--lime)}
+.rail strong{display:block;color:var(--lime);margin-bottom:.35em}
+figcaption{font-size:.92rem;margin-top:1em}
+code{font-size:.94em;background:#deebe5;padding:.06em .22em;border-radius:.23em}
+pre{border-radius:.55rem;white-space:pre-wrap;padding:1.1em;font-size:.92rem;line-height:1.6;tab-size:2}
+details{border-top:1px solid var(--rule);padding:.75rem 0}
+summary{cursor:pointer;font-weight:bold}
+ol{padding-left:1.4em}
+li{margin:.65em 0;padding-left:.4em}
+li::marker{font-weight:bold;color:var(--teal)}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;text-align:left}
+td,th{padding:.65em .45em;border-bottom:1px solid var(--rule)}
+thead{background:var(--soft)}
+.flow{display:grid;grid-template-columns:minmax(8rem,1fr) 4fr;align-items:stretch;gap:.4em}
+.flow strong,.flow span{padding:.75em 1em;background:var(--soft)}
+.flow strong{display:grid;place-items:center;background:var(--ink);color:var(--lime)}
+.flow span:last-child{background:#fce9c7}
+@media(max-width:46rem){
+.grid,.rail,.flow{grid-template-columns:1fr}
+.rail div+div:before{content:"↓";top:-2.1rem;left:48%}
+.wrap,main,nav{width:90%}
+td,th{font-size:.88rem;padding:.5em .25em}
+section{padding:2rem 0}
+}
+@media print{
+body{font-size:10pt;background:white}
+header,section,footer{padding:1em 0}
+nav{display:none}
+h1{font-size:32pt}
+h2,h3{break-after:avoid}
+figure,pre,article,aside,tr,details{break-inside:avoid}
+header,header b,header .label,.rail strong,.rail div+div:before,pre,.flow strong{color:black;background:white}
+pre{border:1px solid #aaa;font-size:9pt}
+details::details-content{display:block;content-visibility:visible}
+}
+</style>
+</head>
+<body>
+<header>
+<div class="wrap">
+<div class="label">Zeo &nbsp; / &nbsp; Compiler internals &nbsp; / &nbsp; Snapshot v1</div>
+<h1>How Zeo builds itself</h1>
+<p><b>Do I need an older Zeo?</b> No, if you have the matching C snapshot. A native C toolchain builds your first compiler from that archive. With only Zeo source, you need a compiler that already understands it. The project started with a compiler written in Rust.</p>
+<figure>
+<div class="rail">
+<div><strong>Archived C</strong>Already translated compiler source</div>
+<div><strong>Stage 0</strong>First executable, built from C</div>
+<div><strong>Stage 1</strong>Rebuilt from Zeo by Stage 0</div>
+<div><strong>Stage 2</strong>Rebuilt again by Stage 1</div>
+</div>
+<figcaption>The host compiles and links C at every stage. The numbers identify successive builds of one compiler revision.</figcaption>
+</figure>
+</div>
+</header>
+<nav aria-label="Chapters">
+<a href="#start">01 Starting points</a><a href="#inside">02 Compiler tour</a><a href="#stages">03 Bootstrap</a><a href="#lab">04 Try it</a><a href="#proof">05 Evidence</a><a href="#next">06 Updates</a>
+</nav>
+<main>
+<section id="start">
+<div class="label">01 / Orientation</div>
+<h2>Where does the first compiler come from?</h2>
+<p>Self-hosting means the Zeo-written compiler can compile the Zeo program that implements it. To break the initial dependency, someone translates that program once and saves the resulting C. A snapshot lets another machine start after that translation.</p>
+<div class="grid">
+<article><h3>Starting from source</h3>
+<p>Rust and Cargo built the original <code>zeo</code>. That seed compiled an earlier version of the package in <code>compiler/</code> into <code>zeo-dev</code>. The new executable could then produce C for its own package. A newer checkout may need an intermediate compiler if it uses features or exceeds limits of the original seed.</p></article>
+<article><h3>Starting from the archive</h3>
+<p>The archive carries that generated C, matching Zeo sources, locked dependencies and a build recipe. You can rebuild offline without Rust, Cargo, Lean or a preinstalled Zeo. Python coordinates the build. CMake and Ninja drive the native tools.</p></article>
+</div>
+<p><strong>Check what you have.</strong> The Git file <code>docs/bootstrap-snapshot-v1.json</code> lists trusted identifiers and digests. It contains no generated compiler. You need the actual host archive for offline installation. The v1 results concern a pinned revision. Development can move ahead independently.</p>
+</section>
+<section id="inside">
+<div class="label">02 / Inside zeo-dev</div>
+<h2>Follow one program through the compiler</h2>
+<p>Start with a loose file called <code>answer.zeo</code>. The program returns an exit status, so it needs no console library.</p>
+<pre>fn main() -&gt; i32 {
+    return 42;
+}</pre>
+<p>Run these commands separately with the development executable on your path. Create an empty <code>answer-c</code> directory first.</p>
+<pre>zeo-dev lex answer.zeo
+zeo-dev parse answer.zeo
+zeo-dev check answer.zeo
+zeo-dev checked answer.zeo
+zeo-dev emit-c answer.zeo answer-c</pre>
+<ol>
+<li><b>Read and tokenize.</b> The source loader validates UTF-8. The lexer identifies the function keyword, name, punctuation, return type and body. The integer literal starts as source text with a location.</li>
+<li><b>Parse.</b> The parser groups the tokens into a function declaration containing a return statement. The inspection command prints a postorder tree, with children before parents.</li>
+<li><b>Resolve and check.</b> For a package the resolver selects the target and follows modules, imports and bindings under the lock. The checker validates the entry point and checks the returned value against <code>i32</code>. Try returning <code>true</code> instead and run <code>check</code> again. A syntactically valid return can still fail type checking.</li>
+<li><b>Read the checked intermediate representation (IR).</b> Restore <code>42</code> and run <code>checked</code>. In the v1 output, node 0 holds the integer 42 with type <code>i32</code>. Node 1 returns node 0. Node 2 groups that return into the function body. For larger programs this step also records resolved calls, borrows, runtime checks and cleanup order.</li>
+<li><b>Emit C.</b> Look in the output directory for <code>zeo_program.h</code> (layouts and declarations), <code>zeo_entry.c</code> (storage and entry point) and <code>zeo_unit_*.c</code> (batches of checked functions). Emission stops before native compilation.</li>
+<li><b>Build a native program.</b> The C toolchain turns translation units into objects and links them with runtime and package support. Running this example should return status 42 without printing it.</li>
+</ol>
+<details open><summary>See where 42 ends up</summary>
+<p>Here is the function from the Windows x64 v1 run, with indentation added. The C entry point calls <code>zf7_0()</code> and returns its value as the process status. Generated names can change across builds.</p>
+<pre>/* answer-c/zeo_unit_0.c */
+int32_t zf7_0(void) {
+    {
+        int32_t zv1 = UINT64_C(42);
+        return zv1;
+    }
+}</pre>
+</details>
+<details><summary>Compile and run the example on Windows x64</summary>
+<p>After unpacking the archive in chapter 4, open an x64 MSVC developer PowerShell in the directory containing both <code>SNAPSHOT</code> and <code>answer-c</code>. For this tiny program, the two generated files and the archive’s runtime headers are enough.</p>
+<pre>cl /nologo /std:c11 /ISNAPSHOT/source/compiler/src/native /ISNAPSHOT/source/src/codegen/runtime /Feanswer.exe answer-c/zeo_entry.c answer-c/zeo_unit_0.c
+if ($LASTEXITCODE -eq 0) {
+    .\answer.exe
+    $LASTEXITCODE
+}</pre>
+<p>Expect <code>42</code>. The last line displays the exit status. For the compiler itself, use the full archive recipe below to link all required native libraries.</p>
+</details>
+<h3>Now make the program the compiler</h3>
+<p>From the repository root with the original package cache hydrated, create an empty <code>compiler-c</code> directory. Use the same driver, this time with a package target.</p>
+<pre>zeo-dev emit-c compiler/package.toml compiler-c --profile iteration --runtime-checks on --float-mode strict --target zeo-dev --locked</pre>
+<p>The target selects the <code>driver</code> root module. This time the functions being translated include the lexer, checker and C writer themselves. Once linked, the new executable can do the same translation. It handles Zeo itself without forwarding the job to Rust.</p>
+<details><summary>Trace the implementation in compiler/src/</summary>
+<p>Start in <code>driver/main.zeo</code>. In <code>driver/emit_c.zeo</code>, <code>emit_c</code> reads the output directory and options into <code>checker.COutput</code>. A manifest takes the <code>package_command</code> branch with output enabled. Loose sources go to <code>emit_loose</code>.</p>
+<p>Follow <code>resolver/</code> for package identities, <code>checker/checked_ir.zeo</code> for the checked representation, <code>checker/flow_loans.zeo</code> for borrow analysis and <code>checker/comptime_execute.zeo</code> for compile-time evaluation. See <code>checker/c_emit.zeo</code>, <code>c_expression.zeo</code> and <code>c_control.zeo</code> for the writer, expressions and control flow.</p>
+</details>
+</section>
+<section id="stages">
+<div class="label">03 / The bootstrapper</div>
+<h2>Hold the sources still. Change the builder.</h2>
+<p>The Python scripts verify inputs, run tools and collect evidence. The Zeo executable performs the translation. During replay each build gets fresh directories, the same verified inputs and a restricted tool search path.</p>
+<figure>
+<div class="flow">
+<strong>Stage 0</strong><span>Indexed C → native build → compiler A</span>
+<strong>Stage 1</strong><span>A reads locked Zeo → fresh C → native build → compiler B</span>
+<strong>Stage 2</strong><span>B reads locked Zeo → fresh C → native build → compiler C</span>
+<strong>Compare</strong><span>C reads locked Zeo → fresh C → compare all three emissions to the archive</span>
+</div>
+<figcaption>Only three executables are built. The last emission answers the question “What would the next rebuild consume?”</figcaption>
+</figure>
+<p>A <strong>fixed point</strong> means repeating the translation under the same conditions gives the same result. Comparing only the files used to build Stage 2 would tell us what Stage 1 produced. The extra emission tests Stage 2 itself.</p>
+<h3>Why the archive includes more than C</h3>
+<p>Stage 0 needs runtime headers, native support and a linker. Stage 1 also needs the Zeo sources and every package the resolver will read. The archive supplies Core 0.2.7 and a source-only variant of Std 0.2.11. Packaging removes Std’s prebuilt libraries and asset tables, records a distinct package identity and digest, and adjusts generated diagnostic locations accordingly.</p>
+<p>The original manifest and lock stay under <code>upstream/</code> for comparison. The active snapshot lock selects the derived Std. The CMake recipe builds and statically links libuv from the bundled source archive, so replacing that recipe with a plain invocation of the driver may leave native symbols unresolved.</p>
+</section>
+<section id="lab">
+<div class="label">04 / Hands-on</div>
+<h2>Build from a v1 archive offline</h2>
+<p>Use Python 3.12+, CMake 3.20+, Ninja and the native C toolchain and SDK specified by the archive’s <code>snapshot.json</code>. On Windows use the native MSVC developer shell for your architecture. On Unix use <code>cc</code> or set <code>CC</code> to the native compiler. Substitute <code>python3</code> as needed.</p>
+<h3>1 &nbsp; Match the host and verify the archive</h3>
+<p>Obtain the matching tar file from a trusted build or prepare it as described in chapter 6. Expand your host below to see the v1 index values. Confirm them against an independently trusted copy of the index before running archived code.</p>
+<details><summary>linux-arm64</summary>
+<p><code>zeo-bootstrap-v1-linux-arm64-d8a701a0f25a.tar</code></p>
+<strong>Archive SHA-256</strong><pre>4eea0ba6cbee1793f4bf4f62cc2fc8a84287dcdc0ede85edfcdacddc6718731c</pre>
+<strong>Manifest SHA-256</strong><pre>903bc95683636e8af91102b442f47ee569a39e094e02a44bca0fcbe1886ddf86</pre></details>
+<details><summary>linux-x64</summary>
+<p><code>zeo-bootstrap-v1-linux-x64-d8a701a0f25a.tar</code></p>
+<strong>Archive SHA-256</strong><pre>ac5c5e4c8521d55626d1d7b3b3299951684a6ac4de0c524d4042bfb8338bd642</pre>
+<strong>Manifest SHA-256</strong><pre>37608e0151390dec224e4e401ce5b76d18dd6a9912dea8278ea531d76ebc5a58</pre></details>
+<details><summary>macos-arm64</summary>
+<p><code>zeo-bootstrap-v1-macos-arm64-d8a701a0f25a.tar</code></p>
+<strong>Archive SHA-256</strong><pre>1eefbbe2eff72c1f3d6c315c5d0f940e2fbe9d1116de3aae8c71f2d36e11aab7</pre>
+<strong>Manifest SHA-256</strong><pre>34b247161cc39d3aefb60606eac90ae488bd24240d4ff5e6409f66ecd62240b7</pre></details>
+<details><summary>windows-arm64</summary>
+<p><code>zeo-bootstrap-v1-windows-arm64-d8a701a0f25a.tar</code></p>
+<strong>Archive SHA-256</strong><pre>945852a11131ff34e8636e4325867f539c543761a030eb6b781afceb88090ab6</pre>
+<strong>Manifest SHA-256</strong><pre>21c2a1fc465d0af66fd49d828f74996bbec1e0a6cf2750fd1a1b78e9e5924f26</pre></details>
+<details><summary>windows-x64</summary>
+<p><code>zeo-bootstrap-v1-windows-x64-d8a701a0f25a.tar</code></p>
+<strong>Archive SHA-256</strong><pre>c470067fca1a4adaf86699464f060865a0ed878a1d99e4257295d0a5eacb2607</pre>
+<strong>Manifest SHA-256</strong><pre>b514cbceb0baa2e263c2ee58ad1c80a8e42afd404bd108ed8785f004727c45da</pre></details>
+<p>Replace <code>ARCHIVE.tar</code> with the actual filename. Run the command for your system and compare all 64 digits to the archive digest. Stop on any mismatch.</p>
+<pre># Windows PowerShell
+Get-FileHash -Algorithm SHA256 ARCHIVE.tar
+
+# Linux
+sha256sum ARCHIVE.tar
+
+# macOS
+shasum -a 256 ARCHIVE.tar</pre>
+<h3>2 &nbsp; Unpack and check every input</h3>
+<p>Work in a fresh, short directory. Replace <code>MANIFEST_SHA256</code> in each command with the second digest for your host. Keep all output outside the unpacked tree. Continue only after each step succeeds.</p>
+<pre>mkdir SNAPSHOT
+tar -xf ARCHIVE.tar -C SNAPSHOT
+python -E -B SNAPSHOT/scripts/bootstrap-snapshot.py verify --snapshot SNAPSHOT --manifest-sha256 MANIFEST_SHA256</pre>
+<h3>3 &nbsp; Build the compiler twice</h3>
+<p>First build the archived C. Then pass its executable to the second build. Append <code>.exe</code> to the <code>--stage0</code> path on Windows.</p>
+<pre>python -E -B SNAPSHOT/scripts/bootstrap-snapshot.py build --snapshot SNAPSHOT --manifest-sha256 MANIFEST_SHA256 --out stage0
+
+python -E -B SNAPSHOT/scripts/bootstrap-snapshot.py build --snapshot SNAPSHOT --manifest-sha256 MANIFEST_SHA256 --stage0 stage0/build/bin/zeo-dev --out stage1</pre>
+<p>Find your rebuilt compiler in <code>stage1/build/bin</code>. Inspect each stage’s <code>evidence</code> directory for commands and hashes. You can try chapter 2’s loose-file exercise with this executable.</p>
+<h3>4 &nbsp; Run an independent replay through Stage 2</h3>
+<p>For the full comparison use a matching replay kit or the repository root, with its index, verifier and fixtures. This starts again from the archive. Use an unused output directory. The archive alone supports the manual build above.</p>
+<pre>python -E -B scripts/qualify-bootstrap-snapshot.py replay --bootstrap-only --archive ARCHIVE.tar --out replay</pre>
+<p>Inspect <code>replay/evidence/qualified.json</code> and <code>replay/evidence/corpus-comparison.json</code>. The focused mode still runs the corpus and records shared failures. Omit <code>--bootstrap-only</code> and use another output directory to require all corpus checks to pass before a qualification receipt is published.</p>
+<details><summary>What if a step fails?</summary>
+<p><strong>Missing or modified file.</strong> Confirm the host and revision. Start from a fresh verified archive. A local package cache can mask a missing dependency.</p>
+<p><strong>Native build error.</strong> Check that the SDK, compiler and linker match the target architecture and that CMake and Ninja are available. Inspect the failed stage’s command receipts.</p>
+<p><strong>Different generated files.</strong> Compare the file inventory and <code>emission.json</code> first. For build differences compare <code>build-inputs.json</code>. Check paths, locks, profiles, runtime checks and tool identities before comparing executable hashes.</p>
+</details>
+</section>
+<section id="proof">
+<div class="label">05 / Read the evidence</div>
+<h2>All five hosts reproduced the compiler. Some programs still failed.</h2>
+<p>In focused CI run <code>50805722473</code> at <code>082824c9</code>, all three executables on each host reproduced the host’s 54 indexed files, including the header. Normalized emission records and deterministic rebuild metadata agreed. The verifier also detected deliberate changes to a header and to metadata.</p>
+<table>
+<caption>Stage 1 and Stage 2 results in the v1 replay</caption>
+<thead><tr><th scope="col">Host</th><th scope="col">Failed observations per stage</th><th scope="col">Executable comparison</th></tr></thead>
+<tbody>
+<tr><th scope="row">Windows x64</th><td>20 of 48</td><td>Timestamp differences</td></tr>
+<tr><th scope="row">Windows Arm64</th><td>27 of 41</td><td>Timestamp differences</td></tr>
+<tr><th scope="row">Linux x64</th><td>31 of 41</td><td>Byte-identical</td></tr>
+<tr><th scope="row">Linux Arm64</th><td>31 of 41</td><td>Byte-identical</td></tr>
+<tr><th scope="row">macOS Arm64</th><td>31 of 41</td><td>Byte-identical</td></tr>
+</tbody>
+</table>
+<p>Windows differences were limited to PE header and debug directory timestamps. Comparisons are within a host. Different targets can legitimately generate different C.</p>
+<aside><strong>How can both answers be true?</strong> Suppose both rebuilt compilers reject a supported command. They agree with each other and both fail the expected behavior. Every v1 host reported <code>fixed_point: true</code> and <code>full_corpus_passed: false</code>.</aside>
+<p>The focused tests still required successful checking and C emission, a structured rejection of invalid input, and native execution of a valid fixture. Broader gaps included test listing, proof export, diagnostics, lowering and direct native linking. Those results describe this historical snapshot. They do not measure today’s development branch.</p>
+<p>Lean participates in separate source-level proof work. A Python adapter uses the Zeo frontend for supported scalar contracts and invokes Lean for proof suggestions and checks. Rust supplies an independent comparison implementation. Self-reproduction alone cannot rule out a shared compiler bug or certify the compiler’s correctness.</p>
+</section>
+<section id="next">
+<div class="label">06 / Maintenance</div>
+<h2>Developing and refreshing the snapshot</h2>
+<h3>Reconstruct the original seed</h3>
+<p>In a separate checkout of the following commit, use Rust 1.91.1 and the committed Cargo lock. The reported Zeo version 0.3.5 alone cannot identify the seed.</p>
+<pre>git checkout --detach b5e698e39a356f5495461ce2b74c758d22140e81
+cargo build --release --locked --bins</pre>
+<p>For the historical Windows x64 bootstrap, use a second checkout at <code>38776644f4bb221bb0ba8f7ef56f35c95368c68f</code>. This intermediate revision raised the limit on how many concrete versions of generic functions Zeo could generate. The Rust seed could build it, and the resulting compiler could handle the larger program that followed.</p>
+<p>Run these commands from that intermediate checkout, substituting the absolute path to the Rust checkout’s <code>target/release/zeo.exe</code> for <code>SEED</code>. First fetch requires network access. Stop if the compiler lock changes.</p>
+<pre>SEED fetch compiler/package.toml
+git diff --exit-code -- compiler/package.lock
+SEED check compiler/package.toml --target zeo-dev --locked
+mise run toolchain -- SEED build compiler/package.toml --target zeo-dev --locked --profile iteration --runtime-checks on --linker system -o zeo-dev.exe</pre>
+<p>Use this development build for experiments. Native driver commands and host coverage can evolve independently of the portable snapshot build. A successful local self-build leaves the indexed release inputs unchanged.</p>
+<h3>Recreate the indexed archives</h3>
+<p>The v1 host I/O run <code>50785847650</code> emitted from <code>12bc5231105a</code>. Compiler and runtime inputs matched the indexed source at <code>d8a701a0f25a</code>. With these commits in Git history, arrange the verified artifacts as <code>BUNDLES/bootstrap-host-io-HOST/h0/bundle</code>. Replace the directory placeholders with actual paths and host identifiers.</p>
+<pre>python -E -B scripts/qualify-bootstrap-snapshot.py prepare --bundles BUNDLES --out target/prepared</pre>
+<p>Preparation needs access to published package payloads unless you supply <code>--package-cache CACHE</code> with the hydrated data. The index cannot recover missing upstream artifacts. Transfer the verified tar and, for qualification, the separate replay kit to the offline host.</p>
+<h3>Advance to a new revision</h3>
+<ol>
+<li>Choose a generator that understands the new sources. If a new feature is required, first build a compiler supporting it using syntax the existing generator accepts. Then use that intermediate compiler to build the new sources.</li>
+<li>Qualify fresh per-host inputs with <code>scripts/bootstrap-host-io.py</code>. Record the source revision, seed and generator provenance, toolchain, runtime and locked package bytes.</li>
+<li>Run <code>scripts/bootstrap-snapshot.py pack</code> with the qualified bundle, trusted bundle manifest digest, matching Git revision, verified package cache and new output directory. Use <code>--regenerate-with GENERATOR</code> to check the generated files. Publish new trusted digests in a matching index for replay.</li>
+<li>Replay on every target and investigate differences. Release cutover also requires full parity, editor and SDK checks, performance review, and an install and rollback rehearsal. Keep the Rust reference available through acceptance.</li>
+</ol>
+</section>
+<footer><strong>Repository reading guide</strong>
+<p>For the acceptance matrix see <code>docs/self-hosting.md</code>. For archive contents and build commands see <code>docs/bootstrap-snapshot-v1.json</code> and <code>scripts/bootstrap-snapshot.md</code>. For the comparison logic follow <code>replay</code> in <code>scripts/qualify-bootstrap-snapshot.py</code>.</p>
+</footer>
+</main>
+</body>
+</html>
