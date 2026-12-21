@@ -71,6 +71,11 @@ def prepare(args, index, out):
         shutil.copyfile(archive, archives / archive.name)
 
 
+def check_tool_path(path):
+    for name in ("rustc", "cargo", "zeo", "zeo-dev", "lean", "lake", "elan"):
+        require(not shutil.which(name, path=path), f"Fallback tool on offline PATH: {name}")
+
+
 def offline_tools(out, evidence):
     cc = io.tool("cl.exe" if os.name == "nt" else os.environ.get("CC", "cc"))
     cmake, ninja = io.tool("cmake"), io.tool("ninja")
@@ -80,8 +85,7 @@ def offline_tools(out, evidence):
     env["PATH"] = os.pathsep.join(dict.fromkeys(directories))
     if os.name != "nt":
         env["CC"] = str(cc)
-    for name in ("rustc", "cargo", "zeo", "zeo-dev", "lean", "lake", "elan"):
-        require(not shutil.which(name + io.EXE, path=env["PATH"]), f"Fallback tool on offline PATH: {name}")
+    check_tool_path(env["PATH"])
     evidence.record("environment", env)
     evidence.record("python", {"executable": sys.executable, "version": sys.version})
     if os.name == "nt":
@@ -152,6 +156,66 @@ def run_emitted_program(root, generated, out, env, evidence):
     evidence.record("emitted-program", {"c": hashes, "sha256": digest(binary)})
 
 
+# Keep the expected source inventory independent of the files delivered to the replay host.
+CORPUS_PATHS = frozenset("""
+invalid/package.toml
+invalid/src/app/main.zeo
+probe/package.lock
+probe/package.toml
+probe/reject/borrowed_node.zeo
+probe/reject/incomplete_match.zeo
+probe/reject/integer_width.zeo
+probe/reject/live_region.zeo
+probe/reject/missing_cleanup.zeo
+probe/reject/missing_module.zeo
+probe/reject/recursive_value.zeo
+probe/src/driver/child.zeo
+probe/src/driver/files.zeo
+probe/src/driver/main.zeo
+probe/src/expression/parse.zeo
+probe/src/expression/tree.zeo
+probe/src/expression/tree_test.zeo
+runtime/trap.zeo
+valid/package.toml
+valid/src/app/counter.zeo
+valid/src/app/counter_test.zeo
+valid/src/app/main.zeo
+valid/src/testing/testing.zeo
+valid/src/tests/api/main.zeo
+verification/README.md
+verification/package.toml
+verification/proofs/flag.caller_precondition.lean
+verification/proofs/flag_round_trip.lean
+verification/proofs/flag_round_trip.witness.lean
+verification/proofs/flag_wire_codes.lean
+verification/proofs/flag_wire_codes.witness.lean
+verification/proofs/inline_bit_is_binary.lean
+verification/proofs/inline_bit_is_binary.witness.lean
+verification/proofs/next_code.requires_witness.lean
+verification/proofs/next_code.total_correctness.lean
+verification/proofs/paired_true_bit.lean
+verification/proofs/paired_true_bit.witness.lean
+verification/qualify.py
+verification/src/app/main.zeo
+verification/src/decode/flag.zeo
+verification/src/encode/flag.zeo
+verification/src/encode/flag_law.zeo
+verification/src/laws/roundtrip/check.zeo
+verification/src/laws/wire/check.zeo
+verification/src/wire_spec/codes.zeo
+""".split())
+
+
+def check_fixture_paths(inputs):
+    actual = {f"{fixture}/{name}" for fixture, files in inputs.items() for name in files}
+    require(actual == CORPUS_PATHS, f"Unexpected corpus path differences: {sorted(actual ^ CORPUS_PATHS)}")
+
+
+def abnormal_exit(name, code):
+    # Program runs have their own exit contracts, including intentional traps.
+    return code is None or (not name.endswith("-run") and code not in (0, 1))
+
+
 def verify_corpus(compiler, root, record, out, env, evidence):
     sys.path.insert(0, str(ROOT / "benchmarks"))
     corpus = import_module("compiler_differential")
@@ -159,6 +223,7 @@ def verify_corpus(compiler, root, record, out, env, evidence):
     corpus.prepare_fixtures(fixtures)
     project_probe(fixtures / "probe", record["dependencies"]["packages"]["zeo-std"])
     inputs = {path.name: corpus.inventory(path) for path in sorted(fixtures.iterdir())}
+    check_fixture_paths(inputs)
     lane = out / "corpus"
     results, failures, _ = corpus.run_corpus(
         compiler, lane, fixtures, inputs, root / "packages", 180, env=env,
@@ -166,8 +231,8 @@ def verify_corpus(compiler, root, record, out, env, evidence):
     )
     witnesses = {"valid-check", "valid-emit", "invalid-check", "invalid-emit-c"}
     failed_names = {failure.split(":", 1)[0] for failure in failures}
-    unavailable = {name for name, result in results.items() if result.exit is None}
-    blockers = sorted(unavailable | (witnesses & failed_names) | (witnesses - results.keys()))
+    abnormal = {name for name, result in results.items() if abnormal_exit(name, result.exit)}
+    blockers = sorted(abnormal | (witnesses & failed_names) | (witnesses - results.keys()))
     parity = [failure for failure in failures if failure.split(":", 1)[0] in results.keys() - set(blockers)]
     integrity = [failure for failure in failures if failure.split(":", 1)[0] not in results]
     evidence.record("corpus", {"compiler_sha256": digest(compiler), "fixture_inputs": inputs,

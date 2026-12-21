@@ -2,14 +2,37 @@
 
 from importlib import import_module
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 replay = import_module("qualify-bootstrap-snapshot")
 
 
 class QualificationTests(unittest.TestCase):
+    def test_fallback_command_shim(self):
+        with patch.object(replay.shutil, "which", side_effect=lambda name, path: "zeo.cmd" if name == "zeo" else None):
+            with self.assertRaisesRegex(SystemExit, "Fallback tool.*zeo"):
+                replay.check_tool_path("tools")
+
+    def test_required_fixture_paths(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            with patch.object(sys, "path", [str(replay.ROOT / "benchmarks"), *sys.path]):
+                corpus = import_module("compiler_differential")
+            inputs = corpus.prepare_fixtures(Path(scratch) / "fixtures")
+            replay.check_fixture_paths(inputs)
+            del inputs["probe"]["reject/missing_module.zeo"]
+            with self.assertRaisesRegex(SystemExit, "missing_module"):
+                replay.check_fixture_paths(inputs)
+
+    def test_abnormal_compiler_exit(self):
+        for code in (None, -11, 101, 3221225477):
+            self.assertTrue(replay.abnormal_exit("missing_module-check", code))
+        self.assertFalse(replay.abnormal_exit("missing_module-check", 1))
+        self.assertFalse(replay.abnormal_exit("trap-debug-run", 101))
+
     def test_archive_digest_is_checked_before_extraction(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)

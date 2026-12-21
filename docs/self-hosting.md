@@ -985,7 +985,11 @@ full CLI parity. The source-only Std projection also leaves the direct driver
 link without libuv link inputs for the probe's native tests. The CMake snapshot
 recipe builds and links libuv for both compiler stages. The corpus records
 these parity failures separately from failed qualification witnesses or
-missing bootstrap inputs. Stage 2 remains a separate release gate.
+missing bootstrap inputs. Replay checks the complete fixture path list before
+running the corpus. A missing fixture, a compiler timeout, or a compiler exit
+outside the normal success and diagnostic codes fails qualification. Compiled
+programs have separate exit expectations, including intentional traps.
+Stage 2 remains a separate release gate.
 
 ## Release gates and trust
 
