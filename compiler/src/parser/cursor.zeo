@@ -23,14 +23,7 @@ resource struct Parser<'a> {
 }
 
 pub fn parse<'a>(input: Text, heap: &'a HeapAllocator) -> Result<Tree<'a>, Error> {
-    var nodes = try vectors.heap::<Node>(heap, 0).map_err(storage_error);
-    var problems = match vectors.heap::<Problem>(heap, 0) {
-        Result.Ok(items) => move items,
-        Result.Err(_) => {
-            vectors.release::<Node>(move nodes);
-            return Result.Err(Error.Storage);
-        },
-    };
+    const tree = try empty(heap, 0);
     var scanner = lexer.Scanner.new(input);
     const current = scanned(&mut scanner);
     const next = scanned(&mut scanner);
@@ -41,7 +34,7 @@ pub fn parse<'a>(input: Text, heap: &'a HeapAllocator) -> Result<Tree<'a>, Error
         next,
         end: 0,
         depth: 0,
-        tree: Tree { nodes: move nodes, problems: move problems },
+        tree: move tree,
     };
     const result = parser.file(heap, first_lexical_error(input));
     return match result {
@@ -180,6 +173,8 @@ impl Parser {
     ) -> Result<void,
     Error> {
         return self.add(Node {
+            binding: 0,
+            next_declaration: Option.None(),
             kind,
             span: lexer.Span { start: mark.start, end },
             first: mark.first,
@@ -332,6 +327,8 @@ impl Parser {
                 const rest = self.mark();
                 if failures < DIAGNOSTIC_LIMIT {
                     try self.add(Node {
+                        binding: 0,
+                        next_declaration: Option.None(),
                         compile_time: false,
                         kind: Kind.Error,
                         span: lexer.Span { start: rest.start, end: length },
@@ -345,6 +342,8 @@ impl Parser {
             },
         }
         return self.add(Node {
+            binding: 0,
+            next_declaration: Option.None(),
             compile_time: false,
             kind: Kind.File,
             span: lexer.Span { start: 0, end: length },

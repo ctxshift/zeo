@@ -21,7 +21,7 @@ fn execute_call(
         return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEffect));
     }
     const root = tree.len() - 1;
-    const function = named_child(s, tree, root, parser.Kind.Function, node_text(s, tree, head));
+    const function = top_named(s, tree, node, parser.Kind.Function, node_text(s, tree, head));
     if function == root {
         return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEffect));
     }

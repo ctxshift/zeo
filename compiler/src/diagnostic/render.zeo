@@ -189,6 +189,7 @@ fn output_error(_: console.WriteError) -> RenderError {
 }
 
 pub struct Related<'a> {
+    pub text: Text<'a>,
     pub location: source.Location<'a>,
     pub label: Text<'static>,
 }
@@ -232,11 +233,16 @@ pub fn check_report(
         },
     }
     const text = input.text();
-    const capacity = JSON_FIXED_CAPACITY * 4 + JSON_ESCAPE_EXPANSION * (2 * core.mem.len(core.text.bytes(text)) + 2 * core.mem.len(core.text.bytes(error.location.id.path())) + core.mem.len(core.text.bytes(error.message)) + core.mem.len(core.text.bytes(error.hint)) + core.mem.len(core.text.bytes(error.replacement)));
+    const related_size = match error.secondary {
+        Option.Some(item) => core.mem.len(core.text.bytes(item.text)) + core.mem.len(core.text.bytes(item.location.id.path())),
+        Option.None => 0,
+    };
+    const capacity = JSON_FIXED_CAPACITY * 4 + JSON_ESCAPE_EXPANSION * (core.mem.len(core.text.bytes(text)) + core.mem.len(core.text.bytes(error.location.id.path())) + related_size + core.mem.len(core.text.bytes(error.message)) + core.mem.len(core.text.bytes(error.hint)) + core.mem.len(core.text.bytes(error.replacement)));
     var storage = try core.mem.allocate_heap(heap, capacity, 0).map_err(allocation_error);
     defer core.mem.release(move storage);
     var writer = json.buffer(core.mem.slice_mut(&mut storage));
-    var snippet = try core.mem.allocate_heap(heap, DISPLAY_TAB_WIDTH * core.mem.len(core.text.bytes(text)), 0).map_err(allocation_error);
+    const primary_size = core.mem.len(core.text.bytes(text));
+    var snippet = try core.mem.allocate_heap(heap, DISPLAY_TAB_WIDTH * (primary_size + related_size), 0).map_err(allocation_error);
     defer core.mem.release(move snippet);
     try write_check_error(&mut writer, text, error, &mut snippet).map_err(json_error);
     const record = try writer.finish().map_err(json_error);
@@ -280,7 +286,7 @@ fn write_check_error(
     try writer.write_key("related");
     try writer.begin_array();
     match error.secondary {
-        Option.Some(item) => try write_check_location(writer, text, item.location, item.label, &mut *snippet),
+        Option.Some(item) => try write_check_location(writer, item.text, item.location, item.label, &mut *snippet),
         Option.None => {
         },
     }

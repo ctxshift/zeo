@@ -15,6 +15,36 @@ fn named_child(s: Text, tree: &parser.Tree, parent: usize, kind: parser.Kind, na
     return parent;
 }
 
+fn top_named(s: Text, tree: &parser.Tree, site: usize, kind: parser.Kind, name: Text) -> usize {
+    const root = tree.len() - 1;
+    if tree.file_count() == 0 {
+        return named_child(s, tree, root, kind, name);
+    }
+    match tree.bound(site) {
+        Option.Some(target) => {
+            if tree.node(target).kind == kind {
+                return target;
+            }
+        },
+        Option.None => {
+        },
+    }
+    var selected = root;
+    var node = first_child(s, tree, root);
+    while node != root {
+        if node_kind(s, tree, node) == kind && locally_visible(s, tree, site, node) && same(node_text(s, tree, name_node(s, tree, node)), name) {
+            if private_declaration(s, tree, node) {
+                return node;
+            }
+            if selected == root {
+                selected = node;
+            }
+        }
+        node = next_child(s, tree, root, node);
+    }
+    return selected;
+}
+
 fn base_type(state: &State, ty: usize) -> usize {
     return match state.shape(ty) {
         Shape.Reference(_, inner) => base_type(state, inner),
@@ -60,31 +90,50 @@ fn member(
 ) -> Result<usize, Problem> {
     const receiver = first_child(s, tree, node);
     const name = node_text(s, tree, node - 1);
+    const root = tree.len() - 1;
+    var owner = root;
+    match tree.bound(node) {
+        Option.Some(binding) => {
+            const kind = node_kind(s, tree, binding);
+            if kind == parser.Kind.Enum {
+                owner = binding;
+            } else if kind == parser.Kind.Constant {
+                return resolve_type(s, tree, binding, annotation(s, tree, binding), state);
+            } else {}
+        },
+        Option.None => {
+        },
+    }
     if node_kind(s, tree, receiver) == parser.Kind.Name && local_type(s, tree, receiver, &*state) == END {
+        if same(name, "OutOfMemory") && same(node_text(s, tree, receiver), "AllocError") && find_aggregate(s, tree, receiver, "AllocError") == root {
+            return state.intern(Shape.AllocError);
+        }
         const builtin = builtin_constructor(s, tree, receiver, node - 1);
         if builtin != BuiltinVariant.Other {
             return construct_builtin(s, tree, cx, node, node, builtin, expected, state);
         }
-        const owner = find_aggregate(s, tree, node_text(s, tree, receiver));
-        if owner != tree.len() - 1 && node_kind(s, tree, owner) == parser.Kind.Enum {
-            const variant = named_child(s, tree, owner, parser.Kind.Variant, name);
-            if variant == owner {
-                return Result.Err(at_node(s, tree, node, ProblemKind.UnknownVariant));
-            }
-            if child_kind(s, tree, variant, parser.Kind.Fields) != variant {
-                return Result.Err(at_node(s, tree, node, ProblemKind.MissingVariantPayload));
-            }
-            const args = nominal_arguments(&*state, expected, owner);
-            if args == END && has_type_parameters(s, tree, owner) {
-                var issue = at_node(s, tree, node, ProblemKind.UnknownValue);
-                issue.subject = tree.node(receiver).span;
-                return Result.Err(issue);
-            }
-            try verify_type_arity(s, tree, owner, node, args, &*state);
-            const ty = try state.intern(Shape.Nominal(owner, args));
-            try state.row(RowKind.Call, node, variant, ty);
-            return Result.Ok(ty);
+        if owner == root {
+            owner = find_aggregate(s, tree, node, node_text(s, tree, receiver));
         }
+    }
+    if owner != root && node_kind(s, tree, owner) == parser.Kind.Enum {
+        const variant = named_child(s, tree, owner, parser.Kind.Variant, name);
+        if variant == owner {
+            return Result.Err(at_node(s, tree, node, ProblemKind.UnknownVariant));
+        }
+        if child_kind(s, tree, variant, parser.Kind.Fields) != variant {
+            return Result.Err(at_node(s, tree, node, ProblemKind.MissingVariantPayload));
+        }
+        const args = nominal_arguments(&*state, expected, owner);
+        if args == END && has_type_parameters(s, tree, owner) {
+            var issue = at_node(s, tree, node, ProblemKind.UnknownValue);
+            issue.subject = tree.node(receiver).span;
+            return Result.Err(issue);
+        }
+        try verify_type_arity(s, tree, owner, node, args, &*state);
+        const ty = try state.intern(Shape.Nominal(owner, args));
+        try state.row(RowKind.Call, node, variant, ty);
+        return Result.Ok(ty);
     }
     const value = try expression(s, tree, cx, receiver, END, state);
     return project_member(s, tree, node, value, state);
@@ -129,6 +178,13 @@ fn project_member(
                         issue.span = issue.subject;
                     }
                     return Result.Err(issue);
+                }
+                if !package_visible(s, tree, node, field) {
+                    var issue = at_node(s, tree, node, ProblemKind.HiddenField);
+                    if tree.file_count() == 0 {
+                        issue.span = lexer.Span { start: start + offset, end: start + offset + dot };
+                    }
+                    return Result.Err(related(issue, tree, name_node(s, tree, field), RelatedLabel.PrivateField));
                 }
                 try field_type(s, tree, owner, args, field, state)
             },
@@ -229,10 +285,10 @@ fn record(
         head = first_child(s, tree, head);
     }
     const root = tree.len() - 1;
-    var owner = find_aggregate(s, tree, node_text(s, tree, head));
+    var owner = find_aggregate(s, tree, node, node_text(s, tree, head));
     var target = owner;
-    if node_kind(s, tree, head) == parser.Kind.Member {
-        owner = find_aggregate(s, tree, node_text(s, tree, first_child(s, tree, head)));
+    if node_kind(s, tree, head) == parser.Kind.Member && (owner == root || node_kind(s, tree, owner) != parser.Kind.Struct) {
+        owner = find_aggregate(s, tree, node, node_text(s, tree, first_child(s, tree, head)));
         target = named_child(s, tree, owner, parser.Kind.Variant, node_text(s, tree, head - 1));
         if target == owner {
             return Result.Err(at_node(
@@ -481,6 +537,32 @@ fn validate_layout(
                 },
             }
         },
+        Shape.MemoryOwner(owner) => {
+            match owner {
+                MemoryOwner.VectorStorage(element) => {
+                    try layout_with(
+                        s,
+                        tree,
+                        element,
+                        layout_argument(s, tree, at, 0),
+                        path,
+                        depth + 1,
+                        mode,
+                        state,
+                    );
+                    if mode != LayoutMode.Bounds {
+                        const site = if node_kind(s, tree, at) == parser.Kind.TypeApplied {
+                            first_child(s, tree, at)
+                        } else {
+                            at
+                        };
+                        try validate_owner_element(s, tree, site, element, state);
+                    }
+                },
+                _ => {
+                },
+            }
+        },
         Shape.Reference(_, value) => {
             const target = if node_kind(s, tree, at) == parser.Kind.TypeReference {
                 at - 1
@@ -669,13 +751,16 @@ fn validate_field_lifetimes(
 // Lifetime substitution cannot change an imported nominal field's storage.
 // Package type checking supplies its layout.
 fn imported_lifetime_field(s: Text, tree: &parser.Tree, node: usize) -> bool {
+    if tree.file_count() != 0 {
+        return false;
+    }
     const kind = node_kind(s, tree, node);
     if kind != parser.Kind.TypeName && kind != parser.Kind.TypeApplied {
         return false;
     }
     const name = node_text(s, tree, first_child(s, tree, node));
     const dot = path_dot(name);
-    if dot == length(name) || !has_import(s, tree, fragment(name, 0, dot)) {
+    if dot == length(name) || !has_import(s, tree, node, fragment(name, 0, dot)) {
         return false;
     }
     const arguments = child_kind(s, tree, node, parser.Kind.GenericArguments);
@@ -695,7 +780,7 @@ fn layout_argument(s: Text, tree: &parser.Tree, at: usize, index: usize) -> usiz
         return at;
     }
     const name = node_text(s, tree, first_child(s, tree, at));
-    var arg = if builtin_sum_name(s, tree, name) {
+    var arg = if builtin_sum_name(s, tree, at, name) {
         first_child(s, tree, arguments)
     } else {
         first_type_argument(s, tree, arguments)

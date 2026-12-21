@@ -27,8 +27,8 @@ fn verify_payload(
     source_root: Text,
     expected: Text,
 ) -> Result<void, Error> {
-    var pool = try strings.heap(heap, 0).map_err(storage);
-    defer strings.release(move pool);
+    var pool = try text_pool(heap);
+    defer release_text_pool(move pool);
     var files = try vectors.heap::<PayloadFile>(heap, 0).map_err(storage);
     defer vectors.release::<PayloadFile>(move files);
     var bytes = try core.mem.allocate_heap(heap, PAYLOAD_READ_CAPACITY, 0).map_err(storage);
@@ -68,7 +68,7 @@ fn payload_entry(
     depth: usize,
     bytes: &mut Buffer,
     files: &mut vectors.Vec<PayloadFile>,
-    pool: &mut strings.StringBuilder,
+    pool: &mut TextPool,
 ) -> Result<void, Error> {
     if depth == GRAPH_DEPTH_LIMIT {
         return Result.Err(Error.PackageDepth);
@@ -104,7 +104,7 @@ fn payload_directory(
     depth: usize,
     bytes: &mut Buffer,
     files: &mut vectors.Vec<PayloadFile>,
-    pool: &mut strings.StringBuilder,
+    pool: &mut TextPool,
 ) -> Result<void, Error> {
     var directory = match file.open_directory(path) {
         Result.Ok(handle) => move handle,
@@ -132,7 +132,7 @@ fn payload_directory(
 
 fn add_payload(
     files: &mut vectors.Vec<PayloadFile>,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
     entry: PayloadFile,
 ) -> Result<void, Error> {
     try append::<PayloadFile>(files, entry);

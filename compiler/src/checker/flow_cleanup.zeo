@@ -206,12 +206,14 @@ fn flow_return(
     const outcome = flow_outcome(s, tree, value_node, (*flow).returns, &*state);
     const temporary = vectors.len::<Row>(&(*flow).temporary);
     defer restore::<Row>(&mut (*flow).temporary, temporary);
+    var returning = cx;
+    returning.temporary_floor = temporary;
     if value.loan != 0 {
         try push_flow_number(&mut (*flow).temporary, value.loan);
     }
     if outcome == FlowOutcome.Either {
-        const normal = flow_exit(s, tree, scope, false, value.version, cx, flow, state);
-        const failure = flow_exit(s, tree, scope, true, value.version, cx, flow, state);
+        const normal = flow_exit(s, tree, scope, false, value.version, returning, flow, state);
+        const failure = flow_exit(s, tree, scope, true, value.version, returning, flow, state);
         const normal_ok = flow_exit_ok(normal);
         const failure_ok = flow_exit_ok(failure);
         for index in 0..vectors.len::<Row>(&(*flow).deferred) {
@@ -222,7 +224,16 @@ fn flow_return(
         try normal;
         try failure;
     } else {
-        try flow_exit(s, tree, scope, outcome == FlowOutcome.Error, value.version, cx, flow, state);
+        try flow_exit(
+            s,
+            tree,
+            scope,
+            outcome == FlowOutcome.Error,
+            value.version,
+            returning,
+            flow,
+            state,
+        );
     }
     return Result.Ok(FlowValue { version: value.version, loan: 0, stop: FlowStop.Return });
 }

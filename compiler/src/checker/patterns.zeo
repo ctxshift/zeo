@@ -43,7 +43,7 @@ fn match_expression(
     var result = NEVER;
     while arm != node {
         const pattern = first_child(s, tree, arm);
-        if fallback || already_covered(s, tree, node, arm) || (wildcard(s, tree, pattern) && variants_covered(s, tree, node, arm, owner, actual, &*state)) {
+        if fallback || already_covered(s, tree, node, arm, actual, state) || (wildcard(s, tree, pattern) && variants_covered(s, tree, node, arm, owner, actual, &*state)) {
             const token = if node_kind(s, tree, pattern) == parser.Kind.IntegerPattern {
                 pattern
             } else {
@@ -155,27 +155,48 @@ fn variant_path<'a>(s: Text<'a>, tree: &parser.Tree, pattern: usize) -> VariantP
         },
         lexer.Item.Error(_) => return VariantPath.Invalid,
     }
-    const name = match scanner.next() {
+    var name = match scanner.next() {
         lexer.Item.Token(token) => token.span,
         lexer.Item.Error(_) => return VariantPath.Invalid,
     };
-    return match scanner.next() {
-        lexer.Item.Token(end) => if end.kind == lexer.Kind.Eof {
-            VariantPath.Qualified(
-                fragment(path, qualifier.start, qualifier.end),
-                fragment(path, name.start, name.end),
-            )
-        } else {
-            VariantPath.Invalid
-        },
-        lexer.Item.Error(_) => VariantPath.Invalid,
-    };
+    var owner_end = qualifier.end;
+    while true {
+        match scanner.next() {
+            lexer.Item.Token(token) => {
+                if token.kind == lexer.Kind.Eof {
+                    return VariantPath.Qualified(
+                        fragment(path, qualifier.start, owner_end),
+                        fragment(path, name.start, name.end),
+                    );
+                }
+                if !same(fragment(path, token.span.start, token.span.end), ".") {
+                    return VariantPath.Invalid;
+                }
+            },
+            lexer.Item.Error(_) => return VariantPath.Invalid,
+        }
+        owner_end = name.end;
+        name = match scanner.next() {
+            lexer.Item.Token(token) => token.span,
+            lexer.Item.Error(_) => return VariantPath.Invalid,
+        };
+    }
+    return VariantPath.Invalid;
 }
 
 fn same_variant_path(s: Text, tree: &parser.Tree, left: usize, right: usize) -> bool {
     return match variant_path(s, tree, left) {
         VariantPath.Qualified(owner, name) => match variant_path(s, tree, right) {
-            VariantPath.Qualified(other_owner, other_name) => same(owner, other_owner) && same(name, other_name),
+            VariantPath.Qualified(other_owner, other_name) => {
+                if !same(name, other_name) {
+                    return false;
+                }
+                if same(owner, other_owner) {
+                    return true;
+                }
+                const left_owner = find_aggregate(s, tree, first_child(s, tree, left), owner);
+                return left_owner != tree.len() - 1 && left_owner == find_aggregate(s, tree, first_child(s, tree, right), other_owner);
+            },
             VariantPath.Invalid => false,
         },
         VariantPath.Invalid => false,
@@ -248,10 +269,19 @@ fn match_arm(
     const body = arm - 1;
     if !wildcard(s, tree, pattern) {
         if is_integer(&*state, actual) {
-            if node_kind(s, tree, pattern) != parser.Kind.IntegerPattern {
+            if node_kind(s, tree, pattern) == parser.Kind.IntegerPattern {
+                try literal(s, tree, pattern, actual, state);
+            } else if tree.file_count() != 0 && node_kind(s, tree, pattern) == parser.Kind.Pattern {
+                const name = first_child(s, tree, pattern);
+                const constant = top_named(s, tree, name, parser.Kind.Constant, node_text(s, tree, name));
+                if constant == tree.len() - 1 {
+                    return Result.Err(at_node(s, tree, pattern, ProblemKind.Unsupported));
+                }
+                const value = try fold_constant(s, tree, constant, state);
+                try require_expression_type(s, tree, pattern, &*state, value.ty, actual);
+            } else {
                 return Result.Err(at_node(s, tree, pattern, ProblemKind.Unsupported));
             }
-            try literal(s, tree, pattern, actual, state);
         } else if is_builtin_sum(&*state, actual) {
             try builtin_pattern(s, tree, pattern, actual, state);
         } else {
@@ -336,15 +366,15 @@ fn bind_variant_pattern(
     variant_name: Text,
     state: &mut State,
 ) -> Result<void, Problem> {
-    if !same(qualifier, node_text(s, tree, name_node(s, tree, owner))) {
-        const named = find_aggregate(s, tree, qualifier);
-        const token = first_child(s, tree, pattern);
-        if named == tree.len() - 1 {
+    const token = first_child(s, tree, pattern);
+    const pattern_owner = find_aggregate(s, tree, token, qualifier);
+    if pattern_owner != owner {
+        if pattern_owner == tree.len() - 1 {
             return Result.Err(at_node(s, tree, token, ProblemKind.VariantName));
         }
         var issue = at_node(s, tree, token, ProblemKind.QualifiedPattern);
         issue.expected = owner;
-        issue.actual = named;
+        issue.actual = pattern_owner;
         return Result.Err(issue);
     }
     const variant = named_child(s, tree, owner, parser.Kind.Variant, variant_name);
@@ -428,8 +458,18 @@ fn bind_pattern_field(
     return Result.Ok();
 }
 
-fn already_covered(s: Text, tree: &parser.Tree, node: usize, arm: usize) -> bool {
+fn already_covered(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    arm: usize,
+    actual: usize,
+    state: &mut State,
+) -> bool {
     const pattern = first_child(s, tree, arm);
+    if tree.file_count() != 0 && is_integer(&*state, actual) {
+        return covered_integer(s, tree, node, arm, pattern, state);
+    }
     const integer = node_kind(s, tree, pattern) == parser.Kind.IntegerPattern;
     const key = if integer {
         node_text(s, tree, pattern)
@@ -464,4 +504,65 @@ fn same_integer(left: Text, right: Text) -> bool {
         Result.Err(_) => return false,
     };
     return lhs == rhs && (lhs == 0 || core.text.bytes(left)[0] == core.text.bytes(right)[0] || (core.text.bytes(left)[0] != b'-' && core.text.bytes(right)[0] != b'-'));
+}
+
+fn integer_pattern(
+    s: Text,
+    tree: &parser.Tree,
+    pattern: usize,
+    state: &mut State,
+) -> Option<FoldInteger> {
+    if node_kind(s, tree, pattern) == parser.Kind.IntegerPattern {
+        const text = node_text(s, tree, pattern);
+        return match integer_value(text, ~0) {
+            Result.Ok(value) => Option.Some(folded_integer(value, core.text.bytes(text)[0] == b'-')),
+            Result.Err(_) => Option.None(),
+        };
+    }
+    if node_kind(s, tree, pattern) != parser.Kind.Pattern || wildcard(s, tree, pattern) {
+        return Option.None();
+    }
+    const name = first_child(s, tree, pattern);
+    const constant = top_named(s, tree, name, parser.Kind.Constant, node_text(s, tree, name));
+    if constant == tree.len() - 1 {
+        return Option.None();
+    }
+    return match fold_constant(s, tree, constant, state) {
+        Result.Ok(value) => match value.data {
+            FoldData.Integer(number) => Option.Some(number),
+            _ => Option.None(),
+        },
+        Result.Err(_) => Option.None(),
+    };
+}
+
+fn covered_integer(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    arm: usize,
+    pattern: usize,
+    state: &mut State,
+) -> bool {
+    const value = match integer_pattern(s, tree, pattern, state) {
+        Option.Some(number) => number,
+        Option.None => return false,
+    };
+    var prior = next_child(s, tree, node, first_child(s, tree, node));
+    while prior != arm {
+        const earlier = first_child(s, tree, prior);
+        if next_child(s, tree, prior, earlier) == prior - 1 {
+            match integer_pattern(s, tree, earlier, state) {
+                Option.Some(other) => {
+                    if compare_integers(value, other) == 0 {
+                        return true;
+                    }
+                },
+                Option.None => {
+                },
+            }
+        }
+        prior = next_child(s, tree, node, prior);
+    }
+    return false;
 }

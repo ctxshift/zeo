@@ -2,6 +2,7 @@ use core;
 use core.vector as vectors;
 use lexer;
 use parser;
+use resolver;
 
 fn empty_tuple_variant_message() -> Text<'static> {
     return "tuple variant needs at least one payload type";
@@ -46,6 +47,13 @@ pub derive(Eq) enum ProblemKind {
     EmptyEnum,
     VoidParameter,
     MemoryArity,
+    MemoryMutableArray,
+    FixedAllocatorSource,
+    MemorySharedArray,
+    NumericValueOr,
+    NumericIsOk,
+    FloatBitsArity,
+    FloatBitsType,
     MemoryLengthSource,
     ConversionSource,
     MalformedConversionLiteral,
@@ -56,6 +64,9 @@ pub derive(Eq) enum ProblemKind {
     UnitVariantNamedPayload,
     UnitVariantArguments,
     MissingVariantPayload,
+    MapErrorArity,
+    MapErrorMapper,
+    MapErrorType,
     TryReturnType,
     ArrayIndex,
     InvalidPlace,
@@ -73,6 +84,18 @@ pub derive(Eq) enum ProblemKind {
     UnknownInherent,
     ConstraintOperation,
     UnsizedField,
+    OwnerElement,
+    CBoundaryType,
+    CBoundarySymbol,
+    CBoundaryDuplicate,
+    CBoundaryVisibility,
+    CRecord,
+    CCallUnsafe,
+    RawUnsafe,
+    RawCopyPointee,
+    RawMutableRef,
+    RawSliceRef,
+    RawSlice,
     AggregateStorage,
     UnknownSpecializationType,
     GenericLocalShadow,
@@ -99,6 +122,9 @@ pub derive(Eq) enum ProblemKind {
     TupleIndex,
     FieldAccess,
     UnknownField,
+    HiddenField,
+    HiddenFunction,
+    HiddenLocalFunction,
     MissingFields,
     UnreachableArm,
     VariantName,
@@ -174,6 +200,8 @@ pub derive(Eq) enum ProblemKind {
     GenericArgumentKind,
     GenericValueLiteral,
     ArrayConstant,
+    LocalArrayConstant,
+    LocalArrayContext,
     ArrayConstantWidth,
     ArrayConstantInteger,
     ComptimeOverflow,
@@ -242,6 +270,13 @@ impl ProblemKind {
             ProblemKind.FlowReleaseArity => "E0302",
 
             ProblemKind.MemoryArity => "E0302",
+            ProblemKind.MemoryMutableArray => "E0302",
+            ProblemKind.FixedAllocatorSource => "E0302",
+            ProblemKind.MemorySharedArray => "E0302",
+            ProblemKind.NumericValueOr => "E0302",
+            ProblemKind.NumericIsOk => "E0302",
+            ProblemKind.FloatBitsArity => "E0302",
+            ProblemKind.FloatBitsType => "E0302",
             ProblemKind.MemoryLengthSource => "E0302",
             ProblemKind.ConversionSource => "E0302",
             ProblemKind.MalformedConversionLiteral => "E0302",
@@ -252,6 +287,9 @@ impl ProblemKind {
             ProblemKind.UnitVariantNamedPayload => "E0302",
             ProblemKind.UnitVariantArguments => "E0302",
             ProblemKind.MissingVariantPayload => "E0302",
+            ProblemKind.MapErrorArity => "E0302",
+            ProblemKind.MapErrorMapper => "E0302",
+            ProblemKind.MapErrorType => "E0302",
             ProblemKind.TryReturnType => "E0302",
             ProblemKind.Mismatch => "E0301",
             ProblemKind.BranchMismatch => "E0301",
@@ -267,6 +305,20 @@ impl ProblemKind {
             ProblemKind.CheckedReference => "E0302",
             ProblemKind.DuplicateInitializer => "E0302",
             ProblemKind.UnsizedField => "E0302",
+            ProblemKind.OwnerElement => "E0302",
+            ProblemKind.LocalArrayConstant => "E0302",
+            ProblemKind.LocalArrayContext => "E0302",
+            ProblemKind.CBoundaryType => "E0001",
+            ProblemKind.CBoundarySymbol => "E0001",
+            ProblemKind.CBoundaryDuplicate => "E0001",
+            ProblemKind.CBoundaryVisibility => "E0001",
+            ProblemKind.CRecord => "E0001",
+            ProblemKind.CCallUnsafe => "E0302",
+            ProblemKind.RawUnsafe => "E0302",
+            ProblemKind.RawCopyPointee => "E0302",
+            ProblemKind.RawMutableRef => "E0302",
+            ProblemKind.RawSliceRef => "E0302",
+            ProblemKind.RawSlice => "E0302",
             ProblemKind.AmbiguousReceiver => "E0302",
 
             ProblemKind.UnknownType => "E0302",
@@ -283,6 +335,9 @@ impl ProblemKind {
             ProblemKind.TupleIndex => "E0302",
             ProblemKind.FieldAccess => "E0302",
             ProblemKind.UnknownField => "E0302",
+            ProblemKind.HiddenField => "E0302",
+            ProblemKind.HiddenFunction => "E0203",
+            ProblemKind.HiddenLocalFunction => "E0203",
             ProblemKind.MissingFields => "E0302",
             ProblemKind.UnreachableArm => "E0302",
             ProblemKind.VariantName => "E0302",
@@ -356,6 +411,13 @@ impl ProblemKind {
             ProblemKind.EmptyEnum => "empty enums are not supported in this slice",
             ProblemKind.VoidParameter => "void parameters are not supported",
             ProblemKind.MemoryArity => "wrong number of memory operation arguments",
+            ProblemKind.MemoryMutableArray => "mem.slice_mut_from_array requires &mut [T; N]",
+            ProblemKind.FixedAllocatorSource => "fixed allocator requires an exclusive reference to a byte array",
+            ProblemKind.MemorySharedArray => "mem.slice_from_array requires &[T; N]",
+            ProblemKind.NumericValueOr => "expected a checked numeric result",
+            ProblemKind.NumericIsOk => "expected a checked numeric result",
+            ProblemKind.FloatBitsArity => "to_bits expects one float",
+            ProblemKind.FloatBitsType => "to_bits requires f32 or f64",
             ProblemKind.MemoryLengthSource => "mem.len requires a checked slice",
             ProblemKind.ConversionSource => "numeric conversion source required",
             ProblemKind.MalformedConversionLiteral => "malformed numeric literal",
@@ -366,6 +428,9 @@ impl ProblemKind {
             ProblemKind.UnitVariantNamedPayload => "unit variant has no named payload",
             ProblemKind.UnitVariantArguments => "unit variant does not take payload arguments",
             ProblemKind.MissingVariantPayload => "variant requires payload construction",
+            ProblemKind.MapErrorArity => "Result.map_err expects one mapper",
+            ProblemKind.MapErrorMapper => "Result.map_err requires a visible function name",
+            ProblemKind.MapErrorType => "Result.map_err mapper must take the error payload",
             ProblemKind.TryReturnType => "try requires a function returning Result or Option",
             ProblemKind.DuplicateBinding => "duplicate binding in this scope",
             ProblemKind.DuplicateField => "duplicate record field",
@@ -382,6 +447,9 @@ impl ProblemKind {
             ProblemKind.TupleIndex => "tuple field index is out of bounds",
             ProblemKind.FieldAccess => "field access requires a record or tuple",
             ProblemKind.UnknownField => "unknown field",
+            ProblemKind.HiddenField => "field is not visible: put its unit test in the defining file or its paired _test.zeo file, or expose a public API for integration tests",
+            ProblemKind.HiddenFunction => "function is not visible",
+            ProblemKind.HiddenLocalFunction => "function is not visible",
             ProblemKind.MissingFields => "record construction must initialize every field",
             ProblemKind.UnreachableArm => "unreachable match arm",
             ProblemKind.VariantName => "expected a variant of the matched type",
@@ -436,6 +504,18 @@ impl ProblemKind {
             ProblemKind.UnknownInherent => "unsupported type",
             ProblemKind.ConstraintOperation => "operation is not declared by the generic parameter's interface constraints",
             ProblemKind.UnsizedField => "aggregate elements require sized values; storing references is not supported yet",
+            ProblemKind.OwnerElement => "owner slots require a type without borrowed fields or pending Results",
+            ProblemKind.CBoundaryType => "C boundaries require ABI scalars, RawPointer, Callback, or nonempty repr(C) value records",
+            ProblemKind.CBoundarySymbol => "C boundary symbol is reserved",
+            ProblemKind.CBoundaryDuplicate => "duplicate C boundary symbol across modules",
+            ProblemKind.CBoundaryVisibility => "C boundary declarations cannot be file-private",
+            ProblemKind.CRecord => "repr(C) records require nonempty C-compatible fields without resource ownership",
+            ProblemKind.CCallUnsafe => "foreign calls require an unsafe block and a reviewed C safety contract",
+            ProblemKind.RawUnsafe => "raw access and initialization assertions require an unsafe block and a valid storage contract",
+            ProblemKind.RawCopyPointee => "mem.raw_ref_mut requires a plain copyable pointee without resources, borrows, or Result values",
+            ProblemKind.RawMutableRef => "mem.raw_ref_mut requires &mut T",
+            ProblemKind.RawSliceRef => "expected &SliceMut",
+            ProblemKind.RawSlice => "mem.raw_slice requires Slice",
             ProblemKind.AggregateStorage => "aggregate elements require sized values; storing references is not supported yet",
             ProblemKind.UnknownSpecializationType => "unknown type",
             ProblemKind.GenericLocalShadow => "local binding cannot shadow a generic parameter",
@@ -483,6 +563,8 @@ impl ProblemKind {
             ProblemKind.GenericArgumentKind => "generic argument kind does not match type/comptime parameter",
             ProblemKind.GenericValueLiteral => "comptime argument must be a literal matching its parameter type",
             ProblemKind.ArrayConstant => "array length requires a compile-time constant",
+            ProblemKind.LocalArrayConstant => "array length requires a compile-time integer constant",
+            ProblemKind.LocalArrayContext => "array length requires a compile-time constant",
             ProblemKind.ArrayConstantWidth => "array length is outside target usize range",
             ProblemKind.ArrayConstantInteger => "integer compile-time constant required",
             ProblemKind.ComptimeOverflow => "comptime integer overflow",
@@ -528,6 +610,10 @@ pub struct Problem {
 }
 
 derive(Eq) enum RelatedLabel {
+    PrivateField,
+    PrivateFunction,
+    FilePrivateFunction,
+    ModuleFunction,
     Storage,
     ResultStorage,
     OwnerStorage,
@@ -578,6 +664,24 @@ derive(Eq) enum Obligation {
     EqInstance(usize, usize),
 }
 
+derive(Eq) enum MemoryOwner {
+    HeapAllocator,
+    FixedAllocator,
+    Buffer,
+    VectorStorage(usize),
+}
+
+impl MemoryOwner {
+    fn name(self: Self) -> Text<'static> {
+        return match self {
+            MemoryOwner.HeapAllocator => "HeapAllocator",
+            MemoryOwner.FixedAllocator => "FixedAllocator",
+            MemoryOwner.Buffer => "Buffer",
+            MemoryOwner.VectorStorage(_) => "VectorStorage",
+        };
+    }
+}
+
 derive(Eq) enum Shape {
     End,
     Void,
@@ -588,8 +692,11 @@ derive(Eq) enum Shape {
     Float(u32),
     Text,
     TextError,
+    AllocError,
+    RawPointer,
     Slice,
     SliceMut,
+    MemoryOwner(MemoryOwner),
     Variable(usize),
     UnresolvedType(usize, usize, ProblemKind),
     Nominal(usize, usize),
@@ -653,6 +760,9 @@ derive(Eq) enum RowKind {
     Call,
     Signature,
     BuiltinSignature,
+    Instantiation,
+    Inactive,
+    MapError,
     Field,
     Variant,
     Fold,
@@ -672,6 +782,7 @@ struct FlowCell {
     binding: usize,
     scope: usize,
     initialized: bool,
+    possibly_initialized: bool,
     moved: bool,
     moved_fields: u128,
     live_fields: u128,
@@ -694,12 +805,15 @@ derive(Eq) enum FlowRoot {
 struct FlowPath {
     root: FlowRoot,
     field: usize,
+    projection: usize,
 }
 
 enum FlowLoan {
     None,
     Place(FlowPath, bool, usize, usize),
     Join(usize, usize),
+    Aggregate(usize),
+    Slot(usize, usize),
 }
 
 struct FlowDefer {
@@ -723,6 +837,7 @@ enum FlowEntry {
     Deferred(FlowDefer),
     LoopEdge(FlowLoopEdge),
     Number(usize),
+    Evidence(PackageEvidence),
 }
 
 struct Row {
@@ -739,9 +854,18 @@ enum SliceValidation {
     Active(Option<Problem>),
 }
 
+enum PackageEvidence {
+    Instance(usize, usize, Option<Problem>),
+    Call(usize, usize, RowKind, usize, usize, usize),
+}
+
 resource struct State<'a> {
+    program: Option<&'a resolver.Program>,
     flow_facts: vectors.Vec<Row>,
     record_flow: bool,
+    unsupported_instance: Option<Problem>,
+    record_evidence: bool,
+    evidence: vectors.Vec<Row>,
     target: Target,
     limits: Limits,
     inputs: ComptimeInputs<'a>,
@@ -794,6 +918,7 @@ fn restore<T: Copy>(items: &mut vectors.Vec<T>, limit: usize) -> void {
 
 fn state<'a>(
     heap: &'a HeapAllocator,
+    program: Option<&'a resolver.Program>,
     target: Target,
     limits: Limits,
     inputs: ComptimeInputs<'a>,
@@ -815,13 +940,19 @@ fn state<'a>(
     errdefer vectors.release::<Row>(move flow_facts);
     var rows = try vectors.heap::<Row>(heap, 0).map_err(storage);
     errdefer vectors.release::<Row>(move rows);
+    var evidence = try vectors.heap::<Row>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Row>(move evidence);
     try push::<Shape>(&mut shapes, Shape.End);
     try push::<Shape>(&mut shapes, Shape.Void);
     try push::<Shape>(&mut shapes, Shape.Never);
     try push::<Shape>(&mut shapes, Shape.Bool);
     return Result.Ok(State {
+        program,
         flow_facts: move flow_facts,
         record_flow: false,
+        unsupported_instance: Option.None(),
+        record_evidence: false,
+        evidence: move evidence,
         target,
         limits,
         inputs: move inputs,
@@ -847,6 +978,7 @@ fn state<'a>(
 }
 
 fn release(state: State) -> void {
+    vectors.release::<Row>(move state.evidence);
     vectors.release::<Row>(move state.flow_facts);
     release_inputs(move state.inputs);
     vectors.release::<Row>(move state.folds);
@@ -924,6 +1056,9 @@ fn node_kind(s: Text, tree: &parser.Tree, node: usize) -> parser.Kind {
 }
 
 fn first_child(s: Text, tree: &parser.Tree, parent: usize) -> usize {
+    if parent == tree.len() - 1 && tree.file_count() != 0 {
+        return tree.first_declaration();
+    }
     return child_at(s, tree, parent, tree.node(parent).first);
 }
 
@@ -945,10 +1080,24 @@ fn next_child(s: Text, tree: &parser.Tree, parent: usize, child: usize) -> usize
     if child == parent {
         return parent;
     }
+    if parent == tree.len() - 1 && tree.file_count() != 0 {
+        return tree.next_declaration(child);
+    }
     return child_at(s, tree, parent, child + 1);
 }
 
 fn child_kind(s: Text, tree: &parser.Tree, parent: usize, kind: parser.Kind) -> usize {
+    if parent == tree.len() - 1 && tree.file_count() != 0 {
+        var found = parent;
+        var child = tree.first_declaration();
+        while child != parent {
+            if tree.node(child).kind == kind {
+                found = child;
+            }
+            child = tree.next_declaration(child);
+        }
+        return found;
+    }
     var boundary = parent;
     while boundary > tree.node(parent).first {
         const child = boundary - 1;
@@ -980,13 +1129,68 @@ fn private_declaration(s: Text, tree: &parser.Tree, node: usize) -> bool {
     };
 }
 
-fn find_aggregate(s: Text, tree: &parser.Tree, name: Text) -> usize {
+fn same_file(tree: &parser.Tree, left: usize, right: usize) -> bool {
+    if tree.file_count() == 0 {
+        return true;
+    }
+    return match tree.file_of_node(left) {
+        Option.Some(file) => match tree.file_of_node(right) {
+            Option.Some(other) => file == other,
+            Option.None => false,
+        },
+        Option.None => false,
+    };
+}
+
+fn same_module(tree: &parser.Tree, left: usize, right: usize) -> bool {
+    if tree.file_count() == 0 {
+        return true;
+    }
+    return match tree.file_of_node(left) {
+        Option.Some(file) => match tree.file_of_node(right) {
+            Option.Some(other) => tree.file_region(file).module == tree.file_region(other).module,
+            Option.None => false,
+        },
+        Option.None => false,
+    };
+}
+
+fn locally_visible(s: Text, tree: &parser.Tree, site: usize, declaration: usize) -> bool {
+    return same_module(tree, site, declaration) && (!private_declaration(s, tree, declaration) || same_file(tree, site, declaration));
+}
+
+fn package_visible(s: Text, tree: &parser.Tree, site: usize, declaration: usize) -> bool {
+    if same_file(tree, site, declaration) {
+        return true;
+    }
+    const text = node_text(s, tree, declaration);
+    var scanner = lexer.Scanner.new(text);
+    return match scanner.next() {
+        lexer.Item.Token(token) => {
+            const qualifier = fragment(text, token.span.start, token.span.end);
+            same(qualifier, "pub") || (!same(qualifier, "private") && same_module(tree, site, declaration))
+        },
+        lexer.Item.Error(_) => false,
+    };
+}
+
+fn find_aggregate(s: Text, tree: &parser.Tree, site: usize, name: Text) -> usize {
     const root = tree.len() - 1;
+    match tree.bound(site) {
+        Option.Some(target) => {
+            const kind = tree.node(target).kind;
+            if kind == parser.Kind.Struct || kind == parser.Kind.Enum {
+                return target;
+            }
+        },
+        Option.None => {
+        },
+    }
     var module_declaration = root;
     var node = first_child(s, tree, root);
     while node != root {
         const kind = node_kind(s, tree, node);
-        if (kind == parser.Kind.Struct || kind == parser.Kind.Enum) && same(node_text(s, tree, name_node(s, tree, node)), name) {
+        if (kind == parser.Kind.Struct || kind == parser.Kind.Enum) && locally_visible(s, tree, site, node) && same(node_text(s, tree, name_node(s, tree, node)), name) {
             if private_declaration(s, tree, node) {
                 return node;
             }
@@ -1031,6 +1235,10 @@ fn annotation(s: Text, tree: &parser.Tree, node: usize) -> usize {
 
 fn related_text(label: RelatedLabel) -> Text<'static> {
     return match label {
+        RelatedLabel.PrivateField => "private field declared here",
+        RelatedLabel.PrivateFunction => "private function declared here",
+        RelatedLabel.FilePrivateFunction => "file-private function declared here",
+        RelatedLabel.ModuleFunction => "module-visible function declared here",
         RelatedLabel.Storage => "storage declared here",
         RelatedLabel.ResultStorage => "Result binding declared here",
         RelatedLabel.OwnerStorage => "owner declared here",

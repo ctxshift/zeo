@@ -118,3 +118,13 @@ fn flow_signature(
     }
     return Result.Ok();
 }
+
+fn flow_sum_lifetime(s: Text, tree: &parser.Tree, owner: usize, index: usize) -> usize {
+    const output = annotation(s, tree, owner);
+    const arguments = child_kind(s, tree, output, parser.Kind.GenericArguments);
+    var item = first_type_argument(s, tree, arguments);
+    for _ in 0..index {
+        item = next_child(s, tree, arguments, item);
+    }
+    return flow_lifetime(s, tree, item);
+}

@@ -24,7 +24,7 @@ fn comptime_operation<'a>(s: Text<'a>, tree: &parser.Tree, head: usize) -> Optio
     const root = tree.len() - 1;
     var node = first_child(s, tree, root);
     while node != root {
-        if node_kind(s, tree, node) == parser.Kind.Import {
+        if node_kind(s, tree, node) == parser.Kind.Import && same_file(tree, head, node) {
             const module = first_child(s, tree, node);
             const alias = next_child(s, tree, node, module);
             const family = node_text(s, tree, module);
@@ -133,6 +133,9 @@ fn fold_call(
     };
     if arg != node {
         return Result.Err(at_anchor(s, tree, head, ProblemKind.ComptimePropertyArity));
+    }
+    if (*state).record_evidence && (*state).record_flow {
+        try state.row(RowKind.Call, node, head, result.ty);
     }
     return Result.Ok(result);
 }
@@ -257,9 +260,32 @@ fn comptime_call_type(
         Option.None => return Result.Ok(END),
     };
     match numeric_operation(op) {
-        Option.Some(operation) => return check_numeric_operation(s, tree, cx, node, expected, operation, state),
+        Option.Some(operation) => {
+            const ty = try check_numeric_operation(s, tree, cx, node, expected, operation, state);
+            if (*state).record_evidence {
+                try state.row(RowKind.Call, node, head, ty);
+            }
+            return Result.Ok(ty);
+        },
         Option.None => {
         },
+    }
+    if tree.file_count() != 0 && (same(op, "num.is_ok") || same(op, "num.value_or")) {
+        return checked_numeric_consumer(s, tree, cx, node, head, expected, same(op, "num.value_or"), state);
+    }
+    if tree.file_count() != 0 && same(op, "num.to_bits") {
+        const first = next_child(s, tree, node, first_child(s, tree, node));
+        if first == node || next_child(s, tree, node, first) != node {
+            return Result.Err(at_node(s, tree, head, ProblemKind.FloatBitsArity));
+        }
+        const source = try expression(s, tree, cx, first, END, state);
+        const bits = match state.shape(source) {
+            Shape.Float(width) => width,
+            _ => return Result.Err(at_node(s, tree, head, ProblemKind.FloatBitsType)),
+        };
+        const ty = try state.intern(Shape.Integer(false, bits));
+        try state.row(RowKind.Call, node, head, ty);
+        return Result.Ok(ty);
     }
     if same(op, "comptime.eval") {
         const first = next_child(s, tree, node, first_child(s, tree, node));

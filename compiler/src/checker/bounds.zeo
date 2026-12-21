@@ -82,7 +82,7 @@ fn resolve_interface(s: Text, tree: &parser.Tree, name: usize) -> Result<usize, 
     if same(text, "Copy") {
         return Result.Ok(root);
     }
-    const contract = named_child(s, tree, root, parser.Kind.Interface, text);
+    const contract = interface_declaration(s, tree, name);
     if contract == root && (same(text, "Eq") || same(text, "Ord")) {
         return Result.Ok(root);
     }
@@ -99,6 +99,15 @@ fn resolve_interface(s: Text, tree: &parser.Tree, name: usize) -> Result<usize, 
         ));
     }
     return Result.Ok(contract);
+}
+
+fn interface_declaration(s: Text, tree: &parser.Tree, written: usize) -> usize {
+    const site = if node_kind(s, tree, written) == parser.Kind.Bound {
+        first_child(s, tree, written)
+    } else {
+        written
+    };
+    return top_named(s, tree, site, parser.Kind.Interface, node_text(s, tree, written));
 }
 
 fn has_bound(s: Text, tree: &parser.Tree, parameter: usize, name: Text) -> bool {
@@ -125,6 +134,9 @@ fn requires_transfer(s: Text, tree: &parser.Tree, state: &State, ty: usize) -> b
         Shape.Float(_) => false,
         Shape.Text => false,
         Shape.TextError => false,
+        Shape.AllocError => false,
+        Shape.RawPointer => false,
+        Shape.MemoryOwner(_) => true,
         Shape.Slice => false,
         Shape.SliceMut => true,
         Shape.UnresolvedType(_, _, _) => false,
@@ -226,6 +238,9 @@ fn builtin_eq_type(
         Shape.Float(_) => Result.Ok(true),
         Shape.Text => Result.Ok(true),
         Shape.TextError => Result.Ok(true),
+        Shape.AllocError => Result.Ok(true),
+        Shape.RawPointer => Result.Ok(true),
+        Shape.MemoryOwner(_) => Result.Ok(false),
         Shape.End => Result.Ok(true),
         Shape.Variable(parameter) => Result.Ok(has_bound(s, tree, parameter, "Eq")),
         Shape.Nominal(owner, arguments) => {
@@ -455,6 +470,9 @@ fn eq_receiver_type(state: &State, signature: usize) -> usize {
         Shape.Float(_) => END,
         Shape.Text => END,
         Shape.TextError => END,
+        Shape.AllocError => END,
+        Shape.RawPointer => END,
+        Shape.MemoryOwner(_) => END,
         Shape.Slice => END,
         Shape.SliceMut => END,
         Shape.Variable(_) => END,
@@ -599,6 +617,9 @@ fn eq_frame(state: &State, frame: usize) -> Option<EqFrame> {
         Shape.Float(_) => Option.None(),
         Shape.Text => Option.None(),
         Shape.TextError => Option.None(),
+        Shape.AllocError => Option.None(),
+        Shape.RawPointer => Option.None(),
+        Shape.MemoryOwner(_) => Option.None(),
         Shape.Slice => Option.None(),
         Shape.SliceMut => Option.None(),
         Shape.Variable(_) => Option.None(),
@@ -683,6 +704,12 @@ fn derived_eq_demand(
         Shape.Text => {
         },
         Shape.TextError => {
+        },
+        Shape.AllocError => {
+        },
+        Shape.RawPointer => {
+        },
+        Shape.MemoryOwner(_) => {
         },
         Shape.Slice => {
         },
@@ -769,6 +796,9 @@ fn eq_element_demand(state: &State, field: usize, ty: usize, source: EqElementSo
         Shape.Float(_) => false,
         Shape.Text => false,
         Shape.TextError => false,
+        Shape.AllocError => false,
+        Shape.RawPointer => false,
+        Shape.MemoryOwner(_) => false,
         Shape.Slice => false,
         Shape.SliceMut => false,
         Shape.UnresolvedType(_, _, _) => false,
@@ -808,7 +838,7 @@ fn eq_application_demand(
     const target = if function != root {
         function
     } else {
-        find_aggregate(s, tree, node_text(s, tree, head))
+        find_aggregate(s, tree, head, node_text(s, tree, head))
     };
     if !is_builtin && target == root {
         return Result.Ok(false);
@@ -834,6 +864,9 @@ fn eq_application_demand(
             Shape.Float(_) => Result.Ok(false),
             Shape.Text => Result.Ok(false),
             Shape.TextError => Result.Ok(false),
+            Shape.AllocError => Result.Ok(false),
+            Shape.RawPointer => Result.Ok(false),
+            Shape.MemoryOwner(_) => Result.Ok(false),
             Shape.Slice => Result.Ok(false),
             Shape.SliceMut => Result.Ok(false),
             Shape.Variable(_) => Result.Ok(false),
@@ -1021,6 +1054,9 @@ fn copyable_with(
         Shape.Word(_) => Result.Ok(true),
         Shape.Float(_) => Result.Ok(true),
         Shape.TextError => Result.Ok(true),
+        Shape.AllocError => Result.Ok(true),
+        Shape.RawPointer => Result.Ok(true),
+        Shape.MemoryOwner(_) => Result.Ok(false),
         Shape.UnresolvedType(_, _, _) => Result.Ok(true),
         Shape.Function(_, _) => Result.Ok(true),
         Shape.ObligationFrame(_, _) => Result.Ok(true),
@@ -1061,9 +1097,17 @@ fn implements(
     contract: usize,
     state: &mut State,
 ) -> Result<bool, Problem> {
-    const name = node_text(s, tree, name_node(s, tree, contract));
     match state.shape(ty) {
-        Shape.Variable(parameter) => return Result.Ok(has_bound(s, tree, parameter, name)),
+        Shape.Variable(parameter) => {
+            var bound = first_child(s, tree, parameter);
+            while bound != parameter {
+                if node_kind(s, tree, bound) == parser.Kind.Bound && try resolve_interface(s, tree, bound) == contract {
+                    return Result.Ok(true);
+                }
+                bound = next_child(s, tree, parameter, bound);
+            }
+            return Result.Ok(false);
+        },
         Shape.End => {
         },
         Shape.Void => {
@@ -1081,6 +1125,12 @@ fn implements(
         Shape.Text => {
         },
         Shape.TextError => {
+        },
+        Shape.AllocError => {
+        },
+        Shape.RawPointer => {
+        },
+        Shape.MemoryOwner(_) => {
         },
         Shape.Slice => {
         },
@@ -1132,11 +1182,10 @@ fn implements(
     var entry = first_child(s, tree, root);
     while entry != root {
         if node_kind(s, tree, entry) == parser.Kind.Implementation {
-            const declared = annotation(s, tree, entry);
             const target = implementation_type(s, tree, entry);
-            if declared != target && same(node_text(s, tree, declared), name) {
+            if implementation_contract(s, tree, entry) == contract {
                 const shape = try resolve_type_shape(s, tree, entry, target, state);
-                if child_kind(s, tree, entry, parser.Kind.Generics) != entry {
+                if has_type_parameters(s, tree, entry) {
                     deferred = deferred || generic_candidate(&*state, shape, ty);
                 } else if shape == ty {
                     try resolve_type(s, tree, entry, target, state);
@@ -1171,6 +1220,9 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.Float(_) => false,
             Shape.Text => false,
             Shape.TextError => false,
+            Shape.AllocError => false,
+            Shape.RawPointer => false,
+            Shape.MemoryOwner(_) => false,
             Shape.Slice => false,
             Shape.SliceMut => false,
             Shape.Variable(_) => false,
@@ -1200,6 +1252,9 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.Float(_) => false,
             Shape.Text => false,
             Shape.TextError => false,
+            Shape.AllocError => false,
+            Shape.RawPointer => false,
+            Shape.MemoryOwner(_) => false,
             Shape.Slice => false,
             Shape.SliceMut => false,
             Shape.Variable(_) => false,
@@ -1229,6 +1284,9 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.Float(_) => false,
             Shape.Text => false,
             Shape.TextError => false,
+            Shape.AllocError => false,
+            Shape.RawPointer => false,
+            Shape.MemoryOwner(_) => false,
             Shape.Slice => false,
             Shape.SliceMut => false,
             Shape.Variable(_) => false,
@@ -1258,6 +1316,9 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.Float(_) => false,
             Shape.Text => false,
             Shape.TextError => false,
+            Shape.AllocError => false,
+            Shape.RawPointer => false,
+            Shape.MemoryOwner(_) => false,
             Shape.Slice => false,
             Shape.SliceMut => false,
             Shape.Variable(_) => false,
@@ -1287,6 +1348,9 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.Float(_) => false,
             Shape.Text => false,
             Shape.TextError => false,
+            Shape.AllocError => false,
+            Shape.RawPointer => false,
+            Shape.MemoryOwner(_) => false,
             Shape.Slice => false,
             Shape.SliceMut => false,
             Shape.Variable(_) => false,
@@ -1316,6 +1380,9 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.Float(_) => false,
             Shape.Text => false,
             Shape.TextError => false,
+            Shape.AllocError => false,
+            Shape.RawPointer => false,
+            Shape.MemoryOwner(_) => false,
             Shape.Slice => false,
             Shape.SliceMut => false,
             Shape.Variable(_) => false,
@@ -1345,6 +1412,9 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.Float(_) => false,
             Shape.Text => false,
             Shape.TextError => false,
+            Shape.AllocError => false,
+            Shape.RawPointer => false,
+            Shape.MemoryOwner(_) => false,
             Shape.Slice => false,
             Shape.SliceMut => false,
             Shape.Variable(_) => false,
@@ -1372,6 +1442,9 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
         Shape.Float(_) => false,
         Shape.Text => false,
         Shape.TextError => false,
+        Shape.AllocError => false,
+        Shape.RawPointer => false,
+        Shape.MemoryOwner(_) => false,
         Shape.Slice => false,
         Shape.SliceMut => false,
         Shape.UnresolvedType(_, _, _) => false,
@@ -1415,6 +1488,9 @@ fn obligation_active(
             Shape.Float(_) => break,
             Shape.Text => break,
             Shape.TextError => break,
+            Shape.AllocError => break,
+            Shape.RawPointer => break,
+            Shape.MemoryOwner(_) => break,
             Shape.Slice => break,
             Shape.SliceMut => break,
             Shape.Variable(_) => break,
@@ -1488,6 +1564,9 @@ fn pending_result(
         Shape.Float(_) => Result.Ok(false),
         Shape.Text => Result.Ok(false),
         Shape.TextError => Result.Ok(false),
+        Shape.AllocError => Result.Ok(false),
+        Shape.RawPointer => Result.Ok(false),
+        Shape.MemoryOwner(_) => Result.Ok(false),
         Shape.Slice => Result.Ok(false),
         Shape.SliceMut => Result.Ok(false),
         Shape.Variable(_) => Result.Ok(false),
@@ -1587,6 +1666,9 @@ fn validate_nominal_arguments(
                 Shape.Float(_) => break,
                 Shape.Text => break,
                 Shape.TextError => break,
+                Shape.AllocError => break,
+                Shape.RawPointer => break,
+                Shape.MemoryOwner(_) => break,
                 Shape.Slice => break,
                 Shape.SliceMut => break,
                 Shape.Variable(_) => break,

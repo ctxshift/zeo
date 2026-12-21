@@ -8,7 +8,7 @@ use source;
 use std.console;
 use std.process;
 
-const HELP: Text = "Zeo compiler development driver\nusage: zeo-dev source FILE.zeo [--diagnostic-format=json]\n       zeo-dev lex FILE.zeo [--diagnostic-format=json]\n       zeo-dev parse FILE.zeo [--diagnostic-format=json]\n       zeo-dev resolve package.toml [--target NAME] [--mode build|test|law] [--locked] [--package-cache DIR] [--diagnostic-format=json]\n       zeo-dev diagnostic FILE.zeo START END [--diagnostic-format=json]\n       zeo-dev check FILE.zeo [COMPTIME_OPTIONS] [--diagnostic-format=json]\n       zeo-dev types FILE.zeo [--partial|--folds] [COMPTIME_OPTIONS] [--diagnostic-format=json]\nSTART and END are zero-based UTF-8 byte offsets in a half-open span.\n";
+const HELP: Text = "Zeo compiler development driver\nusage: zeo-dev source FILE.zeo [--diagnostic-format=json]\n       zeo-dev lex FILE.zeo [--diagnostic-format=json]\n       zeo-dev parse FILE.zeo [--diagnostic-format=json]\n       zeo-dev resolve package.toml [--target NAME] [--mode build|test|law] [--locked] [--package-cache DIR] [--diagnostic-format=json]\n       zeo-dev diagnostic FILE.zeo START END [--diagnostic-format=json]\n       zeo-dev check FILE.zeo [COMPTIME_OPTIONS] [--diagnostic-format=json]\n       zeo-dev types FILE.zeo [--partial|--folds] [COMPTIME_OPTIONS] [--diagnostic-format=json]\n       zeo-dev check package.toml [--target NAME] [--locked] [--package-cache DIR] [--diagnostic-format=json]\n       zeo-dev types package.toml --partial [--target NAME] [--locked] [--package-cache DIR]\nSTART and END are zero-based UTF-8 byte offsets in a half-open span.\n";
 
 // Bound UTF-8 arguments read through the pinned Std process adapter.
 const ARGUMENT_CAPACITY: usize = 4096;
@@ -129,7 +129,7 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         }
     }
     if equals(command, "resolve") {
-        return resolve_package(heap, argc, format);
+        return package_command(heap, argc, format, PackageCommand.Resolve);
     }
     const stage = if equals(command, "source") {
         Stage.Source
@@ -167,6 +167,14 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         Result.Ok(value) => value,
         Result.Err(problem) => return error(heap, argument_message(problem), format),
     };
+    if (stage == Stage.Check || stage == Stage.Types) && (equals(path, "package.toml") || bytes.ends_with(core.text.bytes(path), b"/package.toml") || bytes.ends_with(core.text.bytes(path), b"\\package.toml")) {
+        const command = if stage == Stage.Check {
+            PackageCommand.Check
+        } else {
+            PackageCommand.Inventory
+        };
+        return package_command(heap, argc, format, command);
+    }
     if !bytes.ends_with(core.text.bytes(path), b".zeo") {
         diagnostic.report(
             heap,

@@ -1,4 +1,5 @@
 use core;
+use core.buffer as bytes;
 use core.string_builder as strings;
 use core.vector as vectors;
 use std.console;
@@ -37,6 +38,7 @@ pub enum Error {
     Syntax,
     Conflict,
     PrivateAccess,
+    HiddenDeclaration(usize),
     PrivateField,
 }
 
@@ -69,6 +71,7 @@ impl Error {
             Error.Syntax => "module contains invalid syntax",
             Error.Conflict => "conflicting declaration",
             Error.PrivateAccess => "declaration is not visible from this source",
+            Error.HiddenDeclaration(_) => "declaration is not visible from this source",
             Error.PrivateField => "field is not visible from this source",
         };
     }
@@ -77,6 +80,19 @@ impl Error {
 struct TextId {
     start: usize,
     len: usize,
+}
+
+resource struct TextPool {
+    bytes: bytes.ByteBuffer,
+}
+
+fn text_pool(heap: &HeapAllocator) -> Result<TextPool, Error> {
+    const stored = try bytes.heap(heap, 0).map_err(storage);
+    return Result.Ok(TextPool { bytes: move stored });
+}
+
+fn release_text_pool(pool: TextPool) -> void {
+    bytes.release(move pool.bytes);
 }
 
 fn storage(_: AllocError) -> Error {
@@ -95,18 +111,19 @@ fn append<T: Copy>(items: &mut vectors.Vec<T>, item: T) -> Result<void, Error> {
     };
 }
 
-fn put(pool: &mut strings.StringBuilder, text: Text) -> Result<TextId, Error> {
-    const start = strings.len(&*pool);
-    try strings.append(pool, text).map_err(storage);
-    return Result.Ok(TextId { start, len: core.mem.len(core.text.bytes(text)) });
+fn put(pool: &mut TextPool, text: Text) -> Result<TextId, Error> {
+    const start = bytes.len(&(*pool).bytes);
+    const data = core.text.bytes(text);
+    try bytes.append(&mut (*pool).bytes, data).map_err(storage);
+    return Result.Ok(TextId { start, len: core.mem.len(data) });
 }
 
-fn get<'a>(pool: &'a strings.StringBuilder, id: TextId) -> Text<'a> {
-    const text = match strings.view(pool) {
+fn get<'a>(pool: &'a TextPool, id: TextId) -> Text<'a> {
+    const data = bytes.view(&(*pool).bytes);
+    return match core.text.validate(core.mem.subslice(data, id.start, id.len)) {
         Result.Ok(value) => value,
         Result.Err(_) => "",
     };
-    return fragment(text, id.start, id.len);
 }
 
 fn fragment<'a>(text: Text<'a>, start: usize, len: usize) -> Text<'a> {

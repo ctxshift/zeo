@@ -1,0 +1,267 @@
+use core;
+use lexer;
+use parser;
+
+fn c_import(s: Text, tree: &parser.Tree, function: usize) -> bool {
+    return foreign_function(s, tree, function) && child_kind(s, tree, function, parser.Kind.Block) == function;
+}
+
+fn c_record(s: Text, tree: &parser.Tree, owner: usize) -> bool {
+    var child = first_child(s, tree, owner);
+    while child != owner && node_kind(s, tree, child) == parser.Kind.Modifier {
+        const modifier = node_text(s, tree, child);
+        var scan = lexer.Scanner.new(modifier);
+        const word = c_token(modifier, &mut scan);
+        if same(word, "repr") {
+            _ = c_token(modifier, &mut scan);
+            return same(c_token(modifier, &mut scan), "C");
+        }
+        child = next_child(s, tree, owner, child);
+    }
+    return false;
+}
+
+fn c_token<'a>(text: Text<'a>, scan: &mut lexer.Scanner) -> Text<'a> {
+    return match scan.next() {
+        lexer.Item.Token(token) => fragment(text, token.span.start, token.span.end),
+        lexer.Item.Error(_) => "",
+    };
+}
+
+fn c_identifier(name: Text) -> bool {
+    const bytes = core.text.bytes(name);
+    if length(name) == 0 || bytes[0] == b'_' {
+        return false;
+    }
+    for i in 0..length(name) {
+        const byte = bytes[i];
+        const letter = (byte >= b'a' && byte <= b'z') || (byte >= b'A' && byte <= b'Z');
+        if !letter && (i == 0 || (byte != b'_' && (byte < b'0' || byte > b'9'))) {
+            return false;
+        }
+    }
+    const count: usize = 37;
+    const reserved: [Text; count] = [
+        "auto",
+        "break",
+        "case",
+        "char",
+        "const",
+        "continue",
+        "default",
+        "do",
+        "double",
+        "else",
+        "enum",
+        "extern",
+        "float",
+        "for",
+        "goto",
+        "if",
+        "inline",
+        "int",
+        "long",
+        "register",
+        "restrict",
+        "return",
+        "short",
+        "signed",
+        "sizeof",
+        "static",
+        "struct",
+        "switch",
+        "typedef",
+        "union",
+        "unsigned",
+        "void",
+        "volatile",
+        "while",
+        "bool",
+        "true",
+        "false",
+    ];
+    for i in 0..count {
+        if same(name, reserved[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn c_value(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    field: bool,
+    depth: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    if depth == MAX_LAYOUT_DEPTH {
+        return Result.Ok(false);
+    }
+    return match state.shape(ty) {
+        Shape.Bool => Result.Ok(true),
+        Shape.Word(_) => Result.Ok(true),
+        Shape.Float(_) => Result.Ok(true),
+        Shape.RawPointer => Result.Ok(true),
+        Shape.Integer(_, bits) => Result.Ok(bits == 8 || bits == 16 || bits == 32 || bits == 64),
+        Shape.Array(element, count) => {
+            if !field || count == 0 {
+                return Result.Ok(false);
+            }
+            c_value(s, tree, element, true, depth + 1, state)
+        },
+        Shape.Nominal(owner, arguments) => {
+            if node_kind(s, tree, owner) != parser.Kind.Struct || !c_record(s, tree, owner) {
+                return Result.Ok(false);
+            }
+            const fields = child_kind(s, tree, owner, parser.Kind.Fields);
+            var member = first_child(s, tree, fields);
+            if fields == owner || member == fields {
+                return Result.Ok(false);
+            }
+            while member != fields {
+                const name = name_node(s, tree, member);
+                if name != member && !c_identifier(node_text(s, tree, name)) {
+                    return Result.Ok(false);
+                }
+                const field_type = try field_type_with(s, tree, owner, arguments, member, Resolution.Shape, state);
+                if !try c_value(s, tree, field_type, true, depth + 1, state) {
+                    return Result.Ok(false);
+                }
+                member = next_child(s, tree, fields, member);
+            }
+            Result.Ok(true)
+        },
+        _ => Result.Ok(false),
+    };
+}
+
+fn validate_c_boundary(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const name = name_node(s, tree, node);
+    const symbol = node_text(s, tree, name);
+    if same(symbol, "main") || core.bytes.starts_with(core.text.bytes(symbol), b"zeo_") || !c_identifier(symbol) {
+        return Result.Err(at_node(s, tree, name, ProblemKind.CBoundarySymbol));
+    }
+    if private_declaration(s, tree, node) {
+        return Result.Err(at_node(s, tree, name, ProblemKind.CBoundaryVisibility));
+    }
+    const root = tree.len() - 1;
+    var prior = first_child(s, tree, root);
+    while prior != node && prior != root {
+        if node_kind(s, tree, prior) == parser.Kind.Function && same(node_text(s, tree, name_node(s, tree, prior)), symbol) && foreign_function(s, tree, prior) {
+            return Result.Err(at_node(s, tree, name, ProblemKind.CBoundaryDuplicate));
+        }
+        prior = next_child(s, tree, root, prior);
+    }
+    const params = child_kind(s, tree, node, parser.Kind.Parameters);
+    var parameter = first_child(s, tree, params);
+    while parameter != params {
+        const ty = try resolve_annotation(s, tree, node, annotation(s, tree, parameter), state);
+        if !try c_value(s, tree, ty, false, 0, state) {
+            return Result.Err(at_node(s, tree, name, ProblemKind.CBoundaryType));
+        }
+        parameter = next_child(s, tree, params, parameter);
+    }
+    const returns = try resolve_annotation(s, tree, node, annotation(s, tree, node), state);
+    if returns != VOID && !try c_value(s, tree, returns, false, 0, state) {
+        return Result.Err(at_node(s, tree, name, ProblemKind.CBoundaryType));
+    }
+    return Result.Ok();
+}
+
+derive(Eq) enum RawOperation {
+    None,
+    Null,
+    Slice,
+    SliceMut,
+    RefMut,
+    Buffer,
+}
+
+fn raw_operation(path: Text) -> RawOperation {
+    if same(path, "core.mem.raw_null") || same(path, "std.mem.raw_null") {
+        return RawOperation.Null;
+    }
+    if same(path, "core.mem.raw_slice") || same(path, "std.mem.raw_slice") {
+        return RawOperation.Slice;
+    }
+    if same(path, "core.mem.raw_slice_mut") || same(path, "std.mem.raw_slice_mut") {
+        return RawOperation.SliceMut;
+    }
+    if same(path, "core.mem.raw_ref_mut") || same(path, "std.mem.raw_ref_mut") {
+        return RawOperation.RefMut;
+    }
+    if same(path, "core.mem.raw") || same(path, "std.mem.raw") {
+        return RawOperation.Buffer;
+    }
+    return RawOperation.None;
+}
+
+fn raw_call(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    arguments: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const path = node_text(s, tree, head);
+    const op = raw_operation(path);
+    if op == RawOperation.None || tree.file_count() == 0 {
+        return Result.Ok(END);
+    }
+    if !has_import(s, tree, head, fragment(path, 0, path_dot(path))) {
+        return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
+    }
+    const operand = next_child(s, tree, node, first_child(s, tree, node));
+    const arity: usize = if op == RawOperation.Null {
+        0
+    } else {
+        1
+    };
+    if arguments != END || child_count(s, tree, node, operand) != arity {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.MemoryArity));
+    }
+    if op != RawOperation.Null {
+        const value = try expression(s, tree, cx, operand, END, state);
+        match op {
+            RawOperation.Slice => {
+                if state.shape(value) != Shape.Slice {
+                    return Result.Err(at_node(s, tree, head, ProblemKind.RawSlice));
+                }
+            },
+            RawOperation.SliceMut => {
+                const slice = try state.intern(Shape.SliceMut);
+                if state.shape(value) != Shape.Reference(false, slice) {
+                    return Result.Err(at_node(s, tree, head, ProblemKind.RawSliceRef));
+                }
+            },
+            RawOperation.RefMut => {
+                const pointee = match state.shape(value) {
+                    Shape.Reference(mutable, inner) if mutable => inner,
+                    _ => return Result.Err(at_node(s, tree, head, ProblemKind.RawMutableRef)),
+                };
+                if requires_transfer(s, tree, &*state, pointee) || try derive_payload_owns(s, tree, tree.len() - 1, pointee, state) || try flow_property(s, tree, pointee, FlowProperty.Borrow, 0, state) || try flow_property(s, tree, pointee, FlowProperty.Pending, 0, state) {
+                    return Result.Err(at_node(s, tree, head, ProblemKind.RawCopyPointee));
+                }
+            },
+            RawOperation.Buffer => {
+                const buffer = try state.intern(Shape.MemoryOwner(MemoryOwner.Buffer));
+                const reference = try state.intern(Shape.Reference(true, buffer));
+                try require_expression_type(s, tree, operand, &*state, value, reference);
+            },
+            _ => {
+            },
+        }
+    }
+    const ty = try state.intern(Shape.RawPointer);
+    try state.row(RowKind.Call, node, head, ty);
+    return Result.Ok(ty);
+}

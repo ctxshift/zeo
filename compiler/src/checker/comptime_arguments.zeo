@@ -104,6 +104,7 @@ fn array_length(
     tree: &parser.Tree,
     owner: usize,
     node: usize,
+    element: usize,
     state: &mut State,
 ) -> Result<usize, Problem> {
     const name = node_text(s, tree, node);
@@ -127,7 +128,28 @@ fn array_length(
         }
     }
     const root = tree.len() - 1;
-    const declaration = named_child(s, tree, root, parser.Kind.Constant, name);
+    const declaration = top_named(s, tree, node, parser.Kind.Constant, name);
+    const local = if tree.file_count() != 0 {
+        binding_at(s, tree, node, &*state, 0)
+    } else {
+        Option.None()
+    };
+    match local {
+        Option.Some(binding) if flow_within(tree, binding.name, owner) && flow_within(tree, node, owner) => {
+            // Named lengths in a written type also pass the seed's
+            // lifetime check. Without a borrowed element that check resolves
+            // the original name again in the declaration environment.
+            if element != END && declaration == root && !try flow_property(s, tree, element, FlowProperty.Borrow, 0, state) {
+                return Result.Err(at_node(s, tree, node, ProblemKind.LocalArrayContext));
+            }
+            return match binding.fold {
+                Option.Some(value) => length_from_fold(s, tree, node, value, &*state, word),
+                Option.None => Result.Err(at_node(s, tree, node, ProblemKind.LocalArrayConstant)),
+            };
+        },
+        _ => {
+        },
+    }
     if declaration == root {
         return Result.Err(at_node(
             s,

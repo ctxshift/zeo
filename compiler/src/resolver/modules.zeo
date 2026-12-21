@@ -15,10 +15,14 @@ struct Module {
 struct Source {
     module: usize,
     name: TextId,
+    text: TextId,
+    logical_path: TextId,
+    discovery: Discovery,
     identity: Option<FileIdentity>,
 }
 
 resource struct Modules {
+    texts: TextPool,
     modules: vectors.Vec<Module>,
     files: vectors.Vec<Source>,
     declarations: vectors.Vec<Declaration>,
@@ -30,6 +34,8 @@ resource struct Modules {
 }
 
 fn modules(heap: &HeapAllocator) -> Result<Modules, Error> {
+    var texts = try text_pool(heap);
+    errdefer release_text_pool(move texts);
     var modules = try vectors.heap::<Module>(heap, 0).map_err(storage);
     errdefer vectors.release::<Module>(move modules);
     var files = try vectors.heap::<Source>(heap, 0).map_err(storage);
@@ -46,6 +52,7 @@ fn modules(heap: &HeapAllocator) -> Result<Modules, Error> {
     errdefer vectors.release::<Reference>(move references);
     const bindings = try vectors.heap::<Binding>(heap, 0).map_err(storage);
     return Result.Ok(Modules {
+        texts: move texts,
         modules: move modules,
         files: move files,
         declarations: move declarations,
@@ -58,6 +65,7 @@ fn modules(heap: &HeapAllocator) -> Result<Modules, Error> {
 }
 
 fn release_modules(state: Modules) -> void {
+    release_text_pool(move state.texts);
     vectors.release::<Module>(move state.modules);
     vectors.release::<Source>(move state.files);
     vectors.release::<Declaration>(move state.declarations);
@@ -85,7 +93,7 @@ derive(Eq) enum Discovery {
 fn select_targets<'a>(
     request: Request<'a>,
     graph: &Packages,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
     chosen: &mut vectors.Vec<Target>,
 ) -> Result<Selection<'a>, Error> {
     const named = length(request.target) != 0;
@@ -149,17 +157,16 @@ fn select_targets<'a>(
 
 fn resolve_targets(
     request: Request,
+    retain_hidden: bool,
     graph: &Packages,
-    pool: &mut strings.StringBuilder,
+    pool: &mut TextPool,
     heap: &HeapAllocator,
+    state: &mut Modules,
+    selected: &mut vectors.Vec<Target>,
 ) -> Result<void, Error> {
-    var state = try modules(heap);
-    defer release_modules(move state);
-    var selected = try vectors.heap::<Target>(heap, 0).map_err(storage);
-    defer vectors.release::<Target>(move selected);
-    const selection = try select_targets(request, graph, &*pool, &mut selected);
-    for index in 0..vectors.len::<Target>(&selected) {
-        const target = *vectors.get::<Target>(&selected, index);
+    const selection = try select_targets(request, graph, &*pool, &mut *selected);
+    for index in 0..vectors.len::<Target>(&*selected) {
+        const target = *vectors.get::<Target>(&*selected, index);
         try load_module(
             graph,
             heap,
@@ -170,7 +177,7 @@ fn resolve_targets(
                 law: target.law,
                 depth: 0,
             },
-            &mut state,
+            &mut *state,
             pool,
         );
     }
@@ -178,28 +185,20 @@ fn resolve_targets(
         const root = try put(pool, "");
         var visited = try vectors.heap::<TextId>(heap, 0).map_err(storage);
         defer vectors.release::<TextId>(move visited);
-        try discover_units(graph, heap, selection, root, 0, &mut visited, &mut state, pool);
+        try discover_units(graph, heap, selection, root, 0, &mut visited, &mut *state, pool);
     }
-    if request.mode == Mode.Test && !has_tests(&state, &selected) {
+    if request.mode == Mode.Test && !has_tests(&*state, &*selected) {
         return Result.Err(Error.NoTests);
     }
-    if request.mode == Mode.Law && !has_law(&state, 0, vectors.len::<Source>(&state.files)) {
+    if request.mode == Mode.Law && !has_law(&*state, 0, vectors.len::<Source>(&(*state).files)) {
         return Result.Err(Error.NoLaws);
     }
-    try bind_references(graph, &mut state, &*pool);
-    for index in 0..vectors.len::<Target>(&selected) {
-        const target = *vectors.get::<Target>(&selected, index);
-        try write_target(&*pool, target);
-    }
-    if request.mode == Mode.Test {
-        try write_tests(graph, &*pool, &state, &selected);
-    }
-    return write_resolution(graph, &state, &*pool, heap);
+    return bind_references(graph, state, &*pool, retain_hidden);
 }
 
 fn discovery(
     graph: &Packages,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
     selection: Selection,
     request: ModuleRequest,
     physical: Text,
@@ -235,11 +234,11 @@ fn discovery(
     return Discovery.None;
 }
 
-fn at_target_root(pool: &strings.StringBuilder, target: Target, module: Text, physical: Text) -> bool {
+fn at_target_root(pool: &TextPool, target: Target, module: Text, physical: Text) -> bool {
     return module_spelling_matches(module, get(pool, target.root)) || (length(physical) != 0 && same(physical, get(pool, target.physical)));
 }
 
-fn write_target(pool: &strings.StringBuilder, target: Target) -> Result<void, Error> {
+fn write_target(pool: &TextPool, target: Target) -> Result<void, Error> {
     return output::<comptime 5>(
         "target",
         [
@@ -265,13 +264,18 @@ struct ModuleRequest {
 
 fn module_directory<'a>(
     graph: &Packages,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
     package: usize,
     name: Text,
     scratch: &'a mut strings.StringBuilder,
 ) -> Result<Text<'a>, Error> {
     const entry = *vectors.get::<Package>(&(*graph).entries, package);
     try build_text::<comptime 3>(scratch,[get(pool, entry.directory), "/", get(pool, entry.source_root)]);
+    try append_module_path(name, &mut *scratch);
+    return strings.view(&*scratch).map_err(text_error);
+}
+
+fn append_module_path(name: Text, scratch: &mut strings.StringBuilder) -> Result<void, Error> {
     var start: usize = 0;
     const bytes = core.text.bytes(name);
     for index in 0..length(name) + 1 {
@@ -283,12 +287,12 @@ fn module_directory<'a>(
             start = index + 1;
         }
     }
-    return strings.view(&*scratch).map_err(text_error);
+    return Result.Ok();
 }
 
 fn proof_module(
     graph: &Packages,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
     package: usize,
     name: Text,
     physical: Text,
@@ -342,7 +346,7 @@ fn load_module(
     selection: Selection,
     request: ModuleRequest,
     state: &mut Modules,
-    pool: &mut strings.StringBuilder,
+    pool: &mut TextPool,
 ) -> Result<usize, Error> {
     if request.depth == GRAPH_DEPTH_LIMIT {
         return Result.Err(Error.ModuleDepth);
@@ -415,11 +419,8 @@ fn load_module(
             selection.mode,
             discover,
             request,
-            Source {
-                module,
-                name,
-                identity: Option.None(),
-            },
+            module,
+            name,
             path,
             state,
             pool,
@@ -429,6 +430,21 @@ fn load_module(
         return Result.Err(Error.MissingModule);
     }
     const after_files = vectors.len::<Source>(&(*state).files);
+    const package = *vectors.get::<Package>(&(*graph).entries, request.package);
+    for index in first_file..after_files {
+        const member = *vectors.get::<Source>(&(*state).files, index);
+        strings.clear(&mut directory);
+        if request.package != 0 {
+            try strings.append(&mut directory, get(&*pool, package.id)).map_err(storage);
+            try strings.append(&mut directory, "/").map_err(storage);
+        }
+        try strings.append(&mut directory, get(&*pool, package.source_root)).map_err(storage);
+        try append_module_path(get(&*pool, request.name), &mut directory);
+        try strings.append(&mut directory, "/").map_err(storage);
+        try strings.append(&mut directory, get(&*pool, member.name)).map_err(storage);
+        const path = try put(pool, try strings.view(&directory).map_err(text_error));
+        (*vectors.get_mut::<Source>(&mut (*state).files, index)).logical_path = path;
+    }
     if request.law && !has_law(&*state, first_file, after_files) {
         return Result.Err(Error.LawSource);
     }
@@ -454,7 +470,7 @@ fn list_sources(
     heap: &HeapAllocator,
     path: Text,
     names: &mut vectors.Vec<TextId>,
-    pool: &mut strings.StringBuilder,
+    pool: &mut TextPool,
 ) -> Result<void, Error> {
     var directory = match file.open_directory(path) {
         Result.Ok(handle) => move handle,
@@ -487,7 +503,7 @@ fn list_sources(
 
 fn insert_name(
     names: &mut vectors.Vec<TextId>,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
     id: TextId,
 ) -> Result<void, Error> {
     try append::<TextId>(names, id);
@@ -519,7 +535,7 @@ fn paired(sidecar: Text, implementation: Text) -> bool {
 fn require_pair(
     name: Text,
     names: &vectors.Vec<TextId>,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
 ) -> Result<void, Error> {
     for index in 0..vectors.len::<TextId>(names) {
         if paired(name, get(pool, *vectors.get::<TextId>(names, index))) {

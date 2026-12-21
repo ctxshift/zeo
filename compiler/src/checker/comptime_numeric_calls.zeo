@@ -202,3 +202,60 @@ fn fold_integer_conversion(
     }
     return Result.Ok(integer_fold(ty, number));
 }
+
+fn checked_numeric_consumer(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    expected: usize,
+    fallback: bool,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const args = numeric_arguments(s, tree, node);
+    const arity: usize = if fallback {
+        2
+    } else {
+        1
+    };
+    if child_count(s, tree, node, args.0) != arity {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.Call));
+    }
+    var hint = END;
+    if fallback {
+        hint = binary_hint(s, tree, args.1, state);
+        if hint == END {
+            hint = expected;
+        }
+        if is_integer(&*state, hint) || is_float(&*state, hint) {
+            hint = try state.intern(Shape.Optional(hint));
+        } else {
+            hint = END;
+        }
+    }
+    const option = try infer(s, tree, cx, args.0, hint, state);
+    const number = match state.shape(option) {
+        Shape.Optional(ty) if is_integer(&*state, ty) || is_float(&*state, ty) => ty,
+        _ => return Result.Err(at_node(
+            s,
+            tree,
+            head,
+            if fallback {
+                ProblemKind.NumericValueOr
+            } else {
+                ProblemKind.NumericIsOk
+            },
+        )),
+    };
+    if fallback {
+        try expression(s, tree, cx, args.1, number, state);
+    }
+    const ty = if fallback {
+        number
+    } else {
+        BOOL
+    };
+    try state.row(RowKind.Call, node, head, ty);
+    return Result.Ok(ty);
+}

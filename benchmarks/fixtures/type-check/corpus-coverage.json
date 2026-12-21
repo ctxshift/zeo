@@ -56,6 +56,7 @@
       ["variant", "Enum Mode", "Inventory", 1, "Mode", "Enum Mode", "Mode", 1, "Mode"],
       ["variant", "Enum Mode", "Types", 1, "Mode", "Enum Mode", "Mode", 1, "Mode"],
       ["variant", "Enum TypeText", "Diagnostic", 1, "TypeText", "Enum TypeText", "TypeText", 1, "TypeText"],
+      ["variant", "Enum TypeText", "Identity", 1, "TypeText", "Enum TypeText", "TypeText", 1, "TypeText"],
       ["variant", "Enum TypeText", "Inventory", 1, "TypeText", "Enum TypeText", "TypeText", 1, "TypeText"]
     ]
   },
@@ -146,7 +147,10 @@
       ["variant", "Enum Platform", "Linux", 1, "Platform", "Enum Platform", "Platform", 1, "Platform"],
       ["variant", "Enum Platform", "Macos", 1, "Platform", "Enum Platform", "Platform", 1, "Platform"],
       ["variant", "Enum Platform", "Wasi", 1, "Platform", "Enum Platform", "Platform", 1, "Platform"],
-      ["variant", "Enum Platform", "Windows", 1, "Platform", "Enum Platform", "Platform", 1, "Platform"]
+      ["variant", "Enum Platform", "Windows", 1, "Platform", "Enum Platform", "Platform", 1, "Platform"],
+      ["parameter", "fn input_storage(_: AllocError) -> InputError", "_", 1, "input_storage", "fn input_storage(_: AllocError) -> InputError", "input_storage", 1, "AllocError"],
+      ["return", "fn input_storage(_: AllocError) -> InputError", "input_storage", 1, "input_storage", "fn input_storage(_: AllocError) -> InputError", "input_storage", 1, "InputError"],
+      ["call", "fn input_storage(_: AllocError) -> InputError", "InputError", 2, "Storage", "Enum InputError", "Storage", 1, "InputError"]
     ]
   },
   "checker/expressions.zeo": {
@@ -204,6 +208,8 @@
       ["field", "Struct LoopResult", "entry", 1, "LoopResult", "Struct LoopResult", "LoopResult", 1, "usize"],
       ["field", "Struct LoopResult", "exit", 1, "LoopResult", "Struct LoopResult", "LoopResult", 1, "FlowValue"],
       ["field", "Struct LoopResult", "head", 1, "LoopResult", "Struct LoopResult", "LoopResult", 1, "usize"],
+      ["local", "Constant FLOW_FAILURE", "FLOW_FAILURE", 1, "FLOW_FAILURE", "Constant FLOW_FAILURE", "FLOW_FAILURE", 1, "usize"],
+      ["local", "Constant FLOW_SUCCESS", "FLOW_SUCCESS", 1, "FLOW_SUCCESS", "Constant FLOW_SUCCESS", "FLOW_SUCCESS", 1, "usize"],
       ["parameter", "fn flow_value(version: usize) -> FlowValue", "version", 1, "flow_value", "fn flow_value(version: usize) -> FlowValue", "flow_value", 1, "usize"],
       ["return", "fn flow_value(version: usize) -> FlowValue", "flow_value", 1, "flow_value", "fn flow_value(version: usize) -> FlowValue", "flow_value", 1, "FlowValue"],
       ["variant", "Enum FlowFactKind", "ComptimeBranch", 1, "FlowFactKind", "Enum FlowFactKind", "FlowFactKind", 1, "FlowFactKind"],
@@ -223,7 +229,8 @@
       ["variant", "Enum FlowUse", "Value", 1, "FlowUse", "Enum FlowUse", "FlowUse", 1, "FlowUse"],
       ["variant", "Enum FlowUse", "Write", 1, "FlowUse", "Enum FlowUse", "FlowUse", 1, "FlowUse"],
       ["variant", "Enum LoopPass", "Initial", 1, "LoopPass", "Enum LoopPass", "LoopPass", 1, "LoopPass"],
-      ["variant", "Enum LoopPass", "Recheck", 1, "LoopPass", "Enum LoopPass", "LoopPass", 1, "LoopPass"]
+      ["variant", "Enum LoopPass", "Recheck", 1, "LoopPass", "Enum LoopPass", "LoopPass", 1, "LoopPass"],
+      ["field", "Struct FlowContext", "temporary_floor", 1, "FlowContext", "Struct FlowContext", "FlowContext", 1, "usize"]
     ]
   },
   "checker/flow_cleanup.zeo": {
@@ -234,16 +241,53 @@
       ["variant", "Enum FlowOutcome", "Normal", 1, "FlowOutcome", "Enum FlowOutcome", "FlowOutcome", 1, "FlowOutcome"]
     ]
   },
+  "checker/flow_loans.zeo": {
+    "declarations": [],
+    "witnesses": [
+      ["field", "Struct ProjectionPart", "end", 1, "ProjectionPart", "Struct ProjectionPart", "ProjectionPart", 1, "usize"],
+      ["field", "Struct ProjectionPart", "member", 1, "ProjectionPart", "Struct ProjectionPart", "ProjectionPart", 1, "usize"]
+    ]
+  },
+  "checker/foreign_c.zeo": {
+    "declarations": [],
+    "witnesses": [
+      ["variant", "Enum RawOperation", "Buffer", 1, "RawOperation", "Enum RawOperation", "RawOperation", 1, "RawOperation"],
+      ["variant", "Enum RawOperation", "None", 1, "RawOperation", "Enum RawOperation", "RawOperation", 1, "RawOperation"],
+      ["variant", "Enum RawOperation", "Null", 1, "RawOperation", "Enum RawOperation", "RawOperation", 1, "RawOperation"],
+      ["variant", "Enum RawOperation", "RefMut", 1, "RawOperation", "Enum RawOperation", "RawOperation", 1, "RawOperation"],
+      ["variant", "Enum RawOperation", "Slice", 1, "RawOperation", "Enum RawOperation", "RawOperation", 1, "RawOperation"],
+      ["variant", "Enum RawOperation", "SliceMut", 1, "RawOperation", "Enum RawOperation", "RawOperation", 1, "RawOperation"]
+    ]
+  },
   "checker/intrinsics.zeo": {
     "declarations": [],
     "witnesses": [
+      ["variant", "Enum BootstrapIntrinsic", "ArraySlice", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
       ["variant", "Enum BootstrapIntrinsic", "BytePredicate", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
       ["variant", "Enum BootstrapIntrinsic", "Bytes", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
       ["variant", "Enum BootstrapIntrinsic", "BytesCompare", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
+      ["variant", "Enum BootstrapIntrinsic", "Fill", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
+      ["variant", "Enum BootstrapIntrinsic", "Fixed", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
+      ["variant", "Enum BootstrapIntrinsic", "FixedAllocate", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
+      ["variant", "Enum BootstrapIntrinsic", "FixedAllocateOrPanic", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
       ["variant", "Enum BootstrapIntrinsic", "Length", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
+      ["variant", "Enum BootstrapIntrinsic", "MutableArraySlice", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
+      ["variant", "Enum BootstrapIntrinsic", "MutableSliceView", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
+      ["variant", "Enum BootstrapIntrinsic", "SharedSliceView", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
       ["variant", "Enum BootstrapIntrinsic", "Subslice", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
       ["variant", "Enum BootstrapIntrinsic", "TextCompare", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
-      ["variant", "Enum BootstrapIntrinsic", "ValidateText", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"]
+      ["variant", "Enum BootstrapIntrinsic", "TextLength", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
+      ["variant", "Enum BootstrapIntrinsic", "ValidateText", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
+      ["variant", "Enum BootstrapIntrinsic", "Heap", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
+      ["variant", "Enum BootstrapIntrinsic", "EndHeap", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
+      ["variant", "Enum BootstrapIntrinsic", "ReleaseBuffer", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
+      ["variant", "Enum BootstrapIntrinsic", "BufferSlice", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
+      ["variant", "Enum BootstrapIntrinsic", "MutableBufferSlice", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
+      ["variant", "Enum BootstrapIntrinsic", "MutableSubslice", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
+      ["variant", "Enum BootstrapIntrinsic", "HeapAllocate", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
+      ["variant", "Enum BootstrapIntrinsic", "HeapAllocateOrPanic", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
+      ["variant", "Enum BootstrapIntrinsic", "Resize", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"],
+      ["variant", "Enum BootstrapIntrinsic", "Copy", 1, "BootstrapIntrinsic", "Enum BootstrapIntrinsic", "BootstrapIntrinsic", 1, "BootstrapIntrinsic"]
     ]
   },
   "checker/methods.zeo": {
@@ -269,18 +313,15 @@
       ["call", "fn same(a: Text, b: Text) -> bool", "core", 1, "core.text.compare", "fn same(a: Text, b: Text) -> bool", "core", 1, "i32"],
       ["call", "impl ProblemKind", "empty_tuple_variant_message", 1, "empty_tuple_variant_message", "fn empty_tuple_variant_message() -> Text<'static>", "empty_tuple_variant_message", 1, "Text"],
       ["call", "impl ProblemKind", "empty_tuple_variant_message", 2, "empty_tuple_variant_message", "fn empty_tuple_variant_message() -> Text<'static>", "empty_tuple_variant_message", 1, "Text"],
-      ["field", "Enum FlowEntry", "FlowChange", 1, "Change", "Enum FlowEntry", "Change", 1, "FlowChange"],
-      ["field", "Enum FlowEntry", "FlowDefer", 1, "Deferred", "Enum FlowEntry", "Deferred", 1, "FlowDefer"],
-      ["field", "Enum FlowEntry", "FlowFact", 1, "Fact", "Enum FlowEntry", "Fact", 1, "FlowFact"],
-      ["field", "Enum FlowEntry", "FlowLoan", 1, "Loan", "Enum FlowEntry", "Loan", 1, "FlowLoan"],
-      ["field", "Enum FlowEntry", "FlowLoopEdge", 1, "LoopEdge", "Enum FlowEntry", "LoopEdge", 1, "FlowLoopEdge"],
-      ["field", "Enum FlowEntry", "usize", 1, "Number", "Enum FlowEntry", "Number", 1, "usize"],
       ["field", "Enum FlowLoan", "FlowPath", 1, "Place", "Enum FlowLoan", "Place", 1, "FlowPath"],
       ["field", "Enum FlowLoan", "bool", 1, "Place", "Enum FlowLoan", "Place", 1, "bool"],
       ["field", "Enum FlowLoan", "usize", 1, "Place", "Enum FlowLoan", "Place", 1, "usize"],
       ["field", "Enum FlowLoan", "usize", 2, "Place", "Enum FlowLoan", "Place", 1, "usize"],
       ["field", "Enum FlowLoan", "usize", 3, "Join", "Enum FlowLoan", "Join", 1, "usize"],
       ["field", "Enum FlowLoan", "usize", 4, "Join", "Enum FlowLoan", "Join", 1, "usize"],
+      ["field", "Enum FlowLoan", "usize", 5, "Aggregate", "Enum FlowLoan", "Aggregate", 1, "usize"],
+      ["field", "Enum FlowLoan", "usize", 6, "Slot", "Enum FlowLoan", "Slot", 1, "usize"],
+      ["field", "Enum FlowLoan", "usize", 7, "Slot", "Enum FlowLoan", "Slot", 1, "usize"],
       ["field", "Enum FlowLoopEdge", "usize", 1, "Break", "Enum FlowLoopEdge", "Break", 1, "usize"],
       ["field", "Enum FlowLoopEdge", "usize", 2, "Back", "Enum FlowLoopEdge", "Back", 1, "usize"],
       ["field", "Enum FlowRoot", "usize", 1, "Local", "Enum FlowRoot", "Local", 1, "usize"],
@@ -354,17 +395,12 @@
       ["field", "Struct FlowFact", "node", 1, "FlowFact", "Struct FlowFact", "FlowFact", 1, "usize"],
       ["field", "Struct FlowFact", "ty", 1, "FlowFact", "Struct FlowFact", "FlowFact", 1, "usize"],
       ["field", "Struct FlowPath", "field", 1, "FlowPath", "Struct FlowPath", "FlowPath", 1, "usize"],
+      ["field", "Struct FlowPath", "projection", 1, "FlowPath", "Struct FlowPath", "FlowPath", 1, "usize"],
       ["field", "Struct FlowPath", "root", 1, "FlowPath", "Struct FlowPath", "FlowPath", 1, "FlowRoot"],
       ["field", "Struct FoldInteger", "magnitude", 1, "FoldInteger", "Struct FoldInteger", "FoldInteger", 1, "u128"],
       ["field", "Struct FoldInteger", "negative", 1, "FoldInteger", "Struct FoldInteger", "FoldInteger", 1, "bool"],
       ["field", "Struct FoldValue", "data", 1, "FoldValue", "Struct FoldValue", "FoldValue", 1, "FoldData"],
       ["field", "Struct FoldValue", "ty", 1, "FoldValue", "Struct FoldValue", "FoldValue", 1, "usize"],
-      ["field", "Struct Row", "flow", 1, "Row", "Struct Row", "Row", 1, "Option<FlowEntry>"],
-      ["field", "Struct Row", "fold", 1, "Row", "Struct Row", "Row", 1, "Option<FoldValue>"],
-      ["field", "Struct Row", "kind", 1, "Row", "Struct Row", "Row", 1, "RowKind"],
-      ["field", "Struct Row", "node", 1, "Row", "Struct Row", "Row", 1, "usize"],
-      ["field", "Struct Row", "target", 1, "Row", "Struct Row", "Row", 1, "usize"],
-      ["field", "Struct Row", "ty", 1, "Row", "Struct Row", "Row", 1, "usize"],
       ["field", "Struct Substitution", "parameter", 1, "Substitution", "Struct Substitution", "Substitution", 1, "usize"],
       ["field", "Struct Substitution", "ty", 1, "Substitution", "Struct Substitution", "Substitution", 1, "usize"],
       ["local", "Constant BOOL", "BOOL", 1, "BOOL", "Constant BOOL", "BOOL", 1, "usize"],
@@ -390,15 +426,11 @@
       ["return", "impl ProblemKind", "message", 1, "message", "impl ProblemKind", "message", 1, "Text"],
       ["signature", "impl ProblemKind", "empty_tuple_variant_message", 1, "empty_tuple_variant_message", "fn empty_tuple_variant_message() -> Text<'static>", "empty_tuple_variant_message", 1, "fn() -> Text"],
       ["signature", "impl ProblemKind", "empty_tuple_variant_message", 2, "empty_tuple_variant_message", "fn empty_tuple_variant_message() -> Text<'static>", "empty_tuple_variant_message", 1, "fn() -> Text"],
-      ["variant", "Enum FlowEntry", "Change", 1, "FlowEntry", "Enum FlowEntry", "FlowEntry", 1, "FlowEntry"],
-      ["variant", "Enum FlowEntry", "Deferred", 1, "FlowEntry", "Enum FlowEntry", "FlowEntry", 1, "FlowEntry"],
-      ["variant", "Enum FlowEntry", "Fact", 1, "FlowEntry", "Enum FlowEntry", "FlowEntry", 1, "FlowEntry"],
-      ["variant", "Enum FlowEntry", "Loan", 1, "FlowEntry", "Enum FlowEntry", "FlowEntry", 1, "FlowEntry"],
-      ["variant", "Enum FlowEntry", "LoopEdge", 1, "FlowEntry", "Enum FlowEntry", "FlowEntry", 1, "FlowEntry"],
-      ["variant", "Enum FlowEntry", "Number", 1, "FlowEntry", "Enum FlowEntry", "FlowEntry", 1, "FlowEntry"],
+      ["variant", "Enum FlowLoan", "Aggregate", 1, "FlowLoan", "Enum FlowLoan", "FlowLoan", 1, "FlowLoan"],
       ["variant", "Enum FlowLoan", "Join", 1, "FlowLoan", "Enum FlowLoan", "FlowLoan", 1, "FlowLoan"],
       ["variant", "Enum FlowLoan", "None", 1, "FlowLoan", "Enum FlowLoan", "FlowLoan", 1, "FlowLoan"],
       ["variant", "Enum FlowLoan", "Place", 1, "FlowLoan", "Enum FlowLoan", "FlowLoan", 1, "FlowLoan"],
+      ["variant", "Enum FlowLoan", "Slot", 1, "FlowLoan", "Enum FlowLoan", "FlowLoan", 1, "FlowLoan"],
       ["variant", "Enum FlowLoopEdge", "Back", 1, "FlowLoopEdge", "Enum FlowLoopEdge", "FlowLoopEdge", 1, "FlowLoopEdge"],
       ["variant", "Enum FlowLoopEdge", "Break", 1, "FlowLoopEdge", "Enum FlowLoopEdge", "FlowLoopEdge", 1, "FlowLoopEdge"],
       ["variant", "Enum FlowRoot", "Input", 1, "FlowRoot", "Enum FlowRoot", "FlowRoot", 1, "FlowRoot"],
@@ -407,6 +439,7 @@
       ["variant", "Enum FoldData", "Boolean", 1, "FoldData", "Enum FoldData", "FoldData", 1, "FoldData"],
       ["variant", "Enum FoldData", "Integer", 1, "FoldData", "Enum FoldData", "FoldData", 1, "FoldData"],
       ["variant", "Enum FoldData", "Literal", 1, "FoldData", "Enum FoldData", "FoldData", 1, "FoldData"],
+      ["variant", "Enum MemoryOwner", "FixedAllocator", 1, "MemoryOwner", "Enum MemoryOwner", "MemoryOwner", 1, "MemoryOwner"],
       ["variant", "Enum Obligation", "ConcreteEqDemand", 1, "Obligation", "Enum Obligation", "Obligation", 1, "Obligation"],
       ["variant", "Enum Obligation", "Copy", 1, "Obligation", "Enum Obligation", "Obligation", 1, "Obligation"],
       ["variant", "Enum Obligation", "DeriveOwnership", 1, "Obligation", "Enum Obligation", "Obligation", 1, "Obligation"],
@@ -427,6 +460,12 @@
       ["variant", "Enum ProblemKind", "BranchMismatch", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "BuiltinEqualityBound", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "BuiltinRedeclaration", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "CBoundaryDuplicate", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "CBoundarySymbol", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "CBoundaryType", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "CBoundaryVisibility", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "CCallUnsafe", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "CRecord", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "Call", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "CheckedReference", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "ComparisonValue", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
@@ -487,6 +526,9 @@
       ["variant", "Enum ProblemKind", "ExtraMethod", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "FieldAccess", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "Fields", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "FixedAllocatorSource", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "FloatBitsArity", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "FloatBitsType", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "FloatWidth", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "FlowAmbiguous", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "FlowBorrowMove", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
@@ -528,6 +570,8 @@
       ["variant", "Enum ProblemKind", "GenericMethod", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "GenericPatternShadow", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "GenericValueLiteral", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "HiddenFunction", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "HiddenLocalFunction", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "Immutable", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "InherentOwner", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "IntegerMatch", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
@@ -535,6 +579,8 @@
       ["variant", "Enum ProblemKind", "InterfaceMethodDeclaration", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "InvalidPlace", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "LifetimeArity", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "LocalArrayConstant", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "LocalArrayContext", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "MainSignature", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "MalformedConversionLiteral", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "MalformedFloat", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
@@ -542,6 +588,8 @@
       ["variant", "Enum ProblemKind", "Match", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "MemoryArity", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "MemoryLengthSource", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "MemoryMutableArray", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "MemorySharedArray", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "MethodSignature", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "Mismatch", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "MissingEntry", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
@@ -560,14 +608,22 @@
       ["variant", "Enum ProblemKind", "NonCopy", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "NotCallable", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "NotConstant", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "NumericIsOk", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "NumericValueOr", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "Operands", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "OrderingBound", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "Overlap", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "OwnerElement", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "Pattern", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "PatternShape", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "PendingResult", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "QualifiedMethodArity", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "QualifiedPattern", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "RawCopyPointee", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "RawMutableRef", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "RawSlice", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "RawSliceRef", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "RawUnsafe", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "Recursive", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "SharedMutation", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
       ["variant", "Enum ProblemKind", "SliceArity", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
@@ -606,13 +662,16 @@
       ["variant", "Enum RelatedLabel", "Binding", 1, "RelatedLabel", "Enum RelatedLabel", "RelatedLabel", 1, "RelatedLabel"],
       ["variant", "Enum RelatedLabel", "BindingType", 1, "RelatedLabel", "Enum RelatedLabel", "RelatedLabel", 1, "RelatedLabel"],
       ["variant", "Enum RelatedLabel", "ComparisonType", 1, "RelatedLabel", "Enum RelatedLabel", "RelatedLabel", 1, "RelatedLabel"],
+      ["variant", "Enum RelatedLabel", "FilePrivateFunction", 1, "RelatedLabel", "Enum RelatedLabel", "RelatedLabel", 1, "RelatedLabel"],
       ["variant", "Enum RelatedLabel", "FirstBinding", 1, "RelatedLabel", "Enum RelatedLabel", "RelatedLabel", 1, "RelatedLabel"],
       ["variant", "Enum RelatedLabel", "FirstDeclaration", 1, "RelatedLabel", "Enum RelatedLabel", "RelatedLabel", 1, "RelatedLabel"],
       ["variant", "Enum RelatedLabel", "Function", 1, "RelatedLabel", "Enum RelatedLabel", "RelatedLabel", 1, "RelatedLabel"],
       ["variant", "Enum RelatedLabel", "Immutable", 1, "RelatedLabel", "Enum RelatedLabel", "RelatedLabel", 1, "RelatedLabel"],
       ["variant", "Enum RelatedLabel", "LocalType", 1, "RelatedLabel", "Enum RelatedLabel", "RelatedLabel", 1, "RelatedLabel"],
+      ["variant", "Enum RelatedLabel", "ModuleFunction", 1, "RelatedLabel", "Enum RelatedLabel", "RelatedLabel", 1, "RelatedLabel"],
       ["variant", "Enum RelatedLabel", "OwnerStorage", 1, "RelatedLabel", "Enum RelatedLabel", "RelatedLabel", 1, "RelatedLabel"],
       ["variant", "Enum RelatedLabel", "ParameterType", 1, "RelatedLabel", "Enum RelatedLabel", "RelatedLabel", 1, "RelatedLabel"],
+      ["variant", "Enum RelatedLabel", "PrivateFunction", 1, "RelatedLabel", "Enum RelatedLabel", "RelatedLabel", 1, "RelatedLabel"],
       ["variant", "Enum RelatedLabel", "Reservation", 1, "RelatedLabel", "Enum RelatedLabel", "RelatedLabel", 1, "RelatedLabel"],
       ["variant", "Enum RelatedLabel", "ResultStorage", 1, "RelatedLabel", "Enum RelatedLabel", "RelatedLabel", 1, "RelatedLabel"],
       ["variant", "Enum RelatedLabel", "ReturnType", 1, "RelatedLabel", "Enum RelatedLabel", "RelatedLabel", 1, "RelatedLabel"],
@@ -623,6 +682,8 @@
       ["variant", "Enum RowKind", "EvaluationLocal", 1, "RowKind", "Enum RowKind", "RowKind", 1, "RowKind"],
       ["variant", "Enum RowKind", "Field", 1, "RowKind", "Enum RowKind", "RowKind", 1, "RowKind"],
       ["variant", "Enum RowKind", "Fold", 1, "RowKind", "Enum RowKind", "RowKind", 1, "RowKind"],
+      ["variant", "Enum RowKind", "Inactive", 1, "RowKind", "Enum RowKind", "RowKind", 1, "RowKind"],
+      ["variant", "Enum RowKind", "Instantiation", 1, "RowKind", "Enum RowKind", "RowKind", 1, "RowKind"],
       ["variant", "Enum RowKind", "Local", 1, "RowKind", "Enum RowKind", "RowKind", 1, "RowKind"],
       ["variant", "Enum RowKind", "Parameter", 1, "RowKind", "Enum RowKind", "RowKind", 1, "RowKind"],
       ["variant", "Enum RowKind", "Return", 1, "RowKind", "Enum RowKind", "RowKind", 1, "RowKind"],
@@ -642,6 +703,7 @@
       ["variant", "Enum Shape", "ObligationFrame", 1, "Shape", "Enum Shape", "Shape", 1, "Shape"],
       ["variant", "Enum Shape", "Optional", 1, "Shape", "Enum Shape", "Shape", 1, "Shape"],
       ["variant", "Enum Shape", "Pair", 1, "Shape", "Enum Shape", "Shape", 1, "Shape"],
+      ["variant", "Enum Shape", "RawPointer", 1, "Shape", "Enum Shape", "Shape", 1, "Shape"],
       ["variant", "Enum Shape", "Reference", 1, "Shape", "Enum Shape", "Shape", 1, "Shape"],
       ["variant", "Enum Shape", "Result", 1, "Shape", "Enum Shape", "Shape", 1, "Shape"],
       ["variant", "Enum Shape", "Slice", 1, "Shape", "Enum Shape", "Shape", 1, "Shape"],
@@ -654,7 +716,23 @@
       ["variant", "Enum Shape", "Value", 1, "Shape", "Enum Shape", "Shape", 1, "Shape"],
       ["variant", "Enum Shape", "Variable", 1, "Shape", "Enum Shape", "Shape", 1, "Shape"],
       ["variant", "Enum Shape", "Void", 1, "Shape", "Enum Shape", "Shape", 1, "Shape"],
-      ["variant", "Enum Shape", "Word", 1, "Shape", "Enum Shape", "Shape", 1, "Shape"]
+      ["variant", "Enum Shape", "Word", 1, "Shape", "Enum Shape", "Shape", 1, "Shape"],
+      ["variant", "Enum ProblemKind", "HiddenField", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum RelatedLabel", "PrivateField", 1, "RelatedLabel", "Enum RelatedLabel", "RelatedLabel", 1, "RelatedLabel"],
+      ["variant", "Enum MemoryOwner", "HeapAllocator", 1, "MemoryOwner", "Enum MemoryOwner", "MemoryOwner", 1, "MemoryOwner"],
+      ["variant", "Enum MemoryOwner", "Buffer", 1, "MemoryOwner", "Enum MemoryOwner", "MemoryOwner", 1, "MemoryOwner"],
+      ["parameter", "impl MemoryOwner", "self", 1, "name", "impl MemoryOwner", "name", 1, "MemoryOwner"],
+      ["return", "impl MemoryOwner", "name", 1, "name", "impl MemoryOwner", "name", 1, "Text"],
+      ["variant", "Enum Shape", "MemoryOwner", 1, "Shape", "Enum Shape", "Shape", 1, "Shape"],
+      ["field", "Enum Shape", "MemoryOwner", 2, "MemoryOwner", "Enum Shape", "MemoryOwner", 1, "MemoryOwner"],
+      ["field", "Struct FlowCell", "possibly_initialized", 1, "FlowCell", "Struct FlowCell", "FlowCell", 1, "bool"],
+      ["variant", "Enum MemoryOwner", "VectorStorage", 1, "MemoryOwner", "Enum MemoryOwner", "MemoryOwner", 1, "MemoryOwner"],
+      ["field", "Enum MemoryOwner", "usize", 1, "VectorStorage", "Enum MemoryOwner", "VectorStorage", 1, "usize"],
+      ["variant", "Enum Shape", "AllocError", 1, "Shape", "Enum Shape", "Shape", 1, "Shape"],
+      ["variant", "Enum ProblemKind", "MapErrorArity", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "MapErrorMapper", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum ProblemKind", "MapErrorType", 1, "ProblemKind", "Enum ProblemKind", "ProblemKind", 1, "ProblemKind"],
+      ["variant", "Enum RowKind", "MapError", 1, "RowKind", "Enum RowKind", "RowKind", 1, "RowKind"]
     ]
   },
   "checker/patterns.zeo": {
@@ -708,6 +786,20 @@
       ["variant", "Enum SliceCheck", "Own", 1, "SliceCheck", "Enum SliceCheck", "SliceCheck", 1, "SliceCheck"]
     ]
   },
+  "checker/vectors.zeo": {
+    "declarations": [],
+    "witnesses": [
+      ["variant", "Enum VectorOperation", "Heap", 1, "VectorOperation", "Enum VectorOperation", "VectorOperation", 1, "VectorOperation"],
+      ["variant", "Enum VectorOperation", "End", 1, "VectorOperation", "Enum VectorOperation", "VectorOperation", 1, "VectorOperation"],
+      ["variant", "Enum VectorOperation", "Len", 1, "VectorOperation", "Enum VectorOperation", "VectorOperation", 1, "VectorOperation"],
+      ["variant", "Enum VectorOperation", "Grow", 1, "VectorOperation", "Enum VectorOperation", "VectorOperation", 1, "VectorOperation"],
+      ["variant", "Enum VectorOperation", "Push", 1, "VectorOperation", "Enum VectorOperation", "VectorOperation", 1, "VectorOperation"],
+      ["variant", "Enum VectorOperation", "Pop", 1, "VectorOperation", "Enum VectorOperation", "VectorOperation", 1, "VectorOperation"],
+      ["variant", "Enum VectorOperation", "Clear", 1, "VectorOperation", "Enum VectorOperation", "VectorOperation", 1, "VectorOperation"],
+      ["variant", "Enum VectorOperation", "Get", 1, "VectorOperation", "Enum VectorOperation", "VectorOperation", 1, "VectorOperation"],
+      ["variant", "Enum VectorOperation", "GetMut", 1, "VectorOperation", "Enum VectorOperation", "VectorOperation", 1, "VectorOperation"]
+    ]
+  },
   "diagnostic/render.zeo": {
     "declarations": [["Function", "fn text_error(_: TextError) -> RenderError"], ["Function", "pub fn on_path<'a>(path: Text<'a>, message: Text<'a>) -> Error<'a>"], ["Function", "pub fn plain<'a>(message: Text<'a>) -> Error<'a>"]],
     "witnesses": [
@@ -740,7 +832,28 @@
       ["variant", "Enum RenderError", "Output", 1, "RenderError", "Enum RenderError", "RenderError", 1, "RenderError"],
       ["variant", "Enum Suggestion", "Insert", 1, "Suggestion", "Enum Suggestion", "Suggestion", 1, "Suggestion"],
       ["variant", "Enum Suggestion", "None", 1, "Suggestion", "Enum Suggestion", "Suggestion", 1, "Suggestion"],
-      ["variant", "Enum Suggestion", "Replace", 1, "Suggestion", "Enum Suggestion", "Suggestion", 1, "Suggestion"]
+      ["variant", "Enum Suggestion", "Replace", 1, "Suggestion", "Enum Suggestion", "Suggestion", 1, "Suggestion"],
+      ["parameter", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "source_text", 1, "render_snippet", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "render_snippet", 1, "Text"],
+      ["parameter", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "start", 1, "render_snippet", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "render_snippet", 1, "usize"],
+      ["parameter", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "end", 1, "render_snippet", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "render_snippet", 1, "usize"],
+      ["parameter", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "highlight_begin", 1, "render_snippet", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "render_snippet", 1, "usize"],
+      ["parameter", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "to", 1, "render_snippet", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "render_snippet", 1, "usize"],
+      ["parameter", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "output", 1, "render_snippet", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "render_snippet", 1, "&mut Buffer"],
+      ["return", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "render_snippet", 1, "render_snippet", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "render_snippet", 1, "DisplayedSnippet"],
+      ["signature", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "core", 1, "slice_mut", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "slice_mut", 1, "fn(&mut Buffer) -> SliceMut"],
+      ["call", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "core", 1, "core.mem.slice_mut", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "core", 1, "SliceMut"],
+      ["call", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "write_displayed_bytes", 1, "write_displayed_bytes", "fn write_displayed_bytes( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: SliceMut, ) -> DisplayColumns", "write_displayed_bytes", 1, "DisplayColumns"],
+      ["signature", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "write_displayed_bytes", 1, "write_displayed_bytes", "fn write_displayed_bytes( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: SliceMut, ) -> DisplayColumns", "write_displayed_bytes", 1, "fn(Text, usize, usize, usize, usize, SliceMut) -> DisplayColumns"],
+      ["local", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "columns", 1, "render_snippet", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "render_snippet", 1, "DisplayColumns"],
+      ["signature", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "core", 4, "slice", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "slice", 1, "fn(&Buffer) -> Slice"],
+      ["call", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "core", 4, "core.mem.slice", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "core", 4, "Slice"],
+      ["call", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "core", 3, "core.mem.subslice", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "core", 3, "Slice"],
+      ["call", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "core", 2, "core.text.validate", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "core", 2, "Result<Text, TextError>"],
+      ["local", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "text", 1, "render_snippet", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "render_snippet", 1, "Text"],
+      ["call", "fn render_snippet<'a>( source_text: Text, start: usize, end: usize, highlight_begin: usize, to: usize, output: &'a mut Buffer, ) -> DisplayedSnippet<'a>", "DisplayedSnippet", 2, "DisplayedSnippet", "Struct DisplayedSnippet", "DisplayedSnippet", 1, "DisplayedSnippet"],
+      ["parameter", "fn allocation_error(_: AllocError) -> RenderError", "_", 1, "allocation_error", "fn allocation_error(_: AllocError) -> RenderError", "allocation_error", 1, "AllocError"],
+      ["return", "fn allocation_error(_: AllocError) -> RenderError", "allocation_error", 1, "allocation_error", "fn allocation_error(_: AllocError) -> RenderError", "allocation_error", 1, "RenderError"],
+      ["call", "fn allocation_error(_: AllocError) -> RenderError", "RenderError", 2, "Buffer", "Enum RenderError", "Buffer", 1, "RenderError"]
     ]
   },
   "diagnostic/width.zeo": {
@@ -780,7 +893,10 @@
       ["local", "Constant TOKEN_RECORD_CAPACITY", "TOKEN_RECORD_CAPACITY", 1, "TOKEN_RECORD_CAPACITY", "Constant TOKEN_RECORD_CAPACITY", "TOKEN_RECORD_CAPACITY", 1, "usize"],
       ["variant", "Enum LexOutputError", "Buffer", 1, "LexOutputError", "Enum LexOutputError", "LexOutputError", 1, "LexOutputError"],
       ["variant", "Enum LexOutputError", "Output", 1, "LexOutputError", "Enum LexOutputError", "LexOutputError", 1, "LexOutputError"],
-      ["variant", "Enum LexOutputError", "Span", 1, "LexOutputError", "Enum LexOutputError", "LexOutputError", 1, "LexOutputError"]
+      ["variant", "Enum LexOutputError", "Span", 1, "LexOutputError", "Enum LexOutputError", "LexOutputError", 1, "LexOutputError"],
+      ["parameter", "fn lex_allocation_error(_: AllocError) -> LexOutputError", "_", 1, "lex_allocation_error", "fn lex_allocation_error(_: AllocError) -> LexOutputError", "lex_allocation_error", 1, "AllocError"],
+      ["return", "fn lex_allocation_error(_: AllocError) -> LexOutputError", "lex_allocation_error", 1, "lex_allocation_error", "fn lex_allocation_error(_: AllocError) -> LexOutputError", "lex_allocation_error", 1, "LexOutputError"],
+      ["call", "fn lex_allocation_error(_: AllocError) -> LexOutputError", "LexOutputError", 2, "Buffer", "Enum LexOutputError", "Buffer", 1, "LexOutputError"]
     ]
   },
   "driver/main.zeo": {
@@ -814,7 +930,10 @@
     "witnesses": [
       ["variant", "Enum ResolveOption", "Cache", 1, "ResolveOption", "Enum ResolveOption", "ResolveOption", 1, "ResolveOption"],
       ["variant", "Enum ResolveOption", "Mode", 1, "ResolveOption", "Enum ResolveOption", "ResolveOption", 1, "ResolveOption"],
-      ["variant", "Enum ResolveOption", "Target", 1, "ResolveOption", "Enum ResolveOption", "ResolveOption", 1, "ResolveOption"]
+      ["variant", "Enum ResolveOption", "Target", 1, "ResolveOption", "Enum ResolveOption", "ResolveOption", 1, "ResolveOption"],
+      ["variant", "Enum PackageCommand", "Resolve", 1, "PackageCommand", "Enum PackageCommand", "PackageCommand", 1, "PackageCommand"],
+      ["variant", "Enum PackageCommand", "Check", 1, "PackageCommand", "Enum PackageCommand", "PackageCommand", 1, "PackageCommand"],
+      ["variant", "Enum PackageCommand", "Inventory", 1, "PackageCommand", "Enum PackageCommand", "PackageCommand", 1, "PackageCommand"]
     ]
   },
   "lexer/literal.zeo": {
@@ -1184,7 +1303,14 @@
       ["variant", "Enum Kind", "View", 1, "Kind", "Enum Kind", "Kind", 1, "Kind"],
       ["variant", "Enum Kind", "Void", 1, "Kind", "Enum Kind", "Kind", 1, "Kind"],
       ["variant", "Enum Kind", "Where", 1, "Kind", "Enum Kind", "Kind", 1, "Kind"],
-      ["variant", "Enum Kind", "While", 1, "Kind", "Enum Kind", "Kind", 1, "Kind"]
+      ["variant", "Enum Kind", "While", 1, "Kind", "Enum Kind", "Kind", 1, "Kind"],
+      ["field", "Struct FileRegion", "module", 1, "FileRegion", "Struct FileRegion", "FileRegion", 1, "usize"],
+      ["field", "Struct FileRegion", "first_node", 1, "FileRegion", "Struct FileRegion", "FileRegion", 1, "usize"],
+      ["field", "Struct FileRegion", "after_node", 1, "FileRegion", "Struct FileRegion", "FileRegion", 1, "usize"],
+      ["field", "Struct FileRegion", "byte_start", 1, "FileRegion", "Struct FileRegion", "FileRegion", 1, "usize"],
+      ["field", "Struct FileRegion", "byte_end", 1, "FileRegion", "Struct FileRegion", "FileRegion", 1, "usize"],
+      ["field", "Struct Selection", "tests", 1, "Selection", "Struct Selection", "Selection", 1, "bool"],
+      ["field", "Struct Selection", "laws", 1, "Selection", "Struct Selection", "Selection", 1, "bool"]
     ]
   },
   "parser/types.zeo": {
@@ -1493,8 +1619,14 @@
   "resolver/resolve.zeo": {
     "declarations": [],
     "witnesses": [
+      ["field", "Struct ResolvedBinding", "file_private", 1, "ResolvedBinding", "Struct ResolvedBinding", "ResolvedBinding", 1, "bool"],
+      ["field", "Struct ResolvedBinding", "visible", 1, "ResolvedBinding", "Struct ResolvedBinding", "ResolvedBinding", 1, "bool"],
       ["variant", "Enum LockPolicy", "IfPresent", 1, "LockPolicy", "Enum LockPolicy", "LockPolicy", 1, "LockPolicy"],
-      ["variant", "Enum LockPolicy", "Required", 1, "LockPolicy", "Enum LockPolicy", "LockPolicy", 1, "LockPolicy"]
+      ["variant", "Enum LockPolicy", "Required", 1, "LockPolicy", "Enum LockPolicy", "LockPolicy", 1, "LockPolicy"],
+      ["field", "Struct SyntaxId", "file", 1, "SyntaxId", "Struct SyntaxId", "SyntaxId", 1, "usize"],
+      ["field", "Struct SyntaxId", "node", 1, "SyntaxId", "Struct SyntaxId", "SyntaxId", 1, "usize"],
+      ["field", "Struct ResolvedBinding", "occurrence", 1, "ResolvedBinding", "Struct ResolvedBinding", "ResolvedBinding", 1, "SyntaxId"],
+      ["field", "Struct ResolvedBinding", "declaration", 1, "ResolvedBinding", "Struct ResolvedBinding", "ResolvedBinding", 1, "SyntaxId"]
     ]
   },
   "resolver/storage.zeo": {
@@ -1521,6 +1653,7 @@
       ["call", "fn write_field(field: Text) -> Result<void, Error>", "print_field", 1, "print_field", "fn print_field(text: Text) -> Result<void, Error>", "print_field", 1, "Result<void, Error>"],
       ["call", "fn write_field(field: Text) -> Result<void, Error>", "print_field", 2, "print_field", "fn print_field(text: Text) -> Result<void, Error>", "print_field", 1, "Result<void, Error>"],
       ["call", "fn write_field(field: Text) -> Result<void, Error>", "print_field", 3, "print_field", "fn print_field(text: Text) -> Result<void, Error>", "print_field", 1, "Result<void, Error>"],
+      ["field", "Enum Error", "usize", 1, "HiddenDeclaration", "Enum Error", "HiddenDeclaration", 1, "usize"],
       ["field", "Struct TextId", "len", 1, "TextId", "Struct TextId", "TextId", 1, "usize"],
       ["field", "Struct TextId", "start", 1, "TextId", "Struct TextId", "TextId", 1, "usize"],
       ["local", "fn separator(text: Text, byte: u8) -> usize", "input", 1, "separator", "fn separator(text: Text, byte: u8) -> usize", "separator", 1, "Slice"],
@@ -1558,6 +1691,7 @@
       ["signature", "fn write_field(field: Text) -> Result<void, Error>", "print_field", 3, "print_field", "fn print_field(text: Text) -> Result<void, Error>", "print_field", 1, "fn(Text) -> Result<void, Error>"],
       ["variant", "Enum Error", "Conflict", 1, "Error", "Enum Error", "Error", 1, "Error"],
       ["variant", "Enum Error", "DuplicateTest", 1, "Error", "Enum Error", "Error", 1, "Error"],
+      ["variant", "Enum Error", "HiddenDeclaration", 1, "Error", "Enum Error", "Error", 1, "Error"],
       ["variant", "Enum Error", "ImportAlias", 1, "Error", "Enum Error", "Error", 1, "Error"],
       ["variant", "Enum Error", "Integrity", 1, "Error", "Enum Error", "Error", 1, "Error"],
       ["variant", "Enum Error", "LawSource", 1, "Error", "Enum Error", "Error", 1, "Error"],
@@ -1585,7 +1719,10 @@
       ["variant", "Enum Error", "Target", 1, "Error", "Enum Error", "Error", 1, "Error"],
       ["variant", "Enum Mode", "Build", 1, "Mode", "Enum Mode", "Mode", 1, "Mode"],
       ["variant", "Enum Mode", "Law", 1, "Mode", "Enum Mode", "Mode", 1, "Mode"],
-      ["variant", "Enum Mode", "Test", 1, "Mode", "Enum Mode", "Mode", 1, "Mode"]
+      ["variant", "Enum Mode", "Test", 1, "Mode", "Enum Mode", "Mode", 1, "Mode"],
+      ["parameter", "fn storage(_: AllocError) -> Error", "_", 1, "storage", "fn storage(_: AllocError) -> Error", "storage", 1, "AllocError"],
+      ["return", "fn storage(_: AllocError) -> Error", "storage", 1, "storage", "fn storage(_: AllocError) -> Error", "storage", 1, "Error"],
+      ["call", "fn storage(_: AllocError) -> Error", "Error", 2, "Storage", "Enum Error", "Storage", 1, "Error"]
     ]
   },
   "source/source.zeo": {
@@ -1654,7 +1791,32 @@
       ["variant", "Enum LoadError", "ReadFailed", 1, "LoadError", "Enum LoadError", "LoadError", 1, "LoadError"],
       ["variant", "Enum LoadError", "TooLarge", 1, "LoadError", "Enum LoadError", "LoadError", 1, "LoadError"],
       ["variant", "Enum SpanError", "InsideScalar", 1, "SpanError", "Enum SpanError", "SpanError", 1, "SpanError"],
-      ["variant", "Enum SpanError", "OutOfRange", 1, "SpanError", "Enum SpanError", "SpanError", 1, "SpanError"]
+      ["variant", "Enum SpanError", "OutOfRange", 1, "SpanError", "Enum SpanError", "SpanError", 1, "SpanError"],
+      ["field", "Struct SourceBuffer", "bytes", 1, "SourceBuffer", "Struct SourceBuffer", "SourceBuffer", 1, "Buffer"],
+      ["field", "Struct SourceBuffer", "length", 1, "SourceBuffer", "Struct SourceBuffer", "SourceBuffer", 1, "usize"],
+      ["parameter", "fn source_buffer<'a>(bytes: Buffer<'a>, length: usize) -> SourceBuffer<'a>", "bytes", 1, "source_buffer", "fn source_buffer<'a>(bytes: Buffer<'a>, length: usize) -> SourceBuffer<'a>", "source_buffer", 1, "Buffer"],
+      ["parameter", "fn source_buffer<'a>(bytes: Buffer<'a>, length: usize) -> SourceBuffer<'a>", "length", 1, "source_buffer", "fn source_buffer<'a>(bytes: Buffer<'a>, length: usize) -> SourceBuffer<'a>", "source_buffer", 1, "usize"],
+      ["return", "fn source_buffer<'a>(bytes: Buffer<'a>, length: usize) -> SourceBuffer<'a>", "source_buffer", 1, "source_buffer", "fn source_buffer<'a>(bytes: Buffer<'a>, length: usize) -> SourceBuffer<'a>", "source_buffer", 1, "SourceBuffer"],
+      ["call", "fn source_buffer<'a>(bytes: Buffer<'a>, length: usize) -> SourceBuffer<'a>", "SourceBuffer", 2, "SourceBuffer", "Struct SourceBuffer", "SourceBuffer", 1, "SourceBuffer"],
+      ["parameter", "pub fn release(buffer: SourceBuffer) -> void", "buffer", 1, "release", "pub fn release(buffer: SourceBuffer) -> void", "release", 1, "SourceBuffer"],
+      ["return", "pub fn release(buffer: SourceBuffer) -> void", "release", 1, "release", "pub fn release(buffer: SourceBuffer) -> void", "release", 1, "void"],
+      ["call", "pub fn release(buffer: SourceBuffer) -> void", "core", 1, "core.mem.release", "pub fn release(buffer: SourceBuffer) -> void", "core", 1, "void"],
+      ["parameter", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "buffer", 1, "view", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "view", 1, "&SourceBuffer"],
+      ["parameter", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "id", 1, "view", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "view", 1, "SourceId"],
+      ["return", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "view", 1, "view", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "view", 1, "Result<View, LoadError>"],
+      ["signature", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "core", 2, "slice", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "slice", 1, "fn(&Buffer) -> Slice"],
+      ["call", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "core", 2, "core.mem.slice", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "core", 2, "Slice"],
+      ["call", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "core", 1, "core.mem.subslice", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "core", 1, "Slice"],
+      ["local", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "bytes", 1, "view", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "view", 1, "Slice"],
+      ["call", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "core", 3, "core.text.validate", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "core", 3, "Result<Text, TextError>"],
+      ["call", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "LoadError", 2, "InvalidUtf8", "Enum LoadError", "InvalidUtf8", 1, "LoadError"],
+      ["call", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "Result", 4, "Result.Err", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "Result", 4, "Result<View, LoadError>"],
+      ["local", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "text", 1, "view", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "view", 1, "Text"],
+      ["call", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "from_text", 1, "from_text", "pub fn from_text<'a>(id: SourceId<'a>, text: Text<'a>) -> View<'a>", "from_text", 1, "View"],
+      ["signature", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "from_text", 1, "from_text", "pub fn from_text<'a>(id: SourceId<'a>, text: Text<'a>) -> View<'a>", "from_text", 1, "fn(SourceId, Text) -> View"],
+      ["call", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "Result", 5, "Result.Ok", "pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError>", "Result", 5, "Result<View, LoadError>"],
+      ["parameter", "impl Span", "self", 1, "input", "impl Span", "input", 1, "Span"],
+      ["return", "impl Span", "input", 1, "input", "impl Span", "input", 1, "View"]
     ]
   },
   "source/windows_path.zeo": {

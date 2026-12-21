@@ -13,7 +13,7 @@ fn discover_units(
     depth: usize,
     visited: &mut vectors.Vec<TextId>,
     state: &mut Modules,
-    pool: &mut strings.StringBuilder,
+    pool: &mut TextPool,
 ) -> Result<void, Error> {
     if depth == GRAPH_DEPTH_LIMIT {
         return Result.Err(Error.ModuleDepth);
@@ -93,7 +93,7 @@ fn discover_directories(
     scratch: &mut Buffer,
     joined: &mut strings.StringBuilder,
     names: &mut vectors.Vec<TextId>,
-    pool: &mut strings.StringBuilder,
+    pool: &mut TextPool,
 ) -> Result<void, Error> {
     var directory = try file.open_directory(path).map_err(read_error);
     defer file.close_directory(move directory);
@@ -161,7 +161,7 @@ fn has_tests(state: &Modules, targets: &vectors.Vec<Target>) -> bool {
 
 fn write_tests(
     graph: &Packages,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
     state: &Modules,
     targets: &vectors.Vec<Target>,
 ) -> Result<void, Error> {

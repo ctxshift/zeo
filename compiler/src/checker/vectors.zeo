@@ -1,0 +1,191 @@
+use parser;
+
+derive(Eq) enum VectorOperation {
+    Heap,
+    End,
+    Len,
+    Grow,
+    Push,
+    Pop,
+    Clear,
+    Get,
+    GetMut,
+}
+
+fn storage_call(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const path = node_text(s, tree, head);
+    const operation = if same(path, "core.storage.heap") {
+        VectorOperation.Heap
+    } else if same(path, "core.storage.end") {
+        VectorOperation.End
+    } else if same(path, "core.storage.len") || same(path, "core.storage.capacity") {
+        VectorOperation.Len
+    } else if same(path, "core.storage.grow") {
+        VectorOperation.Grow
+    } else if same(path, "core.storage.push") {
+        VectorOperation.Push
+    } else if same(path, "core.storage.pop") {
+        VectorOperation.Pop
+    } else if same(path, "core.storage.clear") {
+        VectorOperation.Clear
+    } else if same(path, "core.storage.get") {
+        VectorOperation.Get
+    } else if same(path, "core.storage.get_mut") {
+        VectorOperation.GetMut
+    } else {
+        return Result.Ok(END);
+    };
+    if !has_import(s, tree, head, "core") {
+        return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
+    }
+    const first = next_child(s, tree, node, first_child(s, tree, node));
+    const second = next_child(s, tree, node, first);
+    const actual = child_count(s, tree, node, first);
+    if operation == VectorOperation.Heap {
+        return storage_heap(s, tree, cx, node, head, first, actual, expected, state);
+    }
+    const arity: usize = match operation {
+        VectorOperation.Grow => 2,
+        VectorOperation.Push => 2,
+        VectorOperation.Get => 2,
+        VectorOperation.GetMut => 2,
+        _ => 1,
+    };
+    if actual != arity {
+        return Result.Err(at_node(s, tree, head, ProblemKind.Call));
+    }
+    const vector = try expression(s, tree, cx, first, END, state);
+    const mutable = operation == VectorOperation.Grow || operation == VectorOperation.Push || operation == VectorOperation.Pop || operation == VectorOperation.Clear || operation == VectorOperation.GetMut;
+    const storage = match state.shape(vector) {
+        Shape.Reference(exclusive, target) => {
+            if operation == VectorOperation.End || (mutable && !exclusive) {
+                return Result.Err(at_node(s, tree, first, ProblemKind.Call));
+            }
+            target
+        },
+        _ => {
+            if operation != VectorOperation.End {
+                return Result.Err(at_node(s, tree, first, ProblemKind.Call));
+            }
+            vector
+        },
+    };
+    const item = vector_element(&*state, storage);
+    if item == END {
+        return Result.Err(at_node(s, tree, first, ProblemKind.Call));
+    }
+    const word = try state.intern(Shape.Word(false));
+    const parameter = if arity == 1 {
+        END
+    } else if operation == VectorOperation.Push {
+        item
+    } else {
+        word
+    };
+    if parameter != END {
+        try expression(s, tree, cx, second, parameter, state);
+    }
+    const ty = match operation {
+        VectorOperation.Heap => return Result.Err(at_node(s, tree, head, ProblemKind.Call)),
+        VectorOperation.End => VOID,
+        VectorOperation.Len => word,
+        VectorOperation.Grow => {
+            const error = try state.intern(Shape.AllocError);
+            try state.intern(Shape.Result(VOID, error))
+        },
+        VectorOperation.Push => try state.intern(Shape.Result(VOID, item)),
+        VectorOperation.Pop => try state.intern(Shape.Optional(item)),
+        VectorOperation.Clear => {
+            if try derive_payload_owns(s, tree, tree.len() - 1, item, state) || try flow_property(s, tree, item, FlowProperty.Pending, 0, state) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.Unsupported));
+            }
+            VOID
+        },
+        VectorOperation.Get => try state.intern(Shape.Reference(false, item)),
+        VectorOperation.GetMut => try state.intern(Shape.Reference(true, item)),
+    };
+    const tail = if parameter == END {
+        END
+    } else {
+        try state.intern(Shape.Pair(parameter, END))
+    };
+    const params = try state.intern(Shape.Pair(vector, tail));
+    const signature = try state.intern(Shape.Function(params, ty));
+    try state.row(RowKind.Call, node, head, ty);
+    try state.row(RowKind.Signature, node, head, signature);
+    return Result.Ok(ty);
+}
+
+fn vector_element(state: &State, ty: usize) -> usize {
+    return match state.shape(ty) {
+        Shape.MemoryOwner(kind) => match kind {
+            MemoryOwner.VectorStorage(element) => element,
+            _ => END,
+        },
+        _ => END,
+    };
+}
+
+fn storage_heap(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    count: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const element = if count == 3 {
+        try named_type(s, tree, cx.owner, first, node_text(s, tree, first), state)
+    } else if count == 2 {
+        match state.shape(expected) {
+            Shape.Result(storage, _) => vector_element(&*state, storage),
+            _ => END,
+        }
+    } else {
+        return Result.Err(at_node(s, tree, head, ProblemKind.Call));
+    };
+    if element == END {
+        return Result.Err(at_node(s, tree, head, ProblemKind.Unsupported));
+    }
+    try validate_owner_element(s, tree, head, element, state);
+    const allocator = if count == 3 {
+        next_child(s, tree, node, first)
+    } else {
+        first
+    };
+    const capacity = next_child(s, tree, node, allocator);
+    const heap = try state.intern(Shape.MemoryOwner(MemoryOwner.HeapAllocator));
+    const heap_reference = try state.intern(Shape.Reference(false, heap));
+    try expression(s, tree, cx, allocator, heap_reference, state);
+    const word = try state.intern(Shape.Word(false));
+    try expression(s, tree, cx, capacity, word, state);
+    const storage = try state.intern(Shape.MemoryOwner(MemoryOwner.VectorStorage(element)));
+    const error = try state.intern(Shape.AllocError);
+    const ty = try state.intern(Shape.Result(storage, error));
+    try state.row(RowKind.Call, node, head, ty);
+    return Result.Ok(ty);
+}
+
+fn validate_owner_element(
+    s: Text,
+    tree: &parser.Tree,
+    site: usize,
+    element: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    if try flow_property(s, tree, element, FlowProperty.Borrow, 0, state) || try flow_property(s, tree, element, FlowProperty.Pending, 0, state) {
+        return Result.Err(at_node(s, tree, site, ProblemKind.OwnerElement));
+    }
+    return require_storable(s, tree, site, &*state, element);
+}

@@ -1,6 +1,7 @@
 use core;
 use core.string_builder as strings;
 use core.vector as vectors;
+use parser;
 use source;
 
 pub struct Request<'a> {
@@ -14,6 +15,132 @@ pub struct Request<'a> {
 pub derive(Eq) enum LockPolicy { IfPresent, Required }
 
 pub fn resolve(request: Request, heap: &HeapAllocator) -> Result<void, Error> {
+    const program = try resolve_with_visibility(request, false, heap);
+    defer release_program(move program);
+    for index in 0..vectors.len::<Target>(&program.selected) {
+        try write_target(&program.pool, *vectors.get::<Target>(&program.selected, index));
+    }
+    if request.mode == Mode.Test {
+        try write_tests(&program.graph, &program.pool, &program.modules, &program.selected);
+    }
+    return write_resolution(&program.graph, &program.modules, &program.pool, heap);
+}
+
+pub resource struct Program<'a> {
+    private pool: TextPool,
+    private graph: Packages,
+    private modules: Modules,
+    private selected: vectors.Vec<Target>,
+    private build_only: bool,
+}
+
+pub struct SourceFile<'a> {
+    pub package_id: Text<'a>,
+    pub module: usize,
+    pub module_name: Text<'a>,
+    pub name: Text<'a>,
+    pub logical_path: Text<'a>,
+    pub text: Text<'a>,
+    private discovery: Discovery,
+}
+
+impl SourceFile {
+    pub fn selects(self: Self, kind: parser.Kind) -> bool {
+        return selected_declaration(self.discovery, kind);
+    }
+}
+
+pub struct SyntaxId {
+    pub file: usize,
+    pub node: usize,
+}
+
+pub struct ResolvedBinding {
+    pub occurrence: SyntaxId,
+    pub declaration: SyntaxId,
+    pub visible: bool,
+    pub file_private: bool,
+}
+
+impl Program {
+    pub fn source_count(self: &Self) -> usize {
+        return vectors.len::<Source>(&(*self).modules.files);
+    }
+
+    pub fn source_file<'a>(self: &'a Self, index: usize) -> SourceFile<'a> {
+        const file = *vectors.get::<Source>(&(*self).modules.files, index);
+        const module = *vectors.get::<Module>(&(*self).modules.modules, file.module);
+        const package = *vectors.get::<Package>(&(*self).graph.entries, module.package);
+        return SourceFile {
+            package_id: get(&(*self).pool, package.id),
+            module: file.module,
+            module_name: get(&(*self).pool, module.name),
+            name: get(&(*self).pool, file.name),
+            logical_path: get(&(*self).pool, file.logical_path),
+            text: get(&(*self).modules.texts, file.text),
+            discovery: file.discovery,
+        };
+    }
+
+    pub fn closed_entry(self: &Self) -> Option<usize> {
+        if !(*self).build_only || vectors.len::<Target>(&(*self).selected) != 1 {
+            return Option.None();
+        }
+        return self.entry_module();
+    }
+
+    pub fn entry_module(self: &Self) -> Option<usize> {
+        for target_index in 0..vectors.len::<Target>(&(*self).selected) {
+            const target = *vectors.get::<Target>(&(*self).selected, target_index);
+            if !same(get(&(*self).pool, target.kind), "executable") {
+                continue;
+            }
+            for index in 0..vectors.len::<Module>(&(*self).modules.modules) {
+                const module = *vectors.get::<Module>(&(*self).modules.modules, index);
+                if module.package == 0 && at_target_root(
+                    &(*self).pool,
+                    target,
+                    get(&(*self).pool, module.name),
+                    get(&(*self).pool, module.physical),
+                ) {
+                    return Option.Some(index);
+                }
+            }
+        }
+        return Option.None();
+    }
+
+    pub fn binding_count(self: &Self) -> usize {
+        return vectors.len::<Binding>(&(*self).modules.bindings);
+    }
+
+    pub fn binding(self: &Self, index: usize) -> ResolvedBinding {
+        const binding = *vectors.get::<Binding>(&(*self).modules.bindings, index);
+        return ResolvedBinding {
+            occurrence: SyntaxId { file: binding.reference.file, node: binding.reference.node },
+            declaration: SyntaxId { file: binding.declaration.file, node: binding.declaration.node },
+            visible: binding.visible,
+            file_private: binding.declaration.visibility == Visibility.File,
+        };
+    }
+}
+
+pub fn release_program(program: Program) -> void {
+    release_modules(move program.modules);
+    vectors.release::<Target>(move program.selected);
+    release_packages(move program.graph);
+    release_text_pool(move program.pool);
+}
+
+pub fn resolve_program<'a>(request: Request, heap: &'a HeapAllocator) -> Result<Program<'a>, Error> {
+    return resolve_with_visibility(request, true, heap);
+}
+
+fn resolve_with_visibility<'a>(
+    request: Request,
+    retain_hidden: bool,
+    heap: &'a HeapAllocator,
+) -> Result<Program<'a>, Error> {
     var scratch = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move scratch);
     var normalized = try strings.heap(heap, 0).map_err(storage);
@@ -53,33 +180,34 @@ pub fn resolve(request: Request, heap: &HeapAllocator) -> Result<void, Error> {
             if length(view.text()) == 0 {
                 return Result.Err(Error.Lock);
             }
-            return resolve_graph(request, workspace, cache, view.text(), heap);
+            return resolve_graph(request, workspace, cache, view.text(), retain_hidden, heap);
         },
         Result.Err(problem) => match problem {
             source.LoadError.Missing => {
                 if request.lock == LockPolicy.Required {
                     return Result.Err(Error.Lock);
                 }
-                return resolve_graph(request, workspace, cache, "", heap);
+                return resolve_graph(request, workspace, cache, "", retain_hidden, heap);
             },
             _ => return Result.Err(Error.Lock),
         },
     }
 }
 
-fn resolve_graph(
+fn resolve_graph<'a>(
     request: Request,
     workspace: Text,
     cache: Text,
     input: Text,
-    heap: &HeapAllocator,
-) -> Result<void, Error> {
+    retain_hidden: bool,
+    heap: &'a HeapAllocator,
+) -> Result<Program<'a>, Error> {
     var fields = try vectors.heap::<Field>(heap, 0).map_err(storage);
     defer vectors.release::<Field>(move fields);
-    var pool = try strings.heap(heap, 0).map_err(storage);
-    defer strings.release(move pool);
+    var pool = try text_pool(heap);
+    errdefer release_text_pool(move pool);
     var graph = try packages(heap);
-    defer release_packages(move graph);
+    errdefer release_packages(move graph);
     var root = "";
     var entry: usize = 0;
     if length(input) != 0 {
@@ -108,5 +236,16 @@ fn resolve_graph(
             return Result.Err(Error.Lock);
         }
     }
-    return resolve_targets(request, &graph, &mut pool, heap);
+    var state = try modules(heap);
+    errdefer release_modules(move state);
+    var selected = try vectors.heap::<Target>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Target>(move selected);
+    try resolve_targets(request, retain_hidden, &graph, &mut pool, heap, &mut state, &mut selected);
+    return Result.Ok(Program {
+        pool: move pool,
+        graph: move graph,
+        modules: move state,
+        selected: move selected,
+        build_only: request.mode == Mode.Build,
+    });
 }

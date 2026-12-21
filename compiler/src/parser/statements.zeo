@@ -223,6 +223,8 @@ impl Parser {
         }
         const end = (*self).end;
         try self.add(Node {
+            binding: 0,
+            next_declaration: Option.None(),
             kind: Kind.If,
             span: lexer.Span { start: start.start, end },
             first: start.first,

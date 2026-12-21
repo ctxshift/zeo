@@ -28,7 +28,29 @@ pub fn check(
     limits: Limits,
     inputs: ComptimeInputs,
 ) -> Result<bool, Problem> {
-    var state = try state(heap, target, limits, move inputs);
+    return check_input(
+        CheckInput { view: input, program: Option.None() },
+        tree,
+        heap,
+        mode,
+        format,
+        target,
+        limits,
+        move inputs,
+    );
+}
+
+fn check_input(
+    input: CheckInput,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    mode: Mode,
+    format: diagnostic.Format,
+    target: Target,
+    limits: Limits,
+    inputs: ComptimeInputs,
+) -> Result<bool, Problem> {
+    var state = try state(heap, input.program, target, limits, move inputs);
     defer release(move state);
     var buffer = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move buffer);
@@ -36,9 +58,22 @@ pub fn check(
     defer strings.release(move message);
     var batch = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move batch);
-    var failures: usize = 0;
-    var first_unsupported: Option<Problem> = Option.None();
+    var failures = try report_hidden_bindings(input, tree, heap, format, &state, &mut message, &mut batch);
+    if failures != 0 {
+        try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+        return Result.Ok(false);
+    }
     const s = input.text();
+    const package_inventory = tree.file_count() != 0 && mode == Mode.Inventory;
+    const entry = match input.program {
+        Option.Some(program) => program.closed_entry(),
+        Option.None => Option.None(),
+    };
+    const closed = match entry {
+        Option.Some(_) => true,
+        Option.None => false,
+    };
+    state.record_evidence = package_inventory || closed;
     const root = tree.len() - 1;
     match constant_problem(s, tree, root, &mut state) {
         Option.Some(issue) => {
@@ -138,53 +173,118 @@ pub fn check(
     failures = try report_expansion_bodies(input, tree, heap, mode, format, &mut state, &mut message, &mut batch);
     restore::<Row>(&mut state.rows, rows);
     restore::<Row>(&mut state.evaluation_jobs, 0);
-    if failures != 0 {
+    if failures != 0 && !package_inventory {
         try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
         return Result.Ok(false);
     }
+    var first_unsupported: Option<Problem> = if closed {
+        Option.None()
+    } else {
+        state.unsupported_instance
+    };
+    const expansion_failed = failures != 0;
     var node = first_child(s, tree, root);
-    while node != root && failures < MAX_CHECK_DIAGNOSTICS {
+    while node != root && (failures < MAX_CHECK_DIAGNOSTICS || package_inventory) {
         if shadowed_aggregate(s, tree, node) {
             if mode == Mode.Types || mode == Mode.Inventory {
-                try disposition(s, tree, node, "shadowed", &mut buffer);
+                try disposition(input, tree, node, "shadowed", &mut buffer);
             }
             node = next_child(s, tree, root, node);
             continue;
         }
         const scope = vectors.len::<Row>(&state.rows);
         const jobs = vectors.len::<Row>(&state.evaluation_jobs);
-        match declaration(s, tree, node, &mut state) {
+        const kind = node_kind(s, tree, node);
+        const checked = if state.record_evidence && kind == parser.Kind.Implementation {
+            package_methods(input, tree, node, package_inventory, &mut state, &mut buffer)
+        } else {
+            declaration(s, tree, node, &mut state)
+        };
+        match checked {
             Result.Ok => {
+                if state.record_evidence && kind == parser.Kind.Function && !has_type_parameters(s, tree, node) {
+                    try retain_instance(node, END, Option.None(), &mut state);
+                    try retain_calls(node, END, scope, &mut state);
+                    if package_inventory && c_import(s, tree, node) {
+                        try inventory_site(input, tree, node, "c-import", &mut buffer);
+                        try add(&mut buffer, "\tC\t");
+                        try add(&mut buffer, node_text(s, tree, name_node(s, tree, node)));
+                        try add(&mut buffer, "\n");
+                    }
+                }
+                if package_inventory && kind == parser.Kind.Interface {
+                    var member = first_child(s, tree, node);
+                    while member != node {
+                        if node_kind(s, tree, member) == parser.Kind.Function {
+                            try inventory_site(input, tree, member, "method", &mut buffer);
+                            try add(&mut buffer, "\tsignature\n");
+                        }
+                        member = next_child(s, tree, node, member);
+                    }
+                }
                 if mode == Mode.Types || mode == Mode.Inventory {
                     const status = if node_kind(s, tree, node) == parser.Kind.Import {
                         "discovered"
                     } else {
                         "checked"
                     };
-                    try disposition(s, tree, node, status, &mut buffer);
+                    try disposition(input, tree, node, status, &mut buffer);
                 }
             },
             Result.Err(problem) => {
                 restore::<Row>(&mut state.rows, scope);
                 restore::<Row>(&mut state.evaluation_jobs, jobs);
+                if state.record_evidence && kind == parser.Kind.Function && !has_type_parameters(s, tree, node) {
+                    try retain_instance(node, END, Option.Some(problem), &mut state);
+                }
+                if package_inventory {
+                    try inventory_problem(input, tree, node, problem, &mut buffer);
+                }
                 if !unsupported(problem.kind) {
-                    try report_issue(input, tree, heap, format, &state, problem, &mut message, &mut batch, failures);
-                    failures = failures + 1;
-                    if problem.kind == ProblemKind.Recursive || problem.kind == ProblemKind.DuplicateType || problem.kind == ProblemKind.AggregateStorage {
+                    if package_inventory {
+                        try disposition(input, tree, node, "rejected", &mut buffer);
+                    }
+                    if !expansion_failed && failures < MAX_CHECK_DIAGNOSTICS {
+                        try report_issue(input, tree, heap, format, &state, problem, &mut message, &mut batch, failures);
+                        failures = failures + 1;
+                    }
+                    if !package_inventory && (problem.kind == ProblemKind.Recursive || problem.kind == ProblemKind.DuplicateType || problem.kind == ProblemKind.AggregateStorage) {
                         break;
                     }
-                } else if mode == Mode.Inventory {
-                    try disposition(s, tree, node, "unsupported", &mut buffer);
                 } else {
-                    match first_unsupported {
-                        Option.None => first_unsupported = Option.Some(problem),
-                        Option.Some(_) => {
-                        },
+                    if mode == Mode.Inventory {
+                        try disposition(input, tree, node, "unsupported", &mut buffer);
+                    }
+                    if (!closed || kind != parser.Kind.Function) && (mode != Mode.Inventory || package_inventory) {
+                        first_unsupported = match first_unsupported {
+                            Option.None => Option.Some(problem),
+                            Option.Some(previous) => Option.Some(previous),
+                        };
                     }
                 }
             },
         }
         node = next_child(s, tree, root, node);
+    }
+    if failures == 0 && closed {
+        match first_unsupported {
+            Option.None => {
+                match entry {
+                    Option.Some(module) => {
+                        const main = package_main(s, tree, module);
+                        first_unsupported = try check_package_closure(input, tree, main, package_inventory, heap, &mut state, &mut buffer);
+                    },
+                    Option.None => {
+                    },
+                }
+            },
+            Option.Some(_) => {
+            },
+        }
+    }
+    if package_inventory {
+        try write_package_evidence(input, tree, &state, &mut buffer);
+        try write(&buffer);
     }
     if failures == 0 {
         match first_unsupported {
@@ -212,6 +312,9 @@ pub fn check(
     if mode == Mode.Folds {
         try write_folds(s, tree, &state, heap, &mut buffer);
     } else if mode != Mode.Check {
+        if package_inventory {
+            return Result.Ok(true);
+        }
         const inventory = match strings.view(&buffer) {
             Result.Ok(text) => text,
             Result.Err(_) => return Result.Err(storage(AllocError.OutOfMemory)),
@@ -232,7 +335,7 @@ pub fn check(
 // concrete bodies. The reporting pass retains their typed receiver sites
 // until all concrete expansions have been visited.
 fn report_expansion_bodies(
-    input: source.View,
+    input: CheckInput,
     tree: &parser.Tree,
     heap: &HeapAllocator,
     mode: Mode,
@@ -283,6 +386,95 @@ fn report_expansion_bodies(
     return Result.Ok(0);
 }
 
+fn report_hidden_bindings(
+    input: CheckInput,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    format: diagnostic.Format,
+    state: &State,
+    message: &mut strings.StringBuilder,
+    batch: &mut strings.StringBuilder,
+) -> Result<usize, Problem> {
+    const program = match input.program {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(0),
+    };
+    const s = input.text();
+    var count: usize = 0;
+    for index in 0..program.binding_count() {
+        const binding = program.binding(index);
+        if binding.visible {
+            continue;
+        }
+        const caller = tree.file_region(binding.occurrence.file);
+        const declared = tree.file_region(binding.declaration.file);
+        const call = caller.first_node + binding.occurrence.node;
+        var head = if node_kind(s, tree, call) == parser.Kind.Call {
+            ungroup(s, tree, first_child(s, tree, call))
+        } else {
+            ungroup(s, tree, call)
+        };
+        if node_kind(s, tree, head) == parser.Kind.Specialize {
+            head = ungroup(s, tree, first_child(s, tree, head));
+        }
+        const qualified = node_kind(s, tree, head) == parser.Kind.Member;
+        const issue = at_node(
+            s,
+            tree,
+            head,
+            if qualified {
+                ProblemKind.HiddenFunction
+            } else {
+                ProblemKind.HiddenLocalFunction
+            },
+        );
+        const declaration = name_node(s, tree, declared.first_node + binding.declaration.node);
+        const label = if !qualified {
+            RelatedLabel.PrivateFunction
+        } else if binding.file_private {
+            RelatedLabel.FilePrivateFunction
+        } else {
+            RelatedLabel.ModuleFunction
+        };
+        try report_issue(
+            input,
+            tree,
+            heap,
+            format,
+            state,
+            related(issue, tree, declaration, label),
+            message,
+            batch,
+            count,
+        );
+        count += 1;
+        if count == MAX_CHECK_DIAGNOSTICS {
+            break;
+        }
+    }
+    return Result.Ok(count);
+}
+
+fn package_main(s: Text, tree: &parser.Tree, module: usize) -> usize {
+    const root = tree.len() - 1;
+    var node = first_child(s, tree, root);
+    while node != root {
+        if node_kind(s, tree, node) == parser.Kind.Function && same(node_text(s, tree, name_node(s, tree, node)), "main") {
+            match tree.file_of_node(node) {
+                Option.Some(file) => {
+                    if tree.file_region(file).module == module {
+                        return node;
+                    }
+                },
+                Option.None => {
+                },
+            }
+        }
+        node = next_child(s, tree, root, node);
+    }
+    return root;
+}
+
 fn entry_problem(
     s: Text,
     tree: &parser.Tree,
@@ -290,9 +482,15 @@ fn entry_problem(
     state: &mut State,
 ) -> Result<Option<Problem>, Problem> {
     const root = tree.len() - 1;
-    const main = named_child(s, tree, root, parser.Kind.Function, "main");
+    const main = match (*state).program {
+        Option.Some(program) => match program.entry_module() {
+            Option.Some(module) => package_main(s, tree, module),
+            Option.None => return Result.Ok(Option.None()),
+        },
+        Option.None => top_named(s, tree, first_child(s, tree, root), parser.Kind.Function, "main"),
+    };
     if main == root || has_type_parameters(s, tree, main) {
-        if mode == Mode.Check {
+        if mode == Mode.Check || tree.file_count() != 0 {
             var issue = at_node(s, tree, root, ProblemKind.MissingEntry);
             issue.span = lexer.Span { start: 0, end: initial_span_end(s) };
             return Result.Ok(Option.Some(issue));
@@ -314,7 +512,7 @@ derive(Eq) enum ExpansionWalk {
 }
 
 fn report_concrete_bodies(
-    input: source.View,
+    input: CheckInput,
     tree: &parser.Tree,
     heap: &HeapAllocator,
     format: diagnostic.Format,
@@ -368,7 +566,7 @@ fn report_concrete_bodies(
 }
 
 fn report_expanded_implementation(
-    input: source.View,
+    input: CheckInput,
     tree: &parser.Tree,
     heap: &HeapAllocator,
     format: diagnostic.Format,
@@ -437,7 +635,7 @@ fn report_expanded_implementation(
 }
 
 fn report_expanded_function(
-    input: source.View,
+    input: CheckInput,
     tree: &parser.Tree,
     heap: &HeapAllocator,
     format: diagnostic.Format,
@@ -464,8 +662,18 @@ fn report_expanded_function(
         match eq_frame(&*state, pending) {
             Option.Some(frame) => {
                 match frame.key {
-                    Obligation.EqInstance(instance, _) => {
-                        count = try report_expanded_receiver(input, tree, heap, format, instance, state, message, batch, count);
+                    Obligation.EqInstance(instance, arguments) => {
+                        if tree.file_count() == 0 {
+                            count = try report_expanded_receiver(input, tree, heap, format, instance, state, message, batch, count);
+                        } else {
+                            const checked = check_package_instance(s, tree, instance, arguments, state);
+                            match checked {
+                                Result.Err(issue) => remember_unsupported_instance(state, issue),
+                                Result.Ok => {
+                                },
+                            }
+                            count = try report_signature_result(input, tree, heap, format, &*state, message, batch, checked, count);
+                        }
                     },
                     Obligation.Copy(_) => {
                     },
@@ -497,8 +705,53 @@ fn report_expanded_function(
     return report_signature_result(input, tree, heap, format, &*state, message, batch, checked, count);
 }
 
+fn remember_unsupported_instance(state: &mut State, issue: Problem) -> void {
+    if !unsupported(issue.kind) {
+        return;
+    }
+    const previous = (*state).unsupported_instance;
+    match previous {
+        Option.None => { (*state).unsupported_instance = Option.Some(issue); },
+        Option.Some(_) => {
+        },
+    }
+}
+
+fn check_package_instance(
+    s: Text,
+    tree: &parser.Tree,
+    function: usize,
+    arguments: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const substitutions = vectors.len::<Substitution>(&(*state).substitutions);
+    defer restore::<Substitution>(&mut (*state).substitutions, substitutions);
+    const rows = vectors.len::<Row>(&(*state).rows);
+    defer restore::<Row>(&mut (*state).rows, rows);
+    const jobs = vectors.len::<Row>(&(*state).evaluation_jobs);
+    defer restore::<Row>(&mut (*state).evaluation_jobs, jobs);
+    try bind_arguments(s, tree, function, arguments, state);
+    const result = function_with(s, tree, function, FunctionPhase.Complete, state);
+    if (*state).record_evidence {
+        const issue: Option<Problem> = match result {
+            Result.Ok => Option.None(),
+            Result.Err(problem) => Option.Some(problem),
+        };
+        try push_flow_entry(
+            &mut (*state).evidence,
+            FlowEntry.Evidence(PackageEvidence.Instance(function, arguments, issue)),
+        );
+        match result {
+            Result.Ok => try retain_calls(function, arguments, rows, state),
+            Result.Err(_) => {
+            },
+        }
+    }
+    return result;
+}
+
 fn report_expanded_receiver(
-    input: source.View,
+    input: CheckInput,
     tree: &parser.Tree,
     heap: &HeapAllocator,
     format: diagnostic.Format,
@@ -572,7 +825,7 @@ fn template_rewrite_problem(
 }
 
 fn report_template_collisions(
-    input: source.View,
+    input: CheckInput,
     tree: &parser.Tree,
     heap: &HeapAllocator,
     format: diagnostic.Format,
@@ -646,7 +899,7 @@ fn report_template_collisions(
 }
 
 fn report_issue(
-    input: source.View,
+    input: CheckInput,
     tree: &parser.Tree,
     heap: &HeapAllocator,
     format: diagnostic.Format,
@@ -666,14 +919,15 @@ fn report_issue(
         },
         Result.Err(_) => issue.kind.message(),
     };
-    const where_at = match source.span(input, issue.span.start, issue.span.end) {
-        Result.Ok(value) => source.location(value),
+    const primary = match input_span(input, tree, issue.span) {
+        Result.Ok(value) => value,
         Result.Err(_) => return Result.Err(issue),
     };
     const secondary = match issue.related {
-        Option.Some(item) => match source.span(input, item.span.start, item.span.end) {
+        Option.Some(item) => match input_span(input, tree, item.span) {
             Result.Ok(span) => Option.Some(diagnostic.Related {
                 location: source.location(span),
+                text: span.input().text(),
                 label: related_text(item.label),
             }),
             Result.Err(_) => Option.None(),
@@ -719,9 +973,9 @@ fn report_issue(
     };
     try diagnostic.check_report(
         heap,
-        input,
+        primary.input(),
         diagnostic.CheckError {
-            location: where_at,
+            location: source.location(primary),
             code: issue.kind.code(),
             message: detail,
             secondary,
@@ -789,7 +1043,7 @@ fn constant_problem(s: Text, tree: &parser.Tree, root: usize, state: &mut State)
         if node_kind(s, tree, node) == parser.Kind.Constant {
             const name = name_node(s, tree, node);
             const spelling = node_text(s, tree, name);
-            if next_named(s, tree, root, node, parser.Kind.Constant) != root || named_child(s, tree, root, parser.Kind.Static, spelling) != root || named_child(s, tree, root, parser.Kind.Function, spelling) != root {
+            if next_named(s, tree, root, node, parser.Kind.Constant) != root || top_named(s, tree, node, parser.Kind.Static, spelling) != root || top_named(s, tree, node, parser.Kind.Function, spelling) != root {
                 return Option.Some(at_node(s, tree, name, ProblemKind.DuplicateGlobal));
             }
             match fold_constant(s, tree, node, state) {
@@ -839,7 +1093,7 @@ fn duplicate_callable(s: Text, tree: &parser.Tree, root: usize, node: usize) -> 
     var previous = root;
     var prior = first_child(s, tree, root);
     while prior != node {
-        if node_kind(s, tree, prior) == kind && same(node_text(s, tree, name_node(s, tree, prior)), spelling) {
+        if node_kind(s, tree, prior) == kind && locally_visible(s, tree, node, prior) && same(node_text(s, tree, name_node(s, tree, prior)), spelling) {
             previous = prior;
         }
         prior = next_child(s, tree, root, prior);
@@ -884,7 +1138,7 @@ fn declaration(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> R
         parser.Kind.Implementation => methods(s, tree, node, state),
         parser.Kind.Import => {
             const path = node_text(s, tree, first_child(s, tree, node));
-            if same(path, "core") || same(path, "std") || same(path, "intrinsic") || same(path, "comptime") {
+            if tree.file_count() != 0 || same(path, "core") || same(path, "std") || same(path, "intrinsic") || same(path, "comptime") {
                 return Result.Ok();
             }
             Result.Err(at_node(s, tree, node, ProblemKind.Unsupported))
@@ -896,7 +1150,7 @@ fn declaration(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> R
 // Expansion appends concrete implementation methods, then interface
 // requirements, after the source's free functions.
 fn signature_diagnostics(
-    input: source.View,
+    input: CheckInput,
     tree: &parser.Tree,
     heap: &HeapAllocator,
     format: diagnostic.Format,
@@ -962,7 +1216,7 @@ fn signature_diagnostics(
 }
 
 fn report_signature_result(
-    input: source.View,
+    input: CheckInput,
     tree: &parser.Tree,
     heap: &HeapAllocator,
     format: diagnostic.Format,
@@ -989,7 +1243,7 @@ fn report_signature_result(
 fn global(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Result<void, Problem> {
     const root = tree.len() - 1;
     const name = name_node(s, tree, node);
-    if node_kind(s, tree, node) == parser.Kind.Static && named_child(s, tree, root, parser.Kind.Function, node_text(s, tree, name)) != root {
+    if node_kind(s, tree, node) == parser.Kind.Static && top_named(s, tree, node, parser.Kind.Function, node_text(s, tree, name)) != root {
         return Result.Err(at_node(s, tree, name, ProblemKind.DuplicateStatic));
     }
     const annotated = annotation(s, tree, node);
@@ -1055,8 +1309,12 @@ fn function_with(
     phase: FunctionPhase,
     state: &mut State,
 ) -> Result<void, Problem> {
-    if foreign_function(s, tree, node) {
-        return Result.Err(at_node(s, tree, name_node(s, tree, node), ProblemKind.Unsupported));
+    const foreign = foreign_function(s, tree, node);
+    if foreign {
+        if tree.file_count() == 0 {
+            return Result.Err(at_node(s, tree, name_node(s, tree, node), ProblemKind.Unsupported));
+        }
+        try validate_c_boundary(s, tree, node, state);
     }
     try validate_bounds(s, tree, node);
     const body = child_kind(s, tree, node, parser.Kind.Block);
@@ -1081,7 +1339,7 @@ fn function_with(
         (*state).record_flow = previous_flow;
     }
     const returns = try function_signature(s, tree, node, phase, state);
-    if phase == FunctionPhase.Signature {
+    if phase == FunctionPhase.Signature || (foreign && body == node) {
         return Result.Ok();
     }
     try bind_value_parameters(s, tree, node, state);
@@ -1241,7 +1499,7 @@ fn duplicate_abstract_type(
     while parameter != generics {
         if node_kind(s, tree, parameter) == parser.Kind.TypeParameter {
             const site = name_node(s, tree, parameter);
-            var prior = named_child(s, tree, root, kind, name);
+            var prior = top_named(s, tree, node, kind, name);
             while prior != root && prior != node {
                 const earlier = child_kind(s, tree, prior, parser.Kind.Generics);
                 if earlier != prior && named_child(s, tree, earlier, parser.Kind.TypeParameter, node_text(s, tree, site)) != earlier {
@@ -1362,6 +1620,9 @@ fn derive_eq_field(
         Shape.Float(_) => Result.Ok(true),
         Shape.Text => Result.Ok(true),
         Shape.TextError => Result.Ok(true),
+        Shape.AllocError => Result.Ok(true),
+        Shape.RawPointer => Result.Ok(true),
+        Shape.MemoryOwner(_) => Result.Ok(false),
         Shape.Slice => Result.Ok(true),
         Shape.SliceMut => Result.Ok(true),
         Shape.Variable(_) => Result.Ok(true),
@@ -1431,6 +1692,9 @@ fn derive_payload_owns(
         Shape.Float(_) => Result.Ok(false),
         Shape.Text => Result.Ok(false),
         Shape.TextError => Result.Ok(false),
+        Shape.AllocError => Result.Ok(false),
+        Shape.RawPointer => Result.Ok(false),
+        Shape.MemoryOwner(_) => Result.Ok(true),
         Shape.Slice => Result.Ok(false),
         Shape.SliceMut => Result.Ok(false),
         Shape.UnresolvedType(_, _, _) => Result.Ok(false),
@@ -1540,6 +1804,11 @@ fn aggregate_layout(
 
 fn aggregate(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Result<void, Problem> {
     const ty = try aggregate_layout(s, tree, node, state);
+    if tree.file_count() != 0 && c_record(s, tree, node) && !try c_value(s, tree, ty, false, 0, state) {
+        var issue = at_node(s, tree, node, ProblemKind.CRecord);
+        issue.span = initial_source_span(s, tree.node(node).span.start);
+        return Result.Err(issue);
+    }
     try validate_derived_eq(s, tree, node, state);
     const arguments = nominal_arguments(&*state, ty, node);
     if node_kind(s, tree, node) == parser.Kind.Struct {
@@ -1611,8 +1880,123 @@ fn aggregate_storage_problem(problem: Problem) -> Problem {
     return issue;
 }
 
+// Member results are independent. A failed body must not conceal the
+// dispositions of later methods in the same implementation.
+fn package_methods(
+    input: CheckInput,
+    tree: &parser.Tree,
+    implementation: usize,
+    inventory: bool,
+    state: &mut State,
+    buffer: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    const s = input.text();
+    try methods_header(s, tree, implementation, state);
+    var first: Option<Problem> = Option.None();
+    var method = first_child(s, tree, implementation);
+    while method != implementation {
+        const kind = node_kind(s, tree, method);
+        if kind == parser.Kind.Function || kind == parser.Kind.AssociatedConstant || kind == parser.Kind.AssociatedType {
+            const rows = vectors.len::<Row>(&(*state).rows);
+            const jobs = vectors.len::<Row>(&(*state).evaluation_jobs);
+            const checked = method_member(s, tree, implementation, method, FunctionPhase.Complete, state);
+            const status = match checked {
+                Result.Ok => {
+                    try retain_instance(method, END, Option.None(), state);
+                    try retain_calls(method, END, rows, state);
+                    "checked"
+                },
+                Result.Err(issue) => {
+                    try retain_instance(method, END, Option.Some(issue), state);
+                    restore::<Row>(&mut (*state).rows, rows);
+                    restore::<Row>(&mut (*state).evaluation_jobs, jobs);
+                    if inventory {
+                        try inventory_problem(input, tree, method, issue, buffer);
+                    }
+                    match first {
+                        Option.None => { first = Option.Some(issue); },
+                        Option.Some(_) => {
+                        },
+                    }
+                    if unsupported(issue.kind) {
+                        "unsupported"
+                    } else {
+                        "rejected"
+                    }
+                },
+            };
+            if inventory {
+                try inventory_site(input, tree, method, "method", buffer);
+                try add(buffer, "\t");
+                try add(buffer, status);
+                try add(buffer, "\n");
+            }
+        }
+        method = next_child(s, tree, implementation, method);
+    }
+    return match first {
+        Option.Some(issue) => Result.Err(issue),
+        Option.None => Result.Ok(),
+    };
+}
+
+fn inventory_site(
+    input: CheckInput,
+    tree: &parser.Tree,
+    node: usize,
+    label: Text,
+    buffer: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    const id = match tree.file_of_node(node) {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(storage(AllocError.OutOfMemory)),
+    };
+    const program = match input.program {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(storage(AllocError.OutOfMemory)),
+    };
+    const s = input.text();
+    const name = name_node(s, tree, node);
+    try add(buffer, label);
+    try add(buffer, "\t");
+    try add(buffer, program.source_file(id).logical_path);
+    try add(buffer, "\t");
+    try number(buffer, tree.node(node).span.start - tree.file_region(id).byte_start);
+    try add(buffer, "\t");
+    if name != node {
+        try add(buffer, node_text(s, tree, name));
+    }
+    return Result.Ok();
+}
+
+fn inventory_problem(
+    input: CheckInput,
+    tree: &parser.Tree,
+    node: usize,
+    issue: Problem,
+    buffer: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    try inventory_site(input, tree, node, "issue", buffer);
+    try add(buffer, "\t");
+    try add(buffer, issue.kind.code());
+    match input_span(input, tree, issue.span) {
+        Result.Ok(span) => {
+            const site = source.location(span);
+            try add(buffer, "\t");
+            try add(buffer, site.id.path());
+            try add(buffer, "\t");
+            try number(buffer, site.start.line);
+            try add(buffer, "\t");
+            try number(buffer, site.start.column);
+        },
+        Result.Err(_) => {
+        },
+    }
+    return add(buffer, "\n");
+}
+
 fn disposition(
-    s: Text,
+    input: CheckInput,
     tree: &parser.Tree,
     node: usize,
     status: Text,
@@ -1620,9 +2004,27 @@ fn disposition(
 ) -> Result<void, Problem> {
     try add(buffer, status);
     try add(buffer, "\t");
-    try add(buffer, node_kind(s, tree, node).label());
+    try add(buffer, tree.node(node).kind.label());
     try add(buffer, "\t");
-    try number(buffer, tree.node(node).span.start);
+    match input.program {
+        Option.Some(program) => {
+            const id = match tree.file_of_node(node) {
+                Option.Some(value) => value,
+                Option.None => return Result.Err(storage(AllocError.OutOfMemory)),
+            };
+            const file = program.source_file(id);
+            const s = input.text();
+            const name = name_node(s, tree, node);
+            try add(buffer, file.logical_path);
+            try add(buffer, "\t");
+            try number(buffer, tree.node(node).span.start - tree.file_region(id).byte_start);
+            try add(buffer, "\t");
+            if name != node {
+                try add(buffer, node_text(s, tree, name));
+            }
+        },
+        Option.None => try number(buffer, tree.node(node).span.start),
+    }
     return add(buffer, "\n");
 }
 
@@ -1641,6 +2043,7 @@ fn write_row(
         RowKind.Call => "call",
         RowKind.Signature => "signature",
         RowKind.BuiltinSignature => "builtin_signature",
+        RowKind.MapError => "map_error",
         RowKind.Field => "field",
         RowKind.Variant => "variant",
         _ => return Result.Err(storage(AllocError.OutOfMemory)),
@@ -1685,7 +2088,11 @@ fn write(buffer: &strings.StringBuilder) -> Result<void, Problem> {
     };
 }
 
-derive(Eq) enum TypeText { Inventory, Diagnostic }
+derive(Eq) enum TypeText {
+    Inventory,
+    Diagnostic,
+    Identity,
+}
 
 fn render_type(
     s: Text,
@@ -1718,13 +2125,42 @@ fn render_type(
         },
         Shape.Text => add(buffer, "Text"),
         Shape.TextError => add(buffer, "TextError"),
+        Shape.AllocError => add(buffer, "AllocError"),
+        Shape.RawPointer => add(buffer, "RawPointer"),
+        Shape.MemoryOwner(kind) => {
+            try add(buffer, kind.name());
+            return match kind {
+                MemoryOwner.VectorStorage(element) => {
+                    try add(buffer, "<");
+                    try render_type(s, tree, state, element, form, buffer);
+                    add(buffer, ">")
+                },
+                _ => Result.Ok(),
+            };
+        },
         Shape.Slice => add(buffer, "Slice"),
         Shape.SliceMut => add(buffer, "SliceMut"),
         Shape.Variable(param) => add(buffer, node_text(s, tree, name_node(s, tree, param))),
         Shape.Nominal(declaration, args) => {
-            if form == TypeText.Diagnostic {
+            if form != TypeText.Inventory {
+                match (*state).program {
+                    Option.Some(program) => match tree.file_of_node(declaration) {
+                        Option.Some(index) => {
+                            const file = program.source_file(index);
+                            try add(buffer, file.package_id);
+                            try add(buffer, ":");
+                            try add(buffer, file.module_name);
+                        },
+                        Option.None => {
+                        },
+                    },
+                    Option.None => {
+                    },
+                }
                 try add(buffer, "::");
-                return add(buffer, node_text(s, tree, name_node(s, tree, declaration)));
+                if form == TypeText.Diagnostic {
+                    return add(buffer, node_text(s, tree, name_node(s, tree, declaration)));
+                }
             }
             try add(buffer, node_text(s, tree, name_node(s, tree, declaration)));
             if args != END {
@@ -1767,6 +2203,21 @@ fn render_type(
                 try add(buffer, ",");
             }
             add(buffer, ")")
+        },
+        Shape.Value(value, magnitude, negative) => {
+            if form != TypeText.Identity {
+                return Result.Err(storage(AllocError.OutOfMemory));
+            }
+            try render_type(s, tree, state, value, form, buffer);
+            try add(buffer, "=");
+            if value == BOOL {
+                return add(buffer, if magnitude == 0 {
+                    "false"
+                } else {
+                    "true"
+                });
+            }
+            return render_integer_value(magnitude, negative, buffer);
         },
         Shape.Array(element, size) => {
             try add(buffer, "[");
@@ -1833,6 +2284,30 @@ fn describe(
         try add(message, "invalid referenced constant: ");
     }
     return match issue.kind {
+        ProblemKind.HiddenFunction => {
+            try add(message, "function '");
+            try add(message, fragment(s, issue.subject.start, issue.subject.end));
+            add(
+                message,
+                "' is not visible: only public functions can be called across modules",
+            )
+        },
+        ProblemKind.HiddenLocalFunction => {
+            try add(message, "function '");
+            try add(message, fragment(s, issue.subject.start, issue.subject.end));
+            add(
+                message,
+                "' is not visible: file-private functions can only be called from their defining file or its paired _test.zeo unit test; move this test next to the declaration or expose a public API for integration tests",
+            )
+        },
+        ProblemKind.MapErrorType => {
+            try add(message, "Result.map_err mapper must take ");
+            if issue.expected == VOID {
+                return add(message, "no arguments");
+            }
+            try add(message, "one argument of type ");
+            render_type(s, tree, state, issue.expected, TypeText.Diagnostic, message)
+        },
         ProblemKind.FlowOwner => {
             return quoted(
                 s,
@@ -2151,7 +2626,7 @@ fn shadowed_aggregate(s: Text, tree: &parser.Tree, node: usize) -> bool {
         return false;
     }
     const name = node_text(s, tree, name_node(s, tree, node));
-    return !private_declaration(s, tree, node) && private_declaration(s, tree, find_aggregate(s, tree, name));
+    return !private_declaration(s, tree, node) && private_declaration(s, tree, find_aggregate(s, tree, node, name));
 }
 
 fn checked_aggregate(
@@ -2165,7 +2640,7 @@ fn checked_aggregate(
     if width(spelling) != 0 || same(spelling, "isize") || same(spelling, "usize") || same(spelling, "bool") || same(spelling, "f32") || same(spelling, "f64") || same(spelling, "void") {
         return Result.Err(at_node(s, tree, name, ProblemKind.BuiltinRedeclaration));
     }
-    const visible = find_aggregate(s, tree, spelling);
+    const visible = find_aggregate(s, tree, node, spelling);
     match require_unambiguous_aggregate(s, tree, name, visible) {
         Result.Ok => {
         },
@@ -2189,7 +2664,7 @@ fn next_named(
     const name = node_text(s, tree, name_node(s, tree, previous));
     var child = next_child(s, tree, parent, previous);
     while child != parent {
-        if node_kind(s, tree, child) == kind && same(node_text(s, tree, name_node(s, tree, child)), name) {
+        if node_kind(s, tree, child) == kind && (parent != tree.len() - 1 || locally_visible(s, tree, previous, child)) && same(node_text(s, tree, name_node(s, tree, child)), name) {
             return child;
         }
         child = next_child(s, tree, parent, child);
@@ -2206,7 +2681,11 @@ fn unique_member(
     problem: ProblemKind,
 ) -> Result<void, Problem> {
     const name = name_node(s, tree, node);
-    const first = named_child(s, tree, parent, kind, node_text(s, tree, name));
+    const first = if parent == tree.len() - 1 {
+        top_named(s, tree, node, kind, node_text(s, tree, name))
+    } else {
+        named_child(s, tree, parent, kind, node_text(s, tree, name))
+    };
     if first != parent && first != node {
         return Result.Err(at_node(s, tree, name, problem));
     }

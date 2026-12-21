@@ -29,7 +29,7 @@ fn collect_import(
     tree: &parser.Tree,
     index: usize,
     state: &mut Modules,
-    pool: &mut strings.StringBuilder,
+    pool: &mut TextPool,
 ) -> Result<void, Error> {
     const first = tree.node(tree.node(index).first);
     const path = spelling(collect.input, first.span);
@@ -70,7 +70,7 @@ fn collect_import(
 
 fn namespace(
     graph: &Packages,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
     owner: usize,
     first: Text,
 ) -> Option<usize> {
@@ -129,7 +129,7 @@ fn builtin_family(target: Text) -> bool {
 fn builtin_module(
     graph: &Packages,
     heap: &HeapAllocator,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
     path: ImportPath,
     scratch: &mut strings.StringBuilder,
 ) -> Result<bool, Error> {
@@ -185,7 +185,7 @@ fn load_imports(
     first_file: usize,
     after_files: usize,
     state: &mut Modules,
-    pool: &mut strings.StringBuilder,
+    pool: &mut TextPool,
 ) -> Result<void, Error> {
     var scratch = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move scratch);
@@ -281,7 +281,7 @@ fn follow_import(
     path: ImportPath,
     scratch: &mut strings.StringBuilder,
     state: &mut Modules,
-    pool: &mut strings.StringBuilder,
+    pool: &mut TextPool,
 ) -> Result<Destination, Error> {
     if path.package == request.package && same(get(&*pool, path.module), get(&*pool, request.name)) {
         return Result.Ok(Destination.Module(owner));
@@ -314,7 +314,7 @@ fn namespace_imports(
     package: usize,
     scratch: &mut strings.StringBuilder,
     state: &mut Modules,
-    pool: &mut strings.StringBuilder,
+    pool: &mut TextPool,
 ) -> Result<void, Error> {
     for index in 0..vectors.len::<Reference>(&(*state).references) {
         const reference = *vectors.get::<Reference>(&(*state).references, index);
@@ -373,7 +373,7 @@ fn namespace_imports(
 
 fn library_intrinsic(
     graph: &Packages,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
     package: usize,
     path: Text,
 ) -> bool {
@@ -429,7 +429,7 @@ fn longest_module(
     graph: &Packages,
     heap: &HeapAllocator,
     selection: Selection,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
     path: TextId,
     start: usize,
     package: usize,
@@ -459,7 +459,7 @@ fn longest_module(
     return Result.Ok(Option.None());
 }
 
-fn has_import(state: &Modules, pool: &strings.StringBuilder, file: usize, alias: TextId) -> bool {
+fn has_import(state: &Modules, pool: &TextPool, file: usize, alias: TextId) -> bool {
     for index in 0..vectors.len::<Import>(&(*state).imports) {
         const entry = *vectors.get::<Import>(&(*state).imports, index);
         if entry.file == file && same(get(pool, entry.alias), get(pool, alias)) {
@@ -472,7 +472,8 @@ fn has_import(state: &Modules, pool: &strings.StringBuilder, file: usize, alias:
 fn bind_references(
     graph: &Packages,
     state: &mut Modules,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
+    retain_hidden: bool,
 ) -> Result<void, Error> {
     for index in 0..vectors.len::<Reference>(&(*state).references) {
         const reference = *vectors.get::<Reference>(&(*state).references, index);
@@ -522,11 +523,23 @@ fn bind_references(
                 resolve_reference(&*state, pool, reference, caller.module, requested, Access.Local)
             },
         };
-        match try binding {
-            Option.Some(declaration) => {
-                try append::<Binding>(&mut (*state).bindings, Binding { reference, declaration });
+        match binding {
+            Result.Ok(found) => match found {
+                Option.Some(declaration) => {
+                    try append::<Binding>(&mut (*state).bindings, Binding { reference, declaration, visible: true });
+                },
+                Option.None => {
+                },
             },
-            Option.None => {
+            Result.Err(problem) => match problem {
+                Error.HiddenDeclaration(hidden) => {
+                    const declaration = *vectors.get::<Declaration>(&(*state).declarations, hidden);
+                    if !retain_hidden || declaration.kind != parser.Kind.Function {
+                        return Result.Err(Error.PrivateAccess);
+                    }
+                    try append::<Binding>(&mut (*state).bindings, Binding { reference, declaration, visible: false });
+                },
+                _ => return Result.Err(problem),
             },
         }
     }
@@ -547,14 +560,14 @@ enum Namespace<'a> {
 
 enum Candidate {
     Visible(Declaration),
-    Hidden,
+    Hidden(usize),
     Missing,
     Ambiguous,
 }
 
 fn resolve_reference(
     state: &Modules,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
     reference: Reference,
     module: usize,
     suffix: Text,
@@ -620,7 +633,7 @@ fn resolve_reference(
 
 fn lookup_specialized_call(
     state: &Modules,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
     caller: usize,
     module: usize,
     name: Text,
@@ -630,7 +643,7 @@ fn lookup_specialized_call(
     const fallback_error = match template {
         Candidate.Visible(declaration) => return Result.Ok(Option.Some(declaration)),
         Candidate.Ambiguous => return Result.Err(Error.Conflict),
-        Candidate.Hidden => Error.PrivateAccess,
+        Candidate.Hidden(index) => Error.HiddenDeclaration(index),
         Candidate.Missing => Error.MissingSpecialization,
     };
     const record = find_declaration(state, pool, caller, module, name, access, Namespace.Aggregate);
@@ -641,14 +654,14 @@ fn lookup_specialized_call(
             Result.Err(fallback_error)
         },
         Candidate.Ambiguous => Result.Err(Error.Conflict),
-        Candidate.Hidden => Result.Err(Error.PrivateAccess),
+        Candidate.Hidden(index) => Result.Err(Error.HiddenDeclaration(index)),
         Candidate.Missing => Result.Err(fallback_error),
     };
 }
 
 fn lookup_declaration(
     state: &Modules,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
     caller_file: usize,
     module: usize,
     name: Text,
@@ -657,7 +670,7 @@ fn lookup_declaration(
 ) -> Result<Option<Declaration>, Error> {
     return match find_declaration(state, pool, caller_file, module, name, access, space) {
         Candidate.Visible(declaration) => Result.Ok(Option.Some(declaration)),
-        Candidate.Hidden => Result.Err(Error.PrivateAccess),
+        Candidate.Hidden(index) => Result.Err(Error.HiddenDeclaration(index)),
         Candidate.Missing => Result.Ok(Option.None()),
         Candidate.Ambiguous => Result.Err(Error.Conflict),
     };
@@ -671,7 +684,7 @@ derive(Eq) enum LookupPolicy {
 
 fn find_declaration(
     state: &Modules,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
     caller_file: usize,
     module: usize,
     name: Text,
@@ -687,7 +700,7 @@ fn find_declaration(
         Namespace.Tuple => LookupPolicy.Ordinary,
         Namespace.Variant(_) => LookupPolicy.Ordinary,
     };
-    var hidden = false;
+    var hidden: Option<usize> = Option.None();
     var shared_conflict = false;
     var shared: Option<Declaration> = Option.None();
     var paired_helper: Option<Declaration> = Option.None();
@@ -706,7 +719,7 @@ fn find_declaration(
         const paired_file = file_private && paired(get(pool, caller.name), get(pool, source.name));
         const shared_visibility = declaration.visibility == Visibility.Public || (access == Access.Local && declaration.visibility == Visibility.Module);
         if !same_file && !paired_file && !shared_visibility {
-            hidden = true;
+            hidden = Option.Some(index);
             continue;
         }
         if policy == LookupPolicy.Aggregate && (same_file || paired_file) {
@@ -737,17 +750,16 @@ fn find_declaration(
     }
     return match shared {
         Option.Some(declaration) => Candidate.Visible(declaration),
-        Option.None => if hidden {
-            Candidate.Hidden
-        } else {
-            Candidate.Missing
+        Option.None => match hidden {
+            Option.Some(index) => Candidate.Hidden(index),
+            Option.None => Candidate.Missing,
         },
     };
 }
 
 fn in_namespace(
     state: &Modules,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
     space: Namespace,
     declaration: Declaration,
 ) -> bool {
@@ -764,7 +776,7 @@ fn in_namespace(
 
 fn declares_variant(
     state: &Modules,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
     members: MemberRange,
     variant: Text,
 ) -> bool {
@@ -779,7 +791,7 @@ fn declares_variant(
 
 fn check_construction(
     state: &Modules,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
     reference: Reference,
     declaration: Declaration,
 ) -> Result<void, Error> {
@@ -811,7 +823,7 @@ fn check_construction(
 
 fn initializes_field(
     state: &Modules,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
     names: MemberRange,
     field: TextId,
 ) -> bool {
@@ -827,7 +839,7 @@ fn initializes_field(
 fn write_resolution(
     graph: &Packages,
     state: &Modules,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
     heap: &HeapAllocator,
 ) -> Result<void, Error> {
     for index in 0..vectors.len::<Package>(&(*graph).entries) {
@@ -941,7 +953,7 @@ fn binding_format_error(_: core.fmt.FormatError) -> Error {
 fn write_imports(
     graph: &Packages,
     state: &Modules,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
 ) -> Result<void, Error> {
     for index in 0..vectors.len::<Import>(&(*state).imports) {
         const entry = *vectors.get::<Import>(&(*state).imports, index);

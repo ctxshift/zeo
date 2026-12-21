@@ -1,3 +1,4 @@
+use checker;
 use core;
 use diagnostic;
 use resolver;
@@ -8,7 +9,18 @@ enum ResolveOption {
     Mode,
 }
 
-fn resolve_package(heap: &HeapAllocator, argc: usize, format: diagnostic.Format) -> Exit {
+derive(Eq) enum PackageCommand {
+    Resolve,
+    Check,
+    Inventory,
+}
+
+fn package_command(
+    heap: &HeapAllocator,
+    argc: usize,
+    format: diagnostic.Format,
+    command: PackageCommand,
+) -> Exit {
     if argc < 3 {
         return error(heap, "expected a package manifest", format);
     }
@@ -41,6 +53,7 @@ fn resolve_package(heap: &HeapAllocator, argc: usize, format: diagnostic.Format)
     var mode = resolver.Mode.Build;
     var lock = resolver.LockPolicy.IfPresent;
     var mode_seen = false;
+    var partial = false;
     var index: usize = 3;
     while index < argc {
         const flag = match argument(index, &mut scratch) {
@@ -53,6 +66,11 @@ fn resolve_package(heap: &HeapAllocator, argc: usize, format: diagnostic.Format)
             }
             lock = resolver.LockPolicy.Required;
             index = index + 1;
+            continue;
+        }
+        if command == PackageCommand.Inventory && equals(flag, "--partial") && !partial {
+            partial = true;
+            index += 1;
             continue;
         }
         if index + 1 == argc {
@@ -114,7 +132,31 @@ fn resolve_package(heap: &HeapAllocator, argc: usize, format: diagnostic.Format)
         Result.Ok(value) => value,
         Result.Err(problem) => return error(heap, argument_message(problem), format),
     };
-    return match resolver.resolve(resolver.Request { manifest, target, cache, mode, lock }, heap) {
+    const request = resolver.Request { manifest, target, cache, mode, lock };
+    if command != PackageCommand.Resolve {
+        if command == PackageCommand.Inventory && !partial {
+            return error(heap, "package type inventories require --partial", format);
+        }
+        const program = match resolver.resolve_program(request, heap) {
+            Result.Ok(value) => move value,
+            Result.Err(problem) => return error(heap, problem.message(), format),
+        };
+        defer resolver.release_program(move program);
+        const checking = if partial {
+            checker.Mode.Inventory
+        } else {
+            checker.Mode.Check
+        };
+        return match checker.check_program(&program, heap, format, checking) {
+            Result.Ok(accepted) => if accepted {
+                Exit.Success
+            } else {
+                Exit.Failure
+            },
+            Result.Err(problem) => error(heap, problem.kind.message(), format),
+        };
+    }
+    return match resolver.resolve(request, heap) {
         Result.Ok => Exit.Success,
         Result.Err(problem) => error(heap, problem.message(), format),
     };

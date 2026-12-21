@@ -1,3 +1,4 @@
+use core;
 use core.vector as vectors;
 use lexer;
 
@@ -196,6 +197,8 @@ pub struct Node {
     pub compile_time: bool,
     // The seed diagnoses at the expression token, which can follow its start.
     anchor: usize,
+    binding: usize,
+    next_declaration: Option<usize>,
 }
 
 impl Node {
@@ -507,11 +510,44 @@ pub enum Error {
 pub resource struct Tree<'a> {
     nodes: vectors.Vec<Node>,
     problems: vectors.Vec<Problem>,
+    files: VectorStorage<FileRegion>,
+    first_declaration: Option<usize>,
+    last_declaration: Option<usize>,
+}
+
+// A package tree uses one node index space and one byte index space. Its
+// constituent files retain their original order and individual provenance.
+pub struct FileRegion {
+    pub module: usize,
+    pub first_node: usize,
+    pub after_node: usize,
+    pub byte_start: usize,
+    pub byte_end: usize,
+}
+
+pub fn empty<'a>(heap: &'a HeapAllocator, files: usize) -> Result<Tree<'a>, Error> {
+    var nodes = try vectors.heap::<Node>(heap, 0).map_err(storage_error);
+    errdefer vectors.release::<Node>(move nodes);
+    var problems = try vectors.heap::<Problem>(heap, 0).map_err(storage_error);
+    errdefer vectors.release::<Problem>(move problems);
+    const allocated: Result<VectorStorage<FileRegion>,
+    AllocError> = core.storage.heap(heap, files);
+    const regions = try (move allocated).map_err(storage_error);
+    return Result.Ok(Tree {
+        nodes: move nodes,
+        problems: move problems,
+        files: move regions,
+        first_declaration: Option.None(),
+        last_declaration: Option.None(),
+    });
 }
 
 pub fn release(tree: Tree) -> void {
     vectors.release::<Node>(move tree.nodes);
     vectors.release::<Problem>(move tree.problems);
+    var files = move tree.files;
+    core.storage.clear(&mut files);
+    core.storage.end(move files);
 }
 
 impl Tree {
@@ -530,6 +566,164 @@ impl Tree {
     pub fn problem(self: &Self, index: usize) -> Problem {
         return *vectors.get::<Problem>(&(*self).problems, index);
     }
+
+    pub fn file_region(self: &Self, index: usize) -> FileRegion {
+        return *core.storage.get(&(*self).files, index);
+    }
+
+    pub fn file_count(self: &Self) -> usize {
+        return core.storage.len(&(*self).files);
+    }
+
+    pub fn first_declaration(self: &Self) -> usize {
+        return match (*self).first_declaration {
+            Option.Some(first) => first,
+            Option.None => self.len() - 1,
+        };
+    }
+
+    pub fn next_declaration(self: &Self, declaration: usize) -> usize {
+        return match self.node(declaration).next_declaration {
+            Option.Some(next) => next,
+            Option.None => self.len() - 1,
+        };
+    }
+
+    pub fn file_of_node(self: &Self, node: usize) -> Option<usize> {
+        return self.file_at(node, false);
+    }
+
+    pub fn file_of_byte(self: &Self, offset: usize) -> Option<usize> {
+        return self.file_at(offset, true);
+    }
+
+    fn file_at(self: &Self, offset: usize, bytes: bool) -> Option<usize> {
+        var start: usize = 0;
+        var end = self.file_count();
+        while start < end {
+            const mid = start + (end - start) / 2;
+            const file = self.file_region(mid);
+            const first = if bytes {
+                file.byte_start
+            } else {
+                file.first_node
+            };
+            const after = if bytes {
+                file.byte_end + 1
+            } else {
+                file.after_node
+            };
+            if offset < first {
+                end = mid;
+            } else if offset >= after {
+                start = mid + 1;
+            } else {
+                return Option.Some(mid);
+            }
+        }
+        return Option.None();
+    }
+
+    pub fn append_file(
+        self: &mut Self,
+        file: &Tree,
+        module: usize,
+        byte_start: usize,
+        selected: Selection,
+    ) -> Result<void,
+    Error> {
+        const base = self.len();
+        const root = file.len() - 1;
+        for index in 0..root {
+            var node = file.node(index);
+            node.span.start += byte_start;
+            node.span.end += byte_start;
+            node.anchor += byte_start;
+            node.first += base;
+            try self.push_node(node);
+        }
+        var end = root;
+        var first: Option<usize> = Option.None();
+        var last: Option<usize> = Option.None();
+        while end > 0 {
+            const index = base + end - 1;
+            const node = core.storage.get_mut(&mut (*self).nodes.data, index);
+            end = (*node).first - base;
+            if ((*node).kind == Kind.Test && !selected.tests) || ((*node).kind == Kind.Law && !selected.laws) {
+                continue;
+            }
+            match last {
+                Option.Some(_) => {
+                },
+                Option.None => last = Option.Some(index),
+            }
+            (*node).next_declaration = first;
+            first = Option.Some(index);
+        }
+        match first {
+            Option.Some(_) => {
+                match (*self).last_declaration {
+                    Option.Some(index) => {
+                        (*core.storage.get_mut(&mut (*self).nodes.data, index)).next_declaration = first;
+                    },
+                    Option.None => (*self).first_declaration = first,
+                }
+                (*self).last_declaration = last;
+            },
+            Option.None => {
+            },
+        }
+        const region = FileRegion {
+            module,
+            first_node: base,
+            after_node: self.len(),
+            byte_start,
+            byte_end: byte_start + file.node(root).span.end,
+        };
+        return match core.storage.push(&mut (*self).files, region) {
+            Result.Ok => Result.Ok(),
+            Result.Err(_) => Result.Err(Error.Storage),
+        };
+    }
+
+    pub fn finish_package(self: &mut Self, bytes: usize) -> Result<void,
+    Error> {
+        return self.push_node(Node {
+            kind: Kind.File,
+            span: lexer.Span { start: 0, end: bytes },
+            first: 0,
+            compile_time: false,
+            anchor: 0,
+            binding: 0,
+            next_declaration: Option.None(),
+        });
+    }
+
+    fn push_node(self: &mut Self, node: Node) -> Result<void,
+    Error> {
+        return match vectors.push::<Node>(&mut (*self).nodes, node) {
+            Result.Ok => Result.Ok(),
+            Result.Err(_) => Result.Err(Error.Storage),
+        };
+    }
+
+    pub fn bind(self: &mut Self, occurrence: usize, declaration: usize) -> void {
+        (*core.storage.get_mut(&mut (*self).nodes.data, occurrence)).binding = declaration + 1;
+    }
+
+    pub fn bound(self: &Self, node: usize) -> Option<usize> {
+        const target = self.node(node).binding;
+        return if target == 0 {
+            Option.None()
+        } else {
+            Option.Some(target - 1)
+        };
+    }
+}
+
+pub struct Selection {
+    pub tests: bool,
+    pub laws: bool,
 }
 
 fn storage_error(_: AllocError) -> Error {

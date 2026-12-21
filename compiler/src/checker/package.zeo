@@ -1,0 +1,100 @@
+use core;
+use core.string_builder as strings;
+use diagnostic;
+use lexer;
+use parser;
+use resolver;
+use source;
+
+struct CheckInput<'a> {
+    view: source.View<'a>,
+    program: Option<&'a resolver.Program>,
+}
+
+impl CheckInput {
+    fn text(self: Self) -> Text {
+        return self.view.text();
+    }
+}
+
+fn input_span<'a>(
+    input: CheckInput<'a>,
+    tree: &parser.Tree,
+    range: lexer.Span,
+) -> Result<source.Span<'a>, source.SpanError> {
+    match input.program {
+        Option.Some(program) => {
+            const index = match tree.file_of_byte(range.start) {
+                Option.Some(value) => value,
+                Option.None => return Result.Err(source.SpanError.OutOfRange),
+            };
+            const file = program.source_file(index);
+            const region = tree.file_region(index);
+            const input = source.from_text(source.SourceId.new(file.logical_path), file.text);
+            return source.span(input, range.start - region.byte_start, range.end - region.byte_start);
+        },
+        Option.None => return source.span(input.view, range.start, range.end),
+    }
+}
+
+pub fn check_program(
+    program: &resolver.Program,
+    heap: &HeapAllocator,
+    format: diagnostic.Format,
+    mode: Mode,
+) -> Result<bool, Problem> {
+    var input = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move input);
+    var tree = try parser.empty(heap, program.source_count()).map_err(package_syntax_storage);
+    defer parser.release(move tree);
+    for index in 0..program.source_count() {
+        const file = program.source_file(index);
+        const syntax = try parser.parse(file.text, heap).map_err(package_syntax_storage);
+        defer parser.release(move syntax);
+        try tree.append_file(
+            &syntax,
+            file.module,
+            strings.len(&input),
+            parser.Selection {
+                tests: file.selects(parser.Kind.Test),
+                laws: file.selects(parser.Kind.Law),
+            },
+        ).map_err(package_syntax_storage);
+        try strings.append(&mut input, file.text).map_err(storage);
+        try strings.append(&mut input, "\n").map_err(storage);
+    }
+    try tree.finish_package(strings.len(&input)).map_err(package_syntax_storage);
+    for index in 0..program.binding_count() {
+        const binding = program.binding(index);
+        if !binding.visible {
+            continue;
+        }
+        const caller = tree.file_region(binding.occurrence.file);
+        const callee = tree.file_region(binding.declaration.file);
+        tree.bind(
+            caller.first_node + binding.occurrence.node,
+            callee.first_node + binding.declaration.node,
+        );
+    }
+    const text = strings.view(&input).map_err(package_text_storage);
+    const view = source.from_text(source.SourceId.new(""), try text);
+    const inputs = try comptime_inputs(heap);
+    return check_input(
+        CheckInput { view, program: Option.Some(program) },
+        &tree,
+        heap,
+        mode,
+        format,
+        host_target(),
+        default_limits(),
+        move inputs,
+    );
+}
+
+fn package_syntax_storage(_: parser.Error) -> Problem {
+    return storage(AllocError.OutOfMemory);
+}
+
+fn package_text_storage(_: TextError) -> Problem {
+    return storage(AllocError.OutOfMemory);
+}

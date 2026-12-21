@@ -1,0 +1,322 @@
+use core;
+use core.decimal;
+use core.string_builder as strings;
+use core.vector as vectors;
+use parser;
+use source;
+
+fn retain_instance(
+    node: usize,
+    arguments: usize,
+    issue: Option<Problem>,
+    state: &mut State,
+) -> Result<void, Problem> {
+    return push_flow_entry(
+        &mut (*state).evidence,
+        FlowEntry.Evidence(PackageEvidence.Instance(node, arguments, issue)),
+    );
+}
+
+fn retain_calls(
+    owner: usize,
+    arguments: usize,
+    start: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    for index in start..vectors.len::<Row>(&(*state).rows) {
+        const row = *vectors.get::<Row>(&(*state).rows, index);
+        if evidence_row(row.kind) && !earlier_evidence_row(row, start, index, &(*state).rows) {
+            try push_flow_entry(
+                &mut (*state).evidence,
+                FlowEntry.Evidence(PackageEvidence.Call(owner, arguments, row.kind, row.node, row.target, row.ty)),
+            );
+        }
+    }
+    return Result.Ok();
+}
+
+fn evidence_row(kind: RowKind) -> bool {
+    return kind == RowKind.Call || kind == RowKind.MapError || kind == RowKind.Signature || kind == RowKind.BuiltinSignature || kind == RowKind.Instantiation || kind == RowKind.Inactive;
+}
+
+fn earlier_evidence_row(row: Row, start: usize, end: usize, rows: &vectors.Vec<Row>) -> bool {
+    for index in start..end {
+        const previous = *vectors.get::<Row>(rows, index);
+        if previous.kind == row.kind && previous.node == row.node && previous.target == row.target && previous.ty == row.ty {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn package_evidence(state: &State, index: usize) -> Result<PackageEvidence, Problem> {
+    const entry = *vectors.get::<Row>(&(*state).evidence, index);
+    return match entry.flow {
+        Option.Some(value) => match value {
+            FlowEntry.Evidence(value) => Result.Ok(value),
+            _ => Result.Err(storage(AllocError.OutOfMemory)),
+        },
+        Option.None => Result.Err(storage(AllocError.OutOfMemory)),
+    };
+}
+
+fn write_package_evidence(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    buffer: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    for i in 0..vectors.len::<Row>(&(*state).evidence) {
+        const evidence = try package_evidence(state, i);
+        match evidence {
+            PackageEvidence.Instance(node, arguments, problem) => {
+                try inventory_site(input, tree, node, "instance", buffer);
+                try add(buffer, "\t");
+                try render_list(input.text(), tree, state, arguments, TypeText.Identity, buffer);
+                try add(buffer, "\t");
+                match problem {
+                    Option.Some(issue) => {
+                        try add(buffer, if unsupported(issue.kind) {
+                            "unsupported"
+                        } else {
+                            "rejected"
+                        });
+                        try add(buffer, "\n");
+                        try inventory_problem(input, tree, node, issue, buffer);
+                    },
+                    Option.None => try add(buffer, "checked\n"),
+                }
+            },
+            PackageEvidence.Call(owner, arguments, kind, node, target, ty) => {
+                try inventory_site(input, tree, owner, "checked-call", buffer);
+                try add(buffer, "\t");
+                try render_list(input.text(), tree, state, arguments, TypeText.Identity, buffer);
+                try add(buffer, "\t");
+                try write_package_call(
+                    input,
+                    tree,
+                    state,
+                    Row {
+                        kind,
+                        node,
+                        target,
+                        ty,
+                        fold: Option.None(),
+                        flow: Option.None(),
+                    },
+                    buffer,
+                );
+            },
+        }
+    }
+    return Result.Ok();
+}
+
+fn write_package_call(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    row: Row,
+    buffer: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    const kind = match row.kind {
+        RowKind.Call => "call",
+        RowKind.MapError => "mapper",
+        RowKind.Signature => "signature",
+        RowKind.BuiltinSignature => "intrinsic",
+        RowKind.Instantiation => "substitution",
+        RowKind.Inactive => "inactive",
+        _ => return Result.Err(storage(AllocError.OutOfMemory)),
+    };
+    const s = input.text();
+    try add(buffer, kind);
+    try add(buffer, "\t");
+    try write_evidence_span(input, tree, row.node, buffer);
+    try add(buffer, "\t");
+    if row.target != NO_NODE {
+        const target = match node_kind(s, tree, row.target) {
+            parser.Kind.Function => name_node(s, tree, row.target),
+            parser.Kind.Variant => name_node(s, tree, row.target),
+            parser.Kind.Struct => name_node(s, tree, row.target),
+            _ => row.target,
+        };
+        try write_evidence_span(input, tree, target, buffer);
+    } else {
+        try add(buffer, "\t\t");
+    }
+    try add(buffer, "\t");
+    if row.kind == RowKind.Instantiation {
+        try render_list(s, tree, state, row.ty, TypeText.Identity, buffer);
+    } else {
+        try render_type(s, tree, state, row.ty, TypeText.Identity, buffer);
+    }
+    return add(buffer, "\n");
+}
+
+fn write_evidence_span(
+    input: CheckInput,
+    tree: &parser.Tree,
+    node: usize,
+    buffer: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    const region = match tree.file_of_node(node) {
+        Option.Some(file) => tree.file_region(file),
+        Option.None => return Result.Err(storage(AllocError.OutOfMemory)),
+    };
+    const range = tree.node(node).span;
+    const span = match input_span(input, tree, range) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(storage(AllocError.OutOfMemory)),
+    };
+    try add(buffer, source_path(span));
+    try add(buffer, "\t");
+    try number(buffer, range.start - region.byte_start);
+    try add(buffer, "\t");
+    return number(buffer, range.end - region.byte_start);
+}
+
+fn source_path(span: source.Span) -> Text {
+    return source.location(span).id.path();
+}
+
+fn render_integer_value(
+    magnitude: u128,
+    negative: bool,
+    buffer: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    if negative {
+        try add(buffer, "-");
+    }
+    var bytes: [u8; MAX_U128_DECIMAL_DIGITS] = [0; MAX_U128_DECIMAL_DIGITS];
+    const size = match decimal.format_u128(magnitude, core.mem.slice_mut_from_array(&mut bytes)) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(storage(AllocError.OutOfMemory)),
+    };
+    const result = core.text.validate(core.mem.subslice(core.mem.slice_from_array(&bytes), 0, size));
+    return add(buffer, try result.map_err(package_text_storage));
+}
+
+fn check_package_closure(
+    input: CheckInput,
+    tree: &parser.Tree,
+    main: usize,
+    inventory: bool,
+    heap: &HeapAllocator,
+    state: &mut State,
+    buffer: &mut strings.StringBuilder,
+) -> Result<Option<Problem>, Problem> {
+    const s = input.text();
+    const root = tree.len() - 1;
+    if main == root {
+        return Result.Ok(Option.Some(at_node(s, tree, root, ProblemKind.MissingEntry)));
+    }
+    var pending = try vectors.heap::<Row>(heap, 0).map_err(storage);
+    defer vectors.release::<Row>(move pending);
+    var visited = try vectors.heap::<Row>(heap, 0).map_err(storage);
+    defer vectors.release::<Row>(move visited);
+    try closure_push(main, END, &mut pending);
+    var declaration = first_child(s, tree, root);
+    while declaration != root {
+        if node_kind(s, tree, declaration) == parser.Kind.Function && foreign_function(s, tree, declaration) && !c_import(s, tree, declaration) {
+            try closure_push(declaration, END, &mut pending);
+        }
+        declaration = next_child(s, tree, root, declaration);
+    }
+    while vectors.len::<Row>(&pending) != 0 {
+        const callable = match vectors.pop::<Row>(&mut pending) {
+            Option.Some(value) => value,
+            Option.None => return Result.Err(storage(AllocError.OutOfMemory)),
+        };
+        if closure_contains(&visited, callable) {
+            continue;
+        }
+        try push::<Row>(&mut visited, callable);
+        var checked = false;
+        for index in 0..vectors.len::<Row>(&(*state).evidence) {
+            match try package_evidence(&*state, index) {
+                PackageEvidence.Instance(node, arguments, problem) => {
+                    if node != callable.node || arguments != callable.ty {
+                        continue;
+                    }
+                    match problem {
+                        Option.Some(issue) => return Result.Ok(Option.Some(issue)),
+                        Option.None => { checked = true; },
+                    }
+                },
+                PackageEvidence.Call(owner, arguments, kind, site, target, ty) => {
+                    if owner != callable.node || arguments != callable.ty || target == NO_NODE || node_kind(s, tree, target) != parser.Kind.Function {
+                        continue;
+                    }
+                    if kind == RowKind.Instantiation {
+                        try closure_push(target, ty, &mut pending);
+                    } else if kind == RowKind.Call || kind == RowKind.MapError {
+                        if !has_type_parameters(s, tree, target) {
+                            try closure_push(target, END, &mut pending);
+                        } else if !try has_instance_edge(&*state, owner, arguments, site, target) {
+                            return Result.Ok(Option.Some(at_node(s, tree, site, ProblemKind.Unsupported)));
+                        } else {}
+                    } else {}
+                },
+            }
+        }
+        if !checked {
+            return Result.Ok(Option.Some(at_node(s, tree, name_node(s, tree, callable.node), ProblemKind.Unsupported)));
+        }
+        if inventory {
+            try inventory_site(input, tree, callable.node, "reachable", buffer);
+            try add(buffer, "\t");
+            try render_list(s, tree, &*state, callable.ty, TypeText.Identity, buffer);
+            try add(buffer, "\n");
+        }
+    }
+    return Result.Ok(Option.None());
+}
+
+fn closure_push(
+    function: usize,
+    arguments: usize,
+    work: &mut vectors.Vec<Row>,
+) -> Result<void, Problem> {
+    return push::<Row>(
+        work,
+        Row {
+            kind: RowKind.Call,
+            node: function,
+            target: NO_NODE,
+            ty: arguments,
+            fold: Option.None(),
+            flow: Option.None(),
+        },
+    );
+}
+
+fn closure_contains(visited: &vectors.Vec<Row>, callable: Row) -> bool {
+    for index in 0..vectors.len::<Row>(visited) {
+        const item = *vectors.get::<Row>(visited, index);
+        if item.node == callable.node && item.ty == callable.ty {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn has_instance_edge(
+    state: &State,
+    owner: usize,
+    arguments: usize,
+    site: usize,
+    target: usize,
+) -> Result<bool, Problem> {
+    for index in 0..vectors.len::<Row>(&(*state).evidence) {
+        match try package_evidence(state, index) {
+            PackageEvidence.Call(caller, types, kind, node, callee, _) => {
+                if caller == owner && types == arguments && kind == RowKind.Instantiation && node == site && callee == target {
+                    return Result.Ok(true);
+                }
+            },
+            PackageEvidence.Instance(_, _, _) => {
+            },
+        }
+    }
+    return Result.Ok(false);
+}

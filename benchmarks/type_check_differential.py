@@ -966,39 +966,92 @@ def require_corpus_coverage(name, content, inventory, witnesses, expected):
 
 
 
+def corpus_member(run, label, file):
+    tree = run.command(label + "-parse", run.driver, "parse", file)
+    parsed = [line.split("\t") for line in tree.decode().splitlines()]
+    expected = Counter((kind, start) for kind, start, _ in top_level_nodes(parsed))
+    checked, rows = records(run.command(label + "-types", run.driver, "types", file,
+                                         "--partial", "--diagnostic-format=json"))
+    actual = Counter()
+    for (_, kind, offset), count in checked.items():
+        actual[kind, offset] += count
+    require(actual == expected, f"{label}: each parsed declaration must receive one disposition")
+    require(sum(checked.values()) > 0, f"{label}: empty corpus member")
+    content = file.read_bytes()
+    return content, checked, corpus_witnesses(content, parsed, rows)
+
+
+def model_span_probe(run, loose_coverage):
+    # Supply the real imported type within the loose checker's single-file scope.
+    scanner = run.compiler / "src/lexer/scanner.zeo"
+    source = scanner.read_bytes()
+    tree = run.command("model-span-lexer-parse", run.driver, "parse", scanner)
+    parsed = [line.split("\t") for line in tree.decode().splitlines()]
+    declarations = [source[start:end] for kind, start, end in top_level_nodes(parsed)
+                    if kind == "Struct" and declaration_header(source, start) == "pub struct Span"]
+    require(len(declarations) == 1, "expected one lexer Span declaration")
+    model = (run.compiler / "src/checker/model.zeo").read_bytes()
+    require(b"lexer.Span" in model, "the model no longer imports lexer.Span")
+    content = model.replace(b"lexer.Span", b"Span") + b"\n" + declarations[0] + b"\n"
+    directory = run.out / "model-span"
+    directory.mkdir()
+    probe = directory / "model.zeo"
+    probe.write_bytes(content)
+    _, checked, witnesses = corpus_member(run, "model-span", probe)
+    supplemental = json.loads((FIXTURES / "model-span-coverage.json").read_text(encoding="utf-8"))
+    recovered = supplemental["recovered_witnesses"]
+    expected = {
+        "declarations": loose_coverage["declarations"] + supplemental["declarations"],
+        "witnesses": loose_coverage["witnesses"] + recovered + supplemental["additional_witnesses"],
+    }
+    require_corpus_coverage("model-span", content, checked, witnesses, expected)
+
+    # A field whose type has no witness in the loose model must still be checked here.
+    row_target = rb"(struct Row \{\r?\n    kind: RowKind,\r?\n    node: usize,\r?\n    target: )usize,"
+    altered, replacements = re.subn(row_target, lambda match: match[1] + b"u64,", content)
+    require(replacements == 1, "model Row target mutation anchor changed")
+    mutant = directory / "model-row-target.zeo"
+    mutant.write_bytes(altered)
+    mutated, inventory, observed = corpus_member(run, "model-span-row-target", mutant)
+    target = ("field", "Struct Row", "target", 1, "Row", "Struct Row", "Row", 1, "usize")
+    require(target in map(tuple, recovered), "the mutation must exercise a recovered witness")
+    require(witnesses - observed == Counter({target: 1})
+            and observed - witnesses == Counter({(*target[:-1], "u64"): 1}),
+            "model Row target mutation must alter exactly its typed witness")
+    try:
+        require_corpus_coverage("model-span-row-target", mutated, inventory, observed, expected)
+    except AssertionError as error:
+        require("missing typed witnesses" in str(error), f"model mutation failed before checking witnesses: {error}")
+        (directory / "rejected-mutation.txt").write_text(str(error) + "\n", encoding="utf-8")
+    else:
+        raise AssertionError("the model probe accepted the altered Row.target witness")
+    return {"recovered_witnesses": len(recovered), "typed_rows": witnesses.total(), "rejected_mutations": 1}
+
+
 def corpus(run):
     run.command("compiler-seed", run.seed, "check", "package.toml", "--target", "zeo-dev", "--locked",
                 cwd=run.compiler)
     totals = Counter()
     source_reports = {}
     coverage = json.loads((FIXTURES / "corpus-coverage.json").read_text(encoding="utf-8"))
+    model_coverage = coverage["checker/model.zeo"]
     for file in sorted((run.compiler / "src").rglob("*.zeo")):
         name = file.relative_to(run.compiler / "src").as_posix()
         label = "compiler-" + name.replace("/", "-").removesuffix(".zeo")
-        tree = run.command(label + "-parse", run.driver, "parse", file)
-        parsed = [line.split("\t") for line in tree.decode().splitlines()]
-        expected = Counter((kind, start) for kind, start, _ in top_level_nodes(parsed))
-        checked, rows = records(run.command(label + "-types", run.driver, "types", file,
-                                             "--partial", "--diagnostic-format=json"))
-        actual = Counter()
+        content, checked, witnesses = corpus_member(run, label, file)
+        require_corpus_coverage(name, content, checked, witnesses, coverage.pop(name, {}))
         counts = Counter()
-        for (status, kind, offset), count in checked.items():
-            actual[kind, offset] += count
+        for (status, kind, _), count in checked.items():
             counts[status] += count
             counts[f"{status} {kind}"] += count
-        require(actual == expected, f"{name}: each parsed declaration must receive one disposition")
-        require(sum(checked.values()) > 0, f"{name}: empty corpus member")
-        content = file.read_bytes()
-        witnesses = corpus_witnesses(content, parsed, rows)
-        require_corpus_coverage(name, content, checked, witnesses, coverage.pop(name, {}))
-        counts["typed_rows"] = len(rows)
+        counts["typed_rows"] = witnesses.total()
         source_reports[name] = counts
         totals.update(counts)
     require(not coverage, f"missing compiler sources with verified coverage: {list(coverage)}")
     require(len(source_reports) >= 40 and totals["checked Function"] > 5 and totals["unsupported"] > 0,
             "compiler corpus is missing supported or deferred declarations")
     (run.out / "compiler-corpus.json").write_text(json.dumps(source_reports, indent=2) + "\n", encoding="utf-8")
-    return {"files": len(source_reports), **totals}
+    return {"files": len(source_reports), **totals, "model_span_probe": model_span_probe(run, model_coverage)}
 
 
 def main():

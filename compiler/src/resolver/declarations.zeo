@@ -23,6 +23,7 @@ impl Visibility {
 
 struct Declaration {
     file: usize,
+    node: usize,
     name: TextId,
     kind: parser.Kind,
     visibility: Visibility,
@@ -56,6 +57,7 @@ derive(Eq) enum ReferenceKind {
 
 struct Reference {
     file: usize,
+    node: usize,
     path: TextId,
     written: TextId,
     initializers: MemberRange,
@@ -67,6 +69,7 @@ struct Reference {
 struct Binding {
     reference: Reference,
     declaration: Declaration,
+    visible: bool,
 }
 
 fn load_source(
@@ -74,15 +77,16 @@ fn load_source(
     mode: Mode,
     discover: Discovery,
     request: ModuleRequest,
-    member: Source,
+    module: usize,
+    name: TextId,
     directory: Text,
     state: &mut Modules,
-    pool: &mut strings.StringBuilder,
+    pool: &mut TextPool,
 ) -> Result<void, Error> {
     var scratch = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move scratch);
-    const path = try build_text::<comptime 3>(&mut scratch,[directory, "/", get(&*pool, member.name)]);
-    var record = member;
+    const path = try build_text::<comptime 3>(&mut scratch,[directory, "/", get(&*pool, name)]);
+    var physical: Option<FileIdentity> = Option.None();
     if mode == Mode.Law {
         const identity = try source_identity(path);
         for index in 0..vectors.len::<Source>(&(*state).files) {
@@ -97,7 +101,7 @@ fn load_source(
                 },
             }
         }
-        record.identity = Option.Some(identity);
+        physical = Option.Some(identity);
     }
     var buffer = match source.load(path, heap) {
         Result.Ok(value) => move value,
@@ -117,8 +121,19 @@ fn load_source(
         return Result.Err(Error.Syntax);
     }
     const file = vectors.len::<Source>(&(*state).files);
-    try append::<Source>(&mut (*state).files, record);
-    const proof = request.law || ends(get(&*pool, member.name), b"_law.zeo");
+    const text = try put(&mut (*state).texts, view.text());
+    try append::<Source>(
+        &mut (*state).files,
+        Source {
+            module,
+            name,
+            text,
+            logical_path: name,
+            discovery: discover,
+            identity: physical,
+        },
+    );
+    const proof = request.law || ends(get(&*pool, name), b"_law.zeo");
     const collect = Collect { input: view.text(), file, discover, proof };
     var index = tree.len() - 1;
     while index > 0 {
@@ -141,13 +156,21 @@ fn spelling<'a>(text: Text<'a>, span: lexer.Span) -> Text<'a> {
     return fragment(text, span.start, span.end - span.start);
 }
 
+fn selected_declaration(discover: Discovery, kind: parser.Kind) -> bool {
+    return match kind {
+        parser.Kind.Test => discover == Discovery.Unit || discover == Discovery.Integration,
+        parser.Kind.Law => discover == Discovery.Law,
+        _ => true,
+    };
+}
+
 fn collect_declaration(
     heap: &HeapAllocator,
     collect: Collect,
     tree: &parser.Tree,
     index: usize,
     state: &mut Modules,
-    pool: &mut strings.StringBuilder,
+    pool: &mut TextPool,
 ) -> Result<void, Error> {
     const node = tree.node(index);
     if collect.proof && node.kind != parser.Kind.Import && node.kind != parser.Kind.Law {
@@ -159,10 +182,7 @@ fn collect_declaration(
     if node.kind == parser.Kind.CImport || node.kind == parser.Kind.CppImport {
         return Result.Ok();
     }
-    if node.kind == parser.Kind.Test && (collect.discover != Discovery.Unit && collect.discover != Discovery.Integration) {
-        return Result.Ok();
-    }
-    if node.kind == parser.Kind.Law && collect.discover != Discovery.Law {
+    if !selected_declaration(collect.discover, node.kind) {
         return Result.Ok();
     }
     if node.kind != parser.Kind.Implementation {
@@ -188,6 +208,7 @@ fn collect_declaration(
             const name = core.text.validate(core.mem.subslice(core.mem.slice(&decoded), 0, count)).map_err(text_error);
             try add_declaration(
                 collect.file,
+                index,
                 try name,
                 node.kind,
                 visibility,
@@ -204,6 +225,7 @@ fn collect_declaration(
             match name {
                 Option.Some(span) => try add_declaration(
                     collect.file,
+                    index,
                     spelling(collect.input, span),
                     node.kind,
                     visibility,
@@ -284,6 +306,7 @@ fn declaration_space(kind: parser.Kind) -> Text<'static> {
 
 fn add_declaration(
     file: usize,
+    node: usize,
     text: Text,
     kind: parser.Kind,
     visibility: Visibility,
@@ -291,7 +314,7 @@ fn add_declaration(
     members: MemberRange,
     discover: Discovery,
     state: &mut Modules,
-    pool: &mut strings.StringBuilder,
+    pool: &mut TextPool,
 ) -> Result<void, Error> {
     const owner = *vectors.get::<Source>(&(*state).files, file);
     for index in 0..vectors.len::<Declaration>(&(*state).declarations) {
@@ -318,6 +341,7 @@ fn add_declaration(
         &mut (*state).declarations,
         Declaration {
             file,
+            node,
             name,
             kind,
             visibility,
@@ -333,7 +357,7 @@ fn collect_members(
     index: usize,
     form: Form,
     members: &mut vectors.Vec<DeclaredMember>,
-    pool: &mut strings.StringBuilder,
+    pool: &mut TextPool,
 ) -> Result<MemberRange, Error> {
     const start = vectors.len::<DeclaredMember>(&*members);
     const declaration = tree.node(index);
@@ -379,7 +403,7 @@ fn constructor_fields(
     tree: &parser.Tree,
     index: usize,
     initializers: &mut vectors.Vec<TextId>,
-    pool: &mut strings.StringBuilder,
+    pool: &mut TextPool,
 ) -> Result<MemberRange, Error> {
     const start = vectors.len::<TextId>(&*initializers);
     const node = tree.node(index);
@@ -412,7 +436,7 @@ fn collect_references(
     tree: &parser.Tree,
     index: usize,
     state: &mut Modules,
-    pool: &mut strings.StringBuilder,
+    pool: &mut TextPool,
 ) -> Result<void, Error> {
     var canonical = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move canonical);
@@ -457,6 +481,7 @@ fn collect_references(
         const initializers = try constructor_fields(collect, tree, cursor, &mut (*state).initializers, pool);
         const reference = Reference {
             file: collect.file,
+            node: cursor,
             path: id,
             written,
             initializers,

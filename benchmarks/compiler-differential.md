@@ -175,6 +175,55 @@ the output directory.
 
 ## Compare the development checker
 
+Use the package checker differential to replay a locked editable dependency,
+including a second module with the same name and a same-named local function.
+The runner checks original and relocated package copies, compares resolved
+sources and calls with the seed, compares full diagnostics after argument and
+dependency-body edits, and checks that build selection excludes tests and laws.
+
+```sh
+python benchmarks/package_check_differential.py --seed target/seed-cargo/release/zeo --driver target/resolver-clean/zeo-dev --compiler target/resolver-clean/compiler --out target/package-check-proof
+```
+
+The optional `--compiler` argument supplies the hydrated cache for
+buffer views, typed storage, and allocator cleanup. Use
+`zeo-dev check package.toml --target NAME --locked` to check the build selection.
+For a single executable target, checked calls from its entry point establish
+which bodies the executable requires. A required body must have a successful
+check for its concrete arguments. Unsupported bodies outside this closure
+remain visible in the inventory.
+
+Run `zeo-dev types package.toml --partial --target NAME --locked` to collect
+the declaration and method dispositions, native C import names, concrete
+instantiations, checked calls and mapper targets, and reachable callable
+identities. Source ranges use logical paths and source-local byte offsets.
+The inventory retains declarations when expansion fails and uses the same
+acceptance status and diagnostics as the ordinary package check.
+
+The compiler closure replay uses the clean archive and the separately built
+Rust binaries from the resolver recipe. It checks the compiler on a restricted
+candidate PATH and repeats selection and checking after relocation. The
+Rust seed's native check visits tests as well as production code. The runner
+takes a separate build graph from a copy with the editable package's paired
+test and law sources omitted and records exactly which sources differ.
+
+```sh
+python benchmarks/package_closure_proof.py --seed target/seed-cargo/release/zeo --seed-lsp target/seed-cargo/release/zeo-lsp --candidate target/resolver-clean/zeo-dev --compiler target/resolver-clean/compiler --revision "$(git rev-parse HEAD)" --out target/package-closure-proof
+```
+
+The replay retains the original checks, both graph selections, exact
+diagnostics after argument and visibility mutations, per-instance call edges,
+and binary digests. It traverses the seed's direct source closure and rebuilds
+the concrete closure using declaration identities, explicit type and comptime
+arguments, mapper arguments, and receiver types. Each reachable instance must
+have a checked body or a checked boundary. A call without a target in the Rust
+graph contributes source-site coverage when the candidate records it.
+
+The replay also corrupts copies of the inventory and requires the comparison
+to reject missing body, declaration, method, and import rows, duplicate
+evidence, unsupported reachable instances, and altered substitutions, mapper
+targets, and concrete dispatch targets.
+
 Build the Rust seed and its language server from the
 [pinned revision](#reconstruct-and-run). Hydrate the compiler's committed
 package lock and build the native development driver from a clean candidate
@@ -296,7 +345,20 @@ duplicate, replace and add rows. When a deliberate checker change alters the
 output, compare the new parse and type receipts with the previous locked
 run. Review every added, removed or modified witness before updating
 `fixtures/type-check/corpus-coverage.json`.
-It mutates `argument_message`, `Exit.status`, the resolver's `length` and
+
+The loose inventory reads the actual source files. In `checker/model.zeo`,
+`FlowEntry` and `Row` depend on the imported `lexer.Span` through
+`PackageEvidence` and `Problem`. A separate probe copies the exact `Span`
+declaration from `lexer/scanner.zeo` into an isolated copy of the model and
+binds its `lexer.Span` uses to that local declaration. Its exact witness
+multiset combines the loose model inventory and
+`fixtures/type-check/model-span-coverage.json`, including all 18 previously
+required `FlowEntry` and `Row` rows. An isolated `Row.target` mutation from
+`usize` to `u64` must fail that comparison at the changed witness. The probe
+sources, command receipts, and rejection are retained under `model-span/`
+and `commands/` in the evidence directory.
+
+The runner mutates `argument_message`, `Exit.status`, the resolver's `length` and
 `fragment`, and the checker's `resolves_storage` and `decimal_digit` in isolated
 locked copies. These mutations compare original, valid, and invalid forms
 against the seed and include invalid `core.mem.len` sources and arities. The compiler match controls include empty blocks, exhausted fallbacks,
@@ -305,8 +367,8 @@ disagreeing branches, a void initializer, and all-diverging initializers
 with explicit void and nonvoid types. Returning match arms exercise
 unreachable tails and their integer literal widths. The report separates these verified declarations
 from the inventory.
-Package-wide checking and type resolution across imported modules remain
-outside this stage.
+The locked closure replay separately checks package-wide type resolution
+across imported modules.
 
 ## Measure the reference
 

@@ -127,6 +127,29 @@ fn fold_expression(
     return Result.Ok(value);
 }
 
+fn fold_constant_reference(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    declaration: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<FoldValue, Problem> {
+    const value = match fold_constant(s, tree, declaration, state) {
+        Result.Ok(value) => value,
+        Result.Err(issue) => {
+            var referenced = issue;
+            referenced.span = tree.node(node).diagnostic_anchor();
+            referenced.constant_references = issue.constant_references + 1;
+            return Result.Err(referenced);
+        },
+    };
+    if expected != END && expected != value.ty {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.ConstantReferenceType));
+    }
+    return Result.Ok(value);
+}
+
 fn fold_inner(
     s: Text,
     tree: &parser.Tree,
@@ -160,24 +183,23 @@ fn fold_inner(
                 };
             }
             const root = tree.len() - 1;
-            const declaration = named_child(s, tree, root, parser.Kind.Constant, node_text(s, tree, node));
+            const declaration = top_named(s, tree, node, parser.Kind.Constant, node_text(s, tree, node));
             if declaration != root {
-                const value = match fold_constant(s, tree, declaration, state) {
-                    Result.Ok(value) => value,
-                    Result.Err(issue) => {
-                        var referenced = issue;
-                        referenced.span = tree.node(node).diagnostic_anchor();
-                        referenced.constant_references = issue.constant_references + 1;
-                        return Result.Err(referenced);
-                    },
-                };
-                if expected != END && expected != value.ty {
-                    return Result.Err(at_anchor(s, tree, node, ProblemKind.ConstantReferenceType));
-                }
-                return Result.Ok(value);
+                return fold_constant_reference(s, tree, node, declaration, expected, state);
             }
             if mode != FoldMode.Scalar && !has_external_types(s, tree) {
                 return Result.Err(at_anchor(s, tree, node, ProblemKind.UnknownConstant));
+            }
+        },
+        parser.Kind.Member => {
+            match tree.bound(node) {
+                Option.Some(declaration) => {
+                    if node_kind(s, tree, declaration) == parser.Kind.Constant {
+                        return fold_constant_reference(s, tree, node, declaration, expected, state);
+                    }
+                },
+                Option.None => {
+                },
             }
         },
         parser.Kind.Unary => return fold_unary(s, tree, node, expected, mode, state),
@@ -372,7 +394,7 @@ fn fold_operand_hint(
                 }
             }
             const root = tree.len() - 1;
-            const declaration = named_child(s, tree, root, parser.Kind.Constant, node_text(s, tree, value));
+            const declaration = top_named(s, tree, value, parser.Kind.Constant, node_text(s, tree, value));
             if declaration != root {
                 return hint_result(resolve_type_shape(s, tree, declaration, annotation(s, tree, declaration), state));
             }

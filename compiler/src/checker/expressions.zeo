@@ -79,7 +79,7 @@ fn infer_value(
         parser.Kind.Void => Result.Ok(VOID),
         parser.Kind.Name => value_type(s, tree, node, state),
         parser.Kind.Group => infer(s, tree, cx, first, expected, state),
-        parser.Kind.Try => try_expression(s, tree, cx, node, state),
+        parser.Kind.Try => try_expression(s, tree, cx, node, expected, state),
         parser.Kind.Move => infer(s, tree, cx, first, expected, state),
         parser.Kind.Borrow => {
             const inner = try expression(s, tree, cx, first, END, state);
@@ -385,7 +385,7 @@ fn ungroup(s: Text, tree: &parser.Tree, node: usize) -> usize {
 
 fn static_declaration(s: Text, tree: &parser.Tree, node: usize) -> usize {
     const root = tree.len() - 1;
-    const first = named_child(s, tree, root, parser.Kind.Static, node_text(s, tree, node));
+    const first = top_named(s, tree, node, parser.Kind.Static, node_text(s, tree, node));
     var candidate = first;
     while candidate != root {
         if private_declaration(s, tree, candidate) {
@@ -406,7 +406,7 @@ fn value_type(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Re
     const declaration = if storage != root {
         storage
     } else {
-        named_child(s, tree, root, parser.Kind.Constant, node_text(s, tree, node))
+        top_named(s, tree, node, parser.Kind.Constant, node_text(s, tree, node))
     };
     if declaration != root {
         const ty = annotation(s, tree, declaration);
@@ -466,7 +466,7 @@ fn binary_hint(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> u
             if node_kind(s, tree, callee) != parser.Kind.Name {
                 return END;
             }
-            const function = named_child(s, tree, root, parser.Kind.Function, node_text(s, tree, callee));
+            const function = top_named(s, tree, node, parser.Kind.Function, node_text(s, tree, callee));
             if function == root || has_type_parameters(s, tree, function) || local_type(s, tree, callee, &*state) != END {
                 return END;
             }
@@ -856,7 +856,14 @@ fn statement(
             );
             Result.Ok(VOID)
         },
-        parser.Kind.Unsafe => { try block(s, tree, cx, first, END, state); Result.Ok(VOID) },
+        parser.Kind.Unsafe => {
+            const nested = try block(s, tree, cx, first, END, state);
+            Result.Ok(if nested == NEVER {
+                NEVER
+            } else {
+                VOID
+            })
+        },
         parser.Kind.Block => block(s, tree, cx, node, expected, state),
         parser.Kind.If => conditional(s, tree, cx, node, END, state),
         parser.Kind.Match => match_expression(s, tree, cx, node, MatchUse.Discard, state),
@@ -886,6 +893,16 @@ fn conditional(
         };
         if (*state).record_flow {
             try flow_fact(state, node, END, selected);
+            if (*state).record_evidence {
+                const yes = next_child(s, tree, node, condition);
+                const no = next_child(s, tree, node, yes);
+                if selected != yes {
+                    try state.row(RowKind.Inactive, yes, NO_NODE, VOID);
+                }
+                if no != node && selected != no {
+                    try state.row(RowKind.Inactive, no, NO_NODE, VOID);
+                }
+            }
         }
         if selected == node {
             return Result.Ok(VOID);
@@ -945,7 +962,7 @@ fn assignment(
         return Result.Ok(VOID);
     }
     const root = place_root(s, tree, place);
-    const access = try writable_place(s, tree, cx, place, root, state);
+    const access = try writable_place(s, tree, cx, place, root, same(op, "="), state);
     const ty = try expression(s, tree, cx, place, END, state);
     const borrowed = access == WriteAccess.Borrowed;
     if same(op, "=") {
@@ -1187,7 +1204,7 @@ fn repeated_array(
     state: &mut State,
 ) -> Result<usize, Problem> {
     const length_node = node - 1;
-    const size = try array_length(s, tree, cx.owner, length_node, state);
+    const size = try array_length(s, tree, cx.owner, length_node, END, state);
     const hint = match state.shape(expected) {
         Shape.Array(element, _) => element,
         _ => END,
@@ -1295,7 +1312,7 @@ fn comparison_hint(
         const base = comparison_hint(s, tree, cx, first, ReceiverHint.ProjectionBase, state);
         if base == END {
             return if kind == parser.Kind.Member {
-                comparison_variant_hint(s, tree, first, value - 1, state)
+                comparison_variant_hint(s, tree, value, first, value - 1, state)
             } else {
                 END
             };
@@ -1378,32 +1395,34 @@ fn comparison_call_hint(
     };
     const kind = node_kind(s, tree, head);
     const record = node_kind(s, tree, node) == parser.Kind.Record;
+    if !record {
+        match tree.bound(node) {
+            Option.Some(target) => {
+                if node_kind(s, tree, target) == parser.Kind.Function && has_type_parameters(s, tree, target) == specialized {
+                    return comparison_function_hint(s, tree, cx, node, target, specialized, state);
+                }
+            },
+            Option.None => {
+            },
+        }
+    }
     if kind == parser.Kind.Name {
         if !record && local_type(s, tree, head, &*state) != END {
             return Result.Ok(END);
         }
         const name = node_text(s, tree, head);
         const function = if specialized {
-            visible_generic_function(s, tree, name)
+            visible_generic_function(s, tree, node, name)
         } else {
-            named_child(s, tree, root, parser.Kind.Function, name)
+            top_named(s, tree, node, parser.Kind.Function, name)
         };
         if !record && function != root {
             if has_type_parameters(s, tree, function) != specialized {
                 return Result.Ok(END);
             }
-            const mark = vectors.len::<Substitution>(&(*state).substitutions);
-            defer restore::<Substitution>(&mut (*state).substitutions, mark);
-            if specialized {
-                const rewritten = try rewrite_call(s, tree, cx.owner, node, state);
-                if rewritten.function != function {
-                    return Result.Ok(END);
-                }
-                try bind_arguments(s, tree, function, rewritten.arguments, state);
-            }
-            return resolve_type_shape(s, tree, function, annotation(s, tree, function), state);
+            return comparison_function_hint(s, tree, cx, node, function, specialized, state);
         }
-        const declaration = find_aggregate(s, tree, name);
+        const declaration = find_aggregate(s, tree, node, name);
         if declaration != root && (record || tuple_record(s, tree, declaration)) {
             if specialized {
                 return rewrite_nominal_call_type(s, tree, cx.owner, declaration, callee, state);
@@ -1417,9 +1436,31 @@ fn comparison_call_hint(
     return Result.Ok(END);
 }
 
+fn comparison_function_hint(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    function: usize,
+    specialized: bool,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const mark = vectors.len::<Substitution>(&(*state).substitutions);
+    defer restore::<Substitution>(&mut (*state).substitutions, mark);
+    if specialized {
+        const rewritten = try rewrite_call(s, tree, cx.owner, node, state);
+        if rewritten.function != function {
+            return Result.Ok(END);
+        }
+        try bind_arguments(s, tree, function, rewritten.arguments, state);
+    }
+    return resolve_type_shape(s, tree, function, annotation(s, tree, function), state);
+}
+
 fn comparison_variant_hint(
     s: Text,
     tree: &parser.Tree,
+    site: usize,
     receiver: usize,
     member: usize,
     state: &mut State,
@@ -1429,7 +1470,7 @@ fn comparison_variant_hint(
     if node_kind(s, tree, head) != parser.Kind.Name || local_type(s, tree, head, &*state) != END {
         return END;
     }
-    const declaration = find_aggregate(s, tree, node_text(s, tree, head));
+    const declaration = find_aggregate(s, tree, site, node_text(s, tree, head));
     if declaration == root || node_kind(s, tree, declaration) != parser.Kind.Enum || child_kind(s, tree, declaration, parser.Kind.Generics) != declaration {
         return END;
     }
@@ -1455,7 +1496,7 @@ fn comparison_member_call_hint(
     var form = MethodForm.Receiver;
     var ty = comparison_hint(s, tree, cx, receiver, ReceiverHint.ProjectionBase, state);
     if ty == END && node_kind(s, tree, receiver) == parser.Kind.Name {
-        const variant = comparison_variant_hint(s, tree, receiver, member, state);
+        const variant = comparison_variant_hint(s, tree, head, receiver, member, state);
         if variant != END {
             return Result.Ok(variant);
         }
@@ -1507,6 +1548,9 @@ fn indexed_type_hint(base: usize, state: &mut State) -> usize {
         Shape.Float(_) => END,
         Shape.Text => END,
         Shape.TextError => END,
+        Shape.AllocError => END,
+        Shape.RawPointer => END,
+        Shape.MemoryOwner(_) => END,
         Shape.Variable(_) => END,
         Shape.UnresolvedType(_, _, _) => END,
         Shape.Nominal(_, _) => END,
@@ -1641,7 +1685,7 @@ fn has_comparison_method(
         "Ord"
     };
     const root = tree.len() - 1;
-    const contract = named_child(s, tree, root, parser.Kind.Interface, name);
+    const contract = top_named(s, tree, operator, parser.Kind.Interface, name);
     return match state.shape(ty) {
         Shape.Variable(parameter) => Result.Ok(has_bound(s, tree, parameter, name)),
         Shape.Nominal(owner, _) => {
@@ -1662,6 +1706,9 @@ fn has_comparison_method(
         Shape.Float(_) => Result.Ok(false),
         Shape.Text => Result.Ok(false),
         Shape.TextError => Result.Ok(false),
+        Shape.AllocError => Result.Ok(false),
+        Shape.RawPointer => Result.Ok(false),
+        Shape.MemoryOwner(_) => Result.Ok(false),
         Shape.Slice => Result.Ok(false),
         Shape.SliceMut => Result.Ok(false),
         Shape.UnresolvedType(_, _, _) => Result.Ok(false),
@@ -1710,6 +1757,13 @@ fn require_builtin_comparison(
         Shape.End => missing,
         Shape.Never => missing,
         Shape.Slice => missing,
+        Shape.MemoryOwner(_) => missing,
+        Shape.AllocError => if equality {
+            return Result.Ok();
+        } else {
+            missing
+        },
+        Shape.RawPointer => missing,
         Shape.SliceMut => missing,
         Shape.Variable(_) => missing,
         Shape.UnresolvedType(_, _, _) => missing,
@@ -1785,6 +1839,7 @@ fn writable_place(
     cx: Context,
     place: usize,
     root: usize,
+    initialization: bool,
     state: &mut State,
 ) -> Result<WriteAccess, Problem> {
     const base = ungroup(s, tree, place);
@@ -1826,6 +1881,12 @@ fn writable_place(
                 }
                 if binding.mutable {
                     return Result.Ok(WriteAccess.Direct);
+                }
+                if initialization && base == root {
+                    const declaration = flow_binding_declaration(tree, binding.name);
+                    if node_kind(s, tree, declaration) == parser.Kind.Local && annotation(s, tree, declaration) == declaration - 1 {
+                        return Result.Ok(WriteAccess.Direct);
+                    }
                 }
                 return Result.Err(related(issue, tree, binding.name, RelatedLabel.Immutable));
             },

@@ -10,15 +10,15 @@ derive(Eq) enum BuiltinVariant {
 }
 
 fn builtin_constructor(s: Text, tree: &parser.Tree, owner: usize, name: usize) -> BuiltinVariant {
-    return variant_for(s, tree, node_text(s, tree, owner), node_text(s, tree, name));
+    return variant_for(s, tree, owner, node_text(s, tree, owner), node_text(s, tree, name));
 }
 
-fn builtin_sum_name(s: Text, tree: &parser.Tree, name: Text) -> bool {
-    return (same(name, "Option") || same(name, "Result")) && find_aggregate(s, tree, name) == tree.len() - 1;
+fn builtin_sum_name(s: Text, tree: &parser.Tree, site: usize, name: Text) -> bool {
+    return (same(name, "Option") || same(name, "Result")) && find_aggregate(s, tree, site, name) == tree.len() - 1;
 }
 
-fn variant_for(s: Text, tree: &parser.Tree, owner: Text, name: Text) -> BuiltinVariant {
-    if !builtin_sum_name(s, tree, owner) {
+fn variant_for(s: Text, tree: &parser.Tree, site: usize, owner: Text, name: Text) -> BuiltinVariant {
+    if !builtin_sum_name(s, tree, site, owner) {
         return BuiltinVariant.Other;
     }
     if same(owner, "Option") {
@@ -42,7 +42,7 @@ fn variant_for(s: Text, tree: &parser.Tree, owner: Text, name: Text) -> BuiltinV
 
 fn builtin_variant(s: Text, tree: &parser.Tree, pattern: usize) -> BuiltinVariant {
     return match variant_path(s, tree, pattern) {
-        VariantPath.Qualified(owner, name) => variant_for(s, tree, owner, name),
+        VariantPath.Qualified(owner, name) => variant_for(s, tree, pattern, owner, name),
         VariantPath.Invalid => BuiltinVariant.Other,
     };
 }
@@ -173,6 +173,7 @@ fn try_expression(
     tree: &parser.Tree,
     cx: Context,
     node: usize,
+    expected: usize,
     state: &mut State,
 ) -> Result<usize, Problem> {
     const returns = state.shape(cx.returns);
@@ -181,7 +182,17 @@ fn try_expression(
         issue.span.end = issue.span.start + length("try");
         return Result.Err(issue);
     }
-    const value = try expression(s, tree, cx, first_child(s, tree, node), END, state);
+    const hint = if expected == END {
+        END
+    } else {
+        match returns {
+            Shape.Optional(_) => try state.intern(Shape.Optional(expected)),
+            Shape.Result(_, error) => try state.intern(Shape.Result(expected, error)),
+            _ => END,
+        }
+    };
+    const operand = first_child(s, tree, node);
+    const value = try infer(s, tree, cx, operand, hint, state);
     return match state.shape(value) {
         Shape.Optional(inner) => match returns {
             Shape.Optional(_) => Result.Ok(inner),
@@ -196,4 +207,55 @@ fn try_expression(
         },
         _ => Result.Err(at_node(s, tree, node, ProblemKind.Mismatch)),
     };
+}
+
+fn map_error(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    written: usize,
+    head: usize,
+    success: usize,
+    error: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const site = next_child(s, tree, node, written);
+    if site == node || next_child(s, tree, node, site) != node {
+        return Result.Err(at_node(s, tree, head, ProblemKind.MapErrorArity));
+    }
+    const root = tree.len() - 1;
+    const mapper = top_named(s, tree, site, parser.Kind.Function, node_text(s, tree, site));
+    if node_kind(s, tree, site) != parser.Kind.Name || local_type(s, tree, site, &*state) != END || mapper == root || has_type_parameters(s, tree, mapper) {
+        return Result.Err(at_node(s, tree, site, ProblemKind.MapErrorMapper));
+    }
+    const declaration = fragment(
+        s,
+        tree.node(mapper).span.start,
+        tree.node(name_node(s, tree, mapper)).span.start,
+    );
+    if foreign_function(s, tree, mapper) || declaration_keyword(declaration, "unsafe") || declaration_keyword(declaration, "async") || child_kind(s, tree, mapper, parser.Kind.Block) == mapper {
+        return Result.Err(at_node(s, tree, site, ProblemKind.Unsupported));
+    }
+    const parameters = child_kind(s, tree, mapper, parser.Kind.Parameters);
+    const parameter = first_child(s, tree, parameters);
+    const matches = if error == VOID {
+        parameter == parameters
+    } else {
+        parameter != parameters && next_child(s, tree, parameters, parameter) == parameters && try resolve_type(s, tree, mapper, annotation(s, tree, parameter), state) == error
+    };
+    if !matches {
+        var issue = at_node(s, tree, site, ProblemKind.MapErrorType);
+        issue.expected = error;
+        return Result.Err(issue);
+    }
+    const mapped = try resolve_type(s, tree, mapper, annotation(s, tree, mapper), state);
+    if try flow_property(s, tree, mapped, FlowProperty.Borrow, 0, state) && !try flow_property(s, tree, error, FlowProperty.Borrow, 0, state) {
+        const lifetime = flow_lifetime(s, tree, annotation(s, tree, mapper));
+        if lifetime == NO_NODE || !same(node_text(s, tree, lifetime), "'static") {
+            return Result.Err(at_node(s, tree, site, ProblemKind.Unsupported));
+        }
+    }
+    const result = try state.intern(Shape.Result(success, mapped));
+    try state.row(RowKind.MapError, node, mapper, result);
+    return Result.Ok(result);
 }

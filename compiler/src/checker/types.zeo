@@ -245,6 +245,9 @@ fn require_storable_elements(
             Shape.Float(_) => break,
             Shape.Text => break,
             Shape.TextError => break,
+            Shape.AllocError => break,
+            Shape.RawPointer => break,
+            Shape.MemoryOwner(_) => break,
             Shape.Slice => break,
             Shape.SliceMut => break,
             Shape.Variable(_) => break,
@@ -322,7 +325,7 @@ fn resolve_type_shape_with(
                             return state.intern(Shape.UnresolvedType(node, END, ProblemKind.UnknownType));
                         }
                         if issue.kind == ProblemKind.NominalTypeArity {
-                            const declaration = find_aggregate(s, tree, node_text(s, tree, node));
+                            const declaration = find_aggregate(s, tree, node, node_text(s, tree, node));
                             return state.intern(Shape.Nominal(declaration, END));
                         }
                     }
@@ -354,7 +357,7 @@ fn resolve_type_shape_with(
                 nested_resolution(resolution),
                 state,
             );
-            const size = try array_length(s, tree, owner, node - 1, state);
+            const size = try array_length(s, tree, owner, node - 1, element, state);
             if resolves_storage(resolution) {
                 try typed_storage(s, tree, node, &*state, element);
             }
@@ -363,9 +366,25 @@ fn resolve_type_shape_with(
         parser.Kind.TypeApplied => {
             const name = node_text(s, tree, first_child(s, tree, node));
             const arguments = child_kind(s, tree, node, parser.Kind.GenericArguments);
-            const declaration = find_aggregate(s, tree, name);
+            const declaration = find_aggregate(s, tree, node, name);
             const unshadowed = declaration == tree.len() - 1;
-            if unshadowed && (same(name, "Text") || same(name, "Slice") || same(name, "SliceMut")) {
+            if unshadowed && same(name, "VectorStorage") {
+                const items = try type_list_with(s, tree, owner, arguments, nested_resolution(resolution), state);
+                match state.shape(items) {
+                    Shape.Pair(element, rest) => {
+                        if rest == END {
+                            if resolves_storage(resolution) {
+                                try validate_owner_element(s, tree, first_child(s, tree, node), element, state);
+                            }
+                            return state.intern(Shape.MemoryOwner(MemoryOwner.VectorStorage(element)));
+                        }
+                    },
+                    _ => {
+                    },
+                }
+                return Result.Err(at_node(s, tree, first_child(s, tree, node), ProblemKind.UnknownType));
+            }
+            if unshadowed && (same(name, "Text") || same(name, "Slice") || same(name, "SliceMut") || same(name, "Buffer")) {
                 return capability_type(s, tree, owner, node, arguments, name, resolution, state);
             }
             const builtin = unshadowed && (same(name, "Option") || same(name, "Result"));
@@ -472,7 +491,7 @@ fn require_unambiguous_aggregate(
         var candidate = first_child(s, tree, root);
         while candidate != root {
             const kind = node_kind(s, tree, candidate);
-            if candidate != owner && (kind == parser.Kind.Struct || kind == parser.Kind.Enum) && same(name, node_text(s, tree, name_node(s, tree, candidate))) && private_declaration(s, tree, candidate) == file_local {
+            if candidate != owner && same_module(tree, owner, candidate) && (!file_local || same_file(tree, owner, candidate)) && (kind == parser.Kind.Struct || kind == parser.Kind.Enum) && same(name, node_text(s, tree, name_node(s, tree, candidate))) && private_declaration(s, tree, candidate) == file_local {
                 return Result.Err(at_node(s, tree, site, ProblemKind.UnknownType));
             }
             candidate = next_child(s, tree, root, candidate);
@@ -594,6 +613,12 @@ fn builtin_type(
                 },
                 Shape.TextError => {
                 },
+                Shape.AllocError => {
+                },
+                Shape.RawPointer => {
+                },
+                Shape.MemoryOwner(_) => {
+                },
                 Shape.Slice => {
                 },
                 Shape.SliceMut => {
@@ -647,6 +672,12 @@ fn builtin_type(
         Shape.Text => {
         },
         Shape.TextError => {
+        },
+        Shape.AllocError => {
+        },
+        Shape.RawPointer => {
+        },
+        Shape.MemoryOwner(_) => {
         },
         Shape.Slice => {
         },
@@ -767,7 +798,7 @@ fn resolve_named_type(
         }
         param = next_child(s, tree, generics, param);
     }
-    const declaration = find_aggregate(s, tree, name);
+    const declaration = find_aggregate(s, tree, node, name);
     if declaration != tree.len() - 1 {
         if expanding_resolution(resolution) {
             try require_unambiguous_aggregate(s, tree, node, declaration);
@@ -778,6 +809,12 @@ fn resolve_named_type(
     if same(name, "TextError") {
         return state.intern(Shape.TextError);
     }
+    if tree.file_count() != 0 && same(name, "RawPointer") {
+        return state.intern(Shape.RawPointer);
+    }
+    if same(name, "AllocError") {
+        return state.intern(Shape.AllocError);
+    }
     if same(name, "Text") {
         return state.intern(Shape.Text);
     }
@@ -786,6 +823,15 @@ fn resolve_named_type(
     }
     if same(name, "SliceMut") {
         return state.intern(Shape.SliceMut);
+    }
+    if same(name, "HeapAllocator") {
+        return state.intern(Shape.MemoryOwner(MemoryOwner.HeapAllocator));
+    }
+    if tree.file_count() != 0 && same(name, "FixedAllocator") {
+        return state.intern(Shape.MemoryOwner(MemoryOwner.FixedAllocator));
+    }
+    if same(name, "Buffer") {
+        return state.intern(Shape.MemoryOwner(MemoryOwner.Buffer));
     }
     if has_external_types(s, tree) {
         return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
@@ -887,6 +933,9 @@ fn reverse_type_list(
             Shape.Float(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Text => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.TextError => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
+            Shape.AllocError => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
+            Shape.RawPointer => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
+            Shape.MemoryOwner(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Slice => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.SliceMut => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Variable(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
@@ -1073,6 +1122,12 @@ fn bind_arguments(
                 },
                 Shape.TextError => {
                 },
+                Shape.AllocError => {
+                },
+                Shape.RawPointer => {
+                },
+                Shape.MemoryOwner(_) => {
+                },
                 Shape.Slice => {
                 },
                 Shape.SliceMut => {
@@ -1166,6 +1221,9 @@ fn integer_limit(state: &State, ty: usize, negative: bool) -> Option<u128> {
         Shape.Float(_) => return Option.None(),
         Shape.Text => return Option.None(),
         Shape.TextError => return Option.None(),
+        Shape.AllocError => return Option.None(),
+        Shape.RawPointer => return Option.None(),
+        Shape.MemoryOwner(_) => return Option.None(),
         Shape.Slice => return Option.None(),
         Shape.SliceMut => return Option.None(),
         Shape.Variable(_) => return Option.None(),
@@ -1207,6 +1265,9 @@ fn is_integer(state: &State, ty: usize) -> bool {
         Shape.Float(_) => false,
         Shape.Text => false,
         Shape.TextError => false,
+        Shape.AllocError => false,
+        Shape.RawPointer => false,
+        Shape.MemoryOwner(_) => false,
         Shape.Slice => false,
         Shape.SliceMut => false,
         Shape.Variable(_) => false,
@@ -1323,6 +1384,9 @@ fn type_count(state: &State, list: usize) -> usize {
             Shape.Float(_) => break,
             Shape.Text => break,
             Shape.TextError => break,
+            Shape.AllocError => break,
+            Shape.RawPointer => break,
+            Shape.MemoryOwner(_) => break,
             Shape.Slice => break,
             Shape.SliceMut => break,
             Shape.Variable(_) => break,

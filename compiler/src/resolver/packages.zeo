@@ -148,7 +148,7 @@ fn target_fields(
     owner: usize,
     heap: &HeapAllocator,
     graph: &mut Packages,
-    pool: &mut strings.StringBuilder,
+    pool: &mut TextPool,
 ) -> Result<void, Error> {
     var disk = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move disk);
@@ -364,7 +364,7 @@ fn valid_world(text: Text) -> bool {
 
 fn validate_target_overlap(
     graph: &Packages,
-    pool: &strings.StringBuilder,
+    pool: &TextPool,
     target: Target,
 ) -> Result<void, Error> {
     for index in 0..vectors.len::<Target>(&(*graph).targets) {
@@ -401,7 +401,7 @@ fn package_entry(
     entry: usize,
     depth: usize,
     graph: &mut Packages,
-    pool: &mut strings.StringBuilder,
+    pool: &mut TextPool,
 ) -> Result<usize, Error> {
     if depth == GRAPH_DEPTH_LIMIT {
         return Result.Err(Error.PackageDepth);
@@ -529,7 +529,7 @@ fn dependencies(
     owner: Owner,
     depth: usize,
     graph: &mut Packages,
-    pool: &mut strings.StringBuilder,
+    pool: &mut TextPool,
 ) -> Result<void, Error> {
     var count: usize = 0;
     for index in 0..vectors.len::<Field>(fields) {
@@ -588,7 +588,7 @@ fn load_dependency(
     entry: usize,
     depth: usize,
     graph: &mut Packages,
-    pool: &mut strings.StringBuilder,
+    pool: &mut TextPool,
 ) -> Result<usize, Error> {
     var scratch = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move scratch);

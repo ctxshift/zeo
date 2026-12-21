@@ -171,6 +171,12 @@ pub struct Span<'a> {
     private end: usize,
 }
 
+impl Span {
+    pub fn input(self: Self) -> View {
+        return self.source;
+    }
+}
+
 pub struct Location<'a> {
     pub id: SourceId<'a>,
     pub start: Position,

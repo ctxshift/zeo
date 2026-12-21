@@ -1,4 +1,5 @@
 use core;
+use core.decimal;
 use core.vector as vectors;
 use parser;
 
@@ -19,7 +20,9 @@ fn flow_active(
             continue;
         }
         const at = tree.node(fact.node).span.start;
-        if cx.cleanup == NO_NODE && ((at >= start && at < cx.live_end) || (cx.outer_loop != NO_NODE && !flow_within(tree, cell.scope, cx.outer_loop) && flow_within(tree, fact.node, cx.outer_loop))) {
+        const later = at >= start && at < cx.live_end && !flow_alternative_arm(s, tree, site, fact.node, (*flow).owner);
+        const next_iteration = cx.outer_loop != NO_NODE && !flow_within(tree, cell.scope, cx.outer_loop) && flow_within(tree, fact.node, cx.outer_loop);
+        if cx.cleanup == NO_NODE && (later || next_iteration) {
             return true;
         }
         if cx.cleanup != NO_NODE && flow_within(tree, fact.node, cx.cleanup) && at >= start {
@@ -35,12 +38,143 @@ fn flow_active(
     return false;
 }
 
+fn flow_alternative_arm(s: Text, tree: &parser.Tree, site: usize, read: usize, owner: usize) -> bool {
+    var child = site;
+    for parent in site + 1..owner {
+        if tree.node(parent).first > child {
+            continue;
+        }
+        if node_kind(s, tree, parent) == parser.Kind.Match && node_kind(s, tree, child) == parser.Kind.Arm && flow_within(tree, site, child - 1) && flow_within(tree, read, parent) && !flow_within(tree, read, child) {
+            const subject = first_child(s, tree, parent);
+            if !flow_within(tree, read, subject) {
+                return true;
+            }
+        }
+        child = parent;
+    }
+    return false;
+}
+
 fn flow_within(tree: &parser.Tree, node: usize, scope: usize) -> bool {
     return node >= tree.node(scope).first && node <= scope;
 }
 
 fn flow_overlap(s: Text, tree: &parser.Tree, a: FlowPath, b: FlowPath) -> bool {
-    return a.root == b.root && (a.field == NO_NODE || b.field == NO_NODE || same(node_text(s, tree, a.field), node_text(s, tree, b.field)));
+    if a.root != b.root {
+        return false;
+    }
+    if a.field == NO_NODE || b.field == NO_NODE {
+        return true;
+    }
+    if a.projection != NO_NODE && b.projection != NO_NODE {
+        return projection_overlap(s, tree, a.projection, b.projection);
+    }
+    const left = node_text(s, tree, a.field);
+    const right = node_text(s, tree, b.field);
+    return same_projection_part(fragment(left, 0, path_dot(left)), fragment(right, 0, path_dot(right)));
+}
+
+fn same_projection_part(left: Text, right: Text) -> bool {
+    if same(left, right) {
+        return true;
+    }
+    const a = match decimal.parse_usize(left) {
+        Result.Ok(index) => index,
+        Result.Err(_) => return false,
+    };
+    return match decimal.parse_usize(right) {
+        Result.Ok(index) => a == index,
+        Result.Err(_) => false,
+    };
+}
+
+// Member chains may include a single numeric token such as .0.1.
+// Compare their equal-length prefixes so a parent still overlaps every child.
+struct ProjectionPart {
+    member: usize,
+    end: usize,
+}
+
+fn projection_part(s: Text, tree: &parser.Tree, member: usize) -> ProjectionPart {
+    if node_kind(s, tree, member) != parser.Kind.Member {
+        return ProjectionPart { member: NO_NODE, end: 0 };
+    }
+    return ProjectionPart { member, end: length(node_text(s, tree, member - 1)) };
+}
+
+fn projection_start(s: Text, tree: &parser.Tree, part: ProjectionPart) -> usize {
+    const selector = core.text.bytes(node_text(s, tree, part.member - 1));
+    var start = part.end;
+    while start != 0 && selector[start - 1] != b'.' {
+        start -= 1;
+    }
+    return start;
+}
+
+fn projection_parent(
+    s: Text,
+    tree: &parser.Tree,
+    part: ProjectionPart,
+    start: usize,
+) -> ProjectionPart {
+    if start != 0 {
+        return ProjectionPart { member: part.member, end: start - 1 };
+    }
+    return projection_part(s, tree, ungroup(s, tree, first_child(s, tree, part.member)));
+}
+
+fn projection_depth(s: Text, tree: &parser.Tree, member: usize) -> usize {
+    var part = projection_part(s, tree, member);
+    var depth: usize = 0;
+    while part.member != NO_NODE {
+        part = projection_parent(s, tree, part, projection_start(s, tree, part));
+        depth += 1;
+    }
+    return depth;
+}
+
+fn projection_overlap(s: Text, tree: &parser.Tree, left: usize, right: usize) -> bool {
+    var a = projection_part(s, tree, left);
+    var b = projection_part(s, tree, right);
+    const a_depth = projection_depth(s, tree, left);
+    const b_depth = projection_depth(s, tree, right);
+    if a_depth > b_depth {
+        for _ in b_depth..a_depth {
+            a = projection_parent(s, tree, a, projection_start(s, tree, a));
+        }
+    } else {
+        for _ in a_depth..b_depth {
+            b = projection_parent(s, tree, b, projection_start(s, tree, b));
+        }
+    }
+    while a.member != NO_NODE && b.member != NO_NODE {
+        const a_start = projection_start(s, tree, a);
+        const b_start = projection_start(s, tree, b);
+        if !same_projection_part(
+            fragment(node_text(s, tree, a.member - 1), a_start, a.end),
+            fragment(node_text(s, tree, b.member - 1), b_start, b.end),
+        ) {
+            return false;
+        }
+        a = projection_parent(s, tree, a, a_start);
+        b = projection_parent(s, tree, b, b_start);
+    }
+    return true;
+}
+
+fn flow_member_chain(s: Text, tree: &parser.Tree, place: usize, root: usize) -> usize {
+    if place == root {
+        return NO_NODE;
+    }
+    var node = place;
+    while node != root && node_kind(s, tree, node) == parser.Kind.Member {
+        node = ungroup(s, tree, first_child(s, tree, node));
+    }
+    return if node == root {
+        place
+    } else {
+        NO_NODE
+    };
 }
 
 fn flow_ancestor(flow: &Flow, through: usize, other: usize) -> bool {
@@ -51,6 +185,8 @@ fn flow_ancestor(flow: &Flow, through: usize, other: usize) -> bool {
         FlowLoan.None => false,
         FlowLoan.Place(_, _, parent, _) => parent != 0 && flow_ancestor(flow, parent, other),
         FlowLoan.Join(left, right) => flow_ancestor(flow, left, other) || flow_ancestor(flow, right, other),
+        FlowLoan.Aggregate(inner) => flow_ancestor(flow, inner, other),
+        FlowLoan.Slot(_, inner) => flow_ancestor(flow, inner, other),
     };
 }
 
@@ -70,6 +206,8 @@ fn flow_conflicts(
         FlowLoan.None => false,
         FlowLoan.Place(place, exclusive, _, _) => (write || exclusive) && flow_overlap(s, tree, path, place),
         FlowLoan.Join(left, right) => flow_conflicts(s, tree, path, through, write, left, flow) || flow_conflicts(s, tree, path, through, write, right, flow),
+        FlowLoan.Aggregate(inner) => flow_conflicts(s, tree, path, through, write, inner, flow),
+        FlowLoan.Slot(_, inner) => flow_conflicts(s, tree, path, through, write, inner, flow),
     };
 }
 
@@ -88,7 +226,7 @@ fn flow_access(
     if cx.registration {
         return Result.Ok();
     }
-    for index in 0..vectors.len::<Row>(&(*flow).temporary) {
+    for index in cx.temporary_floor..vectors.len::<Row>(&(*flow).temporary) {
         const loan = flow_entry_number(&(*flow).temporary, index);
         if flow_conflicts(s, tree, path, through, write, loan, flow) {
             return Result.Err(flow_token(s, tree, node, ProblemKind.FlowConflict));
@@ -114,6 +252,7 @@ fn flow_referent(
     tree: &parser.Tree,
     site: usize,
     field: usize,
+    projection: usize,
     holder: usize,
     loan: usize,
     use_as: FlowUse,
@@ -125,10 +264,38 @@ fn flow_referent(
     return match flow_entry_loan(&(*flow).loans, loan) {
         FlowLoan.None => Result.Err(flow_token(s, tree, site, ProblemKind.Unsupported)),
         FlowLoan.Join(left, right) => {
-            const a = try flow_referent(s, tree, site, field, holder, left, use_as, cx, version, flow, state);
-            const b = try flow_referent(s, tree, site, field, holder, right, use_as, cx, version, flow, state);
+            const a = try flow_referent(
+                s,
+                tree,
+                site,
+                field,
+                projection,
+                holder,
+                left,
+                use_as,
+                cx,
+                version,
+                flow,
+                state,
+            );
+            const b = try flow_referent(
+                s,
+                tree,
+                site,
+                field,
+                projection,
+                holder,
+                right,
+                use_as,
+                cx,
+                version,
+                flow,
+                state,
+            );
             flow_union(flow, a, b)
         },
+        FlowLoan.Aggregate(_) => Result.Err(flow_token(s, tree, site, ProblemKind.Unsupported)),
+        FlowLoan.Slot(_, _) => Result.Err(flow_token(s, tree, site, ProblemKind.Unsupported)),
         FlowLoan.Place(origin, exclusive, _, origin_scope) => {
             if use_as == FlowUse.Exclusive && !exclusive {
                 return Result.Err(flow_token(s, tree, site, ProblemKind.FlowExclusive));
@@ -139,6 +306,11 @@ fn flow_referent(
                     field
                 } else {
                     origin.field
+                },
+                projection: if origin.field == NO_NODE {
+                    projection
+                } else {
+                    origin.projection
                 },
             };
             try flow_access(s, tree, site, path, holder, flow_writing(use_as), cx, version, &*flow, state);
@@ -237,6 +409,7 @@ fn flow_reservation(s: Text, tree: &parser.Tree, path: FlowPath, flow: &Flow, st
                 const root = place_root(s, tree, place);
                 const other = FlowPath {
                     root: FlowRoot.Local(flow_info(state, (*flow).floor, root, FlowFactKind.Typed).binding),
+                    projection: flow_member_chain(s, tree, place, root),
                     field: if node_kind(s, tree, place) == parser.Kind.Member && ungroup(s, tree, first_child(s, tree, place)) == root {
                         place - 1
                     } else {
@@ -267,11 +440,43 @@ fn flow_place(
     const root = place_root(s, tree, place);
     const kind = node_kind(s, tree, root);
     const info = flow_info(&*state, (*flow).floor, root, FlowFactKind.Typed);
+    if kind == parser.Kind.Call && node_kind(s, tree, place) == parser.Kind.Index && state.shape(info.ty) == Shape.SliceMut && ungroup(s, tree, first_child(s, tree, place)) == root {
+        const holder = try flow_expression(s, tree, root, FlowUse.Value, cx, version, flow, state);
+        if holder.stop != FlowStop.None {
+            return Result.Ok(holder);
+        }
+        const checkpoint = vectors.len::<Row>(&(*flow).temporary);
+        defer restore::<Row>(&mut (*flow).temporary, checkpoint);
+        try push_flow_number(&mut (*flow).temporary, holder.loan);
+        const index = try flow_expression(s, tree, place - 1, FlowUse.Value, cx, holder.version, flow, state);
+        if index.stop != FlowStop.None {
+            return Result.Ok(index);
+        }
+        const loan = try flow_referent(
+            s,
+            tree,
+            site,
+            NO_NODE,
+            NO_NODE,
+            holder.loan,
+            holder.loan,
+            use_as,
+            cx,
+            index.version,
+            flow,
+            &*state,
+        );
+        return Result.Ok(FlowValue { version: index.version, loan, stop: FlowStop.None });
+    }
     const type_info = flow_info(&*state, (*flow).floor, place, FlowFactKind.Typed);
     const ty = type_info.ty;
     const owns = try derive_payload_owns(s, tree, tree.len() - 1, ty, state);
     const noncopy = owns || requires_transfer(s, tree, &*state, ty);
-    var path = FlowPath { root: FlowRoot.Static, field: NO_NODE };
+    var path = FlowPath {
+        root: FlowRoot.Static,
+        field: NO_NODE,
+        projection: flow_member_chain(s, tree, place, root),
+    };
     var cursor = place;
     var current = version;
     while cursor != root {
@@ -306,6 +511,7 @@ fn flow_place(
             tree,
             site,
             path.field,
+            path.projection,
             parent.loan,
             parent.loan,
             use_as,
@@ -375,7 +581,8 @@ fn flow_place(
             ));
         }
     }
-    if place != root && flow_exclusive(&*state, info.ty) || place != root && place_reference(&*state, info.ty) == PlaceReference.Shared {
+    const slice_borrow = state.shape(info.ty) == Shape.SliceMut && (use_as == FlowUse.Exclusive || use_as == FlowUse.Shared);
+    if slice_borrow || (place != root && (flow_exclusive(&*state, info.ty) || place_reference(&*state, info.ty) == PlaceReference.Shared)) {
         if noncopy && use_as == FlowUse.Move {
             return Result.Err(flow_token(s, tree, site, ProblemKind.FlowBorrowMove));
         }
@@ -392,6 +599,7 @@ fn flow_place(
             tree,
             site,
             path.field,
+            path.projection,
             cell.loan,
             cell.loan,
             use_as,
@@ -441,16 +649,22 @@ fn flow_place(
             RelatedLabel.Binding,
         ));
     }
+    const selected = if place == root {
+        cell.loan
+    } else {
+        try flow_project_place(s, tree, place, root, cell.loan, flow, &*state)
+    };
     var updated = cell;
     if use_as == FlowUse.Move && noncopy {
-        if cell.loan != 0 && flow_exclusive(&*state, ty) {
+        if selected != 0 && flow_exclusive(&*state, ty) {
             try flow_referent(
                 s,
                 tree,
                 site,
                 NO_NODE,
-                cell.loan,
-                cell.loan,
+                NO_NODE,
+                selected,
+                selected,
                 FlowUse.Move,
                 cx,
                 current,
@@ -479,6 +693,8 @@ fn flow_place(
         } else {
             updated.moved_fields = updated.moved_fields | mask;
             updated.live_fields = updated.live_fields & ~mask;
+            const field = flow_member_index(s, tree, info.ty, node_text(s, tree, path.field), &*state);
+            updated.loan = try flow_remove_slot(flow, cell.loan, field);
             if cell.live_fields != 0 {
                 updated.owner = updated.live_fields != 0;
             }
@@ -496,7 +712,7 @@ fn flow_place(
     return Result.Ok(FlowValue {
         version: current,
         loan: if place == root || try flow_property(s, tree, ty, FlowProperty.Borrow, 0, state) {
-            cell.loan
+            selected
         } else {
             0
         },
@@ -521,6 +737,8 @@ fn flow_outside(tree: &parser.Tree, scope: usize, loan: usize, flow: &Flow) -> b
     return match flow_entry_loan(&(*flow).loans, loan) {
         FlowLoan.None => false,
         FlowLoan.Join(left, right) => flow_outside(tree, scope, left, flow) || flow_outside(tree, scope, right, flow),
+        FlowLoan.Aggregate(inner) => flow_outside(tree, scope, inner, flow),
+        FlowLoan.Slot(_, inner) => flow_outside(tree, scope, inner, flow),
         FlowLoan.Place(_, _, _, origin) => origin != NO_NODE && origin != scope && !flow_within(tree, scope, origin),
     };
 }
@@ -529,6 +747,8 @@ fn flow_scoped_loan(scope: usize, loan: usize, flow: &Flow) -> bool {
     return match flow_entry_loan(&(*flow).loans, loan) {
         FlowLoan.None => false,
         FlowLoan.Join(left, right) => flow_scoped_loan(scope, left, flow) || flow_scoped_loan(scope, right, flow),
+        FlowLoan.Aggregate(inner) => flow_scoped_loan(scope, inner, flow),
+        FlowLoan.Slot(_, inner) => flow_scoped_loan(scope, inner, flow),
         FlowLoan.Place(_, _, _, origin) => origin == scope,
     };
 }
@@ -538,6 +758,8 @@ fn flow_allowed(s: Text, tree: &parser.Tree, loan: usize, output: usize, flow: &
     return match flow_entry_loan(&(*flow).loans, loan) {
         FlowLoan.None => true,
         FlowLoan.Join(left, right) => flow_allowed(s, tree, left, output, flow) && flow_allowed(s, tree, right, output, flow),
+        FlowLoan.Aggregate(inner) => flow_allowed(s, tree, inner, output, flow),
+        FlowLoan.Slot(_, inner) => flow_allowed(s, tree, inner, output, flow),
         FlowLoan.Place(path, _, _, _) => match path.root {
             FlowRoot.Static => true,
             FlowRoot.Local(_) => false,
@@ -559,4 +781,164 @@ fn flow_info_for_input(s: Text, tree: &parser.Tree, owner: usize, name: usize) -
         param = next_child(s, tree, params, param);
     }
     return NO_NODE;
+}
+
+// An aggregate with known projections can omit a slot whose value carries no
+// loan. Opaque values, such as parameters and call results, retain all origins.
+fn flow_aggregate(flow: &mut Flow, slots: usize) -> Result<usize, Problem> {
+    if slots == 0 {
+        return Result.Ok(0);
+    }
+    return flow_loan(flow, FlowLoan.Aggregate(slots));
+}
+
+fn flow_slot(flow: &mut Flow, index: usize, loan: usize) -> Result<usize, Problem> {
+    if loan == 0 {
+        return Result.Ok(0);
+    }
+    return flow_loan(flow, FlowLoan.Slot(index, loan));
+}
+
+fn flow_filter_slots(
+    flow: &mut Flow,
+    slots: usize,
+    index: usize,
+    select: bool,
+) -> Result<usize, Problem> {
+    return match flow_entry_loan(&(*flow).loans, slots) {
+        FlowLoan.Slot(key, value) => Result.Ok(if select && key == index {
+            value
+        } else if !select && key != index {
+            slots
+        } else {
+            0
+        }),
+        FlowLoan.Join(left, right) => {
+            const a = try flow_filter_slots(flow, left, index, select);
+            const b = try flow_filter_slots(flow, right, index, select);
+            flow_union(flow, a, b)
+        },
+        _ => Result.Ok(0),
+    };
+}
+
+fn flow_call_origins(flow: &mut Flow, loan: usize) -> Result<usize, Problem> {
+    // A signature relates lifetimes, without relating input and output field positions.
+    return match flow_entry_loan(&(*flow).loans, loan) {
+        FlowLoan.Aggregate(slots) => flow_call_origins(flow, slots),
+        FlowLoan.Slot(_, value) => flow_call_origins(flow, value),
+        FlowLoan.Join(left, right) => {
+            const a = try flow_call_origins(flow, left);
+            const b = try flow_call_origins(flow, right);
+            flow_union(flow, a, b)
+        },
+        FlowLoan.None => Result.Ok(loan),
+        FlowLoan.Place(_, _, _, _) => Result.Ok(loan),
+    };
+}
+
+fn flow_project_slot(flow: &mut Flow, loan: usize, index: usize) -> Result<usize, Problem> {
+    return match flow_entry_loan(&(*flow).loans, loan) {
+        FlowLoan.Aggregate(slots) => flow_filter_slots(flow, slots, index, true),
+        FlowLoan.Join(left, right) => {
+            const a = try flow_project_slot(flow, left, index);
+            const b = try flow_project_slot(flow, right, index);
+            flow_union(flow, a, b)
+        },
+        _ => Result.Ok(loan),
+    };
+}
+
+fn flow_remove_slot(flow: &mut Flow, loan: usize, index: usize) -> Result<usize, Problem> {
+    return match flow_entry_loan(&(*flow).loans, loan) {
+        FlowLoan.Aggregate(slots) => {
+            const remaining = try flow_filter_slots(flow, slots, index, false);
+            flow_aggregate(flow, remaining)
+        },
+        FlowLoan.Join(left, right) => {
+            const a = try flow_remove_slot(flow, left, index);
+            const b = try flow_remove_slot(flow, right, index);
+            flow_union(flow, a, b)
+        },
+        _ => Result.Ok(loan),
+    };
+}
+
+fn flow_named_slot(s: Text, tree: &parser.Tree, fields: usize, name: Text) -> usize {
+    const selected = select_field(s, tree, fields, name);
+    var index: usize = 0;
+    var field = first_child(s, tree, fields);
+    while field != fields {
+        if field == selected {
+            return index;
+        }
+        index += 1;
+        field = next_child(s, tree, fields, field);
+    }
+    return NO_NODE;
+}
+
+fn flow_member_index(s: Text, tree: &parser.Tree, ty: usize, name: Text, state: &State) -> usize {
+    return match state.shape(base_type(state, ty)) {
+        Shape.Tuple(_) => match decimal.parse_usize(name) {
+            Result.Ok(index) => index,
+            Result.Err(_) => NO_NODE,
+        },
+        Shape.Nominal(owner, _) => flow_named_slot(s, tree, child_kind(s, tree, owner, parser.Kind.Fields), name),
+        _ => NO_NODE,
+    };
+}
+
+fn flow_project_member(
+    s: Text,
+    tree: &parser.Tree,
+    member: usize,
+    ty: usize,
+    loan: usize,
+    flow: &mut Flow,
+    state: &State,
+) -> Result<usize, Problem> {
+    const name = node_text(s, tree, member - 1);
+    var offset: usize = 0;
+    var parent = ty;
+    var selected = loan;
+    while offset < length(name) {
+        const tail = fragment(name, offset, length(name));
+        const dot = path_dot(tail);
+        const index = flow_member_index(s, tree, parent, fragment(tail, 0, dot), state);
+        if index == NO_NODE {
+            return Result.Ok(selected);
+        }
+        selected = try flow_project_slot(flow, selected, index);
+        if dot == length(tail) {
+            break;
+        }
+        parent = match state.shape(base_type(state, parent)) {
+            Shape.Tuple(items) => tuple_type_at(state, items, index),
+            _ => return Result.Ok(selected),
+        };
+        offset += dot + 1;
+    }
+    return Result.Ok(selected);
+}
+
+fn flow_project_place(
+    s: Text,
+    tree: &parser.Tree,
+    place: usize,
+    root: usize,
+    loan: usize,
+    flow: &mut Flow,
+    state: &State,
+) -> Result<usize, Problem> {
+    if place == root || loan == 0 {
+        return Result.Ok(loan);
+    }
+    const base = ungroup(s, tree, first_child(s, tree, place));
+    const parent = try flow_project_place(s, tree, base, root, loan, flow, state);
+    if node_kind(s, tree, place) != parser.Kind.Member {
+        return Result.Ok(parent);
+    }
+    const ty = flow_info(state, (*flow).floor, base, FlowFactKind.Typed).ty;
+    return flow_project_member(s, tree, place, ty, parent, flow, state);
 }

@@ -62,6 +62,17 @@ class TypeCheckOracleTests(unittest.TestCase):
 
     def test_every_existing_corpus_witness_is_required(self):
         coverage = json.loads((FIXTURES / "corpus-coverage.json").read_bytes())
+        self.assert_witness_mutations(coverage, 1574)
+
+    def test_model_span_witnesses_are_required(self):
+        coverage = json.loads((FIXTURES / "corpus-coverage.json").read_bytes())
+        model = json.loads((FIXTURES / "model-span-coverage.json").read_bytes())
+        self.assertEqual(len(model["recovered_witnesses"]), 18)
+        rows = (coverage["checker/model.zeo"]["witnesses"]
+                + model["recovered_witnesses"] + model["additional_witnesses"])
+        self.assert_witness_mutations({"model-span": {"witnesses": rows}}, 483)
+
+    def assert_witness_mutations(self, coverage, expected_count):
         mutations = 0
         for name, expected in coverage.items():
             witnesses = Counter(tuple(row) for row in expected["witnesses"])
@@ -83,7 +94,7 @@ class TypeCheckOracleTests(unittest.TestCase):
                     ):
                         require_corpus_coverage(name, b"", Counter(), replacement, requirement)
                 mutations += witnesses[row]
-        self.assertEqual(mutations, 1427)
+        self.assertEqual(mutations, expected_count)
 
     def test_corpus_rejects_a_new_distinct_witness(self):
         row = ("return", "fn f() -> i32", "f", 1, "f", "fn f() -> i32", "f", 1, "i32")
