@@ -456,7 +456,7 @@ def controls(run, suite="controls"):
                          "round12-controls", "round13-controls", "round14-controls", "round15-controls",
                          "round16-controls", "round17-controls", "round18-controls", "round19-controls",
                          "round20-controls", "round21-controls", "round22-controls", "round23-controls", "round24-controls",
-                         "round25-controls", "round26-controls", "round27-controls"}:
+                         "round25-controls", "round26-controls", "round27-controls", "slice-diagnostics"}:
                 inventory, rows = records(run.command(f"{suite}-{name}-inventory", run.driver, "types", file.name,
                                                       "--partial", "--diagnostic-format=json", cwd=folder))
                 require(all(key[0] != "unsupported" for key in inventory),
@@ -883,9 +883,21 @@ def mutable_slice_bootstrap(run):
             "write_utf8 live-loan mutation diagnostics differ")
     driver_module.write_bytes(source)
 
-    # An unresolved receiver with imports can defer. That lookup must not
-    # cause a later typed slice to bypass its own deferral boundary.
     probe = b"use core;fn f()->void{SliceMut.foo();}fn g(x:Slice<u8>)->void{}fn main()->i32{return 0;}"
+    driver_module.write_bytes(probe)
+    seed = run.command("slice-bootstrap-receiver-seed", run.seed, "check", "package.toml", "--target", "zeo-dev",
+                       "--locked", "--package-cache", run.compiler / ".zeo-packages", "--diagnostic-format=json",
+                       cwd=package, status=1)
+    expected = diagnostics(seed, package)
+    require([item["code"] for item in expected] == ["E0201"], "expected unknown byte-slice associated call")
+    for cmd, options in (("check", []), ("types", ["--partial"])):
+        rejected = run.command(f"slice-bootstrap-receiver-{cmd}", run.driver, cmd, file, *options,
+                               "--diagnostic-format=json", cwd=package, status=1)
+        require(diagnostics(rejected, package) == expected, f"{cmd}: unknown byte-slice associated call differs")
+
+    # Unresolved imported receivers still defer in a loose file. The following
+    # typed declaration must keep its own deferral.
+    probe = probe.replace(b"SliceMut.foo", b"core.missing")
     driver_module.write_bytes(probe)
     inventory, rows = records(run.command("slice-bootstrap-receiver-inventory", run.driver, "types", file,
                                            "--partial", "--diagnostic-format=json", cwd=package))
@@ -1098,6 +1110,7 @@ def main():
     results["round25_controls"] = controls(run, "round25-controls")
     results["round26_controls"] = controls(run, "round26-controls")
     results["round27_controls"] = controls(run, "round27-controls")
+    results["slice_diagnostics"] = controls(run, "slice-diagnostics")
     results["ownership"] = ownership_controls(run)
     results["mutable_slice_bootstrap"] = mutable_slice_bootstrap(run)
     results["compiler_mutations"] = compiler_mutations(run)

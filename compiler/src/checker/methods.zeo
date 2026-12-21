@@ -393,7 +393,11 @@ fn method_call(
         if specialized {
             return Result.Err(at_node(s, tree, head - 1, ProblemKind.MissingInherentMethod));
         }
-        const kind = match state.shape(ty) {
+        const shape = state.shape(ty);
+        if (shape == Shape.Slice || shape == Shape.SliceMut) && form == MethodForm.Associated {
+            return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
+        }
+        const kind = match shape {
             Shape.Variable(_) => if form == MethodForm.Receiver {
                 ProblemKind.MissingReceiverMethod
             } else {

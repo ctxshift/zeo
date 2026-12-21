@@ -1,0 +1,9 @@
+fn read(bytes: Slice, i: u8) -> u8 {
+    return bytes[match i {
+        _ => comptime if true { i } else { 0 },
+    }];
+}
+
+fn main() -> i32 {
+    return 0;
+}

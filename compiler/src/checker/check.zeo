@@ -558,7 +558,12 @@ fn entry_problem(
     if main == root || has_type_parameters(s, tree, main) {
         if mode == Mode.Check || mode == Mode.Checked || tree.file_count() != 0 {
             var issue = at_node(s, tree, root, ProblemKind.MissingEntry);
-            issue.span = lexer.Span { start: 0, end: initial_span_end(s) };
+            const entry_text = if tree.file_count() == 0 {
+                s
+            } else {
+                fragment(s, 0, tree.file_region(0).byte_end)
+            };
+            issue.span = lexer.Span { start: 0, end: initial_span_end(entry_text) };
             return Result.Ok(Option.Some(issue));
         }
         return Result.Ok(Option.None());
@@ -1252,33 +1257,38 @@ fn signature_diagnostics(
         node = first_child(s, tree, root);
         while node != root && count < MAX_CHECK_DIAGNOSTICS {
             if node_kind(s, tree, node) == kind {
-                match methods_header(s, tree, node, state) {
-                    Result.Ok => {
-                        // Each abstract interface adds its requirements first,
-                        // followed by the signatures of its default methods.
-                        const passes: usize = if kind == parser.Kind.Interface {
-                            2
-                        } else {
-                            1
-                        };
-                        var pass: usize = 0;
-                        while pass < passes && count < MAX_CHECK_DIAGNOSTICS {
-                            var member = first_child(s, tree, node);
-                            while member != node && count < MAX_CHECK_DIAGNOSTICS {
-                                if pass == 0 || child_kind(s, tree, member, parser.Kind.Block) != member {
-                                    const scope = vectors.len::<Row>(&(*state).rows);
-                                    const result = method_member(s, tree, node, member, FunctionPhase.Signature, state);
-                                    restore::<Row>(&mut (*state).rows, scope);
-                                    count = try report_signature_result(input, tree, heap, format, &*state, message, batch, result, count);
-                                }
-                                member = next_child(s, tree, node, member);
-                            }
-                            pass = pass + 1;
+                const header = methods_header(s, tree, node, state);
+                match header {
+                    Result.Err(problem) => {
+                        if !deferred_slice(problem.kind) {
+                            count = try report_signature_result(input, tree, heap, format, &*state, message, batch, header, count);
+                            node = next_child(s, tree, root, node);
+                            continue;
                         }
                     },
-                    Result.Err(problem) => {
-                        count = try report_signature_result(input, tree, heap, format, &*state, message, batch, Result.Err(problem), count);
+                    Result.Ok => {
                     },
+                }
+                // Each abstract interface adds its requirements first,
+                // followed by the signatures of its default methods.
+                const passes: usize = if kind == parser.Kind.Interface {
+                    2
+                } else {
+                    1
+                };
+                var pass: usize = 0;
+                while pass < passes && count < MAX_CHECK_DIAGNOSTICS {
+                    var member = first_child(s, tree, node);
+                    while member != node && count < MAX_CHECK_DIAGNOSTICS {
+                        if pass == 0 || child_kind(s, tree, member, parser.Kind.Block) != member {
+                            const scope = vectors.len::<Row>(&(*state).rows);
+                            const result = method_member(s, tree, node, member, FunctionPhase.Signature, state);
+                            restore::<Row>(&mut (*state).rows, scope);
+                            count = try report_signature_result(input, tree, heap, format, &*state, message, batch, result, count);
+                        }
+                        member = next_child(s, tree, node, member);
+                    }
+                    pass = pass + 1;
                 }
             }
             node = next_child(s, tree, root, node);
@@ -1434,6 +1444,7 @@ fn function_with(
             body,
             returns,
             returns,
+            InferenceMode.Ordinary,
             state,
         );
         if phase == FunctionPhase.TemplateRewrite {
@@ -1558,7 +1569,7 @@ fn bind_parameters(
             _ => return Result.Err(at_node(s, tree, param, ProblemKind.Unsupported)),
         };
         const ty = pair.0;
-        try bind_local(
+        const binding = bind_local(
             s,
             tree,
             state,
@@ -1570,6 +1581,16 @@ fn bind_parameters(
                 mutable: false,
             },
         );
+        match binding {
+            Result.Err(issue) => {
+                if issue.kind == ProblemKind.DuplicateBinding && method_container(s, tree, node) != node {
+                    return Result.Err(at_node(s, tree, name, ProblemKind.DuplicateMethodParameter));
+                }
+                return Result.Err(issue);
+            },
+            Result.Ok => {
+            },
+        }
         try state.row(RowKind.Parameter, name, node, ty);
         remaining = pair.1;
         param = next_child(s, tree, params, param);

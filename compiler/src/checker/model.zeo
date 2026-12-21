@@ -55,6 +55,7 @@ pub derive(Eq) enum ProblemKind {
     BuiltinRedeclaration,
     EmptyEnum,
     VoidParameter,
+    DuplicateMethodParameter,
     MemoryArity,
     MemoryMutableArray,
     FixedAllocatorSource,
@@ -78,6 +79,7 @@ pub derive(Eq) enum ProblemKind {
     MapErrorType,
     TryReturnType,
     ArrayIndex,
+    IndexReceiver,
     ArrayBounds,
     InvalidPlace,
     UnknownPlace,
@@ -246,6 +248,7 @@ impl ProblemKind {
     pub fn code(self: Self) -> Text<'static> {
         return match self {
             ProblemKind.VoidParameter => "E0302",
+            ProblemKind.DuplicateMethodParameter => "E0302",
             ProblemKind.FlowLoopConsume => "E0302",
             ProblemKind.FlowOwningMatch => "E0302",
             ProblemKind.FlowOwningPayload => "E0302",
@@ -309,6 +312,7 @@ impl ProblemKind {
             ProblemKind.ExclusiveReceiver => "E0302",
             ProblemKind.QualifiedPattern => "E0301",
             ProblemKind.ArrayIndex => "E0302",
+            ProblemKind.IndexReceiver => "E0302",
             ProblemKind.ArrayBounds => "E0302",
             ProblemKind.InvalidPlace => "E0302",
             ProblemKind.UnknownPlace => "E0201",
@@ -429,6 +433,7 @@ impl ProblemKind {
 
             ProblemKind.EmptyEnum => "empty enums are not supported in this slice",
             ProblemKind.VoidParameter => "void parameters are not supported",
+            ProblemKind.DuplicateMethodParameter => "duplicate parameter name",
             ProblemKind.MemoryArity => "wrong number of memory operation arguments",
             ProblemKind.MemoryMutableArray => "mem.slice_mut_from_array requires &mut [T; N]",
             ProblemKind.FixedAllocatorSource => "fixed allocator requires an exclusive reference to a byte array",
@@ -509,6 +514,7 @@ impl ProblemKind {
             ProblemKind.MissingEntry => "missing entry point: fn main() -> i32",
             ProblemKind.NoNativeTests => "no named tests found in the source",
             ProblemKind.ArrayIndex => "array index must be an integer",
+            ProblemKind.IndexReceiver => "indexing requires an array",
             ProblemKind.ArrayBounds => "array index is out of bounds",
             ProblemKind.InvalidPlace => "assignment or borrow requires a local place",
             ProblemKind.UnknownPlace => "unknown binding",

@@ -14,6 +14,7 @@ fn match_expression(
     cx: Context,
     node: usize,
     usage: MatchUse,
+    mode: InferenceMode,
     state: &mut State,
 ) -> Result<usize, Problem> {
     const subject = first_child(s, tree, node);
@@ -82,6 +83,7 @@ fn match_expression(
                 agreement
             },
             agreement,
+            mode,
             state,
         );
         if result == NEVER {
@@ -256,6 +258,7 @@ fn match_arm(
     actual: usize,
     expected: usize,
     agreement: usize,
+    mode: InferenceMode,
     state: &mut State,
 ) -> Result<usize, Problem> {
     const scope = vectors.len::<Binding>(&(*state).locals);
@@ -293,14 +296,14 @@ fn match_arm(
         try expression(s, tree, cx, guard, BOOL, state);
     }
     if node_kind(s, tree, body) == parser.Kind.Block {
-        const result = try block_value(s, tree, cx, body, expected, agreement, state);
+        const result = try block_value(s, tree, cx, body, expected, agreement, mode, state);
         if result == VOID {
             return require_type(s, tree, first_child(s, tree, pattern), &*state, result, agreement);
         }
         return Result.Ok(result);
     }
     if node_kind(s, tree, body) == parser.Kind.Tail {
-        return arm_tail(s, tree, cx, body, expected, agreement, state);
+        return arm_tail(s, tree, cx, body, expected, agreement, mode, state);
     }
     return statement(s, tree, cx, body, expected, state);
 }
@@ -334,10 +337,11 @@ fn arm_tail(
     tail: usize,
     hint: usize,
     agreement: usize,
+    mode: InferenceMode,
     state: &mut State,
 ) -> Result<usize, Problem> {
     const node = ungroup(s, tree, first_child(s, tree, tail));
-    const ty = try infer(s, tree, cx, node, hint, state);
+    const ty = try infer_with(s, tree, cx, node, hint, mode, state);
     return require_type(s, tree, node, &*state, ty, agreement);
 }
 

@@ -54,7 +54,7 @@ def payload_package(out, source, compiler, package_cache):
 
 def compare(args, source, status=0, *, profile="debug", checks="on", float_mode="strict",
             package=False, abi=False, guard_probe=False, trap=None, seed_bad_initializer=False,
-            wide_slice=False, divergent_operands=False):
+            divergent_operands=False):
     out = args.out / f"{source.stem}-{profile}-{checks}-{float_mode}"
     out.mkdir()
     native = ["src/native.c"] if abi else []
@@ -111,17 +111,6 @@ def compare(args, source, status=0, *, profile="debug", checks="on", float_mode=
             if name.endswith(".c") and re.search(r"\bz[vp]0\b", (out / "generated" / name).read_text()):
                 raise SystemExit(f"Absent temporary in {out / 'generated' / name}")
         expected = (b"", b"")
-    elif wide_slice:
-        # The seed requires usize for Slice. Check the candidate against the fixture directly.
-        _, stderr = run(out, "seed-check", [args.seed, "check", copied], status=1)
-        if b"E0301" not in stderr or b"expected usize, found u128" not in stderr:
-            raise SystemExit(f"Unexpected reference slice diagnostic in {out}")
-        message = ""
-        if trap:
-            message = f"Zeo panic: {trap}{os.linesep}"
-            if profile == "debug":
-                message += f"  at {copied}:2{os.linesep}"
-        expected = (b"", message.encode())
     else:
         run(out, "seed-build", seed_build)
         expected = run(out, "seed-run", [out / "seed.exe"], status)
@@ -159,8 +148,6 @@ def compare(args, source, status=0, *, profile="debug", checks="on", float_mode=
         if divergent_operands and profile == "debug" and checks == "on":
             assert_missing_temporary_oracle(out, driver, index)
     reference = " (pinned seed rejects generated C)" if seed_bad_initializer or divergent_operands else ""
-    if wide_slice:
-        reference = " (candidate only, seed requires usize)"
     print(f"{source.name} {profile} {checks} {float_mode}: {status}{reference}", flush=True)
 
 
@@ -194,6 +181,35 @@ def assert_missing_temporary_oracle(out, driver, index):
     stdout, stderr = run(out, f"missing-temporary-{index}", [*driver, *compile_args], status=None)
     if not any(b"zv0" in line and b"undeclared" in line for line in (stdout + stderr).splitlines()):
         raise SystemExit(f"Missing temporary failed for the wrong reason in {out}")
+
+
+def reject_input(args, name, code, message):
+    out = args.out / name
+    out.mkdir()
+    source = FIXTURES / f"{name}.zeo"
+    shutil.copy2(source, out / source.name)
+    json_format = "--diagnostic-format=json"
+    _, reference = run(out, "seed-check", [args.seed, "check", source.name, json_format], status=1)
+    errors = json.loads(reference)["diagnostics"]
+    if [(item["code"], item["message"]) for item in errors] != [(code, message)]:
+        raise SystemExit(f"Wrong reference rejection in {out}")
+    for cmd, options in (("check", []), ("types", ["--partial"])):
+        stdout, stderr = run(out, f"candidate-{cmd}", [
+            args.candidate, cmd, source.name, *options, json_format,
+        ], status=1)
+        if stdout or json.loads(stderr) != json.loads(reference):
+            raise SystemExit(f"Wrong {cmd} rejection in {out}")
+    for profile in ("debug", "iteration", "shipping"):
+        for checks in ("on", "off"):
+            directory = out / f"{profile}-{checks}"
+            directory.mkdir()
+            _, stderr = run(out, f"emit-{directory.name}", [
+                args.candidate, "emit-c", source.name, directory, "--profile", profile,
+                "--runtime-checks", checks, json_format,
+            ], status=1)
+            if json.loads(stderr) != json.loads(reference) or any(directory.iterdir()):
+                raise SystemExit(f"Wrong emit-c rejection or published output in {directory}")
+    print(f"{source.name}: {code} {message}", flush=True)
 
 
 def float_surface(args):
@@ -247,6 +263,8 @@ def main():
     compare(args, ROOT / "tests/fixtures/control_flow.zeo", status=42)
     compare(args, IR / "heap.zeo", package=True)
     compare(args, FIXTURES / "abi", abi=True)
+    compare(args, FIXTURES / "nested-cleanup.zeo")
+    compare(args, FIXTURES / "match-index.zeo")
     compare(args, FIXTURES / "bounds.zeo", status=101)
     compare(args, FIXTURES / "overflow.zeo", status=101)
     compare(args, FIXTURES / "overflow.zeo", status=101, profile="iteration")
@@ -263,8 +281,8 @@ def main():
             compare(args, source, status=101, profile="iteration", checks=checks, package=True, trap=trap)
     for profile in ("debug", "iteration", "shipping"):
         for checks in ("on", "off"):
+            compare(args, FIXTURES / "byte-index.zeo", profile=profile, checks=checks)
             compare(args, FIXTURES / "wide-index.zeo", profile=profile, checks=checks, guard_probe=True)
-            compare(args, FIXTURES / "wide-slice.zeo", profile=profile, checks=checks, wide_slice=True)
             compare(args, FIXTURES / "record-vector.zeo", profile=profile, checks=checks, package=True)
             compare(args, FIXTURES / "diverging-call", profile=profile, checks=checks)
             compare(args, FIXTURES / "loop-condition-jumps", profile=profile, checks=checks)
@@ -272,10 +290,12 @@ def main():
                     divergent_operands=True)
             compare(args, FIXTURES / "diverging-local.zeo", profile=profile, checks=checks,
                     seed_bad_initializer=True)
-        compare(args, FIXTURES / "wide-slice-high.zeo", status=101, profile=profile,
-                wide_slice=True, trap="slice index out of bounds")
         for source in ("bounds-wide.zeo", "bounds-high.zeo"):
             compare(args, FIXTURES / source, status=101, profile=profile, trap="array index out of bounds")
+    for name in ("wide-slice", "wide-slice-high"):
+        reject_input(args, name, "E0301", "expected usize, found u128")
+    reject_input(args, "comptime-index", "E0302", "array index is out of bounds")
+    reject_input(args, "slice-match-index", "E0301", "expected usize, found u8")
     float_surface(args)
 
 

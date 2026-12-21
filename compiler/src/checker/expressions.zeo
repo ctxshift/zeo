@@ -42,6 +42,11 @@ fn require_expression_type(
     };
 }
 
+derive(Eq) enum InferenceMode {
+    Ordinary,
+    IndexOperand,
+}
+
 fn infer(
     s: Text,
     tree: &parser.Tree,
@@ -50,7 +55,19 @@ fn infer(
     expected: usize,
     state: &mut State,
 ) -> Result<usize, Problem> {
-    const ty = try infer_value(s, tree, cx, node, expected, state);
+    return infer_with(s, tree, cx, node, expected, InferenceMode.Ordinary, state);
+}
+
+fn infer_with(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    expected: usize,
+    mode: InferenceMode,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const ty = try infer_value(s, tree, cx, node, expected, mode, state);
     if (*state).record_flow {
         const binding = if node_kind(s, tree, node) == parser.Kind.Name {
             match binding_at(s, tree, node, &*state, 0) {
@@ -71,6 +88,7 @@ fn infer_value(
     cx: Context,
     node: usize,
     expected: usize,
+    mode: InferenceMode,
     state: &mut State,
 ) -> Result<usize, Problem> {
     const first = first_child(s, tree, node);
@@ -78,9 +96,16 @@ fn infer_value(
         parser.Kind.Literal => literal(s, tree, node, expected, state),
         parser.Kind.Void => Result.Ok(VOID),
         parser.Kind.Name => value_type(s, tree, node, state),
-        parser.Kind.Group => infer(s, tree, cx, first, expected, state),
+        parser.Kind.Group => infer_with(s, tree, cx, first, expected, mode, state),
         parser.Kind.Try => try_expression(s, tree, cx, node, expected, state),
-        parser.Kind.Move => infer(s, tree, cx, first, expected, state),
+        parser.Kind.Move => {
+            const place = ungroup(s, tree, first);
+            const kind = node_kind(s, tree, place);
+            if mode == InferenceMode.IndexOperand && kind != parser.Kind.Name && kind != parser.Kind.Member && kind != parser.Kind.Index && kind != parser.Kind.Dereference {
+                return Result.Err(index_operand_issue(s, tree, place, ProblemKind.InvalidPlace));
+            }
+            infer(s, tree, cx, first, expected, state)
+        },
         parser.Kind.Borrow => {
             const inner = try expression(s, tree, cx, first, END, state);
             if place_reference(&*state, inner) != PlaceReference.Value {
@@ -99,13 +124,13 @@ fn infer_value(
         parser.Kind.Specialize => Result.Err(specialization_expression_problem(s, tree, node)),
         parser.Kind.Member => member(s, tree, cx, node, expected, state),
         parser.Kind.Record => record(s, tree, cx, node, expected, state),
-        parser.Kind.Binary => binary(s, tree, cx, node, expected, state),
+        parser.Kind.Binary => binary(s, tree, cx, node, expected, mode, state),
         parser.Kind.Unary => {
             const operator = core.text.bytes(node_text(s, tree, node))[0];
             if operator == b'!' {
                 return expression(s, tree, cx, first, BOOL, state);
             }
-            const ty = try infer(s, tree, cx, first, expected, state);
+            const ty = try infer_with(s, tree, cx, first, expected, mode, state);
             if !is_integer(&*state, ty) && !(operator == b'-' && is_float(&*state, ty)) {
                 return Result.Err(at_anchor(s, tree, node, ProblemKind.UnaryOperand));
             }
@@ -118,23 +143,46 @@ fn infer_value(
         parser.Kind.Index => {
             const container = try expression(s, tree, cx, first, END, state);
             const index = try state.intern(Shape.Word(false));
-            const subscript = try infer(s, tree, cx, node - 1, index_hint(s, tree, node - 1, index), state);
-            if !is_integer(&*state, subscript) {
-                return Result.Err(at_node(s, tree, node - 1, ProblemKind.ArrayIndex));
+            const site = node - 1;
+            const shape = state.shape(base_type(&*state, container));
+            if shape == Shape.Slice || shape == Shape.SliceMut {
+                const subscript = try infer_with(s, tree, cx, site, index, InferenceMode.IndexOperand, state);
+                try require_expression_type(s, tree, site, &*state, subscript, index);
+                if subscript == NEVER {
+                    return Result.Ok(NEVER);
+                }
+                return state.intern(Shape.Integer(false, 8));
             }
-            match state.shape(base_type(&*state, container)) {
+            match shape {
                 Shape.Array(element, count) => {
-                    try check_constant_index(s, tree, node - 1, subscript, count, state);
+                    const subscript = try infer_with(s, tree, cx, site, index, InferenceMode.IndexOperand, state);
+                    if subscript == NEVER {
+                        return Result.Ok(NEVER);
+                    }
+                    if !is_integer(&*state, subscript) {
+                        return Result.Err(index_operand_issue(s, tree, site, ProblemKind.ArrayIndex));
+                    }
+                    try check_constant_index(s, tree, site, subscript, count, state);
                     Result.Ok(element)
                 },
-                Shape.Slice => state.intern(Shape.Integer(false, 8)),
-                Shape.SliceMut => state.intern(Shape.Integer(false, 8)),
+                Shape.Bool => Result.Err(at_anchor(s, tree, node, ProblemKind.IndexReceiver)),
+                Shape.Integer(_, _) => Result.Err(at_anchor(s, tree, node, ProblemKind.IndexReceiver)),
+                Shape.Word(_) => Result.Err(at_anchor(s, tree, node, ProblemKind.IndexReceiver)),
+                Shape.Float(_) => Result.Err(at_anchor(s, tree, node, ProblemKind.IndexReceiver)),
                 _ => Result.Err(at_node(s, tree, node, ProblemKind.Unsupported)),
             }
         },
-        parser.Kind.Block => block(s, tree, cx, node, expected, state),
-        parser.Kind.If => conditional(s, tree, cx, node, expected, state),
-        parser.Kind.Match => match_expression(s, tree, cx, node, MatchUse.Value(expected), state),
+        parser.Kind.Block => {
+            // An index supplies a literal hint. Its enclosing array or slice
+            // checks the completed operand after its branch and block scopes.
+            const agreement = match mode {
+                InferenceMode.Ordinary => expected,
+                InferenceMode.IndexOperand => END,
+            };
+            block_value(s, tree, cx, node, expected, agreement, mode, state)
+        },
+        parser.Kind.If => conditional(s, tree, cx, node, expected, mode, state),
+        parser.Kind.Match => match_expression(s, tree, cx, node, MatchUse.Value(expected), mode, state),
         _ => Result.Err(at_node(s, tree, node, ProblemKind.Unsupported)),
     };
 }
@@ -527,6 +575,7 @@ fn binary(
     cx: Context,
     node: usize,
     expected: usize,
+    mode: InferenceMode,
     state: &mut State,
 ) -> Result<usize, Problem> {
     const left = first_child(s, tree, node);
@@ -560,7 +609,7 @@ fn binary(
     } else {
         expected
     };
-    const ty = try infer(s, tree, cx, first, hint, state);
+    const ty = try infer_with(s, tree, cx, first, hint, mode, state);
     const value = ungroup(s, tree, first);
     if node_kind(s, tree, value) == parser.Kind.Name {
         match binding_at(s, tree, value, &*state, 0) {
@@ -578,11 +627,11 @@ fn binary(
             },
         }
     }
-    const rhs = try infer(s, tree, cx, second, if shift {
+    const rhs = try infer_with(s, tree, cx, second, if shift {
         END
     } else {
         ty
-    }, state);
+    }, mode, state);
     if !shift && is_float(&*state, ty) && (same(op, "+") || same(op, "-") || same(op, "*") || same(op, "/")) {
         try require_expression_type(s, tree, second, &*state, rhs, ty);
         return Result.Ok(ty);
@@ -690,7 +739,7 @@ fn block(
     expected: usize,
     state: &mut State,
 ) -> Result<usize, Problem> {
-    return block_value(s, tree, cx, node, expected, expected, state);
+    return block_value(s, tree, cx, node, expected, expected, InferenceMode.Ordinary, state);
 }
 
 fn block_value(
@@ -700,6 +749,7 @@ fn block_value(
     node: usize,
     expected: usize,
     agreement: usize,
+    mode: InferenceMode,
     state: &mut State,
 ) -> Result<usize, Problem> {
     const scope = vectors.len::<Binding>(&(*state).locals);
@@ -709,7 +759,7 @@ fn block_value(
     defer {
         (*state).scope = enclosing;
     }
-    return check_block(s, tree, cx, node, expected, agreement, state);
+    return check_block(s, tree, cx, node, expected, agreement, mode, state);
 }
 
 fn check_block(
@@ -719,6 +769,7 @@ fn check_block(
     node: usize,
     expected: usize,
     agreement: usize,
+    mode: InferenceMode,
     state: &mut State,
 ) -> Result<usize, Problem> {
     var child = first_child(s, tree, node);
@@ -736,6 +787,7 @@ fn check_block(
                 } else {
                     agreement
                 },
+                mode,
                 state,
             )
         } else {
@@ -868,9 +920,9 @@ fn statement(
             })
         },
         parser.Kind.Block => block(s, tree, cx, node, expected, state),
-        parser.Kind.If => conditional(s, tree, cx, node, END, state),
-        parser.Kind.Match => match_expression(s, tree, cx, node, MatchUse.Discard, state),
-        parser.Kind.Dispatch => match_expression(s, tree, cx, node, MatchUse.Discard, state),
+        parser.Kind.If => conditional(s, tree, cx, node, END, InferenceMode.Ordinary, state),
+        parser.Kind.Match => match_expression(s, tree, cx, node, MatchUse.Discard, InferenceMode.Ordinary, state),
+        parser.Kind.Dispatch => match_expression(s, tree, cx, node, MatchUse.Discard, InferenceMode.Ordinary, state),
         _ => Result.Err(at_node(s, tree, node, ProblemKind.Unsupported)),
     };
 }
@@ -881,6 +933,7 @@ fn conditional(
     cx: Context,
     node: usize,
     expected: usize,
+    mode: InferenceMode,
     state: &mut State,
 ) -> Result<usize, Problem> {
     if tree.node(node).compile_time {
@@ -910,13 +963,13 @@ fn conditional(
         if selected == node {
             return Result.Ok(VOID);
         }
-        return infer(s, tree, cx, selected, expected, state);
+        return infer_with(s, tree, cx, selected, expected, mode, state);
     }
     const condition = first_child(s, tree, node);
     const yes = next_child(s, tree, node, condition);
     const no = next_child(s, tree, node, yes);
     try expression(s, tree, cx, condition, BOOL, state);
-    const left = try block_value(s, tree, cx, yes, expected, END, state);
+    const left = try block_value(s, tree, cx, yes, expected, END, mode, state);
     if no == node {
         return Result.Ok(VOID);
     }
@@ -933,9 +986,9 @@ fn conditional(
         } else {
             node
         };
-        try block_value(s, tree, cx, no, hint, END, state)
+        try block_value(s, tree, cx, no, hint, END, mode, state)
     } else {
-        try infer(s, tree, cx, no, hint, state)
+        try infer_with(s, tree, cx, no, hint, mode, state)
     };
     if left == NEVER {
         return Result.Ok(right);
@@ -1823,12 +1876,39 @@ fn at_anchor(s: Text, tree: &parser.Tree, node: usize, kind: ProblemKind) -> Pro
     return issue;
 }
 
-fn index_hint(s: Text, tree: &parser.Tree, index: usize, word: usize) -> usize {
-    return if node_kind(s, tree, ungroup(s, tree, index)) == parser.Kind.Literal {
-        word
-    } else {
-        END
-    };
+fn index_operand_issue(s: Text, tree: &parser.Tree, operand: usize, kind: ProblemKind) -> Problem {
+    const value = ungroup(s, tree, operand);
+    const token = tree.node(value).diagnostic_anchor();
+    var issue = at_node(s, tree, value, kind);
+    issue.span = initial_source_span(s, token.start);
+    return issue;
+}
+
+// A comptime conditional can replace the index with its selected value.
+fn comptime_index_value(s: Text, tree: &parser.Tree, value: usize, state: &mut State) -> usize {
+    var selected = value;
+    while node_kind(s, tree, selected) == parser.Kind.If && tree.node(selected).compile_time {
+        var branch = selected;
+        while node_kind(s, tree, branch) == parser.Kind.If {
+            const next = match comptime_branch(s, tree, branch, state) {
+                Result.Ok(node) => node,
+                Result.Err(_) => return value,
+            };
+            if next == branch {
+                return value;
+            }
+            branch = next;
+        }
+        if node_kind(s, tree, branch) != parser.Kind.Block {
+            return value;
+        }
+        const tail = first_child(s, tree, branch);
+        if tail != branch - 1 || node_kind(s, tree, tail) != parser.Kind.Tail {
+            return value;
+        }
+        selected = ungroup(s, tree, first_child(s, tree, tail));
+    }
+    return selected;
 }
 
 // The seed checks indexes that become integer literals during checking.
@@ -1842,14 +1922,15 @@ fn check_constant_index(
     state: &mut State,
 ) -> Result<void, Problem> {
     const value = ungroup(s, tree, index);
-    const kind = node_kind(s, tree, value);
+    const folded_node = comptime_index_value(s, tree, value, state);
+    const kind = node_kind(s, tree, folded_node);
     if kind != parser.Kind.Literal && kind != parser.Kind.Name && kind != parser.Kind.Member {
         return Result.Ok();
     }
-    if kind == parser.Kind.Name && local_type(s, tree, value, &*state) != END {
+    if kind == parser.Kind.Name && local_type(s, tree, folded_node, &*state) != END {
         return Result.Ok();
     }
-    const folded = match fold_expression(s, tree, value, ty, FoldMode.Scalar, state) {
+    const folded = match fold_expression(s, tree, folded_node, ty, FoldMode.Scalar, state) {
         Result.Ok(fold) => fold,
         Result.Err(_) => return Result.Ok(),
     };

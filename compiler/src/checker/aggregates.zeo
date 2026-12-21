@@ -181,9 +181,18 @@ fn project_member(
                 }
                 if !package_visible(s, tree, node, field) {
                     var issue = at_node(s, tree, node, ProblemKind.HiddenField);
-                    if tree.file_count() == 0 {
-                        issue.span = lexer.Span { start: start + offset, end: start + offset + dot };
+                    var base = first_child(s, tree, node);
+                    while node_kind(s, tree, base) == parser.Kind.Member {
+                        base = first_child(s, tree, base);
                     }
+                    const origin = ungroup(s, tree, base);
+                    issue.span = if tree.file_count() == 0 || node_kind(s, tree, origin) != parser.Kind.Name {
+                        lexer.Span { start: start + offset, end: start + offset + dot }
+                    } else if origin != base {
+                        tree.node(origin).span
+                    } else {
+                        issue.span
+                    };
                     return Result.Err(related(issue, tree, name_node(s, tree, field), RelatedLabel.PrivateField));
                 }
                 try field_type(s, tree, owner, args, field, state)

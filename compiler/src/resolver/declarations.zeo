@@ -159,12 +159,20 @@ fn collect_source(
     );
     const proof = request.law || ends(get(&*pool, name), b"_law.zeo");
     const collect = Collect { input, file, discover, proof };
+    // The tree stores parents after their children. Visit the top-level
+    // declarations in source order so imports load in the written order.
+    var declarations = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    defer vectors.release::<usize>(move declarations);
     var index = tree.len() - 1;
     while index > 0 {
-        const node_index = index - 1;
-        const node = tree.node(node_index);
-        try collect_declaration(heap, collect, &tree, node_index, state, pool);
-        index = node.first;
+        const declaration = index - 1;
+        try append::<usize>(&mut declarations, declaration);
+        index = tree.node(declaration).first;
+    }
+    index = vectors.len::<usize>(&declarations);
+    while index > 0 {
+        index -= 1;
+        try collect_declaration(heap, collect, &tree, *vectors.get::<usize>(&declarations, index), state, pool);
     }
     return Result.Ok();
 }

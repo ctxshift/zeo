@@ -1,0 +1,17 @@
+fn select(i: u8) -> i32 {
+    return [7, 9][match i {
+        0 => comptime if true { i } else { 0 },
+        _ => {
+            match i {
+                _ => comptime if true { i } else { 0 },
+            }
+        },
+    }];
+}
+
+fn main() -> i32 {
+    if select(0) == 7 && select(1) == 9 {
+        return 0;
+    }
+    return 1;
+}

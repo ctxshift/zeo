@@ -1,0 +1,17 @@
+fn store(value: &mut i32) -> void {
+    defer {
+        defer {
+            *value = 3;
+        }
+        *value = 4;
+    }
+}
+
+fn main() -> i32 {
+    var number = 0;
+    store(&mut number);
+    if number == 3 {
+        return 0;
+    }
+    return 1;
+}

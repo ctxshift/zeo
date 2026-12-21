@@ -495,13 +495,50 @@ def visibility_and_entry_case(run):
         write(root, {dependency: files[dependency].replace("pub fn make", "private fn make")})
         diagnostics(run, f"{lane}-private-function", root, 1)
         write(root, {dependency: files[dependency].replace("pub n:", "private n:")})
+        diagnostics(run, f"{lane}-field-call-result", root, 1)
         for label, operation in (
             ("read", "const x = dep.make(); return x.n;"),
+            ("grouped-read", "const x = dep.make(); return (x).n;"),
             ("write", "var x = dep.make(); x.n = 1; return 0;"),
             ("borrow", "const x = dep.make(); const n = &x.n; return *n;"),
         ):
             write(root, {"src/app/z.zeo": entry.replace("return dep.make().n;", operation)})
             diagnostics(run, f"{lane}-field-{label}", root, 1)
+        write(root, {
+            dependency: files[dependency].replace("pub n:", "private n:") +
+            "pub struct Wrapper { pub item: Value }\npub fn wrap() -> Wrapper { return Wrapper { item: make() }; }\n",
+        })
+        for label, receiver in (
+            ("call-chain", "dep.wrap()"),
+            ("grouped-call-chain", "(dep.wrap())"),
+            ("named-chain", "x"),
+            ("grouped-chain", "(x)"),
+            ("indexed-chain", "[x][0]"),
+        ):
+            write(root, {"src/app/z.zeo": entry.replace("return dep.make().n;", f"const x = dep.wrap(); return {receiver}.item.n;")})
+            diagnostics(run, f"{lane}-field-{label}", root, 1)
+
+
+def ordered_visibility_and_empty_entry(run):
+    workspace = run.out / "ordered-visibility"
+    write(workspace, {
+        "package.toml": manifest("ordered-visibility"),
+        "src/app/main.zeo": "use z;\nuse a;\nfn main() -> i32 { return 0; }\n",
+        "src/z/first.zeo": "use hidden;\nfn first() -> i32 { return hidden.secret(); }\n",
+        "src/a/second.zeo": "use hidden;\nfn second() -> i32 { return hidden.secret(); }\n",
+        "src/hidden/hidden.zeo": "fn secret() -> i32 { return 0; }\n",
+        "src/plain/plain.zeo": "pub fn keep() -> void {}\n",
+    })
+    run.command("ordered-visibility-lock", run.seed, "lock", "package.toml", cwd=workspace)
+    diagnostics(run, "ordered-hidden-functions", workspace, 1)
+    write(workspace, {"src/app/main.zeo": "use a;\nuse z;\nfn main() -> i32 { return 0; }\n"})
+    diagnostics(run, "reversed-hidden-functions", workspace, 1)
+    write(workspace, {"src/app/main.zeo": ""})
+    diagnostics(run, "empty-entry-source", workspace, 1)
+    write(workspace, {"src/app/main.zeo": "use plain;\nfn main() -> i32 { SliceMut.foo(); return 0; }\n"})
+    diagnostics(run, "unknown-slice-associated-call", workspace, 1)
+    write(workspace, {"src/app/main.zeo": "use plain as SliceMut;\nfn main() -> i32 { SliceMut.keep(); return 0; }\n"})
+    diagnostics(run, "slice-name-as-import-alias", workspace, 0)
 
 
 def nested_overlap_case(run):
@@ -561,6 +598,7 @@ def main():
     nested_overlap_case(run)
     c_boundary_case(run)
     visibility_and_entry_case(run)
+    ordered_visibility_and_empty_entry(run)
     if args.compiler is not None:
         owned_memory_case(run, args.compiler.resolve())
         numeric_and_byte_views_case(run, args.compiler.resolve())

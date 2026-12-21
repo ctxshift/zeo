@@ -370,6 +370,63 @@ from the inventory.
 The locked closure replay separately checks package-wide type resolution
 across imported modules.
 
+### Remaining checker and lowering cases outside the compiler closure
+
+The [index residuals](fixtures/type-check/index-residuals/) are standalone
+reproductions outside the passing differential. Compare the pinned seed's
+`check FILE --diagnostic-format=json` with the development compiler's
+`check` and `types FILE --partial --diagnostic-format=json`. Ranges use
+zero-based byte offsets with exclusive ends.
+
+| File | Pinned seed | Development compiler |
+| --- | --- | --- |
+| `transfer-order.zeo` | E0302 at 27?28 for the missing transfer of `x`, with a related declaration | Checking the invalid index move first reports E0302 at 43?44. This lost the earlier diagnostic after the index inference change. |
+| `temporary-place.zeo` | E0302 at 40?41 for moving from a temporary projection | E0301 at 32?43 for the index type. The earlier checker reported E0302 at 37?38. |
+| `returning-arm.zeo` | Accepts the return inside the match | E0302 at 61?62 for the enclosing addition, as before the index changes. |
+
+The slice diagnostic fixtures compare strict checking and the partial inventory
+with the pinned seed. They include nested template layouts, interface and
+implementation signature order, and related parameter ranges. Explicit
+element types remain deferred, including a valid `Slice<'a,u8>` parameter.
+
+| Reproduction | Pinned seed | Development compiler |
+| --- | --- | --- |
+| `fn f(x:Slice<'bad,u8>)->void{}` | `E0302` at the lifetime apostrophe | Strict `EDEV` at the slice type and a deferred declaration in the inventory |
+| `fn f(x:Slice<u8>)->u8{return 0;}fn g()->u8{return f(1);}` | `E0301` at the argument, with the parameter as the related range | The typed parameter prevents checking the call in strict and partial modes |
+| `interface I{fn a(x:u8,x:u8)->void{}}` | Reports the duplicate signature parameter and a duplicate body binding | Reports the parameter error. Inheriting that default in `struct S(u8);impl I for S{}` repeats the signature error in the seed only |
+| `interface I{fn a(x:u8,x:u8)->void;}struct S(u8);impl I for S{fn a(x:u8,x:u8)->void{}}` | Reports the implementation parameter first and then the requirement parameter | Reports the requirement parameter. The same gap applies when both signatures use `Slice<u8>` for the first parameter |
+| `interface I{fn a(x:u8,x:u8)->void;fn b(x:u8,x:u8)->void;}` | Reports both duplicate parameter sites | Reports the first duplicate |
+| `interface I{fn a(x:Slice<'bad,u8>,x:u8)->void;}` | Reports the undeclared lifetime before binding parameters | Reports the duplicate parameter first |
+| `fn g()->void{(Slice).foo();}` | `E0201` names `Slice.foo` and begins at the receiver name | `E0201` includes the receiver parentheses in the spelling and starts at the opening parenthesis |
+| `fn g()->void{Slice::<u8>.foo();}` | `E0302` at the method name, where the receiver needs a known type | `E0001` at `Slice` for specialization without a direct function call |
+| A package imports `dep` as `SliceMut` and calls the missing `SliceMut.foo()`. The dependency exports only `pub fn keep()->void{}` | `E0201` at `SliceMut.foo` | `E9000` from import resolution, with no primary span. Using `dep.foo()` or a different alias produces the same resolver gap |
+| A package exposes `pub struct Item{n:i32,}` and `pub struct Wrap{pub item:Item,}`. Across modules, read `(x.item).n`, `((x).item).n`, `((x.item)).n`, or `x . item.n` on a `Wrap` | `E0302` with the declaration of `n` as the related range. The primary starts at the grouped base or its leading name | The same code and related range. The grouped variants highlight `n`, while the spaced path highlights the full projection |
+| `fn f(x:i32)->void{x[0]=1;}` | `E0302` says indexing requires an array | `E0302` reports the immutable parameter first. A shared reference reports shared mutation first |
+| `fn f(a:[u8;1])->u8{return a[(comptime if true {return 0;} else {0}) + 0];}` | Accepts the returning branch inside the arithmetic index | Rejects the addition with `E0302` because the operand is not an integer. A `Slice` receiver has the same checking gap |
+| A module calls `dep.id::<bool>(true)` after removing `pub` from `id<T>` | `E0001` at the generic callee | `E0203` at the same span, with the hidden function as a related range |
+| The same `id<T>` returns `true` directly | `E0301` names the opaque type used for `T` | `E0301` names `T` at the same source range |
+| A loose file calls `id::<i32>(&x)` for `fn id<T>(x:&T)->&T{return x;}` or `g::<comptime 0>()` for `fn g<comptime N:usize>()->i32{return [0][N];}` | Accepts both calls | The standalone checker accepts both calls. Checked lowering rejects both, although package lowering supports concrete instances |
+| A package declares `struct Widget{n:i32,}` and uses it solely in `number::<Widget>()`, with `fn number<T>()->i32{return 0;}` | Accepts the call | The checked output records the concrete call and omits the type-argument-only layout |
+
+Append `fn main()->i32{return 0;}` to the loose diagnostic examples. For
+the reference-returning loose file, use
+`fn main()->i32{const x=7;return *id::<i32>(&x);}` as the caller.
+For the comptime example use `fn main()->i32{return g::<comptime 0>();}`.
+
+A selected comptime index branch can return from its enclosing function.
+Both checkers accept the branch in
+`fn main()->i32{return [1][comptime if true {return 0;} else {0}];}`.
+The development compiler runs the selected return. The pinned seed emits invalid
+C for this case, so native output cannot be compared for that fixture.
+
+The seed's generic specialization ceiling prevents using the current compiler
+source as a full package diagnostic oracle. Revision `6c4e2ad` with paired
+test and law sources omitted fits that ceiling and reproduces the four ordered
+diagnostics after removing `pub` from `lexer.decode`. Intrinsic call sites
+for which the seed graph gives no direct target still lack an independent
+signature comparison. Removing the `core.storage.grow` signature while retaining
+its checked call illustrates that limitation.
+
 ## Compare checked bodies
 
 Use the pinned seed archive and release profile from the reference build above.
@@ -545,9 +602,17 @@ The runner records the pinned seed's missing-temporary failure and checks the
 candidate against the fixture's expected exit status and output. In checked
 debug builds it also replaces one emitted return operand with an undeclared
 temporary and requires each C driver to diagnose that operand.
-The seed requires a usize index for byte slices. The runner confirms that
-diagnostic and checks the Zeo compiler independently with a valid u128
-slice index in both modes and a nonzero high word with checks enabled. The typed local
+Both compilers require `usize` for byte-slice indexes. The runner compares
+the ordered JSON diagnostics from the seed, strict development checking and
+the partial type inventory for both `u128` slice fixtures. It verifies that
+C emission rejects each input before publication in every profile and
+runtime-check mode. The same publication check covers an out-of-bounds
+comptime array index in a short-circuited operand. The native controls execute
+an accepted byte-slice read and a compound array index under those settings.
+A match-index fixture executes both expression and block arms, including a
+nested match. A byte-slice fixture checks the complete match range and
+requires rejection before C publication. A
+nested defer fixture checks cleanup order through its final stored value. The typed local
 initializer fixture checks that both return branches run cleanup exactly
 once. The pinned seed emits an empty C initializer for that fixture, so the
 runner records the seed build failure and checks the candidate against the

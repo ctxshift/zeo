@@ -56,7 +56,16 @@ fn check_named_test(s: Text, tree: &parser.Tree, node: usize, state: &mut State)
         (*state).record_flow = previous_flow;
     }
     const rows = vectors.len::<Row>(&(*state).rows);
-    try check_block(s, tree, Context { owner: node, returns, in_loop: false }, body, returns, returns, state);
+    try check_block(
+        s,
+        tree,
+        Context { owner: node, returns, in_loop: false },
+        body,
+        returns,
+        returns,
+        InferenceMode.Ordinary,
+        state,
+    );
     try check_flow(s, tree, node, body, returns, facts, state);
     if (*state).lower {
         capture_lowering(s, tree, node, body, facts, rows, returns, state);

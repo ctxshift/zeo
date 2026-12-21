@@ -1,0 +1,1 @@
+fn f(a:[u8;1],i:u8)->u8{return a[(match i {_=>{return 0;},}) + 0];}fn main()->i32{return 0;}

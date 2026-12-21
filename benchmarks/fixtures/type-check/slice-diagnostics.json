@@ -1,0 +1,245 @@
+{
+  "nested": {
+    "accepted": false,
+    "source": "struct S<T>((Bad,Slice<void>));fn main()->i32{return 0;}\n"
+  },
+  "nested-reverse": {
+    "accepted": false,
+    "source": "struct S<T>((Slice<void>,Bad));fn main()->i32{return 0;}\n"
+  },
+  "nested-bound": {
+    "accepted": false,
+    "source": "struct S<T>((T,Slice<void>));fn main()->i32{return 0;}\n"
+  },
+  "missing": {
+    "accepted": false,
+    "source": "fn f(x:SliceMut<Missing>)->void{}fn main()->i32{return 0;}\n"
+  },
+  "recv": {
+    "accepted": false,
+    "source": "fn g()->void{SliceMut.foo();}fn f(x:SliceMut)->void{}fn main()->i32{return 0;}\n"
+  },
+  "dup": {
+    "accepted": false,
+    "source": "struct S(u8);impl S{fn g(x:u8,x:u8)->void{}}fn main()->i32{return 0;}\n"
+  },
+  "dup-normal": {
+    "accepted": false,
+    "source": "fn g(x:u8,x:u8)->void{}fn main()->i32{return 0;}\n"
+  },
+  "dup-interface": {
+    "accepted": false,
+    "source": "interface I{fn g(x:u8,x:u8)->void;}fn main()->i32{return 0;}\n"
+  },
+  "dup-bad": {
+    "accepted": false,
+    "source": "fn g(x:u8,x:u8,y:void)->void{}fn main()->i32{return 0;}\n"
+  },
+  "dup-bad-interface": {
+    "accepted": false,
+    "source": "interface I{fn g(x:u8,x:u8,y:void)->void;}fn main()->i32{return 0;}\n"
+  },
+  "order": {
+    "accepted": false,
+    "source": "interface I{fn a(x:SliceMut,y:void)->void;}struct S(u8);impl I for S{fn a(x:SliceMut,y:void)->void{}}fn main()->i32{return 0;}\n"
+  },
+  "order-typed": {
+    "accepted": false,
+    "source": "interface I{fn a(x:Slice<u8>,y:void)->void;}struct S(u8);impl I for S{fn a(x:Slice<u8>,y:void)->void{}}fn main()->i32{return 0;}\n"
+  },
+  "absent": {
+    "accepted": false,
+    "source": "interface I{fn a(x:Slice<u8>)->void;}struct S(u8);impl I for S{}fn main()->i32{return 0;}\n"
+  },
+  "mismatch": {
+    "accepted": false,
+    "source": "interface I{fn a(x:Slice<u8>)->void;}struct S(u8);impl I for S{fn a(x:u8)->void{}}fn main()->i32{return 0;}\n"
+  },
+  "mismatch-reverse": {
+    "accepted": false,
+    "source": "interface I{fn a(x:u8)->void;}struct S(u8);impl I for S{fn a(x:Slice<u8>)->void{}}fn main()->i32{return 0;}\n"
+  },
+  "call": {
+    "accepted": false,
+    "source": "fn f(x:SliceMut)->u8{return 0;}fn g()->u8{return f(1);}fn main()->i32{return 0;}\n"
+  },
+  "call-ref": {
+    "accepted": false,
+    "source": "fn f(x:&mut SliceMut)->u8{return 0;}fn g()->u8{return f(1);}fn main()->i32{return 0;}\n"
+  },
+  "write": {
+    "accepted": false,
+    "source": "fn f(s:SliceMut,i:i32)->void{s[i]=1;}fn main()->i32{return 0;}\n"
+  },
+  "read32": {
+    "accepted": false,
+    "source": "fn f(s:SliceMut,i:u32)->u8{return s[i];}fn main()->i32{return 0;}\n"
+  },
+  "read8": {
+    "accepted": false,
+    "source": "fn f(s:Slice,i:u8)->u8{return s[i];}fn main()->i32{return 0;}\n"
+  },
+  "bool-slice": {
+    "accepted": false,
+    "source": "fn f(s:Slice,i:bool)->u8{return s[i];}fn main()->i32{return 0;}\n"
+  },
+  "bool-array": {
+    "accepted": false,
+    "source": "fn f(s:[u8;1],i:bool)->u8{return s[i];}fn main()->i32{return 0;}\n"
+  },
+  "shared": {
+    "accepted": false,
+    "source": "fn f(s:&SliceMut)->void{const x=&mut s[0];*x=2;}fn main()->i32{return 0;}\n"
+  },
+  "compound": {
+    "accepted": true,
+    "source": "fn f()->i32{return [0][2147483648 - 2147483648];}fn main()->i32{return 0;}\n"
+  },
+  "comptime": {
+    "accepted": false,
+    "source": "fn f()->i32{return [0][comptime if true { 1 } else { 0 }];}fn main()->i32{return 0;}\n"
+  },
+  "typed-lifetime-deferred": {
+    "accepted": true,
+    "unsupported_declarations": {
+      "Function": "fn f<'a>"
+    },
+    "source": "fn f<'a>(x:Slice<'a,u8>)->void{}fn main()->i32{return 0;}\n"
+  },
+  "short-circuit-comptime-index": {
+    "accepted": false,
+    "source": "fn f()->bool{return false && [0][comptime if true { 1 } else { 0 }] == 0;}fn main()->i32{return 0;}\n"
+  },
+  "comptime-index-with-statements": {
+    "accepted": true,
+    "source": "fn main()->i32{return [0][comptime if true { const n:usize=0; 1 } else { 0 }];}\n"
+  },
+  "comptime-index-else-if": {
+    "accepted": false,
+    "source": "fn main()->i32{return [0][comptime if false { 0 } else if true { 1 } else { 0 }];}\n"
+  },
+  "implementation-before-interface": {
+    "accepted": false,
+    "source": "struct S(u8);impl I for S{fn a(x:Slice<u8>,y:void)->void{}}interface I{fn a(x:Slice<u8>,y:void)->void;}fn main()->i32{return 0;}\n"
+  },
+  "missing-method-after-typed-slice": {
+    "accepted": false,
+    "source": "interface I{fn a(x:Slice<u8>)->void;fn b(x:u8)->void;}struct S(u8);impl I for S{fn a(x:Slice<u8>)->void{}}fn main()->i32{return 0;}\n"
+  },
+  "mismatched-method-after-typed-slice": {
+    "accepted": false,
+    "source": "interface I{fn a(x:Slice<u8>)->void;fn b(x:u8)->void;}struct S(u8);impl I for S{fn a(x:Slice<u8>)->void{}fn b(x:bool)->void{}}fn main()->i32{return 0;}\n"
+  },
+  "local-in-comptime-index": {
+    "accepted": true,
+    "source": "fn main()->i32{const i:u8=0;return [1][comptime if true {i} else {0}];}\n"
+  },
+  "nested-comptime-index": {
+    "accepted": true,
+    "source": "fn main()->i32{const i:u8=0;return [1][comptime if true {comptime if true {i} else {0}} else {0}];}\n"
+  },
+  "constant-in-comptime-index": {
+    "accepted": true,
+    "source": "const I:u8=0;fn main()->i32{return [7][comptime if true {I} else {0}];}\n"
+  },
+  "out-of-bounds-constant-in-comptime-index": {
+    "accepted": false,
+    "source": "const I:u8=1;fn main()->i32{return [7][comptime if true {I} else {0}];}\n"
+  },
+  "block-local-in-comptime-index": {
+    "accepted": true,
+    "source": "fn f(i:u8)->i32{return [0][comptime if true {const x=i;x} else {0}];}fn main()->i32{return 0;}\n"
+  },
+  "comptime-index-return": {
+    "accepted": true,
+    "source": "fn f(i:u8)->i32{return [0][comptime if true {return 0;} else {0}];}fn main()->i32{return 0;}\n"
+  },
+  "byte-in-comptime-array-index": {
+    "accepted": false,
+    "source": "fn main()->i32{return [7][comptime if true {b'A'} else {0}];}\n"
+  },
+  "boolean-in-comptime-array-index": {
+    "accepted": false,
+    "source": "fn f(i:u8)->i32{return [0][comptime if true {true} else {0}];}fn main()->i32{return 0;}\n"
+  },
+  "slice-comptime-index-range": {
+    "accepted": false,
+    "source": "fn f(s:Slice,i:u8)->u8{return s[comptime if true {i} else {0}];}fn main()->i32{return 0;}\n"
+  },
+  "scalar-index-receiver": {
+    "accepted": false,
+    "source": "fn f(x:i32)->i32{return x[true];}fn main()->i32{return 0;}\n"
+  },
+  "scalar-index-before-unknown-index": {
+    "accepted": false,
+    "source": "fn f(x:i32)->i32{return x[missing];}fn main()->i32{return 0;}\n"
+  },
+  "compound-left-typed-index": {
+    "accepted": true,
+    "source": "fn main()->i32{return [7][(comptime if true {const i:u8=0;i} else {0}) + 0];}\n"
+  },
+  "compound-right-typed-index": {
+    "accepted": false,
+    "source": "fn main()->i32{return [7][0 + (comptime if true {const i:u8=0;i} else {0})];}\n"
+  },
+  "unary-not-typed-index": {
+    "accepted": true,
+    "source": "fn main()->i32{return [7][~(comptime if true {const i:u8=0;i} else {0})];}\n"
+  },
+  "match-index-comptime-arm": {
+    "accepted": true,
+    "source": "fn main()->i32{const i:u8=0;return [7][match i { _ => comptime if true {i} else {0}, }];}\n"
+  },
+  "match-index-comptime-block-arm": {
+    "accepted": true,
+    "source": "fn main()->i32{const i:u8=0;return [7][match i { _ => {comptime if true {i} else {0}}, }];}\n"
+  },
+  "match-index-consistent-arms": {
+    "accepted": true,
+    "source": "fn main()->i32{const i:u8=0;return [7][match i { 0 => comptime if true {i} else {0}, _ => i, }];}\n"
+  },
+  "nested-match-index": {
+    "accepted": true,
+    "source": "const I:i8=-1;fn f(a:[u8;1],i:u8,b:bool)->u8{return a[comptime if true {match i {0 => comptime if true {i} else {0}, _ => i, }} else {0}];}fn main()->i32{return 0;}\n"
+  },
+  "nested-match-index-block": {
+    "accepted": true,
+    "source": "fn main()->i32{const i:u8=0;return [7][match i{_=>{match i{_=>{comptime if true {i} else {0}},}},}];}\n"
+  },
+  "match-index-arm-type-mismatch": {
+    "accepted": false,
+    "source": "const I:i8=-1;fn f(a:[u8;1],i:u8,b:bool)->u8{return a[match i {0 => i, _ => 0, }];}fn main()->i32{return 0;}\n"
+  },
+  "slice-index-comptime-match": {
+    "accepted": false,
+    "source": "fn f(s:Slice,i:u8)->u8{return s[match i { _ => comptime if true {i} else {0}, }];}fn main()->i32{return 0;}\n"
+  },
+  "slice-index-comptime-match-block": {
+    "accepted": false,
+    "source": "fn f(s:Slice,i:u8)->u8{return s[match i { _ => {comptime if true {i} else {0}}, }];}fn main()->i32{return 0;}\n"
+  },
+  "slice-index-nested-match": {
+    "accepted": false,
+    "source": "const I:i8=-1;fn f(a:Slice,i:u8,b:bool)->u8{return a[comptime if true {match i {0 => comptime if true {i} else {0}, _ => i, }} else {0}];}fn main()->i32{return 0;}\n"
+  },
+  "invalid-move-in-array-index": {
+    "accepted": false,
+    "source": "fn main()->i32{const i:u8=0;return [7][move (comptime if true {i} else {0})];}\n"
+  },
+  "invalid-move-in-slice-index": {
+    "accepted": false,
+    "source": "fn f(s:Slice,i:u8)->u8{return s[move (comptime if true {i} else {0})];}fn main()->i32{return 0;}\n"
+  },
+  "boolean-comparison-array-index": {
+    "accepted": false,
+    "source": "fn main()->i32{const i:u8=0;return [7][i==0];}\n"
+  },
+  "boolean-comparison-in-comptime-index": {
+    "accepted": false,
+    "source": "const I:i8=-1;fn f(a:[u8;1],i:u8,b:bool)->u8{return a[comptime if true {i == 0} else {false}];}fn main()->i32{return 0;}\n"
+  },
+  "match-index-comptime-arm-type-mismatch": {
+    "accepted": false,
+    "source": "fn f(i:u8)->i32{return [7][match i {0=>i,_=>comptime if true {false} else {0},}];}fn main()->i32{return 0;}\n"
+  }
+}

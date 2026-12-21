@@ -1,0 +1,24 @@
+fn read<'a>(bytes: Slice<'a>, offset: usize) -> u8 {
+    return bytes[offset];
+}
+
+fn read_array() -> i32 {
+    const i: u8 = 0;
+    return [7][comptime if true { i } else { 0 }];
+}
+
+fn read_compound() -> i32 {
+    return [7][(comptime if true {
+        const i: u8 = 0;
+        i
+    } else {
+        0
+    }) + 0];
+}
+
+fn main() -> i32 {
+    if read(b"AB", 1) == b'B' && [7][2147483648 - 2147483648] == 7 && read_array() == 7 && read_compound() == 7 {
+        return 0;
+    }
+    return 1;
+}
