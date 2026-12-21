@@ -1,0 +1,83 @@
+fn fail() -> Result<void, i32> {
+    return Result.Err(7);
+}
+
+fn work(propagate: bool, trace: &mut i32) -> Result<void, i32> {
+    var order = 0;
+    defer {
+        *trace = order;
+        if order != 321 {
+            var divisor: i32 = 0;
+            _ = 1 / divisor;
+        }
+    }
+    errdefer {
+        order = order * 10 + 1;
+    }
+    defer {
+        order = order * 10 + 2;
+    }
+    {
+        errdefer {
+            order = order * 10 + 3;
+        }
+        if propagate {
+            try fail();
+        }
+        return Result.Err(7);
+    }
+}
+
+fn success() -> Result<void, i32> {
+    errdefer {
+        var divisor: i32 = 0;
+        _ = 1 / divisor;
+    }
+    return Result.Ok();
+}
+
+fn main() -> i32 {
+    _ = success();
+    var observed = 0;
+    match work(true, &mut observed) {
+        Result.Err(code) => {
+            if code != 7 {
+                return 1;
+            }
+        }
+        _ => { return 2; }
+    }
+    if observed != 321 {
+        return 6;
+    }
+    observed = 0;
+    match work(false, &mut observed) {
+        Result.Err(code) => {
+            if code != 7 {
+                return 3;
+            }
+        }
+        _ => { return 4; }
+    }
+    if observed != 321 {
+        return 7;
+    }
+    var count = 0;
+    var i = 0;
+    while i < 3 {
+        defer {
+            count = count + 1;
+        }
+        i = i + 1;
+        if i == 1 {
+            continue;
+        }
+        if i == 3 {
+            break;
+        }
+    }
+    if count != 3 {
+        return 5;
+    }
+    return 0;
+}

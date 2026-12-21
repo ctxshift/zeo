@@ -83,7 +83,7 @@ class TypeCheckOracleTests(unittest.TestCase):
                     ):
                         require_corpus_coverage(name, b"", Counter(), replacement, requirement)
                 mutations += witnesses[row]
-        self.assertEqual(mutations, 1297)
+        self.assertEqual(mutations, 1427)
 
     def test_corpus_rejects_a_new_distinct_witness(self):
         row = ("return", "fn f() -> i32", "f", 1, "f", "fn f() -> i32", "f", 1, "i32")

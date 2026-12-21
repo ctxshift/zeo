@@ -1027,6 +1027,7 @@ fn global(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Result
     try push::<Row>(
         &mut (*state).evaluation_jobs,
         Row {
+            flow: Option.None(),
             kind: RowKind.Evaluate,
             node,
             target: 0,
@@ -1072,6 +1073,13 @@ fn function_with(
     defer {
         (*state).scope = enclosing;
     }
+    const facts = vectors.len::<Row>(&(*state).flow_facts);
+    const previous_flow = (*state).record_flow;
+    (*state).record_flow = phase == FunctionPhase.Complete;
+    defer {
+        restore::<Row>(&mut (*state).flow_facts, facts);
+        (*state).record_flow = previous_flow;
+    }
     const returns = try function_signature(s, tree, node, phase, state);
     if phase == FunctionPhase.Signature {
         return Result.Ok();
@@ -1108,6 +1116,7 @@ fn function_with(
             issue.expected = returns;
             return Result.Err(issue);
         }
+        try check_flow(s, tree, node, body, returns, facts, state);
     } else if method_container(s, tree, node) == node {
         return Result.Err(at_node(s, tree, name_node(s, tree, node), ProblemKind.Unsupported));
     }
@@ -1824,6 +1833,23 @@ fn describe(
         try add(message, "invalid referenced constant: ");
     }
     return match issue.kind {
+        ProblemKind.FlowOwner => {
+            return quoted(
+                s,
+                issue.subject,
+                "unreleased resource owner '",
+                "': release, transfer, or explicitly leak it",
+                message,
+            );
+
+        },
+        ProblemKind.FlowResult => {
+            const name = fragment(s, issue.subject.start, issue.subject.end);
+            try add(message, "unhandled Result '");
+            try add(message, name);
+            try add(message, "': handle, propagate, or explicitly discard with _ = ");
+            add(message, name)
+        },
         ProblemKind.Mismatch => describe_mismatch(s, tree, state, issue, message),
         ProblemKind.BranchMismatch => describe_mismatch(s, tree, state, issue, message),
         ProblemKind.UnknownType => unsupported_type(s, issue, message),

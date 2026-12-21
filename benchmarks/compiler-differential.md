@@ -334,6 +334,32 @@ The reference and its repeat each captured 52 observations, including 24 structu
 Each clean sample compiled 81 objects and produced `int folded(void) { return 42; }`. Each private edit compiled one object, reused 68 generated objects and 12 native source objects, and produced `int folded(void) { return 43; }`.
 
 
+## Compare ownership and cleanup
+
+Use the same pinned CLI and locked development driver as the
+[type differential](#compare-the-development-checker). Add `--ownership-only`
+to run the ownership differential by itself. The full differential also
+runs these controls and checks the compiler corpus inventory.
+
+The runner compares strict checks and partial inventories against the seed.
+Negative fixtures compare complete structured diagnostics, including related
+locations, for initialization joins, moves, loan conflicts, escaped references,
+double cleanup, early returns, and failed `try` expressions. Positive fixtures
+check that their declarations are reported as checked. Native controls use the
+Rust seed to execute a nested defer/errdefer ordering witness and distinguish
+a division trap in the function body from a trap in its deferred cleanup.
+The caller checks the cleanup trace after explicit and propagated errors.
+Removing the trace store must make the native control fail. Projected-field
+controls use the move sites in the compiler's release functions and parser
+exit paths to generate standalone positive and negative witnesses. These
+witnesses cover the flow operations pending package-wide resolution of their
+vector and buffer types. Text loop controls preserve the initializer and
+assignment from import spelling, lock identifiers, and both name-suggestion
+paths. Adjacent controls check that aliases and calls through mutable loop
+feedback still defer. Back-edge controls compare lifetime diagnostics for
+early reads, including uses through aliases, calls, and `try`. Positive controls
+exercise compatible origins, reassignment before the read, and break-only exits.
+
 ## Compare the development comptime checker
 
 Use the [pinned Rust seed](#reconstruct-and-run) and the

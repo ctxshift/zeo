@@ -1,0 +1,9 @@
+fn main() -> i32 {
+    var index: usize = 2;
+    defer {
+        const values = [1, 2];
+        _ = values[index];
+    }
+    var divisor: i32 = 0;
+    return 10 / divisor;
+}

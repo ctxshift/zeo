@@ -523,9 +523,22 @@ Checking all of `decode_into` and its callers still needs package-wide name
 resolution and Buffer support. During generic or derived-method expansion, duplicate
 statics are diagnosed as duplicate generated initializer functions. Package-wide type resolution, associated types
 and constants, foreign declarations and dependent calls, and the remaining
-pattern, floating operation, and intrinsic forms are outside current coverage. Lifetime arguments can appear in the checked source, with lifetime
-relationships, ownership, and cleanup belonging to a later stage. Checked
-IR, lowering, and native code generation remain separate stages.
+pattern, floating operation, and intrinsic forms are outside current coverage.
+The standalone checker uses resolved local types and call signatures to check
+initialization, moves, shared and exclusive loans, returned lifetimes, and
+cleanup on structured exits. It checks deferred code in reverse registration
+order against the state at each exit, with `errdefer` on failure paths.
+Direct record field moves track the owner's remaining fields across branches
+and deferred cleanup. Calls apply the selected signature's borrow permissions
+to receivers and arguments. The checker validates unexercised cleanup from its
+registration state. Loop joins retain stable `Text` origins across zero or more
+iterations, including immutable aliases of values derived through lifetime-preserving
+calls and `try`. A back edge that adds a stable origin triggers a recheck of
+the loop from the joined entry, including lifetime checks before reassignment.
+Further widening and mutable feedback require a fixed point and report unsupported.
+Ownership-changing loop edges, nested projected moves, and partial
+`Result` handling remain deferred. Package-wide ownership coverage and checked
+IR remain separate gates.
 The [type differential](../benchmarks/compiler-differential.md#compare-the-development-checker)
 records the compiler corpus by declaration and compares supported witnesses
 against the pinned Rust tools.

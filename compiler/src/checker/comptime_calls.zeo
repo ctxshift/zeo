@@ -288,6 +288,7 @@ fn queue_eval(node: usize, ty: usize, state: &mut State) -> Result<void, Problem
     try push::<Row>(
         &mut (*state).evaluation_jobs,
         Row {
+            flow: Option.None(),
             kind: RowKind.Evaluate,
             node,
             target: count,
@@ -300,6 +301,7 @@ fn queue_eval(node: usize, ty: usize, state: &mut State) -> Result<void, Problem
         try push::<Row>(
             &mut (*state).evaluation_jobs,
             Row {
+                flow: Option.None(),
                 kind: RowKind.EvaluationLocal,
                 node: binding.name,
                 target: binding.type_source,

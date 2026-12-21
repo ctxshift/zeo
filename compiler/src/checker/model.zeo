@@ -9,6 +9,39 @@ fn empty_tuple_variant_message() -> Text<'static> {
 
 pub derive(Eq) enum ProblemKind {
     MissingEntry,
+    FlowLoopConsume,
+    FlowOwningMatch,
+    FlowOwningPayload,
+    FlowUnusedOwner,
+    FlowMoved,
+    FlowUninitialized,
+    FlowConflict,
+    FlowExclusive,
+    FlowPlace,
+    FlowEscape,
+    FlowAmbiguous,
+    FlowNoInput,
+    FlowRebind,
+    FlowLocalEscape,
+    FlowOwner,
+    FlowResult,
+    FlowDiscard,
+    FlowOverwriteResult,
+    FlowDiscardResult,
+    FlowLocalContract,
+    FlowDeferredReturn,
+    FlowDeferredTry,
+    FlowDeferredLoop,
+    FlowErrdefer,
+    FlowUnbranched,
+    FlowOverwrite,
+    FlowReserved,
+    FlowBorrowMove,
+    FlowStaticMove,
+    FlowReleaseValue,
+    FlowReleaseUnsafe,
+    FlowReleaseArity,
+
     BuiltinRedeclaration,
     EmptyEnum,
     VoidParameter,
@@ -175,6 +208,39 @@ impl ProblemKind {
     pub fn code(self: Self) -> Text<'static> {
         return match self {
             ProblemKind.VoidParameter => "E0302",
+            ProblemKind.FlowLoopConsume => "E0302",
+            ProblemKind.FlowOwningMatch => "E0302",
+            ProblemKind.FlowOwningPayload => "E0302",
+            ProblemKind.FlowUnusedOwner => "E0302",
+            ProblemKind.FlowMoved => "E0302",
+            ProblemKind.FlowUninitialized => "E0302",
+            ProblemKind.FlowConflict => "E0302",
+            ProblemKind.FlowExclusive => "E0302",
+            ProblemKind.FlowPlace => "E0302",
+            ProblemKind.FlowEscape => "E0302",
+            ProblemKind.FlowAmbiguous => "E0302",
+            ProblemKind.FlowNoInput => "E0302",
+            ProblemKind.FlowRebind => "E0302",
+            ProblemKind.FlowLocalEscape => "E0302",
+            ProblemKind.FlowOwner => "E0302",
+            ProblemKind.FlowResult => "E0302",
+            ProblemKind.FlowDiscard => "E0302",
+            ProblemKind.FlowOverwriteResult => "E0302",
+            ProblemKind.FlowDiscardResult => "E0302",
+            ProblemKind.FlowLocalContract => "E0302",
+            ProblemKind.FlowDeferredReturn => "E0302",
+            ProblemKind.FlowDeferredTry => "E0302",
+            ProblemKind.FlowDeferredLoop => "E0302",
+            ProblemKind.FlowErrdefer => "E0302",
+            ProblemKind.FlowUnbranched => "E0302",
+            ProblemKind.FlowOverwrite => "E0302",
+            ProblemKind.FlowReserved => "E0302",
+            ProblemKind.FlowBorrowMove => "E0302",
+            ProblemKind.FlowStaticMove => "E0302",
+            ProblemKind.FlowReleaseValue => "E0302",
+            ProblemKind.FlowReleaseUnsafe => "E0302",
+            ProblemKind.FlowReleaseArity => "E0302",
+
             ProblemKind.MemoryArity => "E0302",
             ProblemKind.MemoryLengthSource => "E0302",
             ProblemKind.ConversionSource => "E0302",
@@ -254,6 +320,39 @@ impl ProblemKind {
     pub fn message(self: Self) -> Text<'static> {
         return match self {
             ProblemKind.BuiltinRedeclaration => "cannot redeclare a built-in type",
+            ProblemKind.FlowLoopConsume => "loop condition cannot consume an outer resource; use a loop body with explicit break",
+            ProblemKind.FlowOwningMatch => "owning match must handle every variant without guards or discarding fallback",
+            ProblemKind.FlowOwningPayload => "cannot discard an owning payload; bind and release or transfer it",
+            ProblemKind.FlowUnusedOwner => "expression leaves an unreleased resource owner",
+            ProblemKind.FlowMoved => "use of a moved value or field",
+            ProblemKind.FlowUninitialized => "read or borrow of an uninitialized value or field",
+            ProblemKind.FlowConflict => "access conflicts with a live borrow",
+            ProblemKind.FlowExclusive => "exclusive borrowing requires mutable storage or an exclusive parent reference",
+            ProblemKind.FlowPlace => "assignment or borrow requires a local place",
+            ProblemKind.FlowEscape => "returned borrow is not justified by the function's input lifetime relationships",
+            ProblemKind.FlowAmbiguous => "ambiguous returned borrow: declare a named lifetime relationship",
+            ProblemKind.FlowNoInput => "returned borrow has no input lifetime that outlives it",
+            ProblemKind.FlowRebind => "reassigned borrow cannot outlive its referent scope",
+            ProblemKind.FlowLocalEscape => "borrow cannot outlive its referent scope",
+            ProblemKind.FlowOwner => "",
+            ProblemKind.FlowResult => "",
+            ProblemKind.FlowDiscard => "cannot discard a resource owner; release, transfer, or explicitly leak it",
+            ProblemKind.FlowOverwriteResult => "cannot overwrite an unhandled Result",
+            ProblemKind.FlowDiscardResult => "Result must be handled, propagated, or explicitly discarded with _ = value",
+            ProblemKind.FlowLocalContract => "local initializer does not satisfy the declared lifetime relationship",
+            ProblemKind.FlowDeferredReturn => "deferred code cannot return from the enclosing function",
+            ProblemKind.FlowDeferredTry => "deferred code must handle errors locally; try cannot propagate",
+            ProblemKind.FlowDeferredLoop => "loop control outside a loop",
+            ProblemKind.FlowErrdefer => "errdefer requires a function returning Result or Option",
+            ProblemKind.FlowUnbranched => "cannot return an unbranched Result while errdefer transfers resource ownership; propagate with try or match before returning Result.Ok(...) or Result.Err(...)",
+            ProblemKind.FlowOverwrite => "cannot overwrite an unreleased resource owner",
+            ProblemKind.FlowReserved => "owner is reserved by unconditional deferred cleanup",
+            ProblemKind.FlowBorrowMove => "cannot move a non-copy value out of borrowed storage",
+            ProblemKind.FlowStaticMove => "cannot move a non-copy value out of static storage",
+            ProblemKind.FlowReleaseValue => "ownership operation requires a resource-owning value",
+            ProblemKind.FlowReleaseUnsafe => "ownership.assume_released requires an unsafe block and an audited release contract",
+            ProblemKind.FlowReleaseArity => "expected ownership.leak(owner) or ownership.assume_released(owner)",
+
             ProblemKind.EmptyEnum => "empty enums are not supported in this slice",
             ProblemKind.VoidParameter => "void parameters are not supported",
             ProblemKind.MemoryArity => "wrong number of memory operation arguments",
@@ -429,6 +528,10 @@ pub struct Problem {
 }
 
 derive(Eq) enum RelatedLabel {
+    Storage,
+    ResultStorage,
+    OwnerStorage,
+    Reservation,
     FirstDeclaration,
     FirstBinding,
     Function,
@@ -557,11 +660,77 @@ derive(Eq) enum RowKind {
     EvaluationLocal,
 }
 
+const NO_NODE: usize = 4_294_967_295;
+
+struct FlowFact {
+    node: usize,
+    ty: usize,
+    binding: usize,
+}
+
+struct FlowCell {
+    binding: usize,
+    scope: usize,
+    initialized: bool,
+    moved: bool,
+    moved_fields: u128,
+    live_fields: u128,
+    owner: bool,
+    pending: bool,
+    loan: usize,
+}
+
+struct FlowChange {
+    previous: usize,
+    cell: FlowCell,
+}
+
+derive(Eq) enum FlowRoot {
+    Local(usize),
+    Input(usize),
+    Static,
+}
+
+struct FlowPath {
+    root: FlowRoot,
+    field: usize,
+}
+
+enum FlowLoan {
+    None,
+    Place(FlowPath, bool, usize, usize),
+    Join(usize, usize),
+}
+
+struct FlowDefer {
+    node: usize,
+    registration: usize,
+    exercised: bool,
+    scope: usize,
+    error_only: bool,
+    unsafe_block: bool,
+}
+
+enum FlowLoopEdge {
+    Break(usize),
+    Back(usize),
+}
+
+enum FlowEntry {
+    Fact(FlowFact),
+    Change(FlowChange),
+    Loan(FlowLoan),
+    Deferred(FlowDefer),
+    LoopEdge(FlowLoopEdge),
+    Number(usize),
+}
+
 struct Row {
     kind: RowKind,
     node: usize,
     target: usize,
     ty: usize,
+    flow: Option<FlowEntry>,
     fold: Option<FoldValue>,
 }
 
@@ -571,6 +740,8 @@ enum SliceValidation {
 }
 
 resource struct State<'a> {
+    flow_facts: vectors.Vec<Row>,
+    record_flow: bool,
     target: Target,
     limits: Limits,
     inputs: ComptimeInputs<'a>,
@@ -640,6 +811,8 @@ fn state<'a>(
     errdefer vectors.release::<Binding>(move locals);
     var substitutions = try vectors.heap::<Substitution>(heap, 0).map_err(storage);
     errdefer vectors.release::<Substitution>(move substitutions);
+    var flow_facts = try vectors.heap::<Row>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Row>(move flow_facts);
     var rows = try vectors.heap::<Row>(heap, 0).map_err(storage);
     errdefer vectors.release::<Row>(move rows);
     try push::<Shape>(&mut shapes, Shape.End);
@@ -647,6 +820,8 @@ fn state<'a>(
     try push::<Shape>(&mut shapes, Shape.Never);
     try push::<Shape>(&mut shapes, Shape.Bool);
     return Result.Ok(State {
+        flow_facts: move flow_facts,
+        record_flow: false,
         target,
         limits,
         inputs: move inputs,
@@ -672,6 +847,7 @@ fn state<'a>(
 }
 
 fn release(state: State) -> void {
+    vectors.release::<Row>(move state.flow_facts);
     release_inputs(move state.inputs);
     vectors.release::<Row>(move state.folds);
     vectors.release::<Row>(move state.evaluation_jobs);
@@ -707,7 +883,17 @@ impl State {
         ty: usize,
     ) -> Result<void,
     Problem> {
-        return push::<Row>(&mut (*self).rows, Row { kind, node, target, ty, fold: Option.None() });
+        return push::<Row>(
+            &mut (*self).rows,
+            Row {
+                flow: Option.None(),
+                kind,
+                node,
+                target,
+                ty,
+                fold: Option.None(),
+            },
+        );
     }
 }
 
@@ -845,6 +1031,10 @@ fn annotation(s: Text, tree: &parser.Tree, node: usize) -> usize {
 
 fn related_text(label: RelatedLabel) -> Text<'static> {
     return match label {
+        RelatedLabel.Storage => "storage declared here",
+        RelatedLabel.ResultStorage => "Result binding declared here",
+        RelatedLabel.OwnerStorage => "owner declared here",
+        RelatedLabel.Reservation => "deferred transfer registered here",
         RelatedLabel.FirstDeclaration => "first declared here",
         RelatedLabel.FirstBinding => "first binding declared here",
         RelatedLabel.Function => "function declared here",

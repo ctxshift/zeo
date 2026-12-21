@@ -1,0 +1,228 @@
+use core;
+use core.vector as vectors;
+use parser;
+
+fn flow_validate_defer(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    in_loop: bool,
+) -> Result<void, Problem> {
+    const kind = node_kind(s, tree, node);
+    if kind == parser.Kind.Return || kind == parser.Kind.TailReturn {
+        return Result.Err(flow_token(s, tree, node, ProblemKind.FlowDeferredReturn));
+    }
+    if kind == parser.Kind.Try {
+        return Result.Err(flow_token(s, tree, node, ProblemKind.FlowDeferredTry));
+    }
+    if (kind == parser.Kind.Break || kind == parser.Kind.Continue) && !in_loop {
+        return Result.Err(flow_token(s, tree, node, ProblemKind.FlowDeferredLoop));
+    }
+    var child = first_child(s, tree, node);
+    const nested_loop = in_loop || kind == parser.Kind.While || kind == parser.Kind.For;
+    while child != node {
+        try flow_validate_defer(s, tree, child, nested_loop);
+        child = next_child(s, tree, node, child);
+    }
+    return Result.Ok();
+}
+
+fn flow_exit(
+    s: Text,
+    tree: &parser.Tree,
+    scope: usize,
+    error_path: bool,
+    version: usize,
+    cx: FlowContext,
+    flow: &mut Flow,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    var current = version;
+    var index = vectors.len::<Row>(&(*flow).deferred);
+    while index > 0 {
+        index -= 1;
+        const deferred = flow_entry_deferred(&(*flow).deferred, index);
+        if (cx.cleanup == NO_NODE || deferred.node < cx.cleanup) && flow_within(tree, deferred.scope, scope) && (error_path || !deferred.error_only) {
+            current = try flow_run_defer(s, tree, deferred, current, cx, flow, state);
+            if !cx.registration {
+                var exercised = deferred;
+                exercised.exercised = true;
+                const item = vectors.get_mut::<Row>(&mut (*flow).deferred, index);
+                (*item).flow = Option.Some(FlowEntry.Deferred(exercised));
+            }
+        }
+    }
+    return flow_obligations(s, tree, scope, current, &*flow);
+}
+
+fn flow_run_defer(
+    s: Text,
+    tree: &parser.Tree,
+    deferred: FlowDefer,
+    version: usize,
+    cx: FlowContext,
+    flow: &mut Flow,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    var nested = cx;
+    nested.cleanup = deferred.node;
+    nested.unsafe_block = deferred.unsafe_block;
+    const first = first_child(s, tree, deferred.node);
+    const value = try flow_expression(s, tree, first, FlowUse.Value, nested, version, flow, state);
+    if value.stop != FlowStop.None {
+        return Result.Err(flow_token(s, tree, deferred.node, ProblemKind.Unsupported));
+    }
+    const ty = flow_info(&*state, (*flow).floor, first, FlowFactKind.Typed).ty;
+    if flow_result(&*state, ty) {
+        var issue = flow_token(s, tree, first, ProblemKind.FlowDiscardResult);
+        if node_kind(s, tree, first) == parser.Kind.Call {
+            issue.span = tree.node(first).call_open();
+        }
+        return Result.Err(issue);
+    }
+    if try derive_payload_owns(s, tree, tree.len() - 1, ty, state) {
+        return Result.Err(flow_token(s, tree, first, ProblemKind.FlowUnusedOwner));
+    }
+    return Result.Ok(value.version);
+}
+
+// A cleanup that has no reachable exit still needs ordinary flow validation.
+// Each such cleanup starts at its own registration version.
+fn flow_check_unexercised(
+    s: Text,
+    tree: &parser.Tree,
+    floor: usize,
+    cx: FlowContext,
+    flow: &mut Flow,
+    state: &mut State,
+) -> Result<void, Problem> {
+    if cx.registration {
+        return Result.Ok();
+    }
+    var index = vectors.len::<Row>(&(*flow).deferred);
+    while index > floor {
+        index -= 1;
+        const deferred = flow_entry_deferred(&(*flow).deferred, index);
+        if !deferred.exercised {
+            try flow_run_defer(s, tree, deferred, deferred.registration, cx, flow, state);
+        }
+    }
+    return Result.Ok();
+}
+
+fn flow_obligations(
+    s: Text,
+    tree: &parser.Tree,
+    scope: usize,
+    version: usize,
+    flow: &Flow,
+) -> Result<usize, Problem> {
+    var pending = NO_NODE;
+    for index in 0..vectors.len::<Row>(&(*flow).bindings) {
+        const binding = flow_entry_number(&(*flow).bindings, index);
+        match flow_cell(flow, version, binding) {
+            Option.Some(cell) => {
+                if flow_within(tree, cell.scope, scope) {
+                    if cell.owner {
+                        return Result.Err(flow_token(s, tree, binding, ProblemKind.FlowOwner));
+                    }
+                    if cell.pending && pending == NO_NODE {
+                        pending = binding;
+                    }
+                }
+            },
+            Option.None => {
+            },
+        }
+    }
+    if pending != NO_NODE {
+        return Result.Err(flow_token(s, tree, pending, ProblemKind.FlowResult));
+    }
+    return Result.Ok(version);
+}
+
+fn flow_function_scope(s: Text, tree: &parser.Tree, flow: &Flow) -> usize {
+    return child_kind(s, tree, (*flow).owner, parser.Kind.Block);
+}
+
+derive(Eq) enum FlowOutcome {
+    Normal,
+    Error,
+    Either,
+}
+
+fn flow_outcome(s: Text, tree: &parser.Tree, node: usize, ty: usize, state: &State) -> FlowOutcome {
+    const optional = match state.shape(ty) {
+        Shape.Optional(_) => true,
+        _ => false,
+    };
+    if !optional && !flow_result(state, ty) {
+        return FlowOutcome.Normal;
+    }
+    const value = ungroup(s, tree, node);
+    const kind = node_kind(s, tree, value);
+    const head = if kind == parser.Kind.Call || kind == parser.Kind.Record {
+        first_child(s, tree, value)
+    } else {
+        value
+    };
+    if node_kind(s, tree, head) == parser.Kind.Member {
+        const tag = node_text(s, tree, head - 1);
+        if same(tag, "Err") || same(tag, "None") {
+            return FlowOutcome.Error;
+        }
+        if same(tag, "Ok") || same(tag, "Some") {
+            return FlowOutcome.Normal;
+        }
+    }
+    return FlowOutcome.Either;
+}
+
+fn flow_exit_ok(value: Result<usize, Problem>) -> bool {
+    return match value {
+        Result.Ok(_) => true,
+        Result.Err(_) => false,
+    };
+}
+
+fn flow_return(
+    s: Text,
+    tree: &parser.Tree,
+    site: usize,
+    value_node: usize,
+    value: FlowValue,
+    cx: FlowContext,
+    flow: &mut Flow,
+    state: &mut State,
+) -> Result<FlowValue, Problem> {
+    if value.stop != FlowStop.None {
+        return Result.Ok(value);
+    }
+    const output = flow_lifetime(s, tree, annotation(s, tree, (*flow).owner));
+    if !flow_allowed(s, tree, value.loan, output, &*flow) {
+        return Result.Err(flow_token(s, tree, site, ProblemKind.FlowEscape));
+    }
+    const scope = flow_function_scope(s, tree, &*flow);
+    const outcome = flow_outcome(s, tree, value_node, (*flow).returns, &*state);
+    const temporary = vectors.len::<Row>(&(*flow).temporary);
+    defer restore::<Row>(&mut (*flow).temporary, temporary);
+    if value.loan != 0 {
+        try push_flow_number(&mut (*flow).temporary, value.loan);
+    }
+    if outcome == FlowOutcome.Either {
+        const normal = flow_exit(s, tree, scope, false, value.version, cx, flow, state);
+        const failure = flow_exit(s, tree, scope, true, value.version, cx, flow, state);
+        const normal_ok = flow_exit_ok(normal);
+        const failure_ok = flow_exit_ok(failure);
+        for index in 0..vectors.len::<Row>(&(*flow).deferred) {
+            if flow_entry_deferred(&(*flow).deferred, index).error_only && normal_ok != failure_ok {
+                return Result.Err(flow_token(s, tree, site, ProblemKind.FlowUnbranched));
+            }
+        }
+        try normal;
+        try failure;
+    } else {
+        try flow_exit(s, tree, scope, outcome == FlowOutcome.Error, value.version, cx, flow, state);
+    }
+    return Result.Ok(FlowValue { version: value.version, loan: 0, stop: FlowStop.Return });
+}

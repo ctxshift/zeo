@@ -50,6 +50,29 @@ fn infer(
     expected: usize,
     state: &mut State,
 ) -> Result<usize, Problem> {
+    const ty = try infer_value(s, tree, cx, node, expected, state);
+    if (*state).record_flow {
+        const binding = if node_kind(s, tree, node) == parser.Kind.Name {
+            match binding_at(s, tree, node, &*state, 0) {
+                Option.Some(item) => item.name,
+                Option.None => NO_NODE,
+            }
+        } else {
+            NO_NODE
+        };
+        try flow_fact(state, node, ty, binding);
+    }
+    return Result.Ok(ty);
+}
+
+fn infer_value(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
     const first = first_child(s, tree, node);
     return match node_kind(s, tree, node) {
         parser.Kind.Literal => literal(s, tree, node, expected, state),
@@ -345,6 +368,9 @@ fn bind_local(
         )),
         Option.None => {
         },
+    }
+    if (*state).record_flow {
+        try flow_fact(state, binding.name, binding.ty, binding.type_source);
     }
     return push::<Binding>(&mut (*state).locals, binding);
 }
@@ -800,7 +826,20 @@ fn statement(
         parser.Kind.Break => loop_jump(s, tree, cx, node),
         parser.Kind.Continue => loop_jump(s, tree, cx, node),
         parser.Kind.For => for_loop(s, tree, cx, node, state),
-        parser.Kind.Defer => { try expression(s, tree, cx, first, END, state); Result.Ok(VOID) },
+        parser.Kind.Defer => {
+            if declaration_keyword(node_text(s, tree, node), "errdefer") {
+                match state.shape(cx.returns) {
+                    Shape.Result(_, _) => {
+                    },
+                    Shape.Optional(_) => {
+                    },
+                    _ => return Result.Err(flow_token(s, tree, node, ProblemKind.FlowErrdefer)),
+                };
+            }
+            try flow_validate_defer(s, tree, first, false);
+            try expression(s, tree, cx, first, END, state);
+            Result.Ok(VOID)
+        },
         parser.Kind.ExpressionStatement => { try expression(s, tree, cx, first, END, state); Result.Ok(VOID) },
         parser.Kind.While => {
             if node_kind(s, tree, first) == parser.Kind.Name && core.bytes.starts_with(core.text.bytes(node_text(s, tree, first)), b"'") {
@@ -845,6 +884,9 @@ fn conditional(
                 return Result.Err(issue);
             },
         };
+        if (*state).record_flow {
+            try flow_fact(state, node, END, selected);
+        }
         if selected == node {
             return Result.Ok(VOID);
         }
@@ -1110,6 +1152,9 @@ fn for_loop(
         return Result.Err(at_node(s, tree, first, ProblemKind.Mismatch));
     }
     try expression(s, tree, cx, second, ty, state);
+    if (*state).record_flow {
+        try flow_fact(state, binding, ty, binding);
+    }
     const scope = vectors.len::<Binding>(&(*state).locals);
     defer restore::<Binding>(&mut (*state).locals, scope);
     try push::<Binding>(

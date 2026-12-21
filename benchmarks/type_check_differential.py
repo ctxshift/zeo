@@ -358,8 +358,11 @@ def controls(run, suite="controls"):
         if case.get("ownership_only"):
             require([item["code"] for item in diagnostics(result)] == ["E0302"],
                     f"{name}: expected the seed's ownership diagnostic")
-            run.command(f"{suite}-{name}-types", run.driver, "types", file.name, cwd=folder)
-            counts["ownership_only"] += 1
+            expected = diagnostics(result, folder)
+            checked = run.command(f"{suite}-{name}-ownership", run.driver, "check", file.name,
+                                  "--diagnostic-format=json", cwd=folder, status=1)
+            require(diagnostics(checked, folder) == expected, f"{name}: ownership diagnostics differ")
+            counts["ownership_rejected"] += 1
         elif deferred:
             errors = diagnostics(run.command(f"{suite}-{name}-zeo", run.driver, "check", file.name,
                                               "--diagnostic-format=json", cwd=folder, status=1))
@@ -503,6 +506,208 @@ def controls(run, suite="controls"):
                 run.command(f"{suite}-{name}-native-run", output, cwd=folder, status=exit_code)
             counts["accepted"] += 1
     return dict(counts)
+
+
+def compiler_field_controls(compiler):
+    # Project the compiler's direct field moves onto local resource types.
+    # Imported vector and buffer resolution belongs to package-wide checking.
+    releases = {
+        "source/source.zeo": ("release", "buffer"),
+        "resolver/modules.zeo": ("release_modules", "state"),
+        "resolver/packages.zeo": ("release_packages", "graph"),
+        "parser/tree.zeo": ("release", "tree"),
+        "checker/comptime_settings.zeo": ("release_inputs", "inputs"),
+        "checker/model.zeo": ("release", "state"),
+        "checker/flow.zeo": ("release_flow", "flow"),
+    }
+    moves = {}
+    cases = {}
+    for file, (function, binding) in releases.items():
+        source = (compiler / "src" / file).read_text(encoding="utf-8")
+        start = source.index(f"fn {function}({binding}:")
+        body = source[start:source.index("\n}", start)]
+        fields = re.findall(rf"\bmove {binding}\.([a-z_][a-z_0-9]*)", body)
+        require(fields and len(fields) == len(set(fields)), f"{file}: release projection changed")
+        moves[file] = len(fields)
+        declarations = "resource struct R(i32); resource struct Owner { " + ", ".join(
+            f"{field}: R" for field in fields
+        ) + " }"
+        take = ", ".join(f"move {binding}.{field}" for field in fields)
+        returned = "R" if len(fields) == 1 else "(" + ", ".join("R" for _ in fields) + ")"
+        value = take if len(fields) == 1 else f"({take})"
+        label = file.replace("/", "-").removesuffix(".zeo")
+        cases[f"compiler-{label}-fields"] = {
+            "source": f"{declarations} fn release({binding}: Owner) -> {returned} {{ return {value}; }}",
+            "accepted": True,
+        }
+        if len(fields) > 1:
+            duplicate = take.rsplit(", ", 1)[0] + ", " + take.split(", ", 1)[0]
+            cases[f"compiler-{label}-duplicate"] = {
+                "source": f"{declarations} fn release({binding}: Owner) -> {returned} {{ return ({duplicate}); }}",
+                "accepted": False,
+            }
+    cursor = (compiler / "src/parser/cursor.zeo").read_text(encoding="utf-8")
+    require(cursor.count("move parser.tree") == 2, "parser result cleanup sites changed")
+    cases["compiler-parser-cursor-branch"] = {
+        "source": ("use std; resource struct Tree(i32); resource struct Parser { tree: Tree } "
+                   "fn release(tree: Tree) -> void { unsafe { std.ownership.assume_released(move tree); } } "
+                   "fn finish(parser: Parser, ok: bool) -> Result<Tree, i32> { "
+                   "if ok { return Result.Ok(move parser.tree); } "
+                   "release(move parser.tree); return Result.Err(1); }"),
+        "accepted": True,
+        "package": True,
+    }
+    moves["parser/cursor.zeo"] = 2
+    return cases, moves
+
+
+def compiler_text_loop_controls(compiler):
+    # Keep the compiler's initializer and assignment intact. Local declarations
+    # stand in for package types that require dependency-closure checking.
+    def project(file, initializer, assignment, prefix, suffix):
+        source = (compiler / "src" / file).read_text(encoding="utf-8")
+        start = source.index(initializer)
+        following = source.index(assignment, start)
+        require(not re.search(r"^fn ", source[start:following], re.MULTILINE),
+                f"{file}: Text loop witness must come from one function")
+        return {"source": f"{prefix} {initializer} {assignment} {suffix}", "accepted": True}
+
+    checker = (
+        "struct Tree(i32); struct Binding { name: usize } "
+        "fn node_text<'a>(s: Text<'a>, tree: &Tree, index: usize) -> Text<'a> { return s; } "
+        "fn name_node(s: Text, tree: &Tree, child: usize) -> usize { return child; } "
+    )
+    return {
+        "compiler-import-spelling": project(
+            "resolver/imports.zeo", "const part = spelling(path, token.span);", "last = part;",
+            "struct Token { span: usize } fn spelling<'a>(s: Text<'a>, span: usize) -> Text<'a> { return s; } "
+            "fn pick<'a>(path: Text<'a>, n: usize) -> Text<'a> { var last = \"\"; var i: usize = 0; "
+            "while i < n { const token = Token { span: i };",
+            "i += 1; } return last; }",
+        ),
+        "compiler-lock-identifier": project(
+            "resolver/lock.zeo", 'const id = try lock_read(input, fields, field.instance, "id");', "previous = id;",
+            "struct Fields(i32); struct Field { instance: usize } "
+            "fn lock_read<'a>(input: Text<'a>, fields: &Fields, entry: usize, key: Text) -> Result<Text<'a>, i32> "
+            "{ return Result.Ok(input); } fn pick<'a>(input: Text<'a>, fields: &Fields, n: usize) -> Result<Text<'a>, i32> "
+            "{ var previous = \"\"; for i in 0..n { const field = Field { instance: i };",
+            "} return Result.Ok(previous); }",
+        ),
+        "compiler-function-suggestion": project(
+            "checker/check.zeo", "const name = node_text(s, tree, name_node(s, tree, child));", "chosen = name;",
+            checker + "fn pick<'a>(s: Text<'a>, tree: &Tree, n: usize) -> Text<'a> "
+            "{ var chosen = \"\"; var child: usize = 0; while child < n {",
+            "child += 1; } return chosen; }",
+        ),
+        "compiler-local-suggestion": project(
+            "checker/check.zeo", "const name = node_text(s, tree, binding.name);", "chosen = name;",
+            checker + "fn pick<'a>(s: Text<'a>, tree: &Tree, n: usize) -> Text<'a> "
+            "{ var chosen = \"\"; for i in 0..n { const binding = Binding { name: i };",
+            "} return chosen; }",
+        ),
+    }
+
+
+def ownership_controls(run):
+    cases = json.loads((FIXTURES / "ownership-controls.json").read_text(encoding="utf-8"))
+    compiler_cases, moves = compiler_field_controls(run.compiler)
+    require(not cases.keys() & compiler_cases.keys(), "duplicate ownership fixture name")
+    cases.update(compiler_cases)
+    text_loops = compiler_text_loop_controls(run.compiler)
+    require(not cases.keys() & text_loops.keys(), "duplicate compiler Text loop fixture name")
+    cases.update(text_loops)
+    fixtures = FIXTURES / "ownership"
+    folder = run.out / "ownership-controls"
+    folder.mkdir()
+    package = folder / "package"
+    module = package / "src" / "driver" / "main.zeo"
+    module.parent.mkdir(parents=True)
+    for name in ("package.toml", "package.lock"):
+        shutil.copyfile(run.compiler / name, package / name)
+    shutil.copytree(run.compiler / "src" / "native", package / "src" / "native")
+    counts = Counter()
+    for name, case in cases.items():
+        content = case["source"].encode() + b"\nfn main() -> i32 { return 0; }\n"
+        (folder / f"{name}.zeo").write_bytes(content)
+        if case.get("package"):
+            module.write_bytes(content)
+            cwd = package
+            file = module.relative_to(package)
+            seed_args = ("package.toml", "--target", "zeo-dev", "--locked",
+                         "--package-cache", run.compiler / ".zeo-packages")
+        else:
+            cwd = folder
+            file = f"{name}.zeo"
+            seed_args = (file,)
+        status = 0 if case["accepted"] else 1
+        seed = run.command(f"ownership-{name}-seed", run.seed, "check", *seed_args,
+                           "--diagnostic-format=json", cwd=cwd, status=status)
+        if deferred := case.get("deferred"):
+            blocked = run.command(f"ownership-{name}-check", run.driver, "check", file,
+                                  "--diagnostic-format=json", cwd=cwd, status=1)
+            require([error["code"] for error in diagnostics(blocked, cwd)] == ["EDEV"],
+                    f"{name}: expected a deferred flow check")
+            typed = run.command(f"ownership-{name}-types", run.driver, "types", file, "--partial",
+                                "--diagnostic-format=json", cwd=cwd)
+            inventory, _ = records(typed)
+            start = content.index(f"fn {deferred}".encode())
+            require(inventory["unsupported", "Function", start] == 1,
+                    f"{name}: flow deferral marked the function as checked")
+            counts["deferred"] += 1
+            continue
+        checked = run.command(f"ownership-{name}-check", run.driver, "check", file,
+                              "--diagnostic-format=json", cwd=cwd, status=status)
+        typed = run.command(f"ownership-{name}-types", run.driver, "types", file, "--partial",
+                            "--diagnostic-format=json", cwd=cwd, status=status)
+        if status:
+            expected = diagnostics(seed, cwd)
+            require([error["code"] for error in expected] == ["E0302"], f"{name}: expected one semantic rejection")
+            require(diagnostics(checked, cwd) == diagnostics(typed, cwd) == expected,
+                    f"{name}: ownership diagnostic differs")
+            counts["rejected"] += 1
+        else:
+            inventory, _ = records(typed)
+            require(sum(n for (how, kind, _), n in inventory.items() if how == "checked" and kind == "Function") >= 2
+                    and not any(how == "unsupported" for how, _, _ in inventory),
+                    f"{name}: successful source must be fully checked")
+            counts["accepted"] += 1
+
+    for name, expected in (("cleanup_order", 0), ("cleanup_trap", None)):
+        file = folder / f"{name}.zeo"
+        shutil.copyfile(fixtures / file.name, file)
+        run.command(f"ownership-{name}-check", run.driver, "check", file.name, cwd=folder)
+        executable = file.with_suffix(".exe")
+        run.command(f"ownership-{name}-native-build", run.seed, "build", file.name, "--profile", "iteration",
+                    "--runtime-checks", "on", "--linker", "system", "-o", executable.name, cwd=folder)
+        if expected is not None:
+            run.command(f"ownership-{name}-native-run", executable, cwd=folder, status=expected)
+        else:
+            # Abort status differs across hosts. Runtime output identifies the
+            # trap that happened in the main body or in the deferred body.
+            argv = [str(executable)]
+            result = subprocess.run(argv, cwd=folder, capture_output=True, timeout=30)
+            log = run.logs / f"ownership-{name}-native-run"
+            log.with_suffix(".stdout").write_bytes(result.stdout)
+            log.with_suffix(".stderr").write_bytes(result.stderr)
+            log.with_suffix(".json").write_text(json.dumps({"argv": argv, "status": result.returncode}) + "\n")
+            run.commands += 1
+            require(result.returncode != 0 and b"division by zero" in result.stderr
+                    and b"out of bounds" not in result.stderr, f"{name}: wrong trap, see {log}.stderr")
+        counts["native_seed_runs"] += 1
+    fixture = fixtures / "cleanup_order.zeo"
+    original = fixture.read_bytes()
+    publication = b"*trace = order;"
+    require(original.count(publication) == 1, "cleanup trace mutation anchor changed")
+    negative = folder / "cleanup_order_without_trace.zeo"
+    negative.write_bytes(original.replace(publication, b"_ = *trace;"))
+    executable = negative.with_suffix(".exe")
+    run.command("ownership-cleanup-order-negative-check", run.driver, "check", negative.name, cwd=folder)
+    run.command("ownership-cleanup-order-negative-build", run.seed, "build", negative.name,
+                "--profile", "iteration", "--runtime-checks", "on", "--linker", "system",
+                "-o", executable.name, cwd=folder)
+    run.command("ownership-cleanup-order-negative-run", executable, cwd=folder, status=6)
+    counts["native_seed_negative_controls"] += 1
+    return {**counts, "compiler_field_move_sites": moves, "compiler_text_loop_sites": len(text_loops)}
 
 
 def compiler_mutations(run):
@@ -659,6 +864,23 @@ def mutable_slice_bootstrap(run):
                     "write_utf8 and continuation must be checked")
             require(("parameter", parameter, "write_utf8", start + 3, "&mut SliceMut") in rows,
                     "write_utf8 must retain its mutable byte-slice parameter")
+    write = b"(*out)[index] = core.num.assert_exact(u8, value);"
+    loan = b"const previous = &(*out)[index];\n        "
+    conflict = source.replace(write, loan + write + b"\n        _ = *previous;")
+    driver_module.write_bytes(conflict)
+    (run.logs / "slice-bootstrap-live-loan.zeo").write_bytes(conflict)
+    seed = run.command("slice-bootstrap-live-loan-seed", run.seed, "check", "package.toml", "--target", "zeo-dev",
+                       "--locked", "--package-cache", run.compiler / ".zeo-packages", "--diagnostic-format=json",
+                       cwd=package, status=1)
+    dev = run.command("slice-bootstrap-live-loan-check", run.driver, "check", file, "--diagnostic-format=json",
+                      cwd=package, status=1)
+    partial = run.command("slice-bootstrap-live-loan-types", run.driver, "types", file, "--partial",
+                          "--diagnostic-format=json", cwd=package, status=1)
+    expected = diagnostics(seed, package)
+    require(len(expected) == 1 and expected[0]["message"] == "access conflicts with a live borrow",
+            "write_utf8 live-loan mutation must exercise borrow checking")
+    require(diagnostics(dev, package) == diagnostics(partial, package) == expected,
+            "write_utf8 live-loan mutation diagnostics differ")
     driver_module.write_bytes(source)
 
     # An unresolved receiver with imports can defer. That lookup must not
@@ -685,7 +907,7 @@ def mutable_slice_bootstrap(run):
             and ("call", site, "core.mem.len", site, "usize") in rows, "mutable byte-slice length must be checked")
     (run.logs / "slice-bootstrap-length.zeo").write_bytes(length_probe)
     driver_module.write_bytes(source)
-    return {"checked": 1, "rejected": 1, "length_checked": 1, "receiver_deferral_isolated": 1}
+    return {"checked": 1, "rejected": 2, "length_checked": 1, "receiver_deferral_isolated": 1}
 
 
 def declaration_header(content, offset):
@@ -784,7 +1006,15 @@ def main():
     for flag in ("seed", "lsp", "driver", "out"):
         parser.add_argument(f"--{flag}", type=Path, required=True)
     parser.add_argument("--compiler", type=Path, default=ROOT / "compiler")
-    run = Run(parser.parse_args())
+    parser.add_argument("--ownership-only", action="store_true", help="run the ownership controls and native seed probes")
+    args = parser.parse_args()
+    run = Run(args)
+    if args.ownership_only:
+        report = {"ownership": ownership_controls(run), "commands": run.commands,
+                  "seed_sha256": fingerprint(run.seed), "driver_sha256": fingerprint(run.driver)}
+        (run.out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(report, indent=2))
+        return
     results = accepted(run)
     results["conversions"] = conversion(run)
     results["rejections"] = rejection(run)
@@ -815,6 +1045,7 @@ def main():
     results["round25_controls"] = controls(run, "round25-controls")
     results["round26_controls"] = controls(run, "round26-controls")
     results["round27_controls"] = controls(run, "round27-controls")
+    results["ownership"] = ownership_controls(run)
     results["mutable_slice_bootstrap"] = mutable_slice_bootstrap(run)
     results["compiler_mutations"] = compiler_mutations(run)
     results["corpus"] = corpus(run)

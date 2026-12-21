@@ -71,6 +71,21 @@ fn call(
         };
         head = callee;
     }
+    if same(node_text(s, tree, head), "std.ownership.assume_released") || same(node_text(s, tree, head), "std.ownership.leak") {
+        if !has_import(s, tree, "std") {
+            return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
+        }
+        const arg = next_child(s, tree, node, written);
+        if child_count(s, tree, node, arg) != 1 {
+            return Result.Err(at_anchor(s, tree, node, ProblemKind.FlowReleaseArity));
+        }
+        const ty = try expression(s, tree, cx, arg, END, state);
+        if !try derive_payload_owns(s, tree, tree.len() - 1, ty, state) {
+            return Result.Err(at_anchor(s, tree, node, ProblemKind.FlowReleaseValue));
+        }
+        try state.row(RowKind.Call, node, head, VOID);
+        return Result.Ok(VOID);
+    }
     const kind = node_kind(s, tree, head);
     if kind == parser.Kind.Name {
         if arguments == END && local_type(s, tree, head, &*state) != END {

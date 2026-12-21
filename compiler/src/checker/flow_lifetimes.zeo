@@ -1,0 +1,120 @@
+use core;
+use parser;
+
+fn flow_lifetime(s: Text, tree: &parser.Tree, annotation_node: usize) -> usize {
+    const kind = node_kind(s, tree, annotation_node);
+    if (kind == parser.Kind.Name || kind == parser.Kind.TypeName) && core.bytes.starts_with(core.text.bytes(node_text(s, tree, annotation_node)), b"'") {
+        return annotation_node;
+    }
+    if kind != parser.Kind.TypeReference && kind != parser.Kind.TypeApplied && kind != parser.Kind.TypeTuple && kind != parser.Kind.TypeArray && kind != parser.Kind.GenericArguments && kind != parser.Kind.TypeArgument {
+        return NO_NODE;
+    }
+    var child = first_child(s, tree, annotation_node);
+    while child != annotation_node {
+        const found = flow_lifetime(s, tree, child);
+        if found != NO_NODE {
+            return found;
+        }
+        child = next_child(s, tree, annotation_node, child);
+    }
+    return NO_NODE;
+}
+
+fn flow_outlives(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    input: usize,
+    output: usize,
+    budget: usize,
+) -> bool {
+    if input == NO_NODE || output == NO_NODE {
+        return false;
+    }
+    if same(node_text(s, tree, input), node_text(s, tree, output)) {
+        return true;
+    }
+    if budget == 0 {
+        return false;
+    }
+    const constraints = child_kind(s, tree, owner, parser.Kind.Where);
+    if constraints == owner {
+        return false;
+    }
+    var entry = first_child(s, tree, constraints);
+    while entry != constraints {
+        const longer = first_child(s, tree, entry);
+        const shorter = next_child(s, tree, entry, longer);
+        if longer != entry && shorter != entry && same(node_text(s, tree, input), node_text(s, tree, longer)) && flow_outlives(s, tree, owner, shorter, output, budget - 1) {
+            return true;
+        }
+        entry = next_child(s, tree, constraints, entry);
+    }
+    return false;
+}
+
+fn flow_source_allowed(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    input: usize,
+    output: usize,
+) -> bool {
+    return output == NO_NODE || flow_outlives(
+        s,
+        tree,
+        owner,
+        input,
+        output,
+        child_count(s, tree, owner, first_child(s, tree, owner)),
+    );
+}
+
+fn flow_signature(
+    s: Text,
+    tree: &parser.Tree,
+    flow: &Flow,
+    state: &mut State,
+) -> Result<void, Problem> {
+    if !try flow_property(s, tree, (*flow).returns, FlowProperty.Borrow, 0, state) {
+        return Result.Ok();
+    }
+    const owner = (*flow).owner;
+    const result = annotation(s, tree, owner);
+    const output = flow_lifetime(s, tree, result);
+    if output != NO_NODE && same(node_text(s, tree, output), "'static") {
+        return Result.Ok();
+    }
+    const params = child_kind(s, tree, owner, parser.Kind.Parameters);
+    var param = first_child(s, tree, params);
+    var candidate = NO_NODE;
+    var input_lifetime = NO_NODE;
+    while param != params {
+        const name = name_node(s, tree, param);
+        const ty = flow_info(&*state, (*flow).floor, name, FlowFactKind.Typed).ty;
+        if try flow_property(s, tree, ty, FlowProperty.Borrow, 0, state) {
+            const input = flow_lifetime(s, tree, annotation(s, tree, param));
+            if output == NO_NODE && candidate != NO_NODE && (input == NO_NODE || input_lifetime == NO_NODE || !same(node_text(s, tree, input), node_text(s, tree, input_lifetime))) {
+                return Result.Err(flow_token(s, tree, result, ProblemKind.FlowAmbiguous));
+            }
+            if flow_source_allowed(s, tree, owner, input, output) {
+                candidate = param;
+                input_lifetime = input;
+            }
+        }
+        param = next_child(s, tree, params, param);
+    }
+    if candidate == NO_NODE {
+        return Result.Err(flow_token(
+            s,
+            tree,
+            result,
+            if output == NO_NODE {
+                ProblemKind.FlowAmbiguous
+            } else {
+                ProblemKind.FlowNoInput
+            },
+        ));
+    }
+    return Result.Ok();
+}

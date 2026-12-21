@@ -25,6 +25,7 @@ fn publish_fold(state: &mut State, node: usize, value: FoldValue) -> Result<void
     return push::<Row>(
         &mut (*state).folds,
         Row {
+            flow: Option.None(),
             kind: RowKind.Fold,
             node,
             target: END,
