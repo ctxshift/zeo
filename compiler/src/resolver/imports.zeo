@@ -1,8 +1,10 @@
 use core;
+use diagnostic;
 use core.string_builder as strings;
 use core.vector as vectors;
 use lexer;
 use parser;
+use source;
 use std.file;
 
 struct Import {
@@ -476,7 +478,8 @@ fn bind_references(
     graph: &Packages,
     state: &mut Modules,
     pool: &TextPool,
-    retain_hidden: bool,
+    visibility: HiddenFunctions,
+    heap: &HeapAllocator,
 ) -> Result<void, Error> {
     for index in 0..vectors.len::<Reference>(&(*state).references) {
         const reference = *vectors.get::<Reference>(&(*state).references, index);
@@ -537,16 +540,48 @@ fn bind_references(
             Result.Err(problem) => match problem {
                 Error.HiddenDeclaration(hidden) => {
                     const declaration = *vectors.get::<Declaration>(&(*state).declarations, hidden);
-                    if !retain_hidden || declaration.kind != parser.Kind.Function {
+                    if visibility == HiddenFunctions.Reject || declaration.kind != parser.Kind.Function {
                         return Result.Err(Error.PrivateAccess);
                     }
                     try append::<Binding>(&mut (*state).bindings, Binding { reference, declaration, visible: false });
                 },
+                Error.MissingDeclaration => return Result.Err(missing_reference(heap, &*state, pool, reference, problem)),
+                Error.MissingSpecialization => return Result.Err(missing_reference(heap, &*state, pool, reference, problem)),
                 _ => return Result.Err(problem),
             },
         }
     }
     return Result.Ok();
+}
+
+fn missing_reference(
+    heap: &HeapAllocator,
+    state: &Modules,
+    pool: &TextPool,
+    reference: Reference,
+    problem: Error,
+) -> Error {
+    const format = match (*state).diagnostics {
+        Option.Some(value) => value,
+        Option.None => return problem,
+    };
+    const file = *vectors.get::<Source>(&(*state).files, reference.file);
+    const path = match file.physical_path {
+        Option.Some(id) => get(pool, id),
+        Option.None => get(pool, file.logical_path),
+    };
+    const view = source.from_text(source.SourceId.new(path), get(&(*state).texts, file.text));
+    const span = match source.span(view, reference.span.start, reference.span.end) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return problem,
+    };
+    const code = if problem == Error.MissingSpecialization {
+        "E0302"
+    } else {
+        "E0201"
+    };
+    diagnostic.report(heap, diagnostic.at_span(span, code, problem.message()), format);
+    return Error.Reported;
 }
 
 derive(Eq) enum Access { Local, Qualified }
@@ -839,10 +874,13 @@ fn initializes_field(
     return false;
 }
 
+derive(Eq) enum ResolutionOutput { Graph, Index }
+
 fn write_resolution(
     graph: &Packages,
     state: &Modules,
     pool: &TextPool,
+    mode: ResolutionOutput,
     heap: &HeapAllocator,
 ) -> Result<void, Error> {
     for index in 0..vectors.len::<Package>(&(*graph).entries) {
@@ -871,6 +909,21 @@ fn write_resolution(
             "source",
             [get(pool, package.id), get(pool, module.name), get(pool, file.name)],
         );
+        if mode == ResolutionOutput.Index {
+            match file.physical_path {
+                Option.Some(path) => try output::<comptime 4>(
+                    "source-path",
+                    [
+                        get(pool, package.id),
+                        get(pool, module.name),
+                        get(pool, file.name),
+                        get(pool, path),
+                    ],
+                ),
+                Option.None => {
+                },
+            }
+        }
     }
     try write_imports(graph, state, pool);
     for index in 0..vectors.len::<Declaration>(&(*state).declarations) {
@@ -899,6 +952,9 @@ fn write_resolution(
     defer strings.release(move span);
     for index in 0..vectors.len::<Binding>(&(*state).bindings) {
         const binding = *vectors.get::<Binding>(&(*state).bindings, index);
+        if mode == ResolutionOutput.Index && !binding.visible {
+            continue;
+        }
         const caller = *vectors.get::<Source>(&(*state).files, binding.reference.file);
         const source = *vectors.get::<Source>(&(*state).files, binding.declaration.file);
         const module = *vectors.get::<Module>(&(*state).modules, source.module);

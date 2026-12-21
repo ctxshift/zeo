@@ -11,7 +11,7 @@ pub derive(Eq) enum Mode {
     Law,
 }
 
-pub enum Error {
+pub derive(Eq) enum Error {
     DuplicateTest,
     NoTests,
     NoLaws,
@@ -39,6 +39,7 @@ pub enum Error {
     LawSource,
     ProofModule,
     Syntax,
+    Reported,
     Conflict,
     PrivateAccess,
     HiddenDeclaration(usize),
@@ -75,6 +76,7 @@ impl Error {
             Error.LawSource => "law sources may contain only laws and imports",
             Error.ProofModule => "module belongs to a verification-only law target",
             Error.Syntax => "module contains invalid syntax",
+            Error.Reported => "source diagnostic already reported",
             Error.Conflict => "conflicting declaration",
             Error.PrivateAccess => "declaration is not visible from this source",
             Error.HiddenDeclaration(_) => "declaration is not visible from this source",

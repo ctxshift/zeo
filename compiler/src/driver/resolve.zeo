@@ -11,7 +11,9 @@ enum ResolveOption {
 
 derive(Eq) enum PackageCommand {
     Resolve,
+    Index,
     Check,
+    Analyze,
     Inventory,
     Checked,
 }
@@ -136,19 +138,32 @@ fn package_command(
         Result.Err(problem) => return error(heap, argument_message(problem), format),
     };
     const request = resolver.Request { manifest, target, cache, mode, lock };
+    if command == PackageCommand.Index {
+        return match resolver.index(request, format, heap) {
+            Result.Ok => Exit.Success,
+            Result.Err(problem) => resolution_error(heap, problem, format),
+        };
+    }
     if command != PackageCommand.Resolve {
         if command == PackageCommand.Inventory && !partial {
             return error(heap, "package type inventories require --partial", format);
         }
-        const program = match resolver.resolve_program(request, heap) {
+        const resolved = if command == PackageCommand.Analyze {
+            resolver.analyze_program(request, format, heap)
+        } else {
+            resolver.resolve_program(request, heap)
+        };
+        const program = match move resolved {
             Result.Ok(value) => move value,
-            Result.Err(problem) => return error(heap, problem.message(), format),
+            Result.Err(problem) => return resolution_error(heap, problem, format),
         };
         defer resolver.release_program(move program);
         const checking = if partial {
             checker.Mode.Inventory
         } else if command == PackageCommand.Checked {
             checker.Mode.Checked
+        } else if command == PackageCommand.Analyze {
+            checker.Mode.Analyze
         } else {
             checker.Mode.Check
         };
@@ -165,6 +180,13 @@ fn package_command(
         Result.Ok => Exit.Success,
         Result.Err(problem) => error(heap, problem.message(), format),
     };
+}
+
+fn resolution_error(heap: &HeapAllocator, problem: resolver.Error, format: diagnostic.Format) -> Exit {
+    if problem == resolver.Error.Reported {
+        return Exit.Failure;
+    }
+    return error(heap, problem.message(), format);
 }
 
 fn optional_argument<'a>(

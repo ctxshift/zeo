@@ -1,6 +1,7 @@
 use core;
 use core.string_builder as strings;
 use core.vector as vectors;
+use diagnostic;
 use parser;
 use std.file;
 
@@ -17,11 +18,13 @@ struct Source {
     name: TextId,
     text: TextId,
     logical_path: TextId,
+    physical_path: Option<TextId>,
     discovery: Discovery,
     identity: Option<FileIdentity>,
 }
 
 resource struct Modules {
+    diagnostics: Option<diagnostic.Format>,
     texts: TextPool,
     modules: vectors.Vec<Module>,
     files: vectors.Vec<Source>,
@@ -33,7 +36,7 @@ resource struct Modules {
     bindings: vectors.Vec<Binding>,
 }
 
-fn modules(heap: &HeapAllocator) -> Result<Modules, Error> {
+fn modules(heap: &HeapAllocator, diagnostics: Option<diagnostic.Format>) -> Result<Modules, Error> {
     var texts = try text_pool(heap);
     errdefer release_text_pool(move texts);
     var modules = try vectors.heap::<Module>(heap, 0).map_err(storage);
@@ -52,6 +55,7 @@ fn modules(heap: &HeapAllocator) -> Result<Modules, Error> {
     errdefer vectors.release::<Reference>(move references);
     const bindings = try vectors.heap::<Binding>(heap, 0).map_err(storage);
     return Result.Ok(Modules {
+        diagnostics,
         texts: move texts,
         modules: move modules,
         files: move files,
@@ -157,7 +161,7 @@ fn select_targets<'a>(
 
 fn resolve_targets(
     request: Request,
-    retain_hidden: bool,
+    visibility: HiddenFunctions,
     graph: &Packages,
     pool: &mut TextPool,
     heap: &HeapAllocator,
@@ -193,7 +197,7 @@ fn resolve_targets(
     if request.mode == Mode.Law && !has_law(&*state, 0, vectors.len::<Source>(&(*state).files)) {
         return Result.Err(Error.NoLaws);
     }
-    return bind_references(graph, state, &*pool, retain_hidden);
+    return bind_references(graph, state, &*pool, visibility, heap);
 }
 
 fn discovery(
@@ -401,7 +405,18 @@ fn load_module(
             defer strings.release(move material);
             try strings.append(&mut material, get(&*pool, module_text)).map_err(storage);
             const content = try strings.view(&material).map_err(text_error);
-            try collect_source(heap, content, discover, request, module, name, Option.None(), state, pool);
+            try collect_source(
+                heap,
+                content,
+                discover,
+                request,
+                module,
+                name,
+                Option.None(),
+                Option.None(),
+                state,
+                pool,
+            );
         },
         Option.None => try load_directory_sources(heap, selection, request, discover, module, path, state, pool),
     }
@@ -433,8 +448,14 @@ fn load_module(
 }
 
 fn load_directory_sources(
-    heap: &HeapAllocator, selection: Selection, request: ModuleRequest, discover: Discovery,
-    module: usize, path: Text, state: &mut Modules, pool: &mut TextPool,
+    heap: &HeapAllocator,
+    selection: Selection,
+    request: ModuleRequest,
+    discover: Discovery,
+    module: usize,
+    path: Text,
+    state: &mut Modules,
+    pool: &mut TextPool,
 ) -> Result<void, Error> {
     var names = try vectors.heap::<TextId>(heap, 0).map_err(storage);
     defer vectors.release::<TextId>(move names);

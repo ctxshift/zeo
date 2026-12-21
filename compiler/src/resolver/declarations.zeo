@@ -1,6 +1,7 @@
 use core;
 use core.string_builder as strings;
 use core.vector as vectors;
+use diagnostic;
 use lexer;
 use parser;
 use source;
@@ -64,6 +65,7 @@ struct Reference {
     kind: ReferenceKind,
     start: source.Position,
     end: source.Position,
+    span: lexer.Span,
 }
 
 struct Binding {
@@ -112,12 +114,13 @@ fn load_source(
         Result.Ok(value) => value,
         Result.Err(_) => return Result.Err(Error.Syntax),
     };
-    return collect_source(heap, view.text(), discover, request, module, name, physical, state, pool);
+    const physical_path = try put(pool, path);
+    return collect_source(heap, view.text(), discover, request, module, name, Option.Some(physical_path), physical, state, pool);
 }
 
 fn collect_source(
     heap: &HeapAllocator, input: Text, discover: Discovery, request: ModuleRequest, module: usize,
-    name: TextId, physical: Option<FileIdentity>, state: &mut Modules, pool: &mut TextPool,
+    name: TextId, physical_path: Option<TextId>, physical: Option<FileIdentity>, state: &mut Modules, pool: &mut TextPool,
 ) -> Result<void, Error> {
     var tree = match parser.parse(input, heap) {
         Result.Ok(value) => move value,
@@ -125,7 +128,20 @@ fn collect_source(
     };
     defer parser.release(move tree);
     if tree.problem_count() != 0 {
-        return Result.Err(Error.Syntax);
+        match (*state).diagnostics {
+            Option.Some(format) => {
+                const path = match physical_path {
+                    Option.Some(id) => get(&*pool, id),
+                    Option.None => get(&*pool, name),
+                };
+                var row = try strings.heap(heap, 0).map_err(storage);
+                defer strings.release(move row);
+                const view = source.from_text(source.SourceId.new(path), input);
+                try diagnostic.report_syntax(heap, view, &tree, format, &mut row).map_err(render_error);
+                return Result.Err(Error.Reported);
+            },
+            Option.None => return Result.Err(Error.Syntax),
+        }
     }
     const file = vectors.len::<Source>(&(*state).files);
     const text = try put(&mut (*state).texts, input);
@@ -136,6 +152,7 @@ fn collect_source(
             name,
             text,
             logical_path: name,
+            physical_path,
             discovery: discover,
             identity: physical,
         },
@@ -495,10 +512,19 @@ fn collect_references(
             kind: candidate.kind,
             start: extent.start,
             end: extent.end,
+            span: if node.kind == parser.Kind.Specialize {
+                tree.node(first_child(tree, candidate.node)).span
+            } else {
+                node.span
+            },
         };
         try append::<Reference>(&mut (*state).references, reference);
     }
     return Result.Ok();
+}
+
+fn render_error(_: diagnostic.RenderError) -> Error {
+    return Error.Output;
 }
 
 derive(Eq) enum PathStyle {

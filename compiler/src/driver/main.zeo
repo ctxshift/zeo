@@ -8,7 +8,7 @@ use source;
 use std.console;
 use std.process;
 
-const HELP: Text = "Zeo compiler development driver\nusage: zeo-dev source FILE.zeo [--diagnostic-format=json]\n       zeo-dev lex FILE.zeo [--diagnostic-format=json]\n       zeo-dev parse FILE.zeo [--diagnostic-format=json]\n       zeo-dev resolve package.toml [--target NAME] [--mode build|test|law] [--locked] [--package-cache DIR] [--diagnostic-format=json]\n       zeo-dev diagnostic FILE.zeo START END [--diagnostic-format=json]\n       zeo-dev checked FILE.zeo|package.toml [options]\n       zeo-dev emit-c FILE.zeo|package.toml OUTPUT_DIR [--runtime-checks on|off] [--profile debug|iteration|shipping] [--float-mode strict|fast] [package options]\n       zeo-dev check FILE.zeo [COMPTIME_OPTIONS] [--diagnostic-format=json]\n       zeo-dev types FILE.zeo [--partial|--folds] [COMPTIME_OPTIONS] [--diagnostic-format=json]\n       zeo-dev check package.toml [--target NAME] [--locked] [--package-cache DIR] [--diagnostic-format=json]\n       zeo-dev types package.toml --partial [--target NAME] [--locked] [--package-cache DIR]\n       zeo-dev build [FILE.zeo|package.toml] [-o EXE] [--target NAME] [--locked]\n       zeo-dev run [FILE.zeo|package.toml] [build options] [-- ARGS...]\n       zeo-dev test [FILE.zeo|package.toml] [build options]\nBuild options include --runtime-root DIR, --profile debug|iteration|shipping, --runtime-checks on|off, --float-mode strict|fast, --package-cache DIR, --linker system, --no-cache and --explain.\nSTART and END are zero-based UTF-8 byte offsets in a half-open span.\n";
+const HELP: Text = "Zeo compiler development driver\nusage: zeo-dev source FILE.zeo [--diagnostic-format=json]\n       zeo-dev lex FILE.zeo [--diagnostic-format=json]\n       zeo-dev parse FILE.zeo [--diagnostic-format=json]\n       zeo-dev resolve package.toml [--target NAME] [--mode build|test|law] [--locked] [--package-cache DIR] [--diagnostic-format=json]\n       zeo-dev diagnostic FILE.zeo START END [--diagnostic-format=json]\n       zeo-dev analyze FILE.zeo|package.toml [options]\n       zeo-dev index package.toml [resolver options]\n       zeo-dev checked FILE.zeo|package.toml [options]\n       zeo-dev emit-c FILE.zeo|package.toml OUTPUT_DIR [--runtime-checks on|off] [--profile debug|iteration|shipping] [--float-mode strict|fast] [package options]\n       zeo-dev check FILE.zeo [COMPTIME_OPTIONS] [--diagnostic-format=json]\n       zeo-dev types FILE.zeo [--partial|--folds] [COMPTIME_OPTIONS] [--diagnostic-format=json]\n       zeo-dev check package.toml [--target NAME] [--locked] [--package-cache DIR] [--diagnostic-format=json]\n       zeo-dev types package.toml --partial [--target NAME] [--locked] [--package-cache DIR]\n       zeo-dev build [FILE.zeo|package.toml] [-o EXE] [--target NAME] [--locked]\n       zeo-dev run [FILE.zeo|package.toml] [build options] [-- ARGS...]\n       zeo-dev test [FILE.zeo|package.toml] [build options]\nBuild options include --runtime-root DIR, --profile debug|iteration|shipping, --runtime-checks on|off, --float-mode strict|fast, --package-cache DIR, --linker system, --no-cache and --explain.\nSTART and END are zero-based UTF-8 byte offsets in a half-open span.\n";
 
 // Bound UTF-8 arguments read through the pinned Std process adapter.
 const ARGUMENT_CAPACITY: usize = 4096;
@@ -19,6 +19,7 @@ derive(Eq) enum Stage {
     Lex,
     Parse,
     Check,
+    Analyze,
     Types,
     Checked,
     EmitC,
@@ -151,8 +152,9 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
             Result.Err(_) => return error(heap, "could not write help output", format),
         }
     }
-    if equals(command, "resolve") {
-        return package_command(heap, argc, format, PackageCommand.Resolve, 3, Option.None());
+    if equals(command, "resolve") || equals(command, "index") {
+        const kind = if equals(command, "index") { PackageCommand.Index } else { PackageCommand.Resolve };
+        return package_command(heap, argc, format, kind, 3, Option.None());
     }
     if equals(command, "build") || equals(command, "run") || equals(command, "test") {
         const mode = if equals(command, "build") {
@@ -174,6 +176,8 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         Stage.Diagnostic
     } else if equals(command, "check") {
         Stage.Check
+    } else if equals(command, "analyze") {
+        Stage.Analyze
     } else if equals(command, "types") {
         Stage.Types
     } else if equals(command, "checked") {
@@ -189,6 +193,7 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         Stage.Lex => 3,
         Stage.Parse => 3,
         Stage.Check => argc,
+        Stage.Analyze => argc,
         Stage.Types => argc,
         Stage.Checked => argc,
         Stage.EmitC => argc,
@@ -209,9 +214,11 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
     if stage == Stage.EmitC {
         return emit_c(heap, argc, path, format, &mut scratch);
     }
-    if (stage == Stage.Check || stage == Stage.Types || stage == Stage.Checked) && (equals(path, "package.toml") || bytes.ends_with(core.text.bytes(path), b"/package.toml") || bytes.ends_with(core.text.bytes(path), b"\\package.toml")) {
+    if (stage == Stage.Check || stage == Stage.Analyze || stage == Stage.Types || stage == Stage.Checked) && (equals(path, "package.toml") || bytes.ends_with(core.text.bytes(path), b"/package.toml") || bytes.ends_with(core.text.bytes(path), b"\\package.toml")) {
         const command = if stage == Stage.Check {
             PackageCommand.Check
+        } else if stage == Stage.Analyze {
+            PackageCommand.Analyze
         } else if stage == Stage.Checked {
             PackageCommand.Checked
         } else {
@@ -250,6 +257,7 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         Stage.Lex => lex_source(heap, input, format),
         Stage.Parse => parse_source(heap, input, format),
         Stage.Check => check_source(heap, input, format, checker.Mode.Check, argc, &mut scratch, Option.None()),
+        Stage.Analyze => check_source(heap, input, format, checker.Mode.Analyze, argc, &mut scratch, Option.None()),
         Stage.Checked => check_source(heap, input, format, checker.Mode.Checked, argc, &mut scratch, Option.None()),
         Stage.Types => check_source(heap, input, format, checker.Mode.Types, argc, &mut scratch, Option.None()),
         Stage.EmitC => Exit.Failure,

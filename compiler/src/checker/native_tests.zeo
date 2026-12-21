@@ -23,6 +23,9 @@ fn first_test(s: Text, tree: &parser.Tree) -> usize {
 }
 
 fn test_or_entry_problem(input: CheckInput, tree: &parser.Tree, mode: Mode, state: &mut State) -> Result<Option<Problem>, Problem> {
+    if mode == Mode.Analyze {
+        return Result.Ok(Option.None());
+    }
     const s = input.text();
     const root = tree.len() - 1;
     if emission_tests(input) {

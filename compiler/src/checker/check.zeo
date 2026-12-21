@@ -11,6 +11,7 @@ use std.console;
 
 pub derive(Eq) enum Mode {
     Check,
+    Analyze,
     Types,
     Inventory,
     Folds,
@@ -31,7 +32,7 @@ pub fn check(
     output: Option<COutput>,
 ) -> Result<bool, Problem> {
     return check_input(
-        CheckInput { view: input, program: Option.None(), output },
+        CheckInput { view: input, program: Option.None(), output, analysis: mode == Mode.Analyze },
         tree,
         heap,
         mode,
@@ -67,9 +68,13 @@ fn check_input(
     }
     const s = input.text();
     const package_inventory = tree.file_count() != 0 && mode == Mode.Inventory;
-    const entry = match input.program {
-        Option.Some(program) => if emission_tests(input) { program.entry_module() } else { program.closed_entry() },
-        Option.None => Option.None(),
+    const entry: Option<usize> = if mode == Mode.Analyze {
+        Option.None()
+    } else {
+        match input.program {
+            Option.Some(program) => if emission_tests(input) { program.entry_module() } else { program.closed_entry() },
+            Option.None => Option.None(),
+        }
     };
     const closed = match entry {
         Option.Some(_) => true,
@@ -204,8 +209,10 @@ fn check_input(
         }
         const checked = if state.record_evidence && kind == parser.Kind.Implementation {
             package_methods(input, tree, node, package_inventory, &mut state, &mut buffer)
-        } else if test {
+        } else if test || (mode == Mode.Analyze && kind == parser.Kind.Test) {
             check_named_test(s, tree, node, &mut state)
+        } else if mode == Mode.Analyze && kind == parser.Kind.Law {
+            check_law(s, tree, node, &mut state)
         } else {
             declaration(s, tree, node, &mut state)
         };
@@ -352,7 +359,7 @@ fn check_input(
     }
     if mode == Mode.Folds {
         try write_folds(s, tree, &state, heap, &mut buffer);
-    } else if mode != Mode.Check {
+    } else if mode != Mode.Check && mode != Mode.Analyze {
         if package_inventory {
             return Result.Ok(true);
         }
@@ -1448,6 +1455,24 @@ fn function_signature(
     const check = begin_slice_check(state);
     defer end_slice_check(state, check);
     const params = child_kind(s, tree, node, parser.Kind.Parameters);
+    const types = try parameter_types(s, tree, node, params, phase, state);
+    const returns = try resolve_annotation(s, tree, node, annotation(s, tree, node), state);
+    if phase != FunctionPhase.Signature {
+        const ordered = try reverse_type_list(s, tree, params, types, state);
+        try bind_parameters(s, tree, node, params, ordered, state);
+    }
+    try finish_slice_check(&*state, check);
+    return Result.Ok(returns);
+}
+
+fn parameter_types(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    params: usize,
+    phase: FunctionPhase,
+    state: &mut State,
+) -> Result<usize, Problem> {
     var param = first_child(s, tree, params);
     var reversed = END;
     while param != params {
@@ -1461,13 +1486,29 @@ fn function_signature(
         }
         param = next_child(s, tree, params, param);
     }
-    const returns = try resolve_annotation(s, tree, node, annotation(s, tree, node), state);
-    if phase != FunctionPhase.Signature {
-        const types = try reverse_type_list(s, tree, params, reversed, state);
-        try bind_parameters(s, tree, node, params, types, state);
+    return Result.Ok(reversed);
+}
+
+fn check_law(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Result<void, Problem> {
+    const scope = vectors.len::<Binding>(&(*state).locals);
+    defer restore::<Binding>(&mut (*state).locals, scope);
+    const enclosing = (*state).scope;
+    (*state).scope = scope;
+    defer {
+        (*state).scope = enclosing;
     }
-    try finish_slice_check(&*state, check);
-    return Result.Ok(returns);
+    const params = child_kind(s, tree, node, parser.Kind.Parameters);
+    const reversed = try parameter_types(s, tree, node, params, FunctionPhase.Complete, state);
+    const types = try reverse_type_list(s, tree, params, reversed, state);
+    try bind_parameters(s, tree, node, params, types, state);
+    const context = Context { owner: node, returns: BOOL, in_loop: false };
+    const requires = child_kind(s, tree, node, parser.Kind.Requires);
+    if requires != node {
+        try expression(s, tree, context, first_child(s, tree, requires), BOOL, state);
+    }
+    const ensures = child_kind(s, tree, node, parser.Kind.Ensures);
+    try expression(s, tree, context, first_child(s, tree, ensures), BOOL, state);
+    return Result.Ok();
 }
 
 fn bind_parameters(

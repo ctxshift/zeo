@@ -73,7 +73,7 @@ fn check_parse_problems(
     defer builder.release(move batch);
     for index in 0..tree.problem_count() {
         const problem = tree.problem(index);
-        const message = try parse_problem_message(input, problem, &mut *scratch);
+        const message = try diagnostic.syntax_message(input, problem, &mut *scratch).map_err(parse_render_error);
         const end = if problem.span.end == problem.span.start {
             diagnostic_token_end(input.text(), problem.span.start)
         } else {

@@ -1047,6 +1047,81 @@ The shared corpus recorded 20 differences in 48 observations on Windows x64,
 27 in 41 on Windows Arm64, and 31 in 41 on each Unix host. These results
 establish the earlier C bootstrap through Stage 1.
 
+## Source tools on the Zeo frontend
+
+`zeo-dev analyze FILE.zeo` checks a document without requiring an executable
+entry point. For a package, pass `package.toml` with the resolver's target,
+mode, lock and cache options. `--mode law` selects inline, paired and manifest
+law roots through the existing resolver. The checker binds law parameters
+and checks that the predicates are Boolean. Machine diagnostics carry the
+frontend's byte spans. Package analysis uses physical paths so consumers can
+locate the corresponding document, even when modules use the same filename.
+Resolution reports malformed source and missing imported declarations at the
+affected file and span, including syntax errors in closed files.
+`zeo-dev index package.toml` adds physical source paths and reports visible
+bindings using the resolver's ordinary visibility rules.
+
+The optional hosts under [tools/self-hosted](../tools/self-hosted/) require
+Python 3.12 or newer. They run the explicitly selected compiler. The formatter
+uses Zeo token spans and parsed blocks, retains comments and literal spellings,
+and verifies the token stream before writing. Package formatting validates
+the source root and rejects links before changing files. The CLI also
+exposes analysis, whitespace lint and resolver graph output. The stdio
+server takes versioned full or incremental document changes, uses UTF-16
+positions with LF, CRLF and CR line endings, and checks open files against
+a temporary package snapshot. Edits invalidate pending results for affected
+requests and superseded diagnostics are discarded. Requests support cancellation.
+Workspace errors without a source location go to the server log. There are
+stdio handlers for document symbols, visible package definition sites,
+semantic highlighting and formatting.
+
+Run from the repository root and replace `ZEO_DEV` with the path of the
+self-built compiler. Supply an unused output directory for the evidence if
+retaining an earlier run. The stdio host accepts `--target` and
+`--package-cache` when the workspace needs explicit selections.
+
+```sh
+python -B tools/self-hosted/zeo_tools.py --frontend ZEO_DEV fmt --check examples/verified-parity/package.toml
+python -B tools/self-hosted/zeo_tools.py --frontend ZEO_DEV lint examples/verified-parity/package.toml --mode law
+python -B tools/self-hosted/lsp.py --frontend ZEO_DEV --mode law
+python -B tools/self-hosted/verify.py --frontend ZEO_DEV --out target/source-tools --examples
+```
+
+The verifier exercises formatter idempotence, inline and paired laws,
+package definition sites, same-basename files, incomplete syntax, diagnostic
+recovery, incremental multi-file overlays, cancellation and the example
+corpus. `--oracle RUST_ZEO` also records the pinned Rust formatter's result for
+the focused input and, with `--examples`, compares layout across the corpus.
+The example run fails if formatting stability fails. It records layout
+differences and LSP diagnostics separately in `examples-summary.json`. On
+Windows x64, all 27 examples formatted idempotently. The count rose to 31
+with the optional `c-lz4` vendor sources, and all 31 formatted idempotently.
+The stdio results were clean for 10 of 27 and 13 of 31. The other results
+exposed missing frontend support, an integer typing disagreement, or a
+package that requires an explicit target.
+
+With the optional fixture present, the formatter matched the pinned Rust
+layout on 14 of 31 files. The 18 unsuccessful language-server cases comprised
+14 unsupported constructs, one integer typing disagreement and three files
+requiring target selection. A separate Windows x64 check formatted a disposable
+copy of all 83 compiler sources, verified that a second pass required no
+changes and ran the rebuilt compiler's locked package check on that copy.
+
+Protocol framing, workspace snapshots, filesystem writes and editor
+packaging stay outside the bootstrap build. The packaged VS Code server and
+the Rust CLI continue to have their existing release gates. Remaining
+source-tool parity includes the Rust formatter's wrapping and layout rules,
+multi-target lint selection, diagnostic JSON field parity, the checked call
+graph, editor configuration and watched files, selection of
+different targets per document, local and foreign navigation, hover,
+completion, rename and code actions. A malformed package can stop resolution
+before semantic diagnostics are available. The server still reports syntax
+diagnostics and recovered declarations for open documents. Unsaved package
+analysis currently mirrors one package tree at a time. Linked sources and
+editable dependencies outside that tree need a workspace-level overlay
+adapter. The example corpus also records language and foreign-interface
+coverage differences in the Zeo frontend.
+
 ## Release gates and trust
 
 1. **Parity qualification.** Both compilers pass the shared positive, negative,

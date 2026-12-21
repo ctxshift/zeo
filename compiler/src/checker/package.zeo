@@ -10,6 +10,7 @@ struct CheckInput<'a> {
     view: source.View<'a>,
     program: Option<&'a resolver.Program>,
     output: Option<COutput<'a>>,
+    analysis: bool,
 }
 
 impl CheckInput {
@@ -31,7 +32,15 @@ fn input_span<'a>(
             };
             const file = program.source_file(index);
             const region = tree.file_region(index);
-            const input = source.from_text(source.SourceId.new(file.logical_path), file.text);
+            const path = if input.analysis {
+                match file.physical_path {
+                    Option.Some(value) => value,
+                    Option.None => file.logical_path,
+                }
+            } else {
+                file.logical_path
+            };
+            const input = source.from_text(source.SourceId.new(path), file.text);
             return source.span(input, range.start - region.byte_start, range.end - region.byte_start);
         },
         Option.None => return source.span(input.view, range.start, range.end),
@@ -82,7 +91,7 @@ pub fn check_program(
     const view = source.from_text(source.SourceId.new(""), try text);
     const inputs = try comptime_inputs(heap);
     return check_input(
-        CheckInput { view, program: Option.Some(program), output },
+        CheckInput { view, program: Option.Some(program), output, analysis: mode == Mode.Analyze },
         &tree,
         heap,
         mode,

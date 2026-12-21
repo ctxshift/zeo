@@ -1,6 +1,7 @@
 use core;
 use core.string_builder as strings;
 use core.vector as vectors;
+use diagnostic;
 use parser;
 use source;
 
@@ -14,8 +15,10 @@ pub struct Request<'a> {
 
 pub derive(Eq) enum LockPolicy { IfPresent, Required }
 
+derive(Eq) enum HiddenFunctions { Reject, Retain }
+
 pub fn resolve(request: Request, heap: &HeapAllocator) -> Result<void, Error> {
-    const program = try resolve_with_visibility(request, false, heap);
+    const program = try resolve_with_visibility(request, HiddenFunctions.Reject, Option.None(), heap);
     defer release_program(move program);
     for index in 0..vectors.len::<Target>(&program.selected) {
         try write_target(&program.pool, *vectors.get::<Target>(&program.selected, index));
@@ -23,7 +26,17 @@ pub fn resolve(request: Request, heap: &HeapAllocator) -> Result<void, Error> {
     if request.mode == Mode.Test {
         try write_tests(&program.graph, &program.pool, &program.modules, &program.selected);
     }
-    return write_resolution(&program.graph, &program.modules, &program.pool, heap);
+    return write_resolution(&program.graph, &program.modules, &program.pool, ResolutionOutput.Graph, heap);
+}
+
+pub fn index(
+    request: Request,
+    format: diagnostic.Format,
+    heap: &HeapAllocator,
+) -> Result<void, Error> {
+    const program = try analyze_program(request, format, heap);
+    defer release_program(move program);
+    return write_resolution(&program.graph, &program.modules, &program.pool, ResolutionOutput.Index, heap);
 }
 
 pub resource struct Program<'a> {
@@ -40,6 +53,7 @@ pub struct SourceFile<'a> {
     pub module_name: Text<'a>,
     pub name: Text<'a>,
     pub logical_path: Text<'a>,
+    pub physical_path: Option<Text<'a>>,
     pub text: Text<'a>,
     private discovery: Discovery,
 }
@@ -77,6 +91,10 @@ impl Program {
             module_name: get(&(*self).pool, module.name),
             name: get(&(*self).pool, file.name),
             logical_path: get(&(*self).pool, file.logical_path),
+            physical_path: match file.physical_path {
+                Option.Some(path) => Option.Some(get(&(*self).pool, path)),
+                Option.None => Option.None(),
+            },
             text: get(&(*self).modules.texts, file.text),
             discovery: file.discovery,
         };
@@ -133,12 +151,21 @@ pub fn release_program(program: Program) -> void {
 }
 
 pub fn resolve_program<'a>(request: Request, heap: &'a HeapAllocator) -> Result<Program<'a>, Error> {
-    return resolve_with_visibility(request, true, heap);
+    return resolve_with_visibility(request, HiddenFunctions.Retain, Option.None(), heap);
+}
+
+pub fn analyze_program<'a>(
+    request: Request,
+    format: diagnostic.Format,
+    heap: &'a HeapAllocator,
+) -> Result<Program<'a>, Error> {
+    return resolve_with_visibility(request, HiddenFunctions.Retain, Option.Some(format), heap);
 }
 
 fn resolve_with_visibility<'a>(
     request: Request,
-    retain_hidden: bool,
+    visibility: HiddenFunctions,
+    diagnostics: Option<diagnostic.Format>,
     heap: &'a HeapAllocator,
 ) -> Result<Program<'a>, Error> {
     var scratch = try strings.heap(heap, 0).map_err(storage);
@@ -180,14 +207,14 @@ fn resolve_with_visibility<'a>(
             if length(view.text()) == 0 {
                 return Result.Err(Error.Lock);
             }
-            return resolve_graph(request, workspace, cache, view.text(), retain_hidden, heap);
+            return resolve_graph(request, workspace, cache, view.text(), visibility, diagnostics, heap);
         },
         Result.Err(problem) => match problem {
             source.LoadError.Missing => {
                 if request.lock == LockPolicy.Required {
                     return Result.Err(Error.Lock);
                 }
-                return resolve_graph(request, workspace, cache, "", retain_hidden, heap);
+                return resolve_graph(request, workspace, cache, "", visibility, diagnostics, heap);
             },
             _ => return Result.Err(Error.Lock),
         },
@@ -199,7 +226,8 @@ fn resolve_graph<'a>(
     workspace: Text,
     cache: Text,
     input: Text,
-    retain_hidden: bool,
+    visibility: HiddenFunctions,
+    diagnostics: Option<diagnostic.Format>,
     heap: &'a HeapAllocator,
 ) -> Result<Program<'a>, Error> {
     var fields = try vectors.heap::<Field>(heap, 0).map_err(storage);
@@ -236,11 +264,11 @@ fn resolve_graph<'a>(
             return Result.Err(Error.Lock);
         }
     }
-    var state = try modules(heap);
+    var state = try modules(heap, diagnostics);
     errdefer release_modules(move state);
     var selected = try vectors.heap::<Target>(heap, 0).map_err(storage);
     errdefer vectors.release::<Target>(move selected);
-    try resolve_targets(request, retain_hidden, &graph, &mut pool, heap, &mut state, &mut selected);
+    try resolve_targets(request, visibility, &graph, &mut pool, heap, &mut state, &mut selected);
     return Result.Ok(Program {
         pool: move pool,
         graph: move graph,
@@ -262,7 +290,8 @@ impl Program {
         return get(&(*self).pool, target.name);
     }
 
-    pub fn native_inputs<'a>(self: &Self, heap: &'a HeapAllocator) -> Result<NativeInputs<'a>, Error> {
+    pub fn native_inputs<'a>(self: &Self, heap: &'a HeapAllocator) -> Result<NativeInputs<'a>,
+    Error> {
         var result = try empty_native_inputs(heap);
         errdefer release_native_inputs(move result);
         for index in 0..vectors.len::<Package>(&(*self).graph.entries) {
