@@ -1018,6 +1018,21 @@ witnesses and stage comparisons pass. `full_corpus_passed` requires every
 shared corpus oracle to pass in both stages. Full corpus parity remains a
 release gate even on a host that demonstrates the fixed point.
 
+### Five-host fixed point
+
+The [bootstrap-only replay](https://github.com/ctxshift/zeo/actions/runs/50805722473)
+at `082824c9` reproduced all 54 indexed C files and headers from each of
+Stage 0, Stage 1 and Stage 2 on all five hosts. Both rebuilds agreed on
+deterministic metadata. Every host rejected the intentional header and
+metadata changes. Stage 1 and Stage 2 executables were byte-identical on
+Linux and macOS. On both Windows architectures only the PE file header
+and debug directory timestamps differed.
+
+Both rebuilt stages returned the same corpus results on each host. Each
+stage failed 20 of 48 observations on Windows x64, 27 of 41 on Windows
+Arm64 and 31 of 41 on each Unix host. All five receipts therefore report
+`full_corpus_passed: false`. Release qualification remains open.
+
 ### Prior Stage 0 and Stage 1 results
 
 The [five-host replay](https://github.com/ctxshift/zeo/actions/runs/50800452367)
