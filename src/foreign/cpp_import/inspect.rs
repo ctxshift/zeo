@@ -2363,7 +2363,11 @@ mod cache_tests {
 
     #[test]
     fn editor_inspection_reuses_results_and_revalidates_dependencies() {
-        isolate_clang_test!(editor_inspection_reuses_results_and_revalidates_dependencies);
+        // LSP configuration tests clear the process-wide inspection cache.
+        isolate_clang_test!(
+            all_hosts,
+            editor_inspection_reuses_results_and_revalidates_dependencies
+        );
         let directory =
             std::env::temp_dir().join(format!("zeo-cpp-memory-cache-{}", std::process::id()));
         std::fs::create_dir(&directory).unwrap();

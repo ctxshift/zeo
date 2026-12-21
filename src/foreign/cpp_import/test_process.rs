@@ -1,20 +1,20 @@
 macro_rules! isolate_clang_test {
     ($name:ident) => {
         #[cfg(windows)]
-        {
-            let _: fn() = $name;
-            if crate::cpp_import::test_process::run_in_child(concat!(
-                module_path!(),
-                "::",
-                stringify!($name)
-            )) {
-                return;
-            }
+        isolate_clang_test!(all_hosts, $name);
+    };
+    (all_hosts, $name:ident) => {
+        let _: fn() = $name;
+        if crate::cpp_import::test_process::run_in_child(concat!(
+            module_path!(),
+            "::",
+            stringify!($name)
+        )) {
+            return;
         }
     };
 }
 
-#[cfg(windows)]
 pub(super) fn run_in_child(qualified_name: &str) -> bool {
     use std::ffi::OsStr;
     use std::process::Command;
@@ -25,7 +25,7 @@ pub(super) fn run_in_child(qualified_name: &str) -> bool {
         return false;
     }
 
-    // Keep the native loader state local to this test. An exact filter preserves
+    // Keep the native loader and inspection cache local to this test. An exact filter preserves
     // the parent harness's selection while the test keeps its own worker threads.
     let output = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
