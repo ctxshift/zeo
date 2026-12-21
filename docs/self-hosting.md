@@ -989,7 +989,18 @@ missing bootstrap inputs. Replay checks the complete fixture path list before
 running the corpus. A missing fixture, a compiler timeout, or a compiler exit
 outside the normal success and diagnostic codes fails qualification. Compiled
 programs have separate exit expectations, including intentional traps.
-Stage 2 remains a separate release gate.
+The [five-host replay](https://github.com/ctxshift/zeo/actions/runs/50800452367)
+at `066b1069` reproduced all 54 indexed C artifacts on each host. Each rebuilt
+compiler passed locked checking and emitted a program that compiled and ran.
+Stage 0 and Stage 1 binaries matched byte for byte on Linux and macOS. On
+Windows only the PE file header and debug directory timestamps differed.
+Windows used restricted tool paths and archive-only inputs without a network
+sandbox.
+
+The shared corpus recorded 20 differences in 48 observations on Windows x64,
+27 in 41 on Windows Arm64, and 31 in 41 on each Unix host. These results
+establish the C bootstrap. Full corpus parity and Stage 2 remain separate
+release gates.
 
 ## Release gates and trust
 
