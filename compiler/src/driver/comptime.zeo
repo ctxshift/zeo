@@ -29,6 +29,10 @@ fn check_options(
     while index < argc {
         const flag = try argument(index, args).map_err(argument_message);
         index = index + 1;
+        if equals(flag, "--without-laws") && options.mode == checker.Mode.Proof {
+            options.mode = checker.Mode.ProofFunctions;
+            continue;
+        }
         if equals(flag, "--partial") || equals(flag, "--folds") {
             if options.mode != checker.Mode.Types {
                 return Result.Err("type output mode can only be selected once");
@@ -60,7 +64,7 @@ fn check_options(
             if !equals(value, "on") && !equals(value, "off") {
                 return Result.Err("--runtime-checks expects on or off");
             }
-            if options.mode == checker.Mode.Checked && equals(value, "off") {
+            if (options.mode == checker.Mode.Checked || checker.proof_mode(options.mode)) && equals(value, "off") {
                 return Result.Err("checked lowering requires runtime checks");
             }
             // This driver stops at checking. Required constant evaluation

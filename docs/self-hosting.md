@@ -1122,6 +1122,82 @@ editable dependencies outside that tree need a workspace-level overlay
 adapter. The example corpus also records language and foreign-interface
 coverage differences in the Zeo frontend.
 
+## Scalar source verification on the Zeo frontend
+
+The optional Python host at [tools/self-hosted/zeo_verify.py](../tools/self-hosted/zeo_verify.py)
+runs `checked-proof` on an explicitly selected `zeo-dev`. The command uses
+normal name resolution and type checking without requiring an executable entry
+point. It exports resolved call and binding identities, checked operations,
+law and contract predicates, source spans, and the digests of the source bytes
+the frontend read. The host walks that checked closure, generates Lean models,
+and replays the frontend and source digests before publishing successful
+evidence. Ordinary compiler builds use the native toolchain and can run with
+Lean absent from `PATH`.
+
+Run from the repository root. `ZEO_DEV` is the self-built compiler and `LEAN`
+is the executable from the pinned Lean 4.24.0 distribution. Export requires
+Python 3.12 or newer. Suggest and check also use the pinned Lean distribution.
+
+```sh
+python -B tools/self-hosted/zeo_verify.py --frontend ZEO_DEV verify export verification/lean/tests/paired-laws/input.zeo -o target/paired-export
+python -B tools/self-hosted/zeo_verify.py --frontend ZEO_DEV verify suggest verification/lean/tests/paired-laws/input.zeo --lean LEAN -o target/paired-suggest
+python -B tools/self-hosted/zeo_verify.py --frontend ZEO_DEV verify check verification/lean/tests/paired-laws/input.zeo --proofs verification/lean/tests/paired-laws/proofs --lean LEAN -o target/paired-check
+```
+
+Package inputs select inline, paired and manifest law targets through the
+resolver. Use `--target`, `--locked`, and `--package-cache` for explicit
+package selections. A standalone paired input uses a private two-file
+package and retains the standalone filenames in its selectors. `--laws`
+selects scalar declarations from a schema 1 law file. `--contracts` exports
+mathematical predicates, precondition witnesses and per-call obligations.
+`--contracts --total` also requires the annotated function to return
+successfully for every admissible input. Ordinary checking and C emission
+validate contract scope and predicate sorts before erasing the clauses.
+Integer predicates compare numeric values across widths and use mathematical
+arithmetic. Function execution still uses checked machine arithmetic. The
+foundation replay compares emitted C with a copy stripped of contracts and
+law declarations. Generated function and binding names can shift because
+their indices depend on the parsed declaration and binding order. The replay
+canonicalizes only those identifiers before comparing the units.
+
+The host compiles isolated proof
+terms and checks theorem identity, type, module and axioms. Suggestions are
+bounded and may cover only some obligations. They carry a digest of the
+export they were checked against. Reusing a suggestion directory requires
+the files to match the verifier's recorded ownership and content hashes.
+Save hand-edited proof terms in a separate proof directory.
+
+Source-law and contract audits appear in `theorem_axioms`. The separate
+`translation_theorem_axioms` field records kernel-checked comparisons of
+scalar definitions with the independent `Zeo.CheckedIR` interpreter. Its
+coverage is limited to loop-free definitions with at most eight input bits,
+192 serialized nodes per body and covered callees. The manifest records the
+excluded definitions. Native compilation and execution exercise the emitted C
+and toolchain. C translation certificates and restricted backend preservation
+certificates remain Rust-side workflows, and their corresponding self-hosted
+coverage is empty. The generated model proves selected program obligations
+under the documented semantics and trust assumptions.
+
+The self-hosted export uses its own checked node indices, source spans,
+artifact digests and private Lean import directory. The Lean and Python host
+adapters still handle process execution, proof files, audit collection and
+evidence publication. The adapter checks the pinned Lean version and bundled
+library root and records and revalidates the live distribution's file hashes.
+The manifest binds package lockfile presence and contents and the semantic
+modules used by the adapter. Use the same export and check host to replay generated
+candidates. Remaining proof parity includes aggregates, matches, loans,
+sequences, loop and recursion certificates, numeric intrinsics, the full
+suggestion search, and Rust diagnostic and report schema compatibility. Contract
+verification stops when checked lowering cannot enumerate the callers in the
+selected sources. This path does not qualify the compiler implementation.
+
+Run the focused replay under the native C toolchain. The Rust executable is
+used as a separate oracle for obligation and coverage comparisons.
+
+```sh
+mise run toolchain -- python -B tools/self-hosted/verify_proofs.py --frontend ZEO_DEV --oracle RUST_ZEO --lean LEAN --out target/self-hosted-proofs
+```
+
 ## Release gates and trust
 
 1. **Parity qualification.** Both compilers pass the shared positive, negative,

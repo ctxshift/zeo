@@ -13,6 +13,11 @@ pub derive(Eq) enum ProblemKind {
     NoNativeTests,
     LoweringUnsupported,
     LoweringInvariant,
+    ContractScope,
+    ContractType,
+    ContractExpression,
+    ContractPredicate,
+    ContractResult,
     COutput,
     FlowLoopConsume,
     FlowOwningMatch,
@@ -375,6 +380,11 @@ impl ProblemKind {
             ProblemKind.LoweringUnsupported => "EDEV",
             ProblemKind.COutput => "EDEV",
             ProblemKind.LoweringInvariant => "EDEV",
+            ProblemKind.ContractScope => "EDEV",
+            ProblemKind.ContractType => "EDEV",
+            ProblemKind.ContractExpression => "EDEV",
+            ProblemKind.ContractPredicate => "EDEV",
+            ProblemKind.ContractResult => "EDEV",
             ProblemKind.DeferredSlice => "EDEV",
             ProblemKind.DeferredMutableSlice => "EDEV",
             _ => "E0001",
@@ -542,6 +552,11 @@ impl ProblemKind {
             ProblemKind.LoweringUnsupported => "checked lowering is not implemented for this construct",
             ProblemKind.COutput => "could not write the C output unit",
             ProblemKind.LoweringInvariant => "inconsistent checked program during lowering",
+            ProblemKind.ContractScope => "contract references must name a parameter or the successful result",
+            ProblemKind.ContractType => "contracts require scalar parameters and a scalar or void result",
+            ProblemKind.ContractExpression => "unsupported expression or operand types in contract",
+            ProblemKind.ContractPredicate => "contract predicate must be boolean",
+            ProblemKind.ContractResult => "result is reserved in ensures clauses",
             ProblemKind.DeferredSlice => "type checking is not implemented for this construct",
             ProblemKind.DeferredMutableSlice => "type checking is not implemented for this construct",
             ProblemKind.UnknownType => "unknown type",
@@ -968,6 +983,7 @@ derive(Eq) enum VectorOperation {
 }
 
 enum CheckedOperation {
+    ContractInteger(usize),
     Parameter(usize),
     Declare(usize, Option<usize>),
     Return(Option<usize>, CheckedCleanup, FlowOutcome),
@@ -1120,6 +1136,7 @@ resource struct CheckedProgram {
     functions: vectors.Vec<Row>,
     statics: vectors.Vec<Row>,
     layouts: vectors.Vec<Row>,
+    contracts: vectors.Vec<Row>,
 }
 
 enum FlowEntry {
@@ -1166,6 +1183,7 @@ resource struct State<'a> {
     flow_facts: vectors.Vec<Row>,
     record_flow: bool,
     lower: bool,
+    proof: bool,
     lowering_arguments: usize,
     lowering_problem: Option<Problem>,
     checked: CheckedProgram,
@@ -1259,6 +1277,7 @@ fn state<'a>(
         flow_facts: move flow_facts,
         record_flow: false,
         lower: false,
+        proof: false,
         lowering_arguments: END,
         lowering_problem: Option.None(),
         checked: move checked,

@@ -2,6 +2,84 @@ use core;
 use core.string_builder as strings;
 use core.vector as vectors;
 use parser;
+use resolver;
+
+fn write_proof_program(input: CheckInput, tree: &parser.Tree, state: &State, buffer: &mut strings.StringBuilder) -> Result<void, Problem> {
+    try add(buffer, "proof-program\t2\n");
+    try write_proof_inputs(input, buffer);
+    match (*state).lowering_problem {
+        Option.Some(issue) => {
+            try add(buffer, "incomplete");
+            try checked_site(tree, issue.span.start, issue.span.end, buffer);
+            try add(buffer, "\n");
+        },
+        Option.None => {},
+    }
+    for index in 0..vectors.len::<Row>(&(*state).checked.contracts) {
+        const row = *vectors.get::<Row>(&(*state).checked.contracts, index);
+        const result = match row.flow {
+            Option.Some(entry) => match entry {
+                FlowEntry.Number(binding) => binding,
+                _ => return Result.Err(checked_invariant()),
+            },
+            _ => return Result.Err(checked_invariant()),
+        };
+        try add(buffer, "contract");
+        try checked_column(buffer, row.node);
+        try proof_reference(buffer, row.target);
+        try proof_reference(buffer, row.ty);
+        try proof_reference(buffer, result);
+        try add(buffer, "\n");
+    }
+    return write_checked_program(input, tree, state, buffer);
+}
+
+fn proof_reference(buffer: &mut strings.StringBuilder, value: usize) -> Result<void, Problem> {
+    return if value == NO_NODE { add(buffer, "\t-") } else { checked_column(buffer, value) };
+}
+
+fn write_proof_inputs(input: CheckInput, buffer: &mut strings.StringBuilder) -> Result<void, Problem> {
+    const program = match input.program {
+        Option.Some(value) => value,
+        Option.None => {
+            try write_proof_input(buffer, 0, input.text(), "");
+            return add(buffer, "\t\n");
+        },
+    };
+    for index in 0..program.source_count() {
+        const file = program.source_file(index);
+        const path = match file.physical_path {
+            Option.Some(value) => value,
+            Option.None => "",
+        };
+        try write_proof_input(buffer, index, file.text, path);
+        try add(buffer, "\t");
+        try add(buffer, file.package_id);
+        try add(buffer, ":");
+        if core.mem.len(core.text.bytes(file.module_name)) != 0 {
+            try add(buffer, file.module_name);
+            try add(buffer, "/");
+        }
+        try add(buffer, file.name);
+        try add(buffer, "\n");
+    }
+    return Result.Ok();
+}
+
+fn write_proof_input(buffer: &mut strings.StringBuilder, index: usize, text: Text, path: Text) -> Result<void, Problem> {
+    const hash = resolver.native_text_digest(text);
+    const digest = try core.text.validate(core.mem.slice_from_array(&hash)).map_err(proof_digest_error);
+    try add(buffer, "proof-input");
+    try checked_column(buffer, index);
+    try add(buffer, "\t");
+    try add(buffer, digest);
+    try add(buffer, "\t");
+    return add(buffer, path);
+}
+
+fn proof_digest_error(_: TextError) -> Problem {
+    return checked_invariant();
+}
 
 fn write_checked_program(
     input: CheckInput,
@@ -29,6 +107,25 @@ fn write_checked_program(
             _ => return Result.Err(checked_invariant()),
         };
         const span = tree.node(item.declaration).span;
+        if row.node != NO_NODE {
+            try add(buffer, "law");
+            try checked_column(buffer, item.declaration);
+            try checked_site(tree, span.start, span.end, buffer);
+            try add(buffer, "\t");
+            try add(buffer, node_text(s, tree, name_node(s, tree, item.declaration)));
+            try checked_optional(buffer, item.parameters.first);
+            if row.target == NO_NODE {
+                try checked_optional(buffer, Option.None());
+            } else {
+                try checked_column(buffer, row.target);
+            }
+            match item.body {
+                CheckedBody.Zeo(body) => { try checked_column(buffer, body); },
+                _ => { return Result.Err(checked_invariant()); },
+            }
+            try add(buffer, "\n");
+            continue;
+        }
         try add(buffer, "function");
         try checked_column(buffer, item.declaration);
         try checked_site(tree, span.start, span.end, buffer);
@@ -192,6 +289,10 @@ fn write_checked_operation(
     buffer: &mut strings.StringBuilder,
 ) -> Result<void, Problem> {
     match operation {
+        CheckedOperation.ContractInteger(node) => {
+            try add(buffer, "\tcontract-integer\t");
+            try add(buffer, node_text(s, tree, node));
+        },
         CheckedOperation.Parameter(binding) => {
             try add(buffer, "\tparameter");
             try checked_column(buffer, binding);

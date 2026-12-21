@@ -16,6 +16,12 @@ pub derive(Eq) enum Mode {
     Inventory,
     Folds,
     Checked,
+    Proof,
+    ProofFunctions,
+}
+
+pub fn proof_mode(mode: Mode) -> bool {
+    return mode == Mode.Proof || mode == Mode.ProofFunctions;
 }
 
 const MAX_CHECK_DIAGNOSTICS: usize = 20;
@@ -55,6 +61,7 @@ fn check_input(
 ) -> Result<bool, Problem> {
     var state = try state(heap, input.program, target, limits, move inputs);
     defer release(move state);
+    state.proof = proof_mode(mode);
     var buffer = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move buffer);
     var message = try strings.heap(heap, 0).map_err(storage);
@@ -68,7 +75,7 @@ fn check_input(
     }
     const s = input.text();
     const package_inventory = tree.file_count() != 0 && mode == Mode.Inventory;
-    const entry: Option<usize> = if mode == Mode.Analyze {
+    const entry: Option<usize> = if mode == Mode.Analyze || proof_mode(mode) {
         Option.None()
     } else {
         match input.program {
@@ -202,17 +209,23 @@ fn check_input(
         const scope = vectors.len::<Row>(&state.rows);
         const jobs = vectors.len::<Row>(&state.evaluation_jobs);
         const kind = node_kind(s, tree, node);
-        state.lower = mode == Mode.Checked && tree.file_count() == 0;
+        const proof_template = proof_mode(mode) && kind == parser.Kind.Function && has_type_parameters(s, tree, node);
+        state.lower = (mode == Mode.Checked && tree.file_count() == 0) || (proof_mode(mode) && !proof_template);
+        if proof_template {
+            remember_lowering_problem(&mut state, at_node(s, tree, node, ProblemKind.LoweringUnsupported));
+        }
         const test = emission_tests(input) && kind == parser.Kind.Test;
-        if state.lower && !test && kind != parser.Kind.Function && kind != parser.Kind.Constant && kind != parser.Kind.Static && kind != parser.Kind.Struct && kind != parser.Kind.Enum {
+        if mode == Mode.Checked && state.lower && !test && kind != parser.Kind.Function && kind != parser.Kind.Constant && kind != parser.Kind.Static && kind != parser.Kind.Struct && kind != parser.Kind.Enum && kind != parser.Kind.Law {
             remember_lowering_problem(&mut state, at_node(s, tree, node, ProblemKind.LoweringUnsupported));
         }
         const checked = if state.record_evidence && kind == parser.Kind.Implementation {
             package_methods(input, tree, node, package_inventory, &mut state, &mut buffer)
         } else if test || (mode == Mode.Analyze && kind == parser.Kind.Test) {
             check_named_test(s, tree, node, &mut state)
-        } else if mode == Mode.Analyze && kind == parser.Kind.Law {
+        } else if (mode == Mode.Analyze || mode == Mode.Proof) && kind == parser.Kind.Law {
             check_law(s, tree, node, &mut state)
+        } else if kind == parser.Kind.Law {
+            Result.Ok()
         } else {
             declaration(s, tree, node, &mut state)
         };
@@ -325,6 +338,11 @@ fn check_input(
             try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
             return Result.Ok(false);
         },
+    }
+    if proof_mode(mode) {
+        try write_proof_program(input, tree, &state, &mut buffer);
+        try write(&buffer);
+        return Result.Ok(true);
     }
     if mode == Mode.Checked {
         if tree.file_count() != 0 && !closed {
@@ -1397,6 +1415,9 @@ fn function_with(
     if phase == FunctionPhase.Signature {
         return Result.Ok();
     }
+    if phase == FunctionPhase.Complete {
+        try check_contract(s, tree, node, rows, returns, state);
+    }
     if foreign && body == node {
         if (*state).lower {
             capture_lowering(s, tree, node, body, facts, rows, returns, state);
@@ -1494,8 +1515,14 @@ fn check_law(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Res
     defer restore::<Binding>(&mut (*state).locals, scope);
     const enclosing = (*state).scope;
     (*state).scope = scope;
+    const recording = (*state).record_flow;
+    (*state).record_flow = (*state).lower;
+    const facts = vectors.len::<Row>(&(*state).flow_facts);
+    const rows = vectors.len::<Row>(&(*state).rows);
     defer {
         (*state).scope = enclosing;
+        (*state).record_flow = recording;
+        restore::<Row>(&mut (*state).flow_facts, facts);
     }
     const params = child_kind(s, tree, node, parser.Kind.Parameters);
     const reversed = try parameter_types(s, tree, node, params, FunctionPhase.Complete, state);
@@ -1508,6 +1535,9 @@ fn check_law(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Res
     }
     const ensures = child_kind(s, tree, node, parser.Kind.Ensures);
     try expression(s, tree, context, first_child(s, tree, ensures), BOOL, state);
+    if (*state).lower {
+        try lower_law(s, tree, node, requires, ensures, facts, rows, state);
+    }
     return Result.Ok();
 }
 

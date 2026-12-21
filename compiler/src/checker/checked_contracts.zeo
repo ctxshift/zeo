@@ -1,0 +1,182 @@
+use core;
+use lexer;
+use parser;
+
+struct ContractScope {
+    declaration: usize,
+    parameters: usize,
+    rows: usize,
+    returns: usize,
+    post: bool,
+    capture: bool,
+}
+
+struct ContractValue {
+    ty: usize,
+    index: usize,
+}
+
+fn check_contract(s: Text, tree: &parser.Tree, declaration: usize, rows: usize, returns: usize, state: &mut State) -> Result<void, Problem> {
+    const requires = child_kind(s, tree, declaration, parser.Kind.Requires);
+    const ensures = child_kind(s, tree, declaration, parser.Kind.Ensures);
+    if requires == declaration && ensures == declaration {
+        return Result.Ok();
+    }
+    const parameters = child_kind(s, tree, declaration, parser.Kind.Parameters);
+    var scope = ContractScope { declaration, parameters, rows, returns, post: false, capture: (*state).proof && (*state).lower };
+    if returns != VOID && returns != BOOL && !is_integer(&*state, returns) {
+        return Result.Err(at_node(s, tree, declaration, ProblemKind.ContractType));
+    }
+    var param = if parameters == declaration { parameters } else { first_child(s, tree, parameters) };
+    while param != parameters {
+        const name = name_node(s, tree, param);
+        const ty = try contract_parameter_type(s, tree, name, scope, &*state);
+        if ty != BOOL && !is_integer(&*state, ty) {
+            return Result.Err(at_node(s, tree, name, ProblemKind.ContractType));
+        }
+        if ensures != declaration && same(node_text(s, tree, name), "result") {
+            return Result.Err(at_node(s, tree, name, ProblemKind.ContractResult));
+        }
+        param = next_child(s, tree, parameters, param);
+    }
+    const pre = try contract_clause(s, tree, requires, scope, state);
+    scope.post = true;
+    const post = try contract_clause(s, tree, ensures, scope, state);
+    if scope.capture {
+        try push::<Row>(&mut (*state).checked.contracts, Row {
+            kind: RowKind.Local, node: declaration, target: pre, ty: post,
+            fold: Option.None(), flow: Option.Some(FlowEntry.Number(declaration)),
+        });
+    }
+    return Result.Ok();
+}
+
+fn contract_parameter_type(s: Text, tree: &parser.Tree, name: usize, scope: ContractScope, state: &State) -> Result<usize, Problem> {
+    return match checked_row(state, scope.rows, name, RowKind.Parameter) {
+        Option.Some(row) => Result.Ok(row.ty),
+        Option.None => Result.Err(at_node(s, tree, name, ProblemKind.LoweringInvariant)),
+    };
+}
+
+fn contract_clause(s: Text, tree: &parser.Tree, clause: usize, scope: ContractScope, state: &mut State) -> Result<usize, Problem> {
+    if clause == scope.declaration {
+        return Result.Ok(NO_NODE);
+    }
+    const node = first_child(s, tree, clause);
+    const predicate = try contract_expression(s, tree, node, scope, state);
+    if predicate.ty != BOOL {
+        return Result.Err(at_node(s, tree, node, ProblemKind.ContractPredicate));
+    }
+    return Result.Ok(predicate.index);
+}
+
+fn contract_value(tree: &parser.Tree, node: usize, scope: ContractScope, operation: CheckedOperation, ty: usize, state: &mut State) -> Result<ContractValue, Problem> {
+    const index = if scope.capture {
+        try checked_add(state, operation, ty, tree.node(node).span, Option.None())
+    } else {
+        NO_NODE
+    };
+    return Result.Ok(ContractValue { ty, index });
+}
+
+fn contract_digits(text: Text) -> bool {
+    const input = core.text.bytes(text);
+    const size = core.mem.len(input);
+    var start: usize = if size != 0 && input[0] == b'-' { 1 } else { 0 };
+    var radix: u8 = 10;
+    if size - start > 2 && input[start] == b'0' {
+        const prefix = input[start + 1];
+        radix = if prefix == b'x' { 16 } else if prefix == b'b' { 2 } else if prefix == b'o' { 8 } else { 10 };
+        if radix != 10 {
+            start += 2;
+        }
+    }
+    var digit = false;
+    for index in start..size {
+        const byte = input[index];
+        if byte == b'_' {
+            if !digit {
+                return false;
+            }
+            digit = false;
+            continue;
+        }
+        const value = if byte >= 48 && byte <= 57 { byte - 48 }
+            else if byte >= 97 && byte <= 102 { byte - 87 }
+            else if byte >= 65 && byte <= 70 { byte - 55 }
+            else { 16 };
+        if value >= radix {
+            return false;
+        }
+        digit = true;
+    }
+    return digit;
+}
+
+fn contract_expression(s: Text, tree: &parser.Tree, original: usize, scope: ContractScope, state: &mut State) -> Result<ContractValue, Problem> {
+    const node = ungroup(s, tree, original);
+    const kind = node_kind(s, tree, node);
+    const invalid = at_node(s, tree, node, ProblemKind.ContractExpression);
+    if kind == parser.Kind.Name {
+        const spelling = node_text(s, tree, node);
+        var param = if scope.parameters == scope.declaration { scope.parameters } else { first_child(s, tree, scope.parameters) };
+        while param != scope.parameters {
+            const name = name_node(s, tree, param);
+            if same(spelling, node_text(s, tree, name)) {
+                const ty = try contract_parameter_type(s, tree, name, scope, &*state);
+                return contract_value(tree, node, scope, CheckedOperation.Local(name), ty, state);
+            }
+            param = next_child(s, tree, scope.parameters, param);
+        }
+        if scope.post && scope.returns != VOID && same(spelling, "result") {
+            return contract_value(tree, node, scope, CheckedOperation.Local(scope.declaration), scope.returns, state);
+        }
+        return Result.Err(at_node(s, tree, node, ProblemKind.ContractScope));
+    }
+    if kind == parser.Kind.Literal {
+        const spelling = node_text(s, tree, node);
+        if same(spelling, "true") || same(spelling, "false") {
+            return contract_value(tree, node, scope, CheckedOperation.Boolean(same(spelling, "true")), BOOL, state);
+        }
+        if !contract_digits(spelling) {
+            return Result.Err(invalid);
+        }
+        const integer = try state.intern(Shape.Integer(true, 128));
+        return contract_value(tree, node, scope, CheckedOperation.ContractInteger(node), integer, state);
+    }
+    const first = first_child(s, tree, node);
+    if kind == parser.Kind.Unary {
+        const start = tree.node(node).span.start;
+        const spelling = fragment(s, start, start + 1);
+        const value = try contract_expression(s, tree, first, scope, state);
+        if same(spelling, "-") && value.ty != BOOL {
+            return contract_value(tree, node, scope, CheckedOperation.Unary(CheckedOperator.Negate, value.index), value.ty, state);
+        }
+        if same(spelling, "!") && value.ty == BOOL {
+            return contract_value(tree, node, scope, CheckedOperation.Unary(CheckedOperator.Not, value.index), BOOL, state);
+        }
+        return Result.Err(invalid);
+    }
+    if kind != parser.Kind.Binary {
+        return Result.Err(invalid);
+    }
+    const op = next_child(s, tree, node, first);
+    const left = try contract_expression(s, tree, first, scope, state);
+    const right = try contract_expression(s, tree, node - 1, scope, state);
+    const boolean = left.ty == BOOL;
+    if boolean != (right.ty == BOOL) {
+        return Result.Err(invalid);
+    }
+    const spelling = node_text(s, tree, op);
+    const ty = if same(spelling, "==") || same(spelling, "!=") || (boolean && (same(spelling, "&&") || same(spelling, "||"))) {
+        BOOL
+    } else if !boolean && (same(spelling, "<") || same(spelling, ">") || same(spelling, "<=") || same(spelling, ">=")) {
+        BOOL
+    } else if !boolean && (same(spelling, "+") || same(spelling, "-") || same(spelling, "*")) {
+        left.ty
+    } else {
+        return Result.Err(invalid);
+    };
+    const operator = try checked_operator(s, tree, op, spelling, OperatorForm.Binary);
+    return contract_value(tree, node, scope, CheckedOperation.Binary(operator, left.index, right.index), ty, state);
+}

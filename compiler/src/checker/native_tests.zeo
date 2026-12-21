@@ -23,7 +23,7 @@ fn first_test(s: Text, tree: &parser.Tree) -> usize {
 }
 
 fn test_or_entry_problem(input: CheckInput, tree: &parser.Tree, mode: Mode, state: &mut State) -> Result<Option<Problem>, Problem> {
-    if mode == Mode.Analyze {
+    if mode == Mode.Analyze || proof_mode(mode) {
         return Result.Ok(Option.None());
     }
     const s = input.text();

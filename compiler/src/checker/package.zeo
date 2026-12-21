@@ -91,7 +91,7 @@ pub fn check_program(
     const view = source.from_text(source.SourceId.new(""), try text);
     const inputs = try comptime_inputs(heap);
     return check_input(
-        CheckInput { view, program: Option.Some(program), output, analysis: mode == Mode.Analyze },
+        CheckInput { view, program: Option.Some(program), output, analysis: mode == Mode.Analyze || mode == Mode.Proof },
         &tree,
         heap,
         mode,

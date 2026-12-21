@@ -16,6 +16,7 @@ derive(Eq) enum PackageCommand {
     Analyze,
     Inventory,
     Checked,
+    Proof,
 }
 
 fn package_command(
@@ -148,7 +149,7 @@ fn package_command(
         if command == PackageCommand.Inventory && !partial {
             return error(heap, "package type inventories require --partial", format);
         }
-        const resolved = if command == PackageCommand.Analyze {
+        const resolved = if command == PackageCommand.Analyze || command == PackageCommand.Proof {
             resolver.analyze_program(request, format, heap)
         } else {
             resolver.resolve_program(request, heap)
@@ -162,6 +163,8 @@ fn package_command(
             checker.Mode.Inventory
         } else if command == PackageCommand.Checked {
             checker.Mode.Checked
+        } else if command == PackageCommand.Proof {
+            checker.Mode.Proof
         } else if command == PackageCommand.Analyze {
             checker.Mode.Analyze
         } else {

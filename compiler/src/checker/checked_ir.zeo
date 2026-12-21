@@ -56,6 +56,8 @@ fn checked_program(heap: &HeapAllocator) -> Result<CheckedProgram, Problem> {
     errdefer vectors.release::<Row>(move functions);
     const statics = try vectors.heap::<Row>(heap, 0).map_err(storage);
     errdefer vectors.release::<Row>(move statics);
+    const contracts = try vectors.heap::<Row>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Row>(move contracts);
     const layouts = try vectors.heap::<Row>(heap, 0).map_err(storage);
     return Result.Ok(CheckedProgram {
         entry: Option.None(),
@@ -63,6 +65,7 @@ fn checked_program(heap: &HeapAllocator) -> Result<CheckedProgram, Problem> {
         functions: move functions,
         statics: move statics,
         layouts: move layouts,
+        contracts: move contracts,
     });
 }
 
@@ -70,6 +73,7 @@ fn release_checked_program(program: CheckedProgram) -> void {
     vectors.release::<Row>(move program.functions);
     vectors.release::<Row>(move program.statics);
     vectors.release::<Row>(move program.layouts);
+    vectors.release::<Row>(move program.contracts);
     vectors.release::<Row>(move program.nodes);
 }
 
@@ -188,9 +192,28 @@ fn lower_function(
     const prefix = fragment(s, tree.node(declaration).span.start, tree.node(name).span.start);
     const foreign = foreign_function(s, tree, declaration);
     const test = node_kind(s, tree, declaration) == parser.Kind.Test;
-    if !checked_supported_type(&*state, returns) || (!foreign && !test && !plain_checked_function(prefix)) || child_kind(s, tree, declaration, parser.Kind.Requires) != declaration || child_kind(s, tree, declaration, parser.Kind.Ensures) != declaration {
+    if !checked_supported_type(&*state, returns) || (!foreign && !test && !plain_checked_function(prefix)) {
         return Result.Err(at_node(s, tree, declaration, ProblemKind.LoweringUnsupported));
     }
+    const sequence = try lower_parameters(s, tree, declaration, cx, state);
+    const lowered = if body == declaration && foreign {
+        CheckedBody.CImport
+    } else if foreign {
+        CheckedBody.CExport(try lower_block(s, tree, body, cx, VOID, state))
+    } else {
+        CheckedBody.Zeo(try lower_block(s, tree, body, cx, VOID, state))
+    };
+    const function = CheckedFunction {
+        declaration,
+        arguments: (*state).lowering_arguments,
+        result: returns,
+        parameters: sequence,
+        body: lowered,
+    };
+    return push_flow_entry(&mut (*state).checked.functions, FlowEntry.CheckedFunction(function));
+}
+
+fn lower_parameters(s: Text, tree: &parser.Tree, declaration: usize, cx: Lowering, state: &mut State) -> Result<CheckedSequence, Problem> {
     const params = child_kind(s, tree, declaration, parser.Kind.Parameters);
     var sequence = checked_empty();
     var param = if params == declaration { params } else { first_child(s, tree, params) };
@@ -210,21 +233,28 @@ fn lower_function(
         sequence = checked_append(state, sequence, item);
         param = next_child(s, tree, params, param);
     }
-    const lowered = if body == declaration && foreign {
-        CheckedBody.CImport
-    } else if foreign {
-        CheckedBody.CExport(try lower_block(s, tree, body, cx, VOID, state))
+    return Result.Ok(sequence);
+}
+
+fn lower_law(s: Text, tree: &parser.Tree, declaration: usize, requires: usize, ensures: usize, facts: usize, rows: usize, state: &mut State) -> Result<void, Problem> {
+    const cx = Lowering {
+        facts, rows, returns: BOOL, function: declaration, function_body: declaration,
+        cleanup: Option.None(), loop_cleanup: Option.None(),
+    };
+    const parameters = try lower_parameters(s, tree, declaration, cx, state);
+    const precondition = if requires == declaration {
+        NO_NODE
     } else {
-        CheckedBody.Zeo(try lower_block(s, tree, body, cx, VOID, state))
+        try lower_expression(s, tree, first_child(s, tree, requires), cx, state)
     };
+    const body = try lower_expression(s, tree, first_child(s, tree, ensures), cx, state);
     const function = CheckedFunction {
-        declaration,
-        arguments: (*state).lowering_arguments,
-        result: returns,
-        parameters: sequence,
-        body: lowered,
+        declaration, arguments: END, result: BOOL, parameters, body: CheckedBody.Zeo(body),
     };
-    return push_flow_entry(&mut (*state).checked.functions, FlowEntry.CheckedFunction(function));
+    return push::<Row>(&mut (*state).checked.functions, Row {
+        kind: RowKind.Local, node: declaration, target: precondition, ty: BOOL,
+        fold: Option.None(), flow: Option.Some(FlowEntry.CheckedFunction(function)),
+    });
 }
 
 fn plain_checked_function(prefix: Text) -> bool {
