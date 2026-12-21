@@ -11,6 +11,16 @@ struct PayloadFile {
 // Reuse the same buffer for all files in one verification pass.
 const PAYLOAD_READ_CAPACITY: usize = 32 * 1024;
 
+pub fn native_file_digest(path: Text, bytes: &mut Buffer) -> Result<[u8; 64], Error> {
+    return file_digest(path, bytes);
+}
+
+pub fn native_text_digest(text: Text) -> [u8; 64] {
+    var digest = Digest.new();
+    digest.text(text);
+    return digest.finish();
+}
+
 extern C fn zdev_payload_is_regular_entry(path: RawPointer, length: usize) -> u32;
 
 fn regular_payload_entry(path: Text) -> bool {

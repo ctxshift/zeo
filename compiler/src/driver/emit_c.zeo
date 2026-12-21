@@ -2,7 +2,6 @@ use checker;
 use core;
 use core.bytes;
 use diagnostic;
-use source;
 
 fn emit_c(
     heap: &HeapAllocator,
@@ -23,7 +22,7 @@ fn emit_c(
         Result.Ok(value) => value,
         Result.Err(problem) => return error(heap, argument_message(problem), format),
     };
-    var output = checker.COutput { directory, checks: true, locations: true, fast_float: false };
+    var output = checker.COutput { directory, checks: true, locations: true, fast_float: false, tests: false };
     var first: usize = 4;
     while first < argc {
         const flag = match argument(first, scratch) {
@@ -67,17 +66,8 @@ fn emit_c(
     if first != argc || !bytes.ends_with(core.text.bytes(path), b".zeo") {
         return error(heap, "expected a loose .zeo source with C emission options", format);
     }
-    const buffer = match source.load(path, heap) {
-        Result.Ok(value) => move value,
-        Result.Err(problem) => {
-            diagnostic.report(heap, diagnostic.on_path(path, source_error(problem)), format);
-            return Exit.Failure;
-        },
+    return match emit_loose(heap, path, format, scratch, output) {
+        Result.Ok(status) => status,
+        Result.Err(problem) => error(heap, problem.message(), format),
     };
-    defer source.release(move buffer);
-    const input = match source.view(&buffer, source.SourceId.new(path)) {
-        Result.Ok(value) => value,
-        Result.Err(problem) => return error(heap, source_error(problem), format),
-    };
-    return check_source(heap, input, format, checker.Mode.Checked, 3, scratch, Option.Some(output));
 }

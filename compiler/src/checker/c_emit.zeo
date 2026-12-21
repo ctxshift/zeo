@@ -11,6 +11,7 @@ pub struct COutput<'a> {
     pub checks: bool,
     pub locations: bool,
     pub fast_float: bool,
+    pub tests: bool,
 }
 
 resource struct CWriter {
@@ -248,7 +249,9 @@ fn emit_checked_c(
 
     try w.put("#include \"zeo_program.h\"\nint zeo_process_argc;\nchar **zeo_process_argv;\n");
     try c_statics(&mut w, input, tree, state, true);
-    if entry != NO_NODE {
+    if output.tests && first_test(input.text(), tree) != tree.len() - 1 {
+        try c_test_entry(&mut w, input, tree, state, heap);
+    } else if entry != NO_NODE {
         const item = try c_find_function(input, tree, state, entry, END);
         try w.put("int main(int argc, char **argv) {\nzeo_process_argc = argc; zeo_process_argv = argv;\n");
         if item.result != VOID {
@@ -275,6 +278,11 @@ fn emit_checked_c(
             try c_signature(&mut w, input, tree, state, item);
             try w.put(" {\n");
             try c_statement(&mut w, input, tree, state, body, 0);
+            if node_kind(input.text(), tree, item.declaration) == parser.Kind.Test {
+                try w.put("return (");
+                try c_type(&mut w, input, tree, state, item.result);
+                try w.put("){0};\n");
+            }
             try w.put("}\n");
         }
         if i % 32 == 31 || i + 1 == count {

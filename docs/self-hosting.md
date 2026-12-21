@@ -603,8 +603,81 @@ The [C emission replay](../benchmarks/compiler-differential.md#compare-native-c-
 compares execution with the Rust seed and regenerates the closure with a
 compiler linked from the first emission. The hosted bootstrap covers both
 runtime-check modes and records the selected float mode for its integer-only
-closure. Floating-point lowering, native build orchestration, broader
-language parity and release snapshots have separate gates.
+closure. Floating-point lowering, broader language parity and release
+snapshots have separate gates.
+
+### Windows x64 native build driver
+
+The Zeo-written driver supports `check`, `emit-c`, `build`, `run`, and `test`
+for the locked hosted executable closure. `build` and `run` take either
+a loose source or a package manifest. `test` compiles named test blocks and
+runs a selected integration executable's `main` when it has no named tests.
+The driver uses the selected package and the resolved dependency graph's C
+sources, include directories and library inputs. The corresponding manifest
+fields are `common-sources`, `native-sources`, `c.sources`, `c.include-dirs`,
+`c.link-inputs`, and `native-assets.windows-x64.link-inputs`. The Windows and
+Windows x64 C tables also participate. `--runtime-root` points to the matching
+checkout containing `compiler/src/native` and `src/codegen/runtime`. The
+current directory is the default.
+
+The driver takes the first absolute MSVC bin directory on `PATH` containing
+both `cl.exe` and `link.exe`. Use `mise run toolchain` to initialize the
+Windows x64 Visual Studio environment. Debug uses `/Od` and includes Zeo trap
+locations. Iteration and shipping use `/O2`. The C floating-point option and
+Zeo's runtime-check option are applied independently. `run` passes arguments
+after `--` to the program and returns its exit status.
+
+Each native build uses a private staging directory beside its output.
+The compiler preprocesses each C unit and compiles that snapshot to an object.
+The object cache beside the output includes the preprocessed bytes, compiler
+component digests and relevant flags in its key. The driver copies and verifies
+a complete cached record before using its object. On a miss it compiles and
+atomically publishes a replacement cache record. The driver always relinks with
+the current libraries and rereads the preprocessed inputs before replacing the
+executable. A failed compilation, link or input recheck preserves the previous
+image. `run` starts the successful build's private image. `--no-cache` disables
+object reuse and `--explain` reports the outcome for each unit.
+
+The controlled `zeo:template` step for editable packages reads declared files
+and environment values into memory. It expands include and environment
+directives before source resolution and registers the generated module under its
+logical package path. Each invocation runs template expansion. Its output
+participates in downstream native object reuse.
+
+#### Reproduce the build orchestration gate
+
+Start with the Windows x64 native environment, the pinned Rust seed, and an
+already hydrated copy of the compiler's locked dependency cache. Pass the
+commit that raised the Zeo-written checker's specialization budget as
+`--uplift-revision`. That compiler fits the pinned Rust seed's
+256-specialization limit. The uplift compiler generates the larger Zeo-written
+driver. Set `$seedExe` and `$lockedPackageCache` to the seed executable and
+hydrated cache paths.
+
+```powershell
+mise run toolchain -- python benchmarks/native_bootstrap.py --uplift-revision 3877664 --seed $seedExe --seed-sha256 97839379ac8fbb9f2db1b3175ce7cfb09d7ec904258d56c40f00ac64066b2d40 --package-cache $lockedPackageCache --out target/native-bootstrap
+```
+
+The runner builds the uplift compiler with the pinned seed once. It archives the
+candidate sources, then uses the uplift compiler to emit the C snapshot. MSVC
+links that snapshot into Stage 0. Stage 0 builds Stage 1 in a fresh unpack,
+and Stage 1 builds Stage 2 in another fresh unpack. Each build after the Rust
+seed uses an executable search path limited to the C toolchain
+and Windows system tools. Checking and C emission use an empty path. The
+runner compares C bytes, exercises deliberate mismatch detection, and uses
+Stage 2 on the native build fixture. Its receipts record command lines, exit
+codes, executable and input hashes, C artifacts, cache behavior and the
+toolchain environment.
+
+#### Remaining build parity
+
+The build driver currently targets hosted Windows x64 executables. Other
+hosts, cross targets, libraries and components, alternate C/linker drivers,
+native compiler flags beyond the selected profiles, and incremental link
+slots remain parity work. Registry build steps, uncontrolled tools, template
+generation caching, multiple-target test runs and test filtering remain
+separate acceptance witnesses. A release snapshot still needs the locked
+dependency build inputs and the per-host release gates below.
 
 The driver comparison checks byte-preserving loads, error categories and
 locations against the Rust seed. It uses four Rust diagnostics as coordinate

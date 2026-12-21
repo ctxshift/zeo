@@ -1,0 +1,98 @@
+use core;
+use core.vector as vectors;
+use lexer;
+use parser;
+
+fn emission_tests(input: CheckInput) -> bool {
+    return match input.output {
+        Option.Some(output) => output.tests,
+        Option.None => false,
+    };
+}
+
+fn first_test(s: Text, tree: &parser.Tree) -> usize {
+    const root = tree.len() - 1;
+    var node = first_child(s, tree, root);
+    while node != root {
+        if node_kind(s, tree, node) == parser.Kind.Test {
+            return node;
+        }
+        node = next_child(s, tree, root, node);
+    }
+    return root;
+}
+
+fn test_or_entry_problem(input: CheckInput, tree: &parser.Tree, mode: Mode, state: &mut State) -> Result<Option<Problem>, Problem> {
+    const s = input.text();
+    const root = tree.len() - 1;
+    if emission_tests(input) {
+        if first_test(s, tree) != root {
+            return Result.Ok(Option.None());
+        }
+        if tree.file_count() == 0 {
+            return Result.Ok(Option.Some(at_node(s, tree, root, ProblemKind.NoNativeTests)));
+        }
+    }
+    return entry_problem(s, tree, mode, state);
+}
+
+fn check_named_test(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Result<void, Problem> {
+    const body = child_kind(s, tree, node, parser.Kind.Block);
+    const error_type = try default_integer(state);
+    const returns = try state.intern(Shape.Result(VOID, error_type));
+    const scope = vectors.len::<Binding>(&(*state).locals);
+    const enclosing = (*state).scope;
+    const facts = vectors.len::<Row>(&(*state).flow_facts);
+    const previous_flow = (*state).record_flow;
+    (*state).scope = scope;
+    (*state).record_flow = true;
+    defer {
+        restore::<Binding>(&mut (*state).locals, scope);
+        restore::<Row>(&mut (*state).flow_facts, facts);
+        (*state).scope = enclosing;
+        (*state).record_flow = previous_flow;
+    }
+    const rows = vectors.len::<Row>(&(*state).rows);
+    try check_block(s, tree, Context { owner: node, returns, in_loop: false }, body, returns, returns, state);
+    try check_flow(s, tree, node, body, returns, facts, state);
+    if (*state).lower {
+        capture_lowering(s, tree, node, body, facts, rows, returns, state);
+    }
+    return Result.Ok();
+}
+
+fn c_test_entry(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &State, heap: &HeapAllocator) -> Result<void, Problem> {
+    const s = input.text();
+    const root = tree.len() - 1;
+    try w.put("#include <stdio.h>\nint main(int argc, char **argv) {\nzeo_process_argc = argc; zeo_process_argv = argv;\nint failed = 0;\n");
+    var node = first_test(s, tree);
+    while node != root {
+        if node_kind(s, tree, node) == parser.Kind.Test {
+            const item = try c_find_function(input, tree, state, node, END);
+            try w.put("{ int failed_test = ");
+            try c_symbol(w, input, tree, state, item);
+            try w.put("().tag == 1;\nprintf(\"%s %s\\n\", failed_test ? \"FAILED\" : \"ok\", ");
+            try c_test_label(w, s, tree, node, heap);
+            try w.put(");\nfailed |= failed_test; }\n");
+        }
+        node = next_child(s, tree, root, node);
+    }
+    return w.put("return failed;\n}\n");
+}
+
+fn c_test_label(w: &mut CWriter, s: Text, tree: &parser.Tree, node: usize, heap: &HeapAllocator) -> Result<void, Problem> {
+    const literal = child_kind(s, tree, node, parser.Kind.Literal);
+    const text = node_text(s, tree, literal);
+    var scanner = lexer.Scanner.new(text);
+    const token = match scanner.next() {
+        lexer.Item.Token(value) => value,
+        _ => return Result.Err(checked_invariant()),
+    };
+    var data = try core.mem.allocate_heap(heap, length(text), 0).map_err(storage);
+    defer core.mem.release(move data);
+    const size = match lexer.decode(token, core.text.bytes(text), &mut data) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(checked_invariant()),
+    };
+    return c_quoted(w, try core.text.validate(core.mem.subslice(core.mem.slice(&data), 0, size)).map_err(package_text_storage));
+}

@@ -1,0 +1,102 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use source;
+
+pub derive(Eq) enum NativeKind { Source, Include, Library }
+
+struct NativeInput {
+    path: TextId,
+    kind: NativeKind,
+}
+
+pub resource struct NativeInputs<'a> {
+    private pool: TextPool,
+    private inputs: vectors.Vec<NativeInput>,
+}
+
+impl NativeInputs {
+    pub fn count(self: &Self) -> usize {
+        return vectors.len::<NativeInput>(&(*self).inputs);
+    }
+
+    pub fn kind(self: &Self, index: usize) -> NativeKind {
+        return (*vectors.get::<NativeInput>(&(*self).inputs, index)).kind;
+    }
+
+    pub fn path<'a>(self: &'a Self, index: usize) -> Text<'a> {
+        return get(&(*self).pool, (*vectors.get::<NativeInput>(&(*self).inputs, index)).path);
+    }
+}
+
+pub fn release_native_inputs(inputs: NativeInputs) -> void {
+    vectors.release::<NativeInput>(move inputs.inputs);
+    release_text_pool(move inputs.pool);
+}
+
+fn empty_native_inputs(heap: &HeapAllocator) -> Result<NativeInputs, Error> {
+    const pool = try text_pool(heap);
+    errdefer release_text_pool(move pool);
+    const inputs = try vectors.heap::<NativeInput>(heap, 0).map_err(storage);
+    return Result.Ok(NativeInputs { pool: move pool, inputs: move inputs });
+}
+
+fn native_manifest(heap: &HeapAllocator, directory: Text, result: &mut NativeInputs) -> Result<void, Error> {
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    const path = try build_text::<comptime 2>(&mut scratch, [directory, "/package.toml"]);
+    const buffer = try source.load(path, heap).map_err(native_source_error);
+    defer source.release(move buffer);
+    const input = (try source.view(&buffer, source.SourceId.new(path)).map_err(native_source_error)).text();
+    var fields = try vectors.heap::<Field>(heap, 0).map_err(storage);
+    defer vectors.release::<Field>(move fields);
+    try parse_toml(input, &mut fields);
+    for index in 0..vectors.len::<Field>(&fields) {
+        const field = *vectors.get::<Field>(&fields, index);
+        if field.key.len == 0 {
+            continue;
+        }
+        const section = at(input, field.section);
+        const key = at(input, field.key);
+        const c_table = same(section, "c") || same(section, "c.windows") || same(section, "c.windows-x64");
+        if (length(section) == 0 && (same(key, "common-sources") || same(key, "native-sources"))) || (c_table && same(key, "sources")) {
+            try native_array(directory, at(input, field.value), NativeKind.Source, result, heap);
+        } else if c_table && same(key, "include-dirs") {
+            try native_array(directory, at(input, field.value), NativeKind.Include, result, heap);
+        } else if (c_table || same(section, "native-assets.windows-x64")) && same(key, "link-inputs") {
+            try native_array(directory, at(input, field.value), NativeKind.Library, result, heap);
+        } else if c_table || same(section, "cpp") {
+            return Result.Err(Error.NativeConfiguration);
+        }
+    }
+    return Result.Ok();
+}
+
+fn native_source_error(_: source.LoadError) -> Error {
+    return Error.Read;
+}
+
+fn native_array(directory: Text, value: Text, kind: NativeKind, result: &mut NativeInputs, heap: &HeapAllocator) -> Result<void, Error> {
+    var cursor = Toml { input: value, offset: 0 };
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    try cursor.require(b'[');
+    cursor.lines();
+    while !cursor.eat(b']') {
+        const id = try cursor.value(0);
+        const entry = try string_value(at(value, id));
+        if !relative_source_root(entry) {
+            return Result.Err(Error.NativeConfiguration);
+        }
+        const absolute = try build_text::<comptime 3>(&mut scratch, [directory, "/", entry]);
+        const path = try put(&mut (*result).pool, absolute);
+        try append::<NativeInput>(&mut (*result).inputs, NativeInput { path, kind });
+        cursor.lines();
+        if !cursor.eat(b',') {
+            try cursor.require(b']');
+            break;
+        }
+        cursor.lines();
+    }
+    return Result.Ok();
+}

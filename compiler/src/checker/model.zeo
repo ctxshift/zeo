@@ -10,6 +10,7 @@ fn empty_tuple_variant_message() -> Text<'static> {
 
 pub derive(Eq) enum ProblemKind {
     MissingEntry,
+    NoNativeTests,
     LoweringUnsupported,
     LoweringInvariant,
     COutput,
@@ -496,6 +497,7 @@ impl ProblemKind {
             ProblemKind.SpecializationSliceArity => "Slice expects an optional lifetime and optional element type",
             ProblemKind.UndeclaredLifetime => "undeclared lifetime parameter",
             ProblemKind.MissingEntry => "missing entry point: fn main() -> i32",
+            ProblemKind.NoNativeTests => "no named tests found in the source",
             ProblemKind.ArrayIndex => "array index must be an integer",
             ProblemKind.ArrayBounds => "array index is out of bounds",
             ProblemKind.InvalidPlace => "assignment or borrow requires a local place",

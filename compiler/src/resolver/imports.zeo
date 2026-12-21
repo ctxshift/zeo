@@ -444,6 +444,9 @@ fn longest_module(
             continue;
         }
         const name = TextId { start: path.start + start, len: end - start };
+        if generated_present(graph, pool, package, get(pool, name)) {
+            return Result.Ok(Option.Some(name));
+        }
         const directory = try module_directory(graph, pool, package, get(pool, name), scratch);
         const request = ModuleRequest { package, name, law: false, depth: 0 };
         const mode = discovery(graph, pool, selection, request, "");

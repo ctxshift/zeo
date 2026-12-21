@@ -38,6 +38,7 @@ resource struct Packages {
     entries: vectors.Vec<Package>,
     edges: vectors.Vec<Edge>,
     targets: vectors.Vec<Target>,
+    generated: vectors.Vec<GeneratedModule>,
 }
 
 fn packages(heap: &HeapAllocator) -> Result<Packages, Error> {
@@ -45,14 +46,17 @@ fn packages(heap: &HeapAllocator) -> Result<Packages, Error> {
     errdefer vectors.release::<Package>(move entries);
     var edges = try vectors.heap::<Edge>(heap, 0).map_err(storage);
     errdefer vectors.release::<Edge>(move edges);
-    const targets = try vectors.heap::<Target>(heap, 0).map_err(storage);
-    return Result.Ok(Packages { entries: move entries, edges: move edges, targets: move targets });
+    var targets = try vectors.heap::<Target>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Target>(move targets);
+    const generated = try vectors.heap::<GeneratedModule>(heap, 0).map_err(storage);
+    return Result.Ok(Packages { entries: move entries, edges: move edges, targets: move targets, generated: move generated });
 }
 
 fn release_packages(graph: Packages) -> void {
     vectors.release::<Package>(move graph.entries);
     vectors.release::<Edge>(move graph.edges);
     vectors.release::<Target>(move graph.targets);
+    vectors.release::<GeneratedModule>(move graph.generated);
 }
 
 fn lock_read<'a>(
@@ -493,6 +497,7 @@ fn package_entry(
     const owner = vectors.len::<Package>(&(*graph).entries);
     try append::<Package>(&mut (*graph).entries, package);
     try target_fields(input, &fields, owner, heap, graph, pool);
+    try generate_modules(input, &fields, owner, directory, length(origin) == 0 || same(origin, "path"), heap, graph, pool);
     try dependencies(
         inputs,
         lock_fields,

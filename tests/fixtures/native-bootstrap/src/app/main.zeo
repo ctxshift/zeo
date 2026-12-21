@@ -1,0 +1,32 @@
+use generated;
+use offset;
+
+extern C fn witness_offset() -> i32;
+extern C fn witness_print(value: i32) -> i32;
+
+fn total() -> i32 {
+    const delta: i32;
+    unsafe {
+        delta = witness_offset();
+    }
+    return generated.answer() + offset.value() + delta;
+}
+
+fn main() -> i32 {
+    const value = total();
+    unsafe {
+        return witness_print(value);
+    }
+}
+
+test "the generated answer includes the declared inputs" {
+    if total() != 42 {
+        return Result.Err(1);
+    }
+}
+
+test "the test process continues after a failed assertion" {
+    if generated.answer() <= 0 {
+        return Result.Err(2);
+    }
+}

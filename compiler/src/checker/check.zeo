@@ -68,7 +68,7 @@ fn check_input(
     const s = input.text();
     const package_inventory = tree.file_count() != 0 && mode == Mode.Inventory;
     const entry = match input.program {
-        Option.Some(program) => program.closed_entry(),
+        Option.Some(program) => if emission_tests(input) { program.entry_module() } else { program.closed_entry() },
         Option.None => Option.None(),
     };
     const closed = match entry {
@@ -198,18 +198,21 @@ fn check_input(
         const jobs = vectors.len::<Row>(&state.evaluation_jobs);
         const kind = node_kind(s, tree, node);
         state.lower = mode == Mode.Checked && tree.file_count() == 0;
-        if state.lower && kind != parser.Kind.Function && kind != parser.Kind.Constant && kind != parser.Kind.Static && kind != parser.Kind.Struct && kind != parser.Kind.Enum {
+        const test = emission_tests(input) && kind == parser.Kind.Test;
+        if state.lower && !test && kind != parser.Kind.Function && kind != parser.Kind.Constant && kind != parser.Kind.Static && kind != parser.Kind.Struct && kind != parser.Kind.Enum {
             remember_lowering_problem(&mut state, at_node(s, tree, node, ProblemKind.LoweringUnsupported));
         }
         const checked = if state.record_evidence && kind == parser.Kind.Implementation {
             package_methods(input, tree, node, package_inventory, &mut state, &mut buffer)
+        } else if test {
+            check_named_test(s, tree, node, &mut state)
         } else {
             declaration(s, tree, node, &mut state)
         };
         state.lower = false;
         match checked {
             Result.Ok => {
-                if state.record_evidence && kind == parser.Kind.Function && !has_type_parameters(s, tree, node) {
+                if state.record_evidence && (test || (kind == parser.Kind.Function && !has_type_parameters(s, tree, node))) {
                     try retain_instance(node, END, Option.None(), &mut state);
                     try retain_calls(node, END, scope, &mut state);
                     if package_inventory && c_import(s, tree, node) {
@@ -413,7 +416,7 @@ fn report_expansion_bodies(
             },
         }
     }
-    match try entry_problem(s, tree, mode, state) {
+    match try test_or_entry_problem(input, tree, mode, state) {
         Option.Some(issue) => return report_signature_result(input, tree, heap, format, &*state, message, batch, Result.Err(issue), 0),
         Option.None => {
         },
@@ -570,7 +573,8 @@ fn report_concrete_bodies(
         var node = first_child(s, tree, root);
         while node != root && count < MAX_CHECK_DIAGNOSTICS {
             const kind = node_kind(s, tree, node);
-            if pass == 0 && kind == parser.Kind.Function && !has_type_parameters(s, tree, node) {
+            const test = emission_tests(input) && kind == parser.Kind.Test;
+            if pass == 0 && (test || (kind == parser.Kind.Function && !has_type_parameters(s, tree, node))) {
                 count = try report_expanded_function(
                     input,
                     tree,
@@ -738,7 +742,9 @@ fn report_expanded_function(
     }
     const rows = vectors.len::<Row>(&(*state).rows);
     defer restore::<Row>(&mut (*state).rows, rows);
-    const checked = if container == function {
+    const checked = if node_kind(s, tree, function) == parser.Kind.Test {
+        check_named_test(s, tree, function, state)
+    } else if container == function {
         function_with(s, tree, function, FunctionPhase.Complete, state)
     } else {
         method_member(s, tree, container, function, FunctionPhase.Complete, state)

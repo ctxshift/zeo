@@ -390,11 +390,55 @@ fn load_module(
         },
     );
     const discover = discovery(graph, &*pool, selection, request, identity);
+    const first_file = vectors.len::<Source>(&(*state).files);
+    match generated_module(graph, &*pool, request.package, get(&*pool, request.name)) {
+        Option.Some(module_text) => {
+            if length(identity) != 0 {
+                return Result.Err(Error.BuildStep);
+            }
+            const name = try put(pool, "generated.zeo");
+            var material = try strings.heap(heap, 0).map_err(storage);
+            defer strings.release(move material);
+            try strings.append(&mut material, get(&*pool, module_text)).map_err(storage);
+            const content = try strings.view(&material).map_err(text_error);
+            try collect_source(heap, content, discover, request, module, name, Option.None(), state, pool);
+        },
+        Option.None => try load_directory_sources(heap, selection, request, discover, module, path, state, pool),
+    }
+    if vectors.len::<Source>(&(*state).files) == first_file && length(get(&*pool, request.name)) != 0 {
+        return Result.Err(Error.MissingModule);
+    }
+    const after_files = vectors.len::<Source>(&(*state).files);
+    const package = *vectors.get::<Package>(&(*graph).entries, request.package);
+    for index in first_file..after_files {
+        const member = *vectors.get::<Source>(&(*state).files, index);
+        strings.clear(&mut directory);
+        if request.package != 0 {
+            try strings.append(&mut directory, get(&*pool, package.id)).map_err(storage);
+            try strings.append(&mut directory, "/").map_err(storage);
+        }
+        try strings.append(&mut directory, get(&*pool, package.source_root)).map_err(storage);
+        try append_module_path(get(&*pool, request.name), &mut directory);
+        try strings.append(&mut directory, "/").map_err(storage);
+        try strings.append(&mut directory, get(&*pool, member.name)).map_err(storage);
+        const path = try put(pool, try strings.view(&directory).map_err(text_error));
+        (*vectors.get_mut::<Source>(&mut (*state).files, index)).logical_path = path;
+    }
+    if request.law && !has_law(&*state, first_file, after_files) {
+        return Result.Err(Error.LawSource);
+    }
+    try load_imports(graph, heap, selection, request, module, first_file, after_files, state, pool);
+    (*vectors.get_mut::<Module>(&mut (*state).modules, module)).active = false;
+    return Result.Ok(module);
+}
 
+fn load_directory_sources(
+    heap: &HeapAllocator, selection: Selection, request: ModuleRequest, discover: Discovery,
+    module: usize, path: Text, state: &mut Modules, pool: &mut TextPool,
+) -> Result<void, Error> {
     var names = try vectors.heap::<TextId>(heap, 0).map_err(storage);
     defer vectors.release::<TextId>(move names);
     try list_sources(heap, path, &mut names, pool);
-    const first_file = vectors.len::<Source>(&(*state).files);
     for index in 0..vectors.len::<TextId>(&names) {
         const name = *vectors.get::<TextId>(&names, index);
         const text = get(&*pool, name);
@@ -426,31 +470,7 @@ fn load_module(
             pool,
         );
     }
-    if vectors.len::<Source>(&(*state).files) == first_file && length(get(&*pool, request.name)) != 0 {
-        return Result.Err(Error.MissingModule);
-    }
-    const after_files = vectors.len::<Source>(&(*state).files);
-    const package = *vectors.get::<Package>(&(*graph).entries, request.package);
-    for index in first_file..after_files {
-        const member = *vectors.get::<Source>(&(*state).files, index);
-        strings.clear(&mut directory);
-        if request.package != 0 {
-            try strings.append(&mut directory, get(&*pool, package.id)).map_err(storage);
-            try strings.append(&mut directory, "/").map_err(storage);
-        }
-        try strings.append(&mut directory, get(&*pool, package.source_root)).map_err(storage);
-        try append_module_path(get(&*pool, request.name), &mut directory);
-        try strings.append(&mut directory, "/").map_err(storage);
-        try strings.append(&mut directory, get(&*pool, member.name)).map_err(storage);
-        const path = try put(pool, try strings.view(&directory).map_err(text_error));
-        (*vectors.get_mut::<Source>(&mut (*state).files, index)).logical_path = path;
-    }
-    if request.law && !has_law(&*state, first_file, after_files) {
-        return Result.Err(Error.LawSource);
-    }
-    try load_imports(graph, heap, selection, request, module, first_file, after_files, state, pool);
-    (*vectors.get_mut::<Module>(&mut (*state).modules, module)).active = false;
-    return Result.Ok(module);
+    return Result.Ok();
 }
 
 fn has_law(state: &Modules, first_file: usize, after_files: usize) -> bool {

@@ -1,0 +1,306 @@
+use checker;
+use core;
+use core.bytes;
+use core.string_builder as strings;
+use diagnostic;
+use resolver;
+use source;
+use std.file;
+use std.process;
+
+derive(Eq) enum BuildMode { Build, Run, Test }
+derive(Eq) enum BuildProfile { Debug, Iteration, Shipping }
+
+
+enum NativeError {
+    Storage, Path, Process, File, MissingValue, Profile, Checks, Float, Option, Target, Input, Absolute, Temporary, Index, Link, Environment, Compile,
+    Toolchain, Preprocess, ChangedInputs,
+    Argument(ArgumentError),
+    Source(source.LoadError),
+    Resolution(resolver.Error),
+    Checker(checker.Problem),
+}
+
+impl NativeError {
+    fn message(self: Self) -> Text<'static> {
+        return match self {
+            NativeError.Storage => "could not allocate native build storage",
+            NativeError.Path => "invalid native build path",
+            NativeError.Process => "could not start or wait for the native process",
+            NativeError.File => "could not read, stage or publish the native build files",
+            NativeError.MissingValue => "missing native build option value",
+            NativeError.Profile => "--profile expects debug, iteration or shipping",
+            NativeError.Checks => "--runtime-checks expects on or off",
+            NativeError.Float => "--float-mode expects strict or fast",
+            NativeError.Option => "unsupported native build option",
+            NativeError.Target => "select one native executable target with --target",
+            NativeError.Input => "expected a .zeo file or package.toml",
+            NativeError.Absolute => "use a drive-qualified or relative native build path",
+            NativeError.Temporary => "could not generate a private native build directory",
+            NativeError.Index => "could not format native build unit index",
+            NativeError.Link => "native linker failed",
+            NativeError.Environment => "unset CL, _CL_, LINK and _LINK_; the native build supplies its own flags",
+            NativeError.Compile => "native C compilation failed",
+            NativeError.Toolchain => "could not find the Windows x64 MSVC toolchain on PATH",
+            NativeError.Preprocess => "native C preprocessing failed",
+            NativeError.ChangedInputs => "native C inputs changed during the build",
+            NativeError.Argument(problem) => argument_message(problem),
+            NativeError.Source(problem) => source_error(problem),
+            NativeError.Resolution(problem) => problem.message(),
+            NativeError.Checker(problem) => problem.kind.message(),
+        };
+    }
+}
+
+struct BuildRequest<'a> {
+    path: Text<'a>,
+    output: Text<'a>,
+    target: Text<'a>,
+    packages: Text<'a>,
+    runtime: Text<'a>,
+    lock: resolver.LockPolicy,
+    profile: BuildProfile,
+    checks: bool,
+    fast_float: bool,
+    cache: bool,
+    explain: bool,
+    run_arg: usize,
+    argc: usize,
+    mode: BuildMode,
+}
+
+fn native_command(heap: &HeapAllocator, argc: usize, format: diagnostic.Format, mode: BuildMode) -> Exit {
+    comptime if !core.comptime.is_windows() {
+        return error(heap, "the native development driver requires Windows x64 MSVC", format);
+    }
+    return match native_arguments(heap, argc, format, mode) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => error(heap, problem.message(), format),
+    };
+}
+
+fn native_arguments(heap: &HeapAllocator, argc: usize, format: diagnostic.Format, mode: BuildMode) -> Result<Exit, NativeError> {
+    var scratch = try native_buffer(heap);
+    defer core.mem.release(move scratch);
+    var value_data = try native_buffer(heap);
+    defer core.mem.release(move value_data);
+    var source_data = try native_buffer(heap);
+    defer core.mem.release(move source_data);
+    var output_data = try native_buffer(heap);
+    defer core.mem.release(move output_data);
+    var target_data = try native_buffer(heap);
+    defer core.mem.release(move target_data);
+    var cache_data = try native_buffer(heap);
+    defer core.mem.release(move cache_data);
+    var runtime_data = try native_buffer(heap);
+    defer core.mem.release(move runtime_data);
+    var path = "package.toml";
+    var index: usize = 2;
+    if index < argc {
+        const first = try argument(index, &mut source_data).map_err(native_argument_error);
+        if !bytes.starts_with(core.text.bytes(first), b"-") {
+            path = first;
+            index += 1;
+        }
+    }
+    var output: Option<usize> = Option.None();
+    var target: Option<usize> = Option.None();
+    var packages: Option<usize> = Option.None();
+    var runtime: Option<usize> = Option.None();
+    var lock = resolver.LockPolicy.IfPresent;
+    var profile = BuildProfile.Iteration;
+    var checks = true;
+    var fast_float = false;
+    var cache = true;
+    var explain = false;
+    var run_arg = argc;
+    while index < argc {
+        const flag = try argument(index, &mut scratch).map_err(native_argument_error);
+        if mode == BuildMode.Run && equals(flag, "--") {
+            run_arg = index + 1;
+            break;
+        }
+        if equals(flag, "--locked") {
+            lock = resolver.LockPolicy.Required;
+            index += 1;
+            continue;
+        }
+        if equals(flag, "--no-cache") || equals(flag, "--explain") {
+            if equals(flag, "--no-cache") {
+                cache = false;
+            } else {
+                explain = true;
+            }
+            index += 1;
+            continue;
+        }
+        if index + 1 == argc {
+            return Result.Err(NativeError.MissingValue);
+        }
+        const next = Option.Some(index + 1);
+        if equals(flag, "-o") {
+            output = next;
+        } else if equals(flag, "--target") {
+            target = next;
+        } else if equals(flag, "--package-cache") {
+            packages = next;
+        } else if equals(flag, "--runtime-root") {
+            runtime = next;
+        } else if equals(flag, "--profile") {
+            const name = try argument(index + 1, &mut value_data).map_err(native_argument_error);
+            profile = if equals(name, "debug") {
+                BuildProfile.Debug
+            } else if equals(name, "iteration") {
+                BuildProfile.Iteration
+            } else if equals(name, "shipping") {
+                BuildProfile.Shipping
+            } else {
+                return Result.Err(NativeError.Profile);
+            };
+        } else if equals(flag, "--runtime-checks") {
+            const value = try argument(index + 1, &mut value_data).map_err(native_argument_error);
+            if !equals(value, "on") && !equals(value, "off") {
+                return Result.Err(NativeError.Checks);
+            }
+            checks = equals(value, "on");
+        } else if equals(flag, "--float-mode") {
+            const value = try argument(index + 1, &mut value_data).map_err(native_argument_error);
+            if !equals(value, "strict") && !equals(value, "fast") {
+                return Result.Err(NativeError.Float);
+            }
+            fast_float = equals(value, "fast");
+        } else if equals(flag, "--linker") {
+            const value = try argument(index + 1, &mut value_data).map_err(native_argument_error);
+            if !equals(value, "system") {
+                return Result.Err(NativeError.Option);
+            }
+        } else {
+            return Result.Err(NativeError.Option);
+        }
+        index += 2;
+    }
+    const request = BuildRequest {
+        path,
+        output: try optional_argument(output, &mut output_data).map_err(native_argument_error),
+        target: try optional_argument(target, &mut target_data).map_err(native_argument_error),
+        packages: try optional_argument(packages, &mut cache_data).map_err(native_argument_error),
+        runtime: try optional_argument(runtime, &mut runtime_data).map_err(native_argument_error),
+        lock, profile, checks, fast_float, cache, explain, run_arg, argc, mode,
+    };
+    return native_build(heap, request, format);
+}
+
+fn native_build(heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format) -> Result<Exit, NativeError> {
+    if manifest_path(request.path) {
+        const mode = if request.mode == BuildMode.Test { resolver.Mode.Test } else { resolver.Mode.Build };
+        const program = try resolver.resolve_program(resolver.Request {
+            manifest: request.path, target: request.target, cache: request.packages, mode, lock: request.lock,
+        }, heap).map_err(resolver_message);
+        defer resolver.release_program(move program);
+        const name = program.native_target();
+        if native_length(name) == 0 {
+            return Result.Err(NativeError.Target);
+        }
+        const inputs = try program.native_inputs(heap).map_err(resolver_message);
+        defer resolver.release_native_inputs(move inputs);
+        return native_output(heap, request, format, name, Option.Some(&program), Option.Some(&inputs));
+    }
+    if native_length(request.target) != 0 || native_length(request.packages) != 0 || request.lock == resolver.LockPolicy.Required ||
+        !bytes.ends_with(core.text.bytes(request.path), b".zeo") {
+        return Result.Err(NativeError.Input);
+    }
+    const name = native_basename(request.path);
+    const stem = native_part(name, 0, native_length(name) - 4);
+    return native_output(heap, request, format, stem, Option.None(), Option.None());
+}
+
+fn manifest_path(path: Text) -> bool {
+    return equals(native_basename(path), "package.toml");
+}
+
+fn native_output(
+    heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format, name: Text,
+    program: Option<&resolver.Program>, inputs: Option<&resolver.NativeInputs>,
+) -> Result<Exit, NativeError> {
+    var cwd_data = try native_buffer(heap);
+    defer core.mem.release(move cwd_data);
+    const cwd = try process.current_directory(&mut cwd_data).map_err(native_process_error);
+    var path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path);
+    const output = if native_length(request.output) == 0 {
+        const suffix = if request.mode == BuildMode.Test { "-test.exe" } else { ".exe" };
+        try native_join::<comptime 4>(&mut path, [cwd, "/build/", name, suffix])
+    } else {
+        try native_absolute(&mut path, cwd, request.output)
+    };
+    const parent = native_part(output, 0, native_length(output) - native_length(native_basename(output)));
+    try file.create_directory_all(parent).map_err(native_file_error);
+    var stage_data = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move stage_data);
+    var stage_scratch = try native_buffer(heap);
+    defer core.mem.release(move stage_scratch);
+    const stage = try native_stage(&mut stage_data, parent, heap);
+    defer native_cleanup(heap, stage);
+    const emission = checker.COutput {
+        directory: stage, checks: request.checks, locations: request.profile == BuildProfile.Debug, fast_float: request.fast_float,
+        tests: request.mode == BuildMode.Test,
+    };
+    const emitted = match program {
+        Option.Some(package) => if try checker.check_program(package, heap, format, checker.Mode.Checked, Option.Some(emission)).map_err(checker_message) {
+            Exit.Success
+        } else {
+            Exit.Failure
+        },
+        Option.None => try emit_loose(heap, request.path, format, &mut stage_scratch, emission),
+    };
+    if emitted.status() != 0 {
+        return Result.Ok(emitted);
+    }
+    var runtime_data = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move runtime_data);
+    const runtime = if native_length(request.runtime) == 0 { cwd } else {
+        try native_absolute(&mut runtime_data, cwd, request.runtime)
+    };
+    try native_link(heap, request, stage, runtime, inputs, output, parent);
+    if request.mode == BuildMode.Build {
+        return Result.Ok(Exit.Success);
+    }
+    const image = try native_join::<comptime 2>(&mut runtime_data, [stage, "/image.exe"]);
+    var child = try process.Command.new(image).map_err(native_process_error);
+    defer process.Command.close(move child);
+    for index in request.run_arg..request.argc {
+        const arg = try argument(index, &mut stage_scratch).map_err(native_argument_error);
+        try child.arg(arg).map_err(native_process_error);
+    }
+    const status = try native_wait(&child);
+    return Result.Ok(Exit.Child(status));
+}
+
+fn emit_loose(heap: &HeapAllocator, path: Text, format: diagnostic.Format, scratch: &mut Buffer, output: checker.COutput) -> Result<Exit, NativeError> {
+    const buffer = match source.load(path, heap) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            diagnostic.report(heap, diagnostic.on_path(path, source_error(problem)), format);
+            return Result.Ok(Exit.Failure);
+        },
+    };
+    defer source.release(move buffer);
+    const input = try source.view(&buffer, source.SourceId.new(path)).map_err(native_source_error);
+    return Result.Ok(check_source(heap, input, format, checker.Mode.Checked, 3, scratch, Option.Some(output)));
+}
+
+fn resolver_message(problem: resolver.Error) -> NativeError {
+    return NativeError.Resolution(problem);
+}
+
+fn checker_message(problem: checker.Problem) -> NativeError {
+    return NativeError.Checker(problem);
+}
+
+fn native_argument_error(problem: ArgumentError) -> NativeError {
+    return NativeError.Argument(problem);
+}
+
+fn native_source_error(problem: source.LoadError) -> NativeError {
+    return NativeError.Source(problem);
+}

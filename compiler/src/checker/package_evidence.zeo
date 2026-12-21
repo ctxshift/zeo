@@ -207,17 +207,22 @@ fn check_package_closure(
 ) -> Result<Option<Problem>, Problem> {
     const s = input.text();
     const root = tree.len() - 1;
-    if main == root {
+    const named_tests = emission_tests(input) && first_test(s, tree) != root;
+    if main == root && !named_tests {
         return Result.Ok(Option.Some(at_node(s, tree, root, ProblemKind.MissingEntry)));
     }
     var pending = try vectors.heap::<Row>(heap, 0).map_err(storage);
     defer vectors.release::<Row>(move pending);
     var visited = try vectors.heap::<Row>(heap, 0).map_err(storage);
     defer vectors.release::<Row>(move visited);
-    try closure_push(main, END, &mut pending);
+    if !named_tests {
+        try closure_push(main, END, &mut pending);
+    }
     var declaration = first_child(s, tree, root);
     while declaration != root {
         if node_kind(s, tree, declaration) == parser.Kind.Function && foreign_function(s, tree, declaration) && !c_import(s, tree, declaration) {
+            try closure_push(declaration, END, &mut pending);
+        } else if named_tests && node_kind(s, tree, declaration) == parser.Kind.Test {
             try closure_push(declaration, END, &mut pending);
         }
         declaration = next_child(s, tree, root, declaration);

@@ -1,0 +1,23 @@
+manifest-version = 1
+native-sources = ["native/witness.c"]
+
+[package]
+name = "native-bootstrap-witness"
+version = "0.1.0"
+source-root = "src"
+
+[dependencies]
+offset = { path = "offset" }
+
+[c.windows-x64]
+include-dirs = ["native/include"]
+
+[targets.witness]
+kind = "executable"
+root-module = "app"
+
+[build-steps.generated]
+tool = "zeo:template"
+inputs = ["templates/witness.zeo.in", "templates/answer.inc"]
+environment = ["ZEO_WITNESS_BIAS"]
+outputs = { generated = "templates/witness.zeo.in" }

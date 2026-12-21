@@ -1,0 +1,3 @@
+pub fn answer() -> i32 {
+    return {{include:templates/answer.inc}} + {{env:ZEO_WITNESS_BIAS}};
+}

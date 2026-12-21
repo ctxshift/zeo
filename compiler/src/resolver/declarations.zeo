@@ -112,7 +112,14 @@ fn load_source(
         Result.Ok(value) => value,
         Result.Err(_) => return Result.Err(Error.Syntax),
     };
-    var tree = match parser.parse(view.text(), heap) {
+    return collect_source(heap, view.text(), discover, request, module, name, physical, state, pool);
+}
+
+fn collect_source(
+    heap: &HeapAllocator, input: Text, discover: Discovery, request: ModuleRequest, module: usize,
+    name: TextId, physical: Option<FileIdentity>, state: &mut Modules, pool: &mut TextPool,
+) -> Result<void, Error> {
+    var tree = match parser.parse(input, heap) {
         Result.Ok(value) => move value,
         Result.Err(_) => return Result.Err(Error.Storage),
     };
@@ -121,7 +128,7 @@ fn load_source(
         return Result.Err(Error.Syntax);
     }
     const file = vectors.len::<Source>(&(*state).files);
-    const text = try put(&mut (*state).texts, view.text());
+    const text = try put(&mut (*state).texts, input);
     try append::<Source>(
         &mut (*state).files,
         Source {
@@ -134,7 +141,7 @@ fn load_source(
         },
     );
     const proof = request.law || ends(get(&*pool, name), b"_law.zeo");
-    const collect = Collect { input: view.text(), file, discover, proof };
+    const collect = Collect { input, file, discover, proof };
     var index = tree.len() - 1;
     while index > 0 {
         const node_index = index - 1;

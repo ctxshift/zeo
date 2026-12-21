@@ -1,0 +1,263 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use source;
+use std.process;
+
+const TEMPLATE_LIMIT: usize = 1000000;
+const TEMPLATE_DIRECTIVE_LIMIT: usize = 100000;
+const TEMPLATE_DEPTH: usize = 32;
+
+struct GeneratedModule {
+    owner: usize,
+    module: TextId,
+    content: TextId,
+}
+
+fn generated_module(graph: &Packages, pool: &TextPool, owner: usize, name: Text) -> Option<TextId> {
+    for index in 0..vectors.len::<GeneratedModule>(&(*graph).generated) {
+        const entry = *vectors.get::<GeneratedModule>(&(*graph).generated, index);
+        if entry.owner == owner && same(get(pool, entry.module), name) {
+            return Option.Some(entry.content);
+        }
+    }
+    return Option.None();
+}
+
+fn generated_present(graph: &Packages, pool: &TextPool, owner: usize, name: Text) -> bool {
+    return match generated_module(graph, pool, owner, name) {
+        Option.Some(_) => true,
+        Option.None => false,
+    };
+}
+
+struct TemplateEntry {
+    name: TextId,
+    value: TextId,
+    environment: bool,
+}
+
+struct TemplateBudget { remaining: usize }
+
+fn generate_modules(
+    input: Text, fields: &vectors.Vec<Field>, owner: usize, directory: Text,
+    editable: bool, heap: &HeapAllocator, graph: &mut Packages, pool: &mut TextPool,
+) -> Result<void, Error> {
+    for index in 0..vectors.len::<Field>(fields) {
+        const header = *vectors.get::<Field>(fields, index);
+        const section = at(input, header.section);
+        if header.key.len != 0 || !core.bytes.starts_with(core.text.bytes(section), b"build-steps.") {
+            continue;
+        }
+        const name = fragment(section, length("build-steps."), length(section) - length("build-steps."));
+        if header.instance != 0 || !component(name) || separator(name, b'.') != length(name) {
+            return Result.Err(Error.BuildStep);
+        }
+        const tool = try manifest_string(input, fields, section, "tool");
+        if !same(tool, "zeo:template") {
+            return Result.Err(Error.BuildStepTool);
+        }
+        // The locked registry payload currently covers the package's source tree.
+        // A published template input outside that tree has no verified identity.
+        if !editable {
+            return Result.Err(Error.BuildStep);
+        }
+        for field_index in 0..vectors.len::<Field>(fields) {
+            const field = *vectors.get::<Field>(fields, field_index);
+            if field.key.len != 0 && same(at(input, field.section), section) {
+                const key = at(input, field.key);
+                if !same(key, "tool") && !same(key, "inputs") && !same(key, "environment") && !same(key, "outputs") {
+                    return Result.Err(Error.BuildStep);
+                }
+            }
+        }
+        try generate_template(input, fields, section, owner, directory, heap, graph, pool);
+    }
+    return Result.Ok();
+}
+
+fn generate_template(
+    input: Text, fields: &vectors.Vec<Field>, section: Text, owner: usize, directory: Text,
+    heap: &HeapAllocator, graph: &mut Packages, pool: &mut TextPool,
+) -> Result<void, Error> {
+    var data = try text_pool(heap);
+    defer release_text_pool(move data);
+    var entries = try vectors.heap::<TemplateEntry>(heap, 0).map_err(storage);
+    defer vectors.release::<TemplateEntry>(move entries);
+    const inputs = field_value(input, fields, section, 0, "inputs");
+    const environment = field_value(input, fields, section, 0, "environment");
+    try snapshot_template_inputs(inputs, false, directory, heap, &mut entries, &mut data);
+    try snapshot_template_inputs(environment, true, directory, heap, &mut entries, &mut data);
+    var generated = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move generated);
+    var location = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move location);
+    const outputs = field_value(input, fields, section, 0, "outputs");
+    var cursor = Toml { input: outputs, offset: 0 };
+    try cursor.require(b'{');
+    var count: usize = 0;
+    var budget = TemplateBudget { remaining: TEMPLATE_DIRECTIVE_LIMIT };
+    cursor.spaces();
+    while !cursor.eat(b'}') {
+        const assignment = try cursor.assignment(0);
+        const name = at(outputs, assignment.key);
+        if !module_path(name) || generated_present(&*graph, &*pool, owner, name) {
+            return Result.Err(Error.BuildStep);
+        }
+        const path = try module_directory(&*graph, &*pool, owner, name, &mut location);
+        if is_directory(path) {
+            return Result.Err(Error.BuildStep);
+        }
+        const template = try template_lookup(&entries, &data, try string_value(at(outputs, assignment.value)), false);
+        strings.clear(&mut generated);
+        try render_template(template, &entries, &data, 0, &mut budget, &mut generated);
+        const module = try put(pool, name);
+        const content = try put(pool, try strings.view(&generated).map_err(text_error));
+        try append::<GeneratedModule>(&mut (*graph).generated, GeneratedModule { owner, module, content });
+        count += 1;
+        cursor.spaces();
+        if !cursor.eat(b',') {
+            try cursor.require(b'}');
+            break;
+        }
+        cursor.spaces();
+    }
+    if count == 0 {
+        return Result.Err(Error.BuildStep);
+    }
+    return Result.Ok();
+}
+
+fn snapshot_template_inputs(
+    array: Text, environment: bool, directory: Text, heap: &HeapAllocator,
+    entries: &mut vectors.Vec<TemplateEntry>, data: &mut TextPool,
+) -> Result<void, Error> {
+    if length(array) == 0 {
+        return Result.Ok();
+    }
+    var cursor = Toml { input: array, offset: 0 };
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    var buffer = try core.mem.allocate_heap(heap, ENTRY_CAPACITY, 0).map_err(storage);
+    defer core.mem.release(move buffer);
+    try cursor.require(b'[');
+    cursor.lines();
+    while !cursor.eat(b']') {
+        const field = try cursor.value(0);
+        const name = try string_value(at(array, field));
+        const key = try put(data, name);
+        const value = if environment {
+            try snapshot_template_environment(name, &mut buffer, &mut *data)
+        } else {
+            try snapshot_template_file(heap, directory, name, &mut scratch, &mut *data)
+        };
+        try append::<TemplateEntry>(entries, TemplateEntry { name: key, value, environment });
+        cursor.lines();
+        if !cursor.eat(b',') {
+            try cursor.require(b']');
+            break;
+        }
+        cursor.lines();
+    }
+    return Result.Ok();
+}
+
+fn snapshot_template_environment(name: Text, buffer: &mut Buffer, data: &mut TextPool) -> Result<TextId, Error> {
+    match process.environment(name, buffer) {
+        Result.Ok(found) => match found {
+            Option.Some(value) => return put(data, value),
+            Option.None => {},
+        },
+        Result.Err(_) => {},
+    }
+    return Result.Err(Error.BuildStep);
+}
+
+fn snapshot_template_file(heap: &HeapAllocator, directory: Text, name: Text, scratch: &mut strings.StringBuilder, data: &mut TextPool) -> Result<TextId, Error> {
+    if !relative_source_root(name) || separator(name, b'\\') != length(name) {
+        return Result.Err(Error.BuildStep);
+    }
+    const bytes = core.text.bytes(name);
+    for index in 1..length(name) + 1 {
+        if index == length(name) || bytes[index] == b'/' {
+            const prefix = fragment(name, 0, index);
+            const path = try build_text::<comptime 3>(&mut *scratch, [directory, "/", prefix]);
+            if !regular_payload_entry(path) {
+                return Result.Err(Error.BuildStep);
+            }
+        }
+    }
+    const path = try build_text::<comptime 3>(scratch, [directory, "/", name]);
+    const buffer = try source.load(path, heap).map_err(template_source_error);
+    defer source.release(move buffer);
+    const view = try source.view(&buffer, source.SourceId.new(path)).map_err(template_source_error);
+    if length(view.text()) > TEMPLATE_LIMIT {
+        return Result.Err(Error.BuildStep);
+    }
+    return put(data, view.text());
+}
+
+fn template_source_error(_: source.LoadError) -> Error {
+    return Error.BuildStep;
+}
+
+fn template_lookup<'a>(entries: &vectors.Vec<TemplateEntry>, data: &'a TextPool, name: Text, environment: bool) -> Result<Text<'a>, Error> {
+    for index in 0..vectors.len::<TemplateEntry>(entries) {
+        const entry = *vectors.get::<TemplateEntry>(entries, index);
+        if entry.environment == environment && same(get(data, entry.name), name) {
+            return Result.Ok(get(data, entry.value));
+        }
+    }
+    return Result.Err(Error.BuildStep);
+}
+
+fn render_template(
+    template: Text, entries: &vectors.Vec<TemplateEntry>, data: &TextPool,
+    depth: usize, budget: &mut TemplateBudget, output: &mut strings.StringBuilder,
+) -> Result<void, Error> {
+    if depth >= TEMPLATE_DEPTH {
+        return Result.Err(Error.BuildStep);
+    }
+    var cursor: usize = 0;
+    while true {
+        const rest = fragment(template, cursor, length(template) - cursor);
+        const start = match core.bytes.find(core.text.bytes(rest), b"{{") {
+            Option.Some(index) => index,
+            Option.None => return append_template(output, rest),
+        };
+        try append_template(&mut *output, fragment(rest, 0, start));
+        const directive = fragment(rest, start + 2, length(rest) - start - 2);
+        const end = match core.bytes.find(core.text.bytes(directive), b"}}") {
+            Option.Some(index) => index,
+            Option.None => return Result.Err(Error.BuildStep),
+        };
+        if (*budget).remaining == 0 {
+            return Result.Err(Error.BuildStep);
+        }
+        (*budget).remaining = (*budget).remaining - 1;
+        const head = fragment(directive, 0, end);
+        const colon = separator(head, b':');
+        if colon == length(head) {
+            return Result.Err(Error.BuildStep);
+        }
+        const operation = fragment(head, 0, colon);
+        const name = fragment(head, colon + 1, length(head) - colon - 1);
+        if same(operation, "include") {
+            const value = try template_lookup(entries, data, name, false);
+            try render_template(value, entries, data, depth + 1, &mut *budget, &mut *output);
+        } else if same(operation, "env") {
+            try append_template(&mut *output, try template_lookup(entries, data, name, true));
+        } else {
+            return Result.Err(Error.BuildStep);
+        }
+        cursor += start + end + 4;
+    }
+    return Result.Ok();
+}
+
+fn append_template(output: &mut strings.StringBuilder, text: Text) -> Result<void, Error> {
+    if length(text) > TEMPLATE_LIMIT - strings.len(&*output) {
+        return Result.Err(Error.BuildStep);
+    }
+    return strings.append(output, text).map_err(storage);
+}

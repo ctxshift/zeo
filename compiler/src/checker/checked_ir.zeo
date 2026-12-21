@@ -187,7 +187,8 @@ fn lower_function(
     const name = name_node(s, tree, declaration);
     const prefix = fragment(s, tree.node(declaration).span.start, tree.node(name).span.start);
     const foreign = foreign_function(s, tree, declaration);
-    if !checked_supported_type(&*state, returns) || (!foreign && !plain_checked_function(prefix)) || child_kind(s, tree, declaration, parser.Kind.Requires) != declaration || child_kind(s, tree, declaration, parser.Kind.Ensures) != declaration {
+    const test = node_kind(s, tree, declaration) == parser.Kind.Test;
+    if !checked_supported_type(&*state, returns) || (!foreign && !test && !plain_checked_function(prefix)) || child_kind(s, tree, declaration, parser.Kind.Requires) != declaration || child_kind(s, tree, declaration, parser.Kind.Ensures) != declaration {
         return Result.Err(at_node(s, tree, declaration, ProblemKind.LoweringUnsupported));
     }
     const params = child_kind(s, tree, declaration, parser.Kind.Parameters);
@@ -865,6 +866,9 @@ fn lower_package_instance(
     }
     (*state).lower = true;
     (*state).lowering_arguments = args;
+    if node_kind(s, tree, node) == parser.Kind.Test {
+        return check_named_test(s, tree, node, state);
+    }
     if container != node {
         return method_member(s, tree, container, node, FunctionPhase.Complete, state);
     }

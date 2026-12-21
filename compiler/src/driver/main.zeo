@@ -8,7 +8,7 @@ use source;
 use std.console;
 use std.process;
 
-const HELP: Text = "Zeo compiler development driver\nusage: zeo-dev source FILE.zeo [--diagnostic-format=json]\n       zeo-dev lex FILE.zeo [--diagnostic-format=json]\n       zeo-dev parse FILE.zeo [--diagnostic-format=json]\n       zeo-dev resolve package.toml [--target NAME] [--mode build|test|law] [--locked] [--package-cache DIR] [--diagnostic-format=json]\n       zeo-dev diagnostic FILE.zeo START END [--diagnostic-format=json]\n       zeo-dev checked FILE.zeo|package.toml [options]\n       zeo-dev emit-c FILE.zeo|package.toml OUTPUT_DIR [--runtime-checks on|off] [--profile debug|iteration|shipping] [--float-mode strict|fast] [package options]\n       zeo-dev check FILE.zeo [COMPTIME_OPTIONS] [--diagnostic-format=json]\n       zeo-dev types FILE.zeo [--partial|--folds] [COMPTIME_OPTIONS] [--diagnostic-format=json]\n       zeo-dev check package.toml [--target NAME] [--locked] [--package-cache DIR] [--diagnostic-format=json]\n       zeo-dev types package.toml --partial [--target NAME] [--locked] [--package-cache DIR]\nSTART and END are zero-based UTF-8 byte offsets in a half-open span.\n";
+const HELP: Text = "Zeo compiler development driver\nusage: zeo-dev source FILE.zeo [--diagnostic-format=json]\n       zeo-dev lex FILE.zeo [--diagnostic-format=json]\n       zeo-dev parse FILE.zeo [--diagnostic-format=json]\n       zeo-dev resolve package.toml [--target NAME] [--mode build|test|law] [--locked] [--package-cache DIR] [--diagnostic-format=json]\n       zeo-dev diagnostic FILE.zeo START END [--diagnostic-format=json]\n       zeo-dev checked FILE.zeo|package.toml [options]\n       zeo-dev emit-c FILE.zeo|package.toml OUTPUT_DIR [--runtime-checks on|off] [--profile debug|iteration|shipping] [--float-mode strict|fast] [package options]\n       zeo-dev check FILE.zeo [COMPTIME_OPTIONS] [--diagnostic-format=json]\n       zeo-dev types FILE.zeo [--partial|--folds] [COMPTIME_OPTIONS] [--diagnostic-format=json]\n       zeo-dev check package.toml [--target NAME] [--locked] [--package-cache DIR] [--diagnostic-format=json]\n       zeo-dev types package.toml --partial [--target NAME] [--locked] [--package-cache DIR]\n       zeo-dev build [FILE.zeo|package.toml] [-o EXE] [--target NAME] [--locked]\n       zeo-dev run [FILE.zeo|package.toml] [build options] [-- ARGS...]\n       zeo-dev test [FILE.zeo|package.toml] [build options]\nBuild options include --runtime-root DIR, --profile debug|iteration|shipping, --runtime-checks on|off, --float-mode strict|fast, --package-cache DIR, --linker system, --no-cache and --explain.\nSTART and END are zero-based UTF-8 byte offsets in a half-open span.\n";
 
 // Bound UTF-8 arguments read through the pinned Std process adapter.
 const ARGUMENT_CAPACITY: usize = 4096;
@@ -24,7 +24,7 @@ derive(Eq) enum Stage {
     EmitC,
 }
 
-enum Exit { Success, Failure }
+enum Exit { Success, Failure, Child(i32) }
 
 enum ArgumentError {
     Missing,
@@ -36,7 +36,8 @@ impl Exit {
     fn status(self: Self) -> i32 {
         return match self {
             Exit.Success => 0,
-            Exit.Failure => 1
+            Exit.Failure => 1,
+            Exit.Child(code) => code
         };
     }
 }
@@ -96,6 +97,26 @@ fn equals(left: Text, right: Text) -> bool {
     return core.text.compare(left, right) == 0;
 }
 
+fn has_run_arguments(argc: usize, scratch: &mut Buffer) -> bool {
+    const command = match argument(1, &mut *scratch) {
+        Result.Ok(value) => equals(value, "run"),
+        Result.Err(_) => false,
+    };
+    if command {
+        for index in 2..argc {
+            match argument(index, &mut *scratch) {
+                Result.Ok(value) => {
+                    if equals(value, "--") {
+                        return true;
+                    }
+                },
+                Result.Err(_) => return false,
+            }
+        }
+    }
+    return false;
+}
+
 fn run(heap: &HeapAllocator, count: usize) -> Exit {
     var scratch = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
         Result.Ok(storage) => move storage,
@@ -104,7 +125,7 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
     defer core.mem.release(move scratch);
     var format = diagnostic.Format.Human;
     var argc = count;
-    if argc > 1 {
+    if argc > 1 && !has_run_arguments(argc, &mut scratch) {
         const last = match argument(argc - 1, &mut scratch) {
             Result.Ok(value) => value,
             Result.Err(problem) => return error(heap, argument_message(problem), format),
@@ -132,6 +153,16 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
     }
     if equals(command, "resolve") {
         return package_command(heap, argc, format, PackageCommand.Resolve, 3, Option.None());
+    }
+    if equals(command, "build") || equals(command, "run") || equals(command, "test") {
+        const mode = if equals(command, "build") {
+            BuildMode.Build
+        } else if equals(command, "run") {
+            BuildMode.Run
+        } else {
+            BuildMode.Test
+        };
+        return native_command(heap, argc, format, mode);
     }
     const stage = if equals(command, "source") {
         Stage.Source
