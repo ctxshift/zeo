@@ -1461,13 +1461,39 @@ fn function_with(
             }
             return Result.Ok();
         }
-        const result = try checked;
+        const result = match checked {
+            Result.Ok(ty) => ty,
+            Result.Err(issue) => {
+                const repeat_limit = if issue.kind == ProblemKind.Mismatch {
+                    flow_repetition_limit(tree, body, facts, issue.span, &*state)
+                } else {
+                    END
+                };
+                if repeat_limit != END || issue.kind == ProblemKind.InvalidPlace || issue.kind == ProblemKind.FlowCompoundLifetime || issue.kind == ProblemKind.FlowUndeclaredLocal {
+                    const limit = if repeat_limit != END {
+                        repeat_limit
+                    } else {
+                        issue.span.start
+                    };
+                    match check_flow(s, tree, node, body, returns, facts, limit, state) {
+                        Result.Err(earlier) => {
+                            if !unsupported(earlier.kind) && earlier.span.start < limit {
+                                return Result.Err(earlier);
+                            }
+                        },
+                        Result.Ok => {
+                        },
+                    };
+                }
+                return Result.Err(issue);
+            },
+        };
         if result == VOID && returns != VOID {
             var issue = at_node(s, tree, name_node(s, tree, node), ProblemKind.MissingReturn);
             issue.expected = returns;
             return Result.Err(issue);
         }
-        try check_flow(s, tree, node, body, returns, facts, state);
+        try check_flow(s, tree, node, body, returns, facts, END, state);
         if (*state).lower {
             capture_lowering(s, tree, node, body, facts, rows, returns, state);
         }
@@ -1487,8 +1513,11 @@ fn function_signature(
     const check = begin_slice_check(state);
     defer end_slice_check(state, check);
     const params = child_kind(s, tree, node, parser.Kind.Parameters);
+    try flow_validate_outlives(s, tree, node);
     const types = try parameter_types(s, tree, node, params, phase, state);
-    const returns = try resolve_annotation(s, tree, node, annotation(s, tree, node), state);
+    const written_return = annotation(s, tree, node);
+    const returns = try resolve_annotation(s, tree, node, written_return, state);
+    try flow_validate_annotation(s, tree, node, written_return, ProblemKind.FlowUndeclaredReturn, state);
     if phase != FunctionPhase.Signature {
         const ordered = try reverse_type_list(s, tree, params, types, state);
         try bind_parameters(s, tree, node, params, ordered, state);
@@ -1510,6 +1539,7 @@ fn parameter_types(
     while param != params {
         const source = annotation(s, tree, param);
         const ty = try resolve_annotation(s, tree, node, source, state);
+        try flow_validate_annotation(s, tree, node, source, ProblemKind.FlowUndeclaredParameter, state);
         if ty == VOID {
             return Result.Err(at_node(s, tree, source, ProblemKind.VoidParameter));
         }

@@ -66,7 +66,7 @@ fn check_named_test(s: Text, tree: &parser.Tree, node: usize, state: &mut State)
         InferenceMode.Ordinary,
         state,
     );
-    try check_flow(s, tree, node, body, returns, facts, state);
+    try check_flow(s, tree, node, body, returns, facts, END, state);
     if (*state).lower {
         capture_lowering(s, tree, node, body, facts, rows, returns, state);
     }

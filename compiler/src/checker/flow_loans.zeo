@@ -13,6 +13,7 @@ fn flow_active(
     state: &State,
 ) -> bool {
     const start = tree.node(site).span.start;
+    const reuse = flow_reusing_loop(s, tree, site, cell.scope, cx);
     const count = vectors.len::<Row>(&(*state).flow_facts);
     for index in(*flow).floor..count {
         const fact = flow_entry_fact(&(*state).flow_facts, index);
@@ -21,21 +22,183 @@ fn flow_active(
         }
         const at = tree.node(fact.node).span.start;
         const later = at >= start && at < cx.live_end && !flow_alternative_arm(s, tree, site, fact.node, (*flow).owner);
-        const next_iteration = cx.outer_loop != NO_NODE && !flow_within(tree, cell.scope, cx.outer_loop) && flow_within(tree, fact.node, cx.outer_loop);
-        if cx.cleanup == NO_NODE && (later || next_iteration) {
+        const next_iteration = reuse != NO_NODE && flow_within(tree, fact.node, reuse);
+        if next_iteration || (cx.cleanup == NO_NODE && later) {
             return true;
         }
-        if cx.cleanup != NO_NODE && flow_within(tree, fact.node, cx.cleanup) && at >= start {
-            return true;
+        if cx.cleanup != NO_NODE {
+            if flow_within(tree, fact.node, cx.cleanup) && later {
+                return true;
+            }
+            if cx.cleanup_scope != NO_NODE && at >= tree.node(cx.cleanup_scope).span.end && at < cx.live_end && !flow_alternative_arm(s, tree, site, fact.node, (*flow).owner) {
+                return true;
+            }
         }
         for item in 0..vectors.len::<Row>(&(*flow).deferred) {
             const deferred = flow_entry_deferred(&(*flow).deferred, item);
-            if (cx.cleanup == NO_NODE || deferred.node < cx.cleanup) && flow_within(tree, fact.node, deferred.node) {
+            const inactive = cx.cleanup_scope != NO_NODE && flow_within(tree, deferred.scope, cx.cleanup_scope) && deferred.error_only && !cx.cleanup_error;
+            if !inactive && (cx.cleanup == NO_NODE || deferred.node < cx.cleanup) && flow_within(tree, fact.node, deferred.node) {
                 return true;
             }
         }
     }
     return false;
+}
+
+struct LoopContinuation {
+    falls_through: bool,
+    continues: bool,
+    breaks: bool,
+}
+
+fn loop_fallthrough() -> LoopContinuation {
+    return LoopContinuation { falls_through: true, continues: false, breaks: false };
+}
+
+fn loop_sequence(before: LoopContinuation, after: LoopContinuation) -> LoopContinuation {
+    return LoopContinuation {
+        falls_through: before.falls_through && after.falls_through,
+        continues: before.continues || (before.falls_through && after.continues),
+        breaks: before.breaks || (before.falls_through && after.breaks),
+    };
+}
+
+fn loop_block_suffix(
+    s: Text,
+    tree: &parser.Tree,
+    block_node: usize,
+    first: usize,
+) -> LoopContinuation {
+    var result = loop_fallthrough();
+    var item = first;
+    while item != block_node && result.falls_through {
+        var step = loop_statement(s, tree, item);
+        const kind = node_kind(s, tree, item);
+        // Standalone child scopes retain the enclosing continuation.
+        if kind == parser.Kind.Block || kind == parser.Kind.Unsafe {
+            step.falls_through = true;
+        }
+        result = loop_sequence(result, step);
+        item = next_child(s, tree, block_node, item);
+    }
+    return result;
+}
+
+fn loop_statement(s: Text, tree: &parser.Tree, node: usize) -> LoopContinuation {
+    const kind = node_kind(s, tree, node);
+    if kind == parser.Kind.Break {
+        return LoopContinuation { falls_through: false, continues: false, breaks: true };
+    }
+    if kind == parser.Kind.Continue {
+        return LoopContinuation { falls_through: false, continues: true, breaks: false };
+    }
+    const first = first_child(s, tree, node);
+    if kind == parser.Kind.Block {
+        return loop_block_suffix(s, tree, node, first);
+    }
+    if kind == parser.Kind.Unsafe {
+        return loop_statement(s, tree, first);
+    }
+    if kind == parser.Kind.If {
+        const condition = loop_statement(s, tree, first);
+        const yes = next_child(s, tree, node, first);
+        const no = next_child(s, tree, node, yes);
+        const left = loop_statement(s, tree, yes);
+        const right = if no == node {
+            loop_fallthrough()
+        } else {
+            loop_statement(s, tree, no)
+        };
+        return loop_sequence(
+            condition,
+            LoopContinuation {
+                // The seed keeps the incoming liveness at a runtime conditional.
+                falls_through: !tree.node(node).compile_time || left.falls_through || right.falls_through,
+                continues: left.continues || right.continues,
+                breaks: left.breaks || right.breaks,
+            },
+        );
+    }
+    // A control transfer inside an expression can precede its outer
+    // operation. Keep such back edges when the expression is opaque here.
+    var result = loop_fallthrough();
+    result.falls_through = kind != parser.Kind.Return && kind != parser.Kind.TailReturn;
+    var child = if kind == parser.Kind.For || kind == parser.Kind.While {
+        loop_skip_body(s, tree, node, &mut result)
+    } else {
+        node
+    };
+    const start = tree.node(node).first;
+    while child > start {
+        child -= 1;
+        const inner = node_kind(s, tree, child);
+        if inner == parser.Kind.For || inner == parser.Kind.While {
+            child = loop_skip_body(s, tree, child, &mut result);
+        } else {
+            result.continues = result.continues || inner == parser.Kind.Continue;
+            result.breaks = result.breaks || inner == parser.Kind.Break;
+        }
+    }
+    return result;
+}
+
+// A nested loop owns its body transfers. Its header still executes in
+// the surrounding loop, and labelled transfers may target outer loops.
+fn loop_skip_body(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    result: &mut LoopContinuation,
+) -> usize {
+    const body = node - 1;
+    const start = tree.node(body).first;
+    for child in start..body {
+        const kind = node_kind(s, tree, child);
+        if (kind == parser.Kind.Break || kind == parser.Kind.Continue) && first_child(s, tree, child) != child {
+            (*result).continues = (*result).continues || kind == parser.Kind.Continue;
+            (*result).breaks = (*result).breaks || kind == parser.Kind.Break;
+        }
+    }
+    return start;
+}
+
+// Use the outermost enclosing loop reachable again with the same binding.
+fn flow_reusing_loop(
+    s: Text,
+    tree: &parser.Tree,
+    site: usize,
+    scope: usize,
+    cx: FlowContext,
+) -> usize {
+    if cx.outer_loop == NO_NODE || site >= cx.outer_loop {
+        return NO_NODE;
+    }
+    var reuse = NO_NODE;
+    var tail = loop_fallthrough();
+    var child = site;
+    for parent in site + 1..cx.outer_loop + 1 {
+        if !flow_within(tree, site, parent) {
+            continue;
+        }
+        const kind = node_kind(s, tree, parent);
+        if kind == parser.Kind.Block && tail.falls_through {
+            tail = loop_sequence(tail, loop_block_suffix(s, tree, parent, next_child(s, tree, parent, child)));
+        } else if kind == parser.Kind.For || kind == parser.Kind.While {
+            // A cleanup scheduled by this loop is checked with its loop's
+            // live bindings. A loop inside the cleanup has its own exits.
+            const scheduled_inside = cx.cleanup != NO_NODE && flow_within(tree, cx.cleanup, parent);
+            const back_edge = tail.falls_through || tail.continues || scheduled_inside;
+            if back_edge && !flow_within(tree, scope, parent) {
+                reuse = parent;
+            }
+            if !back_edge && !tail.breaks {
+                break;
+            }
+            tail = loop_fallthrough();
+        }
+        child = parent;
+    }
+    return reuse;
 }
 
 fn flow_alternative_arm(s: Text, tree: &parser.Tree, site: usize, read: usize, owner: usize) -> bool {
@@ -44,7 +207,16 @@ fn flow_alternative_arm(s: Text, tree: &parser.Tree, site: usize, read: usize, o
         if tree.node(parent).first > child {
             continue;
         }
-        if node_kind(s, tree, parent) == parser.Kind.Match && node_kind(s, tree, child) == parser.Kind.Arm && flow_within(tree, site, child - 1) && flow_within(tree, read, parent) && !flow_within(tree, read, child) {
+        const kind = node_kind(s, tree, parent);
+        if kind == parser.Kind.If {
+            const condition = first_child(s, tree, parent);
+            const yes = next_child(s, tree, parent, condition);
+            const no = next_child(s, tree, parent, yes);
+            if no != parent && ((child == yes && flow_within(tree, read, no)) || (child == no && flow_within(tree, read, yes))) {
+                return true;
+            }
+        }
+        if kind == parser.Kind.Match && node_kind(s, tree, child) == parser.Kind.Arm && flow_within(tree, site, child - 1) && flow_within(tree, read, parent) && !flow_within(tree, read, child) {
             const subject = first_child(s, tree, parent);
             if !flow_within(tree, read, subject) {
                 return true;
@@ -332,7 +504,16 @@ fn flow_field_mask(s: Text, tree: &parser.Tree, ty: usize, selector: usize, stat
     if selector == NO_NODE {
         return 0;
     }
+    const path = node_text(s, tree, selector);
+    const name = fragment(path, 0, path_dot(path));
     const owner = match state.shape(ty) {
+        Shape.Tuple(_) => {
+            const index = flow_member_index(s, tree, ty, name, state);
+            if index < 128 {
+                return core.num.assert_exact(u128, 1) << core.num.assert_exact(u32, index);
+            }
+            return 0;
+        },
         Shape.Nominal(id, _) => id,
         _ => return 0,
     };
@@ -340,7 +521,7 @@ fn flow_field_mask(s: Text, tree: &parser.Tree, ty: usize, selector: usize, stat
         return 0;
     }
     const fields = child_kind(s, tree, owner, parser.Kind.Fields);
-    const selected = select_field(s, tree, fields, node_text(s, tree, selector));
+    const selected = select_field(s, tree, fields, name);
     var field = first_child(s, tree, fields);
     var index: u32 = 0;
     while field != fields && index < 128 {
@@ -360,6 +541,7 @@ fn flow_owner_fields(
     state: &mut State,
 ) -> Result<u128, Problem> {
     const nominal = match state.shape(ty) {
+        Shape.Tuple(items) => return flow_tuple_owner_fields(s, tree, items, state),
         Shape.Nominal(owner, args) => (owner, args),
         _ => return Result.Ok(0),
     };
@@ -384,6 +566,34 @@ fn flow_owner_fields(
     return Result.Ok(mask);
 }
 
+fn flow_tuple_owner_fields(
+    s: Text,
+    tree: &parser.Tree,
+    items: usize,
+    state: &mut State,
+) -> Result<u128, Problem> {
+    var rest = items;
+    var index: u32 = 0;
+    var mask: u128 = 0;
+    while rest != END && index < 128 {
+        match state.shape(rest) {
+            Shape.Pair(field, next) => {
+                if try derive_payload_owns(s, tree, tree.len() - 1, field, state) {
+                    mask = mask | (core.num.assert_exact(u128, 1) << index);
+                }
+                rest = next;
+                index += 1;
+            },
+            _ => return Result.Ok(0),
+        }
+    }
+    return Result.Ok(if rest == END {
+        mask
+    } else {
+        0
+    });
+}
+
 fn flow_place_issue(
     s: Text,
     tree: &parser.Tree,
@@ -393,6 +603,9 @@ fn flow_place_issue(
 ) -> Problem {
     if node_kind(s, tree, place) == parser.Kind.Member {
         return at_node(s, tree, place, kind);
+    }
+    if (kind == ProblemKind.FlowUninitialized || kind == ProblemKind.FlowMoved) && node_kind(s, tree, place) == parser.Kind.Index {
+        return at_anchor(s, tree, place, kind);
     }
     return flow_token(s, tree, site, kind);
 }
@@ -440,7 +653,8 @@ fn flow_place(
     const root = place_root(s, tree, place);
     const kind = node_kind(s, tree, root);
     const info = flow_info(&*state, (*flow).floor, root, FlowFactKind.Typed);
-    if kind == parser.Kind.Call && node_kind(s, tree, place) == parser.Kind.Index && state.shape(info.ty) == Shape.SliceMut && ungroup(s, tree, first_child(s, tree, place)) == root {
+    const slice = state.shape(info.ty);
+    if temporary_slice_index(s, tree, place, root, slice) {
         const holder = try flow_expression(s, tree, root, FlowUse.Value, cx, version, flow, state);
         if holder.stop != FlowStop.None {
             return Result.Ok(holder);
@@ -460,7 +674,11 @@ fn flow_place(
             NO_NODE,
             holder.loan,
             holder.loan,
-            use_as,
+            if use_as == FlowUse.Move {
+                FlowUse.Read
+            } else {
+                use_as
+            },
             cx,
             index.version,
             flow,
@@ -471,7 +689,7 @@ fn flow_place(
     const type_info = flow_info(&*state, (*flow).floor, place, FlowFactKind.Typed);
     const ty = type_info.ty;
     const owns = try derive_payload_owns(s, tree, tree.len() - 1, ty, state);
-    const noncopy = owns || requires_transfer(s, tree, &*state, ty);
+    const noncopy = owns || ((use_as == FlowUse.Move || use_as == FlowUse.Value) && try flow_property(s, tree, ty, FlowProperty.Transfer, 0, state));
     var path = FlowPath {
         root: FlowRoot.Static,
         field: NO_NODE,
@@ -566,7 +784,7 @@ fn flow_place(
                 return Result.Err(flow_token(s, tree, site, ProblemKind.Unsupported));
             }
             return Result.Err(related(
-                flow_token(s, tree, site, ProblemKind.FlowUninitialized),
+                flow_place_issue(s, tree, place, site, ProblemKind.FlowUninitialized),
                 tree,
                 info.binding,
                 RelatedLabel.Storage,
@@ -581,7 +799,7 @@ fn flow_place(
             ));
         }
     }
-    const slice_borrow = state.shape(info.ty) == Shape.SliceMut && (use_as == FlowUse.Exclusive || use_as == FlowUse.Shared);
+    const slice_borrow = (slice == Shape.SliceMut || (slice == Shape.Slice && place != root)) && (use_as == FlowUse.Exclusive || use_as == FlowUse.Shared);
     if slice_borrow || (place != root && (flow_exclusive(&*state, info.ty) || place_reference(&*state, info.ty) == PlaceReference.Shared)) {
         if noncopy && use_as == FlowUse.Move {
             return Result.Err(flow_token(s, tree, site, ProblemKind.FlowBorrowMove));
@@ -672,8 +890,11 @@ fn flow_place(
                 &*state,
             );
         }
-        if place != root && (mask == 0 || node_kind(s, tree, place) != parser.Kind.Member || ungroup(s, tree, first_child(s, tree, place)) != root) {
-            return Result.Err(flow_token(s, tree, site, ProblemKind.Unsupported));
+        if place != root {
+            const selector = node_text(s, tree, place - 1);
+            if mask == 0 || node_kind(s, tree, place) != parser.Kind.Member || ungroup(s, tree, first_child(s, tree, place)) != root || path_dot(selector) != length(selector) {
+                return Result.Err(flow_token(s, tree, site, ProblemKind.Unsupported));
+            }
         }
         if cx.cleanup == NO_NODE && owns {
             const reserved = flow_reservation(s, tree, path, &*flow, &*state);

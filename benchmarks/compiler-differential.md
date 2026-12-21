@@ -372,17 +372,17 @@ across imported modules.
 
 ### Remaining checker and lowering cases outside the compiler closure
 
-The [index residuals](fixtures/type-check/index-residuals/) are standalone
-reproductions outside the passing differential. Compare the pinned seed's
-`check FILE --diagnostic-format=json` with the development compiler's
-`check` and `types FILE --partial --diagnostic-format=json`. Ranges use
-zero-based byte offsets with exclusive ends.
+The [index fixtures](fixtures/type-check/index-residuals/) are standalone
+reproductions. The ownership differential runs `transfer-order.zeo` and
+`temporary-place.zeo` against the pinned seed, strict `check`, and
+`types --partial`. The first reports E0302 at bytes 27–28 for the missing
+transfer of `x`, with its declaration at bytes 5–6 as a related range. The
+second reports E0302 at bytes 40–41 for the index of a temporary projection.
+Ranges use zero-based byte offsets with exclusive ends.
 
-| File | Pinned seed | Development compiler |
-| --- | --- | --- |
-| `transfer-order.zeo` | E0302 at 27?28 for the missing transfer of `x`, with a related declaration | Checking the invalid index move first reports E0302 at 43?44. This lost the earlier diagnostic after the index inference change. |
-| `temporary-place.zeo` | E0302 at 40?41 for moving from a temporary projection | E0301 at 32?43 for the index type. The earlier checker reported E0302 at 37?38. |
-| `returning-arm.zeo` | Accepts the return inside the match | E0302 at 61?62 for the enclosing addition, as before the index changes. |
+In `returning-arm.zeo`, the seed accepts a return inside a match used in an
+arithmetic index. The development checker reports E0302 at bytes 61–62 for
+the enclosing addition. The fixture remains outside the passing differential.
 
 The slice diagnostic fixtures compare strict checking and the partial inventory
 with the pinned seed. They include nested template layouts, interface and
@@ -516,6 +516,156 @@ paths. Adjacent controls check that aliases and calls through mutable loop
 feedback still defer. Back-edge controls compare lifetime diagnostics for
 early reads, including uses through aliases, calls, and `try`. Positive controls
 exercise compatible origins, reassignment before the read, and break-only exits.
+
+The [ownership controls](fixtures/type-check/ownership-controls.json) also
+cover zero, single and repeated resource elements, the common-lifetime rule
+for written compound types, an error mapper that swaps borrowed fields,
+propagation through `try`, and a shared borrow of a byte-slice element. Cleanup
+controls keep a later outer read live during an inner `defer`, including when
+the cleanup transfers ownership. They exercise a conflicting `errdefer` on
+the error exit and the corresponding successful exit. Diagnostic controls
+compare full field and index ranges, undeclared lifetime names and loop
+control inside a top-level `while` condition.
+
+Cleanup outcome checking uses the resolved `Option` or `Result`
+constructor. A returned field or ordinary call can produce either outcome.
+Cleanup liveness includes reads following the enclosing conditional and
+excludes reads confined to its sibling arm. Repetition checks diagnose the
+operand's transfer and storage errors before rejecting duplication of an
+owner or a nested exclusive view. The controls also cover a byte index
+projected from a temporary `SliceMut` call, a byte literal, an invalid
+temporary preceded by a missing transfer in a nested block, lifetimes
+declared by an enclosing `impl`, and elided `Buffer` lifetimes.
+
+Nested-loop controls keep a loan live across iterations of any enclosing
+loop that reuses its binding. The same checks apply to conflicting reads,
+compound writes, reborrows, and deferred writes. A loan recreated inside
+the loop and disjoint conditional arms without a shared back edge retain
+their passing controls. The repetition witnesses also cover unreachable
+repetition, type disagreements after a repeated value, and explicit
+transfers of tuples containing exclusive views. The checker preserves
+earlier transfer diagnostics before invalid index places in conditional
+and loop bodies and before later local lifetime errors. A byte index moved
+from a temporary shared slice and builtin-named lifetime cases with generic
+type parameters are covered separately.
+
+Loops that run inside a cleanup participate in the same reuse check.
+A direct unconditional break or return ends that loop path. A runtime
+conditional preserves the incoming continuation even when both arms exit,
+as in the pinned seed. An unlabelled transfer in the body of a nested loop
+belongs to that loop. Transfers in loop headers and labelled transfers
+remain visible when checking the enclosing loop. Tuple controls transfer resource
+owners one field at a time, preserve reads through an untouched sibling,
+and reject reads through the moved field. Signature controls distinguish
+generic parameters named like builtin memory types from visible structs
+and enums with the same names. Diagnostic replay also enters initializers
+and deferred blocks, and checks grouped repetitions before reporting a
+type disagreement. In unfinished array, tuple, repetition, and binary
+expressions, it replays the typed operands in evaluation order and enters
+the checked prefix of the operand containing the error.
+
+### Remaining ownership limits outside the compiler closure
+
+These cases remain outside the parity claim. The pinned seed and both
+development modes can be replayed using the commands above. Append
+`fn main()->i32{return 0;}` to standalone examples.
+
+| Reproduction | Pinned seed | Development compiler |
+| --- | --- | --- |
+| `resource struct R(i32); fn f(r:R,b:bool)->R{if b{return move r;}else{return move r;}return move r;}` | E0302 for the unreachable use of the moved value | Both modes accept the move after the terminating conditional |
+| `fn f(b:bool)->void{var x:i32;if b{x=1;}x+=1;}` | Accepts. An ordinary read after the compound assignment produces E0302 at that read | E0302 at the compound assignment. The checker requires definite initialization before the implicit read |
+| `fn f()->i32{var x=0;var a=&x;x=1;a=&x;return *a;}` | Accepts. Rebinding to another local also accepts | Both modes report a live borrow at the write |
+| `fn f(b:bool,c:bool)->i32{var x=0;const r=&x;if b{x=1;if c{return 2;}else{return 1;}}return *r;}` | E0302 at the write | Both modes accept the terminating arm. A fallthrough arm still reports the conflict |
+| `fn f()->i32{var buf=[0,1];const a=&mut buf[0];const b=&mut buf[1];return *a+*b;}` | Accepts the two disjoint constant indices | Both modes report a live borrow at the second access |
+| `fn f(b:bool)->i32{var x=0;var y=1;var next=&x;while b{_=*next;next=&y;}return *next;}` | Accepts the loop feedback in this example | Strict EDEV and a deferred function in the partial inventory. An immutable alias of `next` in the loop body has the same deferral |
+| `fn make()->i32{return 1;}fn read(x:&i32)->i32{return *x;}fn f()->i32{return read(&make());}` | E0302 at the call's opening parenthesis | E0302 at the callee name |
+| `use std; resource struct R(i32); fn close(r:R)->void{unsafe{std.ownership.assume_released(move r);}} fn f(r:R)->Result<i32,i32>{const p=&r;errdefer{_=(*p).0;}defer{defer close(move r);}return Result.Ok(0);}` | Accepts the successful exit | Both modes report a borrow conflict in the nested cleanup |
+| `fn f(s:Slice,i:usize)->u8{return s[move [[i]][0][0]];}` | E0302 at the outer temporary index, bytes 48 to 49 | Both modes report E0302 at the inner temporary index, bytes 45 to 46 |
+| `fn g(x:[SliceMut;3])->void{} fn f(x:SliceMut)->void{g([move x;2]);}` | E0302 for resource repetition | Both modes report the argument type disagreement, E0301 |
+| `fn f(x:((SliceMut,i32),i32))->i32{const a=move x.0.0;return x.0.1;}` | Accepts a move from inside the nested tuple | Strict EDEV and a deferred function in the partial inventory |
+| `fn f<'a,UninitBuffer>(p:(UninitBuffer,Text<'a>))->(UninitBuffer,Text<'a>){return move p;}` | E0302 because the compound type has different lifetimes | Both modes accept |
+| `fn g(y:u8)->u8{return y;} fn f(x:SliceMut,b:bool)->void{const y=g(if b{const a=x;const t:Text<'b> ="s";0}else{0});}` | E0302 for the earlier missing transfer of `x` | Both modes report the undeclared local lifetime inside the call argument |
+| `fn g(y:u8)->u8{return y;} fn f(x:SliceMut,b:bool,i:usize)->void{const y=g(if b{const a=x;a[move [i][0]]}else{0});}` | E0302 for the earlier missing transfer of `x` | Both modes report the invalid temporary place inside the call argument |
+| `fn f()->void{var x=1;const r=&x;'outer: for i in 0..2{_=*r;for k in 0..2{x=2;continue 'outer;}break;}}` | E0302 for the live borrow at the write | Strict EDEV and a deferred function in the partial inventory |
+
+The common-lifetime check covers written lifetime arguments and elided
+references and byte/text views. Full signature and lifetime inference parity
+for nominal types, general call and slice conflict anchors, and mutable loop
+feedback remain open. Checked-body parity for off-closure mutable reference
+forwarding and reference-valued results, derived equality reborrows, and
+normalization of Rust Fixed allocator operations also remain open.
+
+### Replay off-closure checked bodies
+
+Use the [Rust observer build](#compare-checked-bodies). Save this standalone
+source as `transfer-and-equality.zeo`.
+
+```zeo
+derive(Eq) enum Digit { One, Two }
+
+fn equal(left: &Digit, right: &Digit) -> bool {
+    return *left == *right;
+}
+
+fn add(value: &mut i32) -> &mut i32 {
+    *value += 1;
+    return move value;
+}
+
+fn main() -> i32 {
+    var x = 1;
+    const access = &mut x;
+    const next = add(move access);
+    const one = Digit.One;
+    if equal(&one, &one) {
+        return *next - 2;
+    }
+    return 1;
+}
+```
+
+```sh
+target/seed-cargo/release/checked-ir-oracle transfer-and-equality.zeo > transfer-and-equality.seed.json
+target/resolver-clean/zeo-dev checked transfer-and-equality.zeo > transfer-and-equality.candidate.txt
+```
+
+Inspect the argument to `add`, the returned reference and the next
+dereference, and the reborrows feeding derived equality. The development
+output currently reports the explicit `move access` argument as a
+`reborrow` node. Giving both compilers an accepted source leaves the
+operation-level comparison visible.
+
+To replay the intrinsic cases, use the hydrated compiler manifest and lock
+from the [type differential](#compare-the-development-checker) in a scratch
+package. Replace its `src/driver/main.zeo` with one function below plus
+`use core;` and `fn main()->i32{return 0;}`. Compare the seed's
+`check package.toml --target zeo-dev --locked --diagnostic-format=json` and
+the development compiler's same command, using the hydrated package cache.
+The seed reports E0302 for implicit forwarding in each example, and the
+development checker accepts each one. Replacing the argument `input` with
+`&mut *input` passes in both compilers.
+
+```zeo
+fn from_array(input: &mut [u8; 1]) -> void {
+    _ = core.mem.slice_mut_from_array(input);
+}
+
+fn from_buffer(input: &mut Buffer) -> void {
+    _ = core.mem.slice_mut(input);
+}
+
+fn from_slice(input: &mut SliceMut) -> void {
+    _ = core.mem.slice_as_mut(input);
+}
+```
+
+For the Fixed allocator case, use
+[the allocation fixture](fixtures/c-emission/allocate.zeo) as the package
+entry and invoke the Rust observer with `package.toml zeo-dev` and the
+development compiler with `checked package.toml --target zeo-dev --locked`.
+Compare the fixed allocator creation, attempted allocation and consuming
+cleanup in the raw outputs. The normalized checked-body differential covers
+heap allocator operations.
 
 ## Compare the development comptime checker
 

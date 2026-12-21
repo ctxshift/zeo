@@ -37,13 +37,19 @@ fn flow_exit(
     flow: &mut Flow,
     state: &mut State,
 ) -> Result<usize, Problem> {
+    if cx.unreachable {
+        return Result.Ok(version);
+    }
     var current = version;
+    var exiting = cx;
+    exiting.cleanup_scope = scope;
+    exiting.cleanup_error = error_path;
     var index = vectors.len::<Row>(&(*flow).deferred);
     while index > 0 {
         index -= 1;
         const deferred = flow_entry_deferred(&(*flow).deferred, index);
         if (cx.cleanup == NO_NODE || deferred.node < cx.cleanup) && flow_within(tree, deferred.scope, scope) && (error_path || !deferred.error_only) {
-            current = try flow_run_defer(s, tree, deferred, current, cx, flow, state);
+            current = try flow_run_defer(s, tree, deferred, current, exiting, flow, state);
             if !cx.registration {
                 var exercised = deferred;
                 exercised.exercised = true;
@@ -96,7 +102,7 @@ fn flow_check_unexercised(
     flow: &mut Flow,
     state: &mut State,
 ) -> Result<void, Problem> {
-    if cx.registration {
+    if cx.registration || cx.unreachable {
         return Result.Ok();
     }
     var index = vectors.len::<Row>(&(*flow).deferred);
@@ -104,7 +110,10 @@ fn flow_check_unexercised(
         index -= 1;
         const deferred = flow_entry_deferred(&(*flow).deferred, index);
         if !deferred.exercised {
-            try flow_run_defer(s, tree, deferred, deferred.registration, cx, flow, state);
+            var validation = cx;
+            validation.cleanup_scope = deferred.scope;
+            validation.cleanup_error = deferred.error_only;
+            try flow_run_defer(s, tree, deferred, deferred.registration, validation, flow, state);
         }
     }
     return Result.Ok();
@@ -155,21 +164,22 @@ fn flow_outcome(s: Text, tree: &parser.Tree, node: usize, ty: usize, state: &Sta
     }
     const value = ungroup(s, tree, node);
     const kind = node_kind(s, tree, value);
-    const head = if kind == parser.Kind.Call || kind == parser.Kind.Record {
+    const written = if kind == parser.Kind.Call {
         first_child(s, tree, value)
     } else {
         value
     };
-    if node_kind(s, tree, head) == parser.Kind.Member {
-        const tag = node_text(s, tree, head - 1);
-        if same(tag, "Err") || same(tag, "None") {
-            return FlowOutcome.Error;
-        }
-        if same(tag, "Ok") || same(tag, "Some") {
-            return FlowOutcome.Normal;
-        }
+    const head = ungroup(s, tree, written);
+    if flow_call_row(value, RowKind.Call, state).target != written || node_kind(s, tree, head) != parser.Kind.Member {
+        return FlowOutcome.Either;
     }
-    return FlowOutcome.Either;
+    return match builtin_constructor(s, tree, first_child(s, tree, head), head - 1) {
+        BuiltinVariant.Err => FlowOutcome.Error,
+        BuiltinVariant.None => FlowOutcome.Error,
+        BuiltinVariant.Ok => FlowOutcome.Normal,
+        BuiltinVariant.Some => FlowOutcome.Normal,
+        BuiltinVariant.Other => FlowOutcome.Either,
+    };
 }
 
 fn flow_exit_ok(value: Result<usize, Problem>) -> bool {

@@ -45,6 +45,7 @@ fn require_expression_type(
 derive(Eq) enum InferenceMode {
     Ordinary,
     IndexOperand,
+    TemporaryIndexPlace,
 }
 
 fn infer(
@@ -100,9 +101,22 @@ fn infer_value(
         parser.Kind.Try => try_expression(s, tree, cx, node, expected, state),
         parser.Kind.Move => {
             const place = ungroup(s, tree, first);
-            const kind = node_kind(s, tree, place);
-            if mode == InferenceMode.IndexOperand && kind != parser.Kind.Name && kind != parser.Kind.Member && kind != parser.Kind.Index && kind != parser.Kind.Dereference {
-                return Result.Err(index_operand_issue(s, tree, place, ProblemKind.InvalidPlace));
+            if mode == InferenceMode.IndexOperand {
+                const root = place_root(s, tree, place);
+                const kind = node_kind(s, tree, root);
+                if kind != parser.Kind.Name && kind != parser.Kind.Dereference {
+                    if direct_temporary_index(s, tree, place, root) {
+                        return infer_with(s, tree, cx, first, expected, InferenceMode.TemporaryIndexPlace, state);
+                    }
+                    if place != root {
+                        const projection = first_projection(s, tree, place, root);
+                        if node_kind(s, tree, projection) == parser.Kind.Member {
+                            return Result.Err(at_node(s, tree, projection - 1, ProblemKind.InvalidPlace));
+                        }
+                        return Result.Err(at_anchor(s, tree, projection, ProblemKind.InvalidPlace));
+                    }
+                    return Result.Err(index_operand_issue(s, tree, root, ProblemKind.InvalidPlace));
+                }
             }
             infer(s, tree, cx, first, expected, state)
         },
@@ -145,6 +159,9 @@ fn infer_value(
             const index = try state.intern(Shape.Word(false));
             const site = node - 1;
             const shape = state.shape(base_type(&*state, container));
+            if mode == InferenceMode.TemporaryIndexPlace && !temporary_slice_index(s, tree, node, ungroup(s, tree, first), state.shape(container)) {
+                return Result.Err(at_anchor(s, tree, node, ProblemKind.InvalidPlace));
+            }
             if shape == Shape.Slice || shape == Shape.SliceMut {
                 const subscript = try infer_with(s, tree, cx, site, index, InferenceMode.IndexOperand, state);
                 try require_expression_type(s, tree, site, &*state, subscript, index);
@@ -178,6 +195,7 @@ fn infer_value(
             const agreement = match mode {
                 InferenceMode.Ordinary => expected,
                 InferenceMode.IndexOperand => END,
+                InferenceMode.TemporaryIndexPlace => END,
             };
             block_value(s, tree, cx, node, expected, agreement, mode, state)
         },
@@ -819,7 +837,9 @@ fn statement(
             const ty = if type_node == node {
                 END
             } else {
-                try resolve_annotation(s, tree, cx.owner, type_node, state)
+                const resolved = try resolve_annotation(s, tree, cx.owner, type_node, state);
+                try flow_validate_annotation(s, tree, cx.owner, type_node, ProblemKind.FlowUndeclaredLocal, state);
+                resolved
             };
             const value = if node - 1 == type_node {
                 if ty == VOID || place_reference(&*state, ty) != PlaceReference.Value {
@@ -1187,6 +1207,9 @@ fn loop_jump(s: Text, tree: &parser.Tree, cx: Context, node: usize) -> Result<us
     if cx.in_loop && first_child(s, tree, node) == node {
         return Result.Ok(NEVER);
     }
+    if !cx.in_loop {
+        return Result.Err(flow_token(s, tree, node, ProblemKind.FlowDeferredLoop));
+    }
     return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
 }
 
@@ -1265,9 +1288,42 @@ fn repeated_array(
         Shape.Array(element, _) => element,
         _ => END,
     };
-    const element = try expression(s, tree, cx, first_child(s, tree, node), hint, state);
+    const element = try infer(s, tree, cx, first_child(s, tree, node), hint, state);
     try require_storable(s, tree, node, &*state, element);
+    if !(*state).record_flow {
+        try validate_repetition(s, tree, node, element, size, state);
+    }
     return state.intern(Shape.Array(element, size));
+}
+
+fn validate_repetition(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    element: usize,
+    size: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    if size == 0 && try pending_result(s, tree, element, node, 0, state) {
+        return Result.Err(flow_token(s, tree, node, ProblemKind.FlowRepeatResult));
+    }
+    if size != 1 && (try flow_property(s, tree, element, FlowProperty.Transfer, 0, state) || try derive_payload_owns(s, tree, tree.len() - 1, element, state)) {
+        return Result.Err(flow_token(s, tree, node, ProblemKind.FlowRepeatTransfer));
+    }
+    return Result.Ok();
+}
+
+fn direct_temporary_index(s: Text, tree: &parser.Tree, place: usize, root: usize) -> bool {
+    const kind = node_kind(s, tree, root);
+    return (kind == parser.Kind.Call || kind == parser.Kind.Literal) && node_kind(s, tree, place) == parser.Kind.Index && ungroup(s, tree, first_child(s, tree, place)) == root;
+}
+
+fn temporary_slice_index(s: Text, tree: &parser.Tree, place: usize, root: usize, ty: Shape) -> bool {
+    if !direct_temporary_index(s, tree, place, root) {
+        return false;
+    }
+    const kind = node_kind(s, tree, root);
+    return (kind == parser.Kind.Call && (ty == Shape.Slice || ty == Shape.SliceMut)) || (kind == parser.Kind.Literal && ty == Shape.Slice);
 }
 
 fn place_root(s: Text, tree: &parser.Tree, node: usize) -> usize {

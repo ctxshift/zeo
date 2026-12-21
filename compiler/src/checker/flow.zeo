@@ -1,5 +1,6 @@
 use core;
 use core.vector as vectors;
+use lexer;
 use parser;
 
 fn flow_fact(state: &mut State, node: usize, ty: usize, binding: usize) -> Result<void, Problem> {
@@ -44,6 +45,7 @@ derive(Eq) enum FlowStop {
     Break,
     Continue,
     Trap,
+    Cutoff,
 }
 
 struct FlowValue {
@@ -63,6 +65,10 @@ struct FlowContext {
     loop_entry: usize,
     unsafe_block: bool,
     cleanup: usize,
+    cleanup_scope: usize,
+    cleanup_error: bool,
+    limit: usize,
+    unreachable: bool,
     temporary_floor: usize,
     live_end: usize,
     call_evaluation: bool,
@@ -205,6 +211,7 @@ fn check_flow(
     body: usize,
     returns: usize,
     floor: usize,
+    limit: usize,
     state: &mut State,
 ) -> Result<void, Problem> {
     const heap = core.mem.heap();
@@ -242,6 +249,10 @@ fn check_flow(
         loop_entry: 0,
         unsafe_block: false,
         cleanup: NO_NODE,
+        cleanup_scope: NO_NODE,
+        cleanup_error: false,
+        limit,
+        unreachable: false,
         live_end: NO_NODE,
         temporary_floor: 0,
         call_evaluation: false,
@@ -338,6 +349,7 @@ fn flow_reference(state: &State, ty: usize) -> bool {
 derive(Eq) enum FlowProperty {
     Borrow,
     Pending,
+    Transfer,
 }
 
 fn flow_property(
@@ -348,7 +360,7 @@ fn flow_property(
     depth: usize,
     state: &mut State,
 ) -> Result<bool, Problem> {
-    if property == FlowProperty.Borrow && flow_reference(&*state, ty) {
+    if (property == FlowProperty.Borrow && flow_reference(&*state, ty)) || (property == FlowProperty.Transfer && requires_transfer(s, tree, &*state, ty)) {
         return Result.Ok(true);
     }
     if depth > MAX_LAYOUT_DEPTH {
@@ -556,9 +568,13 @@ fn flow_block(
     var item = first_child(s, tree, node);
     var value = flow_value(version);
     while item != node {
-        value = try flow_expression(s, tree, item, FlowUse.Value, nested, value.version, flow, state);
+        value = try flow_prefix_item(s, tree, item, nested, value.version, flow, state);
         if value.stop != FlowStop.None {
-            try flow_check_unexercised(s, tree, deferred, nested, flow, state);
+            if value.stop != FlowStop.Cutoff {
+                try flow_check_unexercised(s, tree, deferred, nested, flow, state);
+                const remaining = next_child(s, tree, node, item);
+                try flow_unreachable_repetitions(s, tree, node, remaining, nested, value.version, flow, state);
+            }
             return Result.Ok(value);
         }
         item = next_child(s, tree, node, item);
@@ -588,6 +604,171 @@ fn flow_block(
     value.version = try flow_exit(s, tree, node, false, value.version, nested, flow, state);
     try flow_check_unexercised(s, tree, deferred, nested, flow, state);
     return Result.Ok(value);
+}
+
+// A prefix replay enters the checked portions of control-flow scopes without
+// assuming that the unfinished statement or its scope exit will execute.
+fn flow_prefix_item(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    cx: FlowContext,
+    version: usize,
+    flow: &mut Flow,
+    state: &mut State,
+) -> Result<FlowValue, Problem> {
+    if cx.limit == END || tree.node(node).span.end <= cx.limit {
+        return flow_expression(s, tree, node, FlowUse.Value, cx, version, flow, state);
+    }
+    return flow_partial_item(s, tree, node, cx, version, flow, state);
+}
+
+fn flow_partial_item(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    cx: FlowContext,
+    version: usize,
+    flow: &mut Flow,
+    state: &mut State,
+) -> Result<FlowValue, Problem> {
+    const cutoff = FlowValue { version, loan: 0, stop: FlowStop.Cutoff };
+    if tree.node(node).span.start >= cx.limit {
+        return Result.Ok(cutoff);
+    }
+    return match node_kind(s, tree, node) {
+        parser.Kind.Block => flow_expression(s, tree, node, FlowUse.Value, cx, version, flow, state),
+        parser.Kind.Unsafe => flow_expression(s, tree, node, FlowUse.Value, cx, version, flow, state),
+        parser.Kind.If => flow_expression(s, tree, node, FlowUse.Value, cx, version, flow, state),
+        parser.Kind.While => flow_expression(s, tree, node, FlowUse.Value, cx, version, flow, state),
+        parser.Kind.For => flow_expression(s, tree, node, FlowUse.Value, cx, version, flow, state),
+        parser.Kind.ExpressionStatement => flow_prefix_item(s, tree, first_child(s, tree, node), cx, version, flow, state),
+        parser.Kind.Tail => flow_prefix_item(s, tree, first_child(s, tree, node), cx, version, flow, state),
+        parser.Kind.Group => flow_prefix_item(s, tree, first_child(s, tree, node), cx, version, flow, state),
+        parser.Kind.Array => flow_prefix_operands(s, tree, node, FlowUse.Value, cx, version, flow, state),
+        parser.Kind.Tuple => flow_prefix_operands(s, tree, node, FlowUse.Value, cx, version, flow, state),
+        parser.Kind.Repeat => flow_prefix_operands(s, tree, node, FlowUse.Value, cx, version, flow, state),
+        parser.Kind.Binary => flow_prefix_operands(s, tree, node, FlowUse.Read, cx, version, flow, state),
+        parser.Kind.Local => {
+            const first = first_child(s, tree, node);
+            const written = annotation(s, tree, node);
+            if node - 1 != written && node - 1 != first {
+                try flow_prefix_item(s, tree, node - 1, cx, version, flow, state);
+            }
+            Result.Ok(cutoff)
+        },
+        parser.Kind.Defer => {
+            var nested = cx;
+            nested.cleanup = node;
+            nested.registration = true;
+            try flow_prefix_item(s, tree, first_child(s, tree, node), nested, version, flow, state);
+            Result.Ok(cutoff)
+        },
+        parser.Kind.Return => {
+            const first = first_child(s, tree, node);
+            if first != node {
+                try flow_prefix_item(s, tree, first, cx, version, flow, state);
+            }
+            Result.Ok(cutoff)
+        },
+        _ => Result.Ok(cutoff),
+    };
+}
+
+// Walk the evaluated operands of an unfinished expression. The type
+// facts for a completed operand are required before replaying its flow.
+fn flow_prefix_operands(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    use_as: FlowUse,
+    cx: FlowContext,
+    version: usize,
+    flow: &mut Flow,
+    state: &mut State,
+) -> Result<FlowValue, Problem> {
+    const floor = vectors.len::<Row>(&(*flow).temporary);
+    defer restore::<Row>(&mut (*flow).temporary, floor);
+    const end = if node_kind(s, tree, node) == parser.Kind.Repeat {
+        node - 1
+    } else {
+        node
+    };
+    var child = first_child(s, tree, node);
+    var current = version;
+    while child != end && child != node {
+        if node_kind(s, tree, child) != parser.Kind.Operator {
+            if tree.node(child).span.end > cx.limit {
+                return flow_prefix_item(s, tree, child, cx, current, flow, state);
+            }
+            if flow_info(&*state, (*flow).floor, child, FlowFactKind.Typed).ty == END {
+                break;
+            }
+            const value = try flow_expression(s, tree, child, use_as, cx, current, flow, state);
+            if value.stop != FlowStop.None {
+                return Result.Ok(value);
+            }
+            if value.loan != 0 {
+                try push_flow_number(&mut (*flow).temporary, value.loan);
+            }
+            current = value.version;
+        }
+        child = next_child(s, tree, node, child);
+    }
+    return Result.Ok(FlowValue { version: current, loan: 0, stop: FlowStop.Cutoff });
+}
+
+fn flow_repetition_limit(
+    tree: &parser.Tree,
+    body: usize,
+    floor: usize,
+    span: lexer.Span,
+    state: &State,
+) -> usize {
+    var limit = END;
+    for node in tree.node(body).first..body {
+        const item = tree.node(node);
+        if item.kind != parser.Kind.Repeat || flow_info(state, floor, node, FlowFactKind.Typed).ty == END {
+            continue;
+        }
+        if item.span.start == span.start && item.span.end == span.end {
+            return span.end;
+        }
+        if item.span.end <= span.start {
+            limit = span.start;
+        }
+    }
+    return limit;
+}
+
+fn flow_unreachable_repetitions(
+    s: Text,
+    tree: &parser.Tree,
+    block_node: usize,
+    first: usize,
+    cx: FlowContext,
+    version: usize,
+    flow: &mut Flow,
+    state: &mut State,
+) -> Result<void, Problem> {
+    if first == block_node || cx.limit != END {
+        return Result.Ok();
+    }
+    for node in tree.node(first).first..block_node {
+        if tree.node(node).kind == parser.Kind.Repeat && flow_info(&*state, (*flow).floor, node, FlowFactKind.Typed).ty != END {
+            var dead = cx;
+            dead.unreachable = true;
+            var item = first;
+            var current = version;
+            while item != block_node {
+                const checked = try flow_expression(s, tree, item, FlowUse.Value, dead, current, flow, state);
+                current = checked.version;
+                item = next_child(s, tree, block_node, item);
+            }
+            break;
+        }
+    }
+    return Result.Ok();
 }
 
 fn flow_assignment(
@@ -899,34 +1080,38 @@ fn flow_if(
     const condition = first_child(s, tree, node);
     const yes = next_child(s, tree, node, condition);
     const no = next_child(s, tree, node, yes);
-    const checked = try flow_expression(s, tree, condition, FlowUse.Value, cx, version, flow, state);
+    const checked = try flow_prefix_item(s, tree, condition, cx, version, flow, state);
     if checked.stop != FlowStop.None {
         return Result.Ok(checked);
     }
-    const left = try flow_expression(
+    const left = try flow_prefix_item(
         s,
         tree,
         yes,
-        FlowUse.Value,
         flow_branch_context(s, tree, yes, cx),
         checked.version,
         flow,
         state,
     );
+    if left.stop == FlowStop.Cutoff {
+        return Result.Ok(left);
+    }
     const right = if no == node {
         flow_value(checked.version)
     } else {
-        try flow_expression(
+        try flow_prefix_item(
             s,
             tree,
             no,
-            FlowUse.Value,
             flow_branch_context(s, tree, no, cx),
             checked.version,
             flow,
             state,
         )
     };
+    if right.stop == FlowStop.Cutoff {
+        return Result.Ok(right);
+    }
     return flow_join(flow, checked.version, left, right);
 }
 
@@ -1006,7 +1191,7 @@ fn flow_match(
             }
         }
         const checked = try flow_expression(s, tree, body, FlowUse.Value, cx, current, flow, state);
-        if checked.stop == FlowStop.None {
+        if checked.stop == FlowStop.None && !cx.unreachable {
             try flow_obligations(s, tree, arm, checked.version, &*flow);
         }
         restore::<Row>(&mut (*flow).bindings, bindings);
@@ -1082,11 +1267,10 @@ fn flow_loop_pass(
         first
     };
     while head != body {
-        boundary = try flow_expression(
+        boundary = try flow_prefix_item(
             s,
             tree,
             head,
-            FlowUse.Value,
             if counted {
                 cx
             } else {
@@ -1130,7 +1314,10 @@ fn flow_loop_pass(
         entry = try flow_bind(s, tree, body, first, true, 0, entry, flow, state);
     }
     nested.loop_entry = entry;
-    const checked = try flow_expression(s, tree, body, FlowUse.Value, nested, entry, flow, state);
+    const checked = try flow_prefix_item(s, tree, body, nested, entry, flow, state);
+    if checked.stop == FlowStop.Cutoff {
+        return Result.Ok(LoopResult { entry, head: entry, exit: checked });
+    }
     if checked.stop == FlowStop.None {
         try flow_loop_join(s, tree, node, body, boundary.version, checked.version, &*flow, &*state);
         try push_flow_entry(
@@ -1262,7 +1449,8 @@ fn flow_stable_text(loan: usize, flow: &Flow) -> bool {
         FlowLoan.None => false,
         FlowLoan.Place(path, exclusive, parent, _) => !exclusive && parent == 0 && (match path.root {
             FlowRoot.Local(_) => false,
-            _ => true,
+            FlowRoot.Input(_) => true,
+            FlowRoot.Static => true,
         }),
         FlowLoan.Join(left, right) => flow_stable_text(left, flow) && flow_stable_text(right, flow),
         FlowLoan.Aggregate(inner) => flow_stable_text(inner, flow),
@@ -1625,7 +1813,8 @@ fn flow_error_mapping(
                 ),
             )
         } else {
-            try flow_variant_payload(flow, value.loan, FLOW_FAILURE, 0)
+            const incoming = try flow_variant_payload(flow, value.loan, FLOW_FAILURE, 0);
+            try flow_call_origins(flow, incoming)
         };
     }
     const ok_field = try flow_payload_loan(flow, success);
@@ -1654,7 +1843,8 @@ fn flow_expression(
     return match kind {
         parser.Kind.Name => flow_place(s, tree, node, node, use_as, cx, version, flow, state),
         parser.Kind.Literal => {
-            if state.shape(flow_info(&*state, (*flow).floor, node, FlowFactKind.Typed).ty) == Shape.Text {
+            const shape = state.shape(flow_info(&*state, (*flow).floor, node, FlowFactKind.Typed).ty);
+            if shape == Shape.Text || shape == Shape.Slice {
                 const loan = try flow_loan(
                     flow,
                     FlowLoan.Place(
@@ -1855,12 +2045,18 @@ fn flow_expression(
             flow_return(s, tree, node, first, value, cx, flow, state)
         },
         parser.Kind.Break => {
+            if cx.unreachable {
+                return Result.Ok(FlowValue { version, loan: 0, stop: FlowStop.Break });
+            }
             const current = try flow_exit(s, tree, cx.loop_scope, false, version, cx, flow, state);
             try flow_loop_join(s, tree, node, cx.loop_scope, cx.loop_entry, current, &*flow, &*state);
             try push_flow_entry(&mut (*flow).loop_exits, FlowEntry.LoopEdge(FlowLoopEdge.Break(current)));
             Result.Ok(FlowValue { version: current, loan: 0, stop: FlowStop.Break })
         },
         parser.Kind.Continue => {
+            if cx.unreachable {
+                return Result.Ok(FlowValue { version, loan: 0, stop: FlowStop.Continue });
+            }
             const current = try flow_exit(s, tree, cx.loop_scope, false, version, cx, flow, state);
             try flow_loop_join(s, tree, node, cx.loop_scope, cx.loop_entry, current, &*flow, &*state);
             try push_flow_entry(&mut (*flow).loop_exits, FlowEntry.LoopEdge(FlowLoopEdge.Back(current)));
@@ -1880,7 +2076,17 @@ fn flow_expression(
         parser.Kind.Initializer => flow_expression(s, tree, node - 1, use_as, cx, version, flow, state),
         parser.Kind.Tuple => flow_sequence(s, tree, node, first, FlowUse.Value, cx, version, flow, state),
         parser.Kind.Array => flow_sequence(s, tree, node, first, FlowUse.Value, cx, version, flow, state),
-        parser.Kind.Repeat => flow_sequence(s, tree, node, first, FlowUse.Value, cx, version, flow, state),
+        parser.Kind.Repeat => {
+            const value = try flow_expression(s, tree, first, FlowUse.Value, cx, version, flow, state);
+            if value.stop == FlowStop.None {
+                const ty = flow_info(&*state, (*flow).floor, node, FlowFactKind.Typed).ty;
+                match state.shape(ty) {
+                    Shape.Array(element, size) => try validate_repetition(s, tree, node, element, size, state),
+                    _ => return Result.Err(flow_token(s, tree, node, ProblemKind.Unsupported)),
+                };
+            }
+            Result.Ok(value)
+        },
         parser.Kind.Binary => flow_binary(s, tree, node, cx, version, flow, state),
         parser.Kind.Unary => {
             const value = try flow_expression(s, tree, first, FlowUse.Read, cx, version, flow, state);

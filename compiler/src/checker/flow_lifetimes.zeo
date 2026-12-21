@@ -128,3 +128,142 @@ fn flow_sum_lifetime(s: Text, tree: &parser.Tree, owner: usize, index: usize) ->
     }
     return flow_lifetime(s, tree, item);
 }
+
+fn flow_lifetime_parameter(s: Text, tree: &parser.Tree, owner: usize, name: Text) -> bool {
+    const generics = child_kind(s, tree, owner, parser.Kind.Generics);
+    return named_child(s, tree, generics, parser.Kind.LifetimeParameter, name) != generics;
+}
+
+fn flow_lifetime_declared(s: Text, tree: &parser.Tree, owner: usize, lifetime: usize) -> bool {
+    const name = node_text(s, tree, lifetime);
+    const container = method_container(s, tree, owner);
+    return flow_lifetime_parameter(s, tree, owner, name) || (container != owner && flow_lifetime_parameter(s, tree, container, name));
+}
+
+fn flow_validate_outlives(s: Text, tree: &parser.Tree, owner: usize) -> Result<void, Problem> {
+    const constraints = child_kind(s, tree, owner, parser.Kind.Where);
+    if constraints == owner {
+        return Result.Ok();
+    }
+    var entry = first_child(s, tree, constraints);
+    while entry != constraints {
+        var lifetime = first_child(s, tree, entry);
+        while lifetime != entry {
+            if !flow_lifetime_declared(s, tree, owner, lifetime) {
+                return Result.Err(flow_token(s, tree, lifetime, ProblemKind.FlowUndeclaredOutlives));
+            }
+            lifetime = next_child(s, tree, entry, lifetime);
+        }
+        entry = next_child(s, tree, constraints, entry);
+    }
+    return Result.Ok();
+}
+
+fn flow_validate_annotation(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    written: usize,
+    undeclared: ProblemKind,
+    state: &mut State,
+) -> Result<void, Problem> {
+    match try flow_written_lifetime(s, tree, owner, written, state) {
+        WrittenLifetime.Named(lifetime) => {
+            if !same(node_text(s, tree, lifetime), "'static") && !flow_lifetime_declared(s, tree, owner, lifetime) {
+                return Result.Err(flow_token(s, tree, lifetime, undeclared));
+            }
+        },
+        WrittenLifetime.Elided => {
+        },
+        WrittenLifetime.Absent => {
+        },
+    }
+    return Result.Ok();
+}
+
+derive(Eq) enum WrittenLifetime {
+    Absent,
+    Elided,
+    Named(usize),
+}
+
+fn flow_written_lifetime(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    written: usize,
+    state: &mut State,
+) -> Result<WrittenLifetime, Problem> {
+    const kind = node_kind(s, tree, written);
+    const first = first_child(s, tree, written);
+    if kind == parser.Kind.TypeArgument || kind == parser.Kind.TypeArray {
+        return flow_written_lifetime(s, tree, owner, first, state);
+    }
+    if kind == parser.Kind.TypeReference {
+        const lifetime = node_text(s, tree, first);
+        if node_kind(s, tree, first) == parser.Kind.Name && core.bytes.starts_with(core.text.bytes(lifetime), b"'") {
+            return Result.Ok(WrittenLifetime.Named(first));
+        }
+        return Result.Ok(WrittenLifetime.Elided);
+    }
+    if kind == parser.Kind.TypeName {
+        const name = node_text(s, tree, written);
+        if core.bytes.starts_with(core.text.bytes(name), b"'") {
+            return Result.Ok(WrittenLifetime.Named(written));
+        }
+        if same(name, "Text") || same(name, "Slice") || same(name, "SliceMut") || same(name, "Buffer") || same(name, "FixedAllocator") {
+            const ty = try resolve_type_shape(s, tree, owner, written, state);
+            const shape = state.shape(ty);
+            const elided = match shape {
+                Shape.Variable(_) => find_aggregate(s, tree, written, name) == tree.len() - 1,
+                Shape.Text => true,
+                Shape.Slice => true,
+                Shape.SliceMut => true,
+                Shape.MemoryOwner(kind) => kind == MemoryOwner.Buffer || kind == MemoryOwner.FixedAllocator,
+                _ => false,
+            };
+            if elided {
+                return Result.Ok(WrittenLifetime.Elided);
+            }
+        }
+        return Result.Ok(WrittenLifetime.Absent);
+    }
+    if kind != parser.Kind.TypeApplied && kind != parser.Kind.TypeTuple {
+        return Result.Ok(WrittenLifetime.Absent);
+    }
+    const arguments = if kind == parser.Kind.TypeApplied {
+        child_kind(s, tree, written, parser.Kind.GenericArguments)
+    } else {
+        written
+    };
+    var common = WrittenLifetime.Absent;
+    var child = first_child(s, tree, arguments);
+    while child != arguments {
+        const found = try flow_written_lifetime(s, tree, owner, child, state);
+        if found != WrittenLifetime.Absent {
+            if common != WrittenLifetime.Absent && !flow_same_written_lifetime(s, tree, common, found) {
+                return Result.Err(flow_token(s, tree, written, ProblemKind.FlowCompoundLifetime));
+            }
+            common = found;
+        }
+        child = next_child(s, tree, arguments, child);
+    }
+    return Result.Ok(common);
+}
+
+fn flow_same_written_lifetime(
+    s: Text,
+    tree: &parser.Tree,
+    a: WrittenLifetime,
+    b: WrittenLifetime,
+) -> bool {
+    return match a {
+        WrittenLifetime.Named(left) => match b {
+            WrittenLifetime.Named(right) => same(node_text(s, tree, left), node_text(s, tree, right)),
+            WrittenLifetime.Elided => false,
+            WrittenLifetime.Absent => false,
+        },
+        WrittenLifetime.Elided => b == WrittenLifetime.Elided,
+        WrittenLifetime.Absent => b == WrittenLifetime.Absent,
+    };
+}

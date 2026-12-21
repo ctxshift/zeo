@@ -627,7 +627,10 @@ def ownership_controls(run):
     shutil.copytree(run.compiler / "src" / "native", package / "src" / "native")
     counts = Counter()
     for name, case in cases.items():
-        content = case["source"].encode() + b"\nfn main() -> i32 { return 0; }\n"
+        if fixture := case.get("fixture"):
+            content = (FIXTURES / fixture).read_bytes()
+        else:
+            content = case["source"].encode() + b"\nfn main() -> i32 { return 0; }\n"
         (folder / f"{name}.zeo").write_bytes(content)
         if case.get("package"):
             module.write_bytes(content)
@@ -667,8 +670,9 @@ def ownership_controls(run):
             counts["rejected"] += 1
         else:
             inventory, _ = records(typed)
-            require(sum(n for (how, kind, _), n in inventory.items() if how == "checked" and kind == "Function") >= 2
-                    and not any(how == "unsupported" for how, _, _ in inventory),
+            checked_bodies = sum(count for (how, kind, _), count in inventory.items()
+                                 if how == "checked" and kind in {"Function", "Implementation"})
+            require(checked_bodies >= 2 and not any(how == "unsupported" for how, _, _ in inventory),
                     f"{name}: successful source must be fully checked")
             counts["accepted"] += 1
 
