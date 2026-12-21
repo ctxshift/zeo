@@ -153,13 +153,11 @@ toolchain and SDK, and the same CMake and Ninja commands.
 ```powershell
 New-Item -ItemType Directory -Force target/bootstrap-downloads
 curl.exe -fL -o target/bootstrap-downloads/libuv.tar.gz https://codeload.github.com/libuv/libuv/tar.gz/1cfa32ff59c076ffb6ed735bbc8c18361558661f
-mise run toolchain -- python scripts/bootstrap-host-io.py stage --seed $seedExe --uv-source target/bootstrap-downloads/libuv.tar.gz --out target/h0
-$sha = (Get-Content target/h0/manifest.sha256 -Raw).Trim()
-mise run toolchain -- python scripts/bootstrap-host-io.py build --bundle target/h0/bundle --manifest-sha256 $sha --out target/h1
+mise run toolchain -- python -B scripts/bootstrap-host-io.py stage --seed $seedExe --uv-source target/bootstrap-downloads/libuv.tar.gz --out target/h0
 ```
 
-The bundle carries the emitted C, runtime and dependency shims, native
-build recipe, locks, and the complete upstream libuv source archive.
+The bundle carries the replay scripts, emitted C, runtime and dependency
+shims, native build recipe, locks, and complete upstream libuv source archive.
 Staging removes the Rust seed's absolute `#line` locations from the probe
 C. The libuv archive SHA-256 is
 `3abc9a0542cccce3dc820aa7b85e44ab20c102625ebb0b78c72dfb4e30335530`.
@@ -169,16 +167,67 @@ archive. Core's floating-point support notices accompany its shims. The
 offline build uses libuv's upstream headers and builds its `uv_a` target.
 Both the compiler and workload link it statically.
 
-Transfer the bundle and keep the manifest SHA-256 through a trusted
-channel. Replay the `build` command with the recorded digest, a fresh output
-directory, and the host toolchain. This stage uses the staged files only,
-has no fetch step, and limits the subprocess environment to the native
+Transfer `target/h0/bundle` to a fresh directory on the matching host. Obtain
+the expected digest from `target/h0/manifest.sha256` through a trusted channel.
+Before running either bundled script, save this verifier from a trusted copy
+of this guide as `verify-bootstrap.py` **outside** the bundle.
+
+```python
+from hashlib import sha256
+import json
+from pathlib import Path
+import sys
+
+bundle = Path(sys.argv[1])
+manifest = (bundle / "inputs.json").read_bytes()
+if sha256(manifest).hexdigest() != sys.argv[2].lower():
+    raise SystemExit("Altered required input: inputs.json")
+data = json.loads(manifest)
+if data["format"] != 2:
+    raise SystemExit("Incompatible bootstrap manifest")
+directory = bundle / "source/scripts"
+if directory.is_symlink() or directory.is_junction():
+    raise SystemExit("Unexpected link: source/scripts")
+names = {"bootstrap-host-io.py", "compiler_prerequisite_workload.py"}
+for name in sorted(names):
+    path = directory / name
+    if not path.is_file():
+        raise SystemExit(f"Missing required input: source/scripts/{name}")
+    digest = sha256(path.read_bytes()).hexdigest()
+    if path.is_symlink() or digest != data["source"].get(f"scripts/{name}"):
+        raise SystemExit(f"Altered required input: source/scripts/{name}")
+if {path.name for path in directory.iterdir()} != names:
+    raise SystemExit("Unexpected files in source/scripts")
+print("Verified bootstrap replay scripts")
+```
+
+Open a shell with the native toolchain configured. On Windows, use a Developer
+PowerShell for the bundle's target architecture. Run these commands beside
+the transferred `bundle` directory. Set `$sha` to the trusted digest. Stop if
+verification fails.
+
+```powershell
+python -I -B verify-bootstrap.py bundle $sha
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+python -E -B bundle/source/scripts/bootstrap-host-io.py build --bundle bundle --manifest-sha256 $sha --out out
+```
+
+In a POSIX shell, set `sha` to the trusted digest and run the same sequence.
+
+```sh
+python3 -I -B verify-bootstrap.py bundle "$sha" &&
+  python3 -E -B bundle/source/scripts/bootstrap-host-io.py build --bundle bundle --manifest-sha256 "$sha" --out out
+```
+
+Python's `-B` flag keeps bytecode caches out of the bundle. The build uses
+the staged inputs, has no fetch step, and limits subprocesses to the native
 toolchain and system utilities. It rejects Rust, Cargo and installed Zeo
-on that search path. It verifies the manifest and source hashes before C
-configuration, and exercises missing and altered libuv, generated header,
-and CMake input cases. A successful run checks that Stage 0 can read and
-check Zeo input and emit C. The workload checks directory and file operations,
-child stdin, stdout, stderr and exit status, and error-path cleanup.
+on that search path. It verifies all input hashes before C configuration and
+exercises missing and altered libuv, generated header, CMake, and replay
+script inputs. The native recipe applies Zeo's strict floating-point flags
+to the compiler, probe, and native shims. A successful run checks that Stage 0
+can read and check Zeo input and emit C. The workload checks directory and file
+operations, child stdin, stdout, stderr and exit status, and error-path cleanup.
 
 Dispatch [Offline bootstrap host I/O](../.github/workflows/bootstrap-host-io.yml)
 at the candidate revision. For initial qualification while the workflow
@@ -187,8 +236,10 @@ on a candidate branch named `bootstrap-host-io/<candidate>`. A manual run on
 that branch invokes only the host I/O matrix. Retain each
 `bootstrap-host-io-<host>` artifact.
 A pass requires `qualified.json` for the named host with the expected source
-revision in `inputs.json`. The artifact includes the replay bundle,
-manifest SHA-256, tool and SDK records, native commands, test results, and
+revision in `inputs.json`. CI transfers the bundle to a temporary directory
+outside its checkout and verifies the scripts before launching the replay.
+The artifact includes the replay bundle, manifest SHA-256, script
+verification, tool and SDK records, native commands, test results, and
 compiled artifact digests. The full Stage 1 and Stage 2 rebuilds remain
 part of the [release gates](#release-gates-and-trust).
 

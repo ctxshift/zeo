@@ -75,31 +75,80 @@ jobs:
             --out target/h0
           )
           if [[ "$RUNNER_OS" == Windows ]]; then
-            pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 python "${args[@]}"
+            pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 python -B "${args[@]}"
           else
-            python "${args[@]}"
+            python -B "${args[@]}"
           fi
 
-      - name: Build and probe with the host C toolchain
+      - name: Export the native Windows toolchain
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          . ./scripts/setup-msvc.ps1
+          foreach ($key in 'INCLUDE', 'LIB', 'LIBPATH', 'WindowsSdkDir', 'WindowsSDKVersion', 'VCToolsVersion', 'VSCMD_ARG_TGT_ARCH') {
+            $value = [Environment]::GetEnvironmentVariable($key)
+            if ($value) { "$key=$value" >> $env:GITHUB_ENV }
+          }
+          Get-Command cl.exe, link.exe, lib.exe, rc.exe, mt.exe -CommandType Application -ErrorAction Stop |
+            ForEach-Object { Split-Path $_.Source -Parent } |
+            Select-Object -Unique >> $env:GITHUB_PATH
+
+      - name: Replay the transferred bundle outside the checkout
         env:
           BOOTSTRAP_HOST: ${{ matrix.host }}
         run: |
+          workspace=$PWD
           sha=$(tr -d '\r\n' < target/h0/manifest.sha256)
-          args=(
-            scripts/bootstrap-host-io.py build --bundle target/h0/bundle
-            --manifest-sha256 "$sha" --out target/h1 --jobs 4
-          )
+          temp=$RUNNER_TEMP
           if [[ "$RUNNER_OS" == Windows ]]; then
-            pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 python "${args[@]}"
-          else
-            python "${args[@]}"
+            temp=$(cygpath -u "$temp")
           fi
-          python - <<'PY'
+          replay=$(mktemp -d "$temp/zeo-io.XXXXXX")
+          collect() {
+            local receipts="$workspace/target/h1/evidence"
+            mkdir -p "$receipts"
+            if [[ -d "$replay/out/evidence" ]]; then cp -R "$replay/out/evidence/." "$receipts/"; fi
+            if [[ -f "$replay/preflight.txt" ]]; then cp "$replay/preflight.txt" "$receipts/"; fi
+          }
+          trap collect EXIT
+          tar -C target/h0 -cf "$replay/bundle.tar" bundle
+          cd "$replay"
+          tar -xf bundle.tar
+          python -I -B - bundle "$sha" <<'PY' | tee preflight.txt
+          from hashlib import sha256
+          import json
+          from pathlib import Path
+          import sys
+
+          bundle = Path(sys.argv[1])
+          manifest = (bundle / "inputs.json").read_bytes()
+          if sha256(manifest).hexdigest() != sys.argv[2].lower():
+              raise SystemExit("Altered required input: inputs.json")
+          data = json.loads(manifest)
+          if data["format"] != 2:
+              raise SystemExit("Incompatible bootstrap manifest")
+          directory = bundle / "source/scripts"
+          if directory.is_symlink() or directory.is_junction():
+              raise SystemExit("Unexpected link: source/scripts")
+          names = {"bootstrap-host-io.py", "compiler_prerequisite_workload.py"}
+          for name in sorted(names):
+              path = directory / name
+              if not path.is_file():
+                  raise SystemExit(f"Missing required input: source/scripts/{name}")
+              digest = sha256(path.read_bytes()).hexdigest()
+              if path.is_symlink() or digest != data["source"].get(f"scripts/{name}"):
+                  raise SystemExit(f"Altered required input: source/scripts/{name}")
+          if {path.name for path in directory.iterdir()} != names:
+              raise SystemExit("Unexpected files in source/scripts")
+          print("Verified bootstrap replay scripts")
+          PY
+          python -E -B bundle/source/scripts/bootstrap-host-io.py build --bundle bundle --manifest-sha256 "$sha" --out out --jobs 4
+          python -I -B - <<'PY'
           import json
           import os
           from pathlib import Path
 
-          host = json.loads(Path("target/h1/evidence/qualified.json").read_text())["host"]
+          host = json.loads(Path("out/evidence/qualified.json").read_text())["host"]
           if host != os.environ["BOOTSTRAP_HOST"]:
               raise SystemExit(f"Unexpected bootstrap host: {host}")
           PY

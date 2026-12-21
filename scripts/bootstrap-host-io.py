@@ -24,6 +24,7 @@ UV_ARCHIVE = "libuv-v1.52.1.tar.gz"
 PACKAGES = {"zeo-core": "0.2.7", "zeo-std": "0.2.11"}
 FLAGS = ("--profile", "iteration", "--runtime-checks", "on", "--float-mode", "strict")
 EXE = ".exe" if os.name == "nt" else ""
+REPLAY_SCRIPTS = ("scripts/bootstrap-host-io.py", "scripts/compiler_prerequisite_workload.py")
 
 
 def host():
@@ -60,7 +61,8 @@ def validate(bundle, expected):
     require(manifest.is_file(), "Missing required input: inputs.json")
     require(digest(manifest) == expected.lower(), "Altered required input: inputs.json")
     data = json.loads(manifest.read_text(encoding="utf-8"))
-    require(data["format"] == 1 and data["host"] == host(), "Incompatible bootstrap manifest or host")
+    require(data["format"] == 2 and data["host"] == host(), "Incompatible bootstrap manifest or host")
+    require(all(name in data["source"] for name in REPLAY_SCRIPTS), "Missing replay scripts in manifest")
     verify_uv(bundle / UV_ARCHIVE)
     actual = inventory(bundle / "source")
     for path, sha in data["source"].items():
@@ -113,11 +115,13 @@ target_include_directories(zeo-dev PRIVATE compiler/src/native runtime)
 target_link_libraries(zeo-dev PRIVATE zeo_host)
 add_executable(host-io-probe {" ".join(probe_units)})
 target_link_libraries(host-io-probe PRIVATE zeo_host)
-if(MSVC)
-  foreach(target zeo_host zeo-dev host-io-probe)
-    target_compile_options(${{target}} PRIVATE /utf-8)
-  endforeach()
-endif()
+foreach(target zeo_host zeo-dev host-io-probe)
+  if(MSVC)
+    target_compile_options(${{target}} PRIVATE /utf-8 /fp:strict)
+  elseif(CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+    target_compile_options(${{target}} PRIVATE -ffp-contract=off -frounding-math -fexcess-precision=standard)
+  endif()
+endforeach()
 """, encoding="utf-8")
 
 
@@ -173,9 +177,12 @@ def stage(args, out, evidence):
     packaged = std["native-assets"][host()]["link-inputs"]
     require(len(packaged) == 1 and Path(packaged[0]).stem == "libuv", "Std libuv asset changed")
     emit_build_recipe(source, compiler, shared)
+    (source / "scripts").mkdir()
+    for script in REPLAY_SCRIPTS:
+        shutil.copy2(ROOT / script, source / script)
     manifest = bundle / "inputs.json"
     json_file(manifest, {
-        "format": 1, "host": host(), "revision": revision, "flags": FLAGS,
+        "format": 2, "host": host(), "revision": revision, "flags": FLAGS,
         "generator": {"uplift": UPLIFT, "sha256": digest(emitter), "seed_sha256": digest(seed)},
         "stdlib": {"revision": STDLIB, "packages": PACKAGES, "replaced_asset": packaged[0]},
         "libuv": {"version": "v1.52.1", "commit": UV_COMMIT, "sha256": UV_SHA256,
@@ -216,7 +223,8 @@ def test_input_rejections(bundle, expected, out):
     copy = out / "negative"
     shutil.copytree(bundle, copy)
     results = {}
-    for rel in (UV_ARCHIVE, "source/compiler-c/zeo_program.h", "source/CMakeLists.txt"):
+    for rel in (UV_ARCHIVE, "source/compiler-c/zeo_program.h", "source/CMakeLists.txt",
+                *(f"source/{name}" for name in REPLAY_SCRIPTS)):
         path = copy / rel
         content = path.read_bytes()
         for action in ("Missing", "Altered"):
@@ -239,7 +247,8 @@ def build(args, out, evidence):
     bundle = args.bundle.resolve(strict=True)
     manifest = validate(bundle, args.manifest_sha256)
     evidence.record("inputs", manifest)
-    evidence.record("rejections", test_input_rejections(bundle, args.manifest_sha256, out))
+    rejections = test_input_rejections(bundle, args.manifest_sha256, out)
+    evidence.record("rejections", rejections)
     uv = out / f"libuv-{UV_COMMIT}"
     with tarfile.open(bundle / UV_ARCHIVE) as archive:
         archive.extractall(out, filter="data")
@@ -291,8 +300,9 @@ def build(args, out, evidence):
     validate(bundle, args.manifest_sha256)
     evidence.record("qualified", {"host": host(), "manifest_sha256": args.manifest_sha256,
                                   "artifacts": {p.name: digest(p) for p in (archive, compiler, probe)},
-                                  "workloads": count, "stage0": ["help", "check", "emit-c"]})
-    print(f"PASS {host()}: Stage 0, {count} native I/O cases, 6 input integrity rejections")
+                                  "workloads": count, "input_rejections": len(rejections),
+                                  "stage0": ["help", "check", "emit-c"]})
+    print(f"PASS {host()}: Stage 0, {count} native I/O cases, {len(rejections)} input integrity rejections")
 
 
 def main():
