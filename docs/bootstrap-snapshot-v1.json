@@ -1,0 +1,43 @@
+{
+  "format": 1,
+  "source_revision": "d8a701a0f25a586dbf7062ea23699bb7a64fb6ac",
+  "emitted_source_revision": "12bc5231105aca6abb0a0d64b1f502c172a16428",
+  "host_io_run": "https://github.com/ctxshift/zeo/actions/runs/50785847650",
+  "rust_seed": {
+    "rust_seed_revision": "b5e698e39a356f5495461ce2b74c758d22140e81",
+    "rust_toolchain": "1.91.1",
+    "rustc_commit": "ed61e7d7e242494fb7057f2657300d9e77bb4fcb"
+  },
+  "hosts": {
+    "linux-arm64": {
+      "rust_host": "aarch64-unknown-linux-gnu",
+      "host_io_manifest_sha256": "e46d5f19a06901e71ffae0d1012ec293f78fbc04e00c5a15607bf1a5b767605b",
+      "manifest_sha256": "903bc95683636e8af91102b442f47ee569a39e094e02a44bca0fcbe1886ddf86",
+      "archive_sha256": "4eea0ba6cbee1793f4bf4f62cc2fc8a84287dcdc0ede85edfcdacddc6718731c"
+    },
+    "linux-x64": {
+      "rust_host": "x86_64-unknown-linux-gnu",
+      "host_io_manifest_sha256": "e83c76374c6f0f636ae301098b5b38cb5e5acc51c14806bd95740a778d7443cc",
+      "manifest_sha256": "37608e0151390dec224e4e401ce5b76d18dd6a9912dea8278ea531d76ebc5a58",
+      "archive_sha256": "ac5c5e4c8521d55626d1d7b3b3299951684a6ac4de0c524d4042bfb8338bd642"
+    },
+    "macos-arm64": {
+      "rust_host": "aarch64-apple-darwin",
+      "host_io_manifest_sha256": "9a80c7291eb4957396515463e373791d185c00c3ffd569281d80be4fd411db46",
+      "manifest_sha256": "34b247161cc39d3aefb60606eac90ae488bd24240d4ff5e6409f66ecd62240b7",
+      "archive_sha256": "1eefbbe2eff72c1f3d6c315c5d0f940e2fbe9d1116de3aae8c71f2d36e11aab7"
+    },
+    "windows-arm64": {
+      "rust_host": "aarch64-pc-windows-msvc",
+      "host_io_manifest_sha256": "ca5537517cbfd1d815be3bb1fc3aa38ab29a334003a91135dd1567785b6df7d1",
+      "manifest_sha256": "21c2a1fc465d0af66fd49d828f74996bbec1e0a6cf2750fd1a1b78e9e5924f26",
+      "archive_sha256": "945852a11131ff34e8636e4325867f539c543761a030eb6b781afceb88090ab6"
+    },
+    "windows-x64": {
+      "rust_host": "x86_64-pc-windows-msvc",
+      "host_io_manifest_sha256": "5189db1a1b905b67b987796c6727292f848a0a09336cf45268821caf8545155c",
+      "manifest_sha256": "b514cbceb0baa2e263c2ee58ad1c80a8e42afd404bd108ed8785f004727c45da",
+      "archive_sha256": "c470067fca1a4adaf86699464f060865a0ed878a1d99e4257295d0a5eacb2607"
+    }
+  }
+}

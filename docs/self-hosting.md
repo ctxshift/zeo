@@ -871,6 +871,59 @@ and normalize archive order and recorded timestamps and modes. Prove that a
 missing or modified required file fails before it can silently change the
 compiler. Use separate units per ADR 0012.
 
+### Package a versioned C snapshot
+
+The [snapshot packer](../scripts/bootstrap-snapshot.py) assembles one archive
+per native host from a qualified host I/O bundle, a Git source revision and the
+published locked Core and Std payloads. It checks that the compiler and runtime
+match the emission inputs and verifies the complete package payloads against
+the original compiler lock. It carries the original compiler manifest and
+lock as provenance. A snapshot-only manifest and lock select Std's source-only
+projection using the `bootstrap` registry identity and a newly computed
+content digest. The original Std manifest's native-asset tables, published
+libraries and asset checksum list are excluded from the projection. Stage 0
+and Stage 1 link libuv built from the pinned source archive. Packaging
+relocates the qualified units' Std runtime diagnostic locations to the
+projection's identity. The manifest records the original generated file
+digests and the substitutions so regeneration with the snapshot lock can
+compare the complete C file set byte for byte.
+
+The archive uses sorted relative paths, zero timestamps and ownership, mode
+`0755` for directories and `0644` for files. Its manifest enumerates the
+complete unpacked tree. Invocations and tool receipts stay outside the
+archive. The version 1 archive index pins the host I/O manifest digests to
+the CI run and its Rust seed toolchain evidence.
+
+From the repository root, set `BUNDLE` to a staged `bundle` directory,
+`BUNDLE_SHA256` to its trusted manifest digest, `REVISION` to the matching
+compiler source commit, and `LOCKED_CACHE` to the hydrated cache containing
+`zeo/zeo-core/0.2.7` and `zeo/zeo-std/0.2.11`.
+
+```sh
+python -B scripts/bootstrap-snapshot.py pack --bundle BUNDLE --bundle-sha256 BUNDLE_SHA256 --revision REVISION --package-cache LOCKED_CACHE --out target/snapshot
+```
+
+The packer writes `zeo-bootstrap-v1-HOST-REVISION_PREFIX.tar`, `archive.sha256`
+and `manifest.sha256` in the output directory. Check both digests against the
+[version 1 archive index](bootstrap-snapshot-v1.json), or obtain them through
+another trusted channel for a new snapshot. Follow the
+[offline build instructions](../scripts/bootstrap-snapshot.md) from a fresh
+unpack. Re-run packing with `--regenerate-with GENERATOR` on the matching host
+to re-emit and compare every generated file with the declared generator. Use a
+new output directory for each run, with `mise run toolchain --` before the
+Python command when testing from the development checkout.
+
+For this snapshot, the [five-host host I/O run](https://github.com/ctxshift/zeo/actions/runs/50785847650)
+emitted the compiler at `12bc5231105aca6abb0a0d64b1f502c172a16428`.
+The compiler and runtime inputs are identical at snapshot source revision
+`d8a701a0f25a586dbf7062ea23699bb7a64fb6ac`. Use each artifact's `h0/bundle`
+and the checked `h0/manifest.sha256` to assemble the corresponding snapshot.
+To qualify a snapshot on the matrix, transfer only its archive and trusted
+digests to the matching host, use the offline Stage 0 and Stage 1 commands,
+and retain both evidence directories. The earlier host I/O run qualifies the
+original C and libuv inputs. The versioned archives have their own source
+install and fixed-point release gates.
+
 ## Release gates and trust
 
 1. **Parity qualification.** Both compilers pass the shared positive, negative,
