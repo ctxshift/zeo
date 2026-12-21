@@ -126,10 +126,71 @@ including recursive evaluation after vector storage has grown. Nested
 The hosted filesystem and subprocess paths use Std's packaged libuv asset.
 Std `0.2.11` includes `src/native/build-libuv.py`, which pins libuv `v1.52.1`
 at `1cfa32ff59c076ffb6ed735bbc8c18361558661f`, along with the headers and the
-five archive digests. A generated-C source distribution that uses these APIs
-still needs the libuv source and its build inputs in the offline closure, or
-per-host qualification of a system libuv. The hosted probes exercise the
-published assets.
+five archive digests.
+
+### Offline compiler host I/O
+
+The [compiler lock](../compiler/package.lock) selects Std `0.2.11` and Core
+`0.2.7`. The [source loader](../compiler/src/source/source.zeo) uses
+`std.file`. The [native driver](../compiler/src/driver/native_command.zeo)
+uses `std.file` and `std.process`. Std's native manifest compiles
+`filesystem.c` and `process.c`, which call `uv_fs_*` and `uv_spawn`. Its
+`native-assets` table supplies a static libuv archive for each matrix host.
+
+[Stage the host I/O bundle](../scripts/bootstrap-host-io.py) from a fresh
+checkout with the uplift commit in Git history. Set `$seedExe` to the
+native Rust seed built from the [reference revision](#reference-inputs).
+Stage preparation uses the seed to build the pinned uplift compiler and
+emit the locked prerequisite workload. The uplift compiler emits the
+actual compiler's locked C closure. Preparation can fetch the pinned
+Std/Core packages or use `--package-cache` with a hydrated cache.
+
+On Windows, run the following from the repository root with Python 3.12
+or later, CMake 3.20 or later, Ninja, and the native MSVC tools and Windows SDK.
+On Linux and macOS, use `python3`, a native `cc` (or `CC`), the system
+toolchain and SDK, and the same CMake and Ninja commands.
+
+```powershell
+New-Item -ItemType Directory -Force target/bootstrap-downloads
+curl.exe -fL -o target/bootstrap-downloads/libuv.tar.gz https://codeload.github.com/libuv/libuv/tar.gz/1cfa32ff59c076ffb6ed735bbc8c18361558661f
+mise run toolchain -- python scripts/bootstrap-host-io.py stage --seed $seedExe --uv-source target/bootstrap-downloads/libuv.tar.gz --out target/h0
+$sha = (Get-Content target/h0/manifest.sha256 -Raw).Trim()
+mise run toolchain -- python scripts/bootstrap-host-io.py build --bundle target/h0/bundle --manifest-sha256 $sha --out target/h1
+```
+
+The bundle carries the emitted C, runtime and dependency shims, native
+build recipe, locks, and the complete upstream libuv source archive.
+Staging removes the Rust seed's absolute `#line` locations from the probe
+C. The libuv archive SHA-256 is
+`3abc9a0542cccce3dc820aa7b85e44ab20c102625ebb0b78c72dfb4e30335530`.
+Keep upstream's MIT notice in `LICENSE`, bundled-code notices in
+`LICENSE-extra`, and CC BY 4.0 notice in `LICENSE-docs` with the
+archive. Core's floating-point support notices accompany its shims. The
+offline build uses libuv's upstream headers and builds its `uv_a` target.
+Both the compiler and workload link it statically.
+
+Transfer the bundle and keep the manifest SHA-256 through a trusted
+channel. Replay the `build` command with the recorded digest, a fresh output
+directory, and the host toolchain. This stage uses the staged files only,
+has no fetch step, and limits the subprocess environment to the native
+toolchain and system utilities. It rejects Rust, Cargo and installed Zeo
+on that search path. It verifies the manifest and source hashes before C
+configuration, and exercises missing and altered libuv, generated header,
+and CMake input cases. A successful run checks that Stage 0 can read and
+check Zeo input and emit C. The workload checks directory and file operations,
+child stdin, stdout, stderr and exit status, and error-path cleanup.
+
+Dispatch [Offline bootstrap host I/O](../.github/workflows/bootstrap-host-io.yml)
+at the candidate revision. For initial qualification while the workflow
+is new, dispatch [Native compiler tests](../.github/workflows/native-ci.yml)
+on a candidate branch named `bootstrap-host-io/<candidate>`. A manual run on
+that branch invokes only the host I/O matrix. Retain each
+`bootstrap-host-io-<host>` artifact.
+A pass requires `qualified.json` for the named host with the expected source
+revision in `inputs.json`. The artifact includes the replay bundle,
+manifest SHA-256, tool and SDK records, native commands, test results, and
+compiled artifact digests. The full Stage 1 and Stage 2 rebuilds remain
+part of the [release gates](#release-gates-and-trust).
 
 ## Feature matrix
 

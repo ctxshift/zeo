@@ -1,0 +1,117 @@
+name: Offline bootstrap host I/O
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    name: Offline bootstrap (${{ matrix.host }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: windows-x64
+            runner: windows-latest
+            arch: x64
+          - host: windows-arm64
+            runner: windows-11-arm
+            arch: arm64
+          - host: linux-x64
+            runner: ubuntu-24.04
+            arch: x64
+          - host: linux-arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
+          - host: macos-arm64
+            runner: macos-15
+            arch: arm64
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: b5e698e39a356f5495461ce2b74c758d22140e81
+          path: target/bootstrap-seed
+          persist-credentials: false
+
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.14'
+          architecture: ${{ matrix.arch }}
+
+      - name: Hydrate the seed and pinned libuv source
+        env:
+          BOOTSTRAP_ARCH: ${{ matrix.arch }}
+        run: |
+          rustup toolchain install 1.91.1 --profile minimal
+          arch=x86_64
+          if [[ "$BOOTSTRAP_ARCH" == arm64 ]]; then arch=aarch64; fi
+          rustc +1.91.1 -vV | tee target/bootstrap-seed/rustc.txt
+          grep "^host: $arch-" target/bootstrap-seed/rustc.txt
+          (cd target/bootstrap-seed && cargo +1.91.1 build --release --locked --bin zeo)
+          mkdir -p target/bootstrap-downloads
+          curl --fail --location --retry 3 --output target/bootstrap-downloads/libuv.tar.gz https://codeload.github.com/libuv/libuv/tar.gz/1cfa32ff59c076ffb6ed735bbc8c18361558661f
+
+      - name: Stage source-only inputs
+        run: |
+          ext=
+          if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
+          args=(
+            scripts/bootstrap-host-io.py stage
+            --seed "target/bootstrap-seed/target/release/zeo$ext"
+            --uv-source target/bootstrap-downloads/libuv.tar.gz
+            --out target/h0
+          )
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 python "${args[@]}"
+          else
+            python "${args[@]}"
+          fi
+
+      - name: Build and probe with the host C toolchain
+        env:
+          BOOTSTRAP_HOST: ${{ matrix.host }}
+        run: |
+          sha=$(tr -d '\r\n' < target/h0/manifest.sha256)
+          args=(
+            scripts/bootstrap-host-io.py build --bundle target/h0/bundle
+            --manifest-sha256 "$sha" --out target/h1 --jobs 4
+          )
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 python "${args[@]}"
+          else
+            python "${args[@]}"
+          fi
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          host = json.loads(Path("target/h1/evidence/qualified.json").read_text())["host"]
+          if host != os.environ["BOOTSTRAP_HOST"]:
+              raise SystemExit(f"Unexpected bootstrap host: {host}")
+          PY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always()
+        with:
+          name: bootstrap-host-io-${{ matrix.host }}
+          path: |
+            target/bootstrap-seed/rustc.txt
+            target/h0/evidence/
+            target/h0/manifest.sha256
+            target/h0/bundle/
+            target/h1/evidence/
+          if-no-files-found: error

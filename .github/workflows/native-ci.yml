@@ -10,7 +10,12 @@ permissions:
   contents: read
 
 jobs:
+  bootstrap-host-io:
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/bootstrap-host-io/')
+    uses: ./.github/workflows/bootstrap-host-io.yml
+
   native:
+    if: github.event_name != 'workflow_dispatch' || !startsWith(github.ref, 'refs/heads/bootstrap-host-io/')
     name: Native tests (${{ matrix.host }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
