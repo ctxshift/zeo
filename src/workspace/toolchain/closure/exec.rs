@@ -62,6 +62,7 @@ pub(in crate::workspace::toolchain) fn compile_static(
     report: &Path,
     source: &Path,
     allow_empty: bool,
+    predefined: Option<&super::MacroOperands<'_>>,
 ) -> Result<Option<DependencyClosure>, String> {
     // The scanner models source directives. Command-line macros can expand
     // to directives such as _Pragma, so require compiler transcript replay.
@@ -94,6 +95,7 @@ pub(in crate::workspace::toolchain) fn compile_static(
         &mut scan_cache,
         &mut search_cache,
         &mut file_exists_cache,
+        predefined,
     )?
     else {
         return Ok(None);
@@ -157,6 +159,7 @@ pub(in crate::workspace::toolchain) fn compile_many_static(
     directory: &Path,
     inputs: &[(PathBuf, PathBuf)],
     allow_empty: bool,
+    predefined: Option<&super::MacroOperands<'_>>,
 ) -> Result<StaticCompileBatch, String> {
     let mut reports = collect_source_dependency_reports(directory, inputs.len())?;
     let mut per_input_paths = Vec::with_capacity(inputs.len());
@@ -171,23 +174,25 @@ pub(in crate::workspace::toolchain) fn compile_many_static(
             allow_empty,
         )?);
     }
-    prove_compile_batch(context, inputs, &per_input_paths, false)
+    prove_compile_batch(context, inputs, &per_input_paths, false, predefined)
 }
 
 pub(in crate::workspace::toolchain) fn compile_depfile(
     context: &ToolchainContext,
     source: &Path,
     depfile: &Path,
+    predefined: Option<&super::MacroOperands<'_>>,
 ) -> Result<StaticCompileBatch, String> {
     let paths = parse_depfile_headers(depfile, source)?;
     let single = [(source.to_path_buf(), depfile.to_path_buf())];
-    prove_compile_batch(context, &single, &[paths], true)
+    prove_compile_batch(context, &single, &[paths], true, predefined)
 }
 
 pub(in crate::workspace::toolchain) fn compile_static_pairs(
     context: &ToolchainContext,
     discovery_pairs: &[(PathBuf, PathBuf)],
     allow_empty: bool,
+    predefined: Option<&super::MacroOperands<'_>>,
 ) -> Result<StaticCompileBatch, String> {
     let mut per_input_paths = Vec::with_capacity(discovery_pairs.len());
     for (source, report) in discovery_pairs {
@@ -198,18 +203,25 @@ pub(in crate::workspace::toolchain) fn compile_static_pairs(
             allow_empty,
         )?);
     }
-    prove_compile_batch(context, discovery_pairs, &per_input_paths, false)
+    prove_compile_batch(
+        context,
+        discovery_pairs,
+        &per_input_paths,
+        false,
+        predefined,
+    )
 }
 
 pub(in crate::workspace::toolchain) fn compile_many_depfile(
     context: &ToolchainContext,
     discovery_pairs: &[(PathBuf, PathBuf)],
+    predefined: Option<&super::MacroOperands<'_>>,
 ) -> Result<StaticCompileBatch, String> {
     let mut per_input_paths = Vec::with_capacity(discovery_pairs.len());
     for (source, depfile) in discovery_pairs {
         per_input_paths.push(parse_depfile_headers(depfile, source)?);
     }
-    prove_compile_batch(context, discovery_pairs, &per_input_paths, true)
+    prove_compile_batch(context, discovery_pairs, &per_input_paths, true, predefined)
 }
 
 fn prove_compile_batch(
@@ -217,6 +229,7 @@ fn prove_compile_batch(
     inputs: &[(PathBuf, PathBuf)],
     per_input_paths: &[BTreeSet<PathBuf>],
     depfile_mode: bool,
+    predefined: Option<&super::MacroOperands<'_>>,
 ) -> Result<StaticCompileBatch, String> {
     let mut unique = BTreeSet::new();
     for ((source, _), paths) in inputs.iter().zip(per_input_paths) {
@@ -264,7 +277,10 @@ fn prove_compile_batch(
         };
         // Generated units require the Apple lookup proof. For native sources,
         // try the narrower depfile proof before watching all Apple lookups.
+        // Implicit Darwin frameworks can shadow flat includes. Require the
+        // framework-bundle checks or a transcript before reusing these objects.
         let witness = if context.command_line_defines
+            || context.implicit_darwin_frameworks
             || context.apple_topology == super::AppleTopologyMode::Required
         {
             None
@@ -278,7 +294,10 @@ fn prove_compile_batch(
                 &source_file,
                 &files,
                 &context.include_roots,
-                msvc_extensions,
+                super::include_scan::DepfilePreprocessor {
+                    msvc_extensions,
+                    predefined,
+                },
                 &mut scan_cache,
                 &mut file_exists_cache,
                 implicit_sdk_settings,
@@ -291,6 +310,7 @@ fn prove_compile_batch(
                 &mut scan_cache,
                 &mut search_cache,
                 &mut file_exists_cache,
+                predefined,
             )?
         };
         if witness.is_none()
@@ -303,6 +323,7 @@ fn prove_compile_batch(
                 &context.include_roots,
                 &mut apple_scans,
                 &mut apple_topology,
+                predefined,
             )?
         {
             static_captures += 1;

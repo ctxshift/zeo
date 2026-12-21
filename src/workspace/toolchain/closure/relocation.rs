@@ -102,6 +102,7 @@ impl DependencyClosure {
         {
             if super::include_scan::apple_closure_has_path_sensitive_uses(
                 &scans.iter().collect::<Vec<_>>(),
+                &topology.macro_operand_proofs,
             ) {
                 return None;
             }

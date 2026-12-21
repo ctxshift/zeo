@@ -2,7 +2,8 @@ use super::exec::{
     canonical, identity, link, snapshot_files, source_dependency_paths, validate_files,
 };
 use super::include_scan::{
-    IncludeBinding, IncludeTrace, include_absence_witnesses, lexical_marker_key, literal_includes,
+    DepfilePreprocessor, IncludeBinding, IncludeTrace, include_absence_witnesses,
+    lexical_marker_key, literal_includes,
 };
 use super::{
     AppleTopologyMode, CLOSURE_SCHEMA, CONTEXT_SCHEMA, CompileProof, DependencyClosure,
@@ -23,14 +24,219 @@ pub(super) fn fake_context(component: &Path, include_roots: Vec<PathBuf>) -> Too
         archive_recipe: "archive".into(),
         components: snapshot_files([component.to_owned()]).unwrap(),
         absent_components: Vec::new(),
+        ignored_include_roots: Vec::new(),
         include_roots: include_roots
             .into_iter()
             .map(|root| identity(&root).unwrap())
             .collect(),
         apple_sdk_settings: None,
         apple_topology: AppleTopologyMode::Disabled,
+        implicit_darwin_frameworks: false,
         library_roots: Vec::new(),
         environment: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn implicit_darwin_frameworks_require_replay_without_apple_topology() {
+    let root = tree("implicit-darwin-frameworks");
+    let source = root.0.join("unit.c");
+    let depfile = root.0.join("unit.d");
+    std::fs::write(&source, "int unit(void) { return 1; }\n").unwrap();
+    std::fs::write(&depfile, "unit.o: unit.c\n").unwrap();
+    let mut context = fake_context(&source, Vec::new());
+    let flat = super::compile_depfile(&context, &source, &depfile, None).unwrap();
+    assert!(flat.closures[0].is_some());
+    assert!(flat.fallback_inputs.is_empty());
+
+    context.implicit_darwin_frameworks = true;
+    let darwin = super::compile_depfile(&context, &source, &depfile, None).unwrap();
+    assert!(darwin.closures[0].is_none());
+    assert_eq!(darwin.fallback_inputs.len(), 1);
+}
+
+#[test]
+fn apple_numeric_macro_proof_understands_grouping_but_rejects_tainted_expansion() {
+    use super::include_scan::{
+        FileStaticAnalysis, MacroOperands, analyze_dependency_bytes,
+        apple_closure_has_tainted_uses, prove_macro_operands,
+    };
+
+    let resource_header = analyze_dependency_bytes(
+        b"#define JOIN(a, b) a ## b\n\
+          #define JOIN3(a, b, c) a ## b ## c\n\
+          #define INT_C(v, s) JOIN(v, s)\n\
+          #define UINT_C(v, s) JOIN(v ## U, s)\n\
+          #define SIGNED_SUFFIX __INT16_C_SUFFIX__\n\
+          #define UNSIGNED_SUFFIX LL\n\
+          #define SUFFIX_ALIAS UNSIGNED_SUFFIX\n\
+          #define INT16_C(v) INT_C(v, SIGNED_SUFFIX)\n\
+          #define UINT64_C(v) UINT_C(v, SUFFIX_ALIAS)\n\
+          #define INT16_MAX INT16_C(32767)\n\
+          #define INTN_MAX(n) JOIN3(INT, n, _MAX)\n\
+          #define UNUSED(x) 0\n\
+          #if UNUSED(__has_feature)\n\
+          #endif\n\
+          #if INTN_MAX(__WCHAR_WIDTH__) > 0\n\
+          #endif\n\
+          unsigned long long limit = UINT64_C(1);\n",
+        true,
+    );
+    assert!(matches!(resource_header, FileStaticAnalysis::Static(_)));
+    let probe = |names: &[&str]| {
+        // Clang diagnoses this intrinsic if the probe emits it without arguments.
+        if names.contains(&"__has_feature") {
+            BTreeSet::new()
+        } else {
+            names.iter().map(|name| (*name).to_owned()).collect()
+        }
+    };
+    let predefined =
+        MacroOperands::from_dump(b"#define __INT16_C_SUFFIX__ L\n#define __WCHAR_WIDTH__ 16\n")
+            .unwrap()
+            .with_probe(&probe);
+
+    let tainted = |body| {
+        let sdk_header = analyze_dependency_bytes(body, true);
+        assert!(matches!(sdk_header, FileStaticAnalysis::Static(_)));
+        let analyses = [&resource_header, &sdk_header];
+        let operands = prove_macro_operands(&analyses, Some(&predefined));
+        apple_closure_has_tainted_uses(&analyses, &operands)
+    };
+    assert!(!tainted(
+        b"#undef INT16_C\n#define INT16_C(v) ((v))\n\
+          #undef UINT64_C\n#define UINT64_C(v) (v ## ULL)\n"
+    ));
+    assert!(!tainted(
+        b"#undef UINT64_C\n#define UINT64_C(v) ((v) == 42 ? 43ULL : v ## ULL)\n"
+    ));
+    assert!(tainted(
+        b"#define BAD_SUFFIX JOIN(_Prag, ma)(\"pack(pop)\")\n\
+          #undef INT16_C\n#define INT16_C(v) (JOIN(v, BAD_SUFFIX))\n"
+    ));
+    assert!(tainted(
+        b"#define BAD_VALUE JOIN(_Prag, ma)(\"pack(pop)\")\n\
+          #undef INT16_C\n#define INT16_C(v) ((v) + BAD_VALUE)\n"
+    ));
+}
+
+#[test]
+fn unproven_secondary_forwarding_arguments_require_replay() {
+    use super::include_scan::{
+        FileStaticAnalysis, MacroOperands, analyze_dependency_bytes,
+        apple_closure_has_tainted_uses, closure_has_tainted_uses, prove_macro_operands,
+    };
+
+    let probe = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+    let predefined = MacroOperands::from_dump(b"#define __STDC__ 1\n")
+        .unwrap()
+        .with_probe(&probe);
+    for (helpers, name, replacement, condition) in [
+        (
+            "",
+            "NUM(v)",
+            r#"JOIN(v, U + __has_ ## include("optional.h"))"#,
+            "NUM(0)",
+        ),
+        (
+            "#define FORWARD(a,b) JOIN(a,b)\n",
+            "FLAG(x)",
+            "FORWARD(x, __has_ ## include(<Cargo.toml>))",
+            "FLAG(1) == 11",
+        ),
+        (
+            "#define JOIN3(a,b,c) a ## b ## c\n",
+            "CHECK(v)",
+            r#"JOIN3(v, U + __has_, include("optional.h"))"#,
+            "CHECK(0)",
+        ),
+        (
+            concat!(
+                "#define JOIN3(a,b,c) a ## b ## c\n",
+                "#define FORWARD(a,b,c) JOIN3(a,b,c)\n",
+                "#define PART U + __has_\n",
+                "#define LEFT PART\n",
+                "#define RIGHT include(\"optional.h\")\n",
+            ),
+            "CHECK(v)",
+            "FORWARD(v, LEFT, RIGHT)",
+            "CHECK(0)",
+        ),
+    ] {
+        for (open, close) in [("", ""), ("(", ")")] {
+            let source = format!(
+                "#define JOIN(a,b) a ## b\n{helpers}\
+                 #define {name} {open}{replacement}{close}\n\
+                 #if {condition}\n#endif\n"
+            );
+            for apple in [false, true] {
+                let analysis = analyze_dependency_bytes(source.as_bytes(), apple);
+                assert!(matches!(analysis, FileStaticAnalysis::Static(_)));
+                let analyses = [&analysis];
+                let needs_replay = if apple {
+                    let operands = prove_macro_operands(&analyses, Some(&predefined));
+                    apple_closure_has_tainted_uses(&analyses, &operands)
+                } else {
+                    closure_has_tainted_uses(&analyses, false, Some(&predefined))
+                        && closure_has_tainted_uses(&analyses, true, Some(&predefined))
+                };
+                assert!(needs_replay, "apple={apple}: {source}");
+            }
+        }
+    }
+}
+
+#[test]
+fn unproven_paste_boundaries_require_replay() {
+    use super::include_scan::{
+        FileStaticAnalysis, MacroOperands, analyze_dependency_bytes,
+        apple_closure_has_tainted_uses, closure_has_tainted_uses, prove_macro_operands,
+    };
+
+    let probe = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+    let predefined = MacroOperands::from_dump(b"#define __STDC__ 1\n")
+        .unwrap()
+        .with_probe(&probe);
+    for source in [
+        concat!(
+            "#define JOIN3(a,b,c) a ## b ## c\n",
+            "#define CHECK() JOIN3(0, U + __has_, include(\"optional.h\"))\n",
+            "#if CHECK()\n#endif\n",
+        ),
+        concat!(
+            "#define JOIN4(a,b,c,d) a ## b ## c ## d\n",
+            "#define CHECK(x,y,z) JOIN4(x,U,y,z)\n",
+            "#if CHECK(0,L + __has_,include(\"second.h\"))\n#endif\n",
+        ),
+        concat!(
+            "#define JOIN3(a,b,c) a ## U ## b ## c\n",
+            "#define FORWARD(a,b,c) JOIN3(a,b,c)\n",
+            "#define PART L + __has_\n",
+            "#define LEFT PART\n",
+            "#define RIGHT include(\"optional.h\")\n",
+            "#define CHECK(v) FORWARD(v,LEFT,RIGHT)\n",
+            "#if CHECK(0)\n#endif\n",
+        ),
+    ] {
+        for apple in [false, true] {
+            let analysis = analyze_dependency_bytes(source.as_bytes(), apple);
+            assert!(matches!(analysis, FileStaticAnalysis::Static(_)));
+            let analyses = [&analysis];
+            if apple {
+                let operands = prove_macro_operands(&analyses, Some(&predefined));
+                assert!(
+                    apple_closure_has_tainted_uses(&analyses, &operands),
+                    "{source}"
+                );
+            } else {
+                for msvc in [false, true] {
+                    assert!(
+                        closure_has_tainted_uses(&analyses, msvc, Some(&predefined)),
+                        "msvc={msvc}: {source}",
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -323,6 +529,31 @@ fn old_or_corrupt_closure_metadata_never_validates() {
     closure.recipe = "wrong-recipe".into();
     assert!(validate(&context, &closure).unwrap().is_none());
     assert!(serde_json::from_slice::<DependencyClosure>(b"{corrupt").is_err());
+}
+
+#[test]
+fn old_closures_are_rejected_even_with_a_valid_proof() {
+    let tree = tree("old-compile-proof");
+    let source = tree.write("unit.c", "int value(void) { return 1; }\n");
+    let depfile = tree.write("unit.d", "unit.o: unit.c\n");
+    let context = fake_context(&source, Vec::new());
+    let mut closure = super::compile_depfile(&context, &source, &depfile, None)
+        .unwrap()
+        .closures
+        .pop()
+        .flatten()
+        .unwrap();
+    assert!(validate(&context, &closure).unwrap().is_some());
+    for schema in [
+        "zeo-dependency-closure-v8",
+        "zeo-dependency-closure-v9",
+        "zeo-dependency-closure-v10",
+        "zeo-dependency-closure-v11",
+        "zeo-dependency-closure-v12",
+    ] {
+        closure.schema = schema.into();
+        assert!(validate(&context, &closure).unwrap().is_none());
+    }
 }
 
 #[test]
@@ -830,6 +1061,7 @@ fn static_analysis_handles_line_safe_pastes_pragmas_utf8_and_inactive_includes()
         &mut scan_cache,
         &mut search_cache,
         &mut exists_cache,
+        None,
     )
     .unwrap();
     assert!(proven.is_some());
@@ -885,6 +1117,7 @@ fn static_analysis_rejects_dynamic_or_incomplete_closures() {
             &mut scan_cache,
             &mut search_cache,
             &mut exists_cache,
+            None,
         )
         .unwrap();
         assert!(proven.is_none(), "{name} should fail static closure proof");
@@ -911,6 +1144,7 @@ fn static_analysis_rejects_dynamic_or_incomplete_closures() {
         &mut scan_cache,
         &mut search_cache,
         &mut exists_cache,
+        None,
     )
     .unwrap();
     assert!(proven.is_none());
@@ -934,7 +1168,7 @@ fn depfile_closure_validates_implicit_sdk_settings() {
             &source_dep,
             &files,
             &context.include_roots,
-            false,
+            DepfilePreprocessor::default(),
             &mut BTreeMap::new(),
             &mut BTreeMap::new(),
             implicit,
@@ -995,7 +1229,7 @@ fn depfile_closure_tracks_include_next_suffix_and_local_shadows() {
         &source_dep,
         &files,
         &context.include_roots,
-        false,
+        DepfilePreprocessor::default(),
         &mut scan_cache,
         &mut exists_cache,
         None,
@@ -1047,7 +1281,7 @@ fn depfile_closure_tracks_include_next_suffix_and_local_shadows() {
         &dyn_dep,
         &[snapshot_files([sys_second]).unwrap().pop().unwrap()],
         &context.include_roots,
-        false,
+        DepfilePreprocessor::default(),
         &mut scan_cache,
         &mut exists_cache,
         None,
@@ -1093,7 +1327,7 @@ fn depfile_closure_scans_include_root_headers_and_tracks_has_include_next() {
         &source_dep,
         &files,
         &context.include_roots,
-        false,
+        DepfilePreprocessor::default(),
         &mut scan_cache,
         &mut exists_cache,
         None,
@@ -1141,7 +1375,7 @@ fn depfile_closure_scans_include_root_headers_and_tracks_has_include_next() {
             &source_dep,
             &snapshot_files([sys_first]).unwrap(),
             &context.include_roots,
-            false,
+            DepfilePreprocessor::default(),
             &mut uncached_scans,
             &mut uncached_exists,
             None,
@@ -1162,6 +1396,7 @@ fn depfile_closure_scans_include_root_headers_and_tracks_has_include_next() {
             &mut uncached_scans,
             &mut search_cache,
             &mut msvc_exists,
+            None,
         )
         .unwrap()
         .is_none()
@@ -1232,6 +1467,7 @@ fn static_analysis_rejects_timestamp_and_trigraphs_and_pragma_taint() {
                 &mut scan_cache,
                 &mut search_cache,
                 &mut exists_cache,
+                None,
             )
             .unwrap()
             .is_none(),
@@ -1244,7 +1480,7 @@ fn static_analysis_rejects_timestamp_and_trigraphs_and_pragma_taint() {
                 &dep,
                 &[],
                 &[],
-                false,
+                DepfilePreprocessor::default(),
                 &mut depfile_scans,
                 &mut depfile_exists,
                 None,
@@ -1252,6 +1488,286 @@ fn static_analysis_rejects_timestamp_and_trigraphs_and_pragma_taint() {
             .unwrap()
             .is_none(),
             "{name} must reject depfile proof"
+        );
+    }
+}
+
+#[test]
+fn synthesized_volatile_builtins_require_replay() {
+    use super::include_scan::{
+        FileStaticAnalysis, MacroOperands, analyze_dependency_bytes,
+        apple_closure_has_tainted_uses, closure_has_tainted_uses, prove_macro_operands,
+    };
+
+    let probe = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+    let predefined = MacroOperands::from_dump(b"#define __STDC__ 1\n")
+        .unwrap()
+        .with_probe(&probe);
+
+    for (fragment, tail) in [("__TIME", "STAMP"), ("__TI", "ME"), ("__DA", "TE")] {
+        for (suffix, invocation) in [
+            ("#define SUF(x) JOIN(x,__)\n", "SUF"),
+            ("#define SUF(x) x ## __\n", "SUF"),
+            (
+                "#define SUF(x) x ## __\n#define FORWARD(x) SUF(x)\n",
+                "FORWARD",
+            ),
+        ] {
+            let source = format!(
+                "#define JOIN(a,b) a ## b\n{suffix}\
+                 #define MAKE(x) x ## {tail}\n\
+                 const char *s = {invocation}(MAKE({fragment}));\n"
+            );
+            for apple in [false, true] {
+                let analysis = analyze_dependency_bytes(source.as_bytes(), apple);
+                assert!(matches!(analysis, FileStaticAnalysis::Static(_)));
+                let analyses = [&analysis];
+                if apple {
+                    let operands = prove_macro_operands(&analyses, Some(&predefined));
+                    assert!(
+                        apple_closure_has_tainted_uses(&analyses, &operands),
+                        "{source}"
+                    );
+                } else {
+                    for msvc in [false, true] {
+                        assert!(
+                            closure_has_tainted_uses(&analyses, msvc, Some(&predefined)),
+                            "msvc={msvc}: {source}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn written_identifier_paste_checks_the_expansion_and_its_other_references() {
+    use super::include_scan::{analyze_dependency_bytes, closure_has_tainted_uses};
+
+    let needs_replay = |source: &str| {
+        closure_has_tainted_uses(
+            &[&analyze_dependency_bytes(source.as_bytes(), false)],
+            true,
+            None,
+        )
+    };
+    assert!(!needs_replay(
+        "#define SUF(x) x ## __\nint SUF(handle) = 1;\n"
+    ));
+    assert!(!needs_replay(concat!(
+        "#if STRICT\n",
+        "#define DECLARE(name) struct name ## __; typedef struct name ## __ *name\n",
+        "#else\n",
+        "#define DECLARE(name) typedef void *name\n",
+        "#endif\n",
+        "DECLARE(Handle);\n",
+    )));
+    assert!(needs_replay(
+        "#define SUF(x) x ## __\nconst char *s = SUF(__TIMESTAMP);\n"
+    ));
+    assert!(needs_replay(concat!(
+        "#define SUF(x) x ## __\n",
+        "#define ALIAS SUF\n",
+        "const char *s = ALIAS(__TIMESTAMP);\n",
+    )));
+    assert!(needs_replay(concat!(
+        "#define JOIN(a,b) a ## b\n",
+        "#define CLOCK JOIN(__TI,ME__)\n",
+        "#define SUF(x) x ## __ CLOCK\n",
+        "const char *s = SUF(handle);\n",
+    )));
+    assert!(needs_replay(concat!(
+        "#define JOIN(a,b) a ## b\n",
+        "#define handle__ JOIN(__TI,ME__)\n",
+        "#define SUF(x) x ## __\n",
+        "const char *s = SUF(handle);\n",
+    )));
+}
+
+#[test]
+fn ambiguous_paste_token_spelling_requires_replay() {
+    use super::include_scan::{FileStaticAnalysis, analyze_dependency_bytes};
+
+    let stringize = "#define STR0(x) #x\n#define STR(x) STR0(x)\n";
+    let cases = [
+        format!(
+            "{stringize}#define CAT(a,b) a ## b\nconst char *s = STR(CAT(1'a'__TIME,STAMP__));\n"
+        ),
+        format!(
+            "{stringize}#define SUFFIX(x) x ## STAMP__\nconst char *s = STR(SUFFIX(1'a'__TIME));\n"
+        ),
+        concat!(
+            "#define T(a,b) a ## b\n",
+            "#define JOIN(a,b) a ## b\u{e9}\n",
+            "#define Ab\u{e9} T(__TIME,STAMP__)\n",
+            "const char *s = JOIN(A,X);\n",
+        )
+        .to_owned(),
+        concat!(
+            "#define T(a,b) a ## b\n",
+            "#define JOIN(a,b) a ## b\\u00e9\n",
+            "#define Ab\\u00e9 T(__TIME,STAMP__)\n",
+            "const char *s = JOIN(A,X);\n",
+        )
+        .to_owned(),
+        "#define JOIN(a,b) a ## b$part\nconst char *s = JOIN(A,X);\n".to_owned(),
+        "int x = 1$d;\n".to_owned(),
+        "int x = u8'a';\n".to_owned(),
+        "int x = 'a\nint y;\n".to_owned(),
+    ];
+    for source in &cases {
+        for apple in [false, true] {
+            assert!(
+                matches!(
+                    analyze_dependency_bytes(source.as_bytes(), apple),
+                    FileStaticAnalysis::Dynamic
+                ),
+                "apple={apple}: {source}"
+            );
+        }
+    }
+
+    let literals = "/* \u{e9} $ 'a' */ const char *s = \"\u{e9} $ 'a'\";\nint x = 'a' + L'\\'';\n";
+    for apple in [false, true] {
+        assert!(matches!(
+            analyze_dependency_bytes(literals.as_bytes(), apple),
+            FileStaticAnalysis::Static(_)
+        ));
+    }
+}
+
+#[test]
+fn msvc_dollar_identifiers_keep_their_exact_paste_target() {
+    use super::include_scan::prove_static_closure;
+
+    let root = tree("msvc-dollar-identifiers");
+    for (name, source, proven) in [
+        (
+            "annotation.c",
+            concat!(
+                "#define ANNOTATION(x) __$allowed_ ## x\n",
+                "#define __$allowed_decl\n",
+                "#define UNUSED_TOKENS(x) x\\t\n",
+                "ANNOTATION(decl) int value;\n",
+            ),
+            true,
+        ),
+        (
+            "timestamp.c",
+            concat!(
+                "#define CAT(a,b) a ## b\n",
+                "#define A$stamp CAT(__TIME,STAMP__)\n",
+                "const char *s = CAT(A,$stamp);\n",
+            ),
+            false,
+        ),
+        (
+            "forwarded.c",
+            concat!(
+                "#define JOIN3(a,b,c) a ## b ## c\n",
+                "#define $middle U + __has_\n",
+                "#define FLAG(v) JOIN3(v,$middle,include(\"optional.h\"))\n",
+                "#if FLAG(0)\n#endif\n",
+            ),
+            false,
+        ),
+        ("number.c", "int x = 1$d;\n", false),
+        (
+            "escape.c",
+            "#define ESCAPE(x) x\\t\nint x = ESCAPE(1);\n",
+            false,
+        ),
+    ] {
+        let path = root.write(name, source);
+        let source = snapshot_files([path]).unwrap().pop().unwrap();
+        assert_eq!(
+            prove_static_closure(
+                &source,
+                &[],
+                &[],
+                &mut BTreeMap::new(),
+                &mut BTreeMap::new(),
+                &mut BTreeMap::new(),
+                None,
+            )
+            .unwrap()
+            .is_some(),
+            proven,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn ambiguous_predefined_operands_do_not_prove_single_tokens() {
+    use super::include_scan::{
+        MacroOperands, analyze_dependency_bytes, apple_closure_has_tainted_uses,
+        prove_macro_operands,
+    };
+
+    let analysis = analyze_dependency_bytes(
+        b"#define JOIN(a,b) a ## b\n#define NUM(v) JOIN(v, SUFFIX)\nint x = NUM(1);\n",
+        true,
+    );
+    let analyses = [&analysis];
+    for (dump, replay) in [
+        ("#define SUFFIX 1\n", false),
+        ("#define SUFFIX 1'a'__TIME\n", true),
+        ("#define SUFFIX 1$part\n", true),
+        ("#define SUFFIX 1\\u00e9\n", true),
+        ("#define SUFFIX 1\u{e9}\n", true),
+        ("#define SUFFIX \u{a0}\n", true),
+    ] {
+        let predefined = MacroOperands::from_dump(dump.as_bytes()).unwrap();
+        let proofs = prove_macro_operands(&analyses, Some(&predefined));
+        assert_eq!(
+            apple_closure_has_tainted_uses(&analyses, &proofs),
+            replay,
+            "{dump}"
+        );
+    }
+    for dump in [
+        "#define SUFFIX\u{e9} 1\n",
+        "#define SUFFIX\\u00e9 1\n",
+        "#define SUFFIX$part 1\n",
+    ] {
+        assert!(
+            MacroOperands::from_dump(dump.as_bytes()).is_none(),
+            "{dump}"
+        );
+    }
+}
+
+#[test]
+fn written_multi_argument_paste_checks_the_concrete_rescan_target() {
+    use super::include_scan::{
+        analyze_dependency_bytes, apple_closure_has_tainted_uses, prove_macro_operands,
+    };
+
+    let header = analyze_dependency_bytes(
+        b"#define INTERNAL_BAD_DEP_OLD_MSG(msg) _Pragma(msg)\n\
+          #if SDK_VARIANT\n\
+          #define AVAILABLE(intro, dep, msg) INTERNAL_ ## intro ## _DEP_ ## dep ## _MSG(msg)\n\
+          #else\n\
+          #define AVAILABLE(intro, dep, msg)\n\
+          #endif\n\
+          #define ALIAS AVAILABLE\n",
+        true,
+    );
+    for (source, replay) in [
+        ("int f(void) AVAILABLE(GOOD, OLD, \"message\");", false),
+        ("int f(void) AVAILABLE(BAD, OLD, \"message\");", true),
+        ("int f(void) ALIAS(BAD, OLD, \"message\");", true),
+        ("int f(void) AVAILABLE(GOOD + BAD, OLD, \"message\");", true),
+    ] {
+        let source_analysis = analyze_dependency_bytes(source.as_bytes(), true);
+        let analyses = [&header, &source_analysis];
+        let proofs = prove_macro_operands(&analyses, None);
+        assert_eq!(
+            apple_closure_has_tainted_uses(&analyses, &proofs),
+            replay,
+            "{source}"
         );
     }
 }
@@ -1284,6 +1800,7 @@ fn quoted_include_under_late_include_root_invalidates_when_earlier_root_shadows(
         &mut scan_cache,
         &mut search_cache,
         &mut exists_cache,
+        None,
     )
     .unwrap()
     .expect("late-root quoted include should prove");
@@ -1308,7 +1825,7 @@ fn quoted_include_under_late_include_root_invalidates_when_earlier_root_shadows(
         &source_dep,
         &files,
         &context.include_roots,
-        false,
+        DepfilePreprocessor::default(),
         &mut depfile_scans,
         &mut depfile_exists,
         None,
@@ -1350,7 +1867,7 @@ fn depfile_closure_detects_shadows_across_nested_include_roots() {
         &source_dep,
         &files,
         &context.include_roots,
-        false,
+        DepfilePreprocessor::default(),
         &mut BTreeMap::new(),
         &mut BTreeMap::new(),
         None,
@@ -1421,6 +1938,9 @@ fn pure_paste_helper_specialization_and_directive_code_separation() {
             "extern void MATH(cos, 1)(void);\n",
         ),
     );
+    let probe = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+    let predefined = super::MacroOperands::from_dump(b"#define __STDC__ 1\n")
+        .map(|facts| facts.with_probe(&probe));
     for (name, path) in [("helper_ok", helper_ok), ("math_ok", math_ok)] {
         let dep = snapshot_files([path]).unwrap().pop().unwrap();
         let mut scan_cache = BTreeMap::new();
@@ -1430,7 +1950,10 @@ fn pure_paste_helper_specialization_and_directive_code_separation() {
                 &dep,
                 &[],
                 &[],
-                false,
+                DepfilePreprocessor {
+                    predefined: predefined.as_ref(),
+                    ..Default::default()
+                },
                 &mut scan_cache,
                 &mut exists_cache,
                 None,
@@ -1473,7 +1996,10 @@ fn pure_paste_helper_specialization_and_directive_code_separation() {
                 &dep,
                 &[],
                 &[],
-                true,
+                DepfilePreprocessor {
+                    msvc_extensions: true,
+                    ..Default::default()
+                },
                 &mut scan_cache,
                 &mut exists_cache,
                 None,
@@ -1503,6 +2029,9 @@ fn pure_paste_helper_specialization_and_directive_code_separation() {
         ),
     );
     let ok_dep = snapshot_files([numeric_ok]).unwrap().pop().unwrap();
+    let probe = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+    let predefined = super::MacroOperands::from_dump(b"#define __STDC__ 1\n")
+        .map(|facts| facts.with_probe(&probe));
     let mut ok_scans = BTreeMap::new();
     let mut ok_exists = BTreeMap::new();
     assert!(
@@ -1510,7 +2039,10 @@ fn pure_paste_helper_specialization_and_directive_code_separation() {
             &ok_dep,
             &[],
             &[],
-            false,
+            DepfilePreprocessor {
+                predefined: predefined.as_ref(),
+                ..Default::default()
+            },
             &mut ok_scans,
             &mut ok_exists,
             None,
@@ -1570,7 +2102,10 @@ fn pure_paste_helper_specialization_and_directive_code_separation() {
                 &dep,
                 &[],
                 &[],
-                true,
+                DepfilePreprocessor {
+                    msvc_extensions: true,
+                    ..Default::default()
+                },
                 &mut scan_cache,
                 &mut exists_cache,
                 None,

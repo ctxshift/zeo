@@ -14,7 +14,7 @@ use zeo_build::native::{
     probe_depfile_driver,
 };
 
-const SCHEMA: &str = "apple-clang-probe-v8";
+const SCHEMA: &str = "apple-clang-probe-v9";
 const DEVELOPER_SELECTION: &str = "/var/db/xcode_select_link";
 const SYSTEM_VERSION: &str = "/System/Library/CoreServices/SystemVersion.plist";
 const XCRUN: &str = "/usr/bin/xcrun";
@@ -177,6 +177,7 @@ impl AppleProbe {
                 version: String::new(),
                 include_roots: Vec::new(),
                 ignored_include_roots: Vec::new(),
+                implicit_darwin_frameworks: false,
                 unsupported_include_roots: false,
             },
             key: String::new(),
@@ -425,7 +426,7 @@ impl AppleProbe {
             driver
                 .include_roots
                 .iter()
-                .chain(&driver.ignored_include_roots)
+                .chain(driver.ignored_include_roots.iter().map(|root| &root.path))
                 .cloned(),
         );
         paths.extend(["SDKSettings.json", "SDKSettings.plist"].map(|name| sdk.join(name)));

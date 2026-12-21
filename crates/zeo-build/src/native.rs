@@ -65,8 +65,70 @@ pub struct DriverProbe {
     pub extra_components: Vec<PathBuf>,
     pub version: String,
     pub include_roots: Vec<PathBuf>,
-    pub ignored_include_roots: Vec<PathBuf>,
+    pub ignored_include_roots: Vec<IgnoredIncludeRoot>,
+    pub implicit_darwin_frameworks: bool,
     pub unsupported_include_roots: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct IgnoredIncludeRoot {
+    pub path: PathBuf,
+    target: Option<PathBuf>,
+}
+
+impl IgnoredIncludeRoot {
+    fn directory_target(path: &Path) -> std::io::Result<Option<PathBuf>> {
+        match std::fs::metadata(path) {
+            Ok(metadata) if metadata.is_dir() => path.canonicalize().map(Some),
+            Ok(_) => Ok(None),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        Self::directory_target(&self.path).is_ok_and(|target| target == self.target)
+    }
+}
+
+fn ignored_apple_roots(
+    search: &apple_include_search::IncludeSearch,
+) -> Option<Vec<IgnoredIncludeRoot>> {
+    let active_targets = search
+        .active
+        .iter()
+        .map(|root| IgnoredIncludeRoot::directory_target(root).ok().flatten())
+        .collect::<Option<std::collections::BTreeSet<_>>>()?;
+    let mut ignored = Vec::new();
+    for path in &search.missing {
+        let root = IgnoredIncludeRoot {
+            path: path.clone(),
+            target: None,
+        };
+        if !root.valid() {
+            return None;
+        }
+        ignored.push(root);
+    }
+    for path in &search.duplicates {
+        let target = IgnoredIncludeRoot::directory_target(path).ok()??;
+        if !active_targets.contains(&target) {
+            return None;
+        }
+        ignored.push(IgnoredIncludeRoot {
+            path: path.clone(),
+            target: Some(target),
+        });
+    }
+    Some(ignored)
 }
 
 /// Detect a supported depfile-capable driver from `--version` output.
@@ -203,16 +265,17 @@ pub fn probe_depfile_driver(
         let Some(search) = apple_include_search::parse(&output.stderr, &search_out.stderr) else {
             return Ok(None);
         };
-        if !search.active.iter().all(|root| root.is_dir()) {
+        let Some(ignored_include_roots) = ignored_apple_roots(&search) else {
             return Ok(None);
-        }
+        };
         return Ok(Some(DriverProbe {
             kind,
             compiler: compiler.to_path_buf(),
             extra_components,
             version,
             include_roots: search.active,
-            ignored_include_roots: search.ignored,
+            ignored_include_roots,
+            implicit_darwin_frameworks: search.implicit_darwin_frameworks,
             unsupported_include_roots: false,
         }));
     }
@@ -233,15 +296,8 @@ pub fn probe_depfile_driver(
         extra_components,
         version,
         include_roots,
-        ignored_include_roots: String::from_utf8_lossy(&search_out.stderr)
-            .lines()
-            .filter_map(|line| {
-                line.strip_prefix("ignoring nonexistent directory \"")
-                    .or_else(|| line.strip_prefix("ignoring duplicate directory \""))
-                    .and_then(|path| path.strip_suffix('"'))
-                    .map(PathBuf::from)
-            })
-            .collect(),
+        ignored_include_roots: Vec::new(),
+        implicit_darwin_frameworks: false,
         unsupported_include_roots,
     }))
 }
@@ -437,6 +493,63 @@ pub fn probe_gnu_linker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ignored_apple_include_roots_must_stay_ignored() {
+        let root = std::env::temp_dir().join(format!("zeo-apple-search-{}", std::process::id()));
+        let active = root.join("headers");
+        let missing = root.join("Library/Frameworks");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&active).unwrap();
+        let mut search = apple_include_search::IncludeSearch {
+            active: vec![active.clone()],
+            missing: vec![missing.clone()],
+            duplicates: vec![active.clone()],
+            implicit_darwin_frameworks: true,
+        };
+        let ignored = ignored_apple_roots(&search).unwrap();
+        assert!(ignored.iter().all(IgnoredIncludeRoot::valid));
+
+        std::fs::create_dir_all(&missing).unwrap();
+        assert!(!ignored[0].valid());
+        assert!(ignored_apple_roots(&search).is_none());
+        search.missing.clear();
+        search.duplicates.push(missing);
+        assert!(ignored_apple_roots(&search).is_none());
+
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(!ignored[1].valid());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn duplicate_apple_include_root_rejects_alias_retargeting() {
+        use std::os::unix::fs::symlink;
+
+        let root =
+            std::env::temp_dir().join(format!("zeo-apple-search-alias-{}", std::process::id()));
+        let first = root.join("first");
+        let second = root.join("second");
+        let alias = root.join("alias");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        symlink(&first, &alias).unwrap();
+        let search = apple_include_search::IncludeSearch {
+            active: vec![first, second.clone()],
+            missing: Vec::new(),
+            duplicates: vec![alias.clone()],
+            implicit_darwin_frameworks: true,
+        };
+        let original = ignored_apple_roots(&search).unwrap();
+        assert!(original[0].valid());
+
+        std::fs::remove_file(&alias).unwrap();
+        symlink(second, alias).unwrap();
+        assert!(!original[0].valid());
+        assert!(ignored_apple_roots(&search).unwrap()[0].valid());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn parses_search_dirs_across_gcc_clang_and_macos() {

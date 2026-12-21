@@ -2,6 +2,7 @@ mod apple_topology;
 mod exec;
 mod include_scan;
 mod relocation;
+pub(super) use include_scan::MacroOperands;
 pub(crate) use relocation::NativeSourceRoot;
 #[cfg(test)]
 mod tests;
@@ -28,7 +29,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const CONTEXT_SCHEMA: &str = "zeo-toolchain-context-v7";
-const CLOSURE_SCHEMA: &str = "zeo-dependency-closure-v8";
+const CLOSURE_SCHEMA: &str = "zeo-dependency-closure-v13";
 const COMPILE: u8 = 1;
 const LINK: u8 = 2;
 const ARCHIVE: u8 = 4;
@@ -275,8 +276,10 @@ pub(crate) struct ToolchainContext {
     components: Vec<FileDependency>,
     absent_components: Vec<PathBuf>,
     include_roots: Vec<PathIdentity>,
+    ignored_include_roots: Vec<zeo_build::native::IgnoredIncludeRoot>,
     apple_sdk_settings: Option<PathIdentity>,
     apple_topology: AppleTopologyMode,
+    implicit_darwin_frameworks: bool,
     command_line_defines: bool,
     library_roots: Vec<PathIdentity>,
     environment: BTreeMap<String, Vec<u16>>,
@@ -483,8 +486,11 @@ pub(super) fn depfile_context(
     if cfg!(target_os = "macos") {
         compile_flags.push("replay framework header lookup");
         if probe.kind == zeo_build::native::DriverKind::Clang {
-            compile_flags.push("verified Clang include search report");
+            compile_flags.push("verified Clang include search and ignored directories");
         }
+    }
+    if probe.implicit_darwin_frameworks {
+        compile_flags.push("implicit Darwin frameworks require lookup proof or transcript");
     }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     let apple_fingerprint = apple
@@ -650,8 +656,10 @@ pub(super) fn depfile_context(
         components,
         absent_components: Vec::new(),
         include_roots,
+        ignored_include_roots: probe.ignored_include_roots.clone(),
         apple_sdk_settings: None,
         apple_topology: AppleTopologyMode::Disabled,
+        implicit_darwin_frameworks: probe.implicit_darwin_frameworks,
         command_line_defines: false,
         library_roots: Vec::new(),
         environment,
@@ -827,8 +835,10 @@ fn msvc_context(
         components,
         absent_components,
         include_roots,
+        ignored_include_roots: Vec::new(),
         apple_sdk_settings: None,
         apple_topology: AppleTopologyMode::Disabled,
+        implicit_darwin_frameworks: false,
         command_line_defines: false,
         library_roots,
         environment,
@@ -954,6 +964,10 @@ pub(super) fn validate_context(toolchain: &Toolchain, context: &ToolchainContext
         return false;
     }
     validate_paths(&context.include_roots)
+        && context
+            .ignored_include_roots
+            .iter()
+            .all(zeo_build::native::IgnoredIncludeRoot::valid)
         && validate_paths(&context.library_roots)
         && validate_existence(&context.absent_components, false) == Ok(true)
         && validate_files(&context.components)

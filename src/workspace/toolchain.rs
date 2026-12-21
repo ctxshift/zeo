@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -822,7 +823,18 @@ impl Toolchain {
                     )?)
                     .is_ok();
                 if discovered {
-                    match closure::compile_depfile(context, source, &discovery_dep_file) {
+                    let probe = |names: &[&str]| {
+                        self.probe_unexpanded_macro_operands(source, object, names)
+                    };
+                    let predefined = self
+                        .predefined_macro_operands(source)
+                        .map(|facts| facts.with_probe(&probe));
+                    match closure::compile_depfile(
+                        context,
+                        source,
+                        &discovery_dep_file,
+                        predefined.as_ref(),
+                    ) {
                         Ok(mut batch) => {
                             if let Some(closure) = batch.closures.pop().flatten() {
                                 Some(closure)
@@ -871,7 +883,17 @@ impl Toolchain {
                     )?)
                     .is_ok();
                 if discovered {
-                    match closure::compile_static(context, &discovery, source, allow_empty) {
+                    let probe = |names: &[&str]| {
+                        self.probe_unexpanded_macro_operands(source, object, names)
+                    };
+                    let predefined = closure::MacroOperands::probe_only(&probe);
+                    match closure::compile_static(
+                        context,
+                        &discovery,
+                        source,
+                        allow_empty,
+                        Some(&predefined),
+                    ) {
                         Ok(Some(closure)) => Some(closure),
                         Ok(None) => {
                             let command = self.preprocess_command(source, &preprocessed)?;
@@ -1058,7 +1080,14 @@ impl Toolchain {
                     Ok::<_, String>(self.run(prepared).is_ok())
                 })?;
             if discovery_results.into_iter().all(|ok| ok) {
-                match closure::compile_many_depfile(context, &discovery_pairs) {
+                let (source, object) = &inputs[0];
+                let probe =
+                    |names: &[&str]| self.probe_unexpanded_macro_operands(source, object, names);
+                let predefined = self
+                    .predefined_macro_operands(source)
+                    .map(|facts| facts.with_probe(&probe));
+                match closure::compile_many_depfile(context, &discovery_pairs, predefined.as_ref())
+                {
                     Ok(mut static_batch) => {
                         if static_batch.fallback_inputs.is_empty() {
                             static_batch
@@ -1180,7 +1209,16 @@ impl Toolchain {
                     Ok::<_, String>(self.run(prepared).is_ok())
                 })?;
             if discovery_results.into_iter().all(|ok| ok) {
-                match closure::compile_static_pairs(context, &discovery_pairs, allow_empty) {
+                let (source, object) = &inputs[0];
+                let probe =
+                    |names: &[&str]| self.probe_unexpanded_macro_operands(source, object, names);
+                let predefined = closure::MacroOperands::probe_only(&probe);
+                match closure::compile_static_pairs(
+                    context,
+                    &discovery_pairs,
+                    allow_empty,
+                    Some(&predefined),
+                ) {
                     Ok(mut static_batch) => {
                         if static_batch.fallback_inputs.is_empty() {
                             static_batch
@@ -1307,8 +1345,18 @@ impl Toolchain {
                 true,
             )?);
             let mut static_batch = if result.is_ok() && !inputs.is_empty() {
-                closure::compile_many_static(context, &discovery_directory, inputs, allow_empty)
-                    .ok()
+                let (source, object) = &inputs[0];
+                let probe =
+                    |names: &[&str]| self.probe_unexpanded_macro_operands(source, object, names);
+                let predefined = closure::MacroOperands::probe_only(&probe);
+                closure::compile_many_static(
+                    context,
+                    &discovery_directory,
+                    inputs,
+                    allow_empty,
+                    Some(&predefined),
+                )
+                .ok()
             } else {
                 None
             };
@@ -1633,6 +1681,82 @@ impl Toolchain {
             command.arg("-c").arg("-o").arg(object);
         }
         command
+    }
+
+    fn predefined_macro_operands(&self, source: &Path) -> Option<closure::MacroOperands<'static>> {
+        let mut command = self.compile_base_command();
+        if self.msvc {
+            command.args(["/E", "/clang:-dM", "NUL"]);
+        } else {
+            let empty = if cfg!(windows) { "NUL" } else { "/dev/null" };
+            command.args(["-E", "-dM", "-x", "c", empty]);
+        }
+        let output = command.current_dir(source.parent()?).output().ok()?;
+        output
+            .status
+            .success()
+            .then(|| closure::MacroOperands::from_dump(&output.stdout))
+            .flatten()
+    }
+
+    fn probe_unexpanded_macro_operands(
+        &self,
+        source: &Path,
+        object: &Path,
+        names: &[&str],
+    ) -> BTreeSet<String> {
+        let Some(directory) = source.parent() else {
+            return BTreeSet::new();
+        };
+        let mut input = String::new();
+        for (index, name) in names.iter().enumerate() {
+            use std::fmt::Write as _;
+            if writeln!(input, "{index} {name}").is_err() || input.len() > 4096 {
+                return BTreeSet::new();
+            }
+        }
+        let mut command = self.compile_base_command();
+        if self.msvc {
+            command.arg("/EP");
+        } else {
+            command.args(["-E", "-P", "-x", "c"]);
+        }
+        let Ok(probe) = std::path::absolute(sidecar_path(object, "operands.c")) else {
+            return BTreeSet::new();
+        };
+        if std::fs::write(&probe, input).is_err() {
+            return BTreeSet::new();
+        }
+        let output = command.current_dir(directory).arg(&probe).output();
+        let _ = std::fs::remove_file(probe);
+        let Ok(output) = output else {
+            return BTreeSet::new();
+        };
+        let Ok(stdout) = std::str::from_utf8(&output.stdout) else {
+            return BTreeSet::new();
+        };
+        if !output.status.success() {
+            return BTreeSet::new();
+        }
+        let lines: Vec<_> = stdout
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        if lines.len() != names.len() {
+            return BTreeSet::new();
+        }
+        lines
+            .into_iter()
+            .zip(names)
+            .enumerate()
+            .filter_map(|(index, (line, name))| {
+                let mut tokens = line.split_ascii_whitespace();
+                (tokens.next()?.parse::<usize>().ok()? == index
+                    && tokens.next() == Some(*name)
+                    && tokens.next().is_none())
+                .then(|| (*name).to_owned())
+            })
+            .collect()
     }
 
     fn depfile_discovery_command(&self, source: &Path, depfile: &Path) -> Result<Command, String> {

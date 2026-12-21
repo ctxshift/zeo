@@ -20,6 +20,7 @@ pub(super) struct AppleTopology {
     source_file: FileId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     editable_root: Option<PathIdentity>,
+    pub(super) macro_operand_proofs: super::include_scan::MacroOperandProofs,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -50,6 +51,7 @@ pub(super) fn capture(
     roots: &[PathIdentity],
     scans: &mut BTreeMap<PathBuf, FileStaticAnalysis>,
     snapshot: &mut TopologySnapshot,
+    predefined: Option<&super::MacroOperands<'_>>,
 ) -> Result<Option<AppleTopology>, String> {
     let mut lookups = Lookups::default();
     let mut inputs = BTreeSet::new();
@@ -87,7 +89,8 @@ pub(super) fn capture(
             analyses.push(&scans[&file.target]);
         }
     }
-    if super::include_scan::apple_closure_has_tainted_uses(&analyses) {
+    let macro_operand_proofs = super::include_scan::prove_macro_operands(&analyses, predefined);
+    if super::include_scan::apple_closure_has_tainted_uses(&analyses, &macro_operand_proofs) {
         return Ok(None);
     }
     let Some(Entry::File { id, .. }) = snapshot.entry(&source.path) else {
@@ -124,6 +127,7 @@ pub(super) fn capture(
         digest,
         source_file,
         editable_root: None,
+        macro_operand_proofs,
     }))
 }
 

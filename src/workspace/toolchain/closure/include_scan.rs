@@ -1,5 +1,6 @@
 use super::exec::{canonical, identity};
 use super::{FileDependency, PathIdentity, SearchResolution};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -546,14 +547,6 @@ pub(super) struct PastePattern {
 }
 
 impl PastePattern {
-    fn is_underscore_only(&self) -> bool {
-        !self.fixed_parts.is_empty()
-            && self
-                .fixed_parts
-                .iter()
-                .all(|part| part.bytes().all(|byte| byte == b'_'))
-    }
-
     fn can_match(&self, target: &str) -> bool {
         if let Some(prefix) = &self.first_fixed
             && !target.starts_with(prefix.as_str())
@@ -581,6 +574,7 @@ pub(super) struct HelperPasteCall {
     caller: String,
     callee: String,
     args: Vec<Option<String>>,
+    unary_parameters: BTreeSet<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -589,7 +583,20 @@ pub(super) enum PrefixPasteDef {
     Forward {
         callee: String,
         extra_refs: BTreeSet<String>,
+        operand_refs: Option<BTreeSet<String>>,
     },
+}
+
+#[derive(Clone, Debug)]
+enum RawPasteOperand {
+    Fixed(String),
+    Parameter(usize),
+}
+
+#[derive(Clone, Debug)]
+struct RawPasteDefinition {
+    arity: usize,
+    chains: Vec<Vec<RawPasteOperand>>,
 }
 
 #[derive(Clone, Debug)]
@@ -598,17 +605,21 @@ pub(super) struct StaticAnalysisData {
     has_include_nexts: Vec<PathBuf>,
     has_includes: Vec<StaticInclude>,
     defined_macros: BTreeMap<String, usize>,
+    single_token_object_defs: Vec<(String, Option<String>)>,
     pure_paste_helpers: Vec<(String, usize)>,
     helper_paste_calls: Vec<HelperPasteCall>,
     prefix_paste_defs: Vec<(String, PrefixPasteDef)>,
     direct_tainted_macros: BTreeSet<String>,
     paste_chains: Vec<(String, PastePattern)>,
+    raw_paste_defs: Vec<(String, RawPasteDefinition)>,
     macro_refs: Vec<(String, BTreeSet<String>)>,
     numeric_arg_macro_refs: Vec<(String, String)>,
     directive_used_idents: BTreeSet<String>,
     code_used_idents: BTreeSet<String>,
     numeric_directive_used: BTreeSet<String>,
+    identifier_directive_calls: BTreeSet<(String, String)>,
     numeric_code_used: BTreeSet<String>,
+    raw_code_calls: BTreeSet<(String, Vec<Option<String>>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -642,15 +653,43 @@ pub(super) fn analyze_file(path: &Path) -> Result<FileStaticAnalysis, String> {
     analyze_dependency_file(path, false)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScanDialect {
+    Generic,
+    Apple,
+    Msvc,
+}
+
+impl ScanDialect {
+    fn for_dependency(apple: bool) -> Self {
+        if apple { Self::Apple } else { Self::Generic }
+    }
+
+    fn accepts_dollar(self, byte: u8) -> bool {
+        self == Self::Msvc && byte == b'$'
+    }
+}
+
 pub(super) fn analyze_dependency_file(
     path: &Path,
     apple: bool,
 ) -> Result<FileStaticAnalysis, String> {
+    analyze_file_for_dialect(path, ScanDialect::for_dependency(apple))
+}
+
+fn analyze_file_for_dialect(
+    path: &Path,
+    dialect: ScanDialect,
+) -> Result<FileStaticAnalysis, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(analyze_dependency_bytes(&bytes, apple))
+    Ok(analyze_bytes_for_dialect(&bytes, dialect))
 }
 
 pub(super) fn analyze_dependency_bytes(bytes: &[u8], apple: bool) -> FileStaticAnalysis {
+    analyze_bytes_for_dialect(bytes, ScanDialect::for_dependency(apple))
+}
+
+fn analyze_bytes_for_dialect(bytes: &[u8], dialect: ScanDialect) -> FileStaticAnalysis {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return FileStaticAnalysis::Dynamic;
     };
@@ -658,7 +697,7 @@ pub(super) fn analyze_dependency_bytes(bytes: &[u8], apple: bool) -> FileStaticA
     let bytes = text.as_bytes();
     if contains_trigraph(bytes)
         || has_bare_carriage_return(bytes)
-        || (apple
+        || (dialect == ScanDialect::Apple
             && (text.contains('\0')
                 || bytes.windows(2).any(|pair| {
                     pair[0] == b'\\'
@@ -668,7 +707,7 @@ pub(super) fn analyze_dependency_bytes(bytes: &[u8], apple: bool) -> FileStaticA
         return FileStaticAnalysis::Dynamic;
     }
     let spliced = join_line_splices(text);
-    analyze_spliced(spliced.as_bytes(), false, apple)
+    analyze_spliced(spliced.as_bytes(), false, dialect)
 }
 
 pub(super) fn supports_relocation(bytes: &[u8]) -> bool {
@@ -698,7 +737,7 @@ pub(super) fn supports_relocation(bytes: &[u8]) -> bool {
         return false;
     }
     matches!(
-        analyze_spliced(spliced.as_bytes(), true, false),
+        analyze_spliced(spliced.as_bytes(), true, ScanDialect::Generic),
         FileStaticAnalysis::Static(_)
     )
 }
@@ -853,15 +892,15 @@ fn scan_string_literal(bytes: &[u8], mut index: usize) -> (Option<String>, usize
     (None, index)
 }
 
-fn scan_char_literal(bytes: &[u8], mut index: usize) -> usize {
+fn scan_char_literal(bytes: &[u8], mut index: usize) -> Option<usize> {
     index += 1;
     while index < bytes.len() {
         let byte = bytes[index];
         if byte == b'\n' {
-            return index;
+            return None;
         }
         if byte == b'\'' {
-            return index + 1;
+            return Some(index + 1);
         }
         if byte == b'\\' && index + 1 < bytes.len() {
             index += 2;
@@ -869,7 +908,7 @@ fn scan_char_literal(bytes: &[u8], mut index: usize) -> usize {
         }
         index += 1;
     }
-    index
+    None
 }
 
 fn parse_include_rest(
@@ -1000,14 +1039,18 @@ fn parse_has_include_arg(
 }
 
 fn is_ident_start(byte: u8) -> bool {
-    byte.is_ascii_alphabetic() || byte == b'_' || byte == b'$'
+    byte.is_ascii_alphabetic() || byte == b'_'
 }
 
 fn is_ident_continue(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$'
+    byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
-fn scan_pp_number(bytes: &[u8], mut index: usize) -> (String, usize) {
+fn is_operand_identifier_start(byte: u8) -> bool {
+    is_ident_start(byte) || byte == b'$'
+}
+
+fn scan_pp_number(bytes: &[u8], mut index: usize) -> Option<(String, usize)> {
     let start = index;
     if bytes[index] == b'.' {
         index += 1;
@@ -1021,14 +1064,19 @@ fn scan_pp_number(bytes: &[u8], mut index: usize) -> (String, usize) {
             index += 2;
             continue;
         }
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'$' | b'\'') {
+        // The apostrophe can introduce a character literal or extend a
+        // preprocessing number, depending on the driver's language mode.
+        if matches!(byte, b'\'' | b'$') {
+            return None;
+        }
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.') {
             index += 1;
             continue;
         }
         break;
     }
-    let slice = std::str::from_utf8(&bytes[start..index]).unwrap_or("");
-    (slice.to_string(), index)
+    let slice = std::str::from_utf8(&bytes[start..index]).ok()?;
+    Some((slice.to_owned(), index))
 }
 
 fn string_prefix_len(bytes: &[u8], index: usize) -> Option<usize> {
@@ -1160,11 +1208,35 @@ fn is_numeric_single_arg_call(tokens: &[PpToken], index: usize) -> bool {
         && tokens[index + 3].kind == PpTokenKind::RParen
 }
 
+fn raw_call_arguments(tokens: &[PpToken]) -> Option<Vec<Option<String>>> {
+    if tokens.first()?.kind != PpTokenKind::LParen {
+        return None;
+    }
+    let mut arguments = Vec::new();
+    for pair in tokens[1..].chunks_exact(2) {
+        let argument = match &pair[0].kind {
+            PpTokenKind::Ident(text) => Some(text.clone()),
+            PpTokenKind::Other(text) if is_numeric_token(&pair[0]) => Some(text.clone()),
+            PpTokenKind::StringLit(_) | PpTokenKind::CharLit => None,
+            _ => return None,
+        };
+        arguments.push(argument);
+        match pair[1].kind {
+            PpTokenKind::RParen => return Some(arguments),
+            PpTokenKind::Comma => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
 struct NonDefineScanOut<'a> {
     directive_used: &'a mut BTreeSet<String>,
     code_used: &'a mut BTreeSet<String>,
     numeric_directive_used: &'a mut BTreeSet<String>,
+    identifier_directive_calls: &'a mut BTreeSet<(String, String)>,
     numeric_code_used: &'a mut BTreeSet<String>,
+    raw_code_calls: &'a mut BTreeSet<(String, Vec<Option<String>>)>,
     has_include_nexts: &'a mut Vec<PathBuf>,
     has_includes: &'a mut Vec<StaticInclude>,
     apple: bool,
@@ -1180,6 +1252,7 @@ fn scan_non_define_tokens(
     while index < tokens.len() {
         match &tokens[index].kind {
             PpTokenKind::Paste => return false,
+            PpTokenKind::Other(text) if text == "\\" => return false,
             PpTokenKind::HasIncludeNext(path) => {
                 if !is_if_expr {
                     return false;
@@ -1232,7 +1305,27 @@ fn scan_non_define_tokens(
                     continue;
                 }
                 if is_if_expr {
-                    out.directive_used.insert(id.clone());
+                    if let [
+                        open,
+                        PpToken {
+                            kind: PpTokenKind::Ident(operand),
+                            ..
+                        },
+                        close,
+                        ..,
+                    ] = &tokens[index + 1..]
+                        && open.kind == PpTokenKind::LParen
+                        && close.kind == PpTokenKind::RParen
+                    {
+                        out.identifier_directive_calls
+                            .insert((id.clone(), operand.clone()));
+                    } else {
+                        out.directive_used.insert(id.clone());
+                    }
+                } else if let Some(arguments) = raw_call_arguments(&tokens[index + 1..]) {
+                    // Scan the arguments normally as well because unpasted uses
+                    // can expand their macros.
+                    out.raw_code_calls.insert((id.clone(), arguments));
                 } else {
                     out.code_used.insert(id.clone());
                 }
@@ -1255,30 +1348,39 @@ fn fixed_paste_text<'a>(token: &'a PpToken, params: &BTreeSet<String>) -> Option
     }
 }
 
-fn paste_chain_pattern(chain: &[&PpToken], params: &BTreeSet<String>) -> Option<PastePattern> {
-    if chain
-        .first()
-        .is_some_and(|tok| tok.kind == PpTokenKind::Comma)
-    {
-        return None;
+#[derive(Clone, Copy)]
+enum PasteOperand<'a> {
+    Fixed(&'a str),
+    Single,
+    Unbounded,
+}
+
+fn paste_patterns(operands: &[PasteOperand<'_>]) -> Vec<PastePattern> {
+    let fixed = |operand| match operand {
+        PasteOperand::Fixed(text) => Some(text),
+        PasteOperand::Single | PasteOperand::Unbounded => None,
+    };
+    let mut start = 0;
+    let mut patterns = Vec::new();
+    // A multi-token operand can paste its first and last tokens separately.
+    // Cover each boundary without relying on fixed text across a possible split.
+    for end in 1..operands.len() {
+        if end + 1 == operands.len() || matches!(operands[end], PasteOperand::Unbounded) {
+            let segment = &operands[start..=end];
+            patterns.push(PastePattern {
+                first_fixed: fixed(operands[start]).map(str::to_owned),
+                last_fixed: fixed(operands[end]).map(str::to_owned),
+                fixed_parts: segment
+                    .iter()
+                    .copied()
+                    .filter_map(fixed)
+                    .map(str::to_owned)
+                    .collect(),
+            });
+            start = end;
+        }
     }
-    let first_fixed = chain
-        .first()
-        .and_then(|tok| fixed_paste_text(tok, params))
-        .map(str::to_owned);
-    let last_fixed = chain
-        .last()
-        .and_then(|tok| fixed_paste_text(tok, params))
-        .map(str::to_owned);
-    let fixed_parts = chain
-        .iter()
-        .filter_map(|tok| fixed_paste_text(tok, params).map(str::to_owned))
-        .collect();
-    Some(PastePattern {
-        first_fixed,
-        last_fixed,
-        fixed_parts,
-    })
+    patterns
 }
 
 struct ParsedMacroParams {
@@ -1360,8 +1462,10 @@ fn is_pure_paste_helper(parsed: &ParsedMacroParams, body: &[PpToken]) -> Option<
 fn detect_helper_paste_call(
     caller: &str,
     body: &[PpToken],
-    params: &BTreeSet<String>,
+    parsed: &ParsedMacroParams,
 ) -> Option<HelperPasteCall> {
+    let params = &parsed.params;
+
     if body.len() < 4 {
         return None;
     }
@@ -1401,6 +1505,15 @@ fn detect_helper_paste_call(
     if args.len() < 2 {
         return None;
     }
+    let unary_parameters =
+        if parsed.function_like && !parsed.has_variadic && params.len() == 1 {
+            args.iter().enumerate().filter_map(|(index, arg)| {
+            matches!(arg, [PpToken { kind: PpTokenKind::Ident(id), .. }] if params.contains(id))
+                .then_some(index)
+        }).collect()
+        } else {
+            BTreeSet::new()
+        };
     let resolved_args = args
         .into_iter()
         .map(|slice| {
@@ -1418,6 +1531,7 @@ fn detect_helper_paste_call(
         caller: caller.to_owned(),
         callee: callee.clone(),
         args: resolved_args,
+        unary_parameters,
     })
 }
 
@@ -1436,16 +1550,50 @@ fn is_prefix_paste_chain(tokens: &[PpToken], first_param: &str) -> bool {
             if tok.kind != PpTokenKind::Paste {
                 return false;
             }
-        } else if !matches!(tok.kind, PpTokenKind::Ident(_) | PpTokenKind::Other(_)) {
+        } else if !is_paste_operand(tok) {
             return false;
         }
     }
     true
 }
 
+fn is_numeric_token(token: &PpToken) -> bool {
+    matches!(&token.kind, PpTokenKind::Other(text)
+        if text.as_bytes().first().is_some_and(u8::is_ascii_digit))
+}
+
+fn is_paste_operand(token: &PpToken) -> bool {
+    matches!(token.kind, PpTokenKind::Ident(_)) || is_numeric_token(token)
+}
+
+fn is_numeric_replacement(body: &[PpToken], first_param: &str) -> bool {
+    let mut tokens = body.iter().peekable();
+    let mut depth = 0usize;
+    while let Some(token) = tokens.next() {
+        match &token.kind {
+            PpTokenKind::LParen => depth += 1,
+            PpTokenKind::RParen if depth > 0 => depth -= 1,
+            PpTokenKind::Ident(name) if name == first_param => {
+                while tokens
+                    .next_if(|next| next.kind == PpTokenKind::Paste)
+                    .is_some()
+                {
+                    if !tokens.next().is_some_and(is_paste_operand) {
+                        return false;
+                    }
+                }
+            }
+            PpTokenKind::Other(op)
+                if is_numeric_token(token) || matches!(op.as_str(), "=" | "?" | ":") => {}
+            _ => return false,
+        }
+    }
+    depth == 0 && !body.is_empty()
+}
+
 fn detect_prefix_paste_def(
     parsed: &ParsedMacroParams,
-    body: &[PpToken],
+    mut body: &[PpToken],
     tainted: bool,
 ) -> Option<PrefixPasteDef> {
     if tainted || !parsed.function_like || parsed.has_variadic || parsed.ordered_params.is_empty() {
@@ -1456,8 +1604,16 @@ fn detect_prefix_paste_def(
     ) {
         return None;
     }
+    // A numeric result stays numeric when the replacement encloses it in
+    // parentheses. The shape checks below still reject any other tokens.
+    while let [open, inner @ .., close] = body {
+        if open.kind != PpTokenKind::LParen || close.kind != PpTokenKind::RParen {
+            break;
+        }
+        body = inner;
+    }
     let p0 = &parsed.ordered_params[0];
-    if is_prefix_paste_chain(body, p0) {
+    if is_numeric_replacement(body, p0) {
         return Some(PrefixPasteDef::Base);
     }
     if body.len() < 4 {
@@ -1507,28 +1663,45 @@ fn detect_prefix_paste_def(
             extra_refs.insert(id.clone());
         }
     }
+    let mut operand_refs = Some(BTreeSet::new());
     for arg in args.iter().skip(1) {
-        for tok in *arg {
-            if let PpTokenKind::Ident(id) = &tok.kind
-                && !parsed.params.contains(id)
-            {
-                extra_refs.insert(id.clone());
+        // A multi-token argument can leave tokens outside the numeric paste
+        // and create a second, independent paste between adjacent arguments.
+        match *arg {
+            [] => {}
+            [tok] if is_numeric_token(tok) => {}
+            [
+                PpToken {
+                    kind: PpTokenKind::Ident(id),
+                    ..
+                },
+            ] => {
+                if !parsed.params.contains(id) {
+                    if let Some(operand_refs) = &mut operand_refs {
+                        operand_refs.insert(id.clone());
+                    }
+                    extra_refs.insert(id.clone());
+                }
             }
+            _ => operand_refs = None,
         }
     }
     Some(PrefixPasteDef::Forward {
         callee: callee.clone(),
         extra_refs,
+        operand_refs,
     })
 }
 
 struct DefineAnalysisOut<'a> {
     defined_macros: &'a mut BTreeMap<String, usize>,
+    single_token_object_defs: &'a mut Vec<(String, Option<String>)>,
     pure_paste_helpers: &'a mut Vec<(String, usize)>,
     helper_paste_calls: &'a mut Vec<HelperPasteCall>,
     prefix_paste_defs: &'a mut Vec<(String, PrefixPasteDef)>,
     direct_tainted: &'a mut BTreeSet<String>,
     paste_chains: &'a mut Vec<(String, PastePattern)>,
+    raw_paste_defs: &'a mut Vec<(String, RawPasteDefinition)>,
     macro_refs: &'a mut Vec<(String, BTreeSet<String>)>,
     numeric_arg_macro_refs: &'a mut Vec<(String, String)>,
 }
@@ -1550,20 +1723,47 @@ fn analyze_define(rest: &[PpToken], out: &mut DefineAnalysisOut<'_>) -> bool {
     *out.defined_macros.entry(name.clone()).or_insert(0) += 1;
     let params = &parsed.params;
     let body = &rest[parsed.body_start..];
+    if !parsed.function_like {
+        match body {
+            [] => out.single_token_object_defs.push((name.clone(), None)),
+            [tok] if is_numeric_token(tok) => {
+                out.single_token_object_defs.push((name.clone(), None));
+            }
+            [
+                PpToken {
+                    kind: PpTokenKind::Ident(alias),
+                    ..
+                },
+            ] => {
+                out.single_token_object_defs
+                    .push((name.clone(), Some(alias.clone())));
+            }
+            _ => {}
+        }
+    }
     if let Some(arity) = is_pure_paste_helper(&parsed, body) {
         out.pure_paste_helpers.push((name.clone(), arity));
     }
-    let helper_call = detect_helper_paste_call(name, body, params);
+    let helper_call = detect_helper_paste_call(name, body, &parsed);
     let skip_leading_callee = helper_call.is_some();
     if let Some(call) = helper_call {
         out.helper_paste_calls.push(call);
     }
     let mut refs = BTreeSet::new();
     let mut tainted = false;
+    let mut raw_paste = !body.iter().any(|tok| tok.kind == PpTokenKind::Hash)
+        && parsed.function_like
+        && !parsed.has_variadic
+        && !skip_leading_callee;
     let mut i = 0;
     while i < body.len() {
         match &body[i].kind {
             PpTokenKind::HasIncludeNext(_) | PpTokenKind::HasInclude(_) => return false,
+            PpTokenKind::Other(text) if text == "\\" => {
+                // Some headers store escapes as preprocessing tokens in
+                // dormant annotation macros. Their expansion is unproven.
+                tainted = true;
+            }
             PpTokenKind::Ident(id) => {
                 if is_special_ident(id) {
                     return false;
@@ -1582,6 +1782,7 @@ fn analyze_define(rest: &[PpToken], out: &mut DefineAnalysisOut<'_>) -> bool {
                 }
                 if !(params.contains(id) || skip_leading_callee && i == 0) {
                     if is_numeric_single_arg_call(body, i) {
+                        raw_paste = false;
                         out.numeric_arg_macro_refs.push((name.clone(), id.clone()));
                         i += 4;
                         continue;
@@ -1593,6 +1794,7 @@ fn analyze_define(rest: &[PpToken], out: &mut DefineAnalysisOut<'_>) -> bool {
         }
         i += 1;
     }
+    let mut raw_chains = Vec::new();
     let mut k = 0;
     while k < body.len() {
         if k + 2 < body.len() && body[k + 1].kind == PpTokenKind::Paste {
@@ -1602,8 +1804,49 @@ fn analyze_define(rest: &[PpToken], out: &mut DefineAnalysisOut<'_>) -> bool {
                 chain.push(&body[k + 2]);
                 k += 2;
             }
-            if let Some(pattern) = paste_chain_pattern(&chain, params) {
-                out.paste_chains.push((name.clone(), pattern));
+            if chain[0].kind == PpTokenKind::Comma {
+                raw_paste = false;
+            } else {
+                let operands: Vec<_> = chain
+                    .iter()
+                    .map(|tok| {
+                        if let Some(text) = fixed_paste_text(tok, params) {
+                            PasteOperand::Fixed(text)
+                        } else if matches!(&tok.kind, PpTokenKind::Ident(id) if params.contains(id))
+                        {
+                            PasteOperand::Unbounded
+                        } else {
+                            PasteOperand::Single
+                        }
+                    })
+                    .collect();
+                if raw_paste {
+                    let raw_chain = chain
+                        .iter()
+                        .zip(&operands)
+                        .map(|(token, operand)| match (operand, &token.kind) {
+                            (PasteOperand::Fixed(text), _) if is_paste_operand(token) => {
+                                Some(RawPasteOperand::Fixed((*text).to_owned()))
+                            }
+                            (PasteOperand::Unbounded, PpTokenKind::Ident(parameter)) => parsed
+                                .ordered_params
+                                .iter()
+                                .position(|name| name == parameter)
+                                .map(RawPasteOperand::Parameter),
+                            _ => None,
+                        })
+                        .collect::<Option<Vec<_>>>();
+                    if let Some(raw_chain) = raw_chain {
+                        raw_chains.push(raw_chain);
+                    } else {
+                        raw_paste = false;
+                    }
+                }
+                out.paste_chains.extend(
+                    paste_patterns(&operands)
+                        .into_iter()
+                        .map(|pattern| (name.clone(), pattern)),
+                );
             }
             k += 1;
         } else if body[k].kind == PpTokenKind::Paste {
@@ -1612,6 +1855,15 @@ fn analyze_define(rest: &[PpToken], out: &mut DefineAnalysisOut<'_>) -> bool {
         } else {
             k += 1;
         }
+    }
+    if raw_paste && !tainted {
+        out.raw_paste_defs.push((
+            name.clone(),
+            RawPasteDefinition {
+                arity: parsed.ordered_params.len(),
+                chains: raw_chains,
+            },
+        ));
     }
     if let Some(prefix_def) = detect_prefix_paste_def(&parsed, body, tainted) {
         out.prefix_paste_defs.push((name.clone(), prefix_def));
@@ -1634,17 +1886,23 @@ fn scan_next_token(
     bytes: &[u8],
     index: usize,
     in_include_head: bool,
-    apple: bool,
+    dialect: ScanDialect,
 ) -> Option<(ScannedStep, usize)> {
+    let apple = dialect == ScanDialect::Apple;
     if let Some(plen) = string_prefix_len(bytes, index) {
         let pos = index + plen;
         if bytes[pos] == b'"' {
             let (lit, next_idx) = scan_string_literal(bytes, pos);
             return Some((ScannedStep::Token(PpTokenKind::StringLit(lit?)), next_idx));
         }
+        // u8 character literals and an identifier followed by an ordinary
+        // character literal are distinct tokenizations across C modes.
+        if plen == 2 {
+            return None;
+        }
         return Some((
             ScannedStep::Token(PpTokenKind::CharLit),
-            scan_char_literal(bytes, pos),
+            scan_char_literal(bytes, pos)?,
         ));
     }
     let step = match bytes[index] {
@@ -1654,7 +1912,7 @@ fn scan_next_token(
         }
         b'\'' => (
             ScannedStep::Token(PpTokenKind::CharLit),
-            scan_char_literal(bytes, index),
+            scan_char_literal(bytes, index)?,
         ),
         b'%' if index + 3 < bytes.len() && &bytes[index..index + 4] == b"%:%:" => {
             (ScannedStep::Token(PpTokenKind::Paste), index + 4)
@@ -1674,17 +1932,19 @@ fn scan_next_token(
             index + 3,
         ),
         b'.' if index + 1 < bytes.len() && bytes[index + 1].is_ascii_digit() => {
-            let (num, next_idx) = scan_pp_number(bytes, index);
+            let (num, next_idx) = scan_pp_number(bytes, index)?;
             (ScannedStep::Token(PpTokenKind::Other(num)), next_idx)
         }
         b if b.is_ascii_digit() => {
-            let (num, next_idx) = scan_pp_number(bytes, index);
+            let (num, next_idx) = scan_pp_number(bytes, index)?;
             (ScannedStep::Token(PpTokenKind::Other(num)), next_idx)
         }
-        b if is_ident_start(b) => {
+        b if is_ident_start(b) || dialect.accepts_dollar(b) => {
             let start = index;
             let mut end = index + 1;
-            while end < bytes.len() && is_ident_continue(bytes[end]) {
+            while end < bytes.len()
+                && (is_ident_continue(bytes[end]) || dialect.accepts_dollar(bytes[end]))
+            {
                 end += 1;
             }
             let ident = std::str::from_utf8(&bytes[start..end]).unwrap_or("");
@@ -1711,6 +1971,17 @@ fn scan_next_token(
                 end,
             )
         }
+        // A Unicode character, UCN or dollar extension may belong to an
+        // identifier or pp-number we just scanned. Never split it off as
+        // punctuation when proving exact token pastes.
+        b'\\'
+            if bytes.get(index + 1).is_some_and(|next| {
+                matches!(next, b'u' | b'U' | b'N' | b' ' | b'\t' | 0x0b | 0x0c)
+            }) =>
+        {
+            return None;
+        }
+        b if !b.is_ascii_graphic() || b == b'$' => return None,
         b => (
             ScannedStep::Token(PpTokenKind::Other(String::from(char::from(b)))),
             index + 1,
@@ -1719,22 +1990,27 @@ fn scan_next_token(
     Some(step)
 }
 
-fn analyze_spliced(bytes: &[u8], relocating: bool, apple: bool) -> FileStaticAnalysis {
+fn analyze_spliced(bytes: &[u8], relocating: bool, dialect: ScanDialect) -> FileStaticAnalysis {
+    let apple = dialect == ScanDialect::Apple;
     let mut includes = Vec::new();
     let mut has_include_nexts = Vec::new();
     let mut has_includes = Vec::new();
     let mut defined_macros = BTreeMap::new();
+    let mut single_token_object_defs = Vec::new();
     let mut pure_paste_helpers = Vec::new();
     let mut helper_paste_calls = Vec::new();
     let mut prefix_paste_defs = Vec::new();
     let mut direct_tainted_macros = BTreeSet::new();
     let mut paste_chains = Vec::new();
+    let mut raw_paste_defs = Vec::new();
     let mut macro_refs = Vec::new();
     let mut numeric_arg_macro_refs = Vec::new();
     let mut directive_used_idents = BTreeSet::new();
     let mut code_used_idents = BTreeSet::new();
     let mut numeric_directive_used = BTreeSet::new();
+    let mut identifier_directive_calls = BTreeSet::new();
     let mut numeric_code_used = BTreeSet::new();
+    let mut raw_code_calls = BTreeSet::new();
     let mut in_block = false;
     let mut index = 0;
 
@@ -1762,7 +2038,7 @@ fn analyze_spliced(bytes: &[u8], relocating: bool, apple: bool) -> FileStaticAna
             let adjacent_prev = !spaced;
             spaced = false;
             let in_include_head = line.len() == 1 && line[0].kind == PpTokenKind::Hash;
-            let Some((step, next_idx)) = scan_next_token(bytes, index, in_include_head, apple)
+            let Some((step, next_idx)) = scan_next_token(bytes, index, in_include_head, dialect)
             else {
                 return FileStaticAnalysis::Dynamic;
             };
@@ -1797,11 +2073,13 @@ fn analyze_spliced(bytes: &[u8], relocating: bool, apple: bool) -> FileStaticAna
             }
             let mut define_out = DefineAnalysisOut {
                 defined_macros: &mut defined_macros,
+                single_token_object_defs: &mut single_token_object_defs,
                 pure_paste_helpers: &mut pure_paste_helpers,
                 helper_paste_calls: &mut helper_paste_calls,
                 prefix_paste_defs: &mut prefix_paste_defs,
                 direct_tainted: &mut direct_tainted_macros,
                 paste_chains: &mut paste_chains,
+                raw_paste_defs: &mut raw_paste_defs,
                 macro_refs: &mut macro_refs,
                 numeric_arg_macro_refs: &mut numeric_arg_macro_refs,
             };
@@ -1809,7 +2087,9 @@ fn analyze_spliced(bytes: &[u8], relocating: bool, apple: bool) -> FileStaticAna
                 directive_used: &mut directive_used_idents,
                 code_used: &mut code_used_idents,
                 numeric_directive_used: &mut numeric_directive_used,
+                identifier_directive_calls: &mut identifier_directive_calls,
                 numeric_code_used: &mut numeric_code_used,
+                raw_code_calls: &mut raw_code_calls,
                 has_include_nexts: &mut has_include_nexts,
                 has_includes: &mut has_includes,
                 apple,
@@ -1825,17 +2105,21 @@ fn analyze_spliced(bytes: &[u8], relocating: bool, apple: bool) -> FileStaticAna
         has_include_nexts,
         has_includes,
         defined_macros,
+        single_token_object_defs,
         pure_paste_helpers,
         helper_paste_calls,
         prefix_paste_defs,
         direct_tainted_macros,
         paste_chains,
+        raw_paste_defs,
         macro_refs,
         numeric_arg_macro_refs,
         directive_used_idents,
         code_used_idents,
         numeric_directive_used,
+        identifier_directive_calls,
         numeric_code_used,
+        raw_code_calls,
     }))
 }
 
@@ -2038,31 +2322,39 @@ fn propagate_taint<'a>(
     }
 }
 
-fn specialize_helper_paste_pattern(
-    args: &[Option<String>],
-    all_defined_macros: &BTreeSet<&str>,
-) -> PastePattern {
-    let resolved: Vec<Option<String>> = args
+fn specialize_helper_paste_patterns(
+    call: &HelperPasteCall,
+    proofs: &MacroOperandProofs,
+    bounded_unary_argument: bool,
+) -> Vec<PastePattern> {
+    let operands: Vec<_> = call
+        .args
         .iter()
-        .map(|arg| {
-            arg.as_deref()
-                .filter(|s| !all_defined_macros.contains(*s) && !s.starts_with("__"))
-                .map(str::to_owned)
+        .enumerate()
+        .map(|(index, arg)| match arg.as_deref() {
+            None if bounded_unary_argument && call.unary_parameters.contains(&index) => {
+                PasteOperand::Single
+            }
+            Some(text)
+                if !text
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|&b| is_operand_identifier_start(b))
+                    || proofs.is_unexpanded(text) =>
+            {
+                PasteOperand::Fixed(text)
+            }
+            Some(name) if proofs.is_single_token(name) => PasteOperand::Single,
+            _ => PasteOperand::Unbounded,
         })
         .collect();
-    let first_fixed = resolved.first().and_then(Clone::clone);
-    let last_fixed = resolved.last().and_then(Clone::clone);
-    let fixed_parts = resolved.into_iter().flatten().collect();
-    PastePattern {
-        first_fixed,
-        last_fixed,
-        fixed_parts,
-    }
+    paste_patterns(&operands)
 }
 
 fn compute_prefix_paste_safe<'a>(
     all_prefix_only: &BTreeSet<&'a str>,
     prefix_defs_map: &BTreeMap<&'a str, Vec<&'a PrefixPasteDef>>,
+    proofs: &MacroOperandProofs,
     banned: &BTreeSet<&'a str>,
 ) -> BTreeSet<&'a str> {
     let mut safe = BTreeSet::new();
@@ -2078,7 +2370,16 @@ fn compute_prefix_paste_safe<'a>(
             };
             if defs.iter().all(|def| match def {
                 PrefixPasteDef::Base => true,
-                PrefixPasteDef::Forward { callee, .. } => safe.contains(callee.as_str()),
+                PrefixPasteDef::Forward {
+                    callee,
+                    operand_refs,
+                    ..
+                } => {
+                    safe.contains(callee.as_str())
+                        && operand_refs.as_ref().is_some_and(|refs| {
+                            refs.iter().all(|name| proofs.is_single_token(name))
+                        })
+                }
             }) {
                 safe.insert(name);
                 changed = true;
@@ -2088,18 +2389,290 @@ fn compute_prefix_paste_safe<'a>(
     safe
 }
 
+enum PredefinedOperand {
+    Atomic,
+    Alias(String),
+    Unproven,
+}
+
+type OperandProbe<'a> = dyn Fn(&[&str]) -> BTreeSet<String> + 'a;
+
+pub(in crate::workspace::toolchain) struct MacroOperands<'a> {
+    definitions: BTreeMap<String, PredefinedOperand>,
+    probe: Option<&'a OperandProbe<'a>>,
+    unexpanded: RefCell<BTreeMap<String, bool>>,
+}
+
+impl MacroOperands<'_> {
+    pub(in crate::workspace::toolchain) fn from_dump(bytes: &[u8]) -> Option<Self> {
+        let mut macros = BTreeMap::new();
+        for line in std::str::from_utf8(bytes).ok()?.lines() {
+            let definition = line.strip_prefix("#define ")?;
+            let end = definition
+                .bytes()
+                .take_while(|&b| is_ident_continue(b))
+                .count();
+            let (name, body) = definition.split_at(end);
+            if !name.as_bytes().first().is_some_and(|&b| is_ident_start(b))
+                || !body
+                    .bytes()
+                    .next()
+                    .is_none_or(|b| b.is_ascii_whitespace() || b == b'(')
+            {
+                return None;
+            }
+            let value = body.trim_ascii();
+            let atom = if value.is_empty() {
+                PredefinedOperand::Atomic
+            } else if value.bytes().next().is_some_and(is_ident_start)
+                && value.bytes().all(is_ident_continue)
+            {
+                PredefinedOperand::Alias(value.to_owned())
+            } else if value.as_bytes()[0].is_ascii_digit()
+                && scan_pp_number(value.as_bytes(), 0).is_some_and(|(_, end)| end == value.len())
+            {
+                PredefinedOperand::Atomic
+            } else {
+                PredefinedOperand::Unproven
+            };
+            if macros.insert(name.to_owned(), atom).is_some() {
+                return None;
+            }
+        }
+        (!macros.is_empty()).then_some(Self {
+            definitions: macros,
+            probe: None,
+            unexpanded: RefCell::new(BTreeMap::new()),
+        })
+    }
+
+    pub(in crate::workspace::toolchain) fn with_probe<'b>(
+        self,
+        probe: &'b OperandProbe<'b>,
+    ) -> MacroOperands<'b> {
+        MacroOperands {
+            definitions: self.definitions,
+            probe: Some(probe),
+            unexpanded: self.unexpanded,
+        }
+    }
+
+    pub(in crate::workspace::toolchain) fn probe_only<'a>(
+        probe: &'a OperandProbe<'a>,
+    ) -> MacroOperands<'a> {
+        MacroOperands {
+            definitions: BTreeMap::new(),
+            probe: Some(probe),
+            unexpanded: RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    fn observe_unexpanded(&self, operands: &BTreeSet<&str>) {
+        let Some(probe) = self.probe else {
+            return;
+        };
+        let mut observed = self.unexpanded.borrow_mut();
+        let missing = operands
+            .iter()
+            .copied()
+            .filter(|name| !observed.contains_key(*name))
+            .collect::<Vec<_>>();
+        if !missing.is_empty() {
+            let verified = probe(&missing);
+            for name in missing {
+                observed.insert(name.to_owned(), verified.contains(name));
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+enum OperandProof {
+    SingleToken,
+    Unexpanded,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct MacroOperandProofs(BTreeMap<String, OperandProof>);
+
+impl MacroOperandProofs {
+    fn is_single_token(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+
+    fn is_unexpanded(&self, name: &str) -> bool {
+        matches!(self.0.get(name), Some(OperandProof::Unexpanded))
+    }
+}
+
+pub(super) fn prove_macro_operands(
+    analyses: &[&FileStaticAnalysis],
+    predefined: Option<&MacroOperands<'_>>,
+) -> MacroOperandProofs {
+    let mut def_counts = BTreeMap::new();
+    let mut defs = BTreeMap::<_, Vec<_>>::new();
+    let mut operands = BTreeSet::new();
+    if let Some(predefined) = predefined {
+        for (name, body) in &predefined.definitions {
+            def_counts.insert(name.as_str(), 1);
+            match body {
+                PredefinedOperand::Atomic => defs.entry(name.as_str()).or_default().push(None),
+                PredefinedOperand::Alias(alias) => {
+                    defs.entry(name.as_str())
+                        .or_default()
+                        .push(Some(alias.as_str()));
+                }
+                PredefinedOperand::Unproven => {}
+            }
+        }
+    }
+    for analysis in analyses {
+        let FileStaticAnalysis::Static(data) = analysis else {
+            return MacroOperandProofs::default();
+        };
+        for (name, count) in &data.defined_macros {
+            *def_counts.entry(name.as_str()).or_default() += count;
+        }
+        for (name, body) in &data.single_token_object_defs {
+            defs.entry(name.as_str()).or_default().push(body.as_deref());
+        }
+        for (_, def) in &data.prefix_paste_defs {
+            if let PrefixPasteDef::Forward {
+                operand_refs: Some(operand_refs),
+                ..
+            } = def
+            {
+                operands.extend(operand_refs.iter().map(String::as_str));
+            }
+        }
+    }
+    let helpers: BTreeSet<_> = analyses
+        .iter()
+        .filter_map(|analysis| match analysis {
+            FileStaticAnalysis::Static(data) => Some(data),
+            FileStaticAnalysis::Dynamic => None,
+        })
+        .flat_map(|data| {
+            data.pure_paste_helpers
+                .iter()
+                .map(|(name, _)| name.as_str())
+        })
+        .collect();
+    let mut unary_helpers = BTreeSet::new();
+    for analysis in analyses {
+        if let FileStaticAnalysis::Static(data) = analysis {
+            for call in &data.helper_paste_calls {
+                if helpers.contains(call.callee.as_str()) {
+                    if !call.unary_parameters.is_empty() {
+                        unary_helpers.insert(call.caller.as_str());
+                    }
+                    operands.extend(
+                        call.args
+                            .iter()
+                            .flatten()
+                            .filter(|name| {
+                                name.as_bytes()
+                                    .first()
+                                    .is_some_and(|&b| is_operand_identifier_start(b))
+                            })
+                            .map(String::as_str),
+                    );
+                }
+            }
+        }
+    }
+    // Only bounded paste wrappers consume facts about invocation arguments.
+    // An unrelated intrinsic can fail when emitted bare by the compiler probe.
+    for analysis in analyses {
+        if let FileStaticAnalysis::Static(data) = analysis {
+            operands.extend(data.identifier_directive_calls.iter().filter_map(
+                |(name, operand)| {
+                    unary_helpers
+                        .contains(name.as_str())
+                        .then_some(operand.as_str())
+                },
+            ));
+        }
+    }
+    if let Some(predefined) = predefined {
+        let mut reachable = BTreeSet::new();
+        let mut missing = BTreeSet::new();
+        let mut pending: Vec<_> = operands.iter().copied().collect();
+        while let Some(name) = pending.pop() {
+            if !reachable.insert(name) {
+                continue;
+            }
+            if let Some(bodies) = defs.get(name) {
+                pending.extend(bodies.iter().flatten().copied());
+            }
+            if !predefined.definitions.contains_key(name) {
+                // A compiler intrinsic can expand even when omitted by -dM.
+                missing.insert(name);
+            }
+        }
+        predefined.observe_unexpanded(&missing);
+    }
+    let observed = predefined.map(|facts| facts.unexpanded.borrow());
+    let unexpanded =
+        |name: &str| observed.as_ref().and_then(|facts| facts.get(name)) == Some(&true);
+    let mut safe = BTreeSet::new();
+    loop {
+        let previous = safe.len();
+        for (&name, bodies) in &defs {
+            if def_counts.get(name) == Some(&bodies.len())
+                && (unexpanded(name)
+                    || predefined
+                        .is_some_and(|predefined| predefined.definitions.contains_key(name)))
+                && bodies.iter().all(|body| {
+                    body.is_none_or(|name| {
+                        safe.contains(name) || (!def_counts.contains_key(name) && unexpanded(name))
+                    })
+                })
+            {
+                safe.insert(name);
+            }
+        }
+        if safe.len() == previous {
+            break;
+        }
+    }
+    MacroOperandProofs(
+        operands
+            .into_iter()
+            .filter_map(|name| {
+                let proof = if !def_counts.contains_key(name) && unexpanded(name) {
+                    OperandProof::Unexpanded
+                } else if safe.contains(name) {
+                    OperandProof::SingleToken
+                } else {
+                    return None;
+                };
+                Some((name.to_owned(), proof))
+            })
+            .collect(),
+    )
+}
+
 pub(super) fn closure_has_tainted_uses(
     analyses: &[&FileStaticAnalysis],
     msvc_extensions: bool,
+    predefined: Option<&MacroOperands<'_>>,
 ) -> bool {
-    has_tainted_uses(analyses, msvc_extensions, &[])
+    let proofs = prove_macro_operands(analyses, predefined);
+    has_tainted_uses(analyses, msvc_extensions, &[], &proofs)
 }
 
-pub(super) fn apple_closure_has_tainted_uses(analyses: &[&FileStaticAnalysis]) -> bool {
-    has_tainted_uses(analyses, false, &["__DATE__", "__TIME__", "__has_embed"])
+pub(super) fn apple_closure_has_tainted_uses(
+    analyses: &[&FileStaticAnalysis],
+    proofs: &MacroOperandProofs,
+) -> bool {
+    has_tainted_uses(analyses, false, &["__has_embed"], proofs)
 }
 
-pub(super) fn apple_closure_has_path_sensitive_uses(analyses: &[&FileStaticAnalysis]) -> bool {
+pub(super) fn apple_closure_has_path_sensitive_uses(
+    analyses: &[&FileStaticAnalysis],
+    proofs: &MacroOperandProofs,
+) -> bool {
     has_tainted_uses(
         analyses,
         false,
@@ -2111,6 +2684,7 @@ pub(super) fn apple_closure_has_path_sensitive_uses(analyses: &[&FileStaticAnaly
             "__builtin_FILE_NAME",
             "__builtin_source_location",
         ],
+        proofs,
     )
 }
 
@@ -2118,11 +2692,12 @@ fn has_tainted_uses<'a>(
     analyses: &[&'a FileStaticAnalysis],
     msvc_extensions: bool,
     extra_anywhere_targets: &[&'a str],
+    proofs: &MacroOperandProofs,
 ) -> bool {
-    let mut all_defined_macros: BTreeSet<&'a str> = BTreeSet::new();
     let mut pure_helper_arity: BTreeMap<&'a str, Option<usize>> = BTreeMap::new();
     let mut pure_counts: BTreeMap<&'a str, usize> = BTreeMap::new();
     let mut def_counts: BTreeMap<&'a str, usize> = BTreeMap::new();
+    let mut raw_definitions = BTreeMap::<&str, Vec<&RawPasteDefinition>>::new();
     let mut prefix_defs_map: BTreeMap<&'a str, Vec<&'a PrefixPasteDef>> = BTreeMap::new();
     for analysis in analyses {
         let FileStaticAnalysis::Static(data) = analysis else {
@@ -2130,13 +2705,19 @@ fn has_tainted_uses<'a>(
         };
         let StaticAnalysisData {
             defined_macros,
+            raw_paste_defs,
             pure_paste_helpers,
             prefix_paste_defs,
             ..
         } = &**data;
         for (name, &count) in defined_macros {
-            all_defined_macros.insert(name.as_str());
             *def_counts.entry(name.as_str()).or_insert(0) += count;
+        }
+        for (name, definition) in raw_paste_defs {
+            raw_definitions
+                .entry(name.as_str())
+                .or_default()
+                .push(definition);
         }
         for (name, arity) in pure_paste_helpers {
             *pure_counts.entry(name.as_str()).or_insert(0) += 1;
@@ -2166,37 +2747,36 @@ fn has_tainted_uses<'a>(
         })
         .collect();
 
-    let has_timestamp_fragment = analyses.iter().any(|analysis| match analysis {
-        FileStaticAnalysis::Static(data) => {
-            data.directive_used_idents.contains("__TIMESTAMP")
-                || data.directive_used_idents.contains("TIMESTAMP__")
-                || data.code_used_idents.contains("__TIMESTAMP")
-                || data.code_used_idents.contains("TIMESTAMP__")
-                || data
-                    .macro_refs
-                    .iter()
-                    .any(|(_, refs)| refs.contains("__TIMESTAMP") || refs.contains("TIMESTAMP__"))
-        }
-        FileStaticAnalysis::Dynamic => false,
-    });
-
-    let anywhere_targets: &[&str] = if msvc_extensions {
-        &["_Pragma", "__pragma"]
-    } else {
-        &["_Pragma"]
-    };
+    let volatile_macros = ["__TIMESTAMP__", "__DATE__", "__TIME__"];
+    let anywhere_targets: BTreeSet<_> = ["_Pragma"]
+        .into_iter()
+        .chain(msvc_extensions.then_some("__pragma"))
+        .chain(volatile_macros)
+        .chain(extra_anywhere_targets.iter().copied())
+        .collect();
     let directive_targets: &[&str] = if msvc_extensions {
         &["__has_include", "__has_include_next", "include_alias"]
     } else {
         &["__has_include", "__has_include_next"]
     };
 
-    let mut base_anywhere_tainted: BTreeSet<&'a str> =
-        extra_anywhere_targets.iter().copied().collect();
+    let mut base_anywhere_tainted: BTreeSet<&'a str> = extra_anywhere_targets
+        .iter()
+        .copied()
+        .chain(volatile_macros)
+        .collect();
     let mut base_directive_tainted: BTreeSet<&'a str> = BTreeSet::new();
     let mut base_rev_edges: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
     let mut all_paste_patterns: Vec<(&'a str, PastePattern)> = Vec::new();
     let mut all_numeric_refs: Vec<(&'a str, &'a str)> = Vec::new();
+    let mut bounded_helpers = BTreeMap::<&str, Vec<PastePattern>>::new();
+    let mut raw_references = BTreeMap::<&str, BTreeSet<&str>>::new();
+    raw_definitions.retain(|name, definitions| {
+        def_counts.get(name) == Some(&definitions.len())
+            && definitions
+                .iter()
+                .any(|definition| !definition.chains.is_empty())
+    });
 
     for analysis in analyses {
         let FileStaticAnalysis::Static(data) = analysis else {
@@ -2214,6 +2794,12 @@ fn has_tainted_uses<'a>(
             base_anywhere_tainted.insert(name.as_str());
         }
         for (name, refs) in macro_refs {
+            if raw_definitions.contains_key(name.as_str()) {
+                raw_references
+                    .entry(name.as_str())
+                    .or_default()
+                    .extend(refs.iter().map(String::as_str));
+            }
             for r in refs {
                 base_rev_edges
                     .entry(r.as_str())
@@ -2225,12 +2811,7 @@ fn has_tainted_uses<'a>(
             all_numeric_refs.push((caller.as_str(), callee.as_str()));
         }
         let mut classify_pattern = |name: &'a str, pattern: PastePattern| {
-            let matches_anywhere = anywhere_targets.iter().any(|kw| pattern.can_match(kw))
-                || extra_anywhere_targets
-                    .iter()
-                    .any(|kw| pattern.can_match(kw))
-                || (pattern.can_match("__TIMESTAMP__")
-                    && (!pattern.is_underscore_only() || has_timestamp_fragment));
+            let matches_anywhere = anywhere_targets.iter().any(|kw| pattern.can_match(kw));
             let matches_directive = directive_targets.iter().any(|kw| pattern.can_match(kw));
             if matches_anywhere {
                 base_anywhere_tainted.insert(name);
@@ -2245,9 +2826,44 @@ fn has_tainted_uses<'a>(
             classify_pattern(name.as_str(), pattern.clone());
         }
         for call in helper_paste_calls {
-            if pure_helper_arity.get(call.callee.as_str()) == Some(&Some(call.args.len())) {
-                let specialized = specialize_helper_paste_pattern(&call.args, &all_defined_macros);
-                classify_pattern(call.caller.as_str(), specialized);
+            let unproven_forward_operands =
+                prefix_defs_map
+                    .get(call.caller.as_str())
+                    .is_some_and(|defs| {
+                        defs.iter().any(|def| {
+                            matches!(
+                                def,
+                                PrefixPasteDef::Forward { callee, operand_refs, .. }
+                                    if *callee == call.callee
+                                        && operand_refs.as_ref().is_none_or(|refs| {
+                                            refs.iter().any(|name| !proofs.is_single_token(name))
+                                        })
+                            )
+                        })
+                    });
+            if pure_helper_arity.get(call.callee.as_str()) == Some(&Some(call.args.len()))
+                && !unproven_forward_operands
+            {
+                for pattern in specialize_helper_paste_patterns(call, proofs, false) {
+                    classify_pattern(call.caller.as_str(), pattern);
+                }
+                if !call.unary_parameters.is_empty()
+                    && def_counts.get(call.caller.as_str()) == Some(&1)
+                    && call.args.iter().enumerate().all(|(index, arg)| {
+                        call.unary_parameters.contains(&index)
+                            || arg.as_deref().is_some_and(|arg| {
+                                !arg.as_bytes()
+                                    .first()
+                                    .is_some_and(|&b| is_operand_identifier_start(b))
+                                    || proofs.is_unexpanded(arg)
+                            })
+                    })
+                {
+                    bounded_helpers.insert(
+                        call.caller.as_str(),
+                        specialize_helper_paste_patterns(call, proofs, true),
+                    );
+                }
             } else {
                 base_rev_edges
                     .entry(call.callee.as_str())
@@ -2259,7 +2875,7 @@ fn has_tainted_uses<'a>(
 
     let mut banned: BTreeSet<&'a str> = BTreeSet::new();
     let (prefix_paste_safe, anywhere_tainted, directive_tainted) = loop {
-        let safe = compute_prefix_paste_safe(&all_prefix_only, &prefix_defs_map, &banned);
+        let safe = compute_prefix_paste_safe(&all_prefix_only, &prefix_defs_map, proofs, &banned);
         let mut rev_edges = base_rev_edges.clone();
         for &(caller, callee) in &all_numeric_refs {
             if !safe.contains(callee) {
@@ -2292,6 +2908,56 @@ fn has_tainted_uses<'a>(
         banned.extend(newly_banned);
     };
 
+    // A unary helper used with a proven single-token argument cannot split
+    // at that argument. Its bounded pattern must still exclude tainted names.
+    let bounded_safe = |name: &str| {
+        bounded_helpers.get(name).is_some_and(|patterns| {
+            patterns.iter().all(|pattern| {
+                !anywhere_targets
+                    .iter()
+                    .chain(directive_targets)
+                    .any(|target| pattern.can_match(target))
+                    && !directive_tainted
+                        .iter()
+                        // The wrapper stays disabled while its replacement is rescanned.
+                        .any(|target| *target != name && pattern.can_match(target))
+            })
+        })
+    };
+    // The pasted occurrence uses the raw argument token. The normal scan
+    // still accounts for expansion of the argument and other references.
+    // Indirect calls retain the general taint.
+    let raw_pastes_safe = |name: &str, arguments: &[Option<String>]| {
+        raw_definitions.get(name).is_some_and(|definitions| {
+            let safe = |target: &str| {
+                !anywhere_targets.contains(&target)
+                    && !directive_targets.contains(&target)
+                    && !directive_tainted.contains(target)
+            };
+            raw_references
+                .get(name)
+                .is_none_or(|refs| refs.iter().all(|target| safe(target)))
+                && definitions.iter().all(|definition| {
+                    definition.arity == arguments.len()
+                        && definition.chains.iter().all(|chain| {
+                            let mut text = String::new();
+                            chain.iter().all(|operand| {
+                                let token = match operand {
+                                    RawPasteOperand::Fixed(token) => token.as_str(),
+                                    RawPasteOperand::Parameter(index) => {
+                                        let Some(token) = arguments[*index].as_deref() else {
+                                            return false;
+                                        };
+                                        token
+                                    }
+                                };
+                                text.push_str(token);
+                                true
+                            }) && safe(&text)
+                        })
+                })
+        })
+    };
     analyses.iter().any(|analysis| match analysis {
         FileStaticAnalysis::Dynamic => true,
         FileStaticAnalysis::Static(data) => {
@@ -2300,8 +2966,19 @@ fn has_tainted_uses<'a>(
             }) || directive_tainted
                 .iter()
                 .any(|name| data.directive_used_idents.contains(*name))
+                || data
+                    .identifier_directive_calls
+                    .iter()
+                    .any(|(name, operand)| {
+                        directive_tainted.contains(name.as_str())
+                            && !(proofs.is_single_token(operand) && bounded_safe(name))
+                    })
+                || data.raw_code_calls.iter().any(|(name, arguments)| {
+                    anywhere_tainted.contains(name.as_str()) && !raw_pastes_safe(name, arguments)
+                })
                 || data.numeric_directive_used.iter().any(|name| {
                     !prefix_paste_safe.contains(name.as_str())
+                        && !bounded_safe(name)
                         && directive_tainted.contains(name.as_str())
                 })
                 || data.numeric_code_used.iter().any(|name| {
@@ -2411,11 +3088,17 @@ fn resolve_static_include(
     Ok(())
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct DepfilePreprocessor<'a> {
+    pub msvc_extensions: bool,
+    pub predefined: Option<&'a MacroOperands<'a>>,
+}
+
 pub(super) fn prove_depfile_closure(
     source: &FileDependency,
     files: &[FileDependency],
     roots: &[PathIdentity],
-    msvc_extensions: bool,
+    preprocessor: DepfilePreprocessor<'_>,
     scan_cache: &mut BTreeMap<PathBuf, FileStaticAnalysis>,
     file_exists_cache: &mut BTreeMap<PathBuf, bool>,
     implicit_sdk_settings: Option<&FileDependency>,
@@ -2489,8 +3172,11 @@ pub(super) fn prove_depfile_closure(
                         .iter()
                         .any(|inc| !inc.quoted || inc.include_next))
         }
-    }) || closure_has_tainted_uses(&analyses, msvc_extensions)
-    {
+    }) || closure_has_tainted_uses(
+        &analyses,
+        preprocessor.msvc_extensions,
+        preprocessor.predefined,
+    ) {
         return Ok(None);
     }
     if files.is_empty() {
@@ -2790,6 +3476,7 @@ pub(super) fn prove_static_closure(
     scan_cache: &mut BTreeMap<PathBuf, FileStaticAnalysis>,
     search_cache: &mut BTreeMap<PathBuf, Option<PathIdentity>>,
     file_exists_cache: &mut BTreeMap<PathBuf, bool>,
+    predefined: Option<&MacroOperands<'_>>,
 ) -> Result<Option<StaticClosureWitness>, String> {
     let mut ordered_keys = Vec::with_capacity(1 + files.len());
     ordered_keys.push((source.path.as_path(), source.target.clone()));
@@ -2798,7 +3485,8 @@ pub(super) fn prove_static_closure(
     }
     for (disk_path, target_key) in &ordered_keys {
         if !scan_cache.contains_key(target_key) {
-            let parsed = analyze_file(disk_path)?;
+            // MSVC's dependency-report path has a fixed identifier dialect.
+            let parsed = analyze_file_for_dialect(disk_path, ScanDialect::Msvc)?;
             scan_cache.insert(target_key.clone(), parsed);
         }
     }
@@ -2811,7 +3499,7 @@ pub(super) fn prove_static_closure(
         FileStaticAnalysis::Static(data) => {
             !data.has_include_nexts.is_empty() || data.includes.iter().any(|inc| inc.include_next)
         }
-    }) || closure_has_tainted_uses(&analyses, true)
+    }) || closure_has_tainted_uses(&analyses, true, predefined)
     {
         return Ok(None);
     }
