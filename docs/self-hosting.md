@@ -145,10 +145,10 @@ emit the locked prerequisite workload. The uplift compiler emits the
 actual compiler's locked C closure. Preparation can fetch the pinned
 Std/Core packages or use `--package-cache` with a hydrated cache.
 
-On Windows, run the following from the repository root with Python 3.12
-or later, CMake 3.20 or later, Ninja, and the native MSVC tools and Windows SDK.
-On Linux and macOS, use `python3`, a native `cc` (or `CC`), the system
-toolchain and SDK, and the same CMake and Ninja commands.
+All hosts require Python 3.12 or later, CMake 3.20 or later, and Ninja.
+On Windows, run the following from the repository root with the native
+MSVC tools and Windows SDK. On Linux and macOS, use `python3`, a native
+`cc` (or `CC`), and the system toolchain and SDK.
 
 ```powershell
 New-Item -ItemType Directory -Force target/bootstrap-downloads
@@ -242,6 +242,12 @@ The artifact includes the replay bundle, manifest SHA-256, script
 verification, tool and SDK records, native commands, test results, and
 compiled artifact digests. The full Stage 1 and Stage 2 rebuilds remain
 part of the [release gates](#release-gates-and-trust).
+
+The [five-host qualification run](https://github.com/ctxshift/zeo/actions/runs/50785847650)
+used revision `12bc5231105aca6abb0a0d64b1f502c172a16428`. Windows x64 and
+Arm64, Linux x64 and Arm64, and macOS Arm64 each passed the three Stage 0
+checks, nine I/O cases and ten input integrity checks from a transferred
+bundle. Each manifest covered 143 source files plus the pinned libuv archive.
 
 ## Feature matrix
 
