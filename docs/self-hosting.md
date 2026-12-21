@@ -677,6 +677,18 @@ dependency and library changes, and failed publication. The receipts record
 command lines, exit codes, executable and input hashes, C artifacts, cache
 behavior and the toolchain environment.
 
+#### Windows x64 self-build reference
+
+To reproduce the qualified source pair, pass
+`--revision cd837f258ca994f0299489116dddd28fe5bb3601` and
+`--uplift-revision 38776644f4bb221bb0ba8f7ef56f35c95368c68f` to the runner.
+With the recorded MSVC inputs, the two clean successors and the warm rebuild
+produced identical executables. A third build from a fresh archive using
+the second successor reproduced the executable and all 54 generated files.
+That third compiler also passed all five compiler package tests.
+The executable digest depends on the native toolchain. Compare successive
+builds within one environment.
+
 #### Remaining build parity
 
 The build driver currently targets hosted Windows x64 executables. Other
