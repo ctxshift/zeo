@@ -1,0 +1,10 @@
+use core;
+
+fn main() -> i32 {
+    var data: [u8; 1] = [0];
+    var allocator = core.mem.fixed(&mut data);
+    defer core.mem.end(move allocator);
+    const buffer = core.mem.allocate_or_panic(&mut allocator, 2, 0);
+    core.mem.release(move buffer);
+    return 7;
+}

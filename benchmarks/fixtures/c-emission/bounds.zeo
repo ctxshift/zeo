@@ -1,0 +1,8 @@
+fn index(at: usize) -> i32 {
+    const values: [i32; 2] = [1, 2];
+    return values[at];
+}
+
+fn main() -> i32 {
+    return index(2);
+}

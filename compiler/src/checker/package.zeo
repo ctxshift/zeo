@@ -9,6 +9,7 @@ use source;
 struct CheckInput<'a> {
     view: source.View<'a>,
     program: Option<&'a resolver.Program>,
+    output: Option<COutput<'a>>,
 }
 
 impl CheckInput {
@@ -42,6 +43,7 @@ pub fn check_program(
     heap: &HeapAllocator,
     format: diagnostic.Format,
     mode: Mode,
+    output: Option<COutput>,
 ) -> Result<bool, Problem> {
     var input = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move input);
@@ -80,7 +82,7 @@ pub fn check_program(
     const view = source.from_text(source.SourceId.new(""), try text);
     const inputs = try comptime_inputs(heap);
     return check_input(
-        CheckInput { view, program: Option.Some(program) },
+        CheckInput { view, program: Option.Some(program), output },
         &tree,
         heap,
         mode,

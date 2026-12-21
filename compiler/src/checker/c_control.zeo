@@ -1,0 +1,308 @@
+use parser;
+
+fn c_statement(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    index: usize,
+    destination: usize,
+) -> Result<void, Problem> {
+    const node = try c_node(input, tree, state, index);
+    match node.operation {
+        CheckedOperation.Block(items, cleanup) => {
+            try w.put("{\n");
+            var item = c_optional(items.first);
+            while item != NO_NODE {
+                try c_statement(w, input, tree, state, item, destination);
+                item = c_next(input, tree, state, item);
+            }
+            try c_cleanups(w, input, tree, state, cleanup, FlowOutcome.Normal, 0, VOID);
+            return w.put("}\n");
+        },
+        CheckedOperation.Declare(binding, init) => {
+            const value = match init {
+                Option.Some(item) => try c_expression(w, input, tree, state, item),
+                Option.None => 0,
+            };
+            try c_type(w, input, tree, state, node.ty);
+            try w.ids(" zl@", binding, 0, 0, 0);
+            if value != 0 {
+                try w.ids(" = zv@", value, 0, 0, 0);
+            }
+            return w.put(";\n");
+        },
+        CheckedOperation.Return(value, cleanup, outcome) => {
+            const result = match value {
+                Option.Some(item) => try c_expression(w, input, tree, state, item),
+                Option.None => 0,
+            };
+            const ty = match value {
+                Option.Some(item) => (try c_node(input, tree, state, item)).ty,
+                Option.None => VOID,
+            };
+            try c_cleanups(w, input, tree, state, cleanup, outcome, result, ty);
+            return if result == 0 {
+                w.put("return;\n")
+            } else {
+                w.ids("return zv@;\n", result, 0, 0, 0)
+            };
+        },
+        CheckedOperation.If(condition, yes, no) => {
+            const value = try c_expression(w, input, tree, state, condition);
+            try w.ids("if (zv@) {\n", value, 0, 0, 0);
+            try c_statement(w, input, tree, state, yes, destination);
+            match no {
+                Option.Some(other) => {
+                    try w.put("} else {\n");
+                    try c_statement(w, input, tree, state, other, destination);
+                },
+                Option.None => {
+                },
+            }
+            return w.put("}\n");
+        },
+        CheckedOperation.Match(subject, arms) => return c_match(w, input, tree, state, subject, arms, destination),
+        CheckedOperation.While(condition, body) => {
+            const previous = (*w).loop_next;
+            (*w).loop_next = 0;
+            try w.put("for (;;) {\n");
+            const value = try c_expression(w, input, tree, state, condition);
+            try w.ids("if (!zv@) break;\n", value, 0, 0, 0);
+            try c_statement(w, input, tree, state, body, 0);
+            (*w).loop_next = previous;
+            return w.put("}\n");
+        },
+        CheckedOperation.ForRange(binding, lower, upper, body, end) => return c_range(w, input, tree, state, node.ty, binding, lower, upper, body, end),
+        CheckedOperation.Unsafe(body) => return c_statement(w, input, tree, state, body, destination),
+        CheckedOperation.Defer(_) => return Result.Ok(),
+        CheckedOperation.Break(cleanup) => {
+            try c_cleanups(w, input, tree, state, cleanup, FlowOutcome.Normal, 0, VOID);
+            return w.put("break;\n");
+        },
+        CheckedOperation.Continue(cleanup) => {
+            try c_cleanups(w, input, tree, state, cleanup, FlowOutcome.Normal, 0, VOID);
+            const next = (*w).loop_next;
+            return if next == 0 {
+                w.put("continue;\n")
+            } else {
+                w.ids("goto zn@;\n", next, 0, 0, 0)
+            };
+        },
+        CheckedOperation.Evaluate(value) => {
+            _ = try c_expression(w, input, tree, state, value);
+            return Result.Ok();
+        },
+        CheckedOperation.Tail(value) => {
+            const result = try c_expression(w, input, tree, state, value);
+            if destination != 0 && result != 0 {
+                try w.ids("zv@ = zv@;\n", destination, result, 0, 0);
+            }
+            return Result.Ok();
+        },
+        _ => {
+            const result = try c_expression(w, input, tree, state, index);
+            if destination != 0 && result != 0 {
+                try w.ids("zv@ = zv@;\n", destination, result, 0, 0);
+            }
+            return Result.Ok();
+        },
+    }
+}
+
+fn c_cleanups(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    cleanup: CheckedCleanup,
+    outcome: FlowOutcome,
+    value: usize,
+    ty: usize,
+) -> Result<void, Problem> {
+    var cursor = c_optional(cleanup.head);
+    const stop = c_optional(cleanup.stop);
+    while cursor != stop {
+        const node = try c_node(input, tree, state, cursor);
+        match node.operation {
+            CheckedOperation.Cleanup(action, parent, condition) => {
+                match condition {
+                    CleanupCondition.Always => _ = try c_expression(w, input, tree, state, action),
+                    CleanupCondition.OnError => match outcome {
+                        FlowOutcome.Normal => {
+                        },
+                        FlowOutcome.Error => _ = try c_expression(w, input, tree, state, action),
+                        FlowOutcome.Either => {
+                            const tag: usize = match (*state).shape(ty) {
+                                Shape.Optional(_) => 0,
+                                _ => 1,
+                            };
+                            try w.ids("if (zv@.tag == @) {\n", value, tag, 0, 0);
+                            _ = try c_expression(w, input, tree, state, action);
+                            try w.put("}\n");
+                        },
+                    },
+                }
+                cursor = c_optional(parent);
+            },
+            _ => return Result.Err(checked_invariant()),
+        }
+    }
+    return Result.Ok();
+}
+
+fn c_range(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    binding: usize,
+    lower: usize,
+    upper: usize,
+    body: usize,
+    end: RangeEnd,
+) -> Result<void, Problem> {
+    const first = try c_expression(w, input, tree, state, lower);
+    const last = try c_expression(w, input, tree, state, upper);
+    const label = w.fresh();
+    const previous = (*w).loop_next;
+    (*w).loop_next = label;
+    const integer = try c_integer(input, tree, state, ty);
+    const inclusive = match end {
+        RangeEnd.Inclusive => true,
+        RangeEnd.Exclusive => false
+    };
+    try w.put("{\n");
+    try c_type(w, input, tree, state, ty);
+    try w.ids(" zl@ = zv@;\nfor (;;) {\n", binding, first, 0, 0);
+    if integer.width > 64 {
+        try w.ids(
+            "if (zeo_wide_compare(zl@, zv@, @, @) ",
+            binding,
+            last,
+            integer.width,
+            integer.signed,
+        );
+        try w.put(if inclusive {
+            "> 0"
+        } else {
+            ">= 0"
+        });
+    } else {
+        try w.ids("if (zl@ ", binding, 0, 0, 0);
+        try w.put(if inclusive {
+            "> "
+        } else {
+            ">= "
+        });
+        try w.ids("zv@", last, 0, 0, 0);
+    }
+    try w.put(") break;\n");
+    try c_statement(w, input, tree, state, body, 0);
+    try w.ids("zn@: ;\n", label, 0, 0, 0);
+    if inclusive {
+        if integer.width > 64 {
+            try w.ids("if (zeo_wide_unsigned_compare(zl@, zv@) == 0) break;\n", binding, last, 0, 0);
+        } else {
+            try w.ids("if (zl@ == zv@) break;\n", binding, last, 0, 0);
+        }
+    }
+    if integer.width > 64 {
+        try w.ids(
+            "zl@ = zeo_wide_and(zeo_wide_add(zl@, zeo_wide_make(1, 0)), zeo_wide_mask(@));\n",
+            binding,
+            binding,
+            integer.width,
+            0,
+        );
+    } else {
+        try w.ids("++zl@;\n", binding, 0, 0, 0);
+    }
+    (*w).loop_next = previous;
+    return w.put("}\n}\n");
+}
+
+fn c_match(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    subject: usize,
+    arms: CheckedSequence,
+    destination: usize,
+) -> Result<void, Problem> {
+    const value = try c_expression(w, input, tree, state, subject);
+    const ty = (try c_node(input, tree, state, subject)).ty;
+    const done = w.fresh();
+    var index = c_optional(arms.first);
+    while index != NO_NODE {
+        const arm = try c_node(input, tree, state, index);
+        match arm.operation {
+            CheckedOperation.Arm(pattern, guard, body) => {
+                var tag: usize = 0;
+                match pattern.selector {
+                    MatchSelector.Any => try w.put("{\n"),
+                    MatchSelector.Tag(item) => {
+                        tag = item;
+                        try w.ids("if (zv@.tag == @) {\n", value, tag, 0, 0);
+                    },
+                    MatchSelector.Integer(literal) => {
+                        const integer = try c_integer(input, tree, state, ty);
+                        if integer.width > 64 {
+                            try w.ids("if (zeo_wide_unsigned_compare(zv@, (zeo_wide)", value, 0, 0, 0);
+                            try c_integer_literal(w, input, tree, state, ty, literal);
+                            try w.put(") == 0) {\n");
+                        } else {
+                            try w.ids("if (zv@ == ", value, 0, 0, 0);
+                            try c_integer_literal(w, input, tree, state, ty, literal);
+                            try w.put(") {\n");
+                        }
+                    },
+                }
+                try c_pattern_bindings(w, input, tree, state, value, tag, pattern.bindings);
+                match guard {
+                    Option.Some(condition) => {
+                        const test = try c_expression(w, input, tree, state, condition);
+                        try w.ids("if (zv@) {\n", test, 0, 0, 0);
+                        try c_statement(w, input, tree, state, body, destination);
+                        try w.ids("goto zm@;\n}\n", done, 0, 0, 0);
+                    },
+                    Option.None => {
+                        try c_statement(w, input, tree, state, body, destination);
+                        try w.ids("goto zm@;\n", done, 0, 0, 0);
+                    },
+                }
+                try w.put("}\n");
+            },
+            _ => return Result.Err(checked_invariant()),
+        }
+        index = c_next(input, tree, state, index);
+    }
+    try w.put("zdev_unreachable();\n");
+    return w.ids("zm@: ;\n", done, 0, 0, 0);
+}
+
+fn c_pattern_bindings(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    value: usize,
+    tag: usize,
+    binds: CheckedSequence,
+) -> Result<void, Problem> {
+    var cursor = c_optional(binds.first);
+    while cursor != NO_NODE {
+        const node = try c_node(input, tree, state, cursor);
+        match node.operation {
+            CheckedOperation.PatternBinding(field, binding) => {
+                try c_type(w, input, tree, state, node.ty);
+                try w.ids(" zl@ = zv@.payload.v@.f@;\n", binding, value, tag, field);
+            },
+            _ => return Result.Err(checked_invariant()),
+        }
+        cursor = c_next(input, tree, state, cursor);
+    }
+    return Result.Ok();
+}

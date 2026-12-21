@@ -21,6 +21,8 @@ fn package_command(
     argc: usize,
     format: diagnostic.Format,
     command: PackageCommand,
+    first_option: usize,
+    output: Option<checker.COutput>,
 ) -> Exit {
     if argc < 3 {
         return error(heap, "expected a package manifest", format);
@@ -55,7 +57,7 @@ fn package_command(
     var lock = resolver.LockPolicy.IfPresent;
     var mode_seen = false;
     var partial = false;
-    var index: usize = 3;
+    var index = first_option;
     while index < argc {
         const flag = match argument(index, &mut scratch) {
             Result.Ok(value) => value,
@@ -150,7 +152,7 @@ fn package_command(
         } else {
             checker.Mode.Check
         };
-        return match checker.check_program(&program, heap, format, checking) {
+        return match checker.check_program(&program, heap, format, checking, output) {
             Result.Ok(accepted) => if accepted {
                 Exit.Success
             } else {

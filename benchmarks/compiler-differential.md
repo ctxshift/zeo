@@ -499,3 +499,65 @@ source modules. The full [resolver differential](#compare-the-development-resolv
 locked package tests exercise the development driver's native source and
 directory paths. Each run retains input bytes, command arguments, output
 streams and executable digests.
+
+## Compare native C emission
+
+Build the development driver with the pinned Rust seed and hydrate
+`compiler/.zeo-packages` from the compiler's committed lock. Run from the
+repository root with fresh output directories. Pass profile, runtime-check
+and float-mode options before package selection options.
+
+```powershell
+mise run toolchain -- python benchmarks/c_emission_differential.py --seed target/seed-cargo/release/zeo.exe --candidate target/zeo-dev.exe --cc cl --cc clang-cl --out target/c-emission-proof
+New-Item -ItemType Directory target/compiler-c
+target/zeo-dev.exe emit-c compiler/package.toml target/compiler-c --profile iteration --runtime-checks on --target zeo-dev --locked
+```
+
+The differential compares exact exit status and output against the seed for
+arithmetic, branches, cleanup, heap storage, C ABI round trips and traps.
+It compiles each case with the selected C drivers and compares a second
+emission byte for byte. An alignment corruption control removes the emitted
+alignment specifier and requires the generated C assertion to fail.
+The returning-array witness exits before evaluating any of its out-of-bounds
+elements. Checked overflow traps in debug and iteration profiles. Debug
+includes the source location. A valid indexing and arithmetic fixture
+checks preprocessed guard selection. Explicit wrapping, checked and
+saturating arithmetic retain their results in both runtime-check modes.
+Invalid subslice, copy, allocation and vector-end operations trap in both
+modes. See [ADR 0035](../docs/adr/0035-explicit-unchecked-builds.md) for the
+preconditions of unchecked execution.
+
+The emitter defaults to strict floating-point mode and records
+`--float-mode strict|fast` in the C header. The locked compiler replay uses
+the default strict mode. The integer numeric fixture matches the seed
+in both modes with runtime checks enabled and disabled. Floating-point checked IR
+and C lowering remain outside the bootstrap subset. The differential
+exercises the seed's strict and fast modes on a floating-point fixture
+and requires the development driver to diagnose that fixture in both modes.
+
+Compile every `zeo_*.c` in the output directory as C11 or later. Add
+`compiler/src/native` and `src/codegen/runtime` to the include path.
+`zeo_program.h` includes the bootstrap runtime header, which in turn uses
+the shared integer, memory and UTF-8 runtime sources. Link the resulting
+objects with the package's C sources and platform link inputs. For the
+compiler these inputs come from the compiler, Core and Std manifests,
+including the hosted Std libuv asset for the selected host. The development
+command has no native toolchain or linker dependency.
+
+Run the Windows x64 closure replay from a committed revision. Provide the
+verified digest of the pinned seed and the hydrated locked package cache.
+
+```powershell
+mise run toolchain -- python benchmarks/c_emission_replay.py --revision HEAD --seed target/seed-cargo/release/zeo.exe --seed-sha256 SEED_SHA256 --package-cache compiler/.zeo-packages --cc cl --cc clang-cl --out target/c-emission-replay
+```
+
+The runner extracts the same Git archive for the seed-built driver and
+each linked compiler. It compiles every emitted unit plus the manifest's
+native sources, links the platform assets, and then invokes each linked
+compiler with an empty `PATH`. The linked compiler regenerates the complete
+closure with the same checked iteration options and emits the returning-array
+witness. The runner compiles and executes that witness. `replay.json` contains
+the archive, executable, lock, package and artifact digests. The stage
+directories retain the exact invocation and result for every command.
+Binary digests identify the observed builds. Native link reproducibility
+requires separate controls.

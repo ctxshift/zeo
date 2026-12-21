@@ -1,0 +1,574 @@
+use parser;
+
+use core;
+use core.vector as vectors;
+
+fn c_temp(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+) -> Result<usize, Problem> {
+    const id = w.fresh();
+    try c_type(w, input, tree, state, ty);
+    try w.ids(" zv@", id, 0, 0, 0);
+    return Result.Ok(id);
+}
+
+fn c_storage(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+) -> Result<usize, Problem> {
+    const id = try c_temp(w, input, tree, state, ty);
+    try w.put(";\n");
+    return Result.Ok(id);
+}
+
+fn c_expression(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    index: usize,
+) -> Result<usize, Problem> {
+    const node = try c_node(input, tree, state, index);
+    match node.operation {
+        CheckedOperation.Integer(value) => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.put(" = ");
+            try c_integer_literal(w, input, tree, state, node.ty, value);
+            try w.put(";\n");
+            return Result.Ok(result);
+        },
+        CheckedOperation.Boolean(value) => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.put(if value {
+                " = true;\n"
+            } else {
+                " = false;\n"
+            });
+            return Result.Ok(result);
+        },
+        CheckedOperation.Bytes(items) => return c_bytes(w, input, tree, state, node.ty, items),
+        CheckedOperation.Void => return Result.Ok(0),
+        CheckedOperation.Transfer(value) => return c_expression(w, input, tree, state, value),
+        CheckedOperation.Reborrow(value) => return c_expression(w, input, tree, state, value),
+        CheckedOperation.Discard(value) => {
+            _ = try c_expression(w, input, tree, state, value);
+            return Result.Ok(0);
+        },
+        CheckedOperation.Discharge(_, value) => {
+            _ = try c_expression(w, input, tree, state, value);
+            return Result.Ok(0);
+        },
+        CheckedOperation.Borrow(value) => {
+            const place = try c_place(w, input, tree, state, value);
+            const out = try c_temp(w, input, tree, state, node.ty);
+            try w.put(" = (");
+            try c_type(w, input, tree, state, node.ty);
+            try w.ids(")(void *)zp@;\n", place, 0, 0, 0);
+            return Result.Ok(out);
+        },
+        CheckedOperation.BorrowTemporary(value) => {
+            const saved = try c_expression(w, input, tree, state, value);
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = &zv@;\n", saved, 0, 0, 0);
+            return Result.Ok(result);
+        },
+        CheckedOperation.Local(_) => return c_load(w, input, tree, state, index, node.ty),
+        CheckedOperation.Static(_) => return c_load(w, input, tree, state, index, node.ty),
+        CheckedOperation.Field(_, _) => return c_load(w, input, tree, state, index, node.ty),
+        CheckedOperation.Dereference(_) => return c_load(w, input, tree, state, index, node.ty),
+        CheckedOperation.Index(_, _, _) => return c_load(w, input, tree, state, index, node.ty),
+        CheckedOperation.SliceIndex(_, _) => return c_load(w, input, tree, state, index, node.ty),
+        CheckedOperation.Unary(op, item) => {
+            const value = try c_expression(w, input, tree, state, item);
+            return c_unary(w, input, tree, state, node, op, value);
+        },
+        CheckedOperation.Binary(op, left, right) => return c_binary(w, input, tree, state, node, op, left, right),
+        CheckedOperation.Assign(place, item) => {
+            const value = try c_expression(w, input, tree, state, item);
+            const target = try c_place(w, input, tree, state, place);
+            try w.ids("memcpy(zp@, &zv@, sizeof zv@);\n", target, value, value, 0);
+            return Result.Ok(0);
+        },
+        CheckedOperation.CompoundAssign(op, place, item) => {
+            const rhs = try c_expression(w, input, tree, state, item);
+            const target = try c_place(w, input, tree, state, place);
+            const ty = (try c_node(input, tree, state, place)).ty;
+            const lhs = try c_load_place(w, input, tree, state, target, ty);
+            const value = try c_arithmetic(
+                w,
+                input,
+                tree,
+                state,
+                node,
+                op,
+                ty,
+                (try c_node(input, tree, state, item)).ty,
+                lhs,
+                rhs,
+            );
+            try w.ids("memcpy(zp@, &zv@, sizeof zv@);\n", target, value, value, 0);
+            return Result.Ok(0);
+        },
+        CheckedOperation.Call(declaration, types, args) => return c_call(w, input, tree, state, declaration, types, args),
+        CheckedOperation.Intrinsic(op, args) => return c_intrinsic(w, input, tree, state, node, op, args),
+        CheckedOperation.Vector(op, element, args) => return c_vector(w, input, tree, state, node, op, element, args),
+        CheckedOperation.Raw(op, args) => return c_raw(w, input, tree, state, node, op, args),
+        CheckedOperation.Numeric(op, args) => return c_numeric(w, input, tree, state, node, op, args),
+        CheckedOperation.Convert(mode, destination, value) => return c_convert(w, input, tree, state, node, mode, destination, value),
+        CheckedOperation.ConvertedInteger(mode, destination, folded) => return c_folded_conversion(w, input, tree, state, node, mode, destination, folded),
+        CheckedOperation.Aggregate(fields) => return c_aggregate(w, input, tree, state, node.ty, NO_NODE, fields),
+        CheckedOperation.VariantFields(tag, fields) => return c_aggregate(w, input, tree, state, node.ty, tag, fields),
+        CheckedOperation.Variant(tag, value) => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = @;\n", result, tag, 0, 0);
+            match value {
+                Option.Some(item) => {
+                    const field = try c_expression(w, input, tree, state, item);
+                    if field != 0 {
+                        try w.ids("zv@.payload.v@.f0 = zv@;\n", result, tag, field, 0);
+                    }
+                },
+                Option.None => {
+                },
+            }
+            return Result.Ok(result);
+        },
+        CheckedOperation.Array(items) => return c_array(w, input, tree, state, node.ty, items),
+        CheckedOperation.Repeat(item, count) => {
+            const value = try c_expression(w, input, tree, state, item);
+            const result = try c_zero(w, input, tree, state, node.ty);
+            if count != 0 {
+                const loop = w.fresh();
+                try w.ids("for (uintptr_t zi@ = 0; zi@ < @; ++zi@) ", loop, loop, count, loop);
+                try w.ids("zv@.items[zi@] = zv@;\n", result, loop, value, 0);
+            }
+            return Result.Ok(result);
+        },
+        CheckedOperation.Try(value, returns, cleanup) => return c_try(w, input, tree, state, node.ty, value, returns, cleanup),
+        CheckedOperation.MapError(value, mapper) => return c_map_error(w, input, tree, state, node.ty, value, mapper),
+        CheckedOperation.VariantEqual(left, right) => return c_equal(w, input, tree, state, left, right),
+        CheckedOperation.RecordEqual(left, right) => return c_equal(w, input, tree, state, left, right),
+        CheckedOperation.Block(_, _) => return c_control_value(w, input, tree, state, index, node.ty),
+        CheckedOperation.If(_, _, _) => return c_control_value(w, input, tree, state, index, node.ty),
+        CheckedOperation.Match(_, _) => return c_control_value(w, input, tree, state, index, node.ty),
+        CheckedOperation.Unsafe(_) => return c_control_value(w, input, tree, state, index, node.ty),
+        _ => return Result.Err(checked_invariant()),
+    }
+}
+
+fn c_control_value(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    index: usize,
+    ty: usize,
+) -> Result<usize, Problem> {
+    const result: usize = if ty == VOID || ty == NEVER {
+        0
+    } else {
+        try c_storage(w, input, tree, state, ty)
+    };
+    try c_statement(w, input, tree, state, index, result);
+    return Result.Ok(result);
+}
+
+fn c_load(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    index: usize,
+    ty: usize,
+) -> Result<usize, Problem> {
+    const place = try c_place(w, input, tree, state, index);
+    return c_load_place(w, input, tree, state, place, ty);
+}
+
+fn c_load_place(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    place: usize,
+    ty: usize,
+) -> Result<usize, Problem> {
+    const result = try c_storage(w, input, tree, state, ty);
+    try w.ids("memcpy(&zv@, zp@, sizeof zv@);\n", result, place, result, 0);
+    return Result.Ok(result);
+}
+
+fn c_place(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    index: usize,
+) -> Result<usize, Problem> {
+    const item = try c_node(input, tree, state, index);
+    const result = w.fresh();
+    match item.operation {
+        CheckedOperation.Local(binding) => try w.ids("uint8_t *zp@ = (uint8_t *)(void *)&zl@;\n", result, binding, 0, 0),
+        CheckedOperation.Static(declaration) => try w.ids("uint8_t *zp@ = (uint8_t *)(void *)&zs@;\n", result, declaration, 0, 0),
+        CheckedOperation.Dereference(value) => {
+            const ptr = try c_expression(w, input, tree, state, value);
+            try w.ids("uint8_t *zp@ = (uint8_t *)(void *)zv@;\n", result, ptr, 0, 0);
+        },
+        CheckedOperation.Field(base, field) => {
+            const ptr = try c_place(w, input, tree, state, base);
+            const ty = (try c_node(input, tree, state, base)).ty;
+            try w.ids("uint8_t *zp@ = zp@", result, ptr, 0, 0);
+            if !c_transparent(input, tree, state, ty) {
+                try w.put(" + offsetof(");
+                try c_type(w, input, tree, state, ty);
+                try w.ids(", f@)", field, 0, 0, 0);
+            }
+            try w.put(";\n");
+        },
+        CheckedOperation.Index(base, at, size) => {
+            const ptr = try c_place(w, input, tree, state, base);
+            const subscript = try c_expression(w, input, tree, state, at);
+            try w.ids("zdev_bound(zv@, @, \"array index out of bounds\", ", subscript, size, 0, 0);
+            try c_site(w, input, tree, state, item);
+            try w.put(");\n");
+            try w.ids("uint8_t *zp@ = zp@ + zv@ * sizeof(", result, ptr, subscript, 0);
+            try c_type(w, input, tree, state, item.ty);
+            try w.put(");\n");
+        },
+        CheckedOperation.SliceIndex(base, at) => {
+            const slice = try c_expression(w, input, tree, state, base);
+            const subscript = try c_expression(w, input, tree, state, at);
+            try w.ids(
+                "zdev_bound(zv@, zv@.length, \"slice index out of bounds\", ",
+                subscript,
+                slice,
+                0,
+                0,
+            );
+            try c_site(w, input, tree, state, item);
+            try w.put(");\n");
+            try w.ids(
+                "uint8_t *zp@ = (uint8_t *)(void *)zv@.data + zv@;\n",
+                result,
+                slice,
+                subscript,
+                0,
+            );
+        },
+        _ => {
+            const value = try c_expression(w, input, tree, state, index);
+            try w.ids("uint8_t *zp@ = (uint8_t *)(void *)&zv@;\n", result, value, 0, 0);
+        },
+    }
+    return Result.Ok(result);
+}
+
+fn c_zero(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+) -> Result<usize, Problem> {
+    const result = try c_temp(w, input, tree, state, ty);
+    try w.put(" = {0};\n");
+    return Result.Ok(result);
+}
+
+fn c_aggregate(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    tag: usize,
+    fields: CheckedSequence,
+) -> Result<usize, Problem> {
+    const result = try c_zero(w, input, tree, state, ty);
+    if tag != NO_NODE {
+        try w.ids("zv@.tag = @;\n", result, tag, 0, 0);
+    }
+    var cursor = c_optional(fields.first);
+    while cursor != NO_NODE {
+        const item = try c_node(input, tree, state, cursor);
+        match item.operation {
+            CheckedOperation.FieldValue(field, value) => {
+                const rhs = try c_expression(w, input, tree, state, value);
+                if tag != NO_NODE {
+                    try w.ids("zv@.payload.v@.f@ = zv@;\n", result, tag, field, rhs);
+                } else if c_transparent(input, tree, state, ty) {
+                    try w.ids("zv@ = zv@;\n", result, rhs, 0, 0);
+                } else {
+                    try w.ids("zv@.f@ = zv@;\n", result, field, rhs, 0);
+                }
+            },
+            _ => return Result.Err(checked_invariant()),
+        }
+        cursor = c_next(input, tree, state, cursor);
+    }
+    return Result.Ok(result);
+}
+
+fn c_array(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    items: CheckedSequence,
+) -> Result<usize, Problem> {
+    const result = try c_zero(w, input, tree, state, ty);
+    var cursor = c_optional(items.first);
+    var i: usize = 0;
+    while cursor != NO_NODE {
+        const value = try c_expression(w, input, tree, state, cursor);
+        // A diverging element already exited the enclosing function or loop.
+        if value == 0 {
+            break;
+        }
+        try w.ids("zv@.items[@] = zv@;\n", result, i, value, 0);
+        cursor = c_next(input, tree, state, cursor);
+        i += 1;
+    }
+    return Result.Ok(result);
+}
+
+fn c_bytes(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    items: CheckedSequence,
+) -> Result<usize, Problem> {
+    const result = try c_temp(w, input, tree, state, ty);
+    try w.put(" = {(const uint8_t *)\"");
+    var count: usize = 0;
+    var cursor = c_optional(items.first);
+    while cursor != NO_NODE {
+        const node = try c_node(input, tree, state, cursor);
+        match node.operation {
+            CheckedOperation.Integer(byte) => try c_byte(w, core.num.assert_exact(usize, byte.magnitude)),
+            _ => return Result.Err(checked_invariant()),
+        }
+        count += 1;
+        cursor = c_next(input, tree, state, cursor);
+    }
+    try w.ids("\", @};\n", count, 0, 0, 0);
+    return Result.Ok(result);
+}
+
+fn c_call(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    declaration: usize,
+    types: usize,
+    args: CheckedSequence,
+) -> Result<usize, Problem> {
+    const callee = try c_find_function(input, tree, state, declaration, types);
+    // The operand chain is evaluated before opening the call expression.
+    // Temporaries from nested operands need not be consecutive.
+    const count = try c_save_operands(w, input, tree, state, args);
+    const result: usize = if callee.result == VOID || callee.result == NEVER {
+        0
+    } else {
+        const result = try c_temp(w, input, tree, state, callee.result);
+        try w.put(" = ");
+        result
+    };
+    try c_symbol(w, input, tree, state, callee);
+    try w.put("(");
+    for i in 0..count.0 {
+        if i != 0 {
+            try w.put(", ");
+        }
+        try w.ids("zv@", count.1 + i, 0, 0, 0);
+    }
+    try w.put(");\n");
+    return Result.Ok(result);
+}
+
+fn c_save_operands(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    args: CheckedSequence,
+) -> Result<(usize, usize), Problem> {
+    var length: usize = 0;
+    var cursor = c_optional(args.first);
+    while cursor != NO_NODE {
+        length += 1;
+        cursor = c_next(input, tree, state, cursor);
+    }
+    const first = (*w).next + 1;
+    (*w).next += length;
+    cursor = c_optional(args.first);
+    for i in 0..length {
+        const value = try c_expression(w, input, tree, state, cursor);
+        try c_type(w, input, tree, state, (try c_node(input, tree, state, cursor)).ty);
+        try w.ids(" zv@ = zv@;\n", first + i, value, 0, 0);
+        cursor = c_next(input, tree, state, cursor);
+    }
+    return Result.Ok((length, first));
+}
+
+fn c_try(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    operand: usize,
+    returns: usize,
+    cleanup: CheckedCleanup,
+) -> Result<usize, Problem> {
+    const value = try c_expression(w, input, tree, state, operand);
+    const operand_type = (try c_node(input, tree, state, operand)).ty;
+    const optional = match (*state).shape(operand_type) {
+        Shape.Optional(_) => true,
+        _ => false
+    };
+    const error: usize = if optional {
+        0
+    } else {
+        1
+    };
+    try w.ids("if (zv@.tag == @) {\n", value, error, 0, 0);
+    const failure = try c_zero(w, input, tree, state, returns);
+    try w.ids("zv@.tag = @;\n", failure, error, 0, 0);
+    match (*state).shape(returns) {
+        Shape.Result(_, err) => {
+            if err != VOID {
+                try w.ids("zv@.payload.v1.f0 = zv@.payload.v1.f0;\n", failure, value, 0, 0);
+            }
+        },
+        _ => {
+        },
+    }
+    try c_cleanups(w, input, tree, state, cleanup, FlowOutcome.Error, 0, VOID);
+    try w.ids("return zv@;\n}\n", failure, 0, 0, 0);
+    if ty == VOID {
+        return Result.Ok(0);
+    }
+    const result = try c_temp(w, input, tree, state, ty);
+    try w.ids(" = zv@.payload.v@.f0;\n", value, 1 - error, 0, 0);
+    return Result.Ok(result);
+}
+
+fn c_map_error(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    operand: usize,
+    mapper: usize,
+) -> Result<usize, Problem> {
+    const value = try c_expression(w, input, tree, state, operand);
+    const callee = try c_find_function(input, tree, state, mapper, END);
+    const result = try c_zero(w, input, tree, state, ty);
+    try w.ids("zv@.tag = zv@.tag;\nif (zv@.tag == 1) {\n", result, value, value, 0);
+    if callee.result != VOID {
+        try w.ids("zv@.payload.v1.f0 = ", result, 0, 0, 0);
+    }
+    try c_symbol(w, input, tree, state, callee);
+    try w.ids("(zv@.payload.v1.f0);\n} else {\n", value, 0, 0, 0);
+    match (*state).shape(ty) {
+        Shape.Result(ok, _) => {
+            if ok != VOID {
+                try w.ids("zv@.payload.v0.f0 = zv@.payload.v0.f0;\n", result, value, 0, 0);
+            }
+        },
+        _ => return Result.Err(checked_invariant()),
+    }
+    try w.put("}\n");
+    return Result.Ok(result);
+}
+
+fn c_statics(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    definition: bool,
+) -> Result<void, Problem> {
+    for i in 0..vectors.len::<Row>(&(*state).checked.statics) {
+        const row = *vectors.get::<Row>(&(*state).checked.statics, i);
+        const item = match row.flow {
+            Option.Some(entry) => match entry {
+                FlowEntry.CheckedStatic(value) => value,
+                _ => return Result.Err(checked_invariant()),
+            },
+            Option.None => return Result.Err(checked_invariant()),
+        };
+        if !definition {
+            try w.put("extern ");
+        }
+        if !item.mutable {
+            try w.put("const ");
+        }
+        try c_type(w, input, tree, state, item.ty);
+        try w.ids(" zs@", item.declaration, 0, 0, 0);
+        if definition {
+            try w.put(" = ");
+            try c_initializer(w, input, tree, state, item.initializer);
+        }
+        try w.put(";\n");
+    }
+    return Result.Ok();
+}
+
+fn c_initializer(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    index: usize,
+) -> Result<void, Problem> {
+    const item = try c_node(input, tree, state, index);
+    match item.operation {
+        CheckedOperation.Integer(value) => return c_integer_literal(w, input, tree, state, item.ty, value),
+        CheckedOperation.Boolean(value) => return w.put(if value {
+            "true"
+        } else {
+            "false"
+        }),
+        CheckedOperation.Array(items) => {
+            var cursor = c_optional(items.first);
+            if cursor == NO_NODE {
+                return w.put("{0}");
+            }
+            try w.put("{{");
+            while cursor != NO_NODE {
+                try c_initializer(w, input, tree, state, cursor);
+                try w.put(",");
+                cursor = c_next(input, tree, state, cursor);
+            }
+            return w.put("}}");
+        },
+        CheckedOperation.Repeat(value, count) => {
+            if count == 0 {
+                return w.put("{0}");
+            }
+            try w.put("{{");
+            var i: usize = 0;
+            while i < count {
+                try c_initializer(w, input, tree, state, value);
+                try w.put(",");
+                i += 1;
+            }
+            return w.put("}}");
+        },
+        _ => return Result.Err(checked_invariant()),
+    }
+}

@@ -1,0 +1,23 @@
+repr(C, packed) struct Packet {
+    kind: u8,
+    payload: u32,
+}
+
+repr(C, align(8)) struct Pair {
+    left: i32,
+    right: i32,
+}
+
+extern C fn inspect_packet(packet: Packet, pair: Pair) -> i32;
+
+export C fn increment_packet(packet: Packet) -> Packet {
+    return Packet { payload: packet.payload + 1, kind: packet.kind };
+}
+
+fn main() -> i32 {
+    const pair = Pair { right: 34, left: 2 };
+    const packet = Packet { kind: 5, payload: 127 };
+    unsafe {
+        return inspect_packet(packet, pair);
+    }
+}

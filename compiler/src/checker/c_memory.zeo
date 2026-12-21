@@ -1,0 +1,297 @@
+use parser;
+
+fn c_intrinsic(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    node: CheckedNode,
+    op: BootstrapIntrinsic,
+    args: CheckedSequence,
+) -> Result<usize, Problem> {
+    const operands = try c_save_operands(w, input, tree, state, args);
+    const a = operands.1;
+    const b = a + 1;
+    const c = a + 2;
+    match op {
+        BootstrapIntrinsic.Bytes => return Result.Ok(a),
+        BootstrapIntrinsic.ValidateText => {
+            const operand = try c_node(input, tree, state, c_optional(args.first));
+            const slice = match (*state).shape(operand.ty) {
+                Shape.Reference(_, _) => {
+                    const slice = w.fresh();
+                    try w.ids("zeo_slice zv@", slice, 0, 0, 0);
+                    try c_from_array(w, input, tree, state, args, a, false);
+                    slice
+                },
+                _ => a,
+            };
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids(
+                "if (zeo_text_valid(zv@)) zv@.payload.v0.f0 = zv@; else zv@.tag = 1;\n",
+                slice,
+                result,
+                slice,
+                result,
+            );
+            return Result.Ok(result);
+        },
+        BootstrapIntrinsic.EndHeap => return Result.Ok(0),
+        BootstrapIntrinsic.ReleaseBuffer => {
+            try w.ids("zeo_release(zv@);\n", a, 0, 0, 0);
+            return Result.Ok(0);
+        },
+        BootstrapIntrinsic.Copy => {
+            try w.ids(
+                "zdev_require(zv@.length <= zv@.length, \"copy destination too small\", ",
+                b,
+                a,
+                0,
+                0,
+            );
+            try c_site(w, input, tree, state, node);
+            try w.ids(");\nzeo_raw_copy(zv@.data, zv@.data, zv@.length);\n", a, b, b, 0);
+            return Result.Ok(0);
+        },
+        BootstrapIntrinsic.Fill => {
+            try w.ids("zeo_fill_range(zv@, 0, zv@);\n", a, b, 0, 0);
+            return Result.Ok(0);
+        },
+        BootstrapIntrinsic.Heap => return c_zero(w, input, tree, state, node.ty),
+        BootstrapIntrinsic.Resize => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_resize(zv@, zv@, zv@);\n", result, a, b, c);
+            return Result.Ok(result);
+        },
+        BootstrapIntrinsic.FixedAllocate => return c_allocate(w, input, tree, state, node, a, false, false),
+        BootstrapIntrinsic.FixedAllocateOrPanic => return c_allocate(w, input, tree, state, node, a, false, true),
+        BootstrapIntrinsic.HeapAllocate => return c_allocate(w, input, tree, state, node, a, true, false),
+        BootstrapIntrinsic.HeapAllocateOrPanic => return c_allocate(w, input, tree, state, node, a, true, true),
+        BootstrapIntrinsic.Subslice => return c_subslice(w, input, tree, state, node, a, b, c),
+        BootstrapIntrinsic.MutableSubslice => return c_subslice(w, input, tree, state, node, a, b, c),
+        _ => {
+        },
+    }
+    const result = try c_temp(w, input, tree, state, node.ty);
+    match op {
+        BootstrapIntrinsic.TextLength => try w.ids(" = zv@.length;\n", a, 0, 0, 0),
+        BootstrapIntrinsic.Length => try w.ids(" = zv@.length;\n", a, 0, 0, 0),
+        BootstrapIntrinsic.TextCompare => try w.ids(" = (int32_t)zeo_slices_cmp(zv@, zv@) - 1;\n", a, b, 0, 0),
+        BootstrapIntrinsic.BytesCompare => try w.ids(" = (int32_t)zeo_slices_cmp(zv@, zv@) - 1;\n", a, b, 0, 0),
+        BootstrapIntrinsic.StartsWith => try w.ids(" = zdev_prefix(zv@, zv@);\n", a, b, 0, 0),
+        BootstrapIntrinsic.EndsWith => try w.ids(" = zdev_suffix(zv@, zv@);\n", a, b, 0, 0),
+        BootstrapIntrinsic.BufferSlice => try w.ids(" = {zv@->data, zv@->length};\n", a, a, 0, 0),
+        BootstrapIntrinsic.MutableBufferSlice => try w.ids(" = {zv@->data, zv@->length};\n", a, a, 0, 0),
+        BootstrapIntrinsic.SharedSliceView => try w.ids(" = {zv@->data, zv@->length};\n", a, a, 0, 0),
+        BootstrapIntrinsic.MutableSliceView => try w.ids(" = *zv@;\n", a, 0, 0, 0),
+        BootstrapIntrinsic.ArraySlice => try c_from_array(w, input, tree, state, args, a, false),
+        BootstrapIntrinsic.MutableArraySlice => try c_from_array(w, input, tree, state, args, a, false),
+        BootstrapIntrinsic.Fixed => try c_from_array(w, input, tree, state, args, a, true),
+        _ => return Result.Err(checked_invariant()),
+    }
+    return Result.Ok(result);
+}
+
+fn c_from_array(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    args: CheckedSequence,
+    operand: usize,
+    fixed: bool,
+) -> Result<void, Problem> {
+    const array = match (*state).shape((try c_node(input, tree, state, c_optional(args.first))).ty) {
+        Shape.Reference(_, array) => array,
+        _ => return Result.Err(checked_invariant()),
+    };
+    const count = match (*state).shape(array) {
+        Shape.Array(_, count) => count,
+        _ => return Result.Err(checked_invariant()),
+    };
+    if count == 0 {
+        try w.put(" = {zeo_empty_byte_ptr(), 0");
+    } else {
+        try w.ids(" = {zv@->items, @", operand, count, 0, 0);
+    }
+    if fixed {
+        try w.put(", false");
+    }
+    return w.put("};\n");
+}
+
+fn c_subslice(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    node: CheckedNode,
+    a: usize,
+    b: usize,
+    c: usize,
+) -> Result<usize, Problem> {
+    try w.ids("zdev_require(zv@ <= zv@.length && zv@ <= zv@.length", b, a, c, a);
+    try w.ids(" - zv@, \"subslice out of bounds\", ", b, 0, 0, 0);
+    try c_site(w, input, tree, state, node);
+    try w.put(");\n");
+    const result = try c_temp(w, input, tree, state, node.ty);
+    try w.ids(" = {zv@ ? zv@.data + zv@ : zv@.data,", b, a, b, a);
+    try w.ids(" zv@};\n", c, 0, 0, 0);
+    return Result.Ok(result);
+}
+
+fn c_allocate(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    node: CheckedNode,
+    first: usize,
+    heap: bool,
+    panic: bool,
+) -> Result<usize, Problem> {
+    const result = try c_zero(w, input, tree, state, node.ty);
+    if panic {
+        try w.put("zdev_require(");
+    } else {
+        try w.ids("zv@.tag = !", result, 0, 0, 0);
+    }
+    if heap {
+        try w.ids("zeo_heap_allocate(zv@, zv@, ", first + 1, first + 2, 0, 0);
+    } else {
+        try w.ids("zeo_allocate(zv@, zv@, zv@, true, ", first, first + 1, first + 2, 0);
+    }
+    if panic {
+        try w.ids("&zv@), \"allocation failed\", ", result, 0, 0, 0);
+        try c_site(w, input, tree, state, node);
+    } else {
+        try w.ids("&zv@.payload.v0.f0", result, 0, 0, 0);
+    }
+    try w.put(");\n");
+    return Result.Ok(result);
+}
+
+fn c_raw(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    node: CheckedNode,
+    op: RawOperation,
+    args: CheckedSequence,
+) -> Result<usize, Problem> {
+    const operands = try c_save_operands(w, input, tree, state, args);
+    const a = operands.1;
+    const result = try c_temp(w, input, tree, state, node.ty);
+    match op {
+        RawOperation.Null => try w.put(" = NULL;\n"),
+        RawOperation.Slice => try w.ids(" = (uint8_t *)(void *)zv@.data;\n", a, 0, 0, 0),
+        RawOperation.SliceMut => try w.ids(" = zv@->data;\n", a, 0, 0, 0),
+        RawOperation.RefMut => try w.ids(" = (uint8_t *)(void *)zv@;\n", a, 0, 0, 0),
+        RawOperation.Buffer => try w.ids(" = zv@->data;\n", a, 0, 0, 0),
+        RawOperation.None => return Result.Err(checked_invariant()),
+    }
+    return Result.Ok(result);
+}
+
+fn c_vector(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    node: CheckedNode,
+    op: VectorOperation,
+    element: usize,
+    args: CheckedSequence,
+) -> Result<usize, Problem> {
+    const operands = try c_save_operands(w, input, tree, state, args);
+    const a = operands.1;
+    const b = a + 1;
+    match op {
+        VectorOperation.End => {
+            try w.ids(
+                "zdev_require(zv@.length == 0, \"vector storage still owns values\", ",
+                a,
+                0,
+                0,
+                0,
+            );
+            try c_site(w, input, tree, state, node);
+            try w.ids(");\nif (zv@.heap) free(zv@.data);\n", a, a, 0, 0);
+            return Result.Ok(0);
+        },
+        VectorOperation.Clear => {
+            try w.ids("zv@->length = 0;\n", a, 0, 0, 0);
+            return Result.Ok(0);
+        },
+        VectorOperation.Get => return c_vector_get(w, input, tree, state, node, element, a, b),
+        VectorOperation.GetMut => return c_vector_get(w, input, tree, state, node, element, a, b),
+        VectorOperation.Len => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zv@->length;\n", a, 0, 0, 0);
+            return Result.Ok(result);
+        },
+        VectorOperation.Capacity => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zv@->capacity;\n", a, 0, 0, 0);
+            return Result.Ok(result);
+        },
+        _ => {
+        },
+    }
+    const result = try c_zero(w, input, tree, state, node.ty);
+    match op {
+        VectorOperation.Heap => try w.ids(
+            "zv@.tag = !zdev_vector_init(&zv@.payload.v0.f0, zv@, sizeof(",
+            result,
+            result,
+            b,
+            0,
+        ),
+        VectorOperation.Grow => try w.ids("zv@.tag = !zdev_vector_grow(zv@, zv@, sizeof(", result, a, b, 0),
+        VectorOperation.Push => try w.ids("if (!zdev_vector_push(zv@, &zv@, sizeof(", a, b, 0, 0),
+        VectorOperation.Pop => try w.ids(
+            "zv@.tag = zdev_vector_pop(zv@, &zv@.payload.v1.f0, sizeof(",
+            result,
+            a,
+            result,
+            0,
+        ),
+        _ => return Result.Err(checked_invariant()),
+    }
+    try c_type(w, input, tree, state, element);
+    if op == VectorOperation.Push {
+        try w.ids("))) { zv@.tag = 1; zv@.payload.v1.f0 = zv@; }\n", result, result, b, 0);
+    } else {
+        try w.put("));\n");
+    }
+    return Result.Ok(result);
+}
+
+fn c_vector_get(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    node: CheckedNode,
+    element: usize,
+    a: usize,
+    b: usize,
+) -> Result<usize, Problem> {
+    try w.ids(
+        "zdev_bound(zv@, zv@->length, \"typed storage index out of bounds\", ",
+        b,
+        a,
+        0,
+        0,
+    );
+    try c_site(w, input, tree, state, node);
+    try w.put(");\n");
+    const result = try c_temp(w, input, tree, state, node.ty);
+    try w.put(" = (");
+    try c_type(w, input, tree, state, node.ty);
+    try w.ids(")(void *)(zv@->data + zv@ * sizeof(", a, b, 0, 0);
+    try c_type(w, input, tree, state, element);
+    try w.put("));\n");
+    return Result.Ok(result);
+}

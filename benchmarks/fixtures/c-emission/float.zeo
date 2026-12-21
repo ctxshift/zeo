@@ -1,0 +1,10 @@
+fn multiply(left: f64, right: f64) -> f64 {
+    return left * right;
+}
+
+fn main() -> i32 {
+    if multiply(1.5, 2.0) == 3.0 {
+        return 0;
+    }
+    return 1;
+}

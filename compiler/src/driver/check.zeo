@@ -13,6 +13,7 @@ fn check_source(
     default_mode: checker.Mode,
     argc: usize,
     args: &mut Buffer,
+    output: Option<checker.COutput>,
 ) -> Exit {
     var tree = match parser.parse(input.text(), heap) {
         Result.Ok(value) => move value,
@@ -45,6 +46,7 @@ fn check_source(
             value.target,
             value.limits,
             move inputs,
+            output,
         ) {
             Result.Ok(accepted) => if accepted {
                 Exit.Success

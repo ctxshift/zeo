@@ -8,7 +8,7 @@ use source;
 use std.console;
 use std.process;
 
-const HELP: Text = "Zeo compiler development driver\nusage: zeo-dev source FILE.zeo [--diagnostic-format=json]\n       zeo-dev lex FILE.zeo [--diagnostic-format=json]\n       zeo-dev parse FILE.zeo [--diagnostic-format=json]\n       zeo-dev resolve package.toml [--target NAME] [--mode build|test|law] [--locked] [--package-cache DIR] [--diagnostic-format=json]\n       zeo-dev diagnostic FILE.zeo START END [--diagnostic-format=json]\n       zeo-dev checked FILE.zeo|package.toml [options]\n       zeo-dev check FILE.zeo [COMPTIME_OPTIONS] [--diagnostic-format=json]\n       zeo-dev types FILE.zeo [--partial|--folds] [COMPTIME_OPTIONS] [--diagnostic-format=json]\n       zeo-dev check package.toml [--target NAME] [--locked] [--package-cache DIR] [--diagnostic-format=json]\n       zeo-dev types package.toml --partial [--target NAME] [--locked] [--package-cache DIR]\nSTART and END are zero-based UTF-8 byte offsets in a half-open span.\n";
+const HELP: Text = "Zeo compiler development driver\nusage: zeo-dev source FILE.zeo [--diagnostic-format=json]\n       zeo-dev lex FILE.zeo [--diagnostic-format=json]\n       zeo-dev parse FILE.zeo [--diagnostic-format=json]\n       zeo-dev resolve package.toml [--target NAME] [--mode build|test|law] [--locked] [--package-cache DIR] [--diagnostic-format=json]\n       zeo-dev diagnostic FILE.zeo START END [--diagnostic-format=json]\n       zeo-dev checked FILE.zeo|package.toml [options]\n       zeo-dev emit-c FILE.zeo|package.toml OUTPUT_DIR [--runtime-checks on|off] [--profile debug|iteration|shipping] [--float-mode strict|fast] [package options]\n       zeo-dev check FILE.zeo [COMPTIME_OPTIONS] [--diagnostic-format=json]\n       zeo-dev types FILE.zeo [--partial|--folds] [COMPTIME_OPTIONS] [--diagnostic-format=json]\n       zeo-dev check package.toml [--target NAME] [--locked] [--package-cache DIR] [--diagnostic-format=json]\n       zeo-dev types package.toml --partial [--target NAME] [--locked] [--package-cache DIR]\nSTART and END are zero-based UTF-8 byte offsets in a half-open span.\n";
 
 // Bound UTF-8 arguments read through the pinned Std process adapter.
 const ARGUMENT_CAPACITY: usize = 4096;
@@ -21,6 +21,7 @@ derive(Eq) enum Stage {
     Check,
     Types,
     Checked,
+    EmitC,
 }
 
 enum Exit { Success, Failure }
@@ -130,7 +131,7 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         }
     }
     if equals(command, "resolve") {
-        return package_command(heap, argc, format, PackageCommand.Resolve);
+        return package_command(heap, argc, format, PackageCommand.Resolve, 3, Option.None());
     }
     const stage = if equals(command, "source") {
         Stage.Source
@@ -146,6 +147,8 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         Stage.Types
     } else if equals(command, "checked") {
         Stage.Checked
+    } else if equals(command, "emit-c") {
+        Stage.EmitC
     } else {
         return error(heap, "command is unsupported in the development driver (see --help)", format);
     };
@@ -157,6 +160,7 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         Stage.Check => argc,
         Stage.Types => argc,
         Stage.Checked => argc,
+        Stage.EmitC => argc,
     };
     if argc < 3 || argc != expected {
         return error(heap, "wrong number of arguments for command (see --help)", format);
@@ -171,6 +175,9 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         Result.Ok(value) => value,
         Result.Err(problem) => return error(heap, argument_message(problem), format),
     };
+    if stage == Stage.EmitC {
+        return emit_c(heap, argc, path, format, &mut scratch);
+    }
     if (stage == Stage.Check || stage == Stage.Types || stage == Stage.Checked) && (equals(path, "package.toml") || bytes.ends_with(core.text.bytes(path), b"/package.toml") || bytes.ends_with(core.text.bytes(path), b"\\package.toml")) {
         const command = if stage == Stage.Check {
             PackageCommand.Check
@@ -179,7 +186,7 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         } else {
             PackageCommand.Inventory
         };
-        return package_command(heap, argc, format, command);
+        return package_command(heap, argc, format, command, 3, Option.None());
     }
     if !bytes.ends_with(core.text.bytes(path), b".zeo") {
         diagnostic.report(
@@ -211,9 +218,10 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         },
         Stage.Lex => lex_source(heap, input, format),
         Stage.Parse => parse_source(heap, input, format),
-        Stage.Check => check_source(heap, input, format, checker.Mode.Check, argc, &mut scratch),
-        Stage.Checked => check_source(heap, input, format, checker.Mode.Checked, argc, &mut scratch),
-        Stage.Types => check_source(heap, input, format, checker.Mode.Types, argc, &mut scratch),
+        Stage.Check => check_source(heap, input, format, checker.Mode.Check, argc, &mut scratch, Option.None()),
+        Stage.Checked => check_source(heap, input, format, checker.Mode.Checked, argc, &mut scratch, Option.None()),
+        Stage.Types => check_source(heap, input, format, checker.Mode.Types, argc, &mut scratch, Option.None()),
+        Stage.EmitC => Exit.Failure,
         Stage.Diagnostic => render_span(heap, input, &mut scratch, format),
     };
 }

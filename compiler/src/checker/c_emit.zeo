@@ -1,0 +1,325 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use lexer;
+use parser;
+use source;
+use std.file;
+
+pub struct COutput<'a> {
+    pub directory: Text<'a>,
+    pub checks: bool,
+    pub locations: bool,
+    pub fast_float: bool,
+}
+
+resource struct CWriter {
+    text: strings.StringBuilder,
+    next: usize,
+    loop_next: usize,
+}
+
+impl CWriter {
+    fn put(self: &mut Self, text: Text) -> Result<void,
+    Problem> {
+        return add(&mut (*self).text, text);
+    }
+
+    fn num(self: &mut Self, value: usize) -> Result<void,
+    Problem> {
+        return number(&mut (*self).text, value);
+    }
+
+    fn fresh(self: &mut Self) -> usize {
+        (*self).next += 1;
+        return (*self).next;
+    }
+
+    // Substitute decimal indices in short C fragments. Source text always
+    // goes through a separate identifier or string emission path.
+    fn ids(self: &mut Self, form: Text, a: usize, b: usize, c: usize, d: usize) -> Result<void,
+    Problem> {
+        const values = [a, b, c, d];
+        const bytes = core.text.bytes(form);
+        var start: usize = 0;
+        var arg: usize = 0;
+        for i in 0..core.mem.len(bytes) {
+            if bytes[i] == b'@' {
+                try self.put(fragment(form, start, i));
+                try self.num(values[arg]);
+                arg += 1;
+                start = i + 1;
+            }
+        }
+        return self.put(fragment(form, start, core.mem.len(bytes)));
+    }
+}
+
+fn c_node(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    index: usize,
+) -> Result<CheckedNode, Problem> {
+    return match (*state).checked.node_row(index).flow {
+        Option.Some(entry) => match entry {
+            FlowEntry.CheckedNode(item) => Result.Ok(item),
+            _ => Result.Err(checked_invariant()),
+        },
+        Option.None => Result.Err(checked_invariant()),
+    };
+}
+
+fn c_function(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    index: usize,
+) -> Result<CheckedFunction, Problem> {
+    return match (*state).checked.function_row(index).flow {
+        Option.Some(entry) => match entry {
+            FlowEntry.CheckedFunction(item) => Result.Ok(item),
+            _ => Result.Err(checked_invariant()),
+        },
+        Option.None => Result.Err(checked_invariant()),
+    };
+}
+
+fn c_find_function(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    declaration: usize,
+    arguments: usize,
+) -> Result<CheckedFunction, Problem> {
+    for i in 0..(*state).checked.function_count() {
+        const item = try c_function(input, tree, state, i);
+        if item.declaration == declaration && item.arguments == arguments {
+            return Result.Ok(item);
+        }
+    }
+    return Result.Err(at_node(input.text(), tree, declaration, ProblemKind.LoweringInvariant));
+}
+
+fn c_optional(index: Option<usize>) -> usize {
+    return match index {
+        Option.Some(value) => value,
+        Option.None => NO_NODE
+    };
+}
+
+fn c_next(input: CheckInput, tree: &parser.Tree, state: &State, node: usize) -> usize {
+    return (*state).checked.node_row(node).target;
+}
+
+fn c_symbol(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    item: CheckedFunction,
+) -> Result<void, Problem> {
+    return match item.body {
+        CheckedBody.Zeo(_) => w.ids("zf@_@", item.declaration, item.arguments, 0, 0),
+        _ => w.put(node_text(input.text(), tree, name_node(input.text(), tree, item.declaration))),
+    };
+}
+
+fn c_signature(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    item: CheckedFunction,
+) -> Result<void, Problem> {
+    try c_type(w, input, tree, state, item.result);
+    try w.put(" ");
+    try c_symbol(w, input, tree, state, item);
+    try w.put("(");
+    var param = c_optional(item.parameters.first);
+    if param == NO_NODE {
+        try w.put("void");
+    }
+    while param != NO_NODE {
+        const node = try c_node(input, tree, state, param);
+        const id = match node.operation {
+            CheckedOperation.Parameter(id) => id,
+            _ => return Result.Err(checked_invariant()),
+        };
+        try c_type(w, input, tree, state, node.ty);
+        try w.ids(" zl@", id, 0, 0, 0);
+        param = c_next(input, tree, state, param);
+        if param != NO_NODE {
+            try w.put(", ");
+        }
+    }
+    return w.put(")");
+}
+
+fn c_save(w: &mut CWriter, path: Text) -> Result<void, Problem> {
+    const text = try strings.view(&(*w).text).map_err(package_text_storage);
+    var output = try file.open(path, file.Mode.Write).map_err(c_output_error);
+    defer {
+        _ = file.close(move output);
+    }
+    try file.write_all(&mut output, core.text.bytes(text)).map_err(c_output_error);
+    try file.flush(&mut output).map_err(c_output_error);
+    strings.clear(&mut (*w).text);
+    return Result.Ok();
+}
+
+fn c_output_error(_: file.FileError) -> Problem {
+    var issue = checked_invariant();
+    issue.kind = ProblemKind.COutput;
+    return issue;
+}
+
+fn c_save_unit(
+    w: &mut CWriter,
+    path: &mut CWriter,
+    directory: Text,
+    name: Text,
+    index: Option<usize>,
+) -> Result<void, Problem> {
+    strings.clear(&mut (*path).text);
+    try path.put(directory);
+    try path.put("/");
+    try path.put(name);
+    match index {
+        Option.Some(value) => try path.ids("@.c", value, 0, 0, 0),
+        Option.None => {
+        },
+    }
+    const target = try strings.view(&(*path).text).map_err(package_text_storage);
+    return c_save(w, target);
+}
+
+fn emit_checked_c(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    heap: &HeapAllocator,
+    output: COutput,
+) -> Result<void, Problem> {
+    var w = CWriter { text: try strings.heap(heap, 0).map_err(storage), next: 0, loop_next: 0 };
+    defer strings.release(move w.text);
+    var path = CWriter { text: try strings.heap(heap, 0).map_err(storage), next: 0, loop_next: 0 };
+    defer strings.release(move path.text);
+    try w.put("#ifndef ZEO_PROGRAM_H\n#define ZEO_PROGRAM_H\n");
+    if output.locations {
+        try w.put("#define ZEO_REPORT_PANIC_LOCATION 1\n");
+    }
+    try w.ids(
+        "#define ZDEV_CHECKS @\n#define ZDEV_FLOAT_FAST @\n#include \"bootstrap_runtime.h\"\n",
+        if output.checks {
+            1
+        } else {
+            0
+        },
+        if output.fast_float {
+            1
+        } else {
+            0
+        },
+        0,
+        0,
+    );
+    try w.ids(
+        "_Static_assert(sizeof(uintptr_t) * CHAR_BIT == @, \"Zeo target pointer width mismatch\");\n",
+        core.num.assert_exact(usize, (*state).target.bits),
+        0,
+        0,
+        0,
+    );
+    try c_layouts(&mut w, input, tree, state, heap);
+    const count = (*state).checked.function_count();
+    var entry = c_optional((*state).checked.entry);
+    for i in 0..count {
+        const item = try c_function(input, tree, state, i);
+        if tree.file_count() == 0 && c_loose_entry(input, tree, state, item) {
+            entry = item.declaration;
+        }
+        try c_signature(&mut w, input, tree, state, item);
+        try w.put(";\n");
+    }
+    try c_statics(&mut w, input, tree, state, false);
+    try w.put("#endif\n");
+    try c_save_unit(&mut w, &mut path, output.directory, "zeo_program.h", Option.None());
+
+    try w.put("#include \"zeo_program.h\"\nint zeo_process_argc;\nchar **zeo_process_argv;\n");
+    try c_statics(&mut w, input, tree, state, true);
+    if entry != NO_NODE {
+        const item = try c_find_function(input, tree, state, entry, END);
+        try w.put("int main(int argc, char **argv) {\nzeo_process_argc = argc; zeo_process_argv = argv;\n");
+        if item.result != VOID {
+            try w.put("return (int)");
+        }
+        try c_symbol(&mut w, input, tree, state, item);
+        try w.put("();\n}\n");
+    }
+    try c_save_unit(&mut w, &mut path, output.directory, "zeo_entry.c", Option.None());
+
+    // Cap each translation unit independently of host paths or hash maps.
+    for i in 0..count {
+        if i % 32 == 0 {
+            try w.put("#include \"zeo_program.h\"\n");
+        }
+        const item = try c_function(input, tree, state, i);
+        const body = match item.body {
+            CheckedBody.Zeo(node) => node,
+            CheckedBody.CExport(node) => node,
+            CheckedBody.CImport => NO_NODE,
+        };
+        if body != NO_NODE {
+            w.next = 0;
+            try c_signature(&mut w, input, tree, state, item);
+            try w.put(" {\n");
+            try c_statement(&mut w, input, tree, state, body, 0);
+            try w.put("}\n");
+        }
+        if i % 32 == 31 || i + 1 == count {
+            try c_save_unit(&mut w, &mut path, output.directory, "zeo_unit_", Option.Some(i / 32));
+        }
+    }
+    return Result.Ok();
+}
+
+fn c_loose_entry(input: CheckInput, tree: &parser.Tree, state: &State, item: CheckedFunction) -> bool {
+    return item.arguments == END && c_optional(item.parameters.first) == NO_NODE && !foreign_function(input.text(), tree, item.declaration) && same(
+        node_text(input.text(), tree, name_node(input.text(), tree, item.declaration)),
+        "main",
+    );
+}
+
+fn c_quoted(w: &mut CWriter, text: Text) -> Result<void, Problem> {
+    try w.put("\"");
+    const bytes = core.text.bytes(text);
+    for i in 0..core.mem.len(bytes) {
+        try c_byte(w, core.num.assert_exact(usize, bytes[i]));
+    }
+    return w.put("\"");
+}
+
+fn c_byte(w: &mut CWriter, value: usize) -> Result<void, Problem> {
+    return w.ids("\\@@@", value / 64, value / 8 % 8, value % 8, 0);
+}
+
+fn c_site(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    node: CheckedNode,
+) -> Result<void, Problem> {
+    const offset = match node.check {
+        Option.Some(value) => value,
+        Option.None => node.span.start
+    };
+    const span = match input_span(input, tree, lexer.Span { start: offset, end: offset }) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(checked_invariant()),
+    };
+    const location = source.location(span);
+    try c_quoted(w, location.id.path());
+    return w.ids(", @", location.start.line, 0, 0, 0);
+}

@@ -1,0 +1,433 @@
+use core;
+use core.vector as vectors;
+use parser;
+
+fn c_integer_type(width: u32, signed: bool) -> Text<'static> {
+    if width <= 8 {
+        return if signed {
+            "int8_t"
+        } else {
+            "uint8_t"
+        };
+    }
+    if width <= 16 {
+        return if signed {
+            "int16_t"
+        } else {
+            "uint16_t"
+        };
+    }
+    if width <= 32 {
+        return if signed {
+            "int32_t"
+        } else {
+            "uint32_t"
+        };
+    }
+    if width <= 64 {
+        return if signed {
+            "int64_t"
+        } else {
+            "uint64_t"
+        };
+    }
+    return "zeo_wide";
+}
+
+fn c_type(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+) -> Result<void, Problem> {
+    match (*state).shape(ty) {
+        Shape.Reference(_, inner) => {
+            try c_type(w, input, tree, state, inner);
+            return w.put(" *");
+        },
+        Shape.Integer(signed, width) => return w.put(c_integer_type(width, signed)),
+        Shape.Word(signed) => return w.put(if signed {
+            "intptr_t"
+        } else {
+            "uintptr_t"
+        }),
+        Shape.Void => return w.put("void"),
+        Shape.Never => return w.put("void"),
+        Shape.Bool => return w.put("bool"),
+        Shape.Text => return w.put("zeo_slice"),
+        Shape.Slice => return w.put("zeo_slice"),
+        Shape.SliceMut => return w.put("zeo_slice_mut"),
+        Shape.RawPointer => return w.put("uint8_t *"),
+        Shape.AllocError => return w.put("zdev_error"),
+        Shape.TextError => return w.put("zdev_error"),
+        Shape.MemoryOwner(kind) => return w.put(match kind {
+            MemoryOwner.HeapAllocator => "zeo_heap_allocator",
+            MemoryOwner.FixedAllocator => "zeo_fixed_allocator",
+            MemoryOwner.Buffer => "zeo_buffer",
+            MemoryOwner.VectorStorage(_) => "zdev_vector",
+        }),
+        Shape.Array(_, _) => {
+        },
+        Shape.Nominal(_, _) => {
+        },
+        Shape.Tuple(_) => {
+        },
+        Shape.Optional(_) => {
+        },
+        Shape.Result(_, _) => {
+        },
+        _ => return Result.Err(checked_invariant()),
+    }
+    return w.ids("zt@", ty, 0, 0, 0);
+}
+
+fn c_layout(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    index: usize,
+) -> Result<CheckedLayout, Problem> {
+    return match (*vectors.get::<Row>(&(*state).checked.layouts, index)).flow {
+        Option.Some(entry) => match entry {
+            FlowEntry.CheckedLayout(value) => Result.Ok(value),
+            _ => Result.Err(checked_invariant()),
+        },
+        Option.None => Result.Err(checked_invariant()),
+    };
+}
+
+fn c_transparent(input: CheckInput, tree: &parser.Tree, state: &State, ty: usize) -> bool {
+    if node_kind(
+        input.text(),
+        tree,
+        match (*state).shape(ty) {
+            Shape.Nominal(owner, _) => owner,
+            _ => return false,
+        },
+    ) != parser.Kind.Struct {
+        return false;
+    }
+    for i in 0..vectors.len::<Row>(&(*state).checked.layouts) {
+        const row = *vectors.get::<Row>(&(*state).checked.layouts, i);
+        if row.ty == ty {
+            match c_layout(input, tree, state, i) {
+                Result.Ok(layout) => return match layout {
+                    CheckedLayout.Record(_, _, repr, _, _) => match repr {
+                        CheckedRepresentation.Transparent => true,
+                        _ => false,
+                    },
+                    _ => false,
+                },
+                Result.Err(_) => return false,
+            }
+        }
+    }
+    return false;
+}
+
+fn c_layouts(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    heap: &HeapAllocator,
+) -> Result<void, Problem> {
+    const shapes = vectors.len::<Shape>(&(*state).shapes);
+    var emitted = try core.mem.allocate_heap(heap, shapes, 0).map_err(storage);
+    defer core.mem.release(move emitted);
+    // Only types reachable from the final checked closure are materialized.
+    // Forward declarations break cycles through reference fields.
+    for i in 0..(*state).checked.function_count() {
+        const item = try c_function(input, tree, state, i);
+        try c_forward(w, input, tree, state, item.result, &mut emitted);
+    }
+    for i in 0..(*state).checked.node_count() {
+        const item = try c_node(input, tree, state, i);
+        try c_forward(w, input, tree, state, item.ty, &mut emitted);
+    }
+    for ty in 0..shapes {
+        if core.mem.slice(&emitted)[ty] == 1 {
+            try c_define_type(w, input, tree, state, ty, &mut emitted);
+        }
+    }
+    return Result.Ok();
+}
+
+fn c_forward(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    emitted: &mut Buffer,
+) -> Result<void, Problem> {
+    if core.mem.slice(&*emitted)[ty] != 0 {
+        return Result.Ok();
+    }
+    core.mem.slice_mut(&mut *emitted)[ty] = 1;
+    match (*state).shape(ty) {
+        Shape.Reference(_, inner) => return c_forward(w, input, tree, state, inner, emitted),
+        Shape.Array(inner, _) => try c_forward(w, input, tree, state, inner, &mut *emitted),
+        Shape.Optional(inner) => try c_forward(w, input, tree, state, inner, &mut *emitted),
+        Shape.Result(ok, err) => {
+            try c_forward(w, input, tree, state, ok, &mut *emitted);
+            try c_forward(w, input, tree, state, err, &mut *emitted);
+        },
+        Shape.Tuple(items) => {
+            var list = items;
+            while list != END {
+                match (*state).shape(list) {
+                    Shape.Pair(ty, next) => {
+                        try c_forward(w, input, tree, state, ty, &mut *emitted);
+                        list = next;
+                    },
+                    _ => return Result.Err(checked_invariant()),
+                }
+            }
+        },
+        Shape.Nominal(_, _) => {
+            var i: usize = 0;
+            while i < vectors.len::<Row>(&(*state).checked.layouts) {
+                const row = *vectors.get::<Row>(&(*state).checked.layouts, i);
+                if row.ty == ty {
+                    match try c_layout(input, tree, state, i) {
+                        CheckedLayout.Field(_, _, _, _, field) => try c_forward(w, input, tree, state, field, &mut *emitted),
+                        _ => {
+                        },
+                    }
+                }
+                i += 1;
+            }
+            if c_transparent(input, tree, state, ty) {
+                return Result.Ok();
+            }
+        },
+        _ => return Result.Ok(),
+    }
+    return w.ids("typedef struct zt@ zt@;\n", ty, ty, 0, 0);
+}
+
+fn c_define_dependency(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    emitted: &mut Buffer,
+) -> Result<void, Problem> {
+    match (*state).shape(ty) {
+        Shape.Reference(_, inner) => {
+            // The typedef for a transparent record needs its underlying
+            // declaration even when only a pointer is stored here.
+            if c_transparent(input, tree, state, inner) {
+                return c_define_type(w, input, tree, state, inner, emitted);
+            }
+            return Result.Ok();
+        },
+        _ => return c_define_type(w, input, tree, state, ty, emitted),
+    }
+}
+
+fn c_define_type(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    emitted: &mut Buffer,
+) -> Result<void, Problem> {
+    if core.mem.slice(&*emitted)[ty] != 1 {
+        return Result.Ok();
+    }
+    core.mem.slice_mut(&mut *emitted)[ty] = 2;
+    match (*state).shape(ty) {
+        Shape.Array(element, count) => {
+            if count == 0 {
+                return w.ids("struct zt@ { unsigned char empty; };\n", ty, 0, 0, 0);
+            }
+            try c_define_dependency(w, input, tree, state, element, emitted);
+            try w.ids("struct zt@ { ", ty, 0, 0, 0);
+            try c_type(w, input, tree, state, element);
+            return w.ids(" items[@]; };\n", count, 0, 0, 0);
+        },
+        Shape.Tuple(items) => {
+            try c_tuple_layout(w, input, tree, state, items, emitted, false);
+            try w.ids("struct zt@ {\n", ty, 0, 0, 0);
+            try c_tuple_layout(w, input, tree, state, items, emitted, true);
+            return w.put("};\n");
+        },
+        Shape.Optional(inner) => return c_sum_layout(w, input, tree, state, ty, VOID, inner, emitted),
+        Shape.Result(ok, err) => return c_sum_layout(w, input, tree, state, ty, ok, err, emitted),
+        Shape.Nominal(_, _) => return c_nominal_layout(w, input, tree, state, ty, emitted),
+        _ => return Result.Ok(),
+    }
+}
+
+fn c_tuple_layout(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    items: usize,
+    emitted: &mut Buffer,
+    fields: bool,
+) -> Result<void, Problem> {
+    var list = items;
+    var index: usize = 0;
+    if fields && list == END {
+        try w.put("unsigned char empty;\n");
+    }
+    while list != END {
+        match (*state).shape(list) {
+            Shape.Pair(field, next) => {
+                if fields {
+                    try c_type(w, input, tree, state, field);
+                    try w.ids(" f@;\n", index, 0, 0, 0);
+                } else {
+                    try c_define_dependency(w, input, tree, state, field, &mut *emitted);
+                }
+                list = next;
+                index += 1;
+            },
+            _ => return Result.Err(checked_invariant()),
+        }
+    }
+    return Result.Ok();
+}
+
+fn c_sum_layout(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    first: usize,
+    second: usize,
+    emitted: &mut Buffer,
+) -> Result<void, Problem> {
+    try c_define_dependency(w, input, tree, state, first, emitted);
+    try c_define_dependency(w, input, tree, state, second, emitted);
+    try w.ids("struct zt@ { uint32_t tag; union { unsigned char empty;\n", ty, 0, 0, 0);
+    if first != VOID {
+        try w.put("struct { ");
+        try c_type(w, input, tree, state, first);
+        try w.put(" f0; } v0;\n");
+    }
+    if second != VOID {
+        try w.put("struct { ");
+        try c_type(w, input, tree, state, second);
+        try w.put(" f0; } v1;\n");
+    }
+    return w.put("} payload; };\n");
+}
+
+fn c_nominal_layout(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    emitted: &mut Buffer,
+) -> Result<void, Problem> {
+    const count = vectors.len::<Row>(&(*state).checked.layouts);
+    var packed = false;
+    var alignment: usize = 0;
+    var sum = false;
+    var transparent = false;
+    var fields: usize = 0;
+    var field_type = END;
+    for i in 0..count {
+        if (*vectors.get::<Row>(&(*state).checked.layouts, i)).ty != ty {
+            continue;
+        }
+        match try c_layout(input, tree, state, i) {
+            CheckedLayout.Record(_, _, repr, _, _) => match repr {
+                CheckedRepresentation.Transparent => transparent = true,
+                CheckedRepresentation.C(pack, align) => {
+                    packed = pack;
+                    alignment = match align {
+                        Option.Some(value) => value,
+                        Option.None => 0
+                    };
+                },
+                CheckedRepresentation.Native => {
+                },
+            },
+            CheckedLayout.Enum(_, _) => sum = true,
+            CheckedLayout.Field(_, _, _, _, field) => {
+                try c_define_dependency(w, input, tree, state, field, &mut *emitted);
+                fields += 1;
+                field_type = field;
+            },
+            _ => {
+            },
+        }
+    }
+    if transparent {
+        if fields != 1 {
+            return Result.Err(checked_invariant());
+        }
+        try w.put("typedef ");
+        try c_type(w, input, tree, state, field_type);
+        return w.ids(" zt@;\n", ty, 0, 0, 0);
+    }
+    if packed {
+        try w.put("#pragma pack(push, 1)\n");
+    }
+    try w.ids("struct zt@ {\n", ty, 0, 0, 0);
+    if sum {
+        try w.put("uint32_t tag; union { unsigned char empty;\n");
+    } else if fields == 0 {
+        try w.put("unsigned char empty;\n");
+    }
+    var cursor = NO_NODE;
+    for i in 0..count {
+        if (*vectors.get::<Row>(&(*state).checked.layouts, i)).ty != ty {
+            continue;
+        }
+        match try c_layout(input, tree, state, i) {
+            CheckedLayout.Field(_, variant, field, _, item) => {
+                const tag = c_optional(variant);
+                if tag != cursor {
+                    if cursor != NO_NODE {
+                        try w.ids("} v@;\n", cursor, 0, 0, 0);
+                    }
+                    try w.put("struct {\n");
+                    cursor = tag;
+                }
+                if tag == NO_NODE && field == 0 && alignment != 0 {
+                    try w.put("_Alignas(_Alignof(");
+                    try c_type(w, input, tree, state, item);
+                    try w.ids(") > @ ? _Alignof(", alignment, 0, 0, 0);
+                    try c_type(w, input, tree, state, item);
+                    try w.ids(") : @) ", alignment, 0, 0, 0);
+                }
+                try c_type(w, input, tree, state, item);
+                try w.ids(" f@;\n", field, 0, 0, 0);
+            },
+            _ => {
+            },
+        }
+    }
+    if cursor != NO_NODE {
+        try w.ids("} v@;\n", cursor, 0, 0, 0);
+    }
+    if sum {
+        try w.put("} payload;\n");
+    }
+    try w.put("};\n");
+    if packed {
+        try w.put("#pragma pack(pop)\n");
+    }
+    if alignment != 0 && fields != 0 {
+        try w.ids(
+            "_Static_assert(_Alignof(zt@) >= @, \"Zeo explicit record alignment mismatch\");\n",
+            ty,
+            alignment,
+            0,
+            0,
+        );
+    }
+    return Result.Ok();
+}

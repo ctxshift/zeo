@@ -589,9 +589,22 @@ specializations, method receivers, foreign calls, static initializers, typed
 intrinsics, explicit transfers, record qualifiers, and normal and error
 exits. The comparison validates the typed calls to synthesized equality
 helpers before projecting their bodies into checked equality operations. The
-gate qualifies checked IR for subsequent C emission. C emission and verifier
-integration still have their own gates. The verifier currently consumes the
-Rust checked program.
+gate qualifies checked IR as input to C emission. The verifier currently
+consumes the Rust checked program.
+
+The development driver's `emit-c` command writes the hosted bootstrap
+closure as C. The shared `zeo_program.h` defines layouts and prototypes,
+`zeo_entry.c` defines static storage and the executable entry point, and
+numbered `zeo_unit_*.c` files contain batches of checked functions. The
+batch order follows the checked program. The runtime header and generic
+runtime routines are source inputs to the C compiler. Use the locked
+package's native inputs when linking an executable that imports C symbols.
+The [C emission replay](../benchmarks/compiler-differential.md#compare-native-c-emission)
+compares execution with the Rust seed and regenerates the closure with a
+compiler linked from the first emission. The hosted bootstrap covers both
+runtime-check modes and records the selected float mode for its integer-only
+closure. Floating-point lowering, native build orchestration, broader
+language parity and release snapshots have separate gates.
 
 The driver comparison checks byte-preserving loads, error categories and
 locations against the Rust seed. It uses four Rust diagnostics as coordinate

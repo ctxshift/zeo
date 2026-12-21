@@ -1,0 +1,11 @@
+use core;
+
+fn main() -> i32 {
+    // The explicit slice contract fails even with enough backing storage.
+    var data: [u8; 2] = [0, 0];
+    core.mem.copy(core.mem.subslice_mut(core.mem.slice_mut_from_array(&mut data), 0, 1), b"ab");
+    if data[1] == 98 {
+        return 7;
+    }
+    return 1;
+}

@@ -1,0 +1,537 @@
+use parser;
+
+use core;
+use core.vector as vectors;
+
+struct CInteger {
+    width: usize,
+    signed: usize,
+}
+
+fn c_integer(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+) -> Result<CInteger, Problem> {
+    return match (*state).shape(ty) {
+        Shape.Integer(signed, width) => Result.Ok(CInteger {
+            width: core.num.assert_exact(usize, width),
+            signed: if signed {
+                1
+            } else {
+                0
+            },
+        }),
+        Shape.Word(signed) => Result.Ok(CInteger {
+            width: core.num.assert_exact(usize, (*state).target.bits),
+            signed: if signed {
+                1
+            } else {
+                0
+            },
+        }),
+        _ => Result.Err(checked_invariant()),
+    };
+}
+
+fn c_u64(w: &mut CWriter, value: u64) -> Result<void, Problem> {
+    try w.put("UINT64_C(");
+    try render_integer_value(core.num.assert_exact(u128, value), false, &mut (*w).text);
+    return w.put(")");
+}
+
+fn c_integer_literal(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    value: FoldInteger,
+) -> Result<void, Problem> {
+    const integer = try c_integer(input, tree, state, ty);
+    if integer.width > 64 {
+        const bits = integer_bits(value) & bit_mask(core.num.assert_exact(u32, integer.width));
+        try w.put("{");
+        try c_u64(w, core.num.truncate(u64, bits));
+        try w.put(", ");
+        try c_u64(w, core.num.truncate(u64, bits >> 64));
+        return w.put("}");
+    }
+    if value.negative {
+        try w.put("(-INT64_C(");
+        try render_integer_value(value.magnitude - 1, false, &mut (*w).text);
+        return w.put(") - 1)");
+    }
+    return c_u64(w, core.num.assert_exact(u64, value.magnitude));
+}
+
+fn c_opcode(op: CheckedOperator) -> usize {
+    return match op {
+        CheckedOperator.Add => 0,
+        CheckedOperator.Subtract => 1,
+        CheckedOperator.Multiply => 2,
+        CheckedOperator.Divide => 3,
+        CheckedOperator.Remainder => 4,
+        CheckedOperator.ShiftLeft => 5,
+        CheckedOperator.ShiftRight => 6,
+        CheckedOperator.BitAnd => 7,
+        CheckedOperator.BitOr => 8,
+        CheckedOperator.BitXor => 9,
+        CheckedOperator.Negate => 10,
+        CheckedOperator.Complement => 11,
+        _ => NO_NODE,
+    };
+}
+
+fn c_wide_value(w: &mut CWriter, value: usize, integer: CInteger) -> Result<void, Problem> {
+    if integer.width > 64 {
+        return w.ids("zv@", value, 0, 0, 0);
+    }
+    return w.ids("zeo_wide_make((uint64_t)zv@, 0)", value, 0, 0, 0);
+}
+
+fn c_decode(w: &mut CWriter, integer: CInteger, bits: Text, number: usize) -> Result<void, Problem> {
+    if integer.width <= 64 && integer.signed != 0 {
+        try w.put("zeo_decode_signed(");
+    }
+    try w.ids("zc@", number, 0, 0, 0);
+    try w.put(bits);
+    if integer.width <= 64 && integer.signed != 0 {
+        try w.ids(", @)", integer.width, 0, 0, 0);
+    }
+    return Result.Ok();
+}
+
+fn c_arithmetic(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    node: CheckedNode,
+    op: CheckedOperator,
+    ty: usize,
+    right_type: usize,
+    left: usize,
+    right: usize,
+) -> Result<usize, Problem> {
+    const integer = try c_integer(input, tree, state, ty);
+    const rhs = try c_integer(input, tree, state, right_type);
+    const operation = c_opcode(op);
+    const calculation = w.fresh();
+    if integer.width > 64 {
+        try w.ids(
+            "zeo_wide_number zc@ = zdev_wide_calculate(@, zv@, ",
+            calculation,
+            operation,
+            left,
+            0,
+        );
+        if right == 0 {
+            try w.put("zeo_wide_make(0, 0)");
+        } else {
+            try c_wide_value(w, right, rhs);
+        }
+    } else {
+        try w.ids(
+            "zeo_number zc@ = zdev_calculate(@, (uint64_t)zv@, ",
+            calculation,
+            operation,
+            left,
+            0,
+        );
+        if right == 0 {
+            try w.put("0");
+        } else if rhs.width > 64 {
+            try w.ids("zeo_wide_count(zv@)", right, 0, 0, 0);
+        } else {
+            try w.ids("(uint64_t)zv@", right, 0, 0, 0);
+        }
+    }
+    try w.ids(", @, @);\n", integer.width, integer.signed, 0, 0);
+    if operation <= 6 || operation == 10 {
+        try w.ids("zdev_number_check(zc@.error, ", calculation, 0, 0, 0);
+        try c_site(w, input, tree, state, node);
+        try w.put(");\n");
+    }
+    const value = try c_temp(w, input, tree, state, ty);
+    try w.put(" = ");
+    try c_decode(w, integer, ".bits", calculation);
+    try w.put(";\n");
+    return Result.Ok(value);
+}
+
+fn c_unary(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    node: CheckedNode,
+    op: CheckedOperator,
+    value: usize,
+) -> Result<usize, Problem> {
+    match op {
+        CheckedOperator.Not => {
+            const result = try c_temp(w, input, tree, state, BOOL);
+            try w.ids(" = !zv@;\n", value, 0, 0, 0);
+            return Result.Ok(result);
+        },
+        _ => return c_arithmetic(w, input, tree, state, node, op, node.ty, node.ty, value, 0),
+    }
+}
+
+fn c_binary(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    node: CheckedNode,
+    op: CheckedOperator,
+    lhs: usize,
+    rhs: usize,
+) -> Result<usize, Problem> {
+    const left = try c_expression(w, input, tree, state, lhs);
+    match op {
+        CheckedOperator.AndThen => return c_short_circuit(w, input, tree, state, left, rhs, true),
+        CheckedOperator.OrElse => return c_short_circuit(w, input, tree, state, left, rhs, false),
+        _ => {
+        },
+    }
+    const right = try c_expression(w, input, tree, state, rhs);
+    const ty = (try c_node(input, tree, state, lhs)).ty;
+    if c_opcode(op) != NO_NODE {
+        return c_arithmetic(
+            w,
+            input,
+            tree,
+            state,
+            node,
+            op,
+            ty,
+            (try c_node(input, tree, state, rhs)).ty,
+            left,
+            right,
+        );
+    }
+    const result = try c_temp(w, input, tree, state, BOOL);
+    const wide = match (*state).shape(ty) {
+        Shape.Integer(_, width) => width > 64,
+        _ => false
+    };
+    if wide {
+        const integer = try c_integer(input, tree, state, ty);
+        try w.ids(
+            " = zeo_wide_compare(zv@, zv@, @, @) ",
+            left,
+            right,
+            integer.width,
+            integer.signed,
+        );
+        try w.put(op.text());
+        try w.put(" 0;\n");
+    } else {
+        try w.ids(" = zv@ ", left, 0, 0, 0);
+        try w.put(op.text());
+        try w.ids(" zv@;\n", right, 0, 0, 0);
+    }
+    return Result.Ok(result);
+}
+
+fn c_short_circuit(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    left: usize,
+    rhs: usize,
+    and_then: bool,
+) -> Result<usize, Problem> {
+    const result = try c_temp(w, input, tree, state, BOOL);
+    try w.ids(" = zv@;\n", left, 0, 0, 0);
+    try w.put(if and_then {
+        "if ("
+    } else {
+        "if (!"
+    });
+    try w.ids("zv@) {\n", result, 0, 0, 0);
+    const right = try c_expression(w, input, tree, state, rhs);
+    try w.ids("zv@ = zv@;\n}\n", result, right, 0, 0);
+    return Result.Ok(result);
+}
+
+fn c_numeric(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    node: CheckedNode,
+    op: RuntimeNumeric,
+    args: CheckedSequence,
+) -> Result<usize, Problem> {
+    const first = c_optional(args.first);
+    const left = try c_expression(w, input, tree, state, first);
+    const ty = (try c_node(input, tree, state, first)).ty;
+    match op {
+        RuntimeNumeric.IsOk => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zv@.tag == 1;\n", left, 0, 0, 0);
+            return Result.Ok(result);
+        },
+        RuntimeNumeric.ValueOr => {
+            const right = try c_expression(w, input, tree, state, c_next(input, tree, state, first));
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zv@.tag == 1 ? zv@.payload.v1.f0 : zv@;\n", left, left, right, 0);
+            return Result.Ok(result);
+        },
+        RuntimeNumeric.Arithmetic(arithmetic) => {
+            const right = try c_expression(w, input, tree, state, c_next(input, tree, state, first));
+            const integer = try c_integer(input, tree, state, ty);
+            const operation: usize = match arithmetic.operation {
+                IntegerOp.Add => 0,
+                IntegerOp.Subtract => 1,
+                IntegerOp.Multiply => 2,
+                _ => return Result.Err(checked_invariant()),
+            };
+            const mode: usize = match arithmetic.mode {
+                OverflowMode.Checked => 0,
+                OverflowMode.Wrap => 1,
+                OverflowMode.Saturate => 2,
+            };
+            const number = w.fresh();
+            if integer.width > 64 {
+                try w.ids(
+                    "zeo_wide_number zc@ = zeo_wide_number_mode(@, zv@, zv@",
+                    number,
+                    operation,
+                    left,
+                    right,
+                );
+            } else {
+                try w.ids(
+                    "zeo_number zc@ = zeo_number_mode(@, (uint64_t)zv@, (uint64_t)zv@",
+                    number,
+                    operation,
+                    left,
+                    right,
+                );
+            }
+            try w.ids(", @, @, @);\n", integer.width, integer.signed, mode, 0);
+            if mode == 0 {
+                const result = try c_zero(w, input, tree, state, node.ty);
+                try w.ids(
+                    "if (!zc@.error) { zv@.tag = 1; zv@.payload.v1.f0 = ",
+                    number,
+                    result,
+                    result,
+                    0,
+                );
+                try c_decode(w, integer, ".bits", number);
+                try w.put("; }\n");
+                return Result.Ok(result);
+            }
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.put(" = ");
+            try c_decode(w, integer, ".bits", number);
+            try w.put(";\n");
+            return Result.Ok(result);
+        },
+    }
+}
+
+fn c_convert(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    node: CheckedNode,
+    mode: ConversionMode,
+    destination: usize,
+    source_node: usize,
+) -> Result<usize, Problem> {
+    const value = try c_expression(w, input, tree, state, source_node);
+    const origin = try c_integer(input, tree, state, (try c_node(input, tree, state, source_node)).ty);
+    const target = try c_integer(input, tree, state, destination);
+    const number = w.fresh();
+    try w.ids("zeo_wide_number zc@ = zeo_convert_integer(", number, 0, 0, 0);
+    try c_wide_value(w, value, origin);
+    try w.ids(", @, @, @, @, ", origin.width, origin.signed, target.width, target.signed);
+    try w.put(if mode == ConversionMode.Truncate {
+        "true);\n"
+    } else {
+        "false);\n"
+    });
+    const bits = if target.width > 64 {
+        ".bits"
+    } else {
+        ".bits.lo"
+    };
+    if mode == ConversionMode.Exact {
+        const result = try c_zero(w, input, tree, state, node.ty);
+        try w.ids(
+            "if (!zc@.error) { zv@.tag = 1; zv@.payload.v1.f0 = ",
+            number,
+            result,
+            result,
+            0,
+        );
+        try c_decode(w, target, bits, number);
+        try w.put("; }\n");
+        return Result.Ok(result);
+    }
+    if mode == ConversionMode.Assert {
+        try w.ids("zeo_require_conversion(zc@.error, ", number, 0, 0, 0);
+        try c_site(w, input, tree, state, node);
+        try w.put(");\n");
+    }
+    const result = try c_temp(w, input, tree, state, node.ty);
+    try w.put(" = ");
+    try c_decode(w, target, bits, number);
+    try w.put(";\n");
+    return Result.Ok(result);
+}
+
+fn c_folded_conversion(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    node: CheckedNode,
+    mode: ConversionMode,
+    destination: usize,
+    conversion: CheckedIntegerConversion,
+) -> Result<usize, Problem> {
+    if mode == ConversionMode.Assert && conversion.failed {
+        try w.put("zeo_require_conversion(1, ");
+        try c_site(w, input, tree, state, node);
+        try w.put(");\n");
+    }
+    const exact = mode == ConversionMode.Exact;
+    if exact && conversion.failed {
+        return c_zero(w, input, tree, state, node.ty);
+    }
+    const value = try c_temp(w, input, tree, state, destination);
+    try w.put(" = ");
+    try c_integer_literal(w, input, tree, state, destination, conversion.value);
+    try w.put(";\n");
+    if !exact {
+        return Result.Ok(value);
+    }
+    const result = try c_zero(w, input, tree, state, node.ty);
+    try w.ids("zv@.tag = 1; zv@.payload.v1.f0 = zv@;\n", result, result, value, 0);
+    return Result.Ok(result);
+}
+
+fn c_equal(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    lhs: usize,
+    rhs: usize,
+) -> Result<usize, Problem> {
+    const left = try c_expression(w, input, tree, state, lhs);
+    const right = try c_expression(w, input, tree, state, rhs);
+    const ty = match (*state).shape((try c_node(input, tree, state, lhs)).ty) {
+        Shape.Reference(_, ty) => ty,
+        _ => return Result.Err(checked_invariant()),
+    };
+    const a = w.fresh();
+    const b = w.fresh();
+    try w.ids("const uint8_t *zp@ = (const uint8_t *)(const void *)zv@;\n", a, left, 0, 0);
+    try w.ids("const uint8_t *zp@ = (const uint8_t *)(const void *)zv@;\n", b, right, 0, 0);
+    const result = try c_temp(w, input, tree, state, BOOL);
+    try w.put(" = true;\n");
+    try c_compare_fields(w, input, tree, state, ty, a, b, result);
+    return Result.Ok(result);
+}
+
+fn c_compare_fields(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    a: usize,
+    b: usize,
+    result: usize,
+) -> Result<void, Problem> {
+    match (*state).shape(ty) {
+        Shape.Nominal(_, _) => {
+        },
+        _ => {
+            const left = try c_load_place(w, input, tree, state, a, ty);
+            const right = try c_load_place(w, input, tree, state, b, ty);
+            const wide = match (*state).shape(ty) {
+                Shape.Integer(_, width) => width > 64,
+                _ => false
+            };
+            return if wide {
+                w.ids(
+                    "zv@ = zv@ && zeo_wide_unsigned_compare(zv@, zv@) == 0;\n",
+                    result,
+                    result,
+                    left,
+                    right,
+                )
+            } else {
+                w.ids("zv@ = zv@ && zv@ == zv@;\n", result, result, left, right)
+            };
+        },
+    }
+    var at: usize = 0;
+    var bt: usize = 0;
+    for i in 0..vectors.len::<Row>(&(*state).checked.layouts) {
+        if (*vectors.get::<Row>(&(*state).checked.layouts, i)).ty != ty {
+            continue;
+        }
+        match try c_layout(input, tree, state, i) {
+            CheckedLayout.Enum(_, _) => {
+                at = w.fresh();
+                bt = w.fresh();
+                try w.ids("uint32_t zg@, zg@; memcpy(&zg@, zp@, sizeof(uint32_t));\n", at, bt, at, a);
+                try w.ids("memcpy(&zg@, zp@, sizeof(uint32_t));\nzv@ = zg@", bt, b, result, at);
+                try w.ids(" == zg@ && zv@;\n", bt, result, 0, 0);
+            },
+            CheckedLayout.Field(_, variant, field, _, field_ty) => {
+                const tag = c_optional(variant);
+                if tag != NO_NODE {
+                    try w.ids("if (zv@ && zg@ == @) {\n", result, at, tag, 0);
+                }
+                const p = try c_equality_address(w, input, tree, state, ty, a, tag, field);
+                const q = try c_equality_address(w, input, tree, state, ty, b, tag, field);
+                try c_compare_fields(w, input, tree, state, field_ty, p, q, result);
+                if tag != NO_NODE {
+                    try w.put("}\n");
+                }
+            },
+            _ => {
+            },
+        }
+    }
+    return Result.Ok();
+}
+
+fn c_equality_address(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    base: usize,
+    tag: usize,
+    field: usize,
+) -> Result<usize, Problem> {
+    const ptr = w.fresh();
+    try w.ids("const uint8_t *zp@ = zp@", ptr, base, 0, 0);
+    if !c_transparent(input, tree, state, ty) {
+        try w.put(" + offsetof(");
+        try c_type(w, input, tree, state, ty);
+        try w.put(", ");
+        if tag != NO_NODE {
+            try w.ids("payload.v@.", tag, 0, 0, 0);
+        }
+        try w.ids("f@)", field, 0, 0, 0);
+    }
+    try w.put(";\n");
+    return Result.Ok(ptr);
+}

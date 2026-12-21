@@ -1,0 +1,9 @@
+use core;
+
+fn main() -> i32 {
+    const slice = core.mem.subslice(b"a", 1, 1);
+    if core.mem.len(slice) == 1 {
+        return 7;
+    }
+    return 1;
+}

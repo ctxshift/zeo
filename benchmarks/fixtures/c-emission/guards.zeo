@@ -1,0 +1,8 @@
+fn read(at: usize, value: i32) -> i32 {
+    const values: [i32; 2] = [1, 2];
+    return values[at] + value;
+}
+
+fn main() -> i32 {
+    return read(1, 40);
+}

@@ -28,9 +28,10 @@ pub fn check(
     target: Target,
     limits: Limits,
     inputs: ComptimeInputs,
+    output: Option<COutput>,
 ) -> Result<bool, Problem> {
     return check_input(
-        CheckInput { view: input, program: Option.None() },
+        CheckInput { view: input, program: Option.None(), output },
         tree,
         heap,
         mode,
@@ -335,8 +336,13 @@ fn check_input(
                         return Result.Ok(false);
                     },
                 }
-                try write_checked_program(input, tree, &state, &mut buffer);
-                try write(&buffer);
+                match input.output {
+                    Option.Some(output) => try emit_checked_c(input, tree, &state, heap, output),
+                    Option.None => {
+                        try write_checked_program(input, tree, &state, &mut buffer);
+                        try write(&buffer);
+                    },
+                }
                 return Result.Ok(true);
             },
         }

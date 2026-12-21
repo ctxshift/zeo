@@ -1,0 +1,83 @@
+use checker;
+use core;
+use core.bytes;
+use diagnostic;
+use source;
+
+fn emit_c(
+    heap: &HeapAllocator,
+    argc: usize,
+    path: Text,
+    format: diagnostic.Format,
+    scratch: &mut Buffer,
+) -> Exit {
+    if argc < 4 {
+        return error(heap, "emit-c requires an existing output directory", format);
+    }
+    var directory_data = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate output path buffer", format),
+    };
+    defer core.mem.release(move directory_data);
+    const directory = match argument(3, &mut directory_data) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => return error(heap, argument_message(problem), format),
+    };
+    var output = checker.COutput { directory, checks: true, locations: true, fast_float: false };
+    var first: usize = 4;
+    while first < argc {
+        const flag = match argument(first, scratch) {
+            Result.Ok(value) => value,
+            Result.Err(problem) => return error(heap, argument_message(problem), format),
+        };
+        const checks = equals(flag, "--runtime-checks");
+        const profile = equals(flag, "--profile");
+        const float_mode = equals(flag, "--float-mode");
+        if !checks && !profile && !float_mode {
+            break;
+        }
+        if first + 1 == argc {
+            return error(heap, "expected a C emission option value", format);
+        }
+        const value = match argument(first + 1, scratch) {
+            Result.Ok(value) => value,
+            Result.Err(problem) => return error(heap, argument_message(problem), format),
+        };
+        if checks {
+            if !equals(value, "on") && !equals(value, "off") {
+                return error(heap, "--runtime-checks expects on or off", format);
+            }
+            output.checks = equals(value, "on");
+        } else if profile {
+            if !equals(value, "debug") && !equals(value, "iteration") && !equals(value, "shipping") {
+                return error(heap, "--profile expects debug, iteration or shipping", format);
+            }
+            output.locations = equals(value, "debug");
+        } else {
+            if !equals(value, "strict") && !equals(value, "fast") {
+                return error(heap, "--float-mode expects strict or fast", format);
+            }
+            output.fast_float = equals(value, "fast");
+        }
+        first += 2;
+    }
+    if equals(path, "package.toml") || bytes.ends_with(core.text.bytes(path), b"/package.toml") || bytes.ends_with(core.text.bytes(path), b"\\package.toml") {
+        return package_command(heap, argc, format, PackageCommand.Checked, first, Option.Some(output));
+    }
+    if first != argc || !bytes.ends_with(core.text.bytes(path), b".zeo") {
+        return error(heap, "expected a loose .zeo source with C emission options", format);
+    }
+    const buffer = match source.load(path, heap) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            diagnostic.report(heap, diagnostic.on_path(path, source_error(problem)), format);
+            return Exit.Failure;
+        },
+    };
+    defer source.release(move buffer);
+    const input = match source.view(&buffer, source.SourceId.new(path)) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => return error(heap, source_error(problem), format),
+    };
+    return check_source(heap, input, format, checker.Mode.Checked, 3, scratch, Option.Some(output));
+}
