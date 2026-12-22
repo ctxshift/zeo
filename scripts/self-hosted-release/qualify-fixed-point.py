@@ -2,7 +2,7 @@
 
 import argparse
 from dataclasses import replace
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 import math
 import os
 from pathlib import Path
@@ -61,6 +61,7 @@ def read_receipt(path):
         require(equal and key and value and key not in receipt, f"Invalid receipt line in {path.name}")
         receipt[key] = value
     require(re.fullmatch(r"[0-9a-f]{40}", receipt.get("revision", "")), "Invalid source revision in receipt")
+    require(receipt.get("host") in HOSTS, "Missing or invalid host in receipt")
     for key in ("source_archive_sha256", "stage0_archive_sha256", "compiler_lock_sha256",
                 "fixed_point_sha256", "stage0_sha256", "stage1_sha256", "stage2_sha256"):
         require(re.fullmatch(HEX, receipt.get(key, "")), f"Invalid receipt digest: {key}")
@@ -79,8 +80,9 @@ def generated_files(directory):
 
 def stage_inventory(path, files):
     expected = "".join(f"{files[name]['sha256']}  {name}\n" for name in sorted(files))
-    require(path.read_text(encoding="utf-8") == expected, f"C inventory does not match {path.name}")
-    return digest(path)
+    data = path.read_bytes()
+    require(data.decode("utf-8").replace("\r\n", "\n") == expected, f"C inventory does not match {path.name}")
+    return sha256(data).hexdigest()
 
 
 def emission_commands(path):
@@ -149,21 +151,23 @@ def verify_emissions(build, replay_evidence, evidence, receipt, package_inputs, 
         source = build / emitted
         inventory = build / f"{emitted}.sha256"
         files = generated_files(source)
-        inventory_hash = stage_inventory(inventory, files)
-        if producer == 1:
-            require(inventory_hash == receipt["fixed_point_sha256"], "Fixed-point inventory digest mismatch")
+        retained_inventory = evidence / inventory.name
+        shutil.copy2(inventory, retained_inventory)
+        inventory_hash = stage_inventory(retained_inventory, files)
+        report["stages"][stage]["inventory_sha256"] = inventory_hash
+        require(inventory_hash == receipt["fixed_point_sha256"],
+                f"{inventory.name} raw digest does not match fixed_point_sha256 in receipt")
         destination = evidence / f"{stage}-emission"
         destination.mkdir()
         shutil.copytree(source, destination / "generated-c")
         require(generated_files(destination / "generated-c") == files, f"{emitted}: copy changed emitted files")
-        shutil.copy2(inventory, evidence / inventory.name)
         metadata = {key: receipt[key] for key in ("revision", "host", "source_archive_sha256",
                                                     "stage0_archive_sha256", "compiler_lock_sha256")}
         metadata.update(argv=argv[producer], package_inventory_sha256=corpus.file_inventory_sha256(package_inputs),
                         source_manifest_sha256=digest(build / "bundle/compiler/package.toml"))
         (destination / METADATA).write_bytes(corpus.report_bytes(metadata))
         report["stages"][stage].update(
-            emitted_tree=emitted, inventory_sha256=inventory_hash, files=files,
+            emitted_tree=emitted, files=files,
             metadata_sha256=digest(destination / METADATA),
         )
     first, second = (evidence / f"stage{number}-emission" for number in (1, 2))

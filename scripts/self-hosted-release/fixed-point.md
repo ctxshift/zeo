@@ -27,8 +27,10 @@ own requirements and run before this Python evidence step.
 The qualifier checks the declared revision and archive digest against the
 installer receipt and identifies the actual producer executables by SHA-256.
 It checks the retained installer commands, verifies their recorded file
-inventories against the actual Stage 2 and Stage 3 outputs, and compares the
-compiler C units, program header and deterministic emission metadata.
+inventories against the actual Stage 2 and Stage 3 outputs, and requires
+both raw inventory files to match the SHA-256 in the installer receipt.
+It compares the compiler C units, program header and deterministic
+emission metadata.
 The metadata binds the input revision, source archive, locked package bytes,
 compiler manifest, target, profile, runtime checks and float mode. Each
 producer's binary digest is recorded alongside its output inventory.

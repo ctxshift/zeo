@@ -1,5 +1,7 @@
 import importlib
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -29,6 +31,67 @@ class FixedPointTest(unittest.TestCase):
         (generated / "extra").mkdir()
         with self.assertRaisesRegex(ValueError, "Unexpected generated C inputs"):
             gate.generated_files(generated)
+
+    def test_missing_or_invalid_receipt_host_leaves_failure_evidence(self):
+        revision = "1" * 40
+        digest = "2" * 64
+        for host in (None, "unknown-host"):
+            with self.subTest(host=host):
+                run = self.root / (host or "missing-host")
+                build = run / "replay/build"
+                build.mkdir(parents=True)
+                receipt = {"revision": revision, **dict.fromkeys(
+                    ("source_archive_sha256", "stage0_archive_sha256", "compiler_lock_sha256",
+                     "fixed_point_sha256", "stage0_sha256", "stage1_sha256", "stage2_sha256"), digest)}
+                if host is not None:
+                    receipt["host"] = host
+                (build / "receipt.txt").write_text("".join(f"{key}={value}\n" for key, value in receipt.items()),
+                                                   encoding="utf-8")
+                output = run / "output"
+                result = subprocess.run(
+                    (sys.executable, "-B", gate.__file__, "--replay", str(build.parent), "--output", str(output),
+                     "--host", "linux-x64", "--revision", revision, "--archive-sha256", digest),
+                    capture_output=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 1, result.stderr)
+                summary = gate.corpus.parse_json((output / "evidence/fixed-point.json").read_bytes())
+                self.assertFalse(summary["passed"])
+                self.assertIn("host in receipt", summary["error"])
+
+    def test_each_raw_inventory_must_match_the_receipt(self):
+        for eol in (b"\n", b"\r\n"):
+            for changed in (None, "stage2", "stage3"):
+                with self.subTest(eol=eol, changed=changed):
+                    case = self.root / f"{len(eol)}-{changed}"
+                    build = case / "build"
+                    manifest = build / "bundle/compiler/package.toml"
+                    manifest.parent.mkdir(parents=True)
+                    manifest.write_bytes(b"compiler manifest")
+                    for stage in ("stage2", "stage3"):
+                        generated = build / f"{stage}-c"
+                        generated.mkdir()
+                        for name in ("zeo_entry.c", "zeo_program.h", "zeo_unit_0.c"):
+                            (generated / name).write_bytes(b"emitted\n")
+                        files = gate.generated_files(generated)
+                        lines = [f"{info['sha256']}  {name}".encode() for name, info in files.items()]
+                        raw = eol.join(lines) + eol
+                        other_eol = b"\r\n" if eol == b"\n" else b"\n"
+                        actual = other_eol.join(lines) + other_eol if stage == changed else raw
+                        (build / f"{stage}-c.sha256").write_bytes(actual)
+                    receipt = {key: "test" for key in ("revision", "host", "source_archive_sha256",
+                                                      "stage0_archive_sha256", "compiler_lock_sha256")}
+                    receipt["fixed_point_sha256"] = gate.sha256(raw).hexdigest()
+                    evidence = case / "evidence"
+                    evidence.mkdir()
+                    (case / "install.stdout").touch()
+                    report = {"stages": {"stage1": {}, "stage2": {}}}
+                    with patch.object(gate, "emission_commands", return_value={1: gate.FLAGS, 2: gate.FLAGS}):
+                        if changed is None:
+                            gate.verify_emissions(build, case, evidence, receipt, {}, report)
+                            self.assertEqual(report["emission_mismatches"], [])
+                        else:
+                            with self.assertRaisesRegex(ValueError, rf"{changed}-c.sha256 raw digest"):
+                                gate.verify_emissions(build, case, evidence, receipt, {}, report)
 
     def test_emission_commands_require_two_distinct_producer_paths(self):
         build = self.root / "original" / "build"
@@ -125,6 +188,59 @@ class FixedPointTest(unittest.TestCase):
         for checks in summary["proof_controls"].values():
             self.assertEqual(set(checks), set(gate.PROOF_CONTROLS))
             self.assertTrue(all(check["rejected"] for check in checks.values()), checks)
+
+    def test_rust_style_proofs_bind_nested_producer_and_preserve_line_endings(self):
+        def compare(left, right):
+            return gate.corpus.compare({"export": left}, {"export": right},
+                                       {"export": "proof"}, cross_implementation=True)["mismatches"]
+
+        def verify(folder, identity):
+            files = gate.corpus.inventory(folder)
+            return gate.verify_proof(folder, gate.corpus.Observation(0, "", "", files), identity)
+
+        for eol in (b"\n", b"\r\n"):
+            with self.subTest(eol=eol):
+                pair = self.root / str(len(eol))
+                left, right = pair / "left", pair / "right"
+                for folder, identity in ((left, "1" * 64), (right, "2" * 64)):
+                    (folder / "proof").mkdir(parents=True)
+                    inputs = {gate.PRODUCER: identity, "laws": []}
+                    manifest = folder / gate.MANIFEST
+                    report = folder / gate.REPORT
+                    manifest.write_bytes(gate.corpus.report_bytes(inputs).replace(b"\n", eol))
+                    report.write_bytes(gate.corpus.report_bytes({
+                        "state": "exported", "manifest_sha256": gate.digest(manifest), "inputs": inputs,
+                    }).replace(b"\n", eol))
+                    (folder / "proof/Obligations.lean").write_bytes(b"theorem example : True := trivial" + eol)
+                baseline = verify(left, "1" * 64)
+                self.assertEqual(compare(baseline, verify(right, "2" * 64)), {})
+
+                other_eol = b"\r\n" if eol == b"\n" else b"\n"
+                for change in ("nested-producer", "report-metadata", "manifest-eol", "report-eol", "lean-eol"):
+                    with self.subTest(change=change):
+                        changed = pair / change
+                        gate.shutil.copytree(right, changed)
+                        manifest = changed / gate.MANIFEST
+                        report = changed / gate.REPORT
+                        report_bytes = report.read_bytes()
+                        if change == "nested-producer":
+                            report.write_bytes(report_bytes.replace(b"2" * 64, b"3" * 64, 1))
+                            with self.assertRaisesRegex(ValueError, "provenance"):
+                                verify(changed, "2" * 64)
+                            continue
+                        if change == "report-metadata":
+                            report.write_bytes(report_bytes.replace(b'"state": "exported",',
+                                                                    b'"state": "exported", "detail": "changed",'))
+                        elif change == "manifest-eol":
+                            old = gate.digest(manifest)
+                            manifest.write_bytes(manifest.read_bytes().replace(eol, other_eol))
+                            report.write_bytes(report_bytes.replace(old.encode(), gate.digest(manifest).encode()))
+                        elif change == "report-eol":
+                            report.write_bytes(report_bytes.replace(eol, other_eol))
+                        else:
+                            lean = changed / "proof/Obligations.lean"
+                            lean.write_bytes(lean.read_bytes().replace(eol, other_eol))
+                        self.assertEqual(compare(baseline, verify(changed, "2" * 64)), {"export": ["files"]})
 
     def test_acceptance_requires_each_full_oracle_pass_and_every_control(self):
         lane = {"observations": 52, "corpus_failures": []}
