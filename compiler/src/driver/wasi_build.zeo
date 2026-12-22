@@ -50,7 +50,7 @@ fn wasi_build(
         tests: request.mode == BuildMode.Test && !target.integration,
         test_filter: request.test_filter, list_tests: request.list_tests,
         artifact: if command_world { checker.CArtifact.Executable } else { checker.CArtifact.SharedLibrary },
-        destination: output, wasm: checker.WasmOutput.None,
+        destination: output, native_target: false, wasm: checker.WasmOutput.None,
     };
     const accepted = try checker.check_program_for_target(
         program, heap, format, checker.Mode.Checked, Option.Some(emission), wasi_compilation_target(),

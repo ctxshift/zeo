@@ -563,7 +563,7 @@ fn native_output(
         try native_join::<comptime 3>(&mut image_data, [shared_stage, "/", native_basename(output)])
     };
     if prefix.driver() == NativeDriver.Zig {
-        try cross_link(heap, request, prefix, cwd, stage, runtime, inputs, image, format);
+        try cross_link(heap, request, prefix, cwd, stage, runtime, inputs, image, output, format);
         try cross_generated(heap, stage, cache);
         if request.mode == BuildMode.Build {
             try file.rename(image, output).map_err(native_file_error);
@@ -710,6 +710,7 @@ fn native_emit(
             _ => checker.CArtifact.Executable,
         },
         destination,
+        native_target: request.cross != CrossTarget.Host,
         wasm: wasm_output(request),
     };
     match program {

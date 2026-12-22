@@ -265,6 +265,17 @@ int reviewed_value(void) { return 42; }
         self.cache_collision(name, work, destination, build, target, hardlink=False)
         if name == "candidate":
             self.cache_collision(name, work, destination, build, target, hardlink=True)
+            if os.name == "nt":
+                self.cache_collision(name, work, destination, build, target, hardlink=True, uppercase=True)
+        self.header_controls(name, work, destination, build, target)
+        tuple_standard = package(work / "tuple-standard", "executable", "fn main() -> i32 { return 42; }\n")
+        with tuple_standard.open("a", encoding="utf-8") as out:
+            out.write("\n[c.linux-x64]\nlanguage-standard = 'c99'\n")
+        build("reject-tuple-c-standard", tuple_standard, destination / "tuple-standard", *linux, status=1)
+        inactive_standard = package(work / "inactive-standard", "executable", "fn main() -> i32 { return 42; }\n")
+        with inactive_standard.open("a", encoding="utf-8") as out:
+            out.write("\n[c.linux-arm64]\nlanguage-standard = 'c99'\n")
+        build("reject-inactive-c-standard", inactive_standard, destination / "inactive-standard", *linux, status=1)
 
         shared = work / "shared/package.toml"
         if not shared.exists():
@@ -302,13 +313,92 @@ export C fn marker() -> i32 { unsafe { return missing_fn(); } }
             result = self.run(name + "-wrong-guard", (self.zig, "cc", "-target", wrong, *compile_args), work, 1)
             assert b"Zeo target" in result.stderr
 
-    def cache_collision(self, name, work, destination, build, target, hardlink):
-        suffix = "-alias" if hardlink else ""
+        for macro in ("__ANDROID__", "_M_ARM64EC", "__arm64ec__"):
+            result = self.run(name + "-wrong-abi-" + macro, (self.zig, "cc", "-target", matching,
+                              f"-D{macro}=1", *compile_args), work, 1)
+            assert b"Zeo target" in result.stderr
+
+        if HOST in ("x86_64-windows", "aarch64-windows"):
+            explicit = destination / "host-guard.c"
+            self.run(name + "-emit-explicit-host", (driver, "emit-c", source, "-o", explicit, "--native-target", HOST), work)
+            wrong_host = "aarch64-windows-gnu" if HOST == "x86_64-windows" else "x86_64-windows-gnu"
+            result = self.run(name + "-explicit-host-wrong-arch", (self.zig, "cc", "-target", wrong_host,
+                              "-c", explicit, *support, "-o", destination / "host-guard.o"), work, 1)
+            assert b"Zeo target" in result.stderr
+
+    def header_controls(self, name, work, destination, build, target):
+        root = work / "c-header-closure"
+        app = package(root / "app", "executable", "fn main() -> i32 { return 42; }\n")
+        lib = package(root / "lib", "static-library", "export C fn marker() -> i32 { return 1; }\n")
+        for manifest in (app, lib):
+            write(manifest.parent / "src/native.c", '#include "wrapper.h"\nint support(void) { return C_VALUE; }\n')
+            write(manifest.parent / "src/wrapper.h", "#include <leaf #$ value.h>\n")
+            write(manifest.parent / "src/headers/leaf #$ value.h", "#define C_VALUE 42\n")
+            with manifest.open("a", encoding="utf-8") as file:
+                file.write("\n[c]\nsources = ['src/native.c']\ninclude-dirs = ['src/headers']\n")
+        target_args = ("--native-target", target)
+        cache = app.parent / "src/headers" / "compiler-cache"
+        output = destination / "include-cache"
+        for step in ("cold", "warm"):
+            build(step + "-cache-under-include", app, output, *target_args, "--cache-dir", cache)
+        if name != "candidate":
+            return
+        for manifest, artifact in ((app, "executable"), (lib, "archive")):
+            header = manifest.parent / "src/headers/leaf #$ value.h"
+            original = header.read_bytes()
+            result = build("reject-" + artifact + "-header-output", manifest, header, *target_args, status=1)
+            assert b"included header" in result.stderr and header.read_bytes() == original
+            alias = destination / f"{artifact}-header-alias"
+            os.link(header, alias)
+            result = build("reject-" + artifact + "-header-alias", manifest, alias, *target_args, status=1)
+            assert b"included header" in result.stderr and alias.read_bytes() == original
+        self.missing_dependencies(work, destination, build, target)
+
+    def missing_dependencies(self, work, destination, build, target):
+        # A test C driver produces a valid existing fixture image but writes no depfile.
+        fake = destination / "fake-dependencies"
+        fake.mkdir()
+        driver = fake / ("zig.exe" if os.name == "nt" else "zig")
+        source = fake / "fake.c"
+        write(source, r"""
+#include <stdio.h>
+#include <string.h>
+
+int main(int argc, char **argv) {
+    if (argc < 3 || strcmp(argv[1], "cc") != 0) return 1;
+    for (int i = 3; i + 1 < argc; i++) {
+        if (strcmp(argv[i], "-o") != 0) continue;
+        FILE *in = fopen(argv[2], "rb");
+        FILE *out = fopen(argv[i + 1], "wb");
+        if (!in || !out) return 1;
+        unsigned char buffer[1024];
+        size_t count;
+        while ((count = fread(buffer, 1, sizeof buffer, in)) != 0) {
+            if (fwrite(buffer, 1, count, out) != count) return 1;
+        }
+        return ferror(in) || fclose(in) || fclose(out);
+    }
+    return 1;
+}
+""")
+        self.run("compile-missing-dependency-driver", (self.zig, "cc", source, "-o", driver), work)
+        fixture = destination / target
+        input_source = fake / "app.zeo"
+        write(input_source, "fn main() -> i32 { return 0; }\n")
+        output = fake / "protected"
+        original = b"prior output"
+        output.write_bytes(original)
+        result = build("reject-missing-dependencies", input_source, output, "--native-target", target,
+                       "--no-cache", cc=f'"{driver}" cc "{fixture}"', status=1)
+        assert b"dependency output" in result.stderr and output.read_bytes() == original
+
+    def cache_collision(self, name, work, destination, build, target, hardlink, uppercase=False):
+        suffix = "-upper-alias" if uppercase else "-alias" if hardlink else ""
         fixture = work / f"collision-{name}{suffix}"
         manifest = package(fixture, "executable", "fn main() -> i32 { return 42; }\n")
         cache = fixture / "src/cache"
         generated = cache / "generated" if target == HOST else cache / "targets" / target / "generated"
-        collide = generated / "zeo_entry.c"
+        collide = generated / ("ZEO_ENTRY.C" if uppercase else "zeo_entry.c")
         input_path = fixture / "src/original.c" if hardlink else collide
         original = "int reviewed_value(void) { return 123; }\n"
         write(input_path, original)

@@ -20,7 +20,7 @@ struct CrossBuild<'a> {
 
 fn cross_link(
     heap: &HeapAllocator, request: BuildRequest, prefix: &CrossPrefix, cwd: Text,
-    stage: Text, runtime: Text, inputs: Option<&resolver.NativeInputs>, image: Text,
+    stage: Text, runtime: Text, inputs: Option<&resolver.NativeInputs>, image: Text, output: Text,
     format: diagnostic.Format,
 ) -> Result<void, NativeError> {
     const target = request.cross.selected();
@@ -45,7 +45,9 @@ fn cross_link(
         if request.fast_float { try link.arg("-ffast-math").map_err(native_process_error); }
     }
     var minimum: u64 = 0;
-    const count = try cross_units(heap, build, prefix, &mut link, &mut minimum);
+    var sources = try vectors.heap::<resolver.FileIdentity>(heap, 0).map_err(native_alloc);
+    defer vectors.release::<resolver.FileIdentity>(move sources);
+    const count = try cross_units(heap, build, prefix, &mut link, &mut minimum, &mut sources);
     try cross_link_assets(heap, build, cwd, kind, &mut link, &mut minimum);
     if !archive {
         if !target.windows() {
@@ -60,6 +62,7 @@ fn cross_link(
         try link.arg(image).map_err(native_process_error);
     }
     try cross_finish(heap, build, prefix, &mut link, image, kind, minimum);
+    try cross_guard_dependencies(heap, stage, output, &sources);
     if request.explain {
         var message = try strings.heap(heap, 0).map_err(native_alloc);
         defer strings.release(move message);
@@ -101,8 +104,8 @@ fn cross_target_flags(command: &mut process.Command, build: CrossBuild) -> Resul
     return Result.Ok();
 }
 
-fn cross_units(heap: &HeapAllocator, build: CrossBuild, prefix: &CrossPrefix, link: &mut process.Command, minimum: &mut u64) -> Result<usize, NativeError> {
-    try cross_unit(heap, build, prefix, link, "zeo_entry.c", 0, Option.None(), resolver.NativeCStandard.C11, minimum);
+fn cross_units(heap: &HeapAllocator, build: CrossBuild, prefix: &CrossPrefix, link: &mut process.Command, minimum: &mut u64, sources: &mut vectors.Vec<resolver.FileIdentity>) -> Result<usize, NativeError> {
+    try cross_unit(heap, build, prefix, link, "zeo_entry.c", 0, Option.None(), resolver.NativeCStandard.C11, minimum, &mut *sources);
     var name = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move name);
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
@@ -112,7 +115,7 @@ fn cross_units(heap: &HeapAllocator, build: CrossBuild, prefix: &CrossPrefix, li
         const source = try native_index(&mut name, "zeo_unit_", count - 1, ".c");
         const path = try native_join::<comptime 3>(&mut scratch, [build.stage, "/", source]);
         if !native_exists(path) { break; }
-        try cross_unit(heap, build, prefix, &mut *link, source, count, Option.None(), resolver.NativeCStandard.C11, &mut *minimum);
+        try cross_unit(heap, build, prefix, &mut *link, source, count, Option.None(), resolver.NativeCStandard.C11, &mut *minimum, &mut *sources);
         count += 1;
     }
     var header: usize = 0;
@@ -123,7 +126,7 @@ fn cross_units(heap: &HeapAllocator, build: CrossBuild, prefix: &CrossPrefix, li
         };
         if native_cpp_unit(source) { return Result.Err(NativeError.Cross(CrossProblem.HeaderUnits)); }
         const owner = try native_header_owner(heap, build.stage, source, &mut scratch);
-        try cross_unit(heap, build, prefix, &mut *link, source, count, owner, resolver.NativeCStandard.C11, &mut *minimum);
+        try cross_unit(heap, build, prefix, &mut *link, source, count, owner, resolver.NativeCStandard.C11, &mut *minimum, &mut *sources);
         count += 1;
         header += 1;
     }
@@ -133,7 +136,7 @@ fn cross_units(heap: &HeapAllocator, build: CrossBuild, prefix: &CrossPrefix, li
     };
     for index in 0..assets.count() {
         if assets.kind(index) != resolver.NativeKind.Source { continue; }
-        try cross_unit(heap, build, prefix, &mut *link, assets.path(index), count, Option.Some(assets.owner(index)), assets.c_standard(index), &mut *minimum);
+        try cross_unit(heap, build, prefix, &mut *link, assets.path(index), count, Option.Some(assets.owner(index)), assets.c_standard(index), &mut *minimum, &mut *sources);
         count += 1;
     }
     return Result.Ok(count);
@@ -142,6 +145,7 @@ fn cross_units(heap: &HeapAllocator, build: CrossBuild, prefix: &CrossPrefix, li
 fn cross_unit(
     heap: &HeapAllocator, build: CrossBuild, prefix: &CrossPrefix, link: &mut process.Command,
     source: Text, index: usize, owner: Option<usize>, standard: resolver.NativeCStandard, minimum: &mut u64,
+    sources: &mut vectors.Vec<resolver.FileIdentity>,
 ) -> Result<void, NativeError> {
     var command = try cross_command(prefix, build.compiler, build.stage, false);
     defer process.Command.close(move command);
@@ -170,12 +174,24 @@ fn cross_unit(
         Option.Some(assets) => try cross_c_flags(assets, owner, &mut command, &mut scratch),
         Option.None => {},
     }
+    const absolute = try native_absolute(&mut scratch, build.stage, source);
+    const identity = try resolver.source_identity(absolute).map_err(cross_dependency_identity);
+    const depfile = try native_index(&mut scratch, "object-", index, ".d");
+    try command.arg("-MD").map_err(native_process_error);
+    try command.arg("-MF").map_err(native_process_error);
+    try command.arg(depfile).map_err(native_process_error);
+    try command.arg("-MT").map_err(native_process_error);
+    try command.arg("zeo-dependencies").map_err(native_process_error);
     const object = try native_index(&mut scratch, "object-", index, ".o");
     try command.arg("-c").map_err(native_process_error);
     try command.arg(source).map_err(native_process_error);
     try command.arg("-o").map_err(native_process_error);
     try command.arg(object).map_err(native_process_error);
     if try native_tool_wait(&command, NativeToolOutput.Diagnostics) != 0 { return Result.Err(NativeError.Compile); }
+    match vectors.push::<resolver.FileIdentity>(sources, identity) {
+        Result.Ok => {},
+        Result.Err(_) => return Result.Err(NativeError.Storage),
+    }
     try link.arg(object).map_err(native_process_error);
     if build.target == CrossTarget.MacArm64 && !build.request.cross.is_cross() {
         var path = try strings.heap(heap, 0).map_err(native_alloc);

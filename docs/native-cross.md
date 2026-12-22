@@ -25,7 +25,10 @@ explicit foreign declarations for interop. Run and test use the host tuple.
 A matching native tuple keeps Zig's host target and SDK selection.
 
 Zeo checks link inputs and the staged image before replacing the requested
-output. Zig builds compile and link with fresh native artifacts. With caching
+output. Zig dependency records protect the C translation units and all headers
+read by the compiler, including indirect headers. A build with incomplete
+dependency records fails before publishing the requested output. Zig builds
+compile and link with fresh native artifacts. With caching
 enabled, a cross build publishes immutable generated C snapshots under
 `targets/<tuple>/generated`
 inside the cache directory. The compiler checks cache paths against declared inputs before staging. `--cache-dir` selects the cache root.

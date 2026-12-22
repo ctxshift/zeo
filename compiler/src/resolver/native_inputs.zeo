@@ -7,6 +7,12 @@ use std.file;
 pub derive(Eq) enum NativeKind { Source, Include, CppInclude, Library, Define }
 
 derive(Eq) enum NativeInputMode { Host, Zig }
+enum NativeTableKind { PackageSources, COptions, TargetAssets, CppOptions }
+
+struct NativeTable<'a> {
+    section: Text<'a>,
+    kind: NativeTableKind,
+}
 pub enum NativeCStandard { C99, C11, C17 }
 pub enum NativeCppStandard { Cpp17, Cpp20, Cpp23 }
 
@@ -136,9 +142,13 @@ fn native_manifest(
             const supported = mode == NativeInputMode.Host && same(section, "cpp") && (same(key, "sources") || same(key, "include-dirs") || same(key, "language-standard"));
             if !supported { return Result.Err(Error.NativeConfiguration); }
         }
+        if same(key, "language-standard") && core.bytes.starts_with(core.text.bytes(section), b"c.") {
+            return Result.Err(Error.NativeConfiguration);
+        }
         if same(section, "c") || same(section, platform) || same(section, target) {
             const common = same(key, "sources") || same(key, "include-dirs") || same(key, "link-inputs");
-            const zig_config = mode == NativeInputMode.Zig && (same(key, "defines") || same(key, "language-standard"));
+            const zig_config = mode == NativeInputMode.Zig &&
+                (same(key, "defines") || same(section, "c") && same(key, "language-standard"));
             if !common && !zig_config { return Result.Err(Error.NativeConfiguration); }
         }
     }
@@ -161,26 +171,23 @@ fn native_manifest(
     var standard = NativeCStandard.C11;
     if mode == NativeInputMode.Zig {
         standard = try native_standard(field_value(input, &fields, "c", 0, "language-standard"), standard);
-        standard = try native_standard(field_value(input, &fields, platform, 0, "language-standard"), standard);
-        standard = try native_standard(field_value(input, &fields, target, 0, "language-standard"), standard);
     }
-    const sections = ["", "c", platform, target, native_assets, "cpp"];
+    const tables = [
+        NativeTable { section: "", kind: NativeTableKind.PackageSources },
+        NativeTable { section: "c", kind: NativeTableKind.COptions },
+        NativeTable { section: platform, kind: NativeTableKind.COptions },
+        NativeTable { section: target, kind: NativeTableKind.COptions },
+        NativeTable { section: native_assets, kind: NativeTableKind.TargetAssets },
+        NativeTable { section: "cpp", kind: NativeTableKind.CppOptions },
+    ];
     for tier in 0..6 {
+        const table = tables[tier];
         for index in 0..vectors.len::<Field>(&fields) {
             const field = *vectors.get::<Field>(&fields, index);
-            if field.key.len == 0 || !same(at(input, field.section), sections[tier]) { continue; }
-            const key = at(input, field.key);
-            const kind = if tier == 0 && (same(key, "common-sources") || same(key, "native-sources")) ||
-                ((tier > 0 && tier < 4) || tier == 5) && same(key, "sources") {
-                NativeKind.Source
-            } else if tier > 0 && tier < 4 && same(key, "include-dirs") {
-                NativeKind.Include
-            } else if tier == 5 && same(key, "include-dirs") {
-                NativeKind.CppInclude
-            } else if tier > 0 && tier < 5 && same(key, "link-inputs") {
-                NativeKind.Library
-            } else {
-                continue;
+            if field.key.len == 0 || !same(at(input, field.section), table.section) { continue; }
+            const kind = match native_table_input(table.kind, at(input, field.key)) {
+                Option.Some(value) => value,
+                Option.None => continue,
             };
             try native_array_with_standard(directory, at(input, field.value), kind, owner, standard, &mut *result, heap);
         }
@@ -193,6 +200,31 @@ fn native_manifest(
         try native_defines(field_value(input, &fields, target, 0, "defines"), owner, &mut *result, &mut definitions);
     }
     return Result.Ok();
+}
+
+fn native_table_input(table: NativeTableKind, key: Text) -> Option<NativeKind> {
+    return match table {
+        NativeTableKind.PackageSources => {
+            if same(key, "common-sources") || same(key, "native-sources") {
+                Option.Some(NativeKind.Source)
+            } else { Option.None() }
+        },
+        NativeTableKind.COptions => {
+            if same(key, "sources") { Option.Some(NativeKind.Source) }
+            else if same(key, "include-dirs") { Option.Some(NativeKind.Include) }
+            else if same(key, "link-inputs") { Option.Some(NativeKind.Library) }
+            else { Option.None() }
+        },
+        NativeTableKind.TargetAssets => {
+            if same(key, "link-inputs") { Option.Some(NativeKind.Library) }
+            else { Option.None() }
+        },
+        NativeTableKind.CppOptions => {
+            if same(key, "sources") { Option.Some(NativeKind.Source) }
+            else if same(key, "include-dirs") { Option.Some(NativeKind.CppInclude) }
+            else { Option.None() }
+        },
+    };
 }
 
 fn native_standard(value: Text, default: NativeCStandard) -> Result<NativeCStandard, Error> {

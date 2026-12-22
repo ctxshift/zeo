@@ -1,17 +1,14 @@
 fn c_native_target_guard(writer: &mut CWriter, target: Target) -> Result<void, Problem> {
-    const host = host_target();
-    if target.platform == host.platform && target.architecture == host.architecture { return Result.Ok(); }
-
     const os_test = match target.platform {
         Platform.Windows => "!defined(_WIN32)",
-        Platform.Linux => "!defined(__linux__)",
+        Platform.Linux => "!defined(__linux__) || defined(__ANDROID__)",
         Platform.Macos => "!defined(__APPLE__) || !defined(__MACH__) || !defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)",
         Platform.Wasi => return Result.Ok(),
         Platform.Freestanding => return Result.Ok(),
     };
     const arch_test = match target.architecture {
-        Architecture.X64 => "!defined(__x86_64__) && !defined(_M_X64)",
-        Architecture.Arm64 => "!defined(__aarch64__) && !defined(_M_ARM64)",
+        Architecture.X64 => "defined(_M_ARM64EC) || defined(__arm64ec__) || (!defined(__x86_64__) && !defined(_M_X64))",
+        Architecture.Arm64 => "defined(_M_ARM64EC) || defined(__arm64ec__) || (!defined(__aarch64__) && !defined(_M_ARM64))",
         Architecture.OtherNative => "",
         Architecture.Wasm => "",
     };

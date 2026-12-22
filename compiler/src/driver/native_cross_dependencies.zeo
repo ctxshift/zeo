@@ -1,0 +1,108 @@
+use core;
+use core.buffer as buffer;
+use core.bytes;
+use core.string_builder as strings;
+use core.vector as vectors;
+use resolver;
+use std.file;
+
+fn cross_guard_dependencies(
+    heap: &HeapAllocator, stage: Text, output: Text, sources: &vectors.Vec<resolver.FileIdentity>,
+) -> Result<void, NativeError> {
+    const destination = match resolver.source_identity(output) {
+        Result.Ok(value) => Option.Some(value),
+        Result.Err(_) => Option.None(),
+    };
+    var name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move name);
+    var path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path);
+    var token = try buffer.heap(heap, 0).map_err(native_alloc);
+    defer buffer.release(move token);
+    for index in 0..vectors.len::<resolver.FileIdentity>(sources) {
+        const filename = try native_index(&mut name, "object-", index, ".d");
+        const depfile = try native_join::<comptime 3>(&mut path, [stage, "/", filename]);
+        const size = (try file.metadata(depfile).map_err(cross_dependency_read)).size;
+        const contents = try file.read_whole(depfile, heap, core.num.assert_exact(usize, size)).map_err(cross_dependency_read);
+        defer file.release_contents(move contents);
+        const source = *vectors.get::<resolver.FileIdentity>(sources, index);
+        try cross_dependency_rule(file.contents_view(&contents), stage, source, destination, &mut token, &mut path);
+    }
+    return Result.Ok();
+}
+
+fn cross_dependency_read(_: file.FileError) -> NativeError {
+    return NativeError.Cross(CrossProblem.DependencyEvidence);
+}
+
+fn cross_dependency_identity(_: resolver.Error) -> NativeError {
+    return NativeError.Cross(CrossProblem.DependencyEvidence);
+}
+
+fn cross_dependency_rule(
+    data: Slice, stage: Text, source: resolver.FileIdentity, output: Option<resolver.FileIdentity>,
+    token: &mut buffer.ByteBuffer, path: &mut strings.StringBuilder,
+) -> Result<void, NativeError> {
+    const prefix = b"zeo-dependencies:";
+    const invalid = NativeError.Cross(CrossProblem.DependencyEvidence);
+    const size = core.mem.len(data);
+    if !bytes.starts_with(data, prefix) || data[size - 1] != b'\n' { return Result.Err(invalid); }
+    var index = core.mem.len(prefix);
+    var found_source = false;
+    while index < size {
+        const advance = cross_dependency_continuation(data, index);
+        if advance != 0 { index += advance; continue; }
+        const byte = data[index];
+        if byte == b'\n' || byte == b'\r' { break; }
+        if cross_space(byte) { index += 1; continue; }
+        try cross_dependency_token(data, &mut index, &mut *token);
+        const decoded = match core.text.validate(buffer.view(&*token)) {
+            Result.Ok(value) => value,
+            Result.Err(_) => return Result.Err(invalid),
+        };
+        const input = try native_absolute(&mut *path, stage, decoded);
+        const identity = try resolver.source_identity(input).map_err(cross_dependency_identity);
+        if identity == source { found_source = true; }
+        match output {
+            Option.Some(value) if value == identity => return Result.Err(NativeError.Cross(CrossProblem.OutputIsHeader)),
+            _ => {},
+        }
+    }
+    while index < size && cross_space(data[index]) { index += 1; }
+    if index != size || !found_source { return Result.Err(invalid); }
+    return Result.Ok();
+}
+
+fn cross_dependency_continuation(data: Slice, index: usize) -> usize {
+    if data[index] != b'\\' || index + 1 == core.mem.len(data) { return 0; }
+    if data[index + 1] == b'\n' { return 2; }
+    if data[index + 1] == b'\r' && index + 2 < core.mem.len(data) && data[index + 2] == b'\n' { return 3; }
+    return 0;
+}
+
+fn cross_dependency_token(data: Slice, position: &mut usize, token: &mut buffer.ByteBuffer) -> Result<void, NativeError> {
+    const invalid = NativeError.Cross(CrossProblem.DependencyEvidence);
+    const size = core.mem.len(data);
+    buffer.clear(&mut *token);
+    while *position < size {
+        const index = *position;
+        var byte = data[index];
+        if cross_space(byte) || cross_dependency_continuation(data, index) != 0 { break; }
+        if byte == 0 || byte == b'#' { return Result.Err(invalid); }
+        if byte == b'$' {
+            if index + 1 == size || data[index + 1] != b'$' { return Result.Err(invalid); }
+            *position += 1;
+        } else if byte == b'\\' {
+            if index + 1 == size { return Result.Err(invalid); }
+            const next = data[index + 1];
+            if next == b'\r' || next == b'\n' || next == 0 { return Result.Err(invalid); }
+            if next == b' ' || next == b'\t' || next == b'#' || next == b':' {
+                byte = next;
+                *position += 1;
+            }
+        }
+        try buffer.push(&mut *token, byte).map_err(native_alloc);
+        *position += 1;
+    }
+    return Result.Ok();
+}

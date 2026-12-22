@@ -65,7 +65,8 @@ fn cross_guard_cache_sources(cache: Text, project: &resolver.Program, scratch: &
 fn cross_guard_cache_assets(cache: Text, assets: &resolver.NativeInputs, scratch: &mut Buffer) -> Result<void, NativeError> {
     for index in 0..assets.count() {
         const kind = assets.kind(index);
-        if kind == resolver.NativeKind.Source || kind == resolver.NativeKind.Library || kind == resolver.NativeKind.Include {
+        if kind == resolver.NativeKind.Source || kind == resolver.NativeKind.Library ||
+            kind == resolver.NativeKind.Include || kind == resolver.NativeKind.CppInclude {
             try cross_guard_cache_input(cache, assets.path(index), &mut *scratch);
         }
     }
@@ -78,7 +79,18 @@ fn cross_guard_cache_input(cache: Text, input: Text, scratch: &mut Buffer) -> Re
         Result.Err(_) => return Result.Ok(),
     };
     comptime if core.comptime.is_windows() {
-        return native_validate_cache(cache, physical);
+        const root = core.text.bytes(cache);
+        const member = core.text.bytes(physical);
+        const overlap: bool;
+        // SAFETY: The path adapter reads both live slices synchronously.
+        unsafe {
+            overlap = zdev_output_contains_cache(
+                core.mem.raw_slice(root), core.mem.len(root),
+                core.mem.raw_slice(member), core.mem.len(member),
+            ) != 0;
+        }
+        if overlap { return Result.Err(NativeError.CacheOverlapsOutput); }
+        return Result.Ok();
     } else {
         if cross_contains_path(cache, physical) { return Result.Err(NativeError.CacheOverlapsOutput); }
         return Result.Ok();
@@ -87,6 +99,9 @@ fn cross_guard_cache_input(cache: Text, input: Text, scratch: &mut Buffer) -> Re
 
 fn cross_generated_name(name: Text) -> bool {
     const data = core.text.bytes(name);
+    comptime if core.comptime.is_windows() {
+        if bytes.ends_with(data, b".C") || bytes.ends_with(data, b".H") { return true; }
+    }
     return bytes.ends_with(data, b".c") || bytes.ends_with(data, b".h");
 }
 
