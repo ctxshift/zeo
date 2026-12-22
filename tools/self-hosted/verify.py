@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import queue
 import shutil
 import subprocess
@@ -13,9 +14,7 @@ import tomllib
 import unittest
 from pathlib import Path
 
-from frontend import FrontendError, Frontend, Source
 from lsp import read_message
-from source_tools import formatted
 
 TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parent.parent
@@ -133,7 +132,7 @@ class SourceTools(unittest.TestCase):
         return client
 
     def cli(self, *args, status=0):
-        command = [sys.executable, TOOLS / "zeo_tools.py", "--frontend", self.frontend, *args]
+        command = [self.frontend, *args]
         result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=60)
         self.transcript.append({"args": list(map(str, args)), "exit": result.returncode,
                                 "stdout": result.stdout, "stderr": result.stderr})
@@ -303,6 +302,240 @@ class SourceTools(unittest.TestCase):
         self.assertEqual(diagnostics[0]["primary"]["byte_start"], broken.index(b";"))
         self.assertEqual(path.read_bytes(), broken)
 
+    def test_native_formatter_preserves_spelling_and_validates_batch(self):
+        first = self.root / "a.zeo"
+        last = self.root / "z.zeo"
+        source = b'// leading  \r\nfn main()->i32{/* inside */ _ = b"\\x41"; return 0;}\r\n'
+        malformed = b'const bad: Text = "bad\\q";\n'
+        first.write_bytes(source)
+        last.write_bytes(malformed)
+        result = self.cli("fmt", self.root, "--diagnostic-format=json", status=1)
+        issue, = json.loads(result.stderr)["diagnostics"]
+        self.assertEqual(issue["code"], "E0001")
+        self.assertEqual(Path(issue["primary"]["path"]).resolve(), last)
+        self.assertEqual(first.read_bytes(), source)
+        self.assertEqual(last.read_bytes(), malformed)
+        last.write_bytes(b"const good: i32 = 1;\n")
+        self.cli("fmt", self.root, "--check", status=1)
+        self.assertEqual(first.read_bytes(), source)
+        self.cli("fmt", self.root)
+        formatted = first.read_bytes()
+        for spelling in (b"// leading  \r\n", b"/* inside */", b'b"\\x41"'):
+            self.assertIn(spelling, formatted)
+        self.cli("fmt", self.root, "--check")
+        self.assertEqual(first.read_bytes(), formatted)
+
+    def test_formatter_aggregates_errors_and_stabilizes_comment_endings(self):
+        first = self.root / "a.zeo"
+        last = self.root / "z.zeo"
+        first.write_bytes(b'const a: Text = "a\\q"; const b: Text = "b\\z";\n')
+        last.write_bytes(b'const broken: i32 = ;\n')
+        before = {path: path.read_bytes() for path in (first, last)}
+        result = self.cli("fmt", self.root, "--diagnostic-format=json", status=1)
+        issues = json.loads(result.stderr)["diagnostics"]
+        self.assertEqual([issue["code"] for issue in issues], ["E0001"] * 3)
+        self.assertCountEqual([(Path(issue["primary"]["path"]).name, issue["primary"]["byte_start"])
+                               for issue in issues], [
+                              (first.name, before[first].index(b"\\q")),
+                              (first.name, before[first].index(b"\\z")),
+                              (last.name, before[last].index(b";")),
+                          ])
+        self.assertEqual({path: path.read_bytes() for path in before}, before)
+        first.write_bytes(
+            b'derive(Eq) struct Empty {}\n'
+            b'fn main()->i32{if (Empty {\n} == Empty {}){return 0;}return 1;}\n'
+        )
+        last.write_bytes(b'fn main()->i32{return 0;} //hi\r')
+        comment = self.root / "comment.zeo"
+        comment.write_bytes(b"// retain comment\r")
+        self.cli("fmt", self.root)
+        self.assertIn(b"//hi\n", last.read_bytes())
+        self.assertEqual(comment.read_bytes(), b"// retain comment\n")
+        normalized = {path: path.read_bytes() for path in (first, last, comment)}
+        self.cli("fmt", self.root, "--check")
+        self.assertEqual({path: path.read_bytes() for path in normalized}, normalized)
+
+    def test_formatter_refuses_readonly_and_hardlinked_sources(self):
+        first = self.root / "a.zeo"
+        last = self.root / "z.zeo"
+        alias = self.root / "alias.txt"
+        text = b"fn main()->i32{return 0;}\n"
+        first.write_bytes(text)
+        last.write_bytes(text)
+        first_identity = first.stat().st_ino
+        last.chmod(0o444)
+        try:
+            self.cli("fmt", self.root, "--diagnostic-format=json", status=1)
+            self.assertEqual(first.read_bytes(), text)
+            self.assertEqual(first.stat().st_ino, first_identity)
+            self.assertEqual(last.read_bytes(), text)
+        finally:
+            last.chmod(0o644)
+        os.link(last, alias)
+        self.cli("fmt", self.root, status=1)
+        self.assertEqual(first.read_bytes(), text)
+        self.assertEqual(first.stat().st_ino, first_identity)
+        self.assertEqual(last.stat().st_ino, alias.stat().st_ino)
+        self.assertEqual(last.read_bytes(), text)
+        self.assertEqual(sorted(path.name for path in self.root.iterdir()),
+                         [first.name, alias.name, last.name])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows path and sharing semantics")
+    def test_formatter_windows_extended_paths_and_locked_batch(self):
+        import ctypes
+        from ctypes import wintypes
+
+        text = b"fn main()->i32{return 0;}\n"
+        first = self.root / "a.zeo"
+        last = self.root / "z.zeo"
+        first.write_bytes(text)
+        last.write_bytes(text)
+        stream = Path(f"{first}:formatter-proof")
+        stream.write_bytes(b"preserved stream")
+        before = first.stat()
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        open_file = kernel.CreateFileW
+        open_file.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                              wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        open_file.restype = wintypes.HANDLE
+        close_file = kernel.CloseHandle
+        close_file.argtypes = [wintypes.HANDLE]
+        generic_read, share_read, open_existing = 0x80000000, 1, 3
+        locked = open_file(str(last), generic_read, share_read, None, open_existing, 0, None)
+        self.assertNotEqual(locked, ctypes.c_void_p(-1).value)
+        try:
+            self.cli("fmt", self.root, status=1)
+            after = first.stat()
+            self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+            self.assertEqual(first.read_bytes(), text)
+            self.assertEqual(last.read_bytes(), text)
+            self.assertEqual(stream.read_bytes(), b"preserved stream")
+        finally:
+            close_file(locked)
+        self.cli("fmt", first)
+        self.assertEqual(stream.read_bytes(), b"preserved stream")
+        directory = self.root / ("x" * (244 - len(str(self.root / "a.zeo")) - 1))
+        directory.mkdir()
+        long_file = directory / "a.zeo"
+        self.assertEqual(len(str(long_file)), 244)
+        long_file.write_bytes(text)
+        self.cli("fmt", long_file)
+        self.cli("fmt", "\\\\?\\" + str(directory), "--check")
+        long_file.write_bytes(text)
+        self.cli("fmt", "\\\\?\\" + str(directory))
+        self.cli("fmt", long_file, "--check")
+
+        extended = Path("\\\\?\\" + str(self.root / ("y" * (272 - len(str(self.root / "a.zeo")) - 1))))
+        extended.mkdir()
+        extended_file = extended / "a.zeo"
+        self.assertGreater(len(str(extended_file)), 260)
+        extended_file.write_bytes(text)
+        self.cli("fmt", extended)
+        self.cli("fmt", extended_file, "--check")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows path and sharing semantics")
+    def test_formatter_windows_ordinary_paths_across_length_boundary(self):
+        text = b"fn main()->i32{return 0;}\n"
+        formatted = b"fn main() -> i32 {\n    return 0;\n}\n"
+        for length in (253, 256, 259, 263, 307):
+            with self.subTest(length=length):
+                base = self.root / str(length)
+                padding = length - len(str(base / "a.zeo")) - 2
+                directory = base / ("x" * (padding // 2)) / ("y" * (padding - padding // 2))
+                first = directory / "a.zeo"
+                self.assertEqual(len(str(first)), length)
+                disk = Path("\\\\?\\" + str(directory))
+                disk.mkdir(parents=True)
+                target = disk / first.name
+                readonly = disk / "z.zeo"
+                target.write_bytes(text)
+                readonly.write_bytes(text)
+                dry = self.cli("fmt", first, "--check", status=1)
+                self.assertEqual(dry.stdout.strip(), str(first))
+                self.assertEqual(target.read_bytes(), text)
+                readonly.chmod(0o444)
+                try:
+                    self.cli("fmt", directory, "--diagnostic-format=json", status=1)
+                    self.assertEqual(target.read_bytes(), text)
+                    self.assertEqual(readonly.read_bytes(), text)
+                    self.assertEqual(target.stat().st_nlink, 1)
+                    self.assertEqual(readonly.stat().st_nlink, 1)
+                    self.assertCountEqual([entry.name for entry in disk.iterdir()], ["a.zeo", "z.zeo"])
+                finally:
+                    readonly.chmod(0o644)
+                self.cli("fmt", first)
+                self.cli("fmt", directory)
+                self.cli("fmt", directory, "--check")
+                self.assertEqual(target.read_bytes(), formatted)
+                self.assertEqual(readonly.read_bytes(), formatted)
+                self.assertEqual(target.stat().st_nlink, 1)
+                self.assertEqual(readonly.stat().st_nlink, 1)
+                self.assertCountEqual([entry.name for entry in disk.iterdir()], ["a.zeo", "z.zeo"])
+
+    def test_package_test_filter_accepts_literal_output_flag(self):
+        fixture = self.root / "filter.zeo"
+        fixture.write_bytes(b'test "read-only" {}\ntest "other" {}\n')
+        result = self.cli("test", fixture, "--list", "--filter", "-o", "--diagnostic-format=json")
+        self.assertEqual([line.partition(" (")[0] for line in result.stdout.splitlines() if line],
+                         ["read-only"])
+
+    def test_diagnostic_options_and_package_analysis_order(self):
+        self.fixture()
+        manifest = self.root / "package.toml"
+        for command in ("check", "analyze", "resolve", "index", "lint", "graph"):
+            for tail in (("--diagnostic-format",), ("--diagnostic-format", "--locked"),
+                         ("--diagnostic-format=invalid",),
+                         ("--diagnostic-format=json", "--diagnostic-format=human"),
+                         ("--package-cache", "--locked"), ("--target", "--locked")):
+                with self.subTest(command=command, tail=tail):
+                    self.cli(command, manifest, *tail, status=1)
+            bad_target = self.cli(command, manifest, "--diagnostic-format", "json",
+                                  "--target", "missing", status=1)
+            self.assertEqual(len(json.loads(bad_target.stderr)["diagnostics"]), 1)
+        self.cli("lint", manifest, "--package-cache", "--deny-warnings", status=1)
+        missing_cache = self.cli("build", manifest, "--package-cache", "-o", self.root / "app.exe",
+                                 "--diagnostic-format=json", status=1)
+        self.assertIn("missing option value", json.loads(missing_cache.stderr)["diagnostics"][0]["message"])
+        self.assertFalse((self.root / "app.exe").exists())
+        self.cli("lint", manifest, "--package-cache", "-o", status=1)
+        self.cli("analyze", "--target", "app", manifest)
+        loose = self.root / "library.zeo"
+        loose.write_bytes(b"pub fn helper() -> i32 { return 0; }\n")
+        self.cli("analyze", "--target-pointer-bits", "64", loose, "--diagnostic-format=json")
+
+    def test_lint_checks_every_build_target_and_its_tests(self):
+        manifest = self.root / "package.toml"
+        manifest.write_text(
+            'manifest-version = 1\n[package]\nname = "lint-fixture"\nversion = "0.1.0"\n'
+            'source-root = "src"\n[targets.app]\nkind = "executable"\nroot-module = "app"\n'
+            '[targets.lib]\nkind = "static-library"\nroot-module = "lib"\n'
+            '[targets.integration]\nkind = "executable"\nroot-module = "integration"\n'
+            'integration-test = true\n', encoding="utf-8",
+        )
+        for path in ("app", "lib", "integration"):
+            (self.root / "src" / path).mkdir(parents=True)
+        app = self.root / "src/app/main.zeo"
+        app.write_text("fn main() -> i32 { return 0; }\n", encoding="utf-8")
+        lib = self.root / "src/lib/lib.zeo"
+        lib.write_text("export C fn helper() -> i32 { return 0; }  \n", encoding="utf-8")
+        integration = self.root / "src/integration/main.zeo"
+        integration.write_text("fn main() -> i32 { return 0; }\n", encoding="utf-8")
+        args = ("lint", manifest, "--diagnostic-format=json")
+        warnings = json.loads(self.cli(*args, "--deny-warnings", status=1).stderr)["diagnostics"]
+        self.assertEqual([warning["code"] for warning in warnings], ["W0001"])
+        self.assertEqual(Path(warnings[0]["primary"]["path"]).resolve(), lib)
+        self.cli(*args, "--target", "app", "--deny-warnings")
+        app.write_text("fn helper() -> i32 { return 0; }\n", encoding="utf-8")
+        self.cli(*args, "--target", "app", status=1)
+        app.write_text("fn main() -> i32 { return 0; }\n", encoding="utf-8")
+        paired = app.with_name("main_test.zeo")
+        paired.write_text('test "bad" { const invalid: i32 = true; }\n', encoding="utf-8")
+        self.cli(*args, "--target", "app", status=1)
+        paired.unlink()
+        integration.write_text("fn main() -> i32 { return true; }\n", encoding="utf-8")
+        self.cli(*args, status=1)
+        self.cli(*args, "--target", "app", "--deny-warnings")
+
     def test_manifest_format_roots_and_empty_declaration(self):
         package = self.root / "package"
         inside = package / "src" / "sibling.zeo"
@@ -327,6 +560,18 @@ class SourceTools(unittest.TestCase):
                 self.assertEqual(json.loads(response.stderr)["diagnostics"][0]["code"], "ETOOL")
                 self.assertEqual(inside.read_bytes(), unformatted)
                 self.assertEqual(outside.read_bytes(), unformatted)
+        for collision in ('[[package]]\nsource-root = "src"\n', 'source-root.dir = "nested"\n'):
+            manifest.write_text('[package]\nsource-root = "src"\n' + collision, encoding="utf-8")
+            self.cli("fmt", manifest, "--diagnostic-format=json", status=1)
+            self.assertEqual(inside.read_bytes(), unformatted)
+            self.assertEqual(outside.read_bytes(), unformatted)
+        for parent in ('package = {source-root = "other"}', "package = 1", 'package.name = "other"'):
+            with self.subTest(parent=parent):
+                manifest.write_text(parent + '\n[package]\nsource-root = "src"\n', encoding="utf-8")
+                response = self.cli("fmt", manifest, "--diagnostic-format=json", status=1)
+                self.assertEqual(json.loads(response.stderr)["diagnostics"][0]["code"], "ETOOL")
+                self.assertEqual(inside.read_bytes(), unformatted)
+                self.assertEqual(outside.read_bytes(), unformatted)
         manifest.write_text('[package]\nsource-root = "src"\n', encoding="utf-8")
         self.cli("fmt", manifest)
         self.assertEqual(inside.read_bytes(), b"struct Empty {}\nfn main() -> i32 {\n    return 0;\n}\n")
@@ -339,6 +584,7 @@ class SourceTools(unittest.TestCase):
         else:
             nested_link.symlink_to(outside.parent, target_is_directory=True)
         self.cli("fmt", manifest, "--diagnostic-format=json", status=1)
+        self.cli("fmt", nested_link / outside.name, "--diagnostic-format=json", status=1)
         self.assertEqual(inside.read_bytes(), unformatted)
         self.assertEqual(outside.read_bytes(), unformatted)
 
@@ -473,7 +719,6 @@ def examples(frontend, output, oracle):
     report = []
     transcript = []
     client = Client(frontend, transcript, "build")
-    compiler = Frontend(frontend)
     try:
         for index, (path, packaged) in enumerate(jobs, 2):
             first_message = len(transcript)
@@ -491,7 +736,7 @@ def examples(frontend, output, oracle):
                          if entry["from"] == "server"
                          and entry["message"].get("method") == "window/logMessage"]
             client.send("textDocument/didClose", {"textDocument": {"uri": path.as_uri()}})
-            layout = format_example(compiler, path, oracle)
+            layout = format_example(frontend, path, oracle)
             report.append({"path": path.relative_to(REPO).as_posix(), "passed": passed and not workspace,
                            "format": layout, "diagnostics": issues, "workspace_errors": workspace,
                            **({"warm_diagnostics": warm} if packaged else {})})
@@ -513,25 +758,25 @@ def format_example(frontend, path, oracle):
         fixture = Path(directory) / path.name
         original = path.read_bytes()
         fixture.write_bytes(original)
-        try:
-            after, issues = formatted(frontend, fixture, Source(original))
-            if issues:
-                return {"passed": False, "diagnostics": issues}
-            fixture.write_bytes(after)
-            again, issues = formatted(frontend, fixture, Source(after))
-            record = {"passed": not issues and after == again, "changed": original != after,
-                      "diagnostics": issues}
-            if oracle:
-                fixture.write_bytes(original)
-                result = subprocess.run([oracle, "fmt", fixture], capture_output=True, timeout=45)
-                if result.returncode == 0:
-                    record["oracle_matches"] = fixture.read_bytes() == after
-                else:
-                    record["oracle_exit"] = result.returncode
-                    record["oracle_diagnostics"] = result.stderr.decode("utf-8", errors="replace")
-            return record
-        except FrontendError as error:
-            return {"passed": False, "error": str(error)}
+        fmt = [frontend, "fmt", fixture, "--diagnostic-format=json"]
+        result = subprocess.run(fmt, capture_output=True, timeout=45)
+        if result.returncode != 0:
+            return {"passed": False, "exit": result.returncode,
+                    "diagnostics": result.stderr.decode("utf-8", errors="replace")}
+        after = fixture.read_bytes()
+        check = subprocess.run([*fmt[:-1], "--check", fmt[-1]], capture_output=True, timeout=45)
+        record = {"passed": check.returncode == 0 and fixture.read_bytes() == after,
+                  "changed": original != after,
+                  "diagnostics": check.stderr.decode("utf-8", errors="replace")}
+        if oracle:
+            fixture.write_bytes(original)
+            result = subprocess.run([oracle, "fmt", fixture], capture_output=True, timeout=45)
+            if result.returncode == 0:
+                record["oracle_matches"] = fixture.read_bytes() == after
+            else:
+                record["oracle_exit"] = result.returncode
+                record["oracle_diagnostics"] = result.stderr.decode("utf-8", errors="replace")
+        return record
 
 
 if __name__ == "__main__":

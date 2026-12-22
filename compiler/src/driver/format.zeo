@@ -1,0 +1,527 @@
+use core;
+use core.buffer as buffers;
+use core.bytes;
+use core.string_builder as strings;
+use core.vector as vectors;
+use diagnostic;
+use formatter;
+use lexer;
+use parser;
+use resolver;
+use source;
+use std.console;
+use std.file;
+
+const DIRECTORY_DEPTH_LIMIT: usize = 128;
+const STAGING_ATTEMPTS: usize = 128;
+
+derive(Eq) enum FormatAction { Check, Write }
+derive(Eq) enum FormatError {
+    Storage,
+    Read,
+    InvalidText,
+    UnsafePath,
+    Manifest,
+    Depth,
+    Tokens,
+    Changed,
+    Write,
+    Output,
+}
+
+impl FormatError {
+    fn message(self: Self) -> Text<'static> {
+        return match self {
+            FormatError.Storage => "could not allocate formatter storage",
+            FormatError.Read => "could not read formatter input",
+            FormatError.InvalidText => "formatter input must be valid UTF-8",
+            FormatError.UnsafePath => "formatter requires regular files and directories and does not follow links",
+            FormatError.Manifest => "invalid manifest source-root; expected a relative directory inside the package",
+            FormatError.Depth => "formatter directory nesting limit exceeded",
+            FormatError.Tokens => "formatting would change Zeo tokens",
+            FormatError.Changed => "source changed while formatting",
+            FormatError.Write => "could not publish formatted source",
+            FormatError.Output => "could not write formatter output",
+        };
+    }
+}
+
+// Keep the caller's spelling for diagnostics and --check output. Disk
+// operations share an extended-length absolute path on Windows.
+struct FormatPath<'a> {
+    display: Text<'a>,
+    disk: Text<'a>,
+}
+
+struct FormatEdit {
+    path: lexer.Span,
+    disk: lexer.Span,
+    before: lexer.Span,
+    after: lexer.Span,
+}
+
+resource struct FormatPlan {
+    text: buffers.ByteBuffer,
+    edits: vectors.Vec<FormatEdit>,
+    found_source: bool,
+}
+
+fn format_command(heap: &HeapAllocator, arguments: Arguments, format: diagnostic.Format) -> Exit {
+    var args = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate formatter arguments", format),
+    };
+    defer core.mem.release(move args);
+    var action = FormatAction.Write;
+    var path_index: Option<usize> = Option.None();
+    var index: usize = 2;
+    while index < arguments.count {
+        const arg = match arguments.read(index, &mut args) {
+            Result.Ok(value) => value,
+            Result.Err(problem) => return error(heap, argument_message(problem), format),
+        };
+        if equals(arg, "--check") {
+            action = FormatAction.Check;
+        } else if bytes.starts_with(core.text.bytes(arg), b"-") {
+            return error(heap, "unknown formatter option", format);
+        } else {
+            match path_index {
+                Option.Some(_) => return error(heap, "expected a single formatter input", format),
+                Option.None => path_index = Option.Some(index),
+            }
+        }
+        index += 1;
+    }
+    const path = match path_index {
+        Option.Some(index) => match arguments.read(index, &mut args) {
+            Result.Ok(value) => value,
+            Result.Err(problem) => return error(heap, argument_message(problem), format),
+        },
+        Option.None => "package.toml",
+    };
+    return match format_path(heap, path, action, format) {
+        Result.Ok(status) => status,
+        Result.Err(problem) => source_tool_error(heap, path, problem.message(), format),
+    };
+}
+
+fn format_path(heap: &HeapAllocator, path: Text, action: FormatAction, format: diagnostic.Format) -> Result<Exit, FormatError> {
+    const text = try buffers.heap(heap, 0).map_err(format_storage);
+    const edits = match vectors.heap::<FormatEdit>(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => {
+            buffers.release(move text);
+            return Result.Err(FormatError.Storage);
+        },
+    };
+    var plan = FormatPlan { text: move text, edits: move edits, found_source: false };
+    // The plan owns the original and formatted bytes until all inputs are validated.
+    const result = format_plan(heap, path, action, format, &mut plan);
+    release_format_plan(move plan);
+    return result;
+}
+
+fn release_format_plan(plan: FormatPlan) -> void {
+    buffers.release(move plan.text);
+    vectors.release::<FormatEdit>(move plan.edits);
+}
+
+fn format_plan(heap: &HeapAllocator, path: Text, action: FormatAction, format: diagnostic.Format, plan: &mut FormatPlan) -> Result<Exit, FormatError> {
+    try validate_format_ancestors(path);
+    var storage = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(format_storage);
+    defer core.mem.release(move storage);
+    const input = FormatPath { display: path, disk: try formatter_disk_path(path, &mut storage) };
+    var display_root = try strings.heap(heap, 0).map_err(format_storage);
+    defer strings.release(move display_root);
+    var disk_root = try strings.heap(heap, 0).map_err(format_storage);
+    defer strings.release(move disk_root);
+    const start = if bytes.ends_with(core.text.bytes(path), b".toml") {
+        try format_manifest_root(heap, input, &mut display_root, &mut disk_root)
+    } else {
+        input
+    };
+    const batch = try strings.heap(heap, 0).map_err(format_storage);
+    var reports = FormatReports { batch: move batch, count: 0, format };
+    defer release_format_reports(move reports);
+    try collect_format_edits(heap, start, 0, &mut reports, &mut *plan);
+    if reports.count != 0 {
+        try diagnostic.finish_check_report(format, &mut reports.batch).map_err(format_report_error);
+        return Result.Ok(Exit.Failure);
+    }
+    if !(*plan).found_source {
+        return Result.Ok(source_tool_error(heap, start.display, "no Zeo source files", format));
+    }
+    const count = vectors.len::<FormatEdit>(&(*plan).edits);
+    if count == 0 {
+        return Result.Ok(Exit.Success);
+    }
+    if action == FormatAction.Check {
+        for index in 0..count {
+            const edit = *vectors.get::<FormatEdit>(&(*plan).edits, index);
+            const changed = try planned_text(&(*plan).text, edit.path);
+            try console.println(changed).map_err(format_output_error);
+        }
+        return Result.Ok(Exit.Failure);
+    }
+    return publish_format_edits(heap, &*plan, format);
+}
+
+extern C fn zdev_formatter_disk_path(path: RawPointer, length: usize, output: RawPointer, capacity: usize) -> usize;
+
+fn formatter_disk_path<'a>(path: Text<'a>, storage: &'a mut Buffer) -> Result<Text<'a>, FormatError> {
+    comptime if core.comptime.is_windows() {
+        const input = core.text.bytes(path);
+        const count: usize;
+        {
+            const output = core.mem.slice_mut(&mut *storage);
+            // SAFETY: Both path slices are live for the call, and the adapter
+            // writes at most the supplied output capacity.
+            unsafe {
+                count = zdev_formatter_disk_path(core.mem.raw_slice(input), core.mem.len(input),
+                    core.mem.raw_slice_mut(&output), core.mem.len(output));
+            }
+        }
+        if count == 0 {
+            return Result.Err(FormatError.UnsafePath);
+        }
+        const data = core.mem.slice(&*storage);
+        return core.text.validate(core.mem.subslice(data, 0, count)).map_err(format_text_error);
+    } else {
+        return Result.Ok(path);
+    }
+}
+
+fn format_manifest_root<'a>(
+    heap: &HeapAllocator,
+    manifest: FormatPath,
+    display: &'a mut strings.StringBuilder,
+    disk: &'a mut strings.StringBuilder,
+) -> Result<FormatPath<'a>, FormatError> {
+    const buffer = try source.load(manifest.disk, heap).map_err(format_load_error);
+    defer source.release(move buffer);
+    const input = try source.view(&buffer, source.SourceId.new(manifest.display)).map_err(format_load_error);
+    const root = try resolver.manifest_source_root(input.text(), heap).map_err(format_manifest_error);
+    const result = FormatPath {
+        display: try join_manifest_root(manifest.display, root, display),
+        disk: try join_manifest_root(manifest.disk, root, disk),
+    };
+    try validate_format_ancestors(result.disk);
+    const metadata = try file.metadata(result.disk).map_err(format_file_read);
+    if metadata.kind != file.EntryKind.Directory {
+        return Result.Err(FormatError.Manifest);
+    }
+    return Result.Ok(result);
+}
+
+fn join_manifest_root<'a>(manifest: Text, root: Text, output: &'a mut strings.StringBuilder) -> Result<Text<'a>, FormatError> {
+    const prefix = format_parent_end(manifest);
+    if prefix != 0 {
+        try strings.append(output, try format_slice(manifest, 0, prefix)).map_err(format_storage);
+    }
+    const data = core.text.bytes(root);
+    var start: usize = 0;
+    for index in 0..core.mem.len(data) + 1 {
+        if index == core.mem.len(data) || data[index] == b'/' || data[index] == b'\\' {
+            const part = try format_slice(root, start, index);
+            if !equals(part, "") && !equals(part, ".") {
+                try append_format_child(&mut *output, part);
+            }
+            start = index + 1;
+        }
+    }
+    if strings.len(&*output) == 0 {
+        try strings.append(output, ".").map_err(format_storage);
+    }
+    return strings.view(&*output).map_err(format_text_error);
+}
+
+fn append_format_child(output: &mut strings.StringBuilder, name: Text) -> Result<void, FormatError> {
+    const path = try strings.view(&*output).map_err(format_text_error);
+    const data = core.text.bytes(path);
+    const length = core.mem.len(data);
+    if length != 0 && !format_separator(data[length - 1]) {
+        try strings.append(&mut *output, format_path_separator()).map_err(format_storage);
+    }
+    return strings.append(output, name).map_err(format_storage);
+}
+
+fn format_child<'a>(parent: Text, name: Text, output: &'a mut strings.StringBuilder) -> Result<Text<'a>, FormatError> {
+    strings.clear(&mut *output);
+    try strings.append(&mut *output, parent).map_err(format_storage);
+    try append_format_child(&mut *output, name);
+    return strings.view(&*output).map_err(format_text_error);
+}
+
+fn format_path_separator() -> Text<'static> {
+    comptime if core.comptime.is_windows() { return "\\"; } else { return "/"; }
+}
+
+fn format_separator(byte: u8) -> bool {
+    comptime if core.comptime.is_windows() {
+        return byte == b'/' || byte == b'\\';
+    } else {
+        return byte == b'/';
+    }
+}
+
+fn format_parent_end(path: Text) -> usize {
+    const data = core.text.bytes(path);
+    var end: usize = 0;
+    for index in 0..core.mem.len(data) {
+        if format_separator(data[index]) {
+            end = index + 1;
+        }
+    }
+    return end;
+}
+
+fn validate_format_ancestors(path: Text) -> Result<void, FormatError> {
+    const data = core.text.bytes(path);
+    const size = core.mem.len(data);
+    var start: usize = 0;
+    comptime if core.comptime.is_windows() {
+        if size >= 2 && format_separator(data[0]) && format_separator(data[1]) {
+            // Skip the UNC server and share. Extended-length UNC names also
+            // have a device prefix before the server.
+            start = 2;
+            var parts: usize = 2;
+            if bytes.starts_with(data, b"\\\\?\\UNC\\") {
+                parts = 4;
+            }
+            for _ in 0..parts {
+                while start < size && !format_separator(data[start]) {
+                    start += 1;
+                }
+                if start < size {
+                    start += 1;
+                }
+            }
+        } else if size >= 2 && data[1] == b':' {
+            start = 2;
+        }
+    }
+    var index = start + 1;
+    while index < size {
+        if format_separator(data[index]) && !format_separator(data[index - 1]) {
+            try validate_format_path(try format_slice(path, 0, index));
+        }
+        index += 1;
+    }
+    return validate_format_path(path);
+}
+
+fn validate_format_path(path: Text) -> Result<void, FormatError> {
+    const data = core.text.bytes(path);
+    var end = core.mem.len(data);
+    // Windows and POSIX both allow trailing separators on directories. Inspect
+    // the final component without them so lstat cannot dereference a link.
+    while end > 1 && format_separator(data[end - 1]) {
+        comptime if core.comptime.is_windows() {
+            if (end == 3 && data[1] == b':') || (end == 7 && data[5] == b':' && bytes.starts_with(data, b"\\\\?\\")) {
+                break;
+            }
+        }
+        end -= 1;
+    }
+    if !source.is_regular_entry(try format_slice(path, 0, end)) {
+        return Result.Err(FormatError.UnsafePath);
+    }
+    return Result.Ok();
+}
+
+resource struct FormatReports {
+    batch: strings.StringBuilder,
+    count: usize,
+    format: diagnostic.Format,
+}
+
+fn release_format_reports(reports: FormatReports) -> void {
+    strings.release(move reports.batch);
+}
+
+fn append_format_report(heap: &HeapAllocator, record: diagnostic.Error, reports: &mut FormatReports) -> Result<void, FormatError> {
+    try diagnostic.append_report(heap, record, (*reports).format, &mut (*reports).batch, (*reports).count).map_err(format_report_error);
+    (*reports).count += 1;
+    return Result.Ok();
+}
+
+fn collect_format_edits(heap: &HeapAllocator, path: FormatPath, depth: usize, reports: &mut FormatReports, plan: &mut FormatPlan) -> Result<void, FormatError> {
+    return match collect_format_entry(heap, path, depth, &mut *reports, plan) {
+        Result.Ok => Result.Ok(),
+        Result.Err(problem) if problem == FormatError.Storage || problem == FormatError.Output => Result.Err(problem),
+        Result.Err(problem) => append_format_report(heap, diagnostic.tool_error(path.display, problem.message()), reports),
+    };
+}
+
+fn collect_format_entry(heap: &HeapAllocator, path: FormatPath, depth: usize, reports: &mut FormatReports, plan: &mut FormatPlan) -> Result<void, FormatError> {
+    if depth == DIRECTORY_DEPTH_LIMIT {
+        return Result.Err(FormatError.Depth);
+    }
+    try validate_format_path(path.disk);
+    const entry = try file.metadata(path.disk).map_err(format_file_read);
+    if entry.kind == file.EntryKind.Directory {
+        return collect_format_directory(heap, path, depth, reports, plan);
+    }
+    if entry.kind != file.EntryKind.File {
+        return Result.Err(FormatError.UnsafePath);
+    }
+    if !bytes.ends_with(core.text.bytes(path.display), b".zeo") {
+        return Result.Ok();
+    }
+    (*plan).found_source = true;
+    return plan_format_edit(heap, path, reports, plan);
+}
+
+fn collect_format_directory(heap: &HeapAllocator, path: FormatPath, depth: usize, reports: &mut FormatReports, plan: &mut FormatPlan) -> Result<void, FormatError> {
+    var directory = try file.open_directory(path.disk).map_err(format_file_read);
+    defer file.close_directory(move directory);
+    var entry = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(format_storage);
+    defer core.mem.release(move entry);
+    var display = try strings.heap(heap, 0).map_err(format_storage);
+    defer strings.release(move display);
+    var disk = try strings.heap(heap, 0).map_err(format_storage);
+    defer strings.release(move disk);
+    while true {
+        const name = match try file.next_entry(&mut directory, &mut entry).map_err(format_file_read) {
+            Option.Some(value) => value,
+            Option.None => break,
+        };
+        if equals(name, ".") || equals(name, "..") {
+            continue;
+        }
+        const child = FormatPath {
+            display: try format_child(path.display, name, &mut display),
+            disk: try format_child(path.disk, name, &mut disk),
+        };
+        try collect_format_edits(heap, child, depth + 1, &mut *reports, &mut *plan);
+    }
+    return Result.Ok();
+}
+
+fn plan_format_edit(heap: &HeapAllocator, path: FormatPath, reports: &mut FormatReports, plan: &mut FormatPlan) -> Result<void, FormatError> {
+    const buffer = try source.load(path.disk, heap).map_err(format_load_error);
+    defer source.release(move buffer);
+    const input = try source.view(&buffer, source.SourceId.new(path.display)).map_err(format_load_error);
+    const before = input.text();
+    const tree = try parser.parse(before, heap).map_err(format_parse_error);
+    defer parser.release(move tree);
+    const before_reports = (*reports).count;
+    const problems = tree.problem_count();
+    if problems != 0 {
+        var row = try strings.heap(heap, 0).map_err(format_storage);
+        defer strings.release(move row);
+        try append_parse_problems(heap, input, &tree, (*reports).format, &mut row, &mut (*reports).batch, (*reports).count).map_err(format_lex_output);
+        (*reports).count += problems;
+    }
+    try check_format_literals(heap, input, &mut *reports);
+    if (*reports).count != before_reports {
+        return Result.Ok();
+    }
+    var candidate = try strings.heap(heap, 0).map_err(format_storage);
+    defer strings.release(move candidate);
+    try formatter.write(before, &tree, heap, &mut candidate).map_err(format_layout_error);
+    const after = try strings.view(&candidate).map_err(format_text_error);
+    if equals(before, after) {
+        return Result.Ok();
+    }
+    if !formatter.preserves_tokens(before, after) {
+        return Result.Err(FormatError.Tokens);
+    }
+    const edit = FormatEdit {
+        path: try add_plan_text(&mut (*plan).text, path.display),
+        disk: try add_plan_text(&mut (*plan).text, path.disk),
+        before: try add_plan_text(&mut (*plan).text, before),
+        after: try add_plan_text(&mut (*plan).text, after),
+    };
+    var index = vectors.len::<FormatEdit>(&(*plan).edits);
+    try vectors.push::<FormatEdit>(&mut (*plan).edits, edit).map_err(format_edit_storage);
+    while index != 0 {
+        const previous = *vectors.get::<FormatEdit>(&(*plan).edits, index - 1);
+        if core.text.compare(try planned_text(&(*plan).text, previous.path), path.display) <= 0 {
+            break;
+        }
+        *vectors.get_mut::<FormatEdit>(&mut (*plan).edits, index) = previous;
+        index -= 1;
+    }
+    *vectors.get_mut::<FormatEdit>(&mut (*plan).edits, index) = edit;
+    return Result.Ok();
+}
+
+fn check_format_literals(heap: &HeapAllocator, input: source.View, reports: &mut FormatReports) -> Result<void, FormatError> {
+    var scanner = lexer.Scanner.new(input.text());
+    while true {
+        const token = match scanner.next() {
+            lexer.Item.Token(value) => value,
+            // The parser already reported errors encountered by the scanner.
+            lexer.Item.Error(_) => continue,
+        };
+        if token.kind == lexer.Kind.Eof {
+            return Result.Ok();
+        }
+        if token.kind.is_quoted() {
+            try check_format_literal(heap, input, token, &mut *reports);
+        }
+    }
+    return Result.Ok();
+}
+
+fn check_format_literal(heap: &HeapAllocator, input: source.View, token: lexer.Token, reports: &mut FormatReports) -> Result<void, FormatError> {
+    var buffer = try core.mem.allocate_heap(heap, token.span.end - token.span.start, 0).map_err(format_storage);
+    defer core.mem.release(move buffer);
+    match lexer.decode(token, core.text.bytes(input.text()), &mut buffer) {
+        Result.Ok(_) => return Result.Ok(),
+        Result.Err(problem) => {
+            const span = match source.span(input, problem.span.start, problem.span.end) {
+                Result.Ok(value) => value,
+                Result.Err(_) => return Result.Err(FormatError.Output),
+            };
+            return append_format_report(heap, diagnostic.at_span(span, "E0001", problem.kind.message()), reports);
+        },
+    }
+}
+
+fn add_plan_text(pool: &mut buffers.ByteBuffer, text: Text) -> Result<lexer.Span, FormatError> {
+    const start = buffers.len(&*pool);
+    try buffers.append(&mut *pool, core.text.bytes(text)).map_err(format_storage);
+    return Result.Ok(lexer.Span { start, end: buffers.len(&*pool) });
+}
+
+fn planned_text<'a>(pool: &'a buffers.ByteBuffer, span: lexer.Span) -> Result<Text<'a>, FormatError> {
+    return core.text.validate(span.bytes(buffers.view(pool))).map_err(format_text_error);
+}
+
+fn format_slice<'a>(text: Text<'a>, start: usize, end: usize) -> Result<Text<'a>, FormatError> {
+    const data = core.text.bytes(text);
+    return core.text.validate(core.mem.subslice(data, start, end - start)).map_err(format_text_error);
+}
+
+fn format_storage(_: AllocError) -> FormatError { return FormatError.Storage; }
+fn format_edit_storage(_: FormatEdit) -> FormatError { return FormatError.Storage; }
+fn format_file_read(_: file.FileError) -> FormatError { return FormatError.Read; }
+fn format_file_write(_: file.FileError) -> FormatError { return FormatError.Write; }
+fn format_text_error(_: TextError) -> FormatError { return FormatError.InvalidText; }
+fn format_manifest_error(_: resolver.Error) -> FormatError { return FormatError.Manifest; }
+fn format_parse_error(_: parser.Error) -> FormatError { return FormatError.Storage; }
+fn format_report_error(_: diagnostic.RenderError) -> FormatError { return FormatError.Output; }
+fn format_lex_output(_: LexOutputError) -> FormatError { return FormatError.Output; }
+fn format_output_error(_: console.WriteError) -> FormatError { return FormatError.Output; }
+
+fn format_load_error(problem: source.LoadError) -> FormatError {
+    return match problem {
+        source.LoadError.InvalidUtf8 => FormatError.InvalidText,
+        source.LoadError.Allocation => FormatError.Storage,
+        source.LoadError.Missing => FormatError.Read,
+        source.LoadError.InvalidPath => FormatError.UnsafePath,
+        source.LoadError.NotAFile => FormatError.UnsafePath,
+        source.LoadError.TooLarge => FormatError.Read,
+        source.LoadError.ChangedSize => FormatError.Changed,
+        source.LoadError.ReadFailed => FormatError.Read,
+    };
+}
+
+fn format_layout_error(problem: formatter.Error) -> FormatError {
+    return match problem {
+        formatter.Error.Storage => FormatError.Storage,
+        formatter.Error.Tokens => FormatError.Tokens,
+    };
+}

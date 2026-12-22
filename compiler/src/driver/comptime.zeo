@@ -12,7 +12,8 @@ struct CheckOptions {
 
 fn check_options(
     heap: &HeapAllocator,
-    argc: usize,
+    arguments: Arguments,
+    path_index: Option<usize>,
     args: &mut Buffer,
     mode: checker.Mode,
     inputs: &mut checker.ComptimeInputs,
@@ -24,12 +25,16 @@ fn check_options(
         Result.Err(_) => return Result.Err("could not allocate option buffer"),
     };
     defer core.mem.release(move values);
-    var index: usize = 3;
+    var index: usize = 2;
     var platform = checker.host_target();
     var selected_native = false;
     var pointer_bits: Option<u32> = Option.None();
-    while index < argc {
-        const flag = try argument(index, args).map_err(argument_message);
+    while index < arguments.count {
+        if is_argument_at(path_index, index) {
+            index += 1;
+            continue;
+        }
+        const flag = try arguments.read(index, args).map_err(argument_message);
         index = index + 1;
         if equals(flag, "--without-laws") && options.mode == checker.Mode.Proof {
             options.mode = checker.Mode.ProofFunctions;
@@ -46,10 +51,10 @@ fn check_options(
             };
             continue;
         }
-        if index == argc {
+        if index == arguments.count {
             return Result.Err("expected a check option value");
         }
-        const value = try argument(index, &mut values).map_err(argument_message);
+        const value = try arguments.read(index, &mut values).map_err(argument_message);
         index = index + 1;
         if equals(flag, "--platform") {
             platform = try parse_check_target(flag, value, &mut *details);

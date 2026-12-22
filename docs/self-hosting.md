@@ -1126,13 +1126,18 @@ affected file and span, including syntax errors in closed files.
 `zeo-dev index package.toml` adds physical source paths and reports visible
 bindings using the resolver's ordinary visibility rules.
 
-The optional hosts under [tools/self-hosted](../tools/self-hosted/) require
-Python 3.12 or newer. They run the explicitly selected compiler. The formatter
-uses Zeo token spans and parsed blocks, retains comments and literal spellings,
-and verifies the token stream before writing. Package formatting validates
-the source root and rejects links before changing files. The CLI also
-exposes analysis, whitespace lint and resolver graph output. The stdio
-server takes versioned full or incremental document changes, uses UTF-16
+The compiled driver provides `fmt`, `fmt --check`, `lint`, `analyze` and
+`graph` without Python. The formatter uses Zeo token spans and parsed blocks,
+retains comments and literal spellings, and verifies the token stream before
+writing. Package formatting validates the source root and rejects links before
+changing files. Writing requires writable files with a single hard link.
+Default lint checks every build target and its applicable tests before reporting
+whitespace warnings. `--target` selects one target. Graph uses the same resolver
+index as editor services.
+
+The optional stdio server and verification harness under
+[tools/self-hosted](../tools/self-hosted/) require Python 3.12 or newer.
+The stdio server takes versioned full or incremental document changes, uses UTF-16
 positions with LF, CRLF and CR line endings, and checks open files against
 a temporary package snapshot. Edits invalidate pending results for affected
 requests and superseded diagnostics are discarded. Requests support cancellation.
@@ -1146,8 +1151,8 @@ retaining an earlier run. The stdio host accepts `--target` and
 `--package-cache` when the workspace needs explicit selections.
 
 ```sh
-python -B tools/self-hosted/zeo_tools.py --frontend ZEO_DEV fmt --check examples/verified-parity/package.toml
-python -B tools/self-hosted/zeo_tools.py --frontend ZEO_DEV lint examples/verified-parity/package.toml --mode law
+ZEO_DEV fmt --check examples/verified-parity/package.toml
+ZEO_DEV lint examples/verified-parity/package.toml --mode law
 python -B tools/self-hosted/lsp.py --frontend ZEO_DEV --mode law
 python -B tools/self-hosted/verify.py --frontend ZEO_DEV --out target/source-tools --examples
 ```
@@ -1172,11 +1177,20 @@ requiring target selection. A separate Windows x64 check formatted a disposable
 copy of all 83 compiler sources, verified that a second pass required no
 changes and ran the rebuilt compiler's locked package check on that copy.
 
-Protocol framing, workspace snapshots, filesystem writes and editor
+A separate Windows x64 comparison used the compiled Zeo commands and the
+pinned Rust compiler. All 158 inputs were stable after one formatting pass.
+The two formatters produced identical bytes for 34 inputs. Rust checking
+returned the same exit status for both formatted versions in all 68 semantic
+probes. In six lint comparisons, exit status, diagnostic codes, messages and
+byte ranges agreed. Two of the six JSON reports matched in full. By default,
+lint checks all build targets and their applicable tests. Use `--target` to
+select one target.
+
+Protocol framing, workspace snapshots and editor
 packaging stay outside the bootstrap build. The packaged VS Code server and
 the Rust CLI continue to have their existing release gates. Remaining
 source-tool parity includes the Rust formatter's wrapping and layout rules,
-multi-target lint selection, diagnostic JSON field parity, the checked call
+diagnostic JSON field parity, the checked call
 graph, editor configuration and watched files, selection of
 different targets per document, local and foreign navigation, hover,
 completion, rename and code actions. A malformed package can stop resolution

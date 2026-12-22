@@ -23,22 +23,39 @@ enum Origin<'a> {
     Span(source.Location<'a>),
 }
 
+derive(Eq) enum Severity { Error, Warning }
+
+impl Severity {
+    fn label(self: Self) -> Text<'static> {
+        return if self == Severity.Warning { "warning" } else { "error" };
+    }
+}
+
 pub struct Error<'a> {
+    private severity: Severity,
     private code: Text<'a>,
     private message: Text<'a>,
     private origin: Origin<'a>,
 }
 
 pub fn plain<'a>(message: Text<'a>) -> Error<'a> {
-    return Error { code: "E9000", message, origin: Origin.None() };
+    return Error { severity: Severity.Error, code: "E9000", message, origin: Origin.None() };
 }
 
 pub fn on_path<'a>(path: Text<'a>, message: Text<'a>) -> Error<'a> {
-    return Error { code: "E9000", message, origin: Origin.Path(path) };
+    return Error { severity: Severity.Error, code: "E9000", message, origin: Origin.Path(path) };
 }
 
 pub fn at_span<'a>(span: source.Span<'a>, code: Text<'a>, message: Text<'a>) -> Error<'a> {
-    return Error { code, message, origin: Origin.Span(source.location(span)) };
+    return Error { severity: Severity.Error, code, message, origin: Origin.Span(source.location(span)) };
+}
+
+pub fn warning<'a>(span: source.Span<'a>, code: Text<'a>, message: Text<'a>) -> Error<'a> {
+    return Error { severity: Severity.Warning, code, message, origin: Origin.Span(source.location(span)) };
+}
+
+pub fn tool_error<'a>(path: Text<'a>, message: Text<'a>) -> Error<'a> {
+    return Error { severity: Severity.Error, code: "ETOOL", message, origin: Origin.Path(path) };
 }
 
 pub enum RenderError { Buffer, Output }
@@ -74,7 +91,8 @@ fn human(heap: &HeapAllocator, error: Error) -> Result<void, RenderError> {
         Origin.Path(_) => {
         },
     }
-    try builder.append(&mut output, "error: ").map_err(allocation_error);
+    try builder.append(&mut output, error.severity.label()).map_err(allocation_error);
+    try builder.append(&mut output, ": ").map_err(allocation_error);
     try append_message(&mut output, error);
     try builder.append(&mut output, " [").map_err(allocation_error);
     try builder.append(&mut output, error.code).map_err(allocation_error);
@@ -111,7 +129,12 @@ fn structured(heap: &HeapAllocator, error: Error) -> Result<void, RenderError> {
     ).map_err(allocation_error);
     defer core.mem.release(move buffer);
     var writer = json.buffer(core.mem.slice_mut(&mut buffer));
-    try write_error(&mut writer, error, value).map_err(json_error);
+    try writer.begin_object().map_err(json_error);
+    try writer.write_key("diagnostics").map_err(json_error);
+    try writer.begin_array().map_err(json_error);
+    try write_record(&mut writer, error, value).map_err(json_error);
+    try writer.end().map_err(json_error);
+    try writer.end().map_err(json_error);
     const output = try writer.finish().map_err(json_error);
     return console.eprintln(output).map_err(output_error);
 }
@@ -124,15 +147,39 @@ fn primary_path_len(error: Error) -> usize {
     };
 }
 
-fn write_error(writer: &mut json.Writer, error: Error, message: Text) -> Result<void, json.Error> {
-    try writer.begin_object();
-    try writer.write_key("diagnostics");
-    try writer.begin_array();
+pub fn append_report(
+    heap: &HeapAllocator,
+    error: Error,
+    format: Format,
+    batch: &mut builder.StringBuilder,
+    index: usize,
+) -> Result<void, RenderError> {
+    match format {
+        Format.Human => return human(heap, error),
+        Format.Json => {},
+    }
+    var message = try builder.heap(heap, INITIAL_TEXT_CAPACITY).map_err(allocation_error);
+    defer builder.release(move message);
+    try append_message(&mut message, error);
+    const value = try builder.view(&message).map_err(text_error);
+    var storage = try core.mem.allocate_heap(
+        heap,
+        JSON_FIXED_CAPACITY + JSON_ESCAPE_EXPANSION * (core.mem.len(core.text.bytes(value)) + primary_path_len(error)),
+        0,
+    ).map_err(allocation_error);
+    defer core.mem.release(move storage);
+    var writer = json.buffer(core.mem.slice_mut(&mut storage));
+    try write_record(&mut writer, error, value).map_err(json_error);
+    try builder.append(batch, if index == 0 { "{\"diagnostics\":[" } else { "," }).map_err(allocation_error);
+    return builder.append(batch, try writer.finish().map_err(json_error)).map_err(allocation_error);
+}
+
+fn write_record(writer: &mut json.Writer, error: Error, message: Text) -> Result<void, json.Error> {
     try writer.begin_object();
     try writer.write_key("code");
     try writer.write_string(error.code);
     try writer.write_key("severity");
-    try writer.write_string("error");
+    try writer.write_string(error.severity.label());
     try writer.write_key("message");
     try writer.write_string(message);
     try writer.write_key("primary");
@@ -144,8 +191,6 @@ fn write_error(writer: &mut json.Writer, error: Error, message: Text) -> Result<
     try empty_array_field(writer, "related");
     try empty_array_field(writer, "notes");
     try empty_array_field(writer, "suggestions");
-    try writer.end();
-    try writer.end();
     return writer.end();
 }
 
@@ -233,6 +278,7 @@ pub fn check_report(
         Format.Human => return human(
             heap,
             Error {
+                severity: Severity.Error,
                 code: error.code,
                 message: error.message,
                 origin: Origin.Span(error.location),

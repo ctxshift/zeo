@@ -1,6 +1,7 @@
 use core;
 use core.string_builder as strings;
 use core.vector as vectors;
+use source;
 use std.file;
 
 struct PayloadFile {
@@ -21,14 +22,8 @@ pub fn native_text_digest(text: Text) -> [u8; 64] {
     return digest.finish();
 }
 
-extern C fn zdev_payload_is_regular_entry(path: RawPointer, length: usize) -> u32;
-
 fn regular_payload_entry(path: Text) -> bool {
-    const bytes = core.text.bytes(path);
-    // SAFETY: The adapter inspects only this live slice during the call.
-    unsafe {
-        return zdev_payload_is_regular_entry(core.mem.raw_slice(bytes), core.mem.len(bytes)) == 1;
-    }
+    return source.is_regular_entry(path);
 }
 
 fn verify_payload(

@@ -2,6 +2,17 @@ use core;
 use core.text as utf8;
 use std.file;
 
+extern C fn zdev_payload_is_regular_entry(path: RawPointer, length: usize) -> u32;
+
+// Inspect the final entry itself so links and Windows reparse points are rejected.
+pub fn is_regular_entry(path: Text) -> bool {
+    const bytes = core.text.bytes(path);
+    // SAFETY: The adapter inspects only this live slice during the call.
+    unsafe {
+        return zdev_payload_is_regular_entry(core.mem.raw_slice(bytes), core.mem.len(bytes)) == 1;
+    }
+}
+
 pub struct SourceId<'a>(private Text<'a>);
 
 impl SourceId {

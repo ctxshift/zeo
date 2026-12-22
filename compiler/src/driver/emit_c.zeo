@@ -5,12 +5,12 @@ use diagnostic;
 
 fn emit_c(
     heap: &HeapAllocator,
-    argc: usize,
+    arguments: Arguments,
     path: Text,
     format: diagnostic.Format,
     scratch: &mut Buffer,
 ) -> Exit {
-    if argc < 4 {
+    if arguments.count < 4 {
         return error(heap, "emit-c requires an existing output directory", format);
     }
     var directory_data = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
@@ -18,14 +18,14 @@ fn emit_c(
         Result.Err(_) => return error(heap, "could not allocate output path buffer", format),
     };
     defer core.mem.release(move directory_data);
-    const directory = match argument(3, &mut directory_data) {
+    const directory = match arguments.read(3, &mut directory_data) {
         Result.Ok(value) => value,
         Result.Err(problem) => return error(heap, argument_message(problem), format),
     };
     var output = checker.COutput { directory, checks: true, locations: true, fast_float: false, tests: false, test_filter: "", list_tests: false };
     var first: usize = 4;
-    while first < argc {
-        const flag = match argument(first, scratch) {
+    while first < arguments.count {
+        const flag = match arguments.read(first, scratch) {
             Result.Ok(value) => value,
             Result.Err(problem) => return error(heap, argument_message(problem), format),
         };
@@ -35,10 +35,10 @@ fn emit_c(
         if !checks && !profile && !float_mode {
             break;
         }
-        if first + 1 == argc {
+        if first + 1 == arguments.count {
             return error(heap, "expected a C emission option value", format);
         }
-        const value = match argument(first + 1, scratch) {
+        const value = match arguments.read(first + 1, scratch) {
             Result.Ok(value) => value,
             Result.Err(problem) => return error(heap, argument_message(problem), format),
         };
@@ -61,9 +61,9 @@ fn emit_c(
         first += 2;
     }
     if equals(path, "package.toml") || bytes.ends_with(core.text.bytes(path), b"/package.toml") || bytes.ends_with(core.text.bytes(path), b"\\package.toml") {
-        return package_command(heap, argc, format, PackageCommand.Checked, first, Option.Some(output));
+        return package_command(heap, arguments, format, PackageCommand.Checked, first, Option.Some(output));
     }
-    if first != argc || !bytes.ends_with(core.text.bytes(path), b".zeo") {
+    if first != arguments.count || !bytes.ends_with(core.text.bytes(path), b".zeo") {
         return error(heap, "expected a loose .zeo source with C emission options", format);
     }
     return match emit_loose(heap, path, format, scratch, output) {

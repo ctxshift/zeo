@@ -1,0 +1,352 @@
+use checker;
+use core;
+use core.buffer as buffers;
+use core.bytes;
+use core.string_builder as strings;
+use core.vector as vectors;
+use diagnostic;
+use lexer;
+use resolver;
+use source;
+
+derive(Eq) enum WarningPolicy { Report, Deny }
+
+fn is_argument_at(position: Option<usize>, index: usize) -> bool {
+    return match position {
+        Option.Some(value) => value == index,
+        Option.None => false,
+    };
+}
+
+fn source_tool_command(heap: &HeapAllocator, arguments: Arguments, format: diagnostic.Format, command: PackageCommand) -> Exit {
+    var scratch = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate source tool arguments", format),
+    };
+    defer core.mem.release(move scratch);
+    var path_index: Option<usize> = Option.None();
+    var package_option = false;
+    var deny = WarningPolicy.Report;
+    var index: usize = 2;
+    while index < arguments.count {
+        const arg = match arguments.read(index, &mut scratch) {
+            Result.Ok(value) => value,
+            Result.Err(problem) => return error(heap, argument_message(problem), format),
+        };
+        if package_value_option(arg) {
+            package_option = true;
+            index += 2;
+            continue;
+        }
+        if command == PackageCommand.Analyze && checker_value_option(arg) {
+            index += 2;
+            continue;
+        }
+        if equals(arg, "--locked") {
+            package_option = true;
+        } else if command == PackageCommand.Lint && equals(arg, "--deny-warnings") {
+            deny = WarningPolicy.Deny;
+        } else if bytes.starts_with(core.text.bytes(arg), b"-") {
+            return error(heap, "unknown source tool option", format);
+        } else {
+            match path_index {
+                Option.Some(_) => return error(heap, "expected a single source path", format),
+                Option.None => path_index = Option.Some(index),
+            }
+        }
+        index += 1;
+    }
+    const path = match optional_argument(arguments, path_index, &mut scratch) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => return error(heap, argument_message(problem), format),
+    };
+    if equals(path, "") || bytes.ends_with(core.text.bytes(path), b".toml") {
+        return package_command_at(heap, arguments, format, command, 2, path_index, Option.None());
+    }
+    if package_option || command == PackageCommand.Index {
+        return error(heap, "package options and graph require a package manifest", format);
+    }
+    if !bytes.ends_with(core.text.bytes(path), b".zeo") {
+        return error(heap, "expected a .zeo source or package manifest", format);
+    }
+    const buffer = match source.load(path, heap) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => return source_tool_error(heap, path, source_error(problem), format),
+    };
+    defer source.release(move buffer);
+    const input = match source.view(&buffer, source.SourceId.new(path)) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => return source_tool_error(heap, path, source_error(problem), format),
+    };
+    var checker_args = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate checker arguments", format),
+    };
+    defer core.mem.release(move checker_args);
+    if command == PackageCommand.Analyze {
+        return check_source(heap, input, format, checker.Mode.Analyze, arguments, path_index, &mut checker_args, Option.None());
+    }
+    const empty = no_options(format);
+    const checked = check_source(heap, input, format, checker.Mode.Check, empty, Option.None(), &mut checker_args, Option.None());
+    if checked.status() != 0 {
+        return checked;
+    }
+    return match lint_input(input, heap, format, deny) {
+        Result.Ok(status) => status,
+        Result.Err(_) => error(heap, "could not render lint warnings", format),
+    };
+}
+
+fn source_tool_error(heap: &HeapAllocator, path: Text, message: Text, format: diagnostic.Format) -> Exit {
+    diagnostic.report(heap, diagnostic.tool_error(path, message), format);
+    return Exit.Failure;
+}
+
+struct LintFile {
+    path: lexer.Span,
+    text: lexer.Span,
+}
+
+resource struct LintFiles {
+    bytes: buffers.ByteBuffer,
+    files: vectors.Vec<LintFile>,
+}
+
+fn new_lint_files(heap: &HeapAllocator) -> Result<LintFiles, diagnostic.RenderError> {
+    const bytes = try buffers.heap(heap, 0).map_err(lint_allocation);
+    errdefer buffers.release(move bytes);
+    const files = try vectors.heap::<LintFile>(heap, 0).map_err(lint_allocation);
+    return Result.Ok(LintFiles { bytes: move bytes, files: move files });
+}
+
+fn release_lint_files(files: LintFiles) -> void {
+    buffers.release(move files.bytes);
+    vectors.release::<LintFile>(move files.files);
+}
+
+fn lint_build_targets(heap: &HeapAllocator, format: diagnostic.Format, request: resolver.Request, deny: WarningPolicy) -> Exit {
+    var files = match new_lint_files(heap) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate lint storage", format),
+    };
+    defer release_lint_files(move files);
+    const checked = if equals(request.target, "") {
+        lint_manifest_targets(heap, format, request, &mut files)
+    } else {
+        lint_build_target(heap, format, request, &mut files)
+    };
+    if checked.status() != 0 {
+        return checked;
+    }
+    return render_lint_files(heap, &files, format, deny);
+}
+
+fn lint_manifest_targets(heap: &HeapAllocator, format: diagnostic.Format, request: resolver.Request, files: &mut LintFiles) -> Exit {
+    const buffer = match source.load(request.manifest, heap) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => return source_tool_error(heap, request.manifest, source_error(problem), format),
+    };
+    defer source.release(move buffer);
+    const input = match source.view(&buffer, source.SourceId.new(request.manifest)) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => return source_tool_error(heap, request.manifest, source_error(problem), format),
+    };
+    var targets = match vectors.heap::<lexer.Span>(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate manifest targets", format),
+    };
+    defer vectors.release::<lexer.Span>(move targets);
+    match resolver.manifest_build_targets(input.text(), heap, &mut targets) {
+        Result.Ok => {},
+        Result.Err(problem) => return resolution_error(heap, problem, format),
+    }
+    const count = vectors.len::<lexer.Span>(&targets);
+    if count == 0 {
+        return resolution_error(heap, resolver.Error.Target, format);
+    }
+    for index in 0..count {
+        const span = *vectors.get::<lexer.Span>(&targets, index);
+        const target = match core.text.validate(span.bytes(core.text.bytes(input.text()))) {
+            Result.Ok(value) => value,
+            Result.Err(_) => return resolution_error(heap, resolver.Error.Manifest, format),
+        };
+        const checked = lint_build_target(heap, format, resolver.Request {
+            manifest: request.manifest, target, cache: request.cache, mode: request.mode, lock: request.lock,
+        }, &mut *files);
+        if checked.status() != 0 {
+            return checked;
+        }
+    }
+    return Exit.Success;
+}
+
+fn lint_build_target(heap: &HeapAllocator, format: diagnostic.Format, request: resolver.Request, files: &mut LintFiles) -> Exit {
+    const production = match resolver.analyze_program(resolver.Request {
+        manifest: request.manifest, target: request.target, cache: request.cache, mode: resolver.Mode.CheckProduction, lock: request.lock,
+    }, format, heap) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => return resolution_error(heap, problem, format),
+    };
+    defer resolver.release_program(move production);
+    const checked = check_package_graph(&production, heap, format);
+    if checked.status() != 0 {
+        return checked;
+    }
+    if !equals(production.test_check_target(0), "") {
+        const tests = match resolver.analyze_program(resolver.Request {
+            manifest: request.manifest, target: request.target, cache: request.cache, mode: resolver.Mode.Check, lock: request.lock,
+        }, format, heap) {
+            Result.Ok(value) => move value,
+            Result.Err(problem) => return resolution_error(heap, problem, format),
+        };
+        defer resolver.release_program(move tests);
+        const tested = check_package_graph(&tests, heap, format);
+        if tested.status() != 0 {
+            return tested;
+        }
+    }
+    return match collect_lint_files(&production, files) {
+        Result.Ok => Exit.Success,
+        Result.Err(_) => error(heap, "could not collect lint sources", format),
+    };
+}
+
+fn lint_package(program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format, deny: WarningPolicy) -> Exit {
+    var files = match new_lint_files(heap) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate lint storage", format),
+    };
+    defer release_lint_files(move files);
+    return match collect_lint_files(program, &mut files) {
+        Result.Ok => render_lint_files(heap, &files, format, deny),
+        Result.Err(_) => error(heap, "could not collect lint sources", format),
+    };
+}
+
+fn render_lint_files(heap: &HeapAllocator, files: &LintFiles, format: diagnostic.Format, deny: WarningPolicy) -> Exit {
+    return match lint_package_sources(files, heap, format, deny) {
+        Result.Ok(status) => status,
+        Result.Err(_) => error(heap, "could not render lint warnings", format),
+    };
+}
+
+fn collect_lint_files(program: &resolver.Program, files: &mut LintFiles) -> Result<void, diagnostic.RenderError> {
+    for index in 0..program.source_count() {
+        const file = program.source_file(index);
+        match file.physical_path {
+            Option.Some(path) => try insert_lint_source(&mut *files, path, file.text),
+            Option.None => {},
+        }
+    }
+    return Result.Ok();
+}
+
+fn lint_package_sources(files: &LintFiles, heap: &HeapAllocator, format: diagnostic.Format, deny: WarningPolicy) -> Result<Exit, diagnostic.RenderError> {
+    var batch = try strings.heap(heap, 0).map_err(lint_allocation);
+    defer strings.release(move batch);
+    var count: usize = 0;
+    for index in 0..vectors.len::<LintFile>(&(*files).files) {
+        const file = *vectors.get::<LintFile>(&(*files).files, index);
+        const path = try lint_text(&(*files).bytes, file.path);
+        const text = try lint_text(&(*files).bytes, file.text);
+        const input = source.from_text(source.SourceId.new(path), text);
+        count += try lint_warnings(input, heap, format, &mut batch, count);
+    }
+    return finish_lint(format, &mut batch, count, deny);
+}
+
+fn lint_text<'a>(pool: &'a buffers.ByteBuffer, span: lexer.Span) -> Result<Text<'a>, diagnostic.RenderError> {
+    return core.text.validate(span.bytes(buffers.view(pool))).map_err(lint_text_error);
+}
+
+fn insert_lint_source(pool: &mut LintFiles, path: Text, text: Text) -> Result<void, diagnostic.RenderError> {
+    var index = vectors.len::<LintFile>(&(*pool).files);
+    while index > 0 {
+        const prior = *vectors.get::<LintFile>(&(*pool).files, index - 1);
+        const order = core.text.compare(path, try lint_text(&(*pool).bytes, prior.path));
+        if order == 0 {
+            return Result.Ok();
+        }
+        if order > 0 {
+            break;
+        }
+        index -= 1;
+    }
+    const path_slot = try add_lint_text(&mut (*pool).bytes, path);
+    const text_slot = try add_lint_text(&mut (*pool).bytes, text);
+    const file = LintFile { path: path_slot, text: text_slot };
+    try vectors.push::<LintFile>(&mut (*pool).files, file).map_err(lint_source_storage);
+    var tail = vectors.len::<LintFile>(&(*pool).files) - 1;
+    while tail > index {
+        const prior = *vectors.get::<LintFile>(&(*pool).files, tail - 1);
+        *vectors.get_mut::<LintFile>(&mut (*pool).files, tail) = prior;
+        tail -= 1;
+    }
+    *vectors.get_mut::<LintFile>(&mut (*pool).files, index) = file;
+    return Result.Ok();
+}
+
+fn add_lint_text(pool: &mut buffers.ByteBuffer, text: Text) -> Result<lexer.Span, diagnostic.RenderError> {
+    const start = buffers.len(&*pool);
+    try buffers.append(&mut *pool, core.text.bytes(text)).map_err(lint_allocation);
+    return Result.Ok(lexer.Span { start, end: buffers.len(&*pool) });
+}
+
+fn lint_input(input: source.View, heap: &HeapAllocator, format: diagnostic.Format, deny: WarningPolicy) -> Result<Exit, diagnostic.RenderError> {
+    var batch = try strings.heap(heap, 0).map_err(lint_allocation);
+    defer strings.release(move batch);
+    const count = try lint_warnings(input, heap, format, &mut batch, 0);
+    return finish_lint(format, &mut batch, count, deny);
+}
+
+fn finish_lint(format: diagnostic.Format, batch: &mut strings.StringBuilder, count: usize, deny: WarningPolicy) -> Result<Exit, diagnostic.RenderError> {
+    if count != 0 {
+        try diagnostic.finish_check_report(format, batch);
+        if deny == WarningPolicy.Deny {
+            return Result.Ok(Exit.Failure);
+        }
+    }
+    return Result.Ok(Exit.Success);
+}
+
+fn lint_warnings(input: source.View, heap: &HeapAllocator, format: diagnostic.Format, batch: &mut strings.StringBuilder, first: usize) -> Result<usize, diagnostic.RenderError> {
+    const data = core.text.bytes(input.text());
+    const size = core.mem.len(data);
+    var base: usize = 0;
+    var index = first;
+    while base < size {
+        var end = base;
+        while end < size && data[end] != b'\n' {
+            end += 1;
+        }
+        var content = end;
+        while content > base && data[content - 1] == b'\r' {
+            content -= 1;
+        }
+        var trim = content;
+        while trim > base && (data[trim - 1] == b' ' || data[trim - 1] == b'\t') {
+            trim -= 1;
+        }
+        if trim != content {
+            const span = try source.span(input, trim, content).map_err(lint_span_error);
+            try diagnostic.append_report(heap, diagnostic.warning(span, "W0001", "trailing whitespace"), format, &mut *batch, index);
+            index += 1;
+        }
+        var indent = base;
+        while indent < content && data[indent] == b' ' {
+            indent += 1;
+        }
+        if indent < content && data[indent] == b'\t' {
+            const span = try source.span(input, indent, indent + 1).map_err(lint_span_error);
+            try diagnostic.append_report(heap, diagnostic.warning(span, "W0002", "tab in indentation; use spaces"), format, &mut *batch, index);
+            index += 1;
+        }
+        base = if end < size { end + 1 } else { end };
+    }
+    return Result.Ok(index - first);
+}
+
+fn lint_allocation(_: AllocError) -> diagnostic.RenderError { return diagnostic.RenderError.Buffer; }
+fn lint_source_storage(_: LintFile) -> diagnostic.RenderError { return diagnostic.RenderError.Buffer; }
+fn lint_text_error(_: TextError) -> diagnostic.RenderError { return diagnostic.RenderError.Buffer; }
+fn lint_span_error(_: source.SpanError) -> diagnostic.RenderError { return diagnostic.RenderError.Buffer; }

@@ -14,6 +14,7 @@ derive(Eq) enum PackageCommand {
     Index,
     Check,
     Analyze,
+    Lint,
     Inventory,
     Checked,
     Proof,
@@ -21,15 +22,27 @@ derive(Eq) enum PackageCommand {
 
 fn package_command(
     heap: &HeapAllocator,
-    argc: usize,
+    arguments: Arguments,
     format: diagnostic.Format,
     command: PackageCommand,
     first_option: usize,
     output: Option<checker.COutput>,
 ) -> Exit {
-    if argc < 3 {
+    if arguments.count < 3 {
         return error(heap, "expected a package manifest", format);
     }
+    return package_command_at(heap, arguments, format, command, first_option, Option.Some(2), output);
+}
+
+fn package_command_at(
+    heap: &HeapAllocator,
+    arguments: Arguments,
+    format: diagnostic.Format,
+    command: PackageCommand,
+    first_option: usize,
+    path_index: Option<usize>,
+    output: Option<checker.COutput>,
+) -> Exit {
     var manifest_data = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
         Result.Ok(buffer) => move buffer,
         Result.Err(_) => return error(heap, "could not allocate manifest argument", format),
@@ -50,10 +63,12 @@ fn package_command(
         Result.Err(_) => return error(heap, "could not allocate resolver arguments", format),
     };
     defer core.mem.release(move scratch);
-    const manifest = match argument(2, &mut manifest_data) {
+    const path = match optional_argument(arguments, path_index, &mut manifest_data) {
         Result.Ok(value) => value,
         Result.Err(problem) => return error(heap, argument_message(problem), format),
     };
+    const manifest = if equals(path, "") { "package.toml" } else { path };
+    var deny = WarningPolicy.Report;
     var target_index: Option<usize> = Option.None();
     var cache_index: Option<usize> = Option.None();
     var mode = resolver.Mode.Build;
@@ -61,11 +76,20 @@ fn package_command(
     var mode_seen = false;
     var partial = false;
     var index = first_option;
-    while index < argc {
-        const flag = match argument(index, &mut scratch) {
+    while index < arguments.count {
+        if is_argument_at(path_index, index) {
+            index += 1;
+            continue;
+        }
+        const flag = match arguments.read(index, &mut scratch) {
             Result.Ok(value) => value,
             Result.Err(problem) => return error(heap, argument_message(problem), format),
         };
+        if command == PackageCommand.Lint && equals(flag, "--deny-warnings") {
+            deny = WarningPolicy.Deny;
+            index += 1;
+            continue;
+        }
         if equals(flag, "--locked") {
             if lock == resolver.LockPolicy.Required {
                 return error(heap, "duplicate resolver lock flag", format);
@@ -79,7 +103,7 @@ fn package_command(
             index += 1;
             continue;
         }
-        if index + 1 == argc {
+        if index + 1 == arguments.count {
             return error(heap, "missing resolver option value", format);
         }
         const option = if equals(flag, "--target") {
@@ -113,7 +137,7 @@ fn package_command(
                     return error(heap, "duplicate resolver mode", format);
                 }
                 mode_seen = true;
-                const value = match argument(index + 1, &mut scratch) {
+                const value = match arguments.read(index + 1, &mut scratch) {
                     Result.Ok(text) => text,
                     Result.Err(problem) => return error(heap, argument_message(problem), format),
                 };
@@ -130,14 +154,17 @@ fn package_command(
         }
         index = index + 2;
     }
-    const target = match optional_argument(target_index, &mut target_data) {
+    const target = match optional_argument(arguments, target_index, &mut target_data) {
         Result.Ok(value) => value,
         Result.Err(problem) => return error(heap, argument_message(problem), format),
     };
-    const cache = match optional_argument(cache_index, &mut cache_data) {
+    const cache = match optional_argument(arguments, cache_index, &mut cache_data) {
         Result.Ok(value) => value,
         Result.Err(problem) => return error(heap, argument_message(problem), format),
     };
+    if command == PackageCommand.Lint && mode == resolver.Mode.Build {
+        return lint_build_targets(heap, format, resolver.Request { manifest, target, cache, mode, lock }, deny);
+    }
     if command == PackageCommand.Check && mode == resolver.Mode.Build {
         return check_package_targets(heap, format, resolver.Request { manifest, target, cache, mode: resolver.Mode.CheckProduction, lock });
     }
@@ -152,7 +179,7 @@ fn package_command(
         if command == PackageCommand.Inventory && !partial {
             return error(heap, "package type inventories require --partial", format);
         }
-        const resolved = if command == PackageCommand.Analyze || command == PackageCommand.Proof {
+        const resolved = if command == PackageCommand.Analyze || command == PackageCommand.Proof || command == PackageCommand.Lint {
             resolver.analyze_program(request, format, heap)
         } else {
             resolver.resolve_program(request, heap)
@@ -168,16 +195,18 @@ fn package_command(
             checker.Mode.Checked
         } else if command == PackageCommand.Proof {
             checker.Mode.Proof
-        } else if command == PackageCommand.Analyze {
+        } else if command == PackageCommand.Analyze || command == PackageCommand.Lint {
             checker.Mode.Analyze
         } else {
             checker.Mode.Check
         };
         return match checker.check_program(&program, heap, format, checking, output) {
-            Result.Ok(accepted) => if accepted {
-                Exit.Success
-            } else {
+            Result.Ok(accepted) => if !accepted {
                 Exit.Failure
+            } else if command == PackageCommand.Lint {
+                lint_package(&program, heap, format, deny)
+            } else {
+                Exit.Success
             },
             Result.Err(problem) => error(heap, problem.kind.message(), format),
         };
@@ -233,11 +262,12 @@ fn resolution_error(heap: &HeapAllocator, problem: resolver.Error, format: diagn
 }
 
 fn optional_argument<'a>(
+    arguments: Arguments,
     index: Option<usize>,
     buffer: &'a mut Buffer,
 ) -> Result<Text<'a>, ArgumentError> {
     return match index {
-        Option.Some(value) => argument(value, buffer),
+        Option.Some(value) => arguments.read(value, buffer),
         Option.None => Result.Ok(""),
     };
 }

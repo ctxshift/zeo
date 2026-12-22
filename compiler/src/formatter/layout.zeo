@@ -1,0 +1,304 @@
+use core;
+use core.ascii;
+use core.bytes;
+use core.string_builder as strings;
+use core.vector as vectors;
+use lexer;
+use parser;
+
+pub enum Error { Storage, Tokens }
+
+const INDENT: Text = "    ";
+
+derive(Eq) enum Delimiter { Brace, Parenthesis, Bracket, None }
+
+struct LayoutToken {
+    token: lexer.Token,
+    delimiter: Delimiter,
+    opens: bool,
+    closes: bool,
+}
+
+pub fn write(input: Text, tree: &parser.Tree, heap: &HeapAllocator, output: &mut strings.StringBuilder) -> Result<void, Error> {
+    var tokens = try vectors.heap::<LayoutToken>(heap, 0).map_err(storage);
+    defer vectors.release::<LayoutToken>(move tokens);
+    var stack = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    defer vectors.release::<usize>(move stack);
+    const data = core.text.bytes(input);
+    const size = core.mem.len(data);
+    var blocks = try core.mem.allocate_heap(heap, size, 0).map_err(storage);
+    defer core.mem.release(move blocks);
+    var operators = try core.mem.allocate_heap(heap, size, 0).map_err(storage);
+    defer core.mem.release(move operators);
+    var boundaries = try core.mem.allocate_heap(heap, size, 0).map_err(storage);
+    defer core.mem.release(move boundaries);
+    mark_syntax(tree, &mut blocks, &mut operators, &mut boundaries);
+    try collect(input, core.mem.slice(&blocks), &mut tokens, &mut stack);
+    const count = vectors.len::<LayoutToken>(&tokens);
+    const newline = if contains(data, b"\r\n") { "\r\n" } else { "\n" };
+    if count == 0 {
+        if whitespace(data) {
+            return strings.append(output, input).map_err(storage);
+        }
+        return append_trailing_comment(output, data, newline);
+    }
+    const first = *vectors.get::<LayoutToken>(&tokens, 0);
+    try append_range(output, data, 0, first.token.span.start);
+    try append_range(output, data, first.token.span.start, first.token.span.end);
+    var depth: usize = if first.opens { 1 } else { 0 };
+    if first.delimiter != Delimiter.None {
+        try vectors.push::<usize>(&mut stack, 0).map_err(stack_storage);
+    }
+    for index in 1..count {
+        const before = *vectors.get::<LayoutToken>(&tokens, index - 1);
+        const current = *vectors.get::<LayoutToken>(&tokens, index);
+        const spelling = current.token.span.bytes(data);
+        const previous = before.token.span.bytes(data);
+        if is_close(spelling) {
+            _ = vectors.pop::<usize>(&mut stack);
+        }
+        if current.closes {
+            depth -= 1;
+        }
+        const gap = core.mem.subslice(data, before.token.span.end, current.token.span.start - before.token.span.end);
+        const continuation = continuation_at(&tokens, &stack, core.mem.slice(&blocks));
+        if !whitespace(gap) {
+            try append_bytes(output, gap);
+        } else if !(bytes.equal(previous, b"{") && bytes.equal(spelling, b"}")) {
+            const declaration = core.mem.slice(&boundaries)[current.token.span.start] != 0;
+            const after_statement = bytes.equal(previous, b";") && continuation != Continuation.Inline && continuation != Continuation.List;
+            const after_item = bytes.equal(previous, b",") && (continuation == Continuation.List || continuation == Continuation.Block);
+            const after_block = before.closes && bytes.equal(previous, b"}") && !joins_block(spelling);
+            if declaration || before.opens || current.closes || after_statement || after_item || after_block {
+                try strings.append(output, newline).map_err(storage);
+                if has_blank_line(gap) {
+                    try strings.append(output, newline).map_err(storage);
+                }
+                for _ in 0..depth {
+                    try strings.append(output, INDENT).map_err(storage);
+                }
+            } else if inline_space(previous, spelling, core.mem.len(gap), core.mem.slice(&operators), before.token.span.start, current.token.span.start) {
+                try strings.append(output, " ").map_err(storage);
+            }
+        }
+        try append_bytes(output, spelling);
+        if is_open(spelling) {
+            try vectors.push::<usize>(&mut stack, index).map_err(stack_storage);
+        }
+        if current.opens {
+            depth += 1;
+        }
+    }
+    const last = *vectors.get::<LayoutToken>(&tokens, count - 1);
+    const suffix = core.mem.subslice(data, last.token.span.end, size - last.token.span.end);
+    if !whitespace(suffix) {
+        return append_trailing_comment(output, suffix, newline);
+    }
+    return strings.append(output, newline).map_err(storage);
+}
+
+fn append_trailing_comment(output: &mut strings.StringBuilder, suffix: Slice, newline: Text) -> Result<void, Error> {
+    if bytes.ends_with(suffix, b"\n") {
+        return append_bytes(output, suffix);
+    }
+    var end = core.mem.len(suffix);
+    while end > 0 && suffix[end - 1] == b'\r' {
+        end -= 1;
+    }
+    try append_range(output, suffix, 0, end);
+    return strings.append(output, newline).map_err(storage);
+}
+
+fn mark_syntax(tree: &parser.Tree, blocks: &mut Buffer, operators: &mut Buffer, boundaries: &mut Buffer) -> void {
+    const count = tree.len();
+    if count == 0 {
+        return;
+    }
+    const block_flags = core.mem.slice_mut(blocks);
+    const operator_flags = core.mem.slice_mut(operators);
+    const boundary_flags = core.mem.slice_mut(boundaries);
+    const size = core.mem.len(block_flags);
+    for index in 0..count {
+        const node = tree.node(index);
+        if node.span.start >= size {
+            continue;
+        }
+        if node.kind == parser.Kind.Block {
+            block_flags[node.span.start] = 1;
+        }
+        if node.kind == parser.Kind.Operator {
+            operator_flags[node.span.start] = 1;
+        }
+    }
+    const file = tree.node(count - 1);
+    var next = count - 1;
+    while next > file.first {
+        const child = tree.node(next - 1);
+        if child.span.start < size {
+            boundary_flags[child.span.start] = 1;
+        }
+        next = child.first;
+    }
+}
+
+fn collect(input: Text, blocks: Slice, tokens: &mut vectors.Vec<LayoutToken>, stack: &mut vectors.Vec<usize>) -> Result<void, Error> {
+    var scanner = lexer.Scanner.new(input);
+    const data = core.text.bytes(input);
+    while true {
+        const token = match scanner.next() {
+            lexer.Item.Token(token) => token,
+            lexer.Item.Error(_) => return Result.Err(Error.Tokens),
+        };
+        if token.kind == lexer.Kind.Eof {
+            break;
+        }
+        const spelling = token.span.bytes(data);
+        const bracket = delimiter(spelling);
+        const index = vectors.len::<LayoutToken>(&*tokens);
+        var closes = false;
+        if is_close(spelling) {
+            const anchor = match vectors.pop::<usize>(&mut *stack) {
+                Option.Some(anchor) => anchor,
+                Option.None => return Result.Err(Error.Tokens),
+            };
+            const open = *vectors.get::<LayoutToken>(&*tokens, anchor);
+            if open.delimiter != bracket {
+                return Result.Err(Error.Tokens);
+            }
+            const following = *vectors.get::<LayoutToken>(&*tokens, if anchor + 1 < index { anchor + 1 } else { anchor });
+            const first_end = if anchor + 1 < index { following.token.span.start } else { token.span.start };
+            const gap = core.mem.subslice(data, open.token.span.end, first_end - open.token.span.end);
+            closes = blocks[open.token.span.start] != 0 ||
+                ((anchor + 1 < index || !whitespace(gap)) && contains(gap, b"\n"));
+            (*vectors.get_mut::<LayoutToken>(&mut *tokens, anchor)).opens = closes;
+        } else if is_open(spelling) {
+            try vectors.push::<usize>(&mut *stack, index).map_err(stack_storage);
+        }
+        try vectors.push::<LayoutToken>(&mut *tokens, LayoutToken { token, delimiter: bracket, opens: false, closes }).map_err(token_storage);
+    }
+    if vectors.len::<usize>(&*stack) != 0 {
+        return Result.Err(Error.Tokens);
+    }
+    return Result.Ok();
+}
+
+derive(Eq) enum Continuation { File, Block, List, Inline }
+
+fn continuation_at(tokens: &vectors.Vec<LayoutToken>, stack: &vectors.Vec<usize>, blocks: Slice) -> Continuation {
+    const count = vectors.len::<usize>(stack);
+    if count == 0 {
+        return Continuation.File;
+    }
+    const open = *vectors.get::<LayoutToken>(tokens, *vectors.get::<usize>(stack, count - 1));
+    if blocks[open.token.span.start] != 0 {
+        return Continuation.Block;
+    }
+    return if open.opens { Continuation.List } else { Continuation.Inline };
+}
+
+fn delimiter(spelling: Slice) -> Delimiter {
+    if bytes.equal(spelling, b"{") || bytes.equal(spelling, b"}") {
+        return Delimiter.Brace;
+    }
+    if bytes.equal(spelling, b"(") || bytes.equal(spelling, b")") {
+        return Delimiter.Parenthesis;
+    }
+    if bytes.equal(spelling, b"[") || bytes.equal(spelling, b"]") {
+        return Delimiter.Bracket;
+    }
+    return Delimiter.None;
+}
+
+fn is_open(spelling: Slice) -> bool {
+    return bytes.equal(spelling, b"{") || bytes.equal(spelling, b"(") || bytes.equal(spelling, b"[");
+}
+
+fn is_close(spelling: Slice) -> bool {
+    return bytes.equal(spelling, b"}") || bytes.equal(spelling, b")") || bytes.equal(spelling, b"]");
+}
+
+fn joins_block(spelling: Slice) -> bool {
+    return bytes.equal(spelling, b"else") || bytes.equal(spelling, b",") || bytes.equal(spelling, b";") || bytes.equal(spelling, b")") || bytes.equal(spelling, b"]") || bytes.equal(spelling, b".");
+}
+
+fn inline_space(before: Slice, current: Slice, gap: usize, operators: Slice, before_start: usize, start: usize) -> bool {
+    if bytes.equal(current, b";") || bytes.equal(current, b",") || bytes.equal(current, b")") || bytes.equal(current, b"]") || bytes.equal(current, b".") || bytes.equal(current, b":") {
+        return false;
+    }
+    if bytes.equal(before, b"(") || bytes.equal(before, b"[") || bytes.equal(before, b".") {
+        return false;
+    }
+    if bytes.equal(current, b"(") {
+        return bytes.equal(before, b"if") || bytes.equal(before, b"while") || bytes.equal(before, b"match") || bytes.equal(before, b"return") || bytes.equal(before, b"=") || bytes.equal(before, b"=>");
+    }
+    return gap != 0 || operators[before_start] != 0 || operators[start] != 0 ||
+        bytes.equal(current, b"{") || bytes.equal(before, b",") || bytes.equal(before, b":") ||
+        bytes.equal(before, b"=") || bytes.equal(current, b"=") || bytes.equal(before, b"->") ||
+        bytes.equal(current, b"->") || bytes.equal(current, b"requires") ||
+        bytes.equal(current, b"ensures") || bytes.equal(current, b"else");
+}
+
+fn contains(data: Slice, needle: Slice) -> bool {
+    return match bytes.find(data, needle) {
+        Option.Some(_) => true,
+        Option.None => false,
+    };
+}
+
+fn whitespace(data: Slice) -> bool {
+    for index in 0..core.mem.len(data) {
+        if !ascii.is_whitespace(data[index]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn has_blank_line(gap: Slice) -> bool {
+    var seen = false;
+    for index in 0..core.mem.len(gap) {
+        if gap[index] == b'\n' {
+            if seen {
+                return true;
+            }
+            seen = true;
+        }
+    }
+    return false;
+}
+
+fn append_range(output: &mut strings.StringBuilder, data: Slice, start: usize, end: usize) -> Result<void, Error> {
+    return append_bytes(output, core.mem.subslice(data, start, end - start));
+}
+
+fn append_bytes(output: &mut strings.StringBuilder, data: Slice) -> Result<void, Error> {
+    const text = try core.text.validate(data).map_err(invalid_text);
+    return strings.append(output, text).map_err(storage);
+}
+
+pub fn preserves_tokens(before: Text, after: Text) -> bool {
+    var original = lexer.Scanner.new(before);
+    var formatted = lexer.Scanner.new(after);
+    while true {
+        const left = match original.next() {
+            lexer.Item.Token(token) => token,
+            lexer.Item.Error(_) => return false,
+        };
+        const right = match formatted.next() {
+            lexer.Item.Token(token) => token,
+            lexer.Item.Error(_) => return false,
+        };
+        if left.kind != right.kind || !bytes.equal(left.span.bytes(core.text.bytes(before)), right.span.bytes(core.text.bytes(after))) {
+            return false;
+        }
+        if left.kind == lexer.Kind.Eof {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn storage(_: AllocError) -> Error { return Error.Storage; }
+fn token_storage(_: LayoutToken) -> Error { return Error.Storage; }
+fn stack_storage(_: usize) -> Error { return Error.Storage; }
+fn invalid_text(_: TextError) -> Error { return Error.Tokens; }

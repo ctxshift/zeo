@@ -1,0 +1,309 @@
+use core;
+use core.buffer as buffers;
+use core.string_builder as strings;
+use core.vector as vectors;
+use diagnostic;
+use lexer;
+use resolver;
+use source;
+use std.file;
+
+struct StagedEdit {
+    directory: lexer.Span,
+    candidate: lexer.Span,
+    backup: lexer.Span,
+    identity: Option<resolver.FileIdentity>,
+}
+
+resource struct Staging {
+    paths: buffers.ByteBuffer,
+    files: vectors.Vec<StagedEdit>,
+}
+
+extern C fn zdev_formatter_make_private_directory(path: RawPointer, length: usize) -> u32;
+
+extern C fn zdev_formatter_can_edit(path: RawPointer, length: usize) -> u32;
+extern C fn zdev_formatter_save_original(path: RawPointer, length: usize, backup: RawPointer, backup_length: usize) -> u32;
+extern C fn zdev_formatter_prepare_candidate(backup: RawPointer, backup_length: usize, staged: RawPointer, staged_length: usize) -> u32;
+extern C fn zdev_formatter_same_original(path: RawPointer, length: usize, backup: RawPointer, backup_length: usize) -> u32;
+extern C fn zdev_formatter_copy_mode(path: RawPointer, length: usize, staged: RawPointer, staged_length: usize) -> u32;
+
+fn publish_format_edits(heap: &HeapAllocator, plan: &FormatPlan, format: diagnostic.Format) -> Result<Exit, FormatError> {
+    const paths = try buffers.heap(heap, 0).map_err(format_storage);
+    const files = match vectors.heap::<StagedEdit>(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => {
+            buffers.release(move paths);
+            return Result.Err(FormatError.Storage);
+        },
+    };
+    var staging = Staging { paths: move paths, files: move files };
+    defer release_staging(move staging);
+    const count = vectors.len::<FormatEdit>(&(*plan).edits);
+    for index in 0..count {
+        const edit = *vectors.get::<FormatEdit>(&(*plan).edits, index);
+        const path = try planned_text(&(*plan).text, edit.disk);
+        if !formatter_can_edit(path) {
+            return Result.Ok(source_tool_error(heap, try planned_text(&(*plan).text, edit.path), "formatter requires an unlocked, writable file with one hard link", format));
+        }
+    }
+    for index in 0..count {
+        const edit = *vectors.get::<FormatEdit>(&(*plan).edits, index);
+        const path = try planned_text(&(*plan).text, edit.disk);
+        const before = try planned_text(&(*plan).text, edit.before);
+        const after = try planned_text(&(*plan).text, edit.after);
+        match stage_edit(heap, &mut staging, path, before, after) {
+            Result.Ok => {},
+            Result.Err(problem) => return Result.Ok(source_tool_error(heap, try planned_text(&(*plan).text, edit.path), problem.message(), format)),
+        }
+    }
+    for index in 0..count {
+        const edit = *vectors.get::<FormatEdit>(&(*plan).edits, index);
+        const path = try planned_text(&(*plan).text, edit.disk);
+        const before = try planned_text(&(*plan).text, edit.before);
+        match revalidate_source(heap, path, before) {
+            Result.Ok => {},
+            Result.Err(problem) => return Result.Ok(source_tool_error(heap, try planned_text(&(*plan).text, edit.path), problem.message(), format)),
+        }
+    }
+    for index in 0..count {
+        const edit = *vectors.get::<FormatEdit>(&(*plan).edits, index);
+        const staged = *vectors.get::<StagedEdit>(&staging.files, index);
+        const path = try planned_text(&(*plan).text, edit.disk);
+        const before = try planned_text(&(*plan).text, edit.before);
+        const candidate = try planned_text(&staging.paths, staged.candidate);
+        const backup = try planned_text(&staging.paths, staged.backup);
+        const published = publish_candidate(heap, path, before, candidate, backup);
+        match published {
+            Result.Ok => {},
+            Result.Err(problem) => {
+                const failure = restore_edits(heap, plan, &mut staging, index);
+                const message = if failure {
+                    "could not restore all earlier edits; retained formatter backups"
+                } else {
+                    problem.message()
+                };
+                return Result.Ok(source_tool_error(heap, try planned_text(&(*plan).text, edit.path), message, format));
+            },
+        }
+    }
+    return Result.Ok(Exit.Success);
+}
+
+fn formatter_can_edit(path: Text) -> bool {
+    const data = core.text.bytes(path);
+    // SAFETY: The adapter reads the live path slice and only inspects the file.
+    unsafe {
+        return zdev_formatter_can_edit(core.mem.raw_slice(data), core.mem.len(data)) == 1;
+    }
+}
+
+fn stage_edit(heap: &HeapAllocator, staging: &mut Staging, path: Text, before: Text, after: Text) -> Result<void, FormatError> {
+    var scratch = try strings.heap(heap, 0).map_err(format_storage);
+    defer strings.release(move scratch);
+    var names = try strings.heap(heap, 0).map_err(format_storage);
+    defer strings.release(move names);
+    try revalidate_source(heap, path, before);
+    const parent = try format_slice(path, 0, format_parent_end(path));
+    const directory = try reserve_staging_directory(parent, vectors.len::<StagedEdit>(&(*staging).files), &mut scratch);
+    errdefer ignore_remove_directory(directory);
+    try strings.append(&mut names, directory).map_err(format_storage);
+    try strings.append(&mut names, format_candidate_suffix()).map_err(format_storage);
+    const candidate = try add_plan_text(&mut (*staging).paths, try strings.view(&names).map_err(format_text_error));
+    strings.clear(&mut names);
+    try strings.append(&mut names, directory).map_err(format_storage);
+    try strings.append(&mut names, format_backup_suffix()).map_err(format_storage);
+    const backup = try add_plan_text(&mut (*staging).paths, try strings.view(&names).map_err(format_text_error));
+    const directory_span = try add_plan_text(&mut (*staging).paths, directory);
+    const index = vectors.len::<StagedEdit>(&(*staging).files);
+    try vectors.push::<StagedEdit>(&mut (*staging).files, StagedEdit {
+        directory: directory_span, candidate, backup, identity: Option.None(),
+    }).map_err(staging_storage);
+    const candidate_path = try planned_text(&(*staging).paths, candidate);
+    const backup_path = try planned_text(&(*staging).paths, backup);
+    const original = core.text.bytes(path);
+    const saved = core.text.bytes(backup_path);
+    const pending = core.text.bytes(candidate_path);
+    // SAFETY: The adapter reads the live path slices only during each call.
+    unsafe {
+        if zdev_formatter_save_original(core.mem.raw_slice(original), core.mem.len(original), core.mem.raw_slice(saved), core.mem.len(saved)) != 1 ||
+            zdev_formatter_prepare_candidate(core.mem.raw_slice(saved), core.mem.len(saved), core.mem.raw_slice(pending), core.mem.len(pending)) != 1 {
+            return Result.Err(FormatError.Write);
+        }
+    }
+    try write_staged_source(backup_path, after, candidate_path);
+    const identity = try staged_identity(candidate_path);
+    (*vectors.get_mut::<StagedEdit>(&mut (*staging).files, index)).identity = Option.Some(identity);
+    return Result.Ok();
+}
+
+fn reserve_staging_directory<'a>(parent: Text, first: usize, scratch: &'a mut strings.StringBuilder) -> Result<Text<'a>, FormatError> {
+    for attempt in first..first + STAGING_ATTEMPTS {
+        strings.clear(&mut *scratch);
+        try strings.append(&mut *scratch, parent).map_err(format_storage);
+        try strings.append(&mut *scratch, ".zeo-fmt-").map_err(format_storage);
+        try strings.append_usize(&mut *scratch, attempt).map_err(staging_number);
+        const path = try strings.view(&*scratch).map_err(format_text_error);
+        if make_staging_directory(path) {
+            return strings.view(&*scratch).map_err(format_text_error);
+        }
+        match file.metadata(path) {
+            Result.Ok(_) => {},
+            Result.Err(_) => return Result.Err(FormatError.Write),
+        }
+    }
+    return Result.Err(FormatError.Write);
+}
+
+fn make_staging_directory(path: Text) -> bool {
+    const path_bytes = core.text.bytes(path);
+    // SAFETY: The adapter reads the path slice only while this call is active.
+    unsafe {
+        return zdev_formatter_make_private_directory(core.mem.raw_slice(path_bytes), core.mem.len(path_bytes)) == 1;
+    }
+}
+
+fn format_candidate_suffix() -> Text<'static> {
+    comptime if core.comptime.is_windows() { return "\\f"; } else { return "/f"; }
+}
+
+fn format_backup_suffix() -> Text<'static> {
+    comptime if core.comptime.is_windows() { return "\\b"; } else { return "/b"; }
+}
+
+fn write_staged_source(path: Text, text: Text, staged: Text) -> Result<void, FormatError> {
+    const mode = comptime if core.comptime.is_windows() { file.Mode.ReadWrite } else { file.Mode.Write };
+    var output = try file.open(staged, mode).map_err(format_file_write);
+    const written = write_formatter_payload(&mut output, text);
+    const closed = file.close(move output);
+    match written {
+        Result.Err(_) => {
+            _ = closed;
+            return Result.Err(FormatError.Write);
+        },
+        Result.Ok => try closed.map_err(format_file_write),
+    }
+    const original_bytes = core.text.bytes(path);
+    const staged_bytes = core.text.bytes(staged);
+    // SAFETY: The platform adapter only reads the two live path slices.
+    const copied: u32;
+    unsafe {
+        copied = zdev_formatter_copy_mode(core.mem.raw_slice(original_bytes), core.mem.len(original_bytes), core.mem.raw_slice(staged_bytes), core.mem.len(staged_bytes));
+    }
+    if copied != 1 {
+        return Result.Err(FormatError.Write);
+    }
+    return Result.Ok();
+}
+
+fn write_formatter_payload(output: &mut file.File, text: Text) -> Result<void, file.FileError> {
+    const bytes = core.text.bytes(text);
+    try file.write_all(&mut *output, bytes);
+    comptime if core.comptime.is_windows() {
+        // Truncating at open time discards the named streams copied during
+        // staging. Set the unnamed stream's final size through its handle.
+        try output.set_len(core.num.assert_exact(u64, core.mem.len(bytes)));
+    }
+    return Result.Ok();
+}
+
+fn staged_identity(path: Text) -> Result<resolver.FileIdentity, FormatError> {
+    return resolver.source_identity(path).map_err(format_identity_error);
+}
+
+fn format_identity_error(_: resolver.Error) -> FormatError {
+    return FormatError.Changed;
+}
+
+fn revalidate_source(heap: &HeapAllocator, path: Text, before: Text) -> Result<void, FormatError> {
+    match validate_format_ancestors(path) {
+        Result.Err(_) => return Result.Err(FormatError.Changed),
+        Result.Ok => {},
+    }
+    const current = try source.load(path, heap).map_err(format_load_error);
+    defer source.release(move current);
+    const loaded = try source.view(&current, source.SourceId.new(path)).map_err(format_load_error);
+    if !equals(loaded.text(), before) {
+        return Result.Err(FormatError.Changed);
+    }
+    return Result.Ok();
+}
+
+fn publish_candidate(heap: &HeapAllocator, path: Text, before: Text, candidate: Text, backup: Text) -> Result<void, FormatError> {
+    try revalidate_source(heap, path, before);
+    const original = core.text.bytes(path);
+    const saved = core.text.bytes(backup);
+    // SAFETY: The adapter reads the two path slices and compares their file identities.
+    unsafe {
+        if zdev_formatter_same_original(core.mem.raw_slice(original), core.mem.len(original), core.mem.raw_slice(saved), core.mem.len(saved)) != 1 {
+            return Result.Err(FormatError.Changed);
+        }
+    }
+    return file.rename(candidate, path).map_err(format_file_write);
+}
+
+fn restore_edits(heap: &HeapAllocator, plan: &FormatPlan, staging: &mut Staging, count: usize) -> bool {
+    var index = count;
+    var failed = false;
+    while index != 0 {
+        index -= 1;
+        const staged = *vectors.get::<StagedEdit>(&(*staging).files, index);
+        const edit = *vectors.get::<FormatEdit>(&(*plan).edits, index);
+        match restore_edit(heap, plan, &(*staging).paths, edit, staged) {
+            Result.Ok => {},
+            Result.Err(_) => {
+                // Keep the original bytes available when the destination has
+                // changed again or the OS rejects restoring it.
+                const empty = lexer.Span { start: 0, end: 0 };
+                *vectors.get_mut::<StagedEdit>(&mut (*staging).files, index) = StagedEdit { directory: empty, candidate: empty, backup: empty, identity: Option.None() };
+                failed = true;
+            },
+        }
+    }
+    return failed;
+}
+
+fn restore_edit(heap: &HeapAllocator, plan: &FormatPlan, paths: &buffers.ByteBuffer, edit: FormatEdit, staged: StagedEdit) -> Result<void, FormatError> {
+    const path = try planned_text(&(*plan).text, edit.disk);
+    const after = try planned_text(&(*plan).text, edit.after);
+    const backup = try planned_text(paths, staged.backup);
+    try revalidate_source(heap, path, after);
+    const current = try staged_identity(path);
+    match staged.identity {
+        Option.Some(original) if current == original => return file.rename(backup, path).map_err(format_file_write),
+        _ => return Result.Err(FormatError.Changed),
+    }
+}
+
+fn release_staging(staging: Staging) -> void {
+    for index in 0..vectors.len::<StagedEdit>(&staging.files) {
+        const entry = *vectors.get::<StagedEdit>(&staging.files, index);
+        if entry.directory.start != entry.directory.end {
+            cleanup_staged(&staging.paths, entry);
+        }
+    }
+    vectors.release::<StagedEdit>(move staging.files);
+    buffers.release(move staging.paths);
+}
+
+fn cleanup_staged(paths: &buffers.ByteBuffer, entry: StagedEdit) -> void {
+    match planned_text(paths, entry.candidate) {
+        Result.Ok(path) => { _ = file.remove_file(path); },
+        Result.Err(_) => {},
+    }
+    match planned_text(paths, entry.backup) {
+        Result.Ok(path) => { _ = file.remove_file(path); },
+        Result.Err(_) => {},
+    }
+    match planned_text(paths, entry.directory) {
+        Result.Ok(path) => ignore_remove_directory(path),
+        Result.Err(_) => {},
+    }
+}
+
+fn ignore_remove_directory(path: Text) -> void {
+    _ = file.remove_directory(path);
+}
+
+fn staging_storage(_: StagedEdit) -> FormatError { return FormatError.Storage; }
+fn staging_number(_: core.fmt.FormatError) -> FormatError { return FormatError.Storage; }

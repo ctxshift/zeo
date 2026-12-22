@@ -1,5 +1,7 @@
 use core;
+use core.bytes;
 use core.vector as vectors;
+use lexer;
 
 struct Field {
     section: TextId,
@@ -233,6 +235,52 @@ fn optional_string(value: Text) -> Result<Text, Error> {
         return Result.Ok("");
     }
     return string_value(value);
+}
+
+// Formatting only needs the manifest's source root. It can run without a
+// resolved dependency graph or a populated package cache.
+pub fn manifest_source_root<'a>(input: Text<'a>, heap: &HeapAllocator) -> Result<Text<'a>, Error> {
+    var fields = try vectors.heap::<Field>(heap, 0).map_err(storage);
+    defer vectors.release::<Field>(move fields);
+    try parse_toml(input, &mut fields);
+    for index in 0..vectors.len::<Field>(&fields) {
+        const field = *vectors.get::<Field>(&fields, index);
+        const section = at(input, field.section);
+        const key = at(input, field.key);
+        if (same(section, "package") && (field.instance != 0 || starts_with_text(key, "source-root."))) ||
+            same(section, "package.source-root") || starts_with_text(section, "package.source-root.") ||
+            (length(section) == 0 && (same(key, "package") || starts_with_text(key, "package."))) {
+            return Result.Err(Error.Manifest);
+        }
+    }
+    const root = try manifest_string(input, &fields, "package", "source-root");
+    if !relative_source_root(root) || separator(root, 0) != length(root) {
+        return Result.Err(Error.Manifest);
+    }
+    return Result.Ok(root);
+}
+
+fn starts_with_text(text: Text, prefix: Text) -> bool {
+    return bytes.starts_with(core.text.bytes(text), core.text.bytes(prefix));
+}
+
+// Enumerate build targets from the same headers the package resolver uses.
+pub fn manifest_build_targets(input: Text, heap: &HeapAllocator, targets: &mut vectors.Vec<lexer.Span>) -> Result<void, Error> {
+    var fields = try vectors.heap::<Field>(heap, 0).map_err(storage);
+    defer vectors.release::<Field>(move fields);
+    try parse_toml(input, &mut fields);
+    const prefix = length("targets.");
+    for index in 0..vectors.len::<Field>(&fields) {
+        const field = *vectors.get::<Field>(&fields, index);
+        const section = at(input, field.section);
+        if field.key.len == 0 && starts_with_text(section, "targets.") {
+            try append::<lexer.Span>(targets, lexer.Span {
+                start: field.section.start + prefix,
+                end: field.section.start + field.section.len,
+            });
+        }
+    }
+    return Result.Ok();
 }
 
 fn manifest_string<'a>(

@@ -8,7 +8,7 @@ use source;
 use std.console;
 use std.process;
 
-const HELP: Text = "Zeo compiler development driver\nusage: zeo-dev source FILE.zeo [--diagnostic-format=json]\n       zeo-dev lex FILE.zeo [--diagnostic-format=json]\n       zeo-dev parse FILE.zeo [--diagnostic-format=json]\n       zeo-dev resolve package.toml [--target NAME] [--mode build|test|law] [--locked] [--package-cache DIR] [--diagnostic-format=json]\n       zeo-dev diagnostic FILE.zeo START END [--diagnostic-format=json]\n       zeo-dev analyze FILE.zeo|package.toml [options]\n       zeo-dev index package.toml [resolver options]\n       zeo-dev checked FILE.zeo|package.toml [options]\n       zeo-dev checked-proof FILE.zeo|package.toml [options]\n       zeo-dev emit-c FILE.zeo|package.toml OUTPUT_DIR [--runtime-checks on|off] [--profile debug|iteration|shipping] [--float-mode strict|fast] [package options]\n       zeo-dev check FILE.zeo [COMPTIME_OPTIONS] [--diagnostic-format=json]\n       zeo-dev types FILE.zeo [--partial|--folds] [COMPTIME_OPTIONS] [--diagnostic-format=json]\n       zeo-dev check package.toml [--target NAME] [--locked] [--package-cache DIR] [--diagnostic-format=json]\n       zeo-dev types package.toml --partial [--target NAME] [--locked] [--package-cache DIR]\n       zeo-dev build [FILE.zeo|package.toml] [-o EXE] [--target NAME] [--locked]\n       zeo-dev run [FILE.zeo|package.toml] [build options] [-- ARGS...]\n       zeo-dev test [FILE.zeo|package.toml] [--list] [--filter TEXT] [build options]\nBuild options include --runtime-root DIR, --profile debug|iteration|shipping, --runtime-checks on|off, --float-mode strict|fast, --package-cache DIR, --linker system, --no-cache and --explain.\nSTART and END are zero-based UTF-8 byte offsets in a half-open span.\n";
+const HELP: Text = "Zeo compiler development driver\nusage: zeo-dev source FILE.zeo [--diagnostic-format=json]\n       zeo-dev lex FILE.zeo [--diagnostic-format=json]\n       zeo-dev parse FILE.zeo [--diagnostic-format=json]\n       zeo-dev resolve package.toml [--target NAME] [--mode build|test|law] [--locked] [--package-cache DIR] [--diagnostic-format=json]\n       zeo-dev diagnostic FILE.zeo START END [--diagnostic-format=json]\n       zeo-dev analyze FILE.zeo|package.toml [options]\n       zeo-dev index package.toml [resolver options]\n       zeo-dev graph [package.toml] [resolver options]\n       zeo-dev lint [FILE.zeo|package.toml] [--deny-warnings] [resolver options]\n       zeo-dev fmt [FILE.zeo|DIRECTORY|package.toml] [--check]\n       zeo-dev checked FILE.zeo|package.toml [options]\n       zeo-dev checked-proof FILE.zeo|package.toml [options]\n       zeo-dev emit-c FILE.zeo|package.toml OUTPUT_DIR [--runtime-checks on|off] [--profile debug|iteration|shipping] [--float-mode strict|fast] [package options]\n       zeo-dev check FILE.zeo [COMPTIME_OPTIONS] [--diagnostic-format=json]\n       zeo-dev types FILE.zeo [--partial|--folds] [COMPTIME_OPTIONS] [--diagnostic-format=json]\n       zeo-dev check package.toml [--target NAME] [--locked] [--package-cache DIR] [--diagnostic-format=json]\n       zeo-dev types package.toml --partial [--target NAME] [--locked] [--package-cache DIR]\n       zeo-dev build [FILE.zeo|package.toml] [-o EXE] [--target NAME] [--locked]\n       zeo-dev run [FILE.zeo|package.toml] [build options] [-- ARGS...]\n       zeo-dev test [FILE.zeo|package.toml] [--list] [--filter TEXT] [build options]\nBuild options include --runtime-root DIR, --profile debug|iteration|shipping, --runtime-checks on|off, --float-mode strict|fast, --package-cache DIR, --linker system, --no-cache and --explain.\nSTART and END are zero-based UTF-8 byte offsets in a half-open span.\n";
 
 // Bound UTF-8 arguments read through the pinned Std process adapter.
 const ARGUMENT_CAPACITY: usize = 4096;
@@ -19,7 +19,6 @@ derive(Eq) enum Stage {
     Lex,
     Parse,
     Check,
-    Analyze,
     Types,
     Checked,
     Proof,
@@ -54,8 +53,8 @@ fn argument<'a>(index: usize, buffer: &'a mut Buffer) -> Result<Text<'a>, Argume
     };
 }
 
-fn parse_offset(index: usize, scratch: &mut Buffer) -> Result<usize, ArgumentError> {
-    const text = try argument(index, scratch);
+fn parse_offset(arguments: Arguments, index: usize, scratch: &mut Buffer) -> Result<usize, ArgumentError> {
+    const text = try arguments.read(index, scratch);
     return match decimal.parse_usize(text) {
         Result.Ok(value) => Result.Ok(value),
         Result.Err(_) => Result.Err(ArgumentError.Offset),
@@ -99,24 +98,108 @@ fn equals(left: Text, right: Text) -> bool {
     return core.text.compare(left, right) == 0;
 }
 
-fn has_run_arguments(argc: usize, scratch: &mut Buffer) -> bool {
-    const command = match argument(1, &mut *scratch) {
-        Result.Ok(value) => equals(value, "run"),
-        Result.Err(_) => false,
-    };
-    if command {
-        for index in 2..argc {
-            match argument(index, &mut *scratch) {
-                Result.Ok(value) => {
-                    if equals(value, "--") {
-                        return true;
-                    }
-                },
-                Result.Err(_) => return false,
-            }
-        }
+struct Arguments {
+    count: usize,
+    diagnostic_index: usize,
+    diagnostic_width: usize,
+    missing_value: bool,
+    format: diagnostic.Format,
+}
+
+impl Arguments {
+    fn original(self: Self, index: usize) -> usize {
+        return if index >= self.diagnostic_index { index + self.diagnostic_width } else { index };
     }
-    return false;
+
+    fn read<'a>(self: Self, index: usize, scratch: &'a mut Buffer) -> Result<Text<'a>, ArgumentError> {
+        return argument(self.original(index), scratch);
+    }
+}
+
+fn no_options(format: diagnostic.Format) -> Arguments {
+    return Arguments { count: 2, diagnostic_index: 2, diagnostic_width: 0, missing_value: false, format };
+}
+
+fn package_value_option(option: Text) -> bool {
+    return equals(option, "--target") || equals(option, "--package-cache") || equals(option, "--mode");
+}
+
+fn checker_value_option(option: Text) -> bool {
+    return equals(option, "--platform") || equals(option, "--native-target") ||
+        equals(option, "--comptime-input") || equals(option, "--target-pointer-bits") ||
+        equals(option, "--runtime-checks") || equals(option, "--comptime-steps") ||
+        equals(option, "--comptime-memory") || equals(option, "--comptime-ms");
+}
+
+fn argument_takes_value(option: Text) -> bool {
+    return package_value_option(option) || checker_value_option(option) ||
+        equals(option, "-o") || equals(option, "--runtime-root") ||
+        equals(option, "--filter") || equals(option, "--profile") ||
+        equals(option, "--float-mode") || equals(option, "--linker");
+}
+
+fn command_arguments(heap: &HeapAllocator, count: usize, command: Text, scratch: &mut Buffer) -> Result<Arguments, Text<'static>> {
+    var values = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
+        Result.Ok(storage) => move storage,
+        Result.Err(_) => return Result.Err("could not allocate option buffer"),
+    };
+    defer core.mem.release(move values);
+    var result = Arguments { count, diagnostic_index: count, diagnostic_width: 0, missing_value: false, format: diagnostic.Format.Human };
+    var index: usize = 2;
+    while index < count {
+        const option = try argument(index, &mut *scratch).map_err(argument_message);
+        if equals(command, "run") && equals(option, "--") {
+            break;
+        }
+        if argument_takes_value(option) {
+            if index + 1 == count {
+                result.missing_value = true;
+                break;
+            }
+            const value = try argument(index + 1, &mut values).map_err(argument_message);
+            const test_filter = equals(command, "test") && equals(option, "--filter");
+            const output_flag = equals(value, "-o") && !test_filter;
+            if equals(value, "") || output_flag || bytes.starts_with(core.text.bytes(value), b"--") {
+                result.missing_value = true;
+                index += 1;
+            } else {
+                index += 2;
+            }
+            continue;
+        }
+        const separated = equals(option, "--diagnostic-format");
+        if separated || bytes.starts_with(core.text.bytes(option), b"--diagnostic-format=") {
+            if result.diagnostic_width != 0 {
+                return Result.Err("diagnostic format can only be selected once");
+            }
+            const width: usize = if separated { 2 } else { 1 };
+            if separated {
+                const value = try argument(index + 1, &mut values).map_err(argument_message);
+                result.format = try parse_diagnostic_format(value);
+            } else {
+                const prefix = core.mem.len(b"--diagnostic-format=");
+                const content = core.text.bytes(option);
+                const value = match core.text.validate(core.mem.subslice(content, prefix, core.mem.len(content) - prefix)) {
+                    Result.Ok(text) => text,
+                    Result.Err(_) => return Result.Err("invalid diagnostic format"),
+                };
+                result.format = try parse_diagnostic_format(value);
+            }
+            result.diagnostic_index = index;
+            result.diagnostic_width = width;
+            result.count -= width;
+            index += width;
+            continue;
+        }
+        index += 1;
+    }
+    return Result.Ok(result);
+}
+
+fn parse_diagnostic_format(value: Text) -> Result<diagnostic.Format, Text<'static>> {
+    if equals(value, "json") { return Result.Ok(diagnostic.Format.Json); }
+    if equals(value, "human") { return Result.Ok(diagnostic.Format.Human); }
+    return Result.Err("expected diagnostic format human or json");
 }
 
 fn run(heap: &HeapAllocator, count: usize) -> Exit {
@@ -125,37 +208,48 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         Result.Err(_) => return error(heap, "could not allocate argument buffer", diagnostic.Format.Human),
     };
     defer core.mem.release(move scratch);
-    var format = diagnostic.Format.Human;
-    var argc = count;
-    if argc > 1 && !has_run_arguments(argc, &mut scratch) {
-        const last = match argument(argc - 1, &mut scratch) {
-            Result.Ok(value) => value,
-            Result.Err(problem) => return error(heap, argument_message(problem), format),
-        };
-        if equals(last, "--diagnostic-format=json") {
-            format = diagnostic.Format.Json;
-            argc = argc - 1;
-        } else if equals(last, "--diagnostic-format=human") {
-            argc = argc - 1;
-        }
-    }
-    if argc < 2 {
-        return error(heap, "expected a command (see --help)", format);
-    }
-
-    const command = match argument(1, &mut scratch) {
-        Result.Ok(value) => value,
-        Result.Err(problem) => return error(heap, argument_message(problem), format),
+    var command_data = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
+        Result.Ok(storage) => move storage,
+        Result.Err(_) => return error(heap, "could not allocate command buffer", diagnostic.Format.Human),
     };
+    defer core.mem.release(move command_data);
+    if count < 2 {
+        return error(heap, "expected a command (see --help)", diagnostic.Format.Human);
+    }
+    const command = match argument(1, &mut command_data) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => return error(heap, argument_message(problem), diagnostic.Format.Human),
+    };
+    const arguments = match command_arguments(heap, count, command, &mut scratch) {
+        Result.Ok(value) => value,
+        Result.Err(message) => return error(heap, message, diagnostic.Format.Human),
+    };
+    const format = arguments.format;
+    const argc = arguments.count;
+    if arguments.missing_value {
+        return error(heap, "missing option value", format);
+    }
     if equals(command, "--help") && argc == 2 {
         match console.print(HELP) {
             Result.Ok => return Exit.Success,
             Result.Err(_) => return error(heap, "could not write help output", format),
         }
     }
+    if equals(command, "fmt") {
+        return format_command(heap, arguments, format);
+    }
+    if equals(command, "lint") {
+        return source_tool_command(heap, arguments, format, PackageCommand.Lint);
+    }
+    if equals(command, "graph") {
+        return source_tool_command(heap, arguments, format, PackageCommand.Index);
+    }
+    if equals(command, "analyze") {
+        return source_tool_command(heap, arguments, format, PackageCommand.Analyze);
+    }
     if equals(command, "resolve") || equals(command, "index") {
         const kind = if equals(command, "index") { PackageCommand.Index } else { PackageCommand.Resolve };
-        return package_command(heap, argc, format, kind, 3, Option.None());
+        return package_command(heap, arguments, format, kind, 3, Option.None());
     }
     if equals(command, "build") || equals(command, "run") || equals(command, "test") {
         const mode = if equals(command, "build") {
@@ -165,7 +259,7 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         } else {
             BuildMode.Test
         };
-        return native_command(heap, argc, format, mode);
+        return native_command(heap, arguments, format, mode);
     }
     const stage = if equals(command, "source") {
         Stage.Source
@@ -177,8 +271,6 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         Stage.Diagnostic
     } else if equals(command, "check") {
         Stage.Check
-    } else if equals(command, "analyze") {
-        Stage.Analyze
     } else if equals(command, "types") {
         Stage.Types
     } else if equals(command, "checked") {
@@ -196,7 +288,6 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         Stage.Lex => 3,
         Stage.Parse => 3,
         Stage.Check => argc,
-        Stage.Analyze => argc,
         Stage.Types => argc,
         Stage.Checked => argc,
         Stage.Proof => argc,
@@ -211,18 +302,16 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         Result.Err(_) => return error(heap, "could not allocate path buffer", format),
     };
     defer core.mem.release(move path_buffer);
-    const path = match argument(2, &mut path_buffer) {
+    const path = match arguments.read(2, &mut path_buffer) {
         Result.Ok(value) => value,
         Result.Err(problem) => return error(heap, argument_message(problem), format),
     };
     if stage == Stage.EmitC {
-        return emit_c(heap, argc, path, format, &mut scratch);
+        return emit_c(heap, arguments, path, format, &mut scratch);
     }
-    if (stage == Stage.Check || stage == Stage.Analyze || stage == Stage.Types || stage == Stage.Checked || stage == Stage.Proof) && (equals(path, "package.toml") || bytes.ends_with(core.text.bytes(path), b"/package.toml") || bytes.ends_with(core.text.bytes(path), b"\\package.toml")) {
+    if (stage == Stage.Check || stage == Stage.Types || stage == Stage.Checked || stage == Stage.Proof) && (equals(path, "package.toml") || bytes.ends_with(core.text.bytes(path), b"/package.toml") || bytes.ends_with(core.text.bytes(path), b"\\package.toml")) {
         const command = if stage == Stage.Check {
             PackageCommand.Check
-        } else if stage == Stage.Analyze {
-            PackageCommand.Analyze
         } else if stage == Stage.Checked {
             PackageCommand.Checked
         } else if stage == Stage.Proof {
@@ -230,7 +319,7 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         } else {
             PackageCommand.Inventory
         };
-        return package_command(heap, argc, format, command, 3, Option.None());
+        return package_command(heap, arguments, format, command, 3, Option.None());
     }
     if !bytes.ends_with(core.text.bytes(path), b".zeo") {
         diagnostic.report(
@@ -262,27 +351,27 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         },
         Stage.Lex => lex_source(heap, input, format),
         Stage.Parse => parse_source(heap, input, format),
-        Stage.Check => check_source(heap, input, format, checker.Mode.Check, argc, &mut scratch, Option.None()),
-        Stage.Analyze => check_source(heap, input, format, checker.Mode.Analyze, argc, &mut scratch, Option.None()),
-        Stage.Checked => check_source(heap, input, format, checker.Mode.Checked, argc, &mut scratch, Option.None()),
-        Stage.Proof => check_source(heap, input, format, checker.Mode.Proof, argc, &mut scratch, Option.None()),
-        Stage.Types => check_source(heap, input, format, checker.Mode.Types, argc, &mut scratch, Option.None()),
+        Stage.Check => check_source(heap, input, format, checker.Mode.Check, arguments, Option.Some(2), &mut scratch, Option.None()),
+        Stage.Checked => check_source(heap, input, format, checker.Mode.Checked, arguments, Option.Some(2), &mut scratch, Option.None()),
+        Stage.Proof => check_source(heap, input, format, checker.Mode.Proof, arguments, Option.Some(2), &mut scratch, Option.None()),
+        Stage.Types => check_source(heap, input, format, checker.Mode.Types, arguments, Option.Some(2), &mut scratch, Option.None()),
         Stage.EmitC => Exit.Failure,
-        Stage.Diagnostic => render_span(heap, input, &mut scratch, format),
+        Stage.Diagnostic => render_span(heap, input, arguments, &mut scratch, format),
     };
 }
 
 fn render_span(
     heap: &HeapAllocator,
     input: source.View,
+    arguments: Arguments,
     scratch: &mut Buffer,
     format: diagnostic.Format,
 ) -> Exit {
-    const start = match parse_offset(3, scratch) {
+    const start = match parse_offset(arguments, 3, scratch) {
         Result.Ok(value) => value,
         Result.Err(problem) => return error(heap, argument_message(problem), format),
     };
-    const end = match parse_offset(4, scratch) {
+    const end = match parse_offset(arguments, 4, scratch) {
         Result.Ok(value) => value,
         Result.Err(problem) => return error(heap, argument_message(problem), format),
     };

@@ -1,11 +1,11 @@
 use core;
 use core.string_builder as strings;
 
-derive(Eq) struct FileIdentity(u64, u64);
+pub derive(Eq) struct FileIdentity(private u64, private u64);
 
 extern C fn zdev_source_identity(path: RawPointer, length: usize, output: RawPointer) -> u32;
 
-fn source_identity(path: Text) -> Result<FileIdentity, Error> {
+pub fn source_identity(path: Text) -> Result<FileIdentity, Error> {
     const bytes = core.text.bytes(path);
     var words: [u64; 2] = [0, 0];
     const status: u32;
