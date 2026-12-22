@@ -2,6 +2,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } fr
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { compiler, configureNativeTools, output, root, run, suffix, windows } from "./runtime.ts";
+import { main as vendorMain } from "../examples/fetch_vendor.ts";
 
 const examples = join(root, "examples");
 
@@ -22,14 +23,14 @@ export function runFile(file: string, profile: string) {
     }
 }
 
-function fetchDependencies(zeo: string, path: string) {
-    run("python", [join(root, "scripts/examples/fetch_vendor.py")], path);
+async function fetchDependencies(zeo: string, path: string) {
+    if (await vendorMain([], path)) throw Error("Vendor fetch failed");
     run(zeo, ["fetch", "package.toml"], path);
 }
 
-function verifyPackage(zeo: string, path: string, name: string) {
+async function verifyPackage(zeo: string, path: string, name: string) {
     const invoke = (...args: string[]) => run(zeo, args, path);
-    if (existsSync(join(path, "vendor.json"))) fetchDependencies(zeo, path);
+    if (existsSync(join(path, "vendor.json"))) await fetchDependencies(zeo, path);
     if (name === "zeo-lib-from-c") return hostTest(zeo, path);
     if (name === "lz4-inspector") {
         run("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "prepare.ps1"], path);
@@ -45,7 +46,7 @@ function verifyPackage(zeo: string, path: string, name: string) {
     invoke("test", "package.toml", "--target", "app");
 }
 
-export function verify(filter?: string) {
+export async function verify(filter?: string) {
     configureNativeTools();
     const zeo = compiler();
     mkdirSync(output, {recursive: true});
@@ -67,7 +68,7 @@ export function verify(filter?: string) {
                 run(zeo, ["build", path, "-o", program]);
                 run(program, [], root, name === "rectangle.zeo" ? 0 : 42);
             } else if (existsSync(join(path, "package.toml"))) {
-                verifyPackage(zeo, path, name);
+                await verifyPackage(zeo, path, name);
             } else {
                 const files = readdirSync(path).filter(f => f.endsWith(".zeo"));
                 if (!files.length) throw Error("No example entry point");
@@ -114,7 +115,7 @@ function hostTest(zeo: string, cwd: string, step?: string) {
     }
 }
 
-export function packageCommand(args: string[]) {
+export async function packageCommand(args: string[]) {
     const cwd = process.cwd();
     const [action, step] = args;
     if (dirname(cwd) !== examples || !existsSync(join(cwd, "package.toml")) || lstatSync(cwd).isSymbolicLink()) throw Error("Run from an example package");
@@ -124,7 +125,8 @@ export function packageCommand(args: string[]) {
     if (action === "fetch") return fetchDependencies(compiler(), cwd);
     if (action === "clean") {
         if (!vendor && cwd !== join(examples, "zeo-lib-from-c")) throw Error("Unknown clean target");
-        return run("python", [join(root, "scripts/examples/fetch_vendor.py"), "--clean"], cwd);
+        if (await vendorMain(["--clean"], cwd)) throw Error("Vendor cleanup failed");
+        return;
     }
     configureNativeTools();
     const zeo = compiler();
