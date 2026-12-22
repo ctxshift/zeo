@@ -1,47 +1,165 @@
 use core;
 use core.string_builder as strings;
+use core.vector as vectors;
+use diagnostic;
+use lexer;
 use parser;
+use resolver;
 use source;
 
-fn missing_loose_import(
-    input: source.View, tree: &parser.Tree, path: &mut strings.StringBuilder,
-) -> Result<Option<Problem>, Problem> {
+struct LooseImport {
+    name: lexer.Span,
+    alias: lexer.Span,
+    contiguous_end: usize,
+}
+
+fn loose_import_failures(
+    input: CheckInput, tree: &parser.Tree, heap: &HeapAllocator, mode: Mode, format: diagnostic.Format,
+    state: &State, message: &mut strings.StringBuilder, batch: &mut strings.StringBuilder,
+) -> Result<usize, Problem> {
+    var imports = try vectors.heap::<LooseImport>(heap, 0).map_err(storage);
+    defer vectors.release::<LooseImport>(move imports);
+    var name = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move name);
+    try collect_loose_imports(input.text(), tree, &mut name, &mut imports);
     const text = input.text();
-    const root = tree.len() - 1;
-    const origin = input.path();
-    const bytes = core.text.bytes(origin);
-    var parent_end: usize = 0;
-    for index in 0..length(origin) {
-        if bytes[index] == b'/' || (core.comptime.is_windows() && bytes[index] == b'\\') {
-            parent_end = index + 1;
+    var failures: usize = 0;
+    for index in 0..vectors.len::<LooseImport>(&imports) {
+        const entry = *vectors.get::<LooseImport>(&imports, index);
+        const alias = fragment(text, entry.alias.start, entry.alias.end);
+        var previous = index;
+        while previous != 0 {
+            previous -= 1;
+            const previous_import = *vectors.get::<LooseImport>(&imports, previous);
+            const prior = previous_import.alias;
+            if same(alias, fragment(text, prior.start, prior.end)) {
+                var issue = at_node(text, tree, tree.len() - 1, ProblemKind.DuplicateImportAlias);
+                issue.span = entry.alias;
+                issue = related_span(issue, prior, RelatedLabel.FirstImportAlias);
+                try report_issue(input, tree, heap, format, state, issue, &mut *message, &mut *batch, failures);
+                failures += 1;
+                break;
+            }
+        }
+        if failures == MAX_CHECK_DIAGNOSTICS {
+            return Result.Ok(failures);
         }
     }
-    const parent = fragment(origin, 0, parent_end);
+    if failures != 0 {
+        return Result.Ok(failures);
+    }
+    var path = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move path);
+    for index in 0..vectors.len::<LooseImport>(&imports) {
+        const entry = *vectors.get::<LooseImport>(&imports, index);
+        match try loose_import_issue(input, tree, entry, mode, &mut name, &mut path) {
+            Option.Some(issue) => {
+                try report_issue(input, tree, heap, format, state, issue, message, batch, 0);
+                return Result.Ok(1);
+            },
+            Option.None => {},
+        }
+    }
+    return Result.Ok(0);
+}
+
+fn collect_loose_imports(
+    text: Text, tree: &parser.Tree, clean: &mut strings.StringBuilder, imports: &mut vectors.Vec<LooseImport>,
+) -> Result<void, Problem> {
+    const root = tree.len() - 1;
     var node = first_child(text, tree, root);
     while node != root {
         if node_kind(text, tree, node) == parser.Kind.Import {
             const name = first_child(text, tree, node);
-            const module = node_text(text, tree, name);
-            const family = fragment(module, 0, path_dot(module));
-            if !intrinsic_family(family) && !same(family, "comptime") {
-                strings.clear(&mut *path);
-                try add(&mut *path, parent);
-                var start: usize = 0;
-                const spelling = core.text.bytes(module);
-                for index in 0..length(module) {
-                    if spelling[index] == b'.' {
-                        try add(&mut *path, fragment(module, start, index));
-                        try add(&mut *path, "/");
-                        start = index + 1;
-                    }
-                }
-                try add(&mut *path, fragment(module, start, length(module)));
-                if source.path_is_missing(try strings.view(&*path).map_err(package_text_storage)) {
-                    return Result.Ok(Option.Some(at_node(text, tree, name, ProblemKind.MissingModule)));
-                }
-            }
+            const range = tree.node(name).span;
+            const explicit_alias = next_child(text, tree, node, name);
+            strings.clear(&mut *clean);
+            const parsed = try resolver.append_import_spelling(node_text(text, tree, name), clean).map_err(loose_import_error);
+            const alias = if explicit_alias != node {
+                tree.node(explicit_alias).span
+            } else {
+                lexer.Span { start: range.start + parsed.last.start, end: range.start + parsed.last.end }
+            };
+            try push::<LooseImport>(imports, LooseImport { name: range, alias, contiguous_end: range.start + parsed.contiguous_end });
         }
         node = next_child(text, tree, root, node);
     }
+    return Result.Ok();
+}
+
+fn loose_import_issue(
+    input: CheckInput, tree: &parser.Tree, entry: LooseImport, mode: Mode,
+    clean: &mut strings.StringBuilder, path: &mut strings.StringBuilder,
+) -> Result<Option<Problem>, Problem> {
+    const text = input.text();
+    const raw = fragment(text, entry.name.start, entry.name.end);
+    strings.clear(&mut *clean);
+    const spelling = try resolver.append_import_spelling(raw, clean).map_err(loose_import_error);
+    const module = try strings.view(&*clean).map_err(package_text_storage);
+    const dot = path_dot(module);
+    const family = fragment(module, 0, dot);
+    const standalone = mode == Mode.Check || has_c_output(input);
+    var issue = at_node(text, tree, tree.len() - 1, ProblemKind.MissingModule);
+    issue.subject = entry.name;
+    issue.span = lexer.Span { start: entry.name.start, end: entry.contiguous_end };
+    if same(family, "intrinsic") {
+        if dot == length(module) || builtin_import_family(fragment(module, dot + 1, length(module))) {
+            return Result.Ok(Option.None());
+        }
+        issue.kind = ProblemKind.UnknownIntrinsicFamily;
+        issue.subject.start += spelling.first_separator_end;
+        return Result.Ok(Option.Some(issue));
+    }
+    if same(family, "comptime") || (!standalone && intrinsic_family(family)) {
+        return Result.Ok(Option.None());
+    }
+    if same(family, "std") {
+        issue.kind = ProblemKind.MissingStdDependency;
+        return Result.Ok(Option.Some(issue));
+    }
+    const origin = input.view.path();
+    const bytes = core.text.bytes(origin);
+    var parent: Text = ".";
+    for index in 0..length(origin) {
+        if bytes[index] == b'/' || (core.comptime.is_windows() && bytes[index] == b'\\') {
+            parent = fragment(origin, 0, index);
+        }
+    }
+    strings.clear(&mut *path);
+    try add(&mut *path, parent);
+    try resolver.append_module_path(module, path).map_err(loose_import_error);
+    const missing = source.path_is_missing(try strings.view(&*path).map_err(package_text_storage));
+    if missing {
+        return Result.Ok(Option.Some(issue));
+    }
+    if standalone && same(family, "core") {
+        // A local module named core is not the package intrinsic namespace.
+        issue.kind = ProblemKind.Unsupported;
+        return Result.Ok(Option.Some(issue));
+    }
     return Result.Ok(Option.None());
+}
+
+fn has_c_output(input: CheckInput) -> bool {
+    return match input.output {
+        Option.Some(_) => true,
+        Option.None => false,
+    };
+}
+
+fn builtin_import_family(name: Text) -> bool {
+    const count: usize = 27;
+    const namespaces: [Text; count] = ["mem", "num", "arena", "region", "storage", "map", "text", "atomic", "cell",
+        "sync", "env", "io", "fs", "os", "time", "net", "poll", "cpu", "thread", "cancel", "task",
+        "view", "ffi", "ownership", "closure", "comptime", "test"];
+    for index in 0..count {
+        if same(name, namespaces[index]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn loose_import_error(_: resolver.Error) -> Problem {
+    return storage(AllocError.OutOfMemory);
 }

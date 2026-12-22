@@ -99,13 +99,10 @@ fn check_input(
     var batch = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move batch);
     if tree.file_count() == 0 && !input.analysis {
-        match try missing_loose_import(input.view, tree, &mut buffer) {
-            Option.Some(issue) => {
-                try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
-                try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
-                return Result.Ok(false);
-            },
-            Option.None => {},
+        const imports = try loose_import_failures(input, tree, heap, mode, format, &state, &mut message, &mut batch);
+        if imports != 0 {
+            try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+            return Result.Ok(false);
         }
     }
     var failures = try report_hidden_bindings(input, tree, heap, format, &state, &mut message, &mut batch);
@@ -2601,7 +2598,18 @@ fn describe(
         },
         ProblemKind.UnknownInherent => unsupported_type(s, issue, message),
         ProblemKind.UnknownPlace => quoted(s, issue.subject, "unknown binding '", "'", message),
-        ProblemKind.MissingModule => quoted(s, issue.subject, "module '", "' not found", message),
+        ProblemKind.MissingModule => {
+            try add(message, "module '");
+            _ = try resolver.append_import_spelling(fragment(s, issue.subject.start, issue.subject.end), &mut *message)
+                .map_err(loose_import_error);
+            add(message, "' not found")
+        },
+        ProblemKind.UnknownIntrinsicFamily => {
+            try add(message, "unknown compiler intrinsic family '");
+            _ = try resolver.append_import_spelling(fragment(s, issue.subject.start, issue.subject.end), &mut *message)
+                .map_err(loose_import_error);
+            add(message, "'")
+        },
         ProblemKind.DuplicateInterface => quoted(s, issue.subject, "duplicate interface '", "'", message),
         ProblemKind.DuplicateInherent => quoted(s, issue.subject, "duplicate inherent method '", "' for type", message),
         ProblemKind.DuplicateAbstractType => duplicate_abstract_message(s, tree, issue, message),

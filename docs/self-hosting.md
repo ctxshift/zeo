@@ -900,6 +900,12 @@ builds within one environment.
 
 #### Remaining build parity
 
+Loose sources validate import aliases and missing modules before type
+checking. The driver can lower the supported operations of the root
+`intrinsic` namespace through an explicit alias. Loading existing local
+module directories from a loose source and lowering all qualified intrinsic
+families remain open. Package manifests use the package resolver.
+
 The build driver currently links hosted Windows x64 executables using MSVC.
 Other hosts, cross targets, static and shared library publication, components,
 alternate compiler and linker drivers, arbitrary native flags, and incremental

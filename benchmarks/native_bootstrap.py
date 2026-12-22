@@ -203,6 +203,13 @@ def installed_fixture(out, checkout, driver, env):
                                                    "-o", final_output], cwd=consumer, env=env)
     require(first_output.read_bytes() == b"prior output", "Build changed the superseded output")
     invoke(out, "installed-build-final-image", [final_output], cwd=consumer, env=env, status=43)
+    prior_image = digest(final_output)
+    for command, source_name in (("run", "app.zeo"), ("test", "test.zeo")):
+        invoke(out, f"installed-{command}-repeated-output",
+               [installed_compiler, command, "-o", first_output, source_name, "-o", final_output],
+               cwd=consumer, env=env, status=1)
+        require(first_output.read_bytes() == b"prior output" and digest(final_output) == prior_image,
+                f"{command} replaced a destination after duplicate -o")
     resolved_input_fixture(out, installed_compiler, package, env)
     return installed_compiler
 
@@ -229,19 +236,30 @@ def resolved_input_fixture(out, driver, package, env):
     configuration = package / "package.toml"
     manifest = configuration.read_text(encoding="utf-8")
     configuration.write_text(manifest.replace("manifest-version = 1\n",
-                                              'manifest-version = 1\ncommon-sources = ["helper.c"]\n') +
-                             '\n[c]\nlink-inputs = ["helper.lib"]\n', encoding="utf-8")
-    (package / "helper.c").write_bytes(b"int helper(void) { return 7; }\n")
-    (package / "helper.lib").write_bytes(b"prior link input")
-    for label, name, message in (
-        ("native-source", "helper.c", b"native source files"),
-        ("link-input", "helper.lib", b"every link input"),
+                                              'manifest-version = 1\ncommon-sources = ["src/helper.c"]\n') +
+                             '\n[native-assets.windows-x64]\nlink-inputs = ["src/asset.obj"]\n', encoding="utf-8")
+    native_source = package / "src/helper.c"
+    native_source.write_bytes(b"int helper(void) { return 7; }\n")
+    asset_source = package / "asset.c"
+    asset_source.write_bytes(b"int witness_asset(void) { return 1; }\n")
+    asset = package / "src/asset.obj"
+    cc = shutil.which("cl.exe", path=env["PATH"])
+    require(cc, "MSVC is required for the resolved native input fixture")
+    invoke(out, "resolved-compile-asset", [cc, "/nologo", "/c", asset_source, f"/Fo{asset}"], cwd=package, env=env)
+    for label, target, message in (
+        ("native-source", native_source, b"native source files"),
+        ("link-input", asset, b"every link input"),
     ):
-        target = package / name
         original = target.read_bytes()
         _, stderr = invoke(out, f"resolved-{label}", [driver, "build", "package.toml", "-o", target],
                            cwd=package, env=env, status=1)
         require(message in stderr and target.read_bytes() == original, f"Build failed to protect its {label}")
+    destination = package / "noncollision.exe"
+    original = native_source.read_bytes()
+    invoke(out, "resolved-native-noncollision", [driver, "build", "-o", native_source, "package.toml", "-o", destination],
+           cwd=package, env=env)
+    require(native_source.read_bytes() == original, "Build overwrote a native input named by a superseded -o")
+    invoke(out, "resolved-native-image", [destination], cwd=package, env=env)
 
 
 def write_emission_manifest(path):
@@ -320,7 +338,17 @@ def emission_fixture(out, checkout, driver, env, cc):
 def intrinsic_fixture(out, driver, seed, env):
     consumer = out / "loose-import-consumer"
     consumer.mkdir()
-    (consumer / "missing.zeo").write_text("use absent.nested;\nfn main() -> i32 { return 0; }\n", encoding="utf-8")
+    rejected = {
+        "missing": "use absent.nested;",
+        "spaced": "use absent /* trivia */ . nested;",
+        "duplicate": "use absent.nested as name;\nuse intrinsic as name;",
+        "duplicate-builtin": "use intrinsic as name;\nuse intrinsic as name;",
+        "missing-core": "use core as library;",
+        "missing-std": "use std as library;",
+        "unknown-family": "use intrinsic.unknown;",
+    }
+    for name, imports in rejected.items():
+        (consumer / f"{name}.zeo").write_text(imports + "\nfn main() -> i32 { return 0; }\n", encoding="utf-8")
     (consumer / "app.zeo").write_text(
         "use intrinsic as builtin;\n"
         "fn main() -> i32 {\n"
@@ -335,21 +363,51 @@ def intrinsic_fixture(out, driver, seed, env):
         "}\n",
         encoding="utf-8",
     )
-    for command in ("check", "emit-c", "build"):
-        output = consumer / "rejected-output"
-        options = () if command == "check" else ("-o", output)
-        argument = [command, "missing.zeo", *options, "--diagnostic-format=json"]
-        _, expected = invoke(out, f"missing-module-seed-{command}", [seed, *argument],
-                             cwd=consumer, env=env, status=1)
-        _, actual = invoke(out, f"missing-module-{command}", [driver, *argument],
-                           cwd=consumer, env=env, status=1)
-        require(json.loads(actual) == json.loads(expected), f"{command} changed the missing module diagnostic")
-        require(not output.exists(), f"{command} published a rejected output")
+    (consumer / "length.zeo").write_text(
+        "use intrinsic as builtin;\n"
+        "fn main() -> i32 {\n"
+        "    var heap = builtin.mem.heap();\n"
+        "    defer builtin.mem.end(move heap);\n"
+        "    var buffer = builtin.mem.allocate_heap_or_panic(&heap, 2, 0);\n"
+        "    defer builtin.mem.release(move buffer);\n"
+        "    const slice = builtin.mem.slice_mut(&mut buffer);\n"
+        "    if builtin.mem.len(slice) == 2 { return 42; }\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    for name in rejected:
+        for command in ("check", "emit-c", "build"):
+            output = consumer / f"{name}-rejected-output"
+            options = () if command == "check" else ("-o", output)
+            args = [command, f"{name}.zeo", *options, "--diagnostic-format=json"]
+            _, expected = invoke(out, f"loose-{name}-seed-{command}", [seed, *args],
+                                 cwd=consumer, env=env, status=1)
+            _, actual = invoke(out, f"loose-{name}-{command}", [driver, *args],
+                               cwd=consumer, env=env, status=1)
+            require(json.loads(actual) == json.loads(expected), f"{command} changed the {name} diagnostic")
+            require(not output.exists(), f"{command} published a rejected output")
     for label, compiler in (("candidate", driver), ("seed", seed)):
-        image = consumer / f"alias-{label}.exe"
-        invoke(out, f"intrinsic-alias-build-{label}", [compiler, "build", "app.zeo", "-o", image],
-               cwd=consumer, env=env)
-        invoke(out, f"intrinsic-alias-image-{label}", [image], cwd=consumer, env=env, status=42)
+        for name in ("app", "length"):
+            image = consumer / f"{name}-{label}.exe"
+            invoke(out, f"intrinsic-alias-{name}-build-{label}", [compiler, "build", f"{name}.zeo", "-o", image],
+                   cwd=consumer, env=env)
+            invoke(out, f"intrinsic-alias-{name}-image-{label}", [image], cwd=consumer, env=env, status=42)
+
+    nested = consumer / "local/nested"
+    nested.mkdir(parents=True)
+    (nested / "value.zeo").write_text("pub fn value() -> i32 { return 42; }\n", encoding="utf-8")
+    (consumer / "local.zeo").write_text(
+        "use local /* trivia */ . nested;\nfn main() -> i32 { return 0; }\n", encoding="utf-8",
+    )
+    args = ["check", "local.zeo", "--diagnostic-format=json"]
+    invoke(out, "loose-local-seed", [seed, *args], cwd=consumer, env=env)
+    # The development checker may reject an existing loose module. It must not diagnose it as missing.
+    checked = subprocess.run([driver, *args], cwd=consumer, env=env, check=False, capture_output=True, timeout=30)
+    (out / "loose-local.stderr").write_bytes(checked.stderr)
+    if checked.returncode != 0:
+        require(checked.returncode == 1 and json.loads(checked.stderr)["diagnostics"][0]["code"] == "EDEV",
+                "The compiler did not identify the existing module as an unsupported input")
 
 
 def fixture(out, checkout, driver, seed, env, ordinary_path, cc):

@@ -1593,7 +1593,15 @@ fn flow_call(
     if same(path, "std.ownership.assume_released") && !cx.unsafe_block {
         return Result.Err(at_anchor(s, tree, node, ProblemKind.FlowReleaseUnsafe));
     }
-    const target = flow_call_row(node, RowKind.Call, &*state).target;
+    const resolved = flow_call_row(node, RowKind.Call, &*state);
+    const target = resolved.target;
+    const read_argument = match resolved.flow {
+        Option.Some(entry) => match entry {
+            FlowEntry.CheckedIntrinsic(operation) => operation == BootstrapIntrinsic.Length,
+            _ => false,
+        },
+        Option.None => false,
+    };
     if !cx.unsafe_block && tree.file_count() != 0 {
         if target != NO_NODE && node_kind(s, tree, target) == parser.Kind.Function && c_import(s, tree, target) {
             return Result.Err(at_node(s, tree, head, ProblemKind.CCallUnsafe));
@@ -1718,11 +1726,7 @@ fn flow_call(
                 s,
                 tree,
                 arg,
-                if same(path, "core.mem.len") || same(path, "std.mem.len") {
-                    FlowUse.Read
-                } else {
-                    FlowUse.Value
-                },
+                if read_argument { FlowUse.Read } else { FlowUse.Value },
                 evaluation,
                 current.version,
                 flow,

@@ -179,7 +179,7 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
         }
         const next = Option.Some(index + 1);
         if equals(flag, "-o") {
-            if mode == BuildMode.EmitC {
+            if mode != BuildMode.Build {
                 match output {
                     Option.Some(_) => return Result.Err(NativeError.DuplicateOutput),
                     Option.None => {},

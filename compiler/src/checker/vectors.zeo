@@ -39,10 +39,13 @@ fn storage_call(
     } else {
         return Result.Ok(END);
     };
-    const family = imported_module(s, tree, head, prefix);
-    if same(family, "") && (same(prefix, "core") || same(prefix, "intrinsic")) {
-        return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
-    }
+    const family = match imported_module(s, tree, head, prefix) {
+        Option.Some(value) => value,
+        Option.None if same(prefix, "core") || same(prefix, "intrinsic") => {
+            return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
+        },
+        Option.None => return Result.Ok(END),
+    };
     if !same(family, "core") && !same(family, "intrinsic") {
         return Result.Ok(END);
     }

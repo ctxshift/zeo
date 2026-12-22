@@ -328,7 +328,7 @@ fn module_directory<'a>(
     return strings.view(&*scratch).map_err(text_error);
 }
 
-fn append_module_path(name: Text, scratch: &mut strings.StringBuilder) -> Result<void, Error> {
+pub fn append_module_path(name: Text, scratch: &mut strings.StringBuilder) -> Result<void, Error> {
     var start: usize = 0;
     const bytes = core.text.bytes(name);
     for index in 0..length(name) + 1 {

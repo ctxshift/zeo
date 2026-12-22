@@ -25,6 +25,36 @@ struct ImportPath {
     module: TextId,
 }
 
+pub struct ImportSpelling {
+    pub last: lexer.Span,
+    pub contiguous_end: usize,
+    pub first_separator_end: usize,
+}
+
+pub fn append_import_spelling(path: Text, clean: &mut strings.StringBuilder) -> Result<ImportSpelling, Error> {
+    var scanner = lexer.Scanner.new(path);
+    var last = lexer.Span { start: 0, end: 0 };
+    var contiguous: usize = 0;
+    var first_separator = length(path);
+    while true {
+        const token = next_token(&mut scanner);
+        if token.kind == lexer.Kind.Eof {
+            break;
+        }
+        const part = spelling(path, token.span);
+        if !same(part, ".") {
+            last = token.span;
+        } else if first_separator == length(path) {
+            first_separator = token.span.end;
+        }
+        if token.span.start == contiguous {
+            contiguous = token.span.end;
+        }
+        try strings.append(&mut *clean, part).map_err(storage);
+    }
+    return Result.Ok(ImportSpelling { last, contiguous_end: contiguous, first_separator_end: first_separator });
+}
+
 fn collect_import(
     heap: &HeapAllocator,
     collect: Collect,
@@ -37,23 +67,11 @@ fn collect_import(
     const path = spelling(collect.input, first.span);
     var clean = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move clean);
-    var scanner = lexer.Scanner.new(path);
-    var last = "";
-    while true {
-        const token = next_token(&mut scanner);
-        if token.kind == lexer.Kind.Eof {
-            break;
-        }
-        const part = spelling(path, token.span);
-        if !same(part, ".") {
-            last = part;
-        }
-        try strings.append(&mut clean, part).map_err(storage);
-    }
+    const import_spelling = try append_import_spelling(path, &mut clean);
     const alias = if index > tree.node(index).first + 1 {
         spelling(collect.input, tree.node(index - 1).span)
     } else {
-        last
+        spelling(path, import_spelling.last)
     };
     for prior in 0..vectors.len::<Import>(&(*state).imports) {
         const entry = *vectors.get::<Import>(&(*state).imports, prior);

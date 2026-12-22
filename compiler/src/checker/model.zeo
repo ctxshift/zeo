@@ -196,6 +196,9 @@ pub derive(Eq) enum ProblemKind {
     UnknownValue,
     UnknownCall,
     MissingModule,
+    MissingStdDependency,
+    UnknownIntrinsicFamily,
+    DuplicateImportAlias,
     MissingReceiverMethod,
     UnknownReceiverType,
     MissingInherentMethod,
@@ -390,6 +393,9 @@ impl ProblemKind {
 
             ProblemKind.UnknownCall => "E0201",
             ProblemKind.MissingModule => "E0204",
+            ProblemKind.MissingStdDependency => "E0204",
+            ProblemKind.UnknownIntrinsicFamily => "E0204",
+            ProblemKind.DuplicateImportAlias => "E0202",
             ProblemKind.MissingReceiverMethod => "E0302",
             ProblemKind.UnknownReceiverType => "E0302",
             ProblemKind.DuplicateFunction => "E0202",
@@ -549,6 +555,9 @@ impl ProblemKind {
             ProblemKind.InvalidPlace => "assignment or borrow requires a local place",
             ProblemKind.UnknownPlace => "unknown binding",
             ProblemKind.MissingModule => "module not found",
+            ProblemKind.MissingStdDependency => "missing 'std' dependency: declare 'zeo-std' as 'std' in package.toml and run 'zeo fetch'; for portable APIs, declare 'zeo-core' as 'core' and import 'core'",
+            ProblemKind.UnknownIntrinsicFamily => "unknown compiler intrinsic family",
+            ProblemKind.DuplicateImportAlias => "duplicate import alias",
             ProblemKind.SharedMutation => "cannot mutate through a shared reference",
             ProblemKind.CheckedReference => "dereference requires a checked reference",
             ProblemKind.DuplicateInitializer => "duplicate field initializer",
@@ -690,6 +699,7 @@ derive(Eq) enum RelatedLabel {
     Reservation,
     FirstDeclaration,
     FirstBinding,
+    FirstImportAlias,
     Function,
     ParameterType,
     ReturnType,
@@ -706,11 +716,15 @@ struct Related {
 }
 
 fn related(problem: Problem, tree: &parser.Tree, node: usize, label: RelatedLabel) -> Problem {
-    var issue = problem;
     var span = tree.node(node).span;
     if label == RelatedLabel.ReturnType || label == RelatedLabel.ParameterType || label == RelatedLabel.LocalType || label == RelatedLabel.BindingType {
         span = type_span(tree, node);
     }
+    return related_span(problem, span, label);
+}
+
+fn related_span(problem: Problem, span: lexer.Span, label: RelatedLabel) -> Problem {
+    var issue = problem;
     issue.related = Option.Some(Related { span, label });
     return issue;
 }
@@ -1633,6 +1647,7 @@ fn related_text(label: RelatedLabel) -> Text<'static> {
         RelatedLabel.Reservation => "deferred transfer registered here",
         RelatedLabel.FirstDeclaration => "first declared here",
         RelatedLabel.FirstBinding => "first binding declared here",
+        RelatedLabel.FirstImportAlias => "first import alias declared here",
         RelatedLabel.Function => "function declared here",
         RelatedLabel.ParameterType => "parameter type declared here",
         RelatedLabel.ReturnType => "return type declared here",
