@@ -886,9 +886,7 @@ def surface_fixture(out, checkout, driver, seed, env):
         reference = proof_workspace / f"{name}-seed"
         invoke(out, f"proof-artifacts-{name}-seed", [seed, "verify", "export", source, *options, "-o", reference],
                cwd=proof_workspace, env=env)
-        artifacts = ("CheckedIR.lean", "Equivalence.lean", "EquivalenceProofs.lean", "Obligations.lean")
-        if name == "requires":
-            artifacts += ("Model.lean",)
+        artifacts = ("CheckedIR.lean", "Equivalence.lean", "EquivalenceProofs.lean", "Model.lean", "Obligations.lean")
         for artifact in artifacts:
             require((candidate / artifact).read_bytes() == (reference / artifact).read_bytes(),
                     f"{name}: {artifact} differs from the seed")
@@ -904,6 +902,37 @@ def surface_fixture(out, checkout, driver, seed, env):
         require(candidate_report == reference_report, f"{name}: verification export report fields differ")
 
     proof_order_controls(out, proof_workspace, driver, seed, env)
+    proof_model_controls(out, proof_workspace, driver, seed, env)
+
+
+def proof_model_controls(out, workspace, driver, seed, env):
+    cases = {
+        "arithmetic": (
+            "fn calculate(x: i3, y: i3) -> i3 { return (x + y) * (~x ^ -y) / (-x - y) % 2; }\n"
+            "fn nested(x: i3, y: i3) -> i3 { return calculate(calculate(x, y), 1); }\n"
+            "law computes() ensures(nested(1, 0) == 0);\n"
+            "fn main() -> i32 { return 0; }\n"
+        ),
+        "branching": (
+            "fn choose(a: bool, b: bool) -> bool { if a { return b; } return !b; }\n"
+            "law choose_true() ensures(choose(true, true));\n"
+            "law combined() ensures((false || choose(true, true)) && choose(false, false));\n"
+            "fn main() -> i32 { return 0; }\n"
+        ),
+    }
+    for label, text in cases.items():
+        source = workspace / f"{label}.zeo"
+        source.write_text(text, encoding="utf-8")
+        models = []
+        for lane, compiler in (("seed", seed), ("candidate", driver)):
+            dest = workspace / f"{label}-{lane}"
+            invoke(out, f"proof-model-{label}-{lane}", [compiler, "verify", "export", source, "-o", dest],
+                   cwd=workspace, env=env)
+            model = dest / "Model.lean"
+            manifest = json.loads((dest / "manifest.json").read_bytes())
+            require(manifest["model_sha256"] == digest(model), f"{label} {lane}: model digest differs from the output")
+            models.append(model.read_bytes())
+        require(models[0] == models[1], f"{label}: Model.lean differs from the seed")
 
 
 def proof_order_controls(out, workspace, driver, seed, env):

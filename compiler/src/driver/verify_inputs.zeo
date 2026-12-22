@@ -78,7 +78,7 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, p
     var exported = try new_proof_export(heap);
     defer release_proof_export(move exported);
     try proof_build_goals(&mut exported, &mut model, program, heap, opts.contracts, opts.total, laws);
-    if !opts.contracts && model.all_linear { try proof_finish_linear_model(&mut model, heap); }
+    if model.all_linear { try proof_finish_linear_model(&mut model, heap, opts.contracts); }
     if vectors.len::<ProofGoal>(&exported.goals) == 0 { return Result.Err(ProofError.NoObligations); }
     var artifacts = try new_proof_artifacts(heap);
     defer release_proof_artifacts(move artifacts);

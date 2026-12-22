@@ -2,53 +2,89 @@
 use core.string_builder as strings;
 use core.vector as vectors;
 
-struct LinearProof {
+struct LinearProof<'a> {
     parameters: usize,
     next: usize,
     indent: usize,
+    slot_base: Option<usize>,
+    site: usize,
+    predicate: Text<'a>,
+    unmet_indent: Option<usize>,
 }
 
 fn proof_linear_model(
     out: &mut strings.StringBuilder, program: &ProofProgram, model: &ProofModel,
-    heap: &HeapAllocator, function: ProofFunction, name: Text, root: usize,
+    heap: &HeapAllocator, function: ProofFunction, name: Text, root: usize, site: usize, predicate: Text,
 ) -> Result<void, ProofError> {
-    const body = if equals(function.kind, "law") {
-        root
-    } else {
+    var body = root;
+    if !equals(function.kind, "law") {
         const block = try proof_node(program, root);
-        if !equals(block.op, "block") || !equals(block.arg(1), "-") || !equals(block.arg(2), "-") {
+        if !equals(block.op, "block") || !equals(block.arg(1), "-") || !equals(block.arg(2), "-") ||
+            block.child(0) == PROOF_NONE {
             return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
         }
-        if block.child(0) == PROOF_NONE { return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage); }
-        const statement = try proof_node(program, block.child(0));
-        if !equals(statement.op, "return") || statement.next != PROOF_NONE ||
-            !equals(statement.arg(1), "-") || !equals(statement.arg(2), "-") || !equals(statement.arg(3), "normal") {
-            return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+        const first = try proof_node(program, block.child(0));
+        if equals(first.op, "if") && site == PROOF_NONE {
+            return proof_linear_early_return(out, program, model, heap, function, name, first);
         }
-        statement.child(0)
-    };
+        body = try proof_linear_return(first);
+    }
+    if function.params == PROOF_NONE && site == PROOF_NONE &&
+        body != PROOF_NONE && proof_linear_short_circuit(try proof_node(program, body)) {
+        return proof_linear_chain(out, program, model, heap, function, name, body);
+    }
     try proof_write::<comptime 2>(out, ["\n@[zeo_model_unfold] def ", name]);
+    const count = try proof_linear_parameters(out, program, function.params, "_arg", 0);
+    try proof_linear_result_type(out, program, function.result, site != PROOF_NONE);
+    var state = LinearProof {
+        parameters: function.params, next: count, indent: 2, slot_base: Option.None(),
+        site, predicate, unmet_indent: Option.None(),
+    };
+    const result = try proof_linear_value(out, program, model, heap, &mut state, body, 0);
+    try proof_linear_indent(out, state.indent);
+    try proof_write::<comptime 1>(out, [".ok "]);
+    try proof_linear_name(out, result);
+    try proof_write::<comptime 1>(out, ["\n"]);
+    match state.unmet_indent {
+        Option.Some(indent) => {
+            try proof_linear_indent(out, indent);
+            try proof_write::<comptime 1>(out, ["else\n"]);
+            try proof_linear_indent(out, indent + 2);
+            try proof_write::<comptime 1>(out, [".unmet\n"]);
+        },
+        Option.None => {},
+    }
+    return Result.Ok();
+}
+
+fn proof_linear_return(statement: ProofNode) -> Result<usize, ProofError> {
+    if !equals(statement.op, "return") || statement.next != PROOF_NONE ||
+        !equals(statement.arg(1), "-") || !equals(statement.arg(2), "-") || !equals(statement.arg(3), "normal") {
+        return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+    }
+    return Result.Ok(statement.child(0));
+}
+
+fn proof_linear_result_type(out: &mut strings.StringBuilder, program: &ProofProgram, result: Text, observer: bool) -> Result<void, ProofError> {
+    try proof_write::<comptime 1>(out, [if observer { " : Zeo.ContractObservation " } else { " : Zeo.Outcome " }]);
+    try proof_qualified_type(out, program, result);
+    return proof_write::<comptime 1>(out, [" :=\n"]);
+}
+
+fn proof_linear_parameters(out: &mut strings.StringBuilder, program: &ProofProgram, start: usize, prefix: Text, base: usize) -> Result<usize, ProofError> {
     var count: usize = 0;
-    var parameter = function.params;
+    var parameter = start;
     while parameter != PROOF_NONE {
         const input = try proof_node(program, parameter);
-        try proof_write::<comptime 1>(out, [" (_arg"]);
-        try proof_nat(out, count);
+        try proof_write::<comptime 2>(out, [" (", prefix]);
+        try proof_nat(out, base + count);
         try proof_write::<comptime 1>(out, [" : "]);
         try proof_qualified_type(out, program, input.ty);
         try proof_write::<comptime 1>(out, [")"]);
         parameter = input.next;
         count += 1;
     }
-    try proof_write::<comptime 1>(out, [" : Zeo.Outcome "]);
-    try proof_qualified_type(out, program, function.result);
-    try proof_write::<comptime 1>(out, [" :=\n"]);
-    var state = LinearProof { parameters: function.params, next: count, indent: 2 };
-    const result = try proof_linear_value(out, program, model, heap, &mut state, body, 0);
-    try proof_linear_indent(out, state.indent);
-    try proof_write::<comptime 1>(out, [".ok "]);
-    try proof_linear_name(out, result);
-    return proof_write::<comptime 1>(out, ["\n"]);
+    return Result.Ok(count);
 }
 
 fn proof_linear_indent(out: &mut strings.StringBuilder, count: usize) -> Result<void, ProofError> {
@@ -103,7 +139,8 @@ fn proof_linear_value(
     (*state).next += 1;
     try proof_linear_indent(out, (*state).indent);
     if bind {
-        try proof_write::<comptime 3>(out, ["Zeo.Outcome.bind (", try proof_view(&term), ") fun "]);
+        const bind_name = if (*state).site == PROOF_NONE { "Zeo.Outcome.bind (" } else { "Zeo.ContractObservation.bindOutcome (" };
+        try proof_write::<comptime 3>(out, [bind_name, try proof_view(&term), ") fun "]);
         try proof_linear_name(out, id);
         try proof_write::<comptime 1>(out, [" =>\n"]);
         (*state).indent += 2;
@@ -130,8 +167,16 @@ fn proof_linear_term(
         try proof_write::<comptime 7>(term, ["(Zeo.Word.ofInt (Zeo.IntType.", sign, " ", width, ") (", node.arg(0), "))"]);
     } else if equals(op, "local") {
         const index = try proof_linear_argument(program, (*state).parameters, node.child(0));
-        try proof_write::<comptime 1>(term, ["(_arg"]);
-        try proof_nat(term, index);
+        match (*state).slot_base {
+            Option.Some(base) => {
+                try proof_write::<comptime 1>(term, ["(_slot"]);
+                try proof_nat(term, base + index);
+            },
+            Option.None => {
+                try proof_write::<comptime 1>(term, ["(_arg"]);
+                try proof_nat(term, index);
+            },
+        }
         try proof_write::<comptime 1>(term, [")"]);
     } else if equals(op, "unary") {
         const inner = try proof_linear_value(out, program, model, heap, state, node.child(1), depth + 1);
@@ -170,12 +215,22 @@ fn proof_linear_term(
         return Result.Ok(!equals(checked, ""));
     } else if equals(op, "call") && equals(node.arg(1), "") {
         try proof_write::<comptime 2>(term, [try proof_linear_callee(program, model, node.child(0)), " "]);
+        const start = strings.len(&*term);
         var argument = node.child(2);
         while argument != PROOF_NONE {
             const value = try proof_linear_value(out, program, model, heap, state, argument, depth + 1);
             try proof_linear_name(term, value);
             argument = try proof_next(program, argument);
             if argument != PROOF_NONE { try proof_write::<comptime 1>(term, [" "]); }
+        }
+        if node.id == (*state).site {
+            const expression = try proof_view(&*term);
+            const args = proof_part(expression, start, proof_len(expression));
+            try proof_linear_indent(out, (*state).indent);
+            try proof_write::<comptime 5>(out, ["if ", (*state).predicate,
+                if equals(args, "") { "" } else { " " }, args, " then\n"]);
+            (*state).unmet_indent = Option.Some((*state).indent);
+            (*state).indent += 2;
         }
         return Result.Ok(true);
     } else {

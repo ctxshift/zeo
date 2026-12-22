@@ -8,7 +8,7 @@ fn proof_predicate(out: &mut strings.StringBuilder, program: &ProofProgram, heap
     const node = try proof_node(program, root);
     if equals(node.op, "local") {
         const boolean = equals(node.ty, "bool");
-        try proof_write::<comptime 1>(out, [if boolean { "(" } else { "(toInt " }]);
+        try proof_write::<comptime 1>(out, [if boolean { "(" } else { "(Zeo.toInt " }]);
         if node.child(0) == result && result != PROOF_NONE {
             try proof_write::<comptime 1>(out, ["result"]);
         } else {

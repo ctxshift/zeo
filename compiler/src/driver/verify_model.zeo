@@ -49,13 +49,14 @@ fn new_proof_model(heap: &HeapAllocator) -> Result<ProofModel, ProofError> {
     return Result.Ok(ProofModel { symbols: move symbols, bodies: move bodies, active: move active, definitions: move definitions, serial: 0, all_linear: true });
 }
 
-fn proof_finish_linear_model(model: &mut ProofModel, heap: &HeapAllocator) -> Result<void, ProofError> {
+fn proof_finish_linear_model(model: &mut ProofModel, heap: &HeapAllocator, contracts: bool) -> Result<void, ProofError> {
     var document = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move document);
     const previous = try proof_view(&(*model).definitions);
-    const start = proof_len(MODEL_OPEN_HEADER);
+    const observation = if contracts { "import Zeo.ContractObservation\n" } else { "" };
+    const start = proof_len(MODEL_OPEN_HEADER) + proof_len(observation);
     if proof_len(previous) <= start { return Result.Ok(); }
-    try proof_write::<comptime 3>(&mut document, ["import Zeo\n", proof_part(previous, start, proof_len(previous)), "\n"]);
+    try proof_write::<comptime 4>(&mut document, [observation, "import Zeo\n", proof_part(previous, start, proof_len(previous)), "\n"]);
     strings.clear(&mut (*model).definitions);
     return proof_write::<comptime 1>(&mut (*model).definitions, [try proof_view(&document)]);
 }
@@ -198,14 +199,10 @@ fn model_add(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocato
     var canonical = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move canonical);
     // Keep the original checker and expansion limits for every admitted body.
-    const linear = if site == PROOF_NONE {
-        match proof_linear_model(&mut canonical, program, &*model, heap, function, name, body) {
-            Result.Ok => true,
-            Result.Err(problem) if problem == ProofError.OperationIsOutsideCheckedScalarProofCoverage => false,
-            Result.Err(problem) => return Result.Err(problem),
-        }
-    } else {
-        false
+    const linear = match proof_linear_model(&mut canonical, program, &*model, heap, function, name, body, site, predicate) {
+        Result.Ok => true,
+        Result.Err(problem) if problem == ProofError.OperationIsOutsideCheckedScalarProofCoverage => false,
+        Result.Err(problem) => return Result.Err(problem),
     };
     (*model).all_linear = (*model).all_linear && linear;
     if linear {

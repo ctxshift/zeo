@@ -1,0 +1,230 @@
+﻿use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+
+fn proof_linear_step(out: &mut strings.StringBuilder, name: Text, id: usize) -> Result<void, ProofError> {
+    try proof_write::<comptime 2>(out, [name, "_step"]);
+    return proof_nat(out, id);
+}
+
+fn proof_linear_helper(out: &mut strings.StringBuilder, name: Text, id: usize) -> Result<void, ProofError> {
+    try proof_write::<comptime 1>(out, ["\n@[noinline, zeo_model_unfold] private def "]);
+    return proof_linear_step(out, name, id);
+}
+
+fn proof_linear_slots(out: &mut strings.StringBuilder, prefix: Text, base: usize, count: usize) -> Result<void, ProofError> {
+    for offset in 0..count {
+        try proof_write::<comptime 2>(out, [" ", prefix]);
+        try proof_nat(out, base + offset);
+    }
+    return Result.Ok();
+}
+
+fn proof_linear_parameter_count(program: &ProofProgram, first: usize) -> Result<usize, ProofError> {
+    var count: usize = 0;
+    var parameter = first;
+    while parameter != PROOF_NONE {
+        count += 1;
+        parameter = try proof_next(program, parameter);
+    }
+    return Result.Ok(count);
+}
+
+fn proof_linear_early_return(
+    out: &mut strings.StringBuilder, program: &ProofProgram, model: &ProofModel,
+    heap: &HeapAllocator, function: ProofFunction, name: Text, branch: ProofNode,
+) -> Result<void, ProofError> {
+    if branch.next == PROOF_NONE || branch.child(2) != PROOF_NONE {
+        return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+    }
+    const taken = try proof_node(program, branch.child(1));
+    if !equals(taken.op, "block") || taken.child(0) == PROOF_NONE ||
+        !equals(taken.arg(1), "-") || !equals(taken.arg(2), "-") {
+        return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+    }
+    const take_result = try proof_linear_return(try proof_node(program, taken.child(0)));
+    const skip_result = try proof_linear_return(try proof_node(program, branch.next));
+    const count = try proof_linear_parameter_count(program, function.params);
+    const entry = count;
+    const entry_slots = entry + 1;
+    var state = LinearProof {
+        parameters: function.params, next: entry_slots + count, indent: 2,
+        slot_base: Option.Some(entry_slots), site: PROOF_NONE, predicate: "", unmet_indent: Option.None(),
+    };
+    var body = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move body);
+    const condition = try proof_linear_value(&mut body, program, model, heap, &mut state, branch.child(0), 0);
+    const branch_indent = state.indent;
+    try proof_linear_indent(&mut body, branch_indent);
+    try proof_write::<comptime 1>(&mut body, ["if "]);
+    try proof_linear_name(&mut body, condition);
+    try proof_write::<comptime 1>(&mut body, [" then\n"]);
+    state.indent = branch_indent + 2;
+    const accepted = try proof_linear_value(&mut body, program, model, heap, &mut state, take_result, 0);
+    try proof_linear_indent(&mut body, state.indent);
+    try proof_write::<comptime 1>(&mut body, [".ok "]);
+    try proof_linear_name(&mut body, accepted);
+    try proof_write::<comptime 1>(&mut body, ["\n"]);
+
+    const join = state.next;
+    const join_result = join + 1;
+    const join_slots = join_result + 1;
+    try proof_linear_indent(&mut body, branch_indent);
+    try proof_write::<comptime 1>(&mut body, ["else\n"]);
+    try proof_linear_indent(&mut body, branch_indent + 2);
+    try proof_linear_step(&mut body, name, join);
+    try proof_write::<comptime 1>(&mut body, [" ()"]);
+    try proof_linear_slots(&mut body, "_slot", entry_slots, count);
+    try proof_write::<comptime 1>(&mut body, ["\n"]);
+
+    const next = join_slots + count;
+    const next_slots = next + 1;
+    state.next = next_slots + count;
+    state.indent = 2;
+    state.slot_base = Option.Some(next_slots);
+    try proof_linear_helper(out, name, next);
+    _ = try proof_linear_parameters(out, program, function.params, "_slot", next_slots);
+    try proof_linear_result_type(out, program, function.result, false);
+    const result = try proof_linear_value(out, program, model, heap, &mut state, skip_result, 0);
+    try proof_linear_indent(out, state.indent);
+    try proof_write::<comptime 1>(out, [".ok "]);
+    try proof_linear_name(out, result);
+    try proof_write::<comptime 1>(out, ["\n"]);
+
+    try proof_linear_helper(out, name, join);
+    try proof_write::<comptime 1>(out, [" (_result"]);
+    try proof_nat(out, join_result);
+    try proof_write::<comptime 1>(out, [" : Unit)"]);
+    _ = try proof_linear_parameters(out, program, function.params, "_slot", join_slots);
+    try proof_linear_result_type(out, program, function.result, false);
+    try proof_linear_indent(out, 2);
+    try proof_linear_step(out, name, next);
+    try proof_linear_slots(out, "_slot", join_slots, count);
+    try proof_write::<comptime 1>(out, ["\n"]);
+
+    try proof_linear_helper(out, name, entry);
+    _ = try proof_linear_parameters(out, program, function.params, "_slot", entry_slots);
+    try proof_linear_result_type(out, program, function.result, false);
+    try proof_write::<comptime 1>(out, [try proof_view(&body)]);
+
+    try proof_write::<comptime 2>(out, ["\n@[zeo_model_unfold] def ", name]);
+    _ = try proof_linear_parameters(out, program, function.params, "_arg", 0);
+    try proof_linear_result_type(out, program, function.result, false);
+    try proof_linear_indent(out, 2);
+    try proof_linear_step(out, name, entry);
+    try proof_linear_slots(out, "_arg", 0, count);
+    return proof_write::<comptime 1>(out, ["\n"]);
+}
+
+struct LinearChainBody {
+    helper: usize,
+    text: ProofText,
+}
+
+fn proof_linear_short_circuit(node: ProofNode) -> bool {
+    return equals(node.op, "binary") && (equals(node.arg(0), "&&") || equals(node.arg(0), "||"));
+}
+
+fn proof_linear_chain(
+    out: &mut strings.StringBuilder, program: &ProofProgram, model: &ProofModel,
+    heap: &HeapAllocator, function: ProofFunction, name: Text, root: usize,
+) -> Result<void, ProofError> {
+    var operators = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<usize>(move operators);
+    var left = root;
+    while true {
+        const node = try proof_node(program, left);
+        if !proof_linear_short_circuit(node) { break; }
+        try proof_push::<usize>(&mut operators, left);
+        left = node.child(1);
+    }
+    var body = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move body);
+    var rhs = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move rhs);
+    var parts = try ProofPool.new(heap);
+    defer ProofPool.close(move parts);
+    var bodies = try vectors.heap::<LinearChainBody>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<LinearChainBody>(move bodies);
+    var state = LinearProof {
+        parameters: PROOF_NONE, next: 0, indent: 2, slot_base: Option.None(),
+        site: PROOF_NONE, predicate: "", unmet_indent: Option.None(),
+    };
+    const first = try proof_linear_value(&mut body, program, model, heap, &mut state, left, 0);
+    var helper = PROOF_NONE;
+    var remaining = vectors.len::<usize>(&operators);
+    while remaining != 0 {
+        remaining -= 1;
+        const source = try proof_node(program, *vectors.get::<usize>(&operators, remaining));
+        const indent = state.indent;
+        try proof_linear_indent(&mut body, indent);
+        try proof_write::<comptime 1>(&mut body, ["if "]);
+        if helper == PROOF_NONE {
+            try proof_linear_name(&mut body, first);
+        } else {
+            try proof_write::<comptime 1>(&mut body, ["_result"]);
+            try proof_nat(&mut body, helper + 1);
+        }
+        try proof_write::<comptime 1>(&mut body, [" then\n"]);
+        strings.clear(&mut rhs);
+        state.indent = indent + 2;
+        const right = try proof_linear_value(&mut rhs, program, model, heap, &mut state, source.child(2), 0);
+        const merge = state.next;
+        state.next += 2;
+        try proof_linear_indent(&mut rhs, state.indent);
+        try proof_linear_step(&mut rhs, name, merge);
+        try proof_write::<comptime 1>(&mut rhs, [" "]);
+        try proof_linear_name(&mut rhs, right);
+        try proof_write::<comptime 1>(&mut rhs, ["\n"]);
+        const and = equals(source.arg(0), "&&");
+        if and {
+            try proof_write::<comptime 1>(&mut body, [try proof_view(&rhs)]);
+        } else {
+            try proof_linear_shortcut(&mut body, indent, name, merge, "true");
+        }
+        try proof_linear_indent(&mut body, indent);
+        try proof_write::<comptime 1>(&mut body, ["else\n"]);
+        if and {
+            try proof_linear_shortcut(&mut body, indent, name, merge, "false");
+        } else {
+            try proof_write::<comptime 1>(&mut body, [try proof_view(&rhs)]);
+        }
+        const saved = try parts.put(try proof_view(&body));
+        try proof_push::<LinearChainBody>(&mut bodies, LinearChainBody { helper, text: saved });
+        strings.clear(&mut body);
+        helper = merge;
+        state.indent = 2;
+    }
+
+    try proof_linear_chain_helper(out, program, function, name, helper);
+    try proof_write::<comptime 1>(out, ["  .ok _result"]);
+    try proof_nat(out, helper + 1);
+    try proof_write::<comptime 1>(out, ["\n"]);
+    var index = vectors.len::<LinearChainBody>(&bodies);
+    while index != 0 {
+        index -= 1;
+        const item = *vectors.get::<LinearChainBody>(&bodies, index);
+        if item.helper == PROOF_NONE {
+            try proof_write::<comptime 2>(out, ["\n@[zeo_model_unfold] def ", name]);
+            try proof_linear_result_type(out, program, function.result, false);
+        } else {
+            try proof_linear_chain_helper(out, program, function, name, item.helper);
+        }
+        try proof_write::<comptime 1>(out, [parts.get(item.text)]);
+    }
+    return Result.Ok();
+}
+
+fn proof_linear_chain_helper(out: &mut strings.StringBuilder, program: &ProofProgram, function: ProofFunction, name: Text, helper: usize) -> Result<void, ProofError> {
+    try proof_linear_helper(out, name, helper);
+    try proof_write::<comptime 1>(out, [" (_result"]);
+    try proof_nat(out, helper + 1);
+    try proof_write::<comptime 1>(out, [" : Bool)"]);
+    return proof_linear_result_type(out, program, function.result, false);
+}
+
+fn proof_linear_shortcut(out: &mut strings.StringBuilder, indent: usize, name: Text, merge: usize, value: Text) -> Result<void, ProofError> {
+    try proof_linear_indent(out, indent + 2);
+    try proof_linear_step(out, name, merge);
+    return proof_write::<comptime 3>(out, [" ", value, "\n"]);
+}
