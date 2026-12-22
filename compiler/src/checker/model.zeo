@@ -195,6 +195,7 @@ pub derive(Eq) enum ProblemKind {
     UnknownType,
     UnknownValue,
     UnknownCall,
+    MissingModule,
     MissingReceiverMethod,
     UnknownReceiverType,
     MissingInherentMethod,
@@ -388,6 +389,7 @@ impl ProblemKind {
             ProblemKind.TupleTypeArity => "E0302",
 
             ProblemKind.UnknownCall => "E0201",
+            ProblemKind.MissingModule => "E0204",
             ProblemKind.MissingReceiverMethod => "E0302",
             ProblemKind.UnknownReceiverType => "E0302",
             ProblemKind.DuplicateFunction => "E0202",
@@ -546,6 +548,7 @@ impl ProblemKind {
             ProblemKind.ArrayBounds => "array index is out of bounds",
             ProblemKind.InvalidPlace => "assignment or borrow requires a local place",
             ProblemKind.UnknownPlace => "unknown binding",
+            ProblemKind.MissingModule => "module not found",
             ProblemKind.SharedMutation => "cannot mutate through a shared reference",
             ProblemKind.CheckedReference => "dereference requires a checked reference",
             ProblemKind.DuplicateInitializer => "duplicate field initializer",

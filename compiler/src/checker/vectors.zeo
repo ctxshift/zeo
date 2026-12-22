@@ -9,32 +9,42 @@ fn storage_call(
     expected: usize,
     state: &mut State,
 ) -> Result<usize, Problem> {
-    const path = node_text(s, tree, head);
-    const operation = if same(path, "core.storage.heap") {
+    const written = node_text(s, tree, head);
+    const dot = path_dot(written);
+    if dot == length(written) {
+        return Result.Ok(END);
+    }
+    const prefix = fragment(written, 0, dot);
+    const path = fragment(written, dot + 1, length(written));
+    const operation = if same(path, "storage.heap") {
         VectorOperation.Heap
-    } else if same(path, "core.storage.end") {
+    } else if same(path, "storage.end") {
         VectorOperation.End
-    } else if same(path, "core.storage.len") {
+    } else if same(path, "storage.len") {
         VectorOperation.Len
-    } else if same(path, "core.storage.capacity") {
+    } else if same(path, "storage.capacity") {
         VectorOperation.Capacity
-    } else if same(path, "core.storage.grow") {
+    } else if same(path, "storage.grow") {
         VectorOperation.Grow
-    } else if same(path, "core.storage.push") {
+    } else if same(path, "storage.push") {
         VectorOperation.Push
-    } else if same(path, "core.storage.pop") {
+    } else if same(path, "storage.pop") {
         VectorOperation.Pop
-    } else if same(path, "core.storage.clear") {
+    } else if same(path, "storage.clear") {
         VectorOperation.Clear
-    } else if same(path, "core.storage.get") {
+    } else if same(path, "storage.get") {
         VectorOperation.Get
-    } else if same(path, "core.storage.get_mut") {
+    } else if same(path, "storage.get_mut") {
         VectorOperation.GetMut
     } else {
         return Result.Ok(END);
     };
-    if !has_import(s, tree, head, "core") {
+    const family = imported_module(s, tree, head, prefix);
+    if same(family, "") && (same(prefix, "core") || same(prefix, "intrinsic")) {
         return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
+    }
+    if !same(family, "core") && !same(family, "intrinsic") {
+        return Result.Ok(END);
     }
     const first = next_child(s, tree, node, first_child(s, tree, node));
     const second = next_child(s, tree, node, first);

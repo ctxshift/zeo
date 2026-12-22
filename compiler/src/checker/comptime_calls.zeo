@@ -21,7 +21,7 @@ fn comptime_operation<'a>(s: Text<'a>, tree: &parser.Tree, head: usize) -> Optio
     const prefix = fragment(path, 0, split);
     const operation = fragment(path, split + 1, length(path));
     const builtin = core.bytes.starts_with(core.text.bytes(operation), b"comptime.") || core.bytes.starts_with(core.text.bytes(operation), b"num.");
-    const family = comptime_import(s, tree, head, prefix);
+    const family = imported_module(s, tree, head, prefix);
     if builtin && intrinsic_family(family) {
         return Option.Some(operation);
     }
@@ -32,7 +32,7 @@ fn intrinsic_family(family: Text) -> bool {
     return same(family, "intrinsic") || same(family, "core") || same(family, "std");
 }
 
-fn comptime_import<'a>(s: Text<'a>, tree: &parser.Tree, head: usize, prefix: Text) -> Text<'a> {
+fn imported_module<'a>(s: Text<'a>, tree: &parser.Tree, head: usize, prefix: Text) -> Text<'a> {
     const root = tree.len() - 1;
     var node = first_child(s, tree, root);
     while node != root {
@@ -62,7 +62,7 @@ fn input_path(s: Text, tree: &parser.Tree, head: usize) -> Option<lexer.Span> {
         const family = first_child(s, tree, receiver);
         if same(node_text(s, tree, receiver - 1), "input") && node_kind(s, tree, family) == parser.Kind.Member && same(node_text(s, tree, family - 1), "comptime") {
             const base = first_child(s, tree, family);
-            if node_kind(s, tree, base) == parser.Kind.Name && intrinsic_family(comptime_import(s, tree, head, node_text(s, tree, base))) {
+            if node_kind(s, tree, base) == parser.Kind.Name && intrinsic_family(imported_module(s, tree, head, node_text(s, tree, base))) {
                 return Option.Some(lexer.Span { start: tree.node(member - 1).span.start, end: tree.node(head).span.end });
             }
         }

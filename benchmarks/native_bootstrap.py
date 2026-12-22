@@ -195,6 +195,7 @@ def installed_fixture(out, checkout, driver, env):
     (consumer / "test.zeo").write_text('test "installed smoke" {}\n', encoding="utf-8")
     invoke(out, "installed-test", [installed_compiler, "test", "test.zeo"], cwd=consumer, env=env)
     require((consumer / "build/tests/test-test.exe").is_file(), "Default test image left build/tests")
+    return installed_compiler
 
 
 
@@ -271,6 +272,41 @@ def emission_fixture(out, checkout, driver, env, cc):
     require(not invalid.exists() and not list(consumer.glob(".zeo-build-*")), "Rejected emission published files")
 
 
+def intrinsic_fixture(out, driver, seed, env):
+    consumer = out / "loose-import-consumer"
+    consumer.mkdir()
+    (consumer / "missing.zeo").write_text("use absent.nested;\nfn main() -> i32 { return 0; }\n", encoding="utf-8")
+    (consumer / "app.zeo").write_text(
+        "use intrinsic as builtin;\n"
+        "fn main() -> i32 {\n"
+        "    var heap = builtin.mem.heap();\n"
+        "    defer builtin.mem.end(move heap);\n"
+        "    var values: VectorStorage<i32> = match builtin.storage.heap(i32, &heap, 1) {\n"
+        "        Result.Ok(value) => move value,\n"
+        "        Result.Err(_) => { return 1; },\n"
+        "    };\n"
+        "    defer builtin.storage.end(move values);\n"
+        "    return 42;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    for command in ("check", "emit-c", "build"):
+        output = consumer / "rejected-output"
+        options = () if command == "check" else ("-o", output)
+        argument = [command, "missing.zeo", *options, "--diagnostic-format=json"]
+        _, expected = invoke(out, f"missing-module-seed-{command}", [seed, *argument],
+                             cwd=consumer, env=env, status=1)
+        _, actual = invoke(out, f"missing-module-{command}", [driver, *argument],
+                           cwd=consumer, env=env, status=1)
+        require(json.loads(actual) == json.loads(expected), f"{command} changed the missing module diagnostic")
+        require(not output.exists(), f"{command} published a rejected output")
+    for label, compiler in (("candidate", driver), ("seed", seed)):
+        image = consumer / f"alias-{label}.exe"
+        invoke(out, f"intrinsic-alias-build-{label}", [compiler, "build", "app.zeo", "-o", image],
+               cwd=consumer, env=env)
+        invoke(out, f"intrinsic-alias-image-{label}", [image], cwd=consumer, env=env, status=42)
+
+
 def fixture(out, checkout, driver, seed, env, ordinary_path, cc):
     package = FIXTURE / "package.toml"
     image = checkout / "bin/witness.exe"
@@ -290,8 +326,9 @@ def fixture(out, checkout, driver, seed, env, ordinary_path, cc):
         stdout, _ = invoke(out, label, [seed_image], cwd=checkout, env=env)
         require(stdout.splitlines() == [str(value).encode()], "Pinned seed and native fixture disagreed")
 
-    installed_fixture(out, checkout, driver, env)
+    installed = installed_fixture(out, checkout, driver, env)
     emission_fixture(out, checkout, driver, env, cc)
+    intrinsic_fixture(out, installed, seed, env)
     seed_run("fixture-controlled-seed", 42)
     action = [package, "--locked", "--runtime-root", checkout, "-o", image, "--explain"]
     cli("fixture-check", "check", package, "--locked")

@@ -34,10 +34,7 @@ fn bootstrap_call(
     if dot == length(written) {
         return Result.Ok(END);
     }
-    const family = fragment(written, 0, dot);
-    if !same(family, "core") && !(tree.file_count() != 0 && same(family, "std")) {
-        return Result.Ok(END);
-    }
+    const prefix = fragment(written, 0, dot);
     const path = fragment(written, dot + 1, length(written));
     const op = if same(path, "text.bytes") {
         BootstrapIntrinsic.Bytes
@@ -96,8 +93,12 @@ fn bootstrap_call(
     } else {
         return Result.Ok(END);
     };
-    if !has_import(s, tree, head, family) {
+    const family = imported_module(s, tree, head, prefix);
+    if same(family, "") && intrinsic_family(prefix) {
         return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
+    }
+    if !same(family, "intrinsic") && !same(family, "core") && !(tree.file_count() != 0 && same(family, "std")) {
+        return Result.Ok(END);
     }
     if arguments != END {
         return Result.Err(at_node(s, tree, head, ProblemKind.Unsupported));

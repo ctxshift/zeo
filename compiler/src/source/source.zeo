@@ -41,13 +41,16 @@ pub enum LoadError {
     ReadFailed,
 }
 
-// The hosted Std adapter reports ENOENT from libc and its negative form from libuv.
+// Std reports libc ENOENT on WASI and libuv's UV_ENOENT on hosted targets.
 const FILE_NOT_FOUND: i32 = 2;
+const WINDOWS_UV_FILE_NOT_FOUND: i32 = -4058;
 
 fn file_error(error: file.FileError) -> LoadError {
     return match error.kind {
         file.ErrorKind.Native => {
-            if error.native_code == FILE_NOT_FOUND || error.native_code == -FILE_NOT_FOUND {
+            const code = error.native_code;
+            if code == FILE_NOT_FOUND || code == -FILE_NOT_FOUND ||
+                (core.comptime.is_windows() && code == WINDOWS_UV_FILE_NOT_FOUND) {
                 return LoadError.Missing;
             }
             return LoadError.ReadFailed;
@@ -56,6 +59,16 @@ fn file_error(error: file.FileError) -> LoadError {
         file.ErrorKind.Allocation => LoadError.Allocation,
         file.ErrorKind.TooLarge => LoadError.ChangedSize,
         _ => LoadError.ReadFailed,
+    };
+}
+
+pub fn path_is_missing(path: Text) -> bool {
+    return match file.metadata(path) {
+        Result.Err(error) => match file_error(error) {
+            LoadError.Missing => true,
+            _ => false,
+        },
+        Result.Ok(_) => false,
     };
 }
 
@@ -147,6 +160,10 @@ pub fn from_text<'a>(id: SourceId<'a>, text: Text<'a>) -> View<'a> {
 }
 
 impl View {
+    pub fn path(self: Self) -> Text {
+        return self.id.path();
+    }
+
     pub fn text(self: Self) -> Text {
         return self.text;
     }

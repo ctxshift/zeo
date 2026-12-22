@@ -98,6 +98,16 @@ fn check_input(
     defer strings.release(move message);
     var batch = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move batch);
+    if tree.file_count() == 0 && !input.analysis {
+        match try missing_loose_import(input.view, tree, &mut buffer) {
+            Option.Some(issue) => {
+                try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+                try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+                return Result.Ok(false);
+            },
+            Option.None => {},
+        }
+    }
     var failures = try report_hidden_bindings(input, tree, heap, format, &state, &mut message, &mut batch);
     if failures != 0 {
         try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
@@ -256,7 +266,8 @@ fn check_input(
         if test && !emission_tests(input) {
             state.lower = false;
         }
-        if mode == Mode.Checked && state.lower && !test && kind != parser.Kind.Function && kind != parser.Kind.Constant && kind != parser.Kind.Static && kind != parser.Kind.Struct && kind != parser.Kind.Enum && kind != parser.Kind.Law {
+        if mode == Mode.Checked && state.lower && !test && kind != parser.Kind.Function && kind != parser.Kind.Constant && kind != parser.Kind.Static && kind != parser.Kind.Struct && kind != parser.Kind.Enum && kind != parser.Kind.Law &&
+            kind != parser.Kind.Import {
             remember_lowering_problem(&mut state, at_node(s, tree, node, ProblemKind.LoweringUnsupported));
         }
         const checked = if state.record_evidence && kind == parser.Kind.Implementation {
@@ -2590,6 +2601,7 @@ fn describe(
         },
         ProblemKind.UnknownInherent => unsupported_type(s, issue, message),
         ProblemKind.UnknownPlace => quoted(s, issue.subject, "unknown binding '", "'", message),
+        ProblemKind.MissingModule => quoted(s, issue.subject, "module '", "' not found", message),
         ProblemKind.DuplicateInterface => quoted(s, issue.subject, "duplicate interface '", "'", message),
         ProblemKind.DuplicateInherent => quoted(s, issue.subject, "duplicate inherent method '", "' for type", message),
         ProblemKind.DuplicateAbstractType => duplicate_abstract_message(s, tree, issue, message),

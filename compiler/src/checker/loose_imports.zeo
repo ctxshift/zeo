@@ -1,0 +1,47 @@
+use core;
+use core.string_builder as strings;
+use parser;
+use source;
+
+fn missing_loose_import(
+    input: source.View, tree: &parser.Tree, path: &mut strings.StringBuilder,
+) -> Result<Option<Problem>, Problem> {
+    const text = input.text();
+    const root = tree.len() - 1;
+    const origin = input.path();
+    const bytes = core.text.bytes(origin);
+    var parent_end: usize = 0;
+    for index in 0..length(origin) {
+        if bytes[index] == b'/' || (core.comptime.is_windows() && bytes[index] == b'\\') {
+            parent_end = index + 1;
+        }
+    }
+    const parent = fragment(origin, 0, parent_end);
+    var node = first_child(text, tree, root);
+    while node != root {
+        if node_kind(text, tree, node) == parser.Kind.Import {
+            const name = first_child(text, tree, node);
+            const module = node_text(text, tree, name);
+            const family = fragment(module, 0, path_dot(module));
+            if !intrinsic_family(family) && !same(family, "comptime") {
+                strings.clear(&mut *path);
+                try add(&mut *path, parent);
+                var start: usize = 0;
+                const spelling = core.text.bytes(module);
+                for index in 0..length(module) {
+                    if spelling[index] == b'.' {
+                        try add(&mut *path, fragment(module, start, index));
+                        try add(&mut *path, "/");
+                        start = index + 1;
+                    }
+                }
+                try add(&mut *path, fragment(module, start, length(module)));
+                if source.path_is_missing(try strings.view(&*path).map_err(package_text_storage)) {
+                    return Result.Ok(Option.Some(at_node(text, tree, name, ProblemKind.MissingModule)));
+                }
+            }
+        }
+        node = next_child(text, tree, root, node);
+    }
+    return Result.Ok(Option.None());
+}
