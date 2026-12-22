@@ -85,6 +85,28 @@ jobs:
             --replay "$REPLAY_ROOT/replay" --output "$REPLAY_ROOT/fixed-point" \
             --host linux-arm64 --revision "$GITHUB_SHA" --archive-sha256 "$SOURCE_ARCHIVE_SHA256"
 
+      - name: Rehearse the published Rust rollback after qualification
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPLAY_ROOT="$RUNNER_TEMP/zeo-offline-arm64"
+          asset=zeo-v0.3.5-linux-arm64.tar.gz
+          curl --fail --location --proto '=https' --proto-redir '=https' --retry 2 --retry-max-time 120 --max-time 60 \
+            --output "$REPLAY_ROOT/$asset" "https://github.com/ctxshift/zeo/releases/download/v0.3.5/$asset"
+          version=$(/usr/bin/python3 -B -c "import tomllib; print(tomllib.load(open('Cargo.toml', 'rb'))['package']['version'])")
+          sudo unshare --net -- runuser -u "$(id -un)" -- env PATH=/usr/bin:/bin \
+            /usr/bin/python3 -B scripts/self-hosted-release/rehearse-rollback.py \
+            --install "$REPLAY_ROOT/replay/active" --output "$REPLAY_ROOT/rollback" --rust-archive "$REPLAY_ROOT/$asset" \
+            --host linux-arm64 --revision "$GITHUB_SHA" --archive-sha256 "$SOURCE_ARCHIVE_SHA256" \
+            --lsp-version "$version"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always()
+        with:
+          name: self-hosted-linux-arm64-rollback
+          path: ${{ runner.temp }}/zeo-offline-arm64/rollback/evidence/
+          if-no-files-found: warn
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         if: always()
         with:
