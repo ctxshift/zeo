@@ -6,7 +6,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from compiler_differential import corpus, file_inventory_sha256, inventory, parse_json, save
-from replay_emitted_c import ARMS, PROGRAMS, compile_environment, save_report, sha256, verified_emissions
+from replay_emitted_c import (
+    ARMS, PROGRAMS, PROBE_ABI, compile_environment, emit_debug_traps, replay_debug_trap,
+    replay_probe_abi, save_report, sha256, verified_emissions,
+)
 
 
 class EmittedReplayTests(unittest.TestCase):
@@ -57,6 +60,61 @@ class EmittedReplayTests(unittest.TestCase):
                     inventories[step.name] = file_inventory_sha256(files)
                     (receipt / "stdout").touch()
                     (receipt / "stderr").touch()
+
+    def test_debug_repeat_requires_fresh_unchanged_inputs_and_outputs(self):
+        fixture = self.root / "fixtures/runtime"
+        fixture.mkdir(parents=True)
+        source = fixture / "trap.zeo"
+        source.write_bytes(b"original")
+        self.report["inputs"] = {"runtime": inventory(fixture)}
+
+        def emit(command, cwd, receipt, timeout):
+            target = command[4]
+            first = receipt.name == "emit"
+            if mode == "precreated" and first:
+                (target.parent / "repeat.c").write_bytes(b"same")
+            if mode == "source":
+                source.write_bytes(b"changed" if first else b"original")
+            if mode == "producer":
+                (self.root / "rust.exe").write_bytes(b"changed" if first else b"rust")
+            if mode == "rewrite" and not first:
+                (target.parent / "trap.c").write_bytes(b"second")
+            target.write_bytes(b"second" if mode == "rewrite" and not first else b"same")
+            return {"exit": 0}, b"", b""
+
+        for mode in ("precreated", "source", "producer", "rewrite"):
+            output = self.root / mode
+            output.mkdir()
+            source.write_bytes(b"original")
+            (self.root / "rust.exe").write_bytes(b"rust")
+            with self.subTest(mode=mode), patch("replay_emitted_c.capture", emit), self.assertRaises(ValueError):
+                emit_debug_traps(self.root, self.report, output, 1)
+
+    def test_abi_errors_reject_empty_output_directory(self):
+        def probe(command, cwd, receipt, timeout, env):
+            (cwd / "output").mkdir()
+            error = next(row[-1] for row in PROBE_ABI if row[0] == cwd.name)
+            return {"exit": 1}, b"", error + b"\n"
+
+        report = {"failures": []}
+        with patch("replay_emitted_c.capture", probe):
+            replay_probe_abi(Path("app"), self.root, {"results": {}}, report, Path("cc"), "rust", 1)
+        self.assertEqual(len(report["failures"]), len(PROBE_ABI))
+
+    def test_trap_requires_actual_fixture_path_and_empty_workspace(self):
+        fixture = self.root / "runtime"
+
+        def trap(command, cwd, receipt, timeout, env):
+            receipt.mkdir()
+            if mode == "unexpected":
+                (cwd / "unexpected").touch()
+            prefix = "<fixture:runtime>" if mode == "label" else fixture.as_posix()
+            return {"exit": 101}, b"", f"Zeo panic: division by zero\n  at {prefix}/trap.zeo:2\n".encode()
+
+        for mode in ("clean", "unexpected", "label"):
+            with self.subTest(mode=mode), patch("compiler_differential.capture", trap):
+                result = replay_debug_trap(Path("app"), self.root / mode, fixture, 1)
+                self.assertEqual(result["oracle_passed"], mode == "clean")
 
     def test_matching_producers_and_repeats(self):
         self.assertEqual(len(verified_emissions(self.root, self.report)), 4)

@@ -167,7 +167,7 @@ def replay_probe_abi(binary, working, image, report, compiler, arm, timeout):
         cwd = working / name
         cwd.mkdir()
         result, stdout, stderr = capture((binary, *arguments), cwd, working / f"{name}-receipt", timeout, env=env)
-        passed = result["exit"] == 1 and not stdout and stderr.replace(b"\r\n", b"\n") == error + b"\n" and not inventory(cwd)
+        passed = result["exit"] == 1 and not stdout and stderr.replace(b"\r\n", b"\n") == error + b"\n" and not inventory(cwd, directories=True)
         image["results"][name] = {"arguments": arguments,
                                   "environment": {"ZEO_PROBE_PROFILE": profile, "ZEO_PROBE_MISSING": extra},
                                   "exit": result["exit"], "oracle_passed": passed}
@@ -187,18 +187,34 @@ def emit_debug_traps(root, strict, output, timeout):
         lane = output / f"{arm}-debug-trap"
         lane.mkdir()
         first = lane / "trap.c"
+        emitted = {}
         for name in ("emit", "emit-repeat"):
             target = first if name == "emit" else lane / "repeat.c"
+            if os.path.lexists(target):
+                raise ValueError(f"{arm} debug trap destination already exists")
             command = (binary, "emit-c", source, "-o", target, "--profile", "debug", *CHECKED)
             result, _, _ = capture(command, fixture, lane / name, timeout)
             if result["exit"] != 0 or not target.is_file() or target.is_symlink():
                 raise ValueError(f"{arm} did not emit the checked debug trap")
-        if sha256(first) != sha256(lane / "repeat.c"):
+            emitted[target] = sha256(target)
+            if sha256(Path(binary)) != strict["compiler_sha256"][arm] or inventory(fixture) != inputs:
+                raise ValueError(f"{arm} modified the producer or source during {name}")
+        if first.is_symlink() or sha256(first) != emitted[first] or emitted[first] != emitted[lane / "repeat.c"]:
             raise ValueError(f"{arm} emitted different bytes for an unchanged debug trap")
-        if sha256(Path(binary)) != strict["compiler_sha256"][arm] or inventory(fixture) != inputs:
-            raise ValueError(f"{arm} modified the producer or source during debug trap emission")
         controls[arm] = first
     return fixture, controls
+
+
+def replay_debug_trap(binary, working, fixture, timeout):
+    cwd = working / "trap"
+    observed, passed = program(binary, cwd, working / "trap-receipt", timeout, (), "trap",
+                               trap=True, profile="debug")
+    # Validate the original path before substituting a portable label in the summary.
+    location = f"  at {fixture.as_posix()}/trap.zeo:2"
+    passed = (passed and observed.stderr.splitlines() == ["Zeo panic: division by zero", location]
+              and not inventory(cwd, directories=True))
+    stderr = observed.stderr.replace(fixture.as_posix(), "<fixture:runtime>")
+    return {"exit": observed.exit, "stderr": stderr, "oracle_passed": passed}
 
 
 def execute_replay(root, payload, output, compilers, timeout):
@@ -278,11 +294,9 @@ def execute_replay(root, payload, output, compilers, timeout):
                 report["failures"].append(f"{cc.name} {arm}: debug trap compilation failed")
                 continue
             image["sha256"] = sha256(binary)
-            observed, passed = program(binary, working / "trap", working / "trap-receipt", timeout,
-                                       [(fixture, "<fixture:runtime>")], "trap", trap=True, profile="debug")
-            location = "  at <fixture:runtime>/trap.zeo:2"
-            passed = passed and observed.stderr.splitlines() == ["Zeo panic: division by zero", location]
-            image["results"] = {"trap": {"exit": observed.exit, "stderr": observed.stderr, "oracle_passed": passed}}
+            status = replay_debug_trap(binary, working, fixture, timeout)
+            image["results"] = {"trap": status}
+            passed = status["oracle_passed"]
             if not passed or sha256(trap) != image["emitted_sha256"]:
                 report["failures"].append(f"{cc.name} {arm}: checked debug trap or source location differed")
     if any(inventory(path) != report["headers"][path.relative_to(payload).as_posix()] for path in headers):
