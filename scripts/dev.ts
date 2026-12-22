@@ -1,4 +1,5 @@
 import { globSync } from "node:fs";
+import { join } from "node:path";
 import { wasi } from "./cli/wasi.ts";
 import { configureNativeTools, root, run, suffix } from "./cli/runtime.ts";
 import { clean } from "./cli/build.ts";
@@ -11,6 +12,12 @@ const commands = new Map([
     ["verify typhon-wasm", "./cli/typhon.ts"],
     ...["compiler-driver", "compiler-prerequisites", "compiler-prerequisite-workload", "hosted-init", "native-cross", "wasi-http-init"]
         .map(name => ["verify " + name, "./verify/" + name + ".ts"] as const),
+    ["bootstrap host-io", "./bootstrap/bootstrap-host-io.ts"],
+    ["bootstrap snapshot", "./bootstrap/bootstrap-snapshot.ts"],
+    ["bootstrap qualify", "./bootstrap/qualify-bootstrap-snapshot.ts"],
+    ["bootstrap package", "./bootstrap/package-bootstrap-release.ts"],
+    ["release package", "./bootstrap/package-self-hosted-release.ts"],
+    ["release archive", "./bootstrap/release_archive.ts"],
     ["bench history", "./benchmarks/benchmark_history.ts"],
     ["examples vendor", "./examples/fetch_vendor.ts"],
 ]);
@@ -19,6 +26,7 @@ const help = [
     "Usage: mise run dev -- COMMAND [OPTIONS]",
     "  toolchain COMMAND [ARGS...]",
     "  env",
+    "  release version",
     "  verify wasm-clang|wasi-explicit",
     "  test scripts|linux|tsan",
     "  skills sync|check [--dest PATH]",
@@ -52,11 +60,17 @@ async function main([group, command, ...args]: string[]) {
         return (await import("./site/build.ts")).build();
     }
     if (group === "verify" && !args.length && ["wasm-clang", "wasi-explicit"].includes(command)) return wasi(command);
+    if (group === "release" && command === "version" && !args.length) {
+        const { readPackageVersion } = await import("./bootstrap/release_archive.ts");
+        return console.log(readPackageVersion(join(root, "Cargo.toml")));
+    }
     const module = commands.get(group + " " + command);
     if (module) {
         const { main } = await import(module);
         if (group === "examples") return main(args, process.cwd());
-        if (group === "verify" && command !== "typhon-wasm" && !args.includes("--help")) configureNativeTools();
+        const native = (group === "verify" && command !== "typhon-wasm") ||
+            (group === "release" && command === "archive" && args[0] === "verify");
+        if (native && !args.includes("--help")) configureNativeTools();
         return main(args);
     }
     if (group === "bench" && ["run", "acceptance", "build-equivalence", "optimizer"].includes(command)) {

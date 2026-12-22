@@ -11,28 +11,30 @@ function run(zeo: string, cwd: string, ...args: string[]): string {
     return text(result.stdout);
 }
 
+export function verifyHostedInit(zeo: string) {
+    const executable = realpathSync(zeo);
+    const directory = mkdtempSync(join(tmpdir(), "zeo-hosted-init-"));
+    try {
+        const project = join(directory, "hello");
+        run(executable, directory, "init", "hello");
+        run(executable, project, "fetch");
+        const tests = run(executable, project, "test", "--locked");
+        require(lines(tests).includes("1 passed; 0 failed"), `Unexpected quickstart test summary:\n${tests}`);
+        const greeting = run(executable, project, "run", "--locked");
+        const greetingLines = lines(greeting);
+        require(greetingLines.length === 1 && greetingLines[0] === "Hello from Zeo!",
+            `Unexpected quickstart output: ${JSON.stringify(greeting)}`);
+        process.stdout.write(tests);
+        process.stdout.write(greeting);
+    } finally {
+        rmSync(directory, { recursive: true, force: true });
+    }
+}
+
 export function main(args: string[]): Promise<number> {
     return cli("hosted-init", "Check the hosted quickstart against the published standard library.", args, {
         zeo: { required: true },
-    }, ({ zeo }) => {
-        const executable = realpathSync(zeo);
-        const directory = mkdtempSync(join(tmpdir(), "zeo-hosted-init-"));
-        try {
-            const project = join(directory, "hello");
-            run(executable, directory, "init", "hello");
-            run(executable, project, "fetch");
-            const tests = run(executable, project, "test", "--locked");
-            require(lines(tests).includes("1 passed; 0 failed"), `Unexpected quickstart test summary:\n${tests}`);
-            const greeting = run(executable, project, "run", "--locked");
-            const greetingLines = lines(greeting);
-            require(greetingLines.length === 1 && greetingLines[0] === "Hello from Zeo!",
-                `Unexpected quickstart output: ${JSON.stringify(greeting)}`);
-            process.stdout.write(tests);
-            process.stdout.write(greeting);
-        } finally {
-            rmSync(directory, { recursive: true, force: true });
-        }
-    });
+    }, ({ zeo }) => verifyHostedInit(zeo));
 }
 
 if (import.meta.main) process.exitCode = await main(process.argv.slice(2));

@@ -155,7 +155,7 @@ if ($LASTEXITCODE -eq 0) {
 <section id="stages">
 <div class="label">03 / The bootstrapper</div>
 <h2>Hold the sources still. Change the builder.</h2>
-<p>The Python scripts verify inputs, run tools and collect evidence. The Zeo executable performs the translation. During replay each build gets fresh directories, the same verified inputs and a restricted tool search path.</p>
+<p>The tooling bundled in the indexed v1 snapshot verifies inputs, runs tools and collects evidence. The Zeo executable performs the translation. During replay each build gets fresh directories, the same verified inputs and a restricted tool search path.</p>
 <figure>
 <div class="flow">
 <strong>Stage 0</strong><span>Indexed C → native build → compiler A</span>
@@ -173,7 +173,7 @@ if ($LASTEXITCODE -eq 0) {
 <section id="lab">
 <div class="label">04 / Hands-on</div>
 <h2>Build from a v1 archive offline</h2>
-<p>Use Python 3.12+, CMake 3.20+, Ninja and the native C toolchain and SDK specified by the archive’s <code>snapshot.json</code>. On Windows use the native MSVC developer shell for your architecture. On Unix use <code>cc</code> or set <code>CC</code> to the native compiler. Substitute <code>python3</code> as needed.</p>
+<p>For the historical v1 commands embedded in the snapshot, use Python 3.12+, CMake 3.20+, Ninja and the native C toolchain and SDK specified by the archive’s <code>snapshot.json</code>. On Windows use the native MSVC developer shell for your architecture. On Unix use <code>cc</code> or set <code>CC</code> to the native compiler. Substitute <code>python3</code> as needed.</p>
 <h3>1 &nbsp; Match the host and verify the archive</h3>
 <p>Obtain the matching tar file from a trusted build or prepare it as described in chapter 6. Expand your host below to see the v1 index values. Confirm them against an independently trusted copy of the index before running archived code.</p>
 <details><summary>linux-arm64</summary>
@@ -218,7 +218,7 @@ python -E -B SNAPSHOT/scripts/bootstrap-snapshot.py build --snapshot SNAPSHOT --
 <p>Find your rebuilt compiler in <code>stage1/build/bin</code>. Inspect each stage’s <code>evidence</code> directory for commands and hashes. You can try chapter 2’s loose-file exercise with this executable.</p>
 <h3>4 &nbsp; Run an independent replay through Stage 2</h3>
 <p>For the full comparison use a matching replay kit or the repository root, with its index, verifier and fixtures. This starts again from the archive. Use an unused output directory. The archive alone supports the manual build above.</p>
-<pre>python -E -B scripts/qualify-bootstrap-snapshot.py replay --bootstrap-only --archive ARCHIVE.tar --out replay</pre>
+<pre>node scripts/dev.ts bootstrap qualify replay --bootstrap-only --archive ARCHIVE.tar --out replay</pre>
 <p>Inspect <code>replay/evidence/qualified.json</code> and <code>replay/evidence/corpus-comparison.json</code>. The focused mode still runs the corpus and records shared failures. Omit <code>--bootstrap-only</code> and use another output directory to require all corpus checks to pass before a qualification receipt is published.</p>
 <details><summary>What if a step fails?</summary>
 <p><strong>Missing or modified file.</strong> Confirm the host and revision. Start from a fresh verified archive. A local package cache can mask a missing dependency.</p>
@@ -262,18 +262,19 @@ mise run toolchain -- SEED build compiler/package.toml --target zeo-dev --locked
 <p>Use this development build for experiments. Native driver commands and host coverage can evolve independently of the portable snapshot build. A successful local self-build leaves the indexed release inputs unchanged.</p>
 <h3>Recreate the indexed archives</h3>
 <p>The v1 host I/O run <code>50785847650</code> emitted from <code>12bc5231105a</code>. Compiler and runtime inputs matched the indexed source at <code>d8a701a0f25a</code>. With these commits in Git history, arrange the verified artifacts as <code>BUNDLES/bootstrap-host-io-HOST/h0/bundle</code>. Replace the directory placeholders with actual paths and host identifiers.</p>
-<pre>python -E -B scripts/qualify-bootstrap-snapshot.py prepare --bundles BUNDLES --out target/prepared</pre>
+<pre>npm ci --prefix scripts/bootstrap --ignore-scripts
+node scripts/dev.ts bootstrap qualify prepare --bundles BUNDLES --out target/prepared</pre>
 <p>Preparation needs access to published package payloads unless you supply <code>--package-cache CACHE</code> with the hydrated data. The index cannot recover missing upstream artifacts. Transfer the verified tar and, for qualification, the separate replay kit to the offline host.</p>
 <h3>Advance to a new revision</h3>
 <ol>
 <li>Choose a generator that understands the new sources. If a new feature is required, first build a compiler supporting it using syntax the existing generator accepts. Then use that intermediate compiler to build the new sources.</li>
-<li>Qualify fresh per-host inputs with <code>scripts/bootstrap-host-io.py</code>. Record the source revision, seed and generator provenance, toolchain, runtime and locked package bytes.</li>
-<li>Run <code>scripts/bootstrap-snapshot.py pack</code> with the qualified bundle, trusted bundle manifest digest, matching Git revision, verified package cache and new output directory. Use <code>--regenerate-with GENERATOR</code> to check the generated files. Publish new trusted digests in a matching index for replay.</li>
+<li>Qualify fresh per-host inputs with <code>scripts/bootstrap/bootstrap-host-io.ts</code>. Record the source revision, seed and generator provenance, toolchain, runtime and locked package bytes.</li>
+<li>Run <code>scripts/bootstrap/bootstrap-snapshot.ts pack</code> with the qualified bundle, trusted bundle manifest digest, matching Git revision, verified package cache and new output directory. Use <code>--regenerate-with GENERATOR</code> to check the generated files. Publish new trusted digests in a matching index for replay.</li>
 <li>Replay on every target and investigate differences. Release cutover also requires full parity, editor and SDK checks, performance review, and an install and rollback rehearsal. Keep the Rust reference available through acceptance.</li>
 </ol>
 </section>
 <footer><strong>Repository reading guide</strong>
-<p>For the acceptance matrix see <code>docs/self-hosting.md</code>. For archive contents and build commands see <code>docs/bootstrap-snapshot-v1.json</code> and <code>scripts/bootstrap-snapshot.md</code>. For the comparison logic follow <code>replay</code> in <code>scripts/qualify-bootstrap-snapshot.py</code>.</p>
+<p>For the acceptance matrix see <code>docs/self-hosting.md</code>. For archive contents and build commands see <code>docs/bootstrap-snapshot-v1.json</code> and <code>scripts/bootstrap-snapshot.md</code>. For the comparison logic follow <code>replay</code> in <code>scripts/bootstrap/qualify-bootstrap-snapshot.ts</code>.</p>
 </footer>
 </main>
 </body>

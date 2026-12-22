@@ -26,38 +26,37 @@ jobs:
             target: windows-x64
             archive_ext: zip
             expected_arch: x86_64
-            python: python
           - os: windows-11-arm
             target: windows-arm64
             archive_ext: zip
             expected_arch: arm64
-            python: python
           - os: ubuntu-22.04
             target: linux-x64
             archive_ext: tar.gz
             expected_arch: x86_64
-            python: python3
           - os: ubuntu-24.04-arm
             target: linux-arm64
             archive_ext: tar.gz
             expected_arch: arm64
-            python: python3
           - os: macos-15
             target: macos-arm64
             archive_ext: tar.gz
             expected_arch: arm64
-            python: python3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '25.6.1'
+      - run: npm ci --prefix scripts/bootstrap --ignore-scripts
       - name: Resolve version and host architecture
         id: meta
         shell: bash
         run: |
           set -euo pipefail
-          ${{ matrix.python }} scripts/release_archive.py meta \
+          node scripts/dev.ts release archive meta \
             --manifest Cargo.toml \
             --target "${{ matrix.target }}" \
             --archive-ext "${{ matrix.archive_ext }}" \
@@ -83,7 +82,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ${{ matrix.python }} scripts/release_archive.py package \
+          node scripts/dev.ts release archive package \
             --bin-dir target/release \
             --output "dist/${{ steps.meta.outputs.archive }}"
 
@@ -95,7 +94,7 @@ jobs:
           $options = @()
           # The first native Windows Arm64 compiler must ship before its hosted Std preview.
           if ('${{ matrix.target }}' -eq 'windows-arm64') { $options += '--skip-hosted-std' }
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 python scripts/release_archive.py verify --archive "dist/${{ steps.meta.outputs.archive }}" --expected-version "${{ steps.meta.outputs.version }}" @options
+          node scripts/dev.ts release archive verify --archive "dist/${{ steps.meta.outputs.archive }}" --expected-version "${{ steps.meta.outputs.version }}" @options
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify release archive (Unix)
@@ -103,7 +102,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ${{ matrix.python }} scripts/release_archive.py verify \
+          node scripts/dev.ts release archive verify \
             --archive "dist/${{ steps.meta.outputs.archive }}" \
             --expected-version "${{ steps.meta.outputs.version }}"
 

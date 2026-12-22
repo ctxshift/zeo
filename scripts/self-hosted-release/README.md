@@ -22,13 +22,13 @@ Lean semantic sources.
 From a source checkout, supply the full commit SHA, the corresponding
 indexed [v1 snapshot](../../docs/bootstrap-snapshot-v1.json) for the host,
 and an already hydrated package cache. The maintainer-side packer uses Git and
-Python 3.12 or newer. It archives the named commit and verifies the cached
+the [repository Node environment](../README.md#installation-boundary). It archives the named commit and verifies the cached
 package content against that commit's lock before including it. The
 packer reads the selected Git tree and blobs directly so archive attributes
 cannot omit or rewrite required sources.
 
 ```sh
-python -B scripts/package-self-hosted-release.py --revision REVISION --host HOST --stage0 V1.tar --cache CACHE --out artifacts
+node scripts/dev.ts release package --revision REVISION --host HOST --stage0 V1.tar --cache CACHE --out artifacts
 ```
 
 The command writes the candidate archive and its SHA-256. Transfer both to

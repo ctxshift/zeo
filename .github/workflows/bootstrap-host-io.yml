@@ -46,10 +46,12 @@ jobs:
           path: target/bootstrap-seed
           persist-credentials: false
 
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          python-version: '3.14'
+          node-version: '25.6.1'
           architecture: ${{ matrix.arch }}
+
+      - run: npm ci --prefix scripts/bootstrap --ignore-scripts
 
       - name: Hydrate the seed and pinned libuv source
         env:
@@ -69,15 +71,15 @@ jobs:
           ext=
           if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
           args=(
-            scripts/bootstrap-host-io.py stage
+            scripts/dev.ts bootstrap host-io stage
             --seed "target/bootstrap-seed/target/release/zeo$ext"
             --uv-source target/bootstrap-downloads/libuv.tar.gz
             --out target/h0
           )
           if [[ "$RUNNER_OS" == Windows ]]; then
-            pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 python -B "${args[@]}"
+            pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 node "${args[@]}"
           else
-            python -B "${args[@]}"
+            node "${args[@]}"
           fi
 
       - name: Export the native Windows toolchain
@@ -114,44 +116,14 @@ jobs:
           tar -C target/h0 -cf "$replay/bundle.tar" bundle
           cd "$replay"
           tar -xf bundle.tar
-          python -I -B - bundle "$sha" <<'PY' | tee preflight.txt
-          from hashlib import sha256
-          import json
-          from pathlib import Path
-          import sys
-
-          bundle = Path(sys.argv[1])
-          manifest = (bundle / "inputs.json").read_bytes()
-          if sha256(manifest).hexdigest() != sys.argv[2].lower():
-              raise SystemExit("Altered required input: inputs.json")
-          data = json.loads(manifest)
-          if data["format"] != 2:
-              raise SystemExit("Incompatible bootstrap manifest")
-          directory = bundle / "source/scripts"
-          if directory.is_symlink() or directory.is_junction():
-              raise SystemExit("Unexpected link: source/scripts")
-          names = {"bootstrap-host-io.py", "compiler_prerequisite_workload.py"}
-          for name in sorted(names):
-              path = directory / name
-              if not path.is_file():
-                  raise SystemExit(f"Missing required input: source/scripts/{name}")
-              digest = sha256(path.read_bytes()).hexdigest()
-              if path.is_symlink() or digest != data["source"].get(f"scripts/{name}"):
-                  raise SystemExit(f"Altered required input: source/scripts/{name}")
-          if {path.name for path in directory.iterdir()} != names:
-              raise SystemExit("Unexpected files in source/scripts")
-          print("Verified bootstrap replay scripts")
-          PY
-          python -E -B bundle/source/scripts/bootstrap-host-io.py build --bundle bundle --manifest-sha256 "$sha" --out out --jobs 4
-          python -I -B - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-
-          host = json.loads(Path("out/evidence/qualified.json").read_text())["host"]
-          if host != os.environ["BOOTSTRAP_HOST"]:
-              raise SystemExit(f"Unexpected bootstrap host: {host}")
-          PY
+          cp -R "$workspace/scripts/bootstrap/node_modules" "$replay/node_modules"
+          node "$workspace/scripts/bootstrap/bootstrap-host-io.ts" verify --bundle bundle --manifest-sha256 "$sha" | tee preflight.txt
+          node bundle/source/scripts/bootstrap/bootstrap-host-io.ts build --bundle bundle --manifest-sha256 "$sha" --out out --jobs 4
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            const { host } = JSON.parse(readFileSync("out/evidence/qualified.json", "utf8"));
+            if (host !== process.env.BOOTSTRAP_HOST) throw Error("Unexpected bootstrap host: " + host);
+          '
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         if: always()

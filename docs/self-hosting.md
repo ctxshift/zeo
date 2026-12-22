@@ -184,7 +184,7 @@ uses `std.file` and `std.process`. Std's native manifest compiles
 `filesystem.c` and `process.c`, which call `uv_fs_*` and `uv_spawn`. Its
 `native-assets` table supplies a static libuv archive for each matrix host.
 
-[Stage the host I/O bundle](../scripts/bootstrap-host-io.py) from a fresh
+[Stage the host I/O bundle](../scripts/bootstrap/bootstrap-host-io.ts) from a fresh
 checkout with the uplift commit in Git history. Set `$seedExe` to the
 native Rust seed built from the [reference revision](#reference-inputs).
 Stage preparation uses the seed to build the pinned uplift compiler and
@@ -192,15 +192,16 @@ emit the locked prerequisite workload. The uplift compiler emits the
 actual compiler's locked C closure. Preparation can fetch the pinned
 Std/Core packages or use `--package-cache` with a hydrated cache.
 
-All hosts require Python 3.12 or later, CMake 3.20 or later, and Ninja.
+Use the Node version pinned by mise, CMake 3.20 or later, and Ninja.
+Run `npm ci --prefix scripts/bootstrap --ignore-scripts` before staging.
 On Windows, run the following from the repository root with the native
-MSVC tools and Windows SDK. On Linux and macOS, use `python3`, a native
+MSVC tools and Windows SDK. On Linux and macOS, use a native
 `cc` (or `CC`), and the system toolchain and SDK.
 
 ```powershell
 New-Item -ItemType Directory -Force target/bootstrap-downloads
 curl.exe -fL -o target/bootstrap-downloads/libuv.tar.gz https://codeload.github.com/libuv/libuv/tar.gz/1cfa32ff59c076ffb6ed735bbc8c18361558661f
-mise run toolchain -- python -B scripts/bootstrap-host-io.py stage --seed $seedExe --uv-source target/bootstrap-downloads/libuv.tar.gz --out target/h0
+mise run toolchain -- node scripts/dev.ts bootstrap host-io stage --seed $seedExe --uv-source target/bootstrap-downloads/libuv.tar.gz --out target/h0
 ```
 
 The bundle carries the replay scripts, emitted C, runtime and dependency
@@ -216,57 +217,25 @@ Both the compiler and workload link it statically.
 
 Transfer `target/h0/bundle` to a fresh directory on the matching host. Obtain
 the expected digest from `target/h0/manifest.sha256` through a trusted channel.
-Before running either bundled script, save this verifier from a trusted copy
-of this guide as `verify-bootstrap.py` **outside** the bundle.
-
-```python
-from hashlib import sha256
-import json
-from pathlib import Path
-import sys
-
-bundle = Path(sys.argv[1])
-manifest = (bundle / "inputs.json").read_bytes()
-if sha256(manifest).hexdigest() != sys.argv[2].lower():
-    raise SystemExit("Altered required input: inputs.json")
-data = json.loads(manifest)
-if data["format"] != 2:
-    raise SystemExit("Incompatible bootstrap manifest")
-directory = bundle / "source/scripts"
-if directory.is_symlink() or directory.is_junction():
-    raise SystemExit("Unexpected link: source/scripts")
-names = {"bootstrap-host-io.py", "compiler_prerequisite_workload.py"}
-for name in sorted(names):
-    path = directory / name
-    if not path.is_file():
-        raise SystemExit(f"Missing required input: source/scripts/{name}")
-    digest = sha256(path.read_bytes()).hexdigest()
-    if path.is_symlink() or digest != data["source"].get(f"scripts/{name}"):
-        raise SystemExit(f"Altered required input: source/scripts/{name}")
-if {path.name for path in directory.iterdir()} != names:
-    raise SystemExit("Unexpected files in source/scripts")
-print("Verified bootstrap replay scripts")
-```
-
-Open a shell with the native toolchain configured. On Windows, use a Developer
-PowerShell for the bundle's target architecture. Run these commands beside
-the transferred `bundle` directory. Set `$sha` to the trusted digest. Stop if
-verification fails.
-
-```powershell
-python -I -B verify-bootstrap.py bundle $sha
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-python -E -B bundle/source/scripts/bootstrap-host-io.py build --bundle bundle --manifest-sha256 $sha --out out
-```
-
-In a POSIX shell, set `sha` to the trusted digest and run the same sequence.
+Before running any bundled code, use a trusted checkout of this repository
+with the Node version pinned by mise. Install the locked dependencies with
+`npm ci --prefix scripts/bootstrap --ignore-scripts`. Copy that `node_modules`
+directory alongside `bundle/` on the same host, outside the authenticated
+tree. Verify the bundle with the trusted CLI. Stop if verification fails.
 
 ```sh
-python3 -I -B verify-bootstrap.py bundle "$sha" &&
-  python3 -E -B bundle/source/scripts/bootstrap-host-io.py build --bundle bundle --manifest-sha256 "$sha" --out out
+node scripts/dev.ts bootstrap host-io verify --bundle TRANSFER/bundle --manifest-sha256 MANIFEST_SHA256
 ```
 
-Python's `-B` flag keeps bytecode caches out of the bundle. The build uses
+In the transfer directory, use a native developer shell for the target.
+For a current bundle, run the verified TypeScript entry point directly.
+
+```sh
+node bundle/source/scripts/bootstrap/bootstrap-host-io.ts build --bundle bundle --manifest-sha256 MANIFEST_SHA256 --out out --jobs 4
+```
+
+For a historical bundle, use the trusted checkout's `bootstrap host-io build`
+command with the same arguments and paths relative to that checkout. The build uses
 the staged inputs, has no fetch step, and limits subprocesses to the native
 toolchain and system utilities. It rejects Rust, Cargo and installed Zeo
 on that search path. It verifies all input hashes before C configuration and
@@ -1023,7 +992,7 @@ compiler. Use separate units per ADR 0012.
 
 ### Package a versioned C snapshot
 
-The [snapshot packer](../scripts/bootstrap-snapshot.py) assembles one archive
+The [snapshot packer](../scripts/bootstrap/bootstrap-snapshot.ts) assembles one archive
 per native host from a qualified host I/O bundle, a Git source revision and the
 published locked Core and Std payloads. It checks that the compiler and runtime
 match the emission inputs and verifies the complete package payloads against
@@ -1050,7 +1019,7 @@ compiler source commit, and `LOCKED_CACHE` to the hydrated cache containing
 `zeo/zeo-core/0.2.7` and `zeo/zeo-std/0.2.11`.
 
 ```sh
-python -B scripts/bootstrap-snapshot.py pack --bundle BUNDLE --bundle-sha256 BUNDLE_SHA256 --revision REVISION --package-cache LOCKED_CACHE --out target/snapshot
+node scripts/dev.ts bootstrap snapshot pack --bundle BUNDLE --bundle-sha256 BUNDLE_SHA256 --revision REVISION --package-cache LOCKED_CACHE --out target/snapshot
 ```
 
 The packer writes `zeo-bootstrap-v1-HOST-REVISION_PREFIX.tar`, `archive.sha256`
@@ -1060,7 +1029,7 @@ another trusted channel for a new snapshot. Assemble the consumer release kit
 from the indexed archive with the development packaging command.
 
 ```sh
-python -B scripts/package-bootstrap-release.py --archive ARCHIVE.tar --out target/release-kit
+node scripts/dev.ts bootstrap package --archive ARCHIVE.tar --out target/release-kit
 ```
 
 The kit wraps the unchanged v1 archive with a CMake entry point and the source
@@ -1070,11 +1039,11 @@ to build Stage 0, rebuild the locked compiler as Stage 1, and check the installe
 binary using local inputs and the native C toolchain.
 
 The [original v1 build recipe](../scripts/bootstrap-snapshot.md) remains part
-of the indexed archive and serves the Python qualification path. Re-run packing
+of the indexed archive. The current qualifier uses TypeScript for replay. Re-run packing
 with `--regenerate-with GENERATOR` on the matching host
 to re-emit and compare every generated file with the declared generator. Use a
 new output directory for each run, with `mise run toolchain --` before the
-Python command when testing from the development checkout.
+CLI command when testing from the development checkout.
 
 For this snapshot, the [five-host host I/O run](https://github.com/ctxshift/zeo/actions/runs/50785847650)
 emitted the compiler at `12bc5231105aca6abb0a0d64b1f502c172a16428`.
@@ -1130,17 +1099,17 @@ published payloads during preparation. Supply `--package-cache CACHE` to reuse
 a hydrated cache that the packer will verify against the published lock.
 
 ```sh
-python -E -B scripts/qualify-bootstrap-snapshot.py prepare --bundles BUNDLES --out target/prepared
+node scripts/dev.ts bootstrap qualify prepare --bundles BUNDLES --out target/prepared
 ```
 
 Transfer the matching archive and the replay kit to the consumer. Run from
-the kit or the project root with the system C toolchain, Python, CMake and
+the kit or the project root with the system C toolchain, Node, CMake and
 Ninja available. On Windows use the native MSVC developer shell or prefix the
 command with `mise run toolchain --` when developing from the checkout. Use a
 new short output path for each run.
 
 ```sh
-python -E -B scripts/qualify-bootstrap-snapshot.py replay --bootstrap-only --archive ARCHIVE.tar --out replay
+node scripts/dev.ts bootstrap qualify replay --bootstrap-only --archive ARCHIVE.tar --out replay
 ```
 
 The replay checks the archive digest before unpacking and verifies the manifest

@@ -33,25 +33,26 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          python-version: '3.14'
+          node-version: '25.6.1'
+
+      - run: npm ci --prefix scripts/bootstrap --ignore-scripts
+
+      - run: node --test scripts/bootstrap/*.test.ts
 
       - name: Read the indexed host I/O run
         id: index
         run: |
-          python -I -B - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
-          import os
-          from pathlib import Path
-          import re
-
-          url = json.loads(Path("docs/bootstrap-snapshot-v1.json").read_bytes())["host_io_run"]
-          prefix = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/"
-          if not url.startswith(prefix) or not re.fullmatch(r"[0-9]+", url[len(prefix):]):
-              raise SystemExit(f"Expected a same-repository run: {url}")
-          print(f"run-id={url[len(prefix):]}")
-          PY
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            const { host_io_run: url } = JSON.parse(readFileSync("docs/bootstrap-snapshot-v1.json", "utf8"));
+            const prefix = "https://github.com/" + process.env.GITHUB_REPOSITORY + "/actions/runs/";
+            if (!url.startsWith(prefix) || !/^\d+$/.test(url.slice(prefix.length))) {
+              throw Error("Expected a same-repository run: " + url);
+            }
+            console.log("run-id=" + url.slice(prefix.length));
+          ' >> "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -61,7 +62,7 @@ jobs:
           path: target/host-io
 
       - name: Reproduce the indexed archives
-        run: python -E -B scripts/qualify-bootstrap-snapshot.py prepare --bundles target/host-io --out target/prepared
+        run: node scripts/dev.ts bootstrap qualify prepare --bundles target/host-io --out target/prepared
 
       - name: Export the verifier and shared fixtures
         if: ${{ !inputs.bootstrap_arm64 && !inputs.self_hosted_windows }}
@@ -69,9 +70,7 @@ jobs:
           mkdir -p target/replay-kit
           git archive HEAD \
             docs/bootstrap-snapshot-v1.json \
-            scripts/qualify-bootstrap-snapshot.py scripts/bootstrap-snapshot.py scripts/bootstrap-host-io.py \
-            scripts/compiler_prerequisite_workload.py scripts/setup-msvc.ps1 scripts/with-msvc.ps1 \
-            benchmarks/compiler_differential.py benchmarks/report_paths.py benchmarks/run.py \
+            scripts/bootstrap scripts/setup-msvc.ps1 scripts/with-msvc.ps1 \
             tests/fixtures/test_layout tests/fixtures/compiler-prerequisites examples/verified-parity \
             | tar -xf - -C target/replay-kit
 
@@ -99,7 +98,7 @@ jobs:
             archives=(target/prepared/archives/zeo-bootstrap-v1-"$host"-*.tar)
             test "${#archives[@]}" -eq 1
             dest="target/arm64-kits/$host"
-            python -E -B scripts/package-bootstrap-release.py --archive "${archives[0]}" --out "$dest"
+            node scripts/dev.ts bootstrap package --archive "${archives[0]}" --out "$dest"
             kits=("$dest"/zeo-bootstrap-release-v1-*.tar)
             test "${#kits[@]}" -eq 1
             mv "${kits[0]}" "$dest/release.tar"
@@ -136,7 +135,7 @@ jobs:
           snapshots=(target/prepared/archives/zeo-bootstrap-v1-linux-arm64-*.tar)
           test "${#snapshots[@]}" -eq 1
           out=target/self-hosted-linux-arm64
-          python -E -B scripts/package-self-hosted-release.py \
+          node scripts/dev.ts release package \
             --revision "$GITHUB_SHA" --host linux-arm64 --stage0 "${snapshots[0]}" \
             --cache target/prepared/packages --out "$out"
           archives=("$out"/zeo-self-hosted-source-linux-arm64-*.tar)
@@ -163,7 +162,7 @@ jobs:
             snapshots=(target/prepared/archives/zeo-bootstrap-v1-"$host"-*.tar)
             test "${#snapshots[@]}" -eq 1
             out="target/self-hosted-windows/$host"
-            python -E -B scripts/package-self-hosted-release.py \
+            node scripts/dev.ts release package \
               --revision "$GITHUB_SHA" --host "$host" --stage0 "${snapshots[0]}" \
               --cache target/prepared/packages --out "$out"
             archives=("$out"/zeo-self-hosted-source-"$host"-*.tar)
@@ -229,9 +228,9 @@ jobs:
             runner: macos-15
             arch: arm64
     steps:
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          python-version: '3.14'
+          node-version: '25.6.1'
           architecture: ${{ matrix.arch }}
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -252,10 +251,11 @@ jobs:
           temp=$RUNNER_TEMP
           if [[ "$RUNNER_OS" == Windows ]]; then temp=$(cygpath -u "$temp"); fi
           cd "$temp"
+          npm ci --prefix replay-kit/scripts/bootstrap --ignore-scripts
           shopt -s nullglob
           archives=(archives/zeo-bootstrap-v1-"$BOOTSTRAP_HOST"-*.tar)
           test "${#archives[@]}" -eq 1
-          args=(python -E -B replay-kit/scripts/qualify-bootstrap-snapshot.py replay --bootstrap-only --archive "${archives[0]}" --out zb)
+          args=(node replay-kit/scripts/bootstrap/qualify-bootstrap-snapshot.ts replay --bootstrap-only --archive "${archives[0]}" --out zb)
           if [[ "$RUNNER_OS" == Windows ]]; then
             pwsh -NoProfile -ExecutionPolicy Bypass -File replay-kit/scripts/with-msvc.ps1 "${args[@]}"
           elif [[ "$RUNNER_OS" == Linux ]]; then
