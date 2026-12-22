@@ -1,0 +1,47 @@
+use core;
+
+struct WasiHost<'a> { platform: Text<'a>, archives: [Text<'a>; 4] }
+
+fn wasi_host() -> WasiHost<'static> {
+    comptime if core.comptime.is_windows() && !core.comptime.is_aarch64() {
+        return WasiHost { platform: "x86_64-windows", archives: [
+            "cccb5c323a9b34f0349a9b09e8804a0a7632c68c3310f4b5f437ed57d7e71d8f",
+            "db0dd3dd77696fa189b08e256a50ddbe46d10a4d1e6c862d8d268ad0abc8c2c1",
+            "3c669d3706a5db7611a11afc422124df53a2c67294575e21f28c9b3deb95fa08",
+            "9c9ffe30e8043cf162df53c5d98818e157f9f985d8248a0c2596812b50f0f183",
+        ] };
+    }
+    comptime if core.comptime.is_windows() && core.comptime.is_aarch64() {
+        return WasiHost { platform: "aarch64-windows", archives: [
+            "45e1c71f3e965621e7b98ebe1d37b0e4b1f77f3e8072113ffb4534e67b1a4b7c",
+            "98c4b6efc086198df195564573904ef0b0bcd435ab15a5469094c953b4b981bc",
+            "32f90b70a645a239171bc9e2f84e6605b5a83723e042c2da477cc83d17263502",
+            "c9cccf5ecbf51f0e7dd12d38654c9dbe8aef433711d3c52ffdbb82c22e8a1209",
+        ] };
+    }
+    comptime if core.comptime.is_linux() && !core.comptime.is_aarch64() {
+        return WasiHost { platform: "x86_64-linux", archives: [
+            "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4",
+            "c71f7e0d30a92e418f0d17db7c6d8f6664c1ad764340a1278678f4209deab534",
+            "3e9b374b4c7715b771b69bf0d65a337990ed4546ec5e97e01c0ff587dfc52160",
+            "3e81cc6523729f7532b4aa7968648a04abf0c711b7d1677150e9121f4e6458fe",
+        ] };
+    }
+    comptime if core.comptime.is_linux() && core.comptime.is_aarch64() {
+        return WasiHost { platform: "aarch64-linux", archives: [
+            "f7e243dff54d60bcc576e94d6166b69f410f2500ae4a9ceef34315be10e77971",
+            "7607529c40fed69c0f5d2a6fafa8c560b9e3c18ded31d8f1b13098afe49b7480",
+            "9e1644f3841f2b783dd8af82de054667388e46689806fba4909ed45f3182800f",
+            "16829d8e4b81ef381c7007ad94d2b14c365360d0024cdfb5a34e5fbd4d8f1d89",
+        ] };
+    }
+    comptime if core.comptime.is_macos() && core.comptime.is_aarch64() {
+        return WasiHost { platform: "aarch64-macos", archives: [
+            "9c59398106b417f8f14913380fdf0097a8cc0ff4af9eb3ce0065a859e88d49e9",
+            "93dde14d4efb20046e5af75517ac6a7f2246f6c2370fecff8f68839d4a9028f7",
+            "b662d939220b2c49ea9f1d81a19776e47d72bb5ba580f08107c7dc865e1f8c66",
+            "68a8898f8d139d24bd129c5206007dfb7636898edf7659348760d8159ecea9d6",
+        ] };
+    }
+    return WasiHost { platform: "", archives: ["", "", "", ""] };
+}

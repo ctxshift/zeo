@@ -242,6 +242,9 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
             Result.Err(_) => return error(heap, "could not write help output", format),
         }
     }
+    if equals(command, "doctor") {
+        return wasi_doctor_command(heap, arguments, format);
+    }
     if equals(command, "verify") {
         return verify_command(heap, arguments, format);
     }
