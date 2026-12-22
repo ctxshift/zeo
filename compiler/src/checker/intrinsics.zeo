@@ -20,6 +20,25 @@ fn typed_builtin_call(
     );
 }
 
+fn builtin_intrinsic_path(path: Text) -> bool {
+    const dot = path_dot(path);
+    const family = fragment(path, 0, dot);
+    if same(family, "text") {
+        const name = fragment(path, dot + 1, length(path));
+        const count: usize = 21;
+        const supported: [Text; count] = ["validate", "bytes", "len", "copy", "c_string", "copy_heap",
+            "c_string_heap", "c_string_into", "c_string_small", "view", "c_bytes", "c_ptr", "release",
+            "equals", "is_ascii", "starts_with", "ends_with", "find", "find_byte", "parse_i64", "parse_u64"];
+        for index in 0..count {
+            if same(name, supported[index]) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return builtin_import_family(family);
+}
+
 fn bootstrap_call(
     s: Text,
     tree: &parser.Tree,
@@ -100,6 +119,9 @@ fn bootstrap_call(
     };
     if !same(family, "intrinsic") && !same(family, "core") && !(tree.file_count() != 0 && same(family, "std")) {
         return Result.Ok(END);
+    }
+    if same(family, "intrinsic") && !builtin_intrinsic_path(path) {
+        return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
     }
     if arguments != END {
         return Result.Err(at_node(s, tree, head, ProblemKind.Unsupported));

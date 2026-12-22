@@ -207,11 +207,16 @@ fn native_wait(command: &process.Command) -> Result<i32, NativeError> {
     return native_child_status(move child);
 }
 
-fn native_tool_wait(command: &process.Command) -> Result<i32, NativeError> {
-    var child = try command.spawn(process.ChildStdio {
-        stdin: process.Stdio.Null, stdout: process.Stdio.Piped, stderr: process.Stdio.Inherit,
-    }).map_err(native_process_error);
-    match native_tool_output(&mut child) {
+fn native_tool_wait(command: &process.Command, progress: Text, preprocessing: bool) -> Result<i32, NativeError> {
+    // MSVC writes preprocessing progress to stderr and compilation progress to stdout.
+    const stdio = if preprocessing {
+        process.ChildStdio { stdin: process.Stdio.Null, stdout: process.Stdio.Inherit, stderr: process.Stdio.Piped }
+    } else {
+        process.ChildStdio { stdin: process.Stdio.Null, stdout: process.Stdio.Piped, stderr: process.Stdio.Inherit }
+    };
+    var child = try command.spawn(stdio).map_err(native_process_error);
+    const output = if preprocessing { child.take_stderr() } else { child.take_stdout() };
+    match native_tool_output(move output, progress) {
         Result.Err(problem) => {
             _ = process.Child.close(move child);
             return Result.Err(problem);
@@ -221,20 +226,59 @@ fn native_tool_wait(command: &process.Command) -> Result<i32, NativeError> {
     return native_child_status(move child);
 }
 
-fn native_tool_output(child: &mut process.Child) -> Result<void, NativeError> {
-    var pipe = match child.take_stdout() {
+fn native_tool_output(output: Option<process.ChildReader>, progress: Text) -> Result<void, NativeError> {
+    var pipe = match move output {
         Option.Some(value) => move value,
         Option.None => return Result.Err(NativeError.Process),
     };
     defer { _ = process.ChildReader.close(move pipe); }
     var bytes: [u8; 4096] = [0; 4096];
+    const length = native_length(progress);
+    if length != 0 && length <= core.mem.len(core.mem.slice_from_array(&bytes)) - 2 {
+        // MSVC emits one filename line before its diagnostics.
+        const limit = length + 2;
+        var filled: usize = 0;
+        while filled < limit {
+            const destination = core.mem.subslice_mut(core.mem.slice_mut_from_array(&mut bytes), filled, limit - filled);
+            const chunk = try pipe.read_some(move destination).map_err(native_process_error);
+            if chunk.eof || chunk.count == 0 {
+                break;
+            }
+            filled += chunk.count;
+        }
+        const prefix = core.mem.subslice(core.mem.slice_from_array(&bytes), 0, filled);
+        const skip = native_progress_length(prefix, core.text.bytes(progress));
+        try native_tool_stderr(core.mem.subslice(prefix, skip, filled - skip));
+    }
     while true {
         const chunk = try pipe.read_some(core.mem.slice_mut_from_array(&mut bytes)).map_err(native_process_error);
         if chunk.eof {
             return Result.Ok();
         }
-        const outcome = console_native.write(core.mem.subslice(core.mem.slice_from_array(&bytes), 0, chunk.count), 2);
-        if outcome.code != 0 || outcome.written != chunk.count {
+        try native_tool_stderr(core.mem.subslice(core.mem.slice_from_array(&bytes), 0, chunk.count));
+    }
+    return Result.Ok();
+}
+
+fn native_progress_length(prefix: Slice, progress: Slice) -> usize {
+    const length = core.mem.len(progress);
+    const available = core.mem.len(prefix);
+    if available <= length || !core.bytes.starts_with(prefix, progress) {
+        return 0;
+    }
+    if prefix[length] == b'\n' {
+        return length + 1;
+    }
+    if available > length + 1 && prefix[length] == b'\r' && prefix[length + 1] == b'\n' {
+        return length + 2;
+    }
+    return 0;
+}
+
+fn native_tool_stderr(bytes: Slice) -> Result<void, NativeError> {
+    if core.mem.len(bytes) != 0 {
+        const outcome = console_native.write(bytes, 2);
+        if outcome.code != 0 || outcome.written != core.mem.len(bytes) {
             return Result.Err(NativeError.Process);
         }
     }
@@ -346,7 +390,7 @@ fn native_link(
     };
     try native_units(heap, build, &mut link, NativePass.Compile);
     try native_libraries(heap, build, &mut link, NativePass.Compile);
-    if try native_tool_wait(&link) != 0 {
+    if try native_tool_wait(&link, "", false) != 0 {
         return Result.Err(NativeError.Link);
     }
     try native_units(heap, build, &mut link, NativePass.Verify);
@@ -551,7 +595,7 @@ fn native_object(
     // The preprocessor output becomes the precise source consumed by the compiler.
     try compile.arg(try native_join::<comptime 2>(&mut scratch, ["/Fo", object])).map_err(native_process_error);
     try compile.arg(try native_join::<comptime 2>(&mut scratch, ["/Tc", preprocessed])).map_err(native_process_error);
-    if try native_tool_wait(&compile) != 0 {
+    if try native_tool_wait(&compile, native_basename(preprocessed), false) != 0 {
         return Result.Err(NativeError.Compile);
     }
     if build.request.cache {
@@ -590,7 +634,7 @@ fn native_preprocess(heap: &HeapAllocator, build: NativeBuild, source: Text, pre
         Option.None => {},
     }
     try command.arg(try native_join::<comptime 2>(&mut scratch, ["/Tc", source])).map_err(native_process_error);
-    if try native_tool_wait(&command) != 0 {
+    if try native_tool_wait(&command, native_basename(source), true) != 0 {
         return Result.Err(NativeError.Preprocess);
     }
     return Result.Ok();

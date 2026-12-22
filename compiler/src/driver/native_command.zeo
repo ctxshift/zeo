@@ -517,7 +517,7 @@ fn native_emit(
         _ => checker.CLayout.Units,
     };
     const emission = checker.COutput {
-        directory, layout, checks: request.checks, locations: request.profile == BuildProfile.Debug,
+        directory, layout, loose_site_path: "", checks: request.checks, locations: request.profile == BuildProfile.Debug,
         fast_float: request.fast_float, tests: request.mode == BuildMode.Test,
         test_filter: request.test_filter, list_tests: request.list_tests,
     };
@@ -529,8 +529,41 @@ fn native_emit(
         Option.None => {
             var scratch = try native_buffer(heap);
             defer core.mem.release(move scratch);
+            if emission.locations {
+                var site = try native_buffer(heap);
+                defer core.mem.release(move site);
+                var display = try strings.heap(heap, 0).map_err(native_alloc);
+                defer strings.release(move display);
+                var located = emission;
+                located.loose_site_path = try native_debug_site(request.path, &mut site, &mut display);
+                return emit_loose(heap, request.path, format, &mut scratch, located);
+            }
             return emit_loose(heap, request.path, format, &mut scratch, emission);
         },
+    }
+}
+
+fn native_debug_site<'a>(
+    requested: Text, canonical: &'a mut Buffer, display: &'a mut strings.StringBuilder,
+) -> Result<Text<'a>, NativeError> {
+    const path = match proof_real(requested, canonical) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Ok(""),
+    };
+    comptime if core.comptime.is_windows() {
+        const bytes = core.text.bytes(path);
+        var start: usize = 0;
+        for index in 0..native_length(path) {
+            if bytes[index] == b'/' {
+                try strings.append(&mut *display, native_part(path, start, index)).map_err(native_alloc);
+                try strings.append(&mut *display, "\\").map_err(native_alloc);
+                start = index + 1;
+            }
+        }
+        try strings.append(&mut *display, native_part(path, start, native_length(path))).map_err(native_alloc);
+        return strings.view(&*display).map_err(native_text);
+    } else {
+        return Result.Ok(path);
     }
 }
 

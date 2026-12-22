@@ -11,6 +11,7 @@ struct LooseImport {
     name: lexer.Span,
     alias: lexer.Span,
     contiguous_end: usize,
+    kind: parser.Kind,
 }
 
 fn loose_import_failures(
@@ -52,6 +53,9 @@ fn loose_import_failures(
     defer strings.release(move path);
     for index in 0..vectors.len::<LooseImport>(&imports) {
         const entry = *vectors.get::<LooseImport>(&imports, index);
+        if entry.kind != parser.Kind.Import {
+            continue;
+        }
         match try loose_import_issue(input, tree, entry, mode, &mut name, &mut path) {
             Option.Some(issue) => {
                 try report_issue(input, tree, heap, format, state, issue, message, batch, 0);
@@ -80,9 +84,24 @@ fn collect_loose_imports(
             } else {
                 lexer.Span { start: range.start + parsed.last.start, end: range.start + parsed.last.end }
             };
-            try push::<LooseImport>(imports, LooseImport { name: range, alias, contiguous_end: range.start + parsed.contiguous_end });
+            try push::<LooseImport>(imports, LooseImport {
+                name: range, alias, contiguous_end: range.start + parsed.contiguous_end, kind: parser.Kind.Import,
+            });
         }
         node = next_child(text, tree, root, node);
+    }
+    // The reference loader validates ordinary, C++ and C aliases in that order.
+    const foreign = [parser.Kind.CppImport, parser.Kind.CImport];
+    for group in 0..2 {
+        const kind = foreign[group];
+        var item = first_child(text, tree, root);
+        while item != root {
+            if node_kind(text, tree, item) == kind {
+                const alias = tree.node(first_child(text, tree, item)).span;
+                try push::<LooseImport>(imports, LooseImport { name: alias, alias, contiguous_end: alias.end, kind });
+            }
+            item = next_child(text, tree, root, item);
+        }
     }
     return Result.Ok();
 }

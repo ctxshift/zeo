@@ -25,7 +25,7 @@ fn emit_c(
     if equals(directory, "-o") {
         return native_command(heap, arguments, format, BuildMode.EmitC);
     }
-    var output = checker.COutput { directory, layout: checker.CLayout.Units, checks: true, locations: true, fast_float: false, tests: false, test_filter: "", list_tests: false };
+    var output = checker.COutput { directory, layout: checker.CLayout.Units, loose_site_path: "", checks: true, locations: true, fast_float: false, tests: false, test_filter: "", list_tests: false };
     var first: usize = 4;
     while first < arguments.count {
         const flag = match arguments.read(first, scratch) {

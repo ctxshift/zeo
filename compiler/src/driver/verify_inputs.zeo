@@ -71,6 +71,8 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, p
     try proof_translation(&mut exported, &mut artifacts, &model, program, heap);
     var manifest = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move manifest);
+    const exe_digest = proof_col(base, 0);
+    try proof_write::<comptime 3>(&mut manifest, ["{\"zeo_executable_sha256\":\"", exe_digest, "\","]);
     try proof_manifest(&mut manifest, pool, opts, program, &model, &exported, &artifacts, inputs, try proof_view(&sources), semantics);
     const manifest_text = try proof_view(&manifest);
     const hash = resolver.native_text_digest(manifest_text);
@@ -79,7 +81,7 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, p
     defer strings.release(move report);
     const state = if opts.action == ProofAction.Export { "exported" } else if opts.action == ProofAction.Check { "verified" } else { "suggested" };
     try proof_write::<comptime 5>(&mut report, ["{\"state\":\"", state, "\",\"manifest_sha256\":\"", snapshot, "\",\"zeo_executable_sha256\":\""]);
-    try proof_write::<comptime 2>(&mut report, [proof_col(base, 0), "\""]);
+    try proof_write::<comptime 3>(&mut report, [exe_digest, "\",\"inputs\":", manifest_text]);
     var stages = try new_proof_stages(heap);
     defer release_proof_stages(move stages);
     var run = try new_proof_run(heap);
@@ -108,10 +110,16 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, p
     try proof_publish(heap, paths.stage, paths.output, "manifest.json", manifest_text);
     try proof_write::<comptime 1>(&mut report, ["}\n"]);
     try proof_publish(heap, paths.stage, paths.output, "report.json", try proof_view(&report));
-    _ = console.print(state);
-    _ = console.print(": ");
-    _ = console.print(paths.output);
-    _ = console.println("/manifest.json");
+    if opts.action == ProofAction.Export {
+        _ = console.print("exported (unchecked): ");
+        _ = console.print(pool.get(opts.output));
+        _ = console.println(comptime if core.comptime.is_windows() { "\\report.json" } else { "/report.json" });
+    } else {
+        _ = console.print(state);
+        _ = console.print(": ");
+        _ = console.print(paths.output);
+        _ = console.println("/manifest.json");
+    }
     return Result.Ok();
 }
 
@@ -244,7 +252,7 @@ fn proof_source_name<'a>(program: &'a ProofProgram, entry: ProofInput<'a>) -> Te
 }
 
 fn proof_manifest(out: &mut strings.StringBuilder, pool: &ProofPool, opts: VerifyOptions, program: &ProofProgram, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts, inputs: Text, sources: Text, semantics: Text) -> Result<void, ProofError> {
-    try proof_write::<comptime 5>(out, ["{\"schema\":1,\"frontend\":\"zeo-dev checked-proof\",\"laws\":[", try proof_view(&(*exported).laws), "],\"contracts\":[", try proof_view(&(*exported).contracts), "],\"contract_mode\":"]);
+    try proof_write::<comptime 5>(out, ["\"schema\":1,\"frontend\":\"zeo-dev checked-proof\",\"laws\":[", try proof_view(&(*exported).laws), "],\"contracts\":[", try proof_view(&(*exported).contracts), "],\"contract_mode\":"]);
     if opts.contracts { try proof_escape(out, if opts.total { "total" } else { "conditional" }, false); }
     else { try proof_write::<comptime 1>(out, ["null"]); }
     try proof_write::<comptime 1>(out, [",\"functions\":["]);

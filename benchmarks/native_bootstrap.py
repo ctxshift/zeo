@@ -12,6 +12,7 @@ import time
 
 from c_emission_differential import ROOT, hashes, run
 from c_emission_replay import FLAGS, PACKAGE, SEED_REVISION, digest, native_inputs, unpack
+from compiler_differential import copy_fixture, diagnostic_value, inventory, proof_payload
 
 FIXTURE = Path("tests/fixtures/native-bootstrap")
 PINNED_SEED_SHA256 = "97839379ac8fbb9f2db1b3175ce7cfb09d7ec904258d56c40f00ac64066b2d40"
@@ -95,7 +96,7 @@ def installed_fixture(out, checkout, driver, env):
     installed_compiler = bin_directory / driver.name
     shutil.copyfile(driver, installed_compiler)
     runtime = installed / "share/zeo/source"
-    for relative in ("compiler/src/native", "src/codegen/runtime"):
+    for relative in ("compiler/src/native", "src/codegen/runtime", "verification/lean"):
         shutil.copytree(checkout / relative, runtime / relative)
 
     consumer = out / "installed-consumer"
@@ -338,6 +339,8 @@ def emission_fixture(out, checkout, driver, env, cc):
 def intrinsic_fixture(out, driver, seed, env):
     consumer = out / "loose-import-consumer"
     consumer.mkdir()
+    (consumer / "api.h").write_text("int answer(void);\n", encoding="utf-8")
+    (consumer / "api.hpp").write_text("int answer();\n", encoding="utf-8")
     rejected = {
         "missing": "use absent.nested;",
         "spaced": "use absent /* trivia */ . nested;",
@@ -346,6 +349,8 @@ def intrinsic_fixture(out, driver, seed, env):
         "missing-core": "use core as library;",
         "missing-std": "use std as library;",
         "unknown-family": "use intrinsic.unknown;",
+        "foreign-duplicate": 'c import name from "api.h" { answer; }\nuse intrinsic as name;',
+        "cpp-duplicate": 'cpp import name from "api.hpp" { answer; }\nuse intrinsic as name;',
     }
     for name, imports in rejected.items():
         (consumer / f"{name}.zeo").write_text(imports + "\nfn main() -> i32 { return 0; }\n", encoding="utf-8")
@@ -376,7 +381,15 @@ def intrinsic_fixture(out, driver, seed, env):
         "}\n",
         encoding="utf-8",
     )
-    for name in rejected:
+    counterfeit = {
+        "forged-text": 'return builtin.text.compare("a", "b");',
+        "forged-bytes": 'if builtin.bytes.starts_with(b"a", b"b") { return 42; } return 0;',
+    }
+    for name, body in counterfeit.items():
+        (consumer / f"{name}.zeo").write_text(
+            f"use intrinsic as builtin;\nfn main() -> i32 {{ {body} }}\n", encoding="utf-8",
+        )
+    for name in (*rejected, *counterfeit):
         for command in ("check", "emit-c", "build"):
             output = consumer / f"{name}-rejected-output"
             options = () if command == "check" else ("-o", output)
@@ -410,6 +423,58 @@ def intrinsic_fixture(out, driver, seed, env):
                 "The compiler did not identify the existing module as an unsupported input")
 
 
+def surface_fixture(out, checkout, driver, seed, env):
+    workspace = out / "presentation"
+    workspace.mkdir()
+    write_emission_manifest(workspace / "package.toml")
+    module = workspace / "src/app"
+    module.mkdir(parents=True)
+    (module / "main.zeo").write_bytes('fn main() -> i32 { return "naïve"; }\r\n'.encode("utf-8"))
+    paths = [(workspace, "<fixture>")]
+    for verb in ("check", "emit-c", "build"):
+        flags = () if verb == "check" else ("-o", workspace / f"bad-{verb}")
+        observations = []
+        for name, compiler in (("candidate", driver), ("seed", seed)):
+            _, stderr = invoke(out, f"package-diagnostic-{name}-{verb}",
+                               [compiler, verb, "package.toml", *flags, "--diagnostic-format=json"],
+                               cwd=workspace, env=env, status=1)
+            observations.append(diagnostic_value(json.loads(stderr), paths))
+        require(observations[0] == observations[1], f"{verb} did not report the same package source spans")
+
+    trap = workspace / "trap.zeo"
+    trap.write_text("fn divide(x: i32) -> i32 {\n    return 42 / x;\n}\n"
+                    "fn main() -> i32 { return divide(0); }\n", encoding="utf-8")
+    traps = []
+    for name, compiler in (("candidate", driver), ("seed", seed)):
+        binary = workspace / f"debug-{name}.exe"
+        stdout, stderr = invoke(out, f"debug-trap-build-{name}",
+                                [compiler, "build", "trap.zeo", "-o", binary, "--profile", "debug"],
+                                cwd=workspace, env=env)
+        require(not stdout and not stderr, "A successful native build printed tool progress")
+        _, stderr = invoke(out, f"debug-trap-run-{name}", [binary], cwd=workspace, env=env, status=101)
+        traps.append(stderr.replace(b"\r\n", b"\n"))
+    require(traps[0] == traps[1], "Debug runtime diagnostic did not identify the same source")
+
+    proof_workspace = out / "proof-fixture"
+    copy_fixture(checkout / "examples/verified-parity", proof_workspace)
+    executable = digest(driver)
+    for label, options in (("laws", ()), ("contracts", ("--contracts", "--total"))):
+        receipts = []
+        for repeat in ("first", "repeat"):
+            prefix = f"{label}-{repeat}"
+            output = proof_workspace / prefix
+            output.mkdir()
+            stdout, _ = invoke(out, f"proof-provenance-{prefix}",
+                               [driver, "verify", "export", "package.toml", *options, "-o", f"{prefix}/proof"],
+                               cwd=proof_workspace, env=env)
+            require(stdout.splitlines() == [f"exported (unchecked): {prefix}/proof{os.sep}report.json".encode()],
+                    "Export did not identify its unchecked report")
+            files = inventory(output)
+            proof_payload(output, files, executable)
+            receipts.append(files)
+        require(receipts[0] == receipts[1], "An identical proof export changed its bytes")
+
+
 def fixture(out, checkout, driver, seed, env, ordinary_path, cc):
     package = FIXTURE / "package.toml"
     image = checkout / "bin/witness.exe"
@@ -432,6 +497,7 @@ def fixture(out, checkout, driver, seed, env, ordinary_path, cc):
     installed = installed_fixture(out, checkout, driver, env)
     emission_fixture(out, checkout, driver, env, cc)
     intrinsic_fixture(out, installed, seed, env)
+    surface_fixture(out, checkout, installed, seed, env)
     for label, location in (("lock", "package.lock"), ("dependency-manifest", "offset/package.toml")):
         path = checkout / FIXTURE / location
         original = path.read_bytes()

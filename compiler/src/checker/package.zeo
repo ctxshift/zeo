@@ -26,6 +26,12 @@ fn input_span<'a>(
     tree: &parser.Tree,
     range: lexer.Span,
 ) -> Result<source.Span<'a>, source.SpanError> {
+    return located_span(input, tree, range, input.analysis);
+}
+
+fn located_span<'a>(
+    input: CheckInput<'a>, tree: &parser.Tree, range: lexer.Span, physical: bool,
+) -> Result<source.Span<'a>, source.SpanError> {
     match input.program {
         Option.Some(program) => {
             const index = match tree.file_of_byte(range.start) {
@@ -34,7 +40,7 @@ fn input_span<'a>(
             };
             const file = program.source_file(index);
             const region = tree.file_region(index);
-            const path = if input.analysis {
+            const path = if physical {
                 match file.physical_path {
                     Option.Some(value) => value,
                     Option.None => file.logical_path,

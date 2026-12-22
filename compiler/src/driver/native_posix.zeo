@@ -50,7 +50,7 @@ fn native_link_posix(
     }
     try link.arg("-o").map_err(native_process_error);
     try link.arg("image").map_err(native_process_error);
-    if try native_tool_wait(&link) != 0 {
+    if try native_tool_wait(&link, "", false) != 0 {
         return Result.Err(NativeError.Link);
     }
     return Result.Ok();
@@ -132,7 +132,7 @@ fn posix_unit(
     try command.arg(source).map_err(native_process_error);
     try command.arg("-o").map_err(native_process_error);
     try command.arg(object).map_err(native_process_error);
-    if try native_tool_wait(&command) != 0 {
+    if try native_tool_wait(&command, "", false) != 0 {
         return Result.Err(NativeError.Compile);
     }
     return link.arg(object).map_err(native_process_error);
