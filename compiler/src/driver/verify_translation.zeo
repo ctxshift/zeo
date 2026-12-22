@@ -16,6 +16,7 @@ struct IrOrdinal {
     start: usize,
     end: usize,
     private_name: bool,
+    name_start: usize,
 }
 
 fn ir_ordinals(program: &ProofProgram, heap: &HeapAllocator, ordinals: &mut vectors.Vec<IrOrdinal>) -> Result<void, ProofError> {
@@ -47,7 +48,7 @@ fn ir_ordinals(program: &ProofProgram, heap: &HeapAllocator, ordinals: &mut vect
         try proof_push::<IrOrdinal>(ordinals, IrOrdinal {
             declaration: proof_id(proof_col(row, 2)), slot, index: *position,
             start: proof_id(proof_col(row, 4)), end: proof_id(proof_col(row, 5)),
-            private_name: equals(proof_col(row, 6), "private"),
+            private_name: equals(proof_col(row, 6), "private"), name_start: proof_id(proof_col(row, 7)),
         });
         *position += 1;
     }

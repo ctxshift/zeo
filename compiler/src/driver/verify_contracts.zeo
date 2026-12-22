@@ -150,6 +150,7 @@ fn proof_build_contracts(exported: &mut ProofExport, model: &mut ProofModel, pro
     }
     for index in 0..vectors.len::<ProofText>(&roots) {
         const function = try proof_function_row(program, *vectors.get::<ProofText>(&roots, index));
+        try proof_add_root(exported, function.source, function.name);
         _ = try model_function(model, program, heap, function.id);
     }
     for index in 0..vectors.len::<ProofBody>(&(*model).bodies) {
@@ -203,7 +204,7 @@ fn proof_contract_clauses(exported: &mut ProofExport, model: &mut ProofModel, pr
         try proof_binders(&mut term, program, function.params, "∃");
         try proof_write::<comptime 2>(&mut term, [name, ".pre"]);
         try proof_arguments(&mut term, program, function.params, " arg");
-        try proof_contract_record(exported, program, heap, function, "requires_witness", "requires", try proof_view(&term), PROOF_NONE);
+        try proof_contract_record(exported, program, heap, function, "requires_witness", "requires", try proof_view(&term), contract.pre_offset, PROOF_NONE);
     }
     const post = contract.post != PROOF_NONE;
     if post {
@@ -216,6 +217,7 @@ fn proof_contract_clauses(exported: &mut ProofExport, model: &mut ProofModel, pr
         try proof_write::<comptime 1>(defs, ["\n"]);
     }
     if post || (total && contract.function != PROOF_NONE) {
+        const offset = if post { contract.post_offset } else { contract.pre_offset };
         strings.clear(&mut term);
         try proof_binders(&mut term, program, function.params, "∀");
         try proof_write::<comptime 2>(&mut term, [name, ".pre"]);
@@ -230,7 +232,7 @@ fn proof_contract_clauses(exported: &mut ProofExport, model: &mut ProofModel, pr
             try proof_write::<comptime 1>(&mut term, [" with\n  | .ok _ => True"]);
         }
         try proof_write::<comptime 1>(&mut term, [if total { "\n  | .failed _ => False" } else { "\n  | .failed _ => True" }]);
-        try proof_contract_record(exported, program, heap, function, if total { "total_correctness" } else { "postcondition" }, "ensures", try proof_view(&term), PROOF_NONE);
+        try proof_contract_record(exported, program, heap, function, if total { "total_correctness" } else { "postcondition" }, "ensures", try proof_view(&term), offset, PROOF_NONE);
         if !total {
             strings.clear(&mut term);
             try proof_binders(&mut term, program, function.params, "∃");
@@ -239,7 +241,7 @@ fn proof_contract_clauses(exported: &mut ProofExport, model: &mut ProofModel, pr
             try proof_write::<comptime 2>(&mut term, [" ∧ ∃ value, ", name]);
             try proof_arguments(&mut term, program, function.params, " arg");
             try proof_write::<comptime 1>(&mut term, [" = .ok value"]);
-            try proof_contract_record(exported, program, heap, function, "success_witness", "success", try proof_view(&term), PROOF_NONE);
+            try proof_contract_record(exported, program, heap, function, "success_witness", "success", try proof_view(&term), offset, PROOF_NONE);
         }
     }
     return Result.Ok();
@@ -268,10 +270,10 @@ fn proof_call_goal(exported: &mut ProofExport, model: &mut ProofModel, program: 
     try proof_write::<comptime 2>(&mut term, [" → ", name]);
     try proof_arguments(&mut term, program, function.params, " arg");
     try proof_write::<comptime 1>(&mut term, [" ≠ .unmet"]);
-    return proof_contract_record(exported, program, heap, function, "caller_precondition", tag, try proof_view(&term), site.id);
+    return proof_contract_record(exported, program, heap, function, "caller_precondition", tag, try proof_view(&term), site.start, site.id);
 }
 
-fn proof_contract_record(exported: &mut ProofExport, program: &ProofProgram, heap: &HeapAllocator, function: ProofFunction, kind: Text, suffix: Text, term: Text, site: usize) -> Result<void, ProofError> {
+fn proof_contract_record(exported: &mut ProofExport, program: &ProofProgram, heap: &HeapAllocator, function: ProofFunction, kind: Text, suffix: Text, term: Text, offset: usize, site: usize) -> Result<void, ProofError> {
     var name = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move name);
     try proof_symbol(&mut name, function, "");
@@ -298,14 +300,11 @@ fn proof_contract_record(exported: &mut ProofExport, program: &ProofProgram, hea
         try proof_selector(out, callee, callee.name);
         try proof_write::<comptime 1>(out, [","]);
     }
-    try proof_write::<comptime 5>(out, ["\"id\":\"", id, "\",\"kind\":\"", kind, "\",\"parameter_types\":"]);
-    try proof_params_json(out, program, function.params);
-    try proof_write::<comptime 5>(out, [",\"proof\":\"", pool.get(goal.file), "\",\"proposition\":\"", pool.get(goal.proposition), "\",\"selector\":"]);
+    try proof_write::<comptime 7>(out, ["\"kind\":\"", kind, "\",\"proof\":\"", pool.get(goal.file),
+        "\",\"proposition\":\"", pool.get(goal.proposition), "\",\"selector\":"]);
     try proof_selector(out, function, function.name);
-    if site != PROOF_NONE {
-        try proof_write::<comptime 1>(out, [",\"start\":"]);
-        const node = try proof_node(program, site);
-        try proof_nat(out, node.start);
-    }
+    if offset == PROOF_NONE { return Result.Err(ProofError.MissingCheckedNode); }
+    try proof_write::<comptime 1>(out, [",\"span\":"]);
+    try proof_span_json(out, function.source, offset, offset);
     return proof_write::<comptime 3>(out, [",\"theorem\":\"", pool.get(goal.theorem), "\"}"]);
 }

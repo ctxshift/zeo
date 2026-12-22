@@ -11,12 +11,15 @@ struct ProofGoal {
     witness: bool,
 }
 
+struct ProofRoot { source: ProofText, declaration: ProofText }
+
 resource struct ProofExport {
     pool: ProofPool,
     laws: strings.StringBuilder,
     contracts: strings.StringBuilder,
     obligations: strings.StringBuilder,
     goals: vectors.Vec<ProofGoal>,
+    roots: vectors.Vec<ProofRoot>,
 }
 
 fn proof_obligation_header(out: &mut strings.StringBuilder) -> Result<void, ProofError> {
@@ -49,10 +52,13 @@ fn proof_build_goals(exported: &mut ProofExport, model: &mut ProofModel, program
         }
     }
     try proof_law_models(model, program, heap, &order);
+    var ordinals = try vectors.heap::<IrOrdinal>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<IrOrdinal>(move ordinals);
+    try ir_ordinals(program, heap, &mut ordinals);
     for index in 0..vectors.len::<usize>(&order) {
         const ordinal = *vectors.get::<usize>(&order, index);
         const function = try proof_function_row(program, *vectors.get::<ProofText>(&(*program).laws, ordinal));
-        try proof_inline_law(exported, program, function, heap);
+        try proof_inline_law(exported, program, function, heap, &ordinals);
     }
     return Result.Ok();
 }
@@ -126,7 +132,9 @@ fn proof_law_symbol(out: &mut strings.StringBuilder, law: ProofFunction, clause:
     return proof_write::<comptime 1>(out, ["_"]);
 }
 
-fn proof_inline_law(exported: &mut ProofExport, program: &ProofProgram, law: ProofFunction, heap: &HeapAllocator) -> Result<void, ProofError> {
+struct InlineLawSpans { ensures: IrOrdinal, requires: Option<IrOrdinal> }
+
+fn proof_inline_law(exported: &mut ProofExport, program: &ProofProgram, law: ProofFunction, heap: &HeapAllocator, ordinals: &vectors.Vec<IrOrdinal>) -> Result<void, ProofError> {
     var scratch = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move scratch);
     try proof_write::<comptime 3>(&mut scratch, [law.source, "\0", law.name]);
@@ -142,7 +150,14 @@ fn proof_inline_law(exported: &mut ProofExport, program: &ProofProgram, law: Pro
         try proof_write::<comptime 5>(out, ["abbrev ZeoLaws.law_", identity, ".requires := ", try proof_view(&scratch), "\n"]);
     }
     try proof_inline_property(out, program, law, identity);
-    return proof_law_record(heap, exported, law, identity, "total");
+    const ensures = try ir_declaration(ordinals, law, law.body);
+    const requires: Option<IrOrdinal> = if law.requires == PROOF_NONE { Option.None() }
+        else { Option.Some(try ir_declaration(ordinals, law, law.requires)) };
+    try proof_add_root(exported, law.source, try proof_name::<comptime 2>(&mut scratch, [inline_clause_prefix(InlineClause.Ensures), law.name]));
+    if law.requires != PROOF_NONE {
+        try proof_add_root(exported, law.source, try proof_name::<comptime 2>(&mut scratch, [inline_clause_prefix(InlineClause.Requires), law.name]));
+    }
+    return proof_law_record(heap, exported, law, identity, "total", Option.Some(InlineLawSpans { ensures, requires }));
 }
 
 fn proof_inline_property(out: &mut strings.StringBuilder, program: &ProofProgram, law: ProofFunction, id: Text) -> Result<void, ProofError> {
@@ -203,27 +218,31 @@ fn proof_arguments(out: &mut strings.StringBuilder, program: &ProofProgram, firs
     return Result.Ok();
 }
 
-fn proof_law_record(heap: &HeapAllocator, exported: &mut ProofExport, function: ProofFunction, id: Text, mode: Text) -> Result<void, ProofError> {
+fn proof_law_record(heap: &HeapAllocator, exported: &mut ProofExport, function: ProofFunction, id: Text, mode: Text, spans: Option<InlineLawSpans>) -> Result<void, ProofError> {
     const property = try proof_goal(heap, exported, ["law-", id, ".lean"], ["ZeoProofs.law_", id, ".property"], ["ZeoLaws.law_", id, ".property"], function.params, false);
     const witness = try proof_goal(heap, exported, ["law-", id, ".witness.lean"], ["ZeoProofs.law_", id, ".hasInput"], ["ZeoLaws.law_", id, ".hasInput"], function.params, true);
     const out = &mut (*exported).laws;
     if strings.len(&*out) != 0 { try proof_write::<comptime 1>(out, [","]); }
     const pool = &(*exported).pool;
-    try proof_write::<comptime 8>(out, ["{\"id\":\"", id, "\",\"mode\":\"", mode, "\",\"proposition\":\"", pool.get(property.proposition), "\",\"selector\":", ""]);
+    try proof_write::<comptime 3>(out, ["{\"id\":\"", id, "\""]);
+    match spans {
+        Option.Some(locations) => {
+            try proof_write::<comptime 1>(out, [",\"inline\":{\"name\":"]);
+            try proof_span_json(out, function.source, locations.ensures.name_start, locations.ensures.name_start + proof_len(function.name));
+            try proof_write::<comptime 1>(out, [",\"ensures\":"]);
+            try proof_span_json(out, function.source, locations.ensures.start, locations.ensures.end);
+            try proof_write::<comptime 1>(out, [",\"requires\":"]);
+            match locations.requires {
+                Option.Some(site) => { try proof_span_json(out, function.source, site.start, site.end); },
+                Option.None => { try proof_write::<comptime 1>(out, ["null"]); },
+            }
+            try proof_write::<comptime 1>(out, ["}"]);
+        },
+        Option.None => {},
+    }
+    try proof_write::<comptime 5>(out, [",\"mode\":\"", mode, "\",\"proposition\":\"", pool.get(property.proposition), "\",\"selector\":"]);
     try proof_selector(out, function, function.name);
     return proof_write::<comptime 7>(out, [",\"theorem\":\"", pool.get(property.theorem), "\",\"witness_proposition\":\"", pool.get(witness.proposition), "\",\"witness_theorem\":\"", pool.get(witness.theorem), "\"}"]);
-}
-
-fn proof_params_json(out: &mut strings.StringBuilder, program: &ProofProgram, first: usize) -> Result<void, ProofError> {
-    try proof_write::<comptime 1>(out, ["["]);
-    var index = first;
-    while index != PROOF_NONE {
-        if index != first { try proof_write::<comptime 1>(out, [","]); }
-        const node = try proof_node(program, index);
-        try proof_escape(out, node.ty, false);
-        index = try proof_next(program, index);
-    }
-    return proof_write::<comptime 1>(out, ["]"]);
 }
 
 fn proof_isolated(out: &mut strings.StringBuilder, label: Text, term: Text) -> Result<void, ProofError> {
@@ -234,4 +253,43 @@ fn proof_isolated(out: &mut strings.StringBuilder, label: Text, term: Text) -> R
     try proof_escape(out, label, true);
     try proof_write::<comptime 1>(out, [" "]);
     return proof_escape(out, input, true);
+}
+
+fn proof_add_root(exported: &mut ProofExport, source: Text, declaration: Text) -> Result<void, ProofError> {
+    const roots = &mut (*exported).roots;
+    const pool = &mut (*exported).pool;
+    var position = vectors.len::<ProofRoot>(&*roots);
+    while position != 0 {
+        const previous = *vectors.get::<ProofRoot>(&*roots, position - 1);
+        const by_source = core.text.compare(source, pool.get(previous.source));
+        if by_source > 0 { break; }
+        if by_source == 0 {
+            const by_name = core.text.compare(declaration, pool.get(previous.declaration));
+            if by_name == 0 { return Result.Ok(); }
+            if by_name > 0 { break; }
+        }
+        position -= 1;
+    }
+    const root = ProofRoot { source: try pool.put(source), declaration: try pool.put(declaration) };
+    var last = vectors.len::<ProofRoot>(&*roots);
+    try proof_push::<ProofRoot>(roots, root);
+    while last > position {
+        const previous = *vectors.get::<ProofRoot>(&*roots, last - 1);
+        *vectors.get_mut::<ProofRoot>(roots, last) = previous;
+        last -= 1;
+    }
+    *vectors.get_mut::<ProofRoot>(roots, position) = root;
+    return Result.Ok();
+}
+
+fn proof_write_roots(out: &mut strings.StringBuilder, exported: &ProofExport) -> Result<void, ProofError> {
+    const roots = &(*exported).roots;
+    const pool = &(*exported).pool;
+    try proof_write::<comptime 1>(out, ["["]);
+    for index in 0..vectors.len::<ProofRoot>(roots) {
+        const root = *vectors.get::<ProofRoot>(roots, index);
+        if index != 0 { try proof_write::<comptime 1>(out, [","]); }
+        try proof_named_selector(out, pool.get(root.source), pool.get(root.declaration));
+    }
+    return proof_write::<comptime 1>(out, ["]"]);
 }

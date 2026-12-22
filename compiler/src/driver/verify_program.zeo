@@ -37,6 +37,8 @@ struct ProofContract {
     pre: usize,
     post: usize,
     result: usize,
+    pre_offset: usize,
+    post_offset: usize,
 }
 
 resource struct ProofProgram<'a> {
@@ -192,6 +194,7 @@ fn read_proof_row(program: &mut ProofProgram, row: Text, entry: ProofText) -> Re
     if equals(tag, "contract") {
         return proof_push::<ProofContract>(&mut (*program).contracts, ProofContract {
             function: id, pre: proof_id(proof_col(row, 2)), post: proof_id(proof_col(row, 3)), result: proof_id(proof_col(row, 4)),
+            pre_offset: proof_id(proof_col(row, 5)), post_offset: proof_id(proof_col(row, 6)),
         });
     }
     if equals(tag, "function") && equals(proof_col(row, 7), "") {
@@ -250,7 +253,10 @@ fn proof_contract(program: &ProofProgram, id: usize) -> ProofContract {
         const contract = *vectors.get::<ProofContract>(&(*program).contracts, index);
         if contract.function == id { return contract; }
     }
-    return ProofContract { function: PROOF_NONE, pre: PROOF_NONE, post: PROOF_NONE, result: PROOF_NONE };
+    return ProofContract {
+        function: PROOF_NONE, pre: PROOF_NONE, post: PROOF_NONE, result: PROOF_NONE,
+        pre_offset: PROOF_NONE, post_offset: PROOF_NONE,
+    };
 }
 
 fn proof_symbol(out: &mut strings.StringBuilder, function: ProofFunction, prefix: Text) -> Result<void, ProofError> {
@@ -293,10 +299,14 @@ fn proof_qualified_type(out: &mut strings.StringBuilder, program: &ProofProgram,
 }
 
 fn proof_selector(out: &mut strings.StringBuilder, function: ProofFunction, declaration: Text) -> Result<void, ProofError> {
+    return proof_named_selector(out, function.source, declaration);
+}
+
+fn proof_named_selector(out: &mut strings.StringBuilder, source: Text, declaration: Text) -> Result<void, ProofError> {
     try proof_write::<comptime 1>(out, ["{\"declaration\":"]);
     try proof_escape(out, declaration, false);
     try proof_write::<comptime 1>(out, [",\"source\":"]);
-    try proof_escape(out, function.source, false);
+    try proof_escape(out, source, false);
     return proof_write::<comptime 1>(out, ["}"]);
 }
 

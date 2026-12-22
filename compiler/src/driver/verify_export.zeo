@@ -24,6 +24,7 @@ fn release_proof_export(value: ProofExport) -> void {
     strings.release(move value.contracts);
     strings.release(move value.obligations);
     vectors.release::<ProofGoal>(move value.goals);
+    vectors.release::<ProofRoot>(move value.roots);
 }
 
 fn proof_translation(exported: &mut ProofExport, artifacts: &mut ProofArtifacts, model: &ProofModel, program: &ProofProgram, heap: &HeapAllocator) -> Result<void, ProofError> {
@@ -281,5 +282,18 @@ fn new_proof_export(heap: &HeapAllocator) -> Result<ProofExport, ProofError> {
             return Result.Err(problem);
         },
     };
-    return Result.Ok(ProofExport { pool: move pool, laws: move laws, contracts: move contracts, obligations: move obligations, goals: move goals });
+    const roots = match vectors.heap::<ProofRoot>(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            ProofPool.close(move pool);
+            strings.release(move laws);
+            strings.release(move contracts);
+            strings.release(move obligations);
+            vectors.release::<ProofGoal>(move goals);
+            return Result.Err(problem);
+        },
+    };
+    return Result.Ok(ProofExport {
+        pool: move pool, laws: move laws, contracts: move contracts, obligations: move obligations, goals: move goals, roots: move roots,
+    });
 }

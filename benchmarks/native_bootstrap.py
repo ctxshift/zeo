@@ -894,8 +894,9 @@ def surface_fixture(out, checkout, driver, seed, env):
         reference_report = json.loads((reference / "report.json").read_bytes())
         require(candidate_report["dependencies"] == reference_report["dependencies"],
                 f"{name}: candidate and seed require the same byte-for-byte Lean semantic payload")
-        for field in ("functions", "types", "sources", "translation_validation", "model_sha256", "obligations_sha256"):
-            require(candidate_report["inputs"][field] == reference_report["inputs"][field],
+        for field in ("functions", "types", "sources", "roots", "laws", "contracts",
+                      "translation_validation", "model_sha256", "obligations_sha256"):
+            require(candidate_report["inputs"].get(field) == reference_report["inputs"].get(field),
                     f"{name}: {field} differs from the seed")
         for report in (candidate_report, reference_report):
             del report["inputs"], report["manifest_sha256"]
@@ -919,14 +920,25 @@ def proof_model_controls(out, workspace, driver, seed, env):
             "law combined() ensures((false || choose(true, true)) && choose(false, false));\n"
             "fn main() -> i32 { return 0; }\n"
         ),
+        "closed-branch": (
+            "fn choose() -> i3 { if true { return 1; } return 0; }\n"
+            "law chooses_one() ensures(choose() == 1);\n"
+            "fn main() -> i32 { return 0; }\n"
+        ),
+        "closed-observer": (
+            "fn enabled() -> bool requires(true) { return true; }\n"
+            "fn caller() -> bool { return enabled(); }\n"
+            "fn main() -> i32 { return 0; }\n"
+        ),
     }
     for label, text in cases.items():
         source = workspace / f"{label}.zeo"
         source.write_text(text, encoding="utf-8")
         models = []
+        options = ("--contracts", "--total") if label == "closed-observer" else ()
         for lane, compiler in (("seed", seed), ("candidate", driver)):
             dest = workspace / f"{label}-{lane}"
-            invoke(out, f"proof-model-{label}-{lane}", [compiler, "verify", "export", source, "-o", dest],
+            invoke(out, f"proof-model-{label}-{lane}", [compiler, "verify", "export", source, *options, "-o", dest],
                    cwd=workspace, env=env)
             model = dest / "Model.lean"
             manifest = json.loads((dest / "manifest.json").read_bytes())

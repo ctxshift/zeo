@@ -2,6 +2,8 @@
 use core.string_builder as strings;
 use core.vector as vectors;
 
+derive(Eq) enum LinearResult { Outcome, Observation }
+
 struct LinearProof<'a> {
     parameters: usize,
     next: usize,
@@ -35,7 +37,8 @@ fn proof_linear_model(
     }
     try proof_write::<comptime 2>(out, ["\n@[zeo_model_unfold] def ", name]);
     const count = try proof_linear_parameters(out, program, function.params, "_arg", 0);
-    try proof_linear_result_type(out, program, function.result, site != PROOF_NONE);
+    const result_type = if site == PROOF_NONE { LinearResult.Outcome } else { LinearResult.Observation };
+    try proof_linear_result_type(out, program, function.result, result_type);
     var state = LinearProof {
         parameters: function.params, next: count, indent: 2, slot_base: Option.None(),
         site, predicate, unmet_indent: Option.None(),
@@ -65,8 +68,8 @@ fn proof_linear_return(statement: ProofNode) -> Result<usize, ProofError> {
     return Result.Ok(statement.child(0));
 }
 
-fn proof_linear_result_type(out: &mut strings.StringBuilder, program: &ProofProgram, result: Text, observer: bool) -> Result<void, ProofError> {
-    try proof_write::<comptime 1>(out, [if observer { " : Zeo.ContractObservation " } else { " : Zeo.Outcome " }]);
+fn proof_linear_result_type(out: &mut strings.StringBuilder, program: &ProofProgram, result: Text, mode: LinearResult) -> Result<void, ProofError> {
+    try proof_write::<comptime 1>(out, [if mode == LinearResult.Observation { " : Zeo.ContractObservation " } else { " : Zeo.Outcome " }]);
     try proof_qualified_type(out, program, result);
     return proof_write::<comptime 1>(out, [" :=\n"]);
 }
@@ -227,8 +230,8 @@ fn proof_linear_term(
             const expression = try proof_view(&*term);
             const args = proof_part(expression, start, proof_len(expression));
             try proof_linear_indent(out, (*state).indent);
-            try proof_write::<comptime 5>(out, ["if ", (*state).predicate,
-                if equals(args, "") { "" } else { " " }, args, " then\n"]);
+            try proof_write::<comptime 4>(out, ["if ", (*state).predicate, " ", args]);
+            try proof_write::<comptime 1>(out, [" then\n"]);
             (*state).unmet_indent = Option.Some((*state).indent);
             (*state).indent += 2;
         }

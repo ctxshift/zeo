@@ -83,8 +83,9 @@ fn proof_linear_early_return(
     state.indent = 2;
     state.slot_base = Option.Some(next_slots);
     try proof_linear_helper(out, name, next);
+    if count == 0 { try proof_write::<comptime 1>(out, [" (_ : Unit)"]); }
     _ = try proof_linear_parameters(out, program, function.params, "_slot", next_slots);
-    try proof_linear_result_type(out, program, function.result, false);
+    try proof_linear_result_type(out, program, function.result, LinearResult.Outcome);
     const result = try proof_linear_value(out, program, model, heap, &mut state, skip_result, 0);
     try proof_linear_indent(out, state.indent);
     try proof_write::<comptime 1>(out, [".ok "]);
@@ -96,22 +97,25 @@ fn proof_linear_early_return(
     try proof_nat(out, join_result);
     try proof_write::<comptime 1>(out, [" : Unit)"]);
     _ = try proof_linear_parameters(out, program, function.params, "_slot", join_slots);
-    try proof_linear_result_type(out, program, function.result, false);
+    try proof_linear_result_type(out, program, function.result, LinearResult.Outcome);
     try proof_linear_indent(out, 2);
     try proof_linear_step(out, name, next);
+    if count == 0 { try proof_write::<comptime 1>(out, [" ()"]); }
     try proof_linear_slots(out, "_slot", join_slots, count);
     try proof_write::<comptime 1>(out, ["\n"]);
 
     try proof_linear_helper(out, name, entry);
+    if count == 0 { try proof_write::<comptime 1>(out, [" (_ : Unit)"]); }
     _ = try proof_linear_parameters(out, program, function.params, "_slot", entry_slots);
-    try proof_linear_result_type(out, program, function.result, false);
+    try proof_linear_result_type(out, program, function.result, LinearResult.Outcome);
     try proof_write::<comptime 1>(out, [try proof_view(&body)]);
 
     try proof_write::<comptime 2>(out, ["\n@[zeo_model_unfold] def ", name]);
     _ = try proof_linear_parameters(out, program, function.params, "_arg", 0);
-    try proof_linear_result_type(out, program, function.result, false);
+    try proof_linear_result_type(out, program, function.result, LinearResult.Outcome);
     try proof_linear_indent(out, 2);
     try proof_linear_step(out, name, entry);
+    if count == 0 { try proof_write::<comptime 1>(out, [" ()"]); }
     try proof_linear_slots(out, "_arg", 0, count);
     return proof_write::<comptime 1>(out, ["\n"]);
 }
@@ -206,7 +210,7 @@ fn proof_linear_chain(
         const item = *vectors.get::<LinearChainBody>(&bodies, index);
         if item.helper == PROOF_NONE {
             try proof_write::<comptime 2>(out, ["\n@[zeo_model_unfold] def ", name]);
-            try proof_linear_result_type(out, program, function.result, false);
+            try proof_linear_result_type(out, program, function.result, LinearResult.Outcome);
         } else {
             try proof_linear_chain_helper(out, program, function, name, item.helper);
         }
@@ -220,7 +224,7 @@ fn proof_linear_chain_helper(out: &mut strings.StringBuilder, program: &ProofPro
     try proof_write::<comptime 1>(out, [" (_result"]);
     try proof_nat(out, helper + 1);
     try proof_write::<comptime 1>(out, [" : Bool)"]);
-    return proof_linear_result_type(out, program, function.result, false);
+    return proof_linear_result_type(out, program, function.result, LinearResult.Outcome);
 }
 
 fn proof_linear_shortcut(out: &mut strings.StringBuilder, indent: usize, name: Text, merge: usize, value: Text) -> Result<void, ProofError> {

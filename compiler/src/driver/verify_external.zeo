@@ -123,7 +123,8 @@ fn proof_external_law(exported: &mut ProofExport, model: &mut ProofModel, progra
         " ZeoLaws.law_", id, ".run ZeoLaws.law_", id, ".requires ZeoLaws.law_", id, ".ensures\ndef ZeoLaws.law_", id, ".hasInput : Prop :=\n  "]);
     if count != 0 { try proof_write::<comptime 1>(out, ["Zeo.Law.HasInput "]); }
     try proof_write::<comptime 3>(out, ["ZeoLaws.law_", id, if count != 0 { ".requires\n" } else { ".requires ()\n" }]);
-    return proof_law_record(heap, exported, function, id, mode);
+    try proof_add_root(exported, function.source, function.name);
+    return proof_law_record(heap, exported, function, id, mode, Option.None());
 }
 
 fn law_clause(out: &mut strings.StringBuilder, heap: &HeapAllocator, input: Text, span: lexer.Span, id: Text, suffix: Text) -> Result<void, ProofError> {
