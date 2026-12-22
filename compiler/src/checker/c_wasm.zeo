@@ -1,0 +1,45 @@
+use parser;
+
+fn c_wasm_header(w: &mut CWriter) -> Result<void, Problem> {
+    return w.put("#define ZEO_EXPORT __attribute__((visibility(\"default\")))\n#define memmove __builtin_memmove\n#define memcpy __builtin_memcpy\n#define memset __builtin_memset\n#define memcmp __builtin_memcmp\n#define strlen __builtin_strlen\n");
+}
+
+fn c_wasm_declaration(w: &mut CWriter, item: CheckedFunction) -> Result<void, Problem> {
+    return match item.body {
+        CheckedBody.CExport(_) => w.put("ZEO_EXPORT "),
+        // A package C definition may resolve this symbol at link time. An
+        // unresolved symbol becomes an env import, as in the reference linker.
+        _ => Result.Ok(),
+    };
+}
+
+fn c_wasm_entry(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    entry: usize,
+) -> Result<void, Problem> {
+    if entry == NO_NODE {
+        return Result.Err(at_node(input.text(), tree, tree.len() - 1, ProblemKind.LoweringUnsupported));
+    }
+    const item = try c_find_function(input, tree, state, entry, END);
+    try w.put("int32_t __main_void(void) {\n");
+    try c_float_environment(w);
+    if item.result != VOID {
+        try w.put("return (int32_t)");
+    }
+    try c_symbol(w, input, tree, state, item);
+    try w.put("();\n");
+    if item.result == VOID {
+        try w.put("return 0;\n");
+    }
+    return w.put("}\n");
+}
+
+fn emission_wasm_library(input: CheckInput) -> bool {
+    return match input.output {
+        Option.Some(output) => output.wasm == WasmOutput.Library || output.wasm == WasmOutput.DirectModule || output.wasm == WasmOutput.DirectObject,
+        Option.None => false,
+    };
+}

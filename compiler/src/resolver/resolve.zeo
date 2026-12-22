@@ -394,6 +394,28 @@ impl Program {
         return "package";
     }
 
+    pub fn build_output<'a>(self: &'a Self) -> Option<BuildOutput<'a>> {
+        if self.target_count() != 1 {
+            return Option.None();
+        }
+        const target = *vectors.get::<Target>(&(*self).selected, 0);
+        return Option.Some(BuildOutput {
+            name: get(&(*self).pool, target.name),
+            platform: get(&(*self).pool, target.platform),
+            kind: get(&(*self).pool, target.kind),
+        });
+    }
+
+    pub fn native_inputs_for_wasm<'a>(self: &Self, heap: &'a HeapAllocator) -> Result<NativeInputs<'a>, Error> {
+        var result = try empty_native_inputs(heap);
+        errdefer release_native_inputs(move result);
+        for index in 0..vectors.len::<Package>(&(*self).graph.entries) {
+            const package = *vectors.get::<Package>(&(*self).graph.entries, index);
+            try wasm_native_manifest(heap, get(&(*self).pool, package.directory), index, &mut result);
+        }
+        return Result.Ok(move result);
+    }
+
     pub fn native_target<'a>(self: &'a Self) -> Text<'a> {
         if vectors.len::<Target>(&(*self).selected) != 1 {
             return "";
@@ -441,4 +463,10 @@ impl Program {
         }
         return Result.Ok(move result);
     }
+}
+
+pub struct BuildOutput<'a> {
+    pub name: Text<'a>,
+    pub platform: Text<'a>,
+    pub kind: Text<'a>,
 }

@@ -8,6 +8,8 @@ use std.file;
 
 pub derive(Eq) enum CLayout { Units, SingleFile }
 
+pub derive(Eq) enum WasmOutput { None, Command, Library, DirectModule, DirectObject }
+
 pub struct COutput<'a> {
     pub directory: Text<'a>,
     pub layout: CLayout,
@@ -19,6 +21,7 @@ pub struct COutput<'a> {
     pub test_filter: Text<'a>,
     pub list_tests: bool,
     pub library: bool,
+    pub wasm: WasmOutput,
 }
 
 resource struct CWriter {
@@ -213,6 +216,7 @@ fn emit_checked_c(
     output: COutput,
 ) -> Result<void, Problem> {
     const floating = (*state).checked.floating;
+    const wasm = output.wasm != WasmOutput.None;
     var w = CWriter {
         text: try strings.heap(heap, 0).map_err(storage),
         next: 0,
@@ -232,6 +236,9 @@ fn emit_checked_c(
     };
     defer strings.release(move path.text);
     try w.put("#ifndef ZEO_PROGRAM_H\n#define ZEO_PROGRAM_H\n");
+    if wasm {
+        try c_wasm_header(&mut w);
+    }
     if output.locations {
         try w.put("#define ZEO_REPORT_PANIC_LOCATION 1\n");
     }
@@ -268,6 +275,9 @@ fn emit_checked_c(
         if tree.file_count() == 0 && c_loose_entry(input, tree, state, item) {
             entry = item.declaration;
         }
+        if wasm {
+            try c_wasm_declaration(&mut w, item);
+        }
         try c_signature(&mut w, input, tree, state, item);
         try w.put(";\n");
     }
@@ -278,7 +288,9 @@ fn emit_checked_c(
         try c_save_unit(&mut w, &mut path, output.directory, "zeo_program.h", Option.None());
         try w.put("#include \"zeo_program.h\"\n");
     }
-    try w.put("int zeo_process_argc;\nchar **zeo_process_argv;\n");
+    if !wasm {
+        try w.put("int zeo_process_argc;\nchar **zeo_process_argv;\n");
+    }
     try c_statics(&mut w, input, tree, state, true);
     if output.tests {
         // The parent reads the plan before launching any test process.
@@ -290,7 +302,9 @@ fn emit_checked_c(
         try c_test_plan(&mut plan, input, tree, heap);
         try c_save_unit(&mut plan, &mut path, output.directory, ".test-plan", Option.None());
         try c_test_entry(&mut w, input, tree, state);
-    } else if !output.library && entry != NO_NODE {
+    } else if output.wasm == WasmOutput.Command {
+        try c_wasm_entry(&mut w, input, tree, state, entry);
+    } else if !wasm && !output.library && entry != NO_NODE {
         const item = try c_find_function(input, tree, state, entry, END);
         try w.put("int main(int argc, char **argv) {\nzeo_process_argc = argc; zeo_process_argv = argv;\n");
         try c_float_environment(&mut w);

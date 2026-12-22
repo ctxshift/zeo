@@ -1,0 +1,135 @@
+use core;
+use core.buffer as binary;
+use std.file;
+
+const WASM_CUSTOM: u8 = 0;
+
+const WASM_TYPES: u8 = 1;
+
+const WASM_IMPORTS: u8 = 2;
+
+const WASM_FUNCTIONS: u8 = 3;
+
+const WASM_MEMORIES: u8 = 5;
+
+const WASM_EXPORTS: u8 = 7;
+
+const WASM_CODE: u8 = 10;
+
+const WASM_FUNCTION: u8 = 0;
+
+const WASM_MEMORY: u8 = 2;
+
+const WASM_I32: u8 = 0x7f;
+
+const WASM_I64: u8 = 0x7e;
+
+const WASM_F32: u8 = 0x7d;
+
+const WASM_F64: u8 = 0x7c;
+
+const WASM_EMPTY_BLOCK: u8 = 0x40;
+
+const WASM_UNREACHABLE: u8 = 0;
+
+const WASM_IF: u8 = 0x04;
+
+const WASM_ELSE: u8 = 0x05;
+
+const WASM_END: u8 = 0x0b;
+
+const WASM_RETURN: u8 = 0x0f;
+
+const WASM_CALL: u8 = 0x10;
+
+const WASM_DROP: u8 = 0x1a;
+
+const WASM_GET_LOCAL: u8 = 0x20;
+
+const WASM_SET_LOCAL: u8 = 0x21;
+
+const WASM_TEE_LOCAL: u8 = 0x22;
+
+const WASM_I32_CONST: u8 = 0x41;
+
+const WASM_I64_CONST: u8 = 0x42;
+
+fn wasm_byte(output: &mut binary.ByteBuffer, byte: u8) -> Result<void, Problem> {
+    return binary.push(output, byte).map_err(storage);
+}
+
+fn wasm_bytes(output: &mut binary.ByteBuffer, bytes: Slice) -> Result<void, Problem> {
+    return binary.append(output, bytes).map_err(storage);
+}
+
+fn wasm_uleb(output: &mut binary.ByteBuffer, number: usize) -> Result<void, Problem> {
+    var value = number;
+    while value >= 128 {
+        try wasm_byte(&mut *output, core.num.truncate(u8, (value & 127) | 128));
+        value = value >> 7;
+    }
+    return wasm_byte(output, core.num.assert_exact(u8, value));
+}
+
+// The bit pattern is already sign-extended to 64 bits.
+fn wasm_sleb(output: &mut binary.ByteBuffer, number: u64) -> Result<void, Problem> {
+    const sign = number >> 63;
+    const extension: u64 = if sign != 0 {
+        0xfe00_0000_0000_0000
+    } else {
+        0
+    };
+    var value = number;
+    while true {
+        const byte = core.num.truncate(u8, value & 127);
+        const next = (value >> 7) | extension;
+        if (next == 0 && (byte & 64) == 0) || (next == 0xffff_ffff_ffff_ffff && (byte & 64) != 0) {
+            break;
+        }
+        try wasm_byte(&mut *output, byte | 128);
+        value = next;
+    }
+    return wasm_byte(output, core.num.truncate(u8, value & 127));
+}
+
+fn wasm_local(output: &mut binary.ByteBuffer, opcode: u8, local: usize) -> Result<void, Problem> {
+    try wasm_byte(&mut *output, opcode);
+    return wasm_uleb(output, local);
+}
+
+fn wasm_padded_index(output: &mut binary.ByteBuffer, number: usize) -> Result<void, Problem> {
+    var value = number;
+    // Linking v2 function-index relocations reserve five bytes for a u32 LEB.
+    for i in 0..4 {
+        try wasm_byte(&mut *output, core.num.truncate(u8, (value & 127) | 128));
+        value = value >> 7;
+    }
+    return wasm_byte(output, core.num.assert_exact(u8, value));
+}
+
+fn wasm_vector(output: &mut binary.ByteBuffer, bytes: Slice) -> Result<void, Problem> {
+    try wasm_uleb(&mut *output, core.mem.len(bytes));
+    return wasm_bytes(output, bytes);
+}
+
+fn wasm_name(output: &mut binary.ByteBuffer, name: Text) -> Result<void, Problem> {
+    return wasm_vector(output, core.text.bytes(name));
+}
+
+fn wasm_section(
+    output: &mut binary.ByteBuffer,
+    id: u8,
+    content: &binary.ByteBuffer,
+) -> Result<void, Problem> {
+    try wasm_byte(&mut *output, id);
+    return wasm_vector(output, binary.view(content));
+}
+
+fn wasm_save(output: &binary.ByteBuffer, path: Text) -> Result<void, Problem> {
+    var stream = try file.open(path, file.Mode.Write).map_err(c_output_error);
+    defer {
+        _ = file.close(move stream);
+    }
+    try file.write_all(&mut stream, binary.view(output)).map_err(c_output_error);
+    return file.flush(&mut stream).map_err(c_output_error);
+}

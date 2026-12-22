@@ -124,6 +124,7 @@ fn check_input(
             Option.None => Option.None(),
         }
     };
+    const wasm_library = emission_wasm_library(input);
     const closed = match entry {
         Option.Some(_) => true,
         Option.None => emission_tests(input) || emission_library(input),
@@ -257,7 +258,7 @@ fn check_input(
         }
         const proof_template = proof_mode(mode) && kind == parser.Kind.Function && has_type_parameters(s, tree, node);
         if state.proof { state.proof_owner = if proof_template { NO_NODE } else { node }; }
-        state.lower = (mode == Mode.Checked && tree.file_count() == 0) || (proof_mode(mode) && !proof_template);
+        state.lower = (mode == Mode.Checked && tree.file_count() == 0 && !wasm_library) || (proof_mode(mode) && !proof_template);
         if proof_template {
             remember_lowering_problem(&mut state, at_node(s, tree, node, ProblemKind.LoweringUnsupported));
         }
@@ -349,7 +350,7 @@ fn check_input(
     if failures == 0 && closed {
         match first_unsupported {
             Option.None => {
-                if tree.file_count() != 0 {
+                if tree.file_count() != 0 || wasm_library {
                     const main = match entry {
                         Option.Some(module) => package_main(s, tree, module),
                         Option.None => root,
@@ -415,7 +416,13 @@ fn check_input(
                     },
                 }
                 match input.output {
-                    Option.Some(output) => try emit_checked_c(input, tree, &state, heap, output),
+                    Option.Some(output) => {
+                        if output.wasm == WasmOutput.DirectModule || output.wasm == WasmOutput.DirectObject {
+                            try emit_checked_wasm(input, tree, &state, heap, output);
+                        } else {
+                            try emit_checked_c(input, tree, &state, heap, output);
+                        }
+                    },
                     Option.None => {
                         try write_checked_program(input, tree, &state, &mut buffer);
                         try write(&buffer);
@@ -1475,7 +1482,7 @@ fn function_with(
 ) -> Result<void, Problem> {
     const foreign = foreign_function(s, tree, node);
     if foreign {
-        if tree.file_count() == 0 {
+        if tree.file_count() == 0 && (*state).target.platform != Platform.Freestanding {
             return Result.Err(at_node(s, tree, name_node(s, tree, node), ProblemKind.Unsupported));
         }
         try validate_c_boundary(s, tree, node, state);

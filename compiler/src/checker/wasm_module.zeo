@@ -1,0 +1,364 @@
+use core;
+use core.buffer as binary;
+use core.string_builder as strings;
+use core.vector as vectors;
+use parser;
+use lexer;
+
+struct WasmContext<'a> {
+    input: CheckInput<'a>,
+    bits: u32,
+    imports: usize,
+    object: bool,
+    checks: bool,
+}
+
+struct WasmRelocation {
+    offset: usize,
+    symbol: usize,
+}
+
+fn direct_unsupported(span: lexer.Span) -> Problem {
+    var problem = checked_invariant();
+    problem.kind = ProblemKind.DirectWasmUnsupported;
+    problem.span = span;
+    return problem;
+}
+
+fn wasm_function(
+    tree: &parser.Tree,
+    state: &State,
+    cx: WasmContext,
+    index: usize,
+) -> Result<CheckedFunction, Problem> {
+    return c_function(cx.input, tree, state, index);
+}
+
+fn wasm_import(item: CheckedFunction) -> bool {
+    return match item.body {
+        CheckedBody.CImport => true,
+        _ => false
+    };
+}
+
+fn wasm_export(item: CheckedFunction) -> bool {
+    return match item.body {
+        CheckedBody.CExport(_) => true,
+        _ => false
+    };
+}
+
+fn wasm_symbol(
+    output: &mut binary.ByteBuffer,
+    input: CheckInput,
+    tree: &parser.Tree,
+    item: CheckedFunction,
+) -> Result<void, Problem> {
+    const name = name_node(input.text(), tree, item.declaration);
+    return wasm_name(output, node_text(input.text(), tree, name));
+}
+
+// Function indices put imports before definitions. Type indices use checked
+// order, which lets each definition and import refer to its existing signature.
+fn wasm_function_index(
+    tree: &parser.Tree,
+    state: &State,
+    cx: WasmContext,
+    declaration: usize,
+    arguments: usize,
+) -> Result<usize, Problem> {
+    var imported: usize = 0;
+    var defined = cx.imports;
+    for index in 0..(*state).checked.function_count() {
+        const item = try wasm_function(tree, state, cx, index);
+        const selected = item.declaration == declaration && item.arguments == arguments;
+        if wasm_import(item) {
+            if selected {
+                return Result.Ok(imported);
+            }
+            imported += 1;
+        } else {
+            if selected {
+                return Result.Ok(defined);
+            }
+            defined += 1;
+        }
+    }
+    return Result.Err(checked_invariant());
+}
+
+fn wasm_type(state: &State, cx: WasmContext, ty: usize, span: lexer.Span) -> Result<u8, Problem> {
+    return match (*state).shape(ty) {
+        Shape.Integer(_, bits) if bits <= 32 => Result.Ok(WASM_I32),
+        Shape.Integer(_, bits) if bits == 64 => Result.Ok(WASM_I64),
+        Shape.Word(_) => Result.Ok(wasm_pointer_type(cx)),
+        Shape.Float(bits) if bits == 32 => Result.Ok(WASM_F32),
+        Shape.Float(bits) if bits == 64 => Result.Ok(WASM_F64),
+        _ if ty == BOOL => Result.Ok(WASM_I32),
+        _ => Result.Err(direct_unsupported(span)),
+    };
+}
+
+fn wasm_pointer_type(cx: WasmContext) -> u8 {
+    return if cx.bits == 64 {
+        WASM_I64
+    } else {
+        WASM_I32
+    };
+}
+
+fn wasm_signature(
+    tree: &parser.Tree,
+    state: &State,
+    cx: WasmContext,
+    item: CheckedFunction,
+    output: &mut binary.ByteBuffer,
+) -> Result<void, Problem> {
+    const span = tree.node(item.declaration).span;
+    var param = c_optional(item.parameters.first);
+    var count: usize = 0;
+    while param != NO_NODE {
+        count += 1;
+        param = c_next(cx.input, tree, state, param);
+    }
+    try wasm_byte(&mut *output, 0x60);
+    try wasm_uleb(&mut *output, count);
+    param = c_optional(item.parameters.first);
+    while param != NO_NODE {
+        const node = try c_node(cx.input, tree, state, param);
+        try wasm_byte(&mut *output, try wasm_type(state, cx, node.ty, node.span));
+        param = c_next(cx.input, tree, state, param);
+    }
+    if item.result == VOID {
+        return wasm_byte(output, 0);
+    }
+    try wasm_byte(&mut *output, 1);
+    return wasm_byte(output, try wasm_type(state, cx, item.result, span));
+}
+
+fn emit_checked_wasm(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    heap: &HeapAllocator,
+    output: COutput,
+) -> Result<void, Problem> {
+    var module = try binary.heap(heap, 0).map_err(storage);
+    defer binary.release(move module);
+    var section = try binary.heap(heap, 0).map_err(storage);
+    defer binary.release(move section);
+    const count = (*state).checked.function_count();
+    var cx = WasmContext {
+        input,
+        bits: (*state).target.bits,
+        imports: 0,
+        object: output.wasm == WasmOutput.DirectObject,
+        checks: output.checks,
+    };
+    var exports: usize = 0;
+    try wasm_uleb(&mut section, count);
+    for index in 0..count {
+        const item = try wasm_function(tree, state, cx, index);
+        if wasm_import(item) {
+            cx.imports += 1;
+        }
+        if wasm_export(item) {
+            exports += 1;
+        }
+        try wasm_signature(tree, state, cx, item, &mut section);
+    }
+    try wasm_bytes(&mut module, b"\x00asm\x01\x00\x00\x00");
+    try wasm_section(&mut module, WASM_TYPES, &section);
+    binary.clear(&mut section);
+    try wasm_import_section(tree, state, cx, &mut module, &mut section, count);
+    binary.clear(&mut section);
+    try wasm_uleb(&mut section, count - cx.imports);
+    for index in 0..count {
+        if !wasm_import(try wasm_function(tree, state, cx, index)) {
+            try wasm_uleb(&mut section, index);
+        }
+    }
+    try wasm_section(&mut module, WASM_FUNCTIONS, &section);
+    binary.clear(&mut section);
+    if !cx.object {
+        try wasm_uleb(&mut section, 1);
+        try wasm_memory(cx, &mut section, 1);
+        try wasm_section(&mut module, WASM_MEMORIES, &section);
+        binary.clear(&mut section);
+        try wasm_export_section(tree, state, cx, &mut module, &mut section, count, exports);
+        binary.clear(&mut section);
+    }
+    var relocations = try vectors.heap::<WasmRelocation>(heap, 0).map_err(storage);
+    defer vectors.release::<WasmRelocation>(move relocations);
+    try wasm_uleb(&mut section, count - cx.imports);
+    for index in 0..count {
+        const item = try wasm_function(tree, state, cx, index);
+        match item.body {
+            CheckedBody.CExport(body) => try wasm_body(tree, state, cx, heap, item, body, &mut section, &mut relocations),
+            CheckedBody.Zeo(body) => try wasm_body(tree, state, cx, heap, item, body, &mut section, &mut relocations),
+            CheckedBody.CImport => {
+            },
+        }
+    }
+    try wasm_section(&mut module, WASM_CODE, &section);
+    binary.clear(&mut section);
+    if cx.object {
+        try wasm_linking(tree, state, cx, heap, &mut module, &mut section, count);
+        binary.clear(&mut section);
+        try wasm_relocations(&mut module, &mut section, &relocations);
+        binary.clear(&mut section);
+        if wasm_pointer_type(cx) == WASM_I64 {
+            try wasm_name(&mut section, "target_features");
+            try wasm_uleb(&mut section, 1);
+            try wasm_byte(&mut section, b'+');
+            try wasm_name(&mut section, "memory64");
+            try wasm_section(&mut module, WASM_CUSTOM, &section);
+        }
+    }
+    var path = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move path);
+    try add(&mut path, output.directory);
+    try add(&mut path, "/image.wasm");
+    return wasm_save(&module, try strings.view(&path).map_err(package_text_storage));
+}
+
+fn wasm_memory(
+    cx: WasmContext,
+    section: &mut binary.ByteBuffer,
+    pages: usize,
+) -> Result<void, Problem> {
+    try wasm_byte(&mut *section, if wasm_pointer_type(cx) == WASM_I64 {
+        4
+    } else {
+        0
+    });
+    return wasm_uleb(section, pages);
+}
+
+fn wasm_import_section(
+    tree: &parser.Tree,
+    state: &State,
+    cx: WasmContext,
+    module: &mut binary.ByteBuffer,
+    section: &mut binary.ByteBuffer,
+    count: usize,
+) -> Result<void, Problem> {
+    const memory_count: usize = if cx.object {
+        1
+    } else {
+        0
+    };
+    try wasm_uleb(&mut *section, cx.imports + memory_count);
+    if cx.object {
+        try wasm_name(&mut *section, "env");
+        try wasm_name(&mut *section, "__linear_memory");
+        try wasm_byte(&mut *section, WASM_MEMORY);
+        try wasm_memory(cx, &mut *section, 0);
+    }
+    for index in 0..count {
+        const item = try wasm_function(tree, state, cx, index);
+        if wasm_import(item) {
+            try wasm_name(&mut *section, "env");
+            try wasm_symbol(&mut *section, cx.input, tree, item);
+            try wasm_byte(&mut *section, WASM_FUNCTION);
+            try wasm_uleb(&mut *section, index);
+        }
+    }
+    return wasm_section(module, WASM_IMPORTS, &*section);
+}
+
+fn wasm_export_section(
+    tree: &parser.Tree,
+    state: &State,
+    cx: WasmContext,
+    module: &mut binary.ByteBuffer,
+    section: &mut binary.ByteBuffer,
+    count: usize,
+    exports: usize,
+) -> Result<void, Problem> {
+    try wasm_uleb(&mut *section, exports + 1);
+    var defined = cx.imports;
+    for index in 0..count {
+        const item = try wasm_function(tree, state, cx, index);
+        if wasm_import(item) {
+            continue;
+        }
+        if wasm_export(item) {
+            try wasm_symbol(&mut *section, cx.input, tree, item);
+            try wasm_byte(&mut *section, WASM_FUNCTION);
+            try wasm_uleb(&mut *section, defined);
+        }
+        defined += 1;
+    }
+    try wasm_name(&mut *section, "memory");
+    try wasm_byte(&mut *section, WASM_MEMORY);
+    try wasm_uleb(&mut *section, 0);
+    return wasm_section(module, WASM_EXPORTS, &*section);
+}
+
+fn wasm_linking(
+    tree: &parser.Tree,
+    state: &State,
+    cx: WasmContext,
+    heap: &HeapAllocator,
+    module: &mut binary.ByteBuffer,
+    section: &mut binary.ByteBuffer,
+    count: usize,
+) -> Result<void, Problem> {
+    const undefined: usize = 0x10;
+    const exported: usize = 0x20;
+    const local: usize = 0x02;
+    var symbols = try binary.heap(heap, 0).map_err(storage);
+    defer binary.release(move symbols);
+    try wasm_uleb(&mut symbols, count);
+    var ordinal: usize = 0;
+    for index in 0..count {
+        if wasm_import(try wasm_function(tree, state, cx, index)) {
+            try wasm_byte(&mut symbols, WASM_FUNCTION);
+            try wasm_uleb(&mut symbols, undefined);
+            try wasm_uleb(&mut symbols, ordinal);
+            ordinal += 1;
+        }
+    }
+    for index in 0..count {
+        const item = try wasm_function(tree, state, cx, index);
+        if wasm_import(item) {
+            continue;
+        }
+        try wasm_byte(&mut symbols, WASM_FUNCTION);
+        try wasm_uleb(&mut symbols, if wasm_export(item) {
+            exported
+        } else {
+            local
+        });
+        try wasm_uleb(&mut symbols, ordinal);
+        try wasm_symbol(&mut symbols, cx.input, tree, item);
+        ordinal += 1;
+    }
+    try wasm_name(&mut *section, "linking");
+    try wasm_uleb(&mut *section, 2);
+    try wasm_section(&mut *section, 8, &symbols);
+    return wasm_section(module, WASM_CUSTOM, &*section);
+}
+
+fn wasm_relocations(
+    module: &mut binary.ByteBuffer,
+    section: &mut binary.ByteBuffer,
+    relocations: &vectors.Vec<WasmRelocation>,
+) -> Result<void, Problem> {
+    const count = vectors.len::<WasmRelocation>(relocations);
+    if count == 0 {
+        return Result.Ok();
+    }
+    try wasm_name(&mut *section, "reloc.CODE");
+    // Code is the fourth section in an object, after type/import/function.
+    try wasm_uleb(&mut *section, 3);
+    try wasm_uleb(&mut *section, count);
+    for i in 0..count {
+        const relocation = *vectors.get::<WasmRelocation>(relocations, i);
+        try wasm_byte(&mut *section, 0); // R_WASM_FUNCTION_INDEX_LEB
+        try wasm_uleb(&mut *section, relocation.offset);
+        try wasm_uleb(&mut *section, relocation.symbol);
+    }
+    return wasm_section(module, WASM_CUSTOM, &*section);
+}

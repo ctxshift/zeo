@@ -1615,7 +1615,7 @@ fn flow_call(
         Option.Some(operation) => operation == BootstrapIntrinsic.MapGet || operation == BootstrapIntrinsic.MapGetMut,
         _ => false,
     };
-    if !cx.unsafe_block && tree.file_count() != 0 {
+    if !cx.unsafe_block && (tree.file_count() != 0 || (*state).target.platform == Platform.Freestanding) {
         if target != NO_NODE && node_kind(s, tree, target) == parser.Kind.Function && c_import(s, tree, target) {
             return Result.Err(at_node(s, tree, head, ProblemKind.CCallUnsafe));
         }

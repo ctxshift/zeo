@@ -5,7 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <limits.h>
+#if !(defined(__wasm__) && !defined(__wasi__))
 #include <string.h>
+#endif
 
 #if defined(ZDEV_FLOAT)
 #if ZDEV_FLOAT_FAST
@@ -48,8 +50,8 @@
 
 #include "byte_vectors.h"
 #include "memory.c"
-#include "map.c"
 #include "heap.c"
+#include "map.c"
 #include "buffer.c"
 #include "release.c"
 #include "ascii.c"
@@ -183,9 +185,13 @@ static inline bool zeo_capacity_fits(uintptr_t capacity, uintptr_t offset, uintp
 
 static inline void zdev_require(bool condition, const char *reason, const char *file, int line) {
     if (!condition) {
+#if defined(__wasm__) && !defined(__wasi__)
+        zeo_runtime_panic(reason, file, line);
+#else
         char message[128];
         snprintf(message, sizeof message, "Zeo panic: %s\n", reason);
         zeo_runtime_panic(message, file, line);
+#endif
     }
 }
 

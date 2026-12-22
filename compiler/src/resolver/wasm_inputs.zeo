@@ -1,0 +1,55 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use source;
+
+fn wasm_native_manifest(
+    heap: &HeapAllocator,
+    directory: Text,
+    owner: usize,
+    result: &mut NativeInputs,
+) -> Result<void, Error> {
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    const path = try build_text::<comptime 2>(&mut scratch,[directory, "/package.toml"]);
+    const buffer = try source.load(path, heap).map_err(native_source_error);
+    defer source.release(move buffer);
+    const input = (try source.view(&buffer, source.SourceId.new(path)).map_err(native_source_error)).text();
+    var fields = try vectors.heap::<Field>(heap, 0).map_err(storage);
+    defer vectors.release::<Field>(move fields);
+    try parse_toml(input, &mut fields);
+    var declares_host_code = false;
+    var has_guest_sources = false;
+    for index in 0..vectors.len::<Field>(&fields) {
+        const field = *vectors.get::<Field>(&fields, index);
+        const section = at(input, field.section);
+        const key = at(input, field.key);
+        const value = at(input, field.value);
+        if core.bytes.starts_with(core.text.bytes(section), b"native-assets.") {
+            declares_host_code = true;
+        } else if length(section) == 0 && same(key, "wasi-sources") {
+            has_guest_sources = try has_native_source_entries(value);
+            try native_array(directory, value, NativeKind.Source, owner, &mut *result, heap);
+        } else if length(section) == 0 && same(key, "common-sources") {
+            try native_array(directory, value, NativeKind.Source, owner, &mut *result, heap);
+        } else if (length(section) == 0 && same(key, "native-sources")) || (same(key, "sources") && host_c_section(section)) {
+            declares_host_code = declares_host_code || try has_native_source_entries(value);
+        }
+    }
+    if declares_host_code && !has_guest_sources {
+        return Result.Err(Error.NativeWasmSources);
+    }
+    return Result.Ok();
+}
+
+fn host_c_section(section: Text) -> bool {
+    const bytes = core.text.bytes(section);
+    return same(section, "c") || same(section, "cpp") || core.bytes.starts_with(bytes, b"c.") || core.bytes.starts_with(bytes, b"cpp.");
+}
+
+fn has_native_source_entries(value: Text) -> Result<bool, Error> {
+    var cursor = Toml { input: value, offset: 0 };
+    try cursor.require(b'[');
+    cursor.lines();
+    return Result.Ok(!cursor.eat(b']'));
+}
