@@ -39,6 +39,51 @@ def run(log, name, argv, cwd, env, exit_status=0, contains=None, timeout=180):
     return result
 
 
+def version_tool(root, log, env, name, version):
+    source = root / f"{name}.c"
+    source.write_text(
+        '#include <stdio.h>\n#include <string.h>\n'
+        'int main(int argc, char **argv) {\n'
+        '    if (argc == 3 && strcmp(argv[2], "-print-target-triple") == 0)\n'
+        '        return puts("wasm32-unknown-wasip3") < 0;\n'
+        f'    return puts("{version}") < 0;\n}}\n',
+        encoding="ascii",
+    )
+    tool = root / (f"{name}.exe" if os.name == "nt" else name)
+    if os.name == "nt":
+        command = ["cl.exe", "/nologo", source, f"/Fe{tool}"]
+    else:
+        command = [*shlex.split(env.get("CC") or "cc"), source, "-o", tool]
+    run(log, f"compile-{name}", command, root, env)
+    return dict(path=str(tool), version=version, sha256=hashlib.sha256(tool.read_bytes()).hexdigest())
+
+
+def linked_sysroot(root, log, env, override):
+    sdk = root / "linked-sdk"
+    sysroot = sdk / "share/wasi-sysroot"
+    lib = sysroot / "lib/wasm32-wasip3"
+    lib.mkdir(parents=True)
+    runtime = lib / "runtime.a"
+    runtime.write_bytes(b"test libc")
+    try:
+        (lib / "libc.a").symlink_to(runtime.name)
+    except OSError as error:
+        if getattr(error, "winerror", None) != 1314:
+            raise
+        print("Skipping linked sysroot control because Windows denied symlink creation")
+        return None
+    startup = lib / "crt1-command.o"
+    startup.write_bytes(b"test startup")
+    files = [dict(path=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+             for path in (runtime, startup)]
+    tools = sdk / "bin"
+    tools.mkdir()
+    (sdk / "VERSION").write_text("34.0\n", encoding="ascii")
+    return dict(override, sysroot=str(sysroot), sysroot_files=files,
+                sdk=version_tool(tools, log, env, "clang", "clang version 22.0.0"),
+                linker=version_tool(tools, log, env, "wasm-component-ld", "wasm-component-ld"))
+
+
 def doctor_controls(driver, kit, root, log):
     receipt_path = kit / "selection.json"
     installed = hashlib.sha256(receipt_path.read_bytes()).hexdigest()
@@ -76,19 +121,14 @@ def doctor_controls(driver, kit, root, log):
         uppercase = [dict(row, path=str(Path(row["path"]).with_name(Path(row["path"]).name.upper())))
                      for row in reversed(files)]
         verify("sysroot-case", dict(override, sysroot_files=uppercase), 0, "system override")
-    # Match the receipt to the actual process output, isolating the pinned version check.
-    source = root / "version.c"
-    source.write_text('#include <stdio.h>\nint main(void) { return puts("wasmtime 49.0.10") < 0; }\n',
-                      encoding="ascii")
-    runtime = root / ("version.exe" if os.name == "nt" else "version")
-    if os.name == "nt":
-        command = ["cl.exe", "/nologo", source, f"/Fe{runtime}"]
-    else:
-        command = [*shlex.split(env.get("CC") or "cc"), source, "-o", runtime]
-    run(log, "compile-version", command, root, env)
-    adjacent = dict(override["runtime"], path=str(runtime), version="wasmtime 49.0.10",
-                    sha256=hashlib.sha256(runtime.read_bytes()).hexdigest())
+    # The executable and receipt agree, so only the pinned version check can reject it.
+    adjacent = version_tool(root, log, env, "version", "wasmtime 49.0.10")
     verify("adjacent-version", dict(override, runtime=adjacent), 1, "version differs")
+    linked = linked_sysroot(root, log, env, override)
+    if linked is not None:
+        verify("linked-sysroot", linked, 0, "system override")
+        verify("linked-duplicate", dict(linked, sysroot_files=linked["sysroot_files"][:1] * 2),
+               1, "identity differs")
     verify("bad-schema", dict(override, schema=2), 1, "different schema or host platform")
     verify("bad-archive-type", dict(override, runtime=dict(override["runtime"], archive_sha256=123)), 1,
            "invalid WASI toolchain receipt")

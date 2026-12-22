@@ -21,6 +21,9 @@ struct WasiFreestandingTools<'a> {
     validator: Text<'a>,
 }
 
+// Schema 3 contains five tools and two sysroot files. Allow long absolute
+// paths and version strings, but bound both the read and decoded text to
+// 64 KiB. The shallow records fit within eight levels and 128 JSON nodes.
 const WASI_RECEIPT_MAX_BYTES: usize = 65536;
 const WASI_RECEIPT_MAX_DEPTH: usize = 8;
 const WASI_RECEIPT_MAX_NODES: usize = 128;
