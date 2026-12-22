@@ -10,7 +10,7 @@ import tomllib
 from pathlib import Path
 
 from compiler_differential import (
-    capture, corpus, differences, file_inventory_sha256, inventory, observe, parse_json, program, save_report,
+    CHECKED, capture, corpus, differences, file_inventory_sha256, inventory, observe, parse_json, program, save_report,
 )
 
 
@@ -19,6 +19,12 @@ PROGRAMS = {
     "valid": ("valid",),
     "probe": ("fold", "missing-assembler", "missing-source", "unknown-symbol"),
 }
+PROBE_ABI = (
+    ("argument-count", (), "checked", None, b"argument count"),
+    ("environment-value", ("compile module",), "wrong", None, b"environment value"),
+    ("environment-absent", ("compile module",), None, None, b"environment missing"),
+    ("environment-present", ("compile module",), "checked", "present", b"unexpected environment entry"),
+)
 SYSTEM_LIBRARIES = (
     "advapi32.lib", "userenv.lib", "iphlpapi.lib", "psapi.lib", "ws2_32.lib",
     "dbghelp.lib", "ole32.lib", "shell32.lib", "bcrypt.lib", "user32.lib",
@@ -150,6 +156,51 @@ def checkout_headers(payload):
     return paths
 
 
+def replay_probe_abi(binary, working, image, report, compiler, arm, timeout):
+    for name, arguments, profile, extra, error in PROBE_ABI:
+        env = dict(os.environ)
+        for key, value in (("ZEO_PROBE_PROFILE", profile), ("ZEO_PROBE_MISSING", extra)):
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = value
+        cwd = working / name
+        cwd.mkdir()
+        result, stdout, stderr = capture((binary, *arguments), cwd, working / f"{name}-receipt", timeout, env=env)
+        passed = result["exit"] == 1 and not stdout and stderr.replace(b"\r\n", b"\n") == error + b"\n" and not inventory(cwd)
+        image["results"][name] = {"arguments": arguments,
+                                  "environment": {"ZEO_PROBE_PROFILE": profile, "ZEO_PROBE_MISSING": extra},
+                                  "exit": result["exit"], "oracle_passed": passed}
+        if not passed:
+            report["failures"].append(f"{compiler.name} {arm} probe/{name}: runtime ABI behavior differed")
+
+
+def emit_debug_traps(root, strict, output, timeout):
+    fixture = root / "fixtures" / "runtime"
+    source = fixture / "trap.zeo"
+    inputs = strict["inputs"]["runtime"]
+    if inventory(fixture) != inputs:
+        raise ValueError("The debug trap fixture changed since the strict comparison")
+    controls = {}
+    for arm in ARMS:
+        binary = producer(root, arm, strict["compiler_sha256"][arm])
+        lane = output / f"{arm}-debug-trap"
+        lane.mkdir()
+        first = lane / "trap.c"
+        for name in ("emit", "emit-repeat"):
+            target = first if name == "emit" else lane / "repeat.c"
+            command = (binary, "emit-c", source, "-o", target, "--profile", "debug", *CHECKED)
+            result, _, _ = capture(command, fixture, lane / name, timeout)
+            if result["exit"] != 0 or not target.is_file() or target.is_symlink():
+                raise ValueError(f"{arm} did not emit the checked debug trap")
+        if sha256(first) != sha256(lane / "repeat.c"):
+            raise ValueError(f"{arm} emitted different bytes for an unchanged debug trap")
+        if sha256(Path(binary)) != strict["compiler_sha256"][arm] or inventory(fixture) != inputs:
+            raise ValueError(f"{arm} modified the producer or source during debug trap emission")
+        controls[arm] = first
+    return fixture, controls
+
+
 def execute_replay(root, payload, output, compilers, timeout):
     strict_path = root / "report.json"
     strict = parse_json(strict_path.read_bytes())
@@ -162,6 +213,7 @@ def execute_replay(root, payload, output, compilers, timeout):
         raise ValueError("Supply each C compiler once")
     link = executable("link.exe")
     output.mkdir(parents=True, exist_ok=False)
+    fixture, traps = emit_debug_traps(root, strict, output, timeout)
     report = {
         "strict_report_sha256": sha256(strict_path),
         "strict_passed": strict["passed"],
@@ -170,6 +222,8 @@ def execute_replay(root, payload, output, compilers, timeout):
         "link": {"path": str(link), "sha256": sha256(link)},
         "runs": [],
         "failures": [],
+        "debug_trap": {"source": strict["inputs"]["runtime"]["trap.zeo"],
+                       "emissions": {arm: sha256(path) for arm, path in traps.items()}},
     }
     reference = {}
     build_env = compile_environment()
@@ -206,8 +260,33 @@ def execute_replay(root, payload, output, compilers, timeout):
                     }
                     if not passed or fields:
                         report["failures"].append(f"{cc.name} {arm} {case}/{name}: execution differed")
+                if case == "probe":
+                    replay_probe_abi(binary, working, image, report, cc, arm, timeout)
                 if inventory(artifact) != files:
                     report["failures"].append(f"{cc.name} {arm} {case}: emitted input files changed")
+
+            trap = traps[arm]
+            working = output / f"{number}-{arm}-debug-trap"
+            working.mkdir()
+            binary = working / "app.exe"
+            args = [cc, "/nologo", "/std:c17", "/utf-8", "/fp:strict", "/MT",
+                    f"/Fe{binary}", *(f"/I{path}" for path in headers), trap]
+            compilation, _, _ = capture(args, working, working / "compile", timeout, env=build_env)
+            image = {"arm": arm, "case": "debug-trap", "emitted_sha256": report["debug_trap"]["emissions"][arm]}
+            record["images"].append(image)
+            if compilation["exit"] != 0 or not binary.is_file():
+                report["failures"].append(f"{cc.name} {arm}: debug trap compilation failed")
+                continue
+            image["sha256"] = sha256(binary)
+            observed, passed = program(binary, working / "trap", working / "trap-receipt", timeout,
+                                       [(fixture, "<fixture:runtime>")], "trap", trap=True, profile="debug")
+            location = "  at <fixture:runtime>/trap.zeo:2"
+            passed = passed and observed.stderr.splitlines() == ["Zeo panic: division by zero", location]
+            image["results"] = {"trap": {"exit": observed.exit, "stderr": observed.stderr, "oracle_passed": passed}}
+            if not passed or sha256(trap) != image["emitted_sha256"]:
+                report["failures"].append(f"{cc.name} {arm}: checked debug trap or source location differed")
+    if any(inventory(path) != report["headers"][path.relative_to(payload).as_posix()] for path in headers):
+        report["failures"].append("Runtime headers changed during C replay")
     report["passed"] = not report["failures"]
     save_report(output / "report.json", report)
     return report["passed"]
@@ -228,7 +307,7 @@ def main():
     try:
         passed = execute_replay(args.differential.resolve(strict=True), args.payload_root.resolve(strict=True),
                                 args.out.resolve(), args.cc or ("cl.exe", "clang-cl.exe"), args.timeout)
-    except (OSError, ValueError, KeyError) as error:
+    except (OSError, ValueError, KeyError, TypeError) as error:
         parser.error(str(error))
     print(f"{'PASS' if passed else 'FAIL'} emitted C execution at {args.out / 'report.json'}")
     return 0 if passed else 1

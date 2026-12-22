@@ -110,11 +110,15 @@ receipts, and the saved translation-unit and package inventories against the
 strict report. Use a strict report with per-lane C inventory digests. Keep
 both producers available at their recorded paths. The replay clears ambient
 `CL` and `_CL_` switches before compiling the C with strict floating point.
-It checks the valid package and the locked probe's fold, missing assembler, missing source
-and unknown symbol outcomes. The Windows replay at `5eed6f74` passed eight
-C compilations and 20 executions. The execution report retains compiler
-hashes, input hashes, exit codes, streams and generated files. The original
-strict report retains its four artifact differences.
+It checks the valid package and the locked probe's fold, missing assembler,
+missing source and unknown symbol outcomes. Separate argument-count and
+environment controls exercise the locked runtime's process ABI on both
+producer images. Each producer also emits the recorded debug trap twice
+from the same archived bytes. Both C compilers must report division by zero
+at the archived `trap.zeo:2` with exit status 101. The canonical LF Windows
+replay at `b57d25d6` passed 12 C compilations and 40 executions. The execution
+report retains compiler hashes, input hashes, exit codes, streams and
+generated files. The strict comparison retains its four artifact differences.
 
 ## Measure self-build costs
 
