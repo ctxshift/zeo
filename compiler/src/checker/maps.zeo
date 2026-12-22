@@ -44,7 +44,12 @@ fn hash_map_call(
     const reference = try expression(s, tree, cx, first, END, state);
     const mutable = op == BootstrapIntrinsic.MapInsert || op == BootstrapIntrinsic.MapGetMut || op == BootstrapIntrinsic.MapRemove;
     const map = match state.shape(reference) {
-        Shape.Reference(exclusive, value) if op != BootstrapIntrinsic.MapEnd && (!mutable || exclusive) => value,
+        Shape.Reference(exclusive, value) if op != BootstrapIntrinsic.MapEnd => {
+            if mutable && !exclusive {
+                return Result.Err(memory_call_problem(s, tree, node, ProblemKind.MapMutableReceiver));
+            }
+            value
+        },
         Shape.MemoryOwner(_) if op == BootstrapIntrinsic.MapEnd => reference,
         _ => return Result.Err(at_node(s, tree, first, ProblemKind.Call)),
     };
@@ -53,6 +58,9 @@ fn hash_map_call(
     const value = types.1;
     if key == END {
         return Result.Err(at_node(s, tree, first, ProblemKind.Call));
+    }
+    if op == BootstrapIntrinsic.MapInsert || op == BootstrapIntrinsic.MapRemove || op == BootstrapIntrinsic.MapEnd {
+        try require_lowerable_map_value(s, tree, head, value, state);
     }
     const second = next_child(s, tree, node, first);
     if arity > 1 {
@@ -84,7 +92,12 @@ fn hash_map_call(
     };
     const tail = if arity == 3 { try state.intern(Shape.Pair(value, END)) } else { END };
     const keys = if arity >= 2 { try state.intern(Shape.Pair(key, tail)) } else { END };
-    const parameters = try state.intern(Shape.Pair(reference, keys));
+    const receiver = if op == BootstrapIntrinsic.MapGet {
+        try state.intern(Shape.Reference(false, map))
+    } else {
+        reference
+    };
+    const parameters = try state.intern(Shape.Pair(receiver, keys));
     try hash_map_signature(node, head, op, parameters, result, state);
     return Result.Ok(result);
 }
@@ -115,6 +128,7 @@ fn hash_map_heap(
         return Result.Err(at_node(s, tree, head, ProblemKind.Call));
     }
     try validate_hash_map(s, tree, head, key, value, state);
+    try require_lowerable_map_value(s, tree, head, value, state);
     const heap = try state.intern(Shape.MemoryOwner(MemoryOwner.HeapAllocator));
     const reference = try state.intern(Shape.Reference(false, heap));
     const word = try state.intern(Shape.Word(false));
@@ -157,10 +171,17 @@ fn validate_hash_map(
         Shape.Integer(_, bits) => bits <= 64,
         _ => false,
     };
-    if !supported_key || value == END || try derive_payload_owns(s, tree, tree.len() - 1, value, state) {
+    if !supported_key || value == END {
         return Result.Err(at_node(s, tree, site, ProblemKind.Unsupported));
     }
     return validate_owner_element(s, tree, site, value, state);
+}
+
+fn require_lowerable_map_value(s: Text, tree: &parser.Tree, site: usize, value: usize, state: &mut State) -> Result<void, Problem> {
+    if try derive_payload_owns(s, tree, tree.len() - 1, value, state) {
+        return Result.Err(at_node(s, tree, site, ProblemKind.Unsupported));
+    }
+    return Result.Ok();
 }
 
 fn hash_map_operands(s: Text, tree: &parser.Tree, node: usize, first: usize, op: BootstrapIntrinsic) -> usize {

@@ -862,16 +862,17 @@ cache. The stable units hit the cache and the path-sensitive unit is rebuilt.
 The package witnesses compare the driver and pinned seed on named-test
 discovery, successful and failing assertions, filtering, and unresolved calls
 with source locations. The driver lists tests without the C toolchain. One
-harness runs the selected named tests and standalone integration `main`
-functions across hosted targets.
+test image dispatches to one selected named test or standalone integration
+`main` per process. The driver collects each exit status and captured output,
+then reports failures and totals after every selected case has run.
 Targets that share a module keep separate test identities. Listing includes a
 standalone target with a missing entry point, and selecting it for execution
 reports the missing entry before the harness runs.
 Listings, filters, and execution reports use the same qualified labels with
-`::` between segments. Listings use package-relative paths, with unit tests
-first and each standalone entry before its target's named tests. The replay
-compares source locations and labels after normalizing the seed's absolute
-paths to the package root.
+`::` between segments. Root-module unit tests start with the package name.
+Listings use absolute source paths. Integration targets are listed first in
+target-name order, with each standalone entry before its target's named tests.
+Unit tests follow in order of qualified name.
 Package checking validates production entries before loading test-only files.
 Each eligible target gets a separate test graph that includes its reachable
 local imports and the sidecars in directories containing named tests.

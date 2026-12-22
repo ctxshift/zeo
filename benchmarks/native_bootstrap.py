@@ -690,6 +690,74 @@ def map_fixture(out, driver, seed, env):
         _, actual = invoke(out, f"map-live-{verb}-candidate", [driver, *args], cwd=workspace, env=env, status=1)
         require(json.loads(actual) == json.loads(expected), "Mutation did not report the live lookup")
         require(not destination.exists(), "Mutation with a live lookup published its output")
+    map_signature_fixture(out, workspace, driver, seed, env)
+
+
+def map_signature_fixture(out, workspace, driver, seed, env):
+    prefix = (
+        "use intrinsic;\n"
+        "fn main() -> i32 {\n"
+        "    var heap = intrinsic.mem.heap();\n"
+        "    defer intrinsic.mem.end(move heap);\n"
+        "    var table = match intrinsic.map.heap(u32, i32, &heap, 1) {\n"
+        "        Result.Ok(value) => move value,\n"
+        "        Result.Err(_) => return 1,\n"
+        "    };\n"
+        "    defer intrinsic.map.end(move table);\n"
+    )
+    (workspace / "shared_lookup.zeo").write_text(
+        prefix +
+        "    match intrinsic.map.insert(&mut table, 1, 42) { Result.Ok(_) => {}, Result.Err(_) => return 2, }\n"
+        "    const receiver = &mut table;\n"
+        "    return match intrinsic.map.get(&mut *receiver, 1) {\n"
+        "        Option.Some(value) => { if intrinsic.map.len(&*receiver) == 1 { *value } else { 3 } },\n"
+        "        Option.None => 4,\n"
+        "    };\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    incompatible = {
+        "get-mut-shared": "    const receiver = &table;\n    _ = intrinsic.map.get_mut(receiver, 1);\n",
+        "get-named-exclusive": "    const receiver = &mut table;\n    _ = intrinsic.map.get(receiver, 1);\n",
+    }
+    for name, body in incompatible.items():
+        path = workspace / f"{name}.zeo"
+        path.write_text(prefix + body + "    return 0;\n}\n", encoding="utf-8")
+        args = ["check", path.name, "--diagnostic-format=json"]
+        _, expected = invoke(out, f"map-{name}-seed", [seed, *args], cwd=workspace, env=env, status=1)
+        _, actual = invoke(out, f"map-{name}-candidate", [driver, *args], cwd=workspace, env=env, status=1)
+        require(json.loads(actual) == json.loads(expected), f"Map checking changed the {name} diagnostic")
+
+    for label, compiler in (("seed", seed), ("candidate", driver)):
+        binary = workspace / f"shared-{label}.exe"
+        invoke(out, f"map-shared-{label}-build", [compiler, "build", "shared_lookup.zeo", "-o", binary],
+               cwd=workspace, env=env)
+        invoke(out, f"map-shared-{label}-run", [binary], cwd=workspace, env=env, status=42)
+
+    (workspace / "mutable-reborrow.zeo").write_text(
+        prefix + "    const receiver = &mut table;\n    _ = intrinsic.map.get_mut(receiver, 1);\n"
+        "    return 0;\n}\n", encoding="utf-8",
+    )
+    invoke(out, "map-mutable-candidate-reborrow", [driver, "check", "mutable-reborrow.zeo"], cwd=workspace, env=env)
+
+    for kind, generic, value, status in (
+        ("generic", "<V>", "V", 0), ("optional-generic", "<V>", "Option<V>", 0),
+        ("resource", "", "R", 0), ("optional-resource", "", "Option<R>", 0),
+        ("text", "", "Text", 1), ("pending", "", "Result<i32, AllocError>", 1),
+    ):
+        path = workspace / f"signature-{kind}.zeo"
+        path.write_text(
+            "use intrinsic;\nresource struct R(i32);\n"
+            f"fn count{generic}(value: &HashMap<i32, {value}>) -> usize {{ return intrinsic.map.len(value); }}\n"
+            "fn main() -> i32 { return 42; }\n",
+            encoding="utf-8",
+        )
+        for label, compiler in (("seed", seed), ("candidate", driver)):
+            _, stderr = invoke(out, f"map-signature-{kind}-{label}",
+                               [compiler, "check", path.name, "--diagnostic-format=json"],
+                               cwd=workspace, env=env, status=status)
+            if status:
+                require(json.loads(stderr)["diagnostics"][0]["code"] == "E0302", "Invalid map payload lost E0302")
 
 
 def surface_fixture(out, checkout, driver, seed, env):
@@ -871,7 +939,7 @@ def fixture(out, checkout, driver, seed, env, ordinary_path, cc):
     cli("fixture-header-edit", "build", *action)
     require(execute("fixture-header-image") == [b"45"], "Native header edit did not reach the image")
     failed, _ = cli("fixture-failing-test", "test", package, "--locked", status=1)
-    require(b"FAILED app::main::the generated answer includes" in failed and b"PASS app::main::the test process continues" in failed,
+    require(b"FAIL app::main::the generated answer includes" in failed and b"PASS app::main::the test process continues" in failed,
             "Named tests did not report the failing assertion and continue")
     dependency = checkout / FIXTURE / "offset/src/value.zeo"
     dependency.write_text("pub fn value() -> i32 { return 5; }\n", encoding="utf-8")
@@ -1047,7 +1115,7 @@ def test_selection(out, checkout, driver, seed, env):
                 "Target selection included unrelated named tests")
 
     output, _ = candidate_test("test-run-all-dev", manifest, status=1)
-    require(test_reports(output) == [b"PASS verify_api::api candidate", b"FAILED app::main::assertion fails", b"PASS app::main::passes"],
+    require(test_reports(output) == [b"PASS verify_api::api candidate", b"FAIL app::main::assertion fails", b"PASS app::main::passes"],
             "A failure suppressed another selected test")
     output, _ = cli(seed, "test-run-all-seed", "test", manifest, status=1)
     require(b"2 passed; 1 failed" in output, "The pinned seed disagreed on test outcomes")
@@ -1127,7 +1195,7 @@ def test_selection(out, checkout, driver, seed, env):
                 observed.append((name, source.as_posix(), int(row), int(column)))
             require(len(observed) == len(expected) and set(observed) == expected,
                     f"Listing lost qualified names, source locations, or selected cases for {label} ({suffix})")
-        reports = {(b"FAILED " if case[0] == "verify_api" else b"PASS ") + case[0].encode() for case in expected}
+        reports = {(b"FAIL " if case[0] == "verify_api" else b"PASS ") + case[0].encode() for case in expected}
         status = int(any(case[0] == "verify_api" for case in expected))
         output, _ = candidate_test(f"test-execution-{label}-dev", manifest, *flags, status=status)
         require(len(test_reports(output)) == len(expected) and set(test_reports(output)) == reports,
@@ -1135,7 +1203,7 @@ def test_selection(out, checkout, driver, seed, env):
 
     integration_main.write_text('fn main() -> i32 { return 7; }\n', encoding="utf-8")
     output, _ = candidate_test("test-failing-standalone-dev", manifest, "--target", "verify_api", status=1)
-    require(test_reports(output) == [b"FAILED verify_api"], "Standalone nonzero status was not normalized")
+    require(test_reports(output) == [b"FAIL verify_api"], "Standalone nonzero status was not normalized")
 
     other = root / "src/other"
     other.mkdir()
@@ -1143,7 +1211,7 @@ def test_selection(out, checkout, driver, seed, env):
     with manifest.open("a", encoding="utf-8") as stream:
         stream.write('[targets.verify_other]\nkind = "executable"\nroot-module = "other"\nintegration-test = true\n')
     output, _ = candidate_test("test-multiple-standalone-dev", manifest, "--filter", "verify_", status=1)
-    require(set(test_reports(output)) == {b"FAILED verify_api", b"PASS verify_other"},
+    require(set(test_reports(output)) == {b"FAIL verify_api", b"PASS verify_other"},
             "Multiple standalone entries did not each report a result")
 
 
@@ -1185,7 +1253,7 @@ def test_selection(out, checkout, driver, seed, env):
                     "Targets sharing a module lost separate identities")
         failing = {b"verify_api", b"verify_other"} & expected
         output, _ = candidate_test(f"test-alias-execute-{name}-dev", manifest, *flags, status=int(bool(failing)))
-        reports = {(b"FAILED " if label in failing else b"PASS ") + label for label in expected}
+        reports = {(b"FAIL " if label in failing else b"PASS ") + label for label in expected}
         require(len(test_reports(output)) == len(expected) and set(test_reports(output)) == reports,
                 "An aliased target was skipped or reported under a different identity")
 
@@ -1203,7 +1271,55 @@ def test_selection(out, checkout, driver, seed, env):
     require(test_reports(output) == [b"PASS verify_api::paired"], "Integration sidecar test was skipped")
     integration_sidecar.write_text('test "paired" { return Result.Err(1); }\n', encoding="utf-8")
     output, _ = candidate_test("test-integration-sidecar-fail-dev", manifest, "--filter", "verify_api::paired", status=1)
-    require(test_reports(output) == [b"FAILED verify_api::paired"], "Integration sidecar failure was not reported")
+    require(test_reports(output) == [b"FAIL verify_api::paired"], "Integration sidecar failure was not reported")
+
+
+def test_isolation(out, checkout, driver, seed, env):
+    root = checkout / "isolation"
+    app = root / "src/app"
+    api = root / "src/api"
+    app.mkdir(parents=True)
+    api.mkdir()
+    manifest = root / "package.toml"
+    manifest.write_text(
+        'manifest-version = 1\ncommon-sources = ["src/stop.c"]\n'
+        '[package]\nname = "demo"\nversion = "0.1.0"\nsource-root = "src"\n'
+        '[targets.app]\nkind = "executable"\nroot-module = "app"\n'
+        '[targets.verify_api]\nkind = "executable"\nroot-module = "api"\nintegration-test = true\n',
+        encoding="utf-8",
+    )
+    (root / "src/stop.c").write_text(
+        '#include <stdio.h>\n#include <stdlib.h>\n'
+        'void stop_test(void) { puts("successful output"); exit(0); }\n',
+        encoding="utf-8",
+    )
+    (api / "main.zeo").write_text(
+        "extern C fn stop_test() -> void;\nfn main() -> i32 { unsafe { stop_test(); } return 0; }\n",
+        encoding="utf-8",
+    )
+    (app / "main.zeo").write_text(
+        'fn main() -> i32 { return 0; }\n'
+        'fn divide(x: i32) -> i32 { return 42 / x; }\n'
+        'test "broken" { const answer = divide(0); }\n'
+        'test "continues" {}\n',
+        encoding="utf-8",
+    )
+    (root / "src/root.zeo").write_text('test "root" {}\n', encoding="utf-8")
+    for label, compiler in (("seed", seed), ("candidate", driver)):
+        output, stderr = invoke(out, f"isolate-tests-{label}", [compiler, "test", manifest],
+                                cwd=root, env=env, status=1)
+        require(test_reports(output) == [
+            b"PASS verify_api", b"FAIL app::main::broken", b"PASS app::main::continues", b"PASS demo::root::root",
+        ], "Early exit or trap skipped a selected test")
+        require(b"FAIL app::main::broken: runtime trap; exit 101" in output
+                and b"src/app/main.zeo:3:6" in output.replace(b"\\", b"/")
+                and b'  | test "broken" { const answer = divide(0); }' in output
+                and b"  |      ^" in output and b"Zeo panic: division by zero" in output
+                and b"successful output" not in output
+                and b"1 test(s) failed" in stderr, "Test failure lost its reason, source excerpt, or captured stream")
+        output, _ = invoke(out, f"test-root-filter-{label}", [compiler, "test", manifest, "--filter", "demo::root::root"],
+                           cwd=root, env=env)
+        require(test_reports(output) == [b"PASS demo::root::root"], "Filter lost the root package prefix")
 
 
 def check_test_contexts(out, checkout, driver, seed, env):
@@ -1500,11 +1616,23 @@ def native_limits(out, checkout, driver, seed, env, cc):
 
 def test_reports(output):
     *rows, summary = output.splitlines()
-    passed = sum(row.startswith(b"PASS ") for row in rows)
-    failed = sum(row.startswith(b"FAILED ") for row in rows)
-    require(passed + failed == len(rows) and summary == f"{passed} passed; {failed} failed".encode(),
+    reports = []
+    passed = 0
+    failed = 0
+    for index, row in enumerate(rows):
+        if row.startswith(b"PASS "):
+            passed += 1
+            reports.append(row)
+        elif row.startswith(b"FAIL "):
+            failed += 1
+            name, reason = row.rsplit(b": ", 1)
+            require(reason and rows[index + 1].startswith(b"  --> "), "Test failure lost its reason or source location")
+            reports.append(name)
+        else:
+            require(row.startswith(b"  "), "A test emitted output outside its result report")
+    require(summary == f"{passed} passed; {failed} failed".encode(),
             "Test summary did not match the reported outcomes")
-    return rows
+    return reports
 
 
 def compiler_tests(out, archive_path, cache, driver, env):
@@ -1594,6 +1722,7 @@ def main():
     unpack(candidate_tar, witness, cache)
     fixture(out, witness, stage2, seed, env, os.environ["PATH"], cc)
     test_selection(out, witness, stage2, seed, env)
+    test_isolation(out, witness, stage2, seed, env)
     check_test_contexts(out, witness, stage2, seed, env)
     check_platform_test_contexts(out, witness, stage2, seed, env)
     native_limits(out, witness, stage2, seed, env, cc)

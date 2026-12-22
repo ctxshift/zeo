@@ -324,6 +324,11 @@ fn resolve_graph<'a>(
 }
 
 impl Program {
+    pub fn package_name<'a>(self: &'a Self) -> Text<'a> {
+        const root = *vectors.get::<Package>(&(*self).graph.entries, 0);
+        return get(&(*self).pool, root.name);
+    }
+
     pub fn checks_production(self: &Self) -> bool {
         return (*self).mode == Mode.CheckProduction;
     }

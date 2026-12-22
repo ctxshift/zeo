@@ -1,0 +1,253 @@
+use core;
+use core.decimal;
+use core.fmt as formatting;
+use core.string_builder as strings;
+use diagnostic;
+use std.console;
+use std.console_native;
+use std.file;
+
+const TEST_PROCESS_EXITED: i32 = 0;
+const TEST_PROCESS_SIGNALLED: i32 = 1;
+
+repr(C) struct NativeTestOutcome {
+    code: i64,
+    kind: i32,
+}
+
+extern C fn zdev_run_test_case(command: RawPointer, length: usize) -> NativeTestOutcome;
+
+struct NativeTestCase<'a> {
+    named: bool,
+    line: usize,
+    column: usize,
+    label: Text<'a>,
+    path: Text<'a>,
+    excerpt: Text<'a>,
+}
+
+struct NativeTestRun<'a> {
+    image: Text<'a>,
+    stage: Text<'a>,
+    cwd: Text<'a>,
+}
+
+fn run_native_tests(
+    heap: &HeapAllocator, image: Text, stage: Text, cwd: Text, format: diagnostic.Format,
+) -> Result<Exit, NativeError> {
+    var path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path);
+    const plan_path = try native_join::<comptime 2>(&mut path, [stage, "/.test-plan"]);
+    const plan = try native_test_output(heap, plan_path);
+    defer file.release_contents(move plan);
+    const records = try core.text.validate(file.contents_view(&plan)).map_err(native_text);
+    const run = NativeTestRun { image, stage, cwd };
+    return run_native_plan(heap, run, records, format);
+}
+
+fn run_native_plan(heap: &HeapAllocator, run: NativeTestRun, records: Text, format: diagnostic.Format) -> Result<Exit, NativeError> {
+    var report = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move report);
+    var offset: usize = 0;
+    var index: usize = 0;
+    var failed: usize = 0;
+    while offset < native_length(records) {
+        const item = try native_test_case(records, &mut offset);
+        if !try native_test_one(heap, run, item, index, &mut report) {
+            failed += 1;
+        }
+        index += 1;
+    }
+    strings.clear(&mut report);
+    try strings.append_usize(&mut report, index - failed).map_err(native_test_format_error);
+    try strings.append(&mut report, " passed; ").map_err(native_alloc);
+    try strings.append_usize(&mut report, failed).map_err(native_test_format_error);
+    try strings.append(&mut report, " failed").map_err(native_alloc);
+    try console.println(try strings.view(&report).map_err(native_text)).map_err(native_test_console_error);
+    if failed == 0 {
+        return Result.Ok(Exit.Success);
+    }
+    strings.clear(&mut report);
+    try strings.append_usize(&mut report, failed).map_err(native_test_format_error);
+    try strings.append(&mut report, " test(s) failed").map_err(native_alloc);
+    return Result.Ok(error(heap, try strings.view(&report).map_err(native_text), format));
+}
+
+fn native_test_one(
+    heap: &HeapAllocator, run: NativeTestRun, item: NativeTestCase, index: usize, report: &mut strings.StringBuilder,
+) -> Result<bool, NativeError> {
+    var out_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move out_path);
+    var err_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move err_path);
+    var command = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move command);
+    const stdout = try native_capture_path(&mut out_path, run.stage, index, ".stdout");
+    const stderr = try native_capture_path(&mut err_path, run.stage, index, ".stderr");
+    const status = try native_test_execute(&mut command, run.image, run.cwd, stdout, stderr, index);
+    if status.kind == TEST_PROCESS_EXITED && status.code == 0 {
+        try console.print("PASS ").map_err(native_test_console_error);
+        try console.println(item.label).map_err(native_test_console_error);
+        return Result.Ok(true);
+    }
+    try native_test_failure(heap, report, item, status, stdout, stderr);
+    return Result.Ok(false);
+}
+
+fn native_capture_path<'a>(
+    scratch: &'a mut strings.StringBuilder, stage: Text, index: usize, extension: Text,
+) -> Result<Text<'a>, NativeError> {
+    strings.clear(&mut *scratch);
+    try strings.append(&mut *scratch, stage).map_err(native_alloc);
+    try strings.append(&mut *scratch, "/.test-").map_err(native_alloc);
+    try strings.append_usize(&mut *scratch, index).map_err(native_test_format_error);
+    try strings.append(&mut *scratch, extension).map_err(native_alloc);
+    return strings.view(&*scratch).map_err(native_text);
+}
+
+fn native_test_execute(
+    command: &mut strings.StringBuilder, image: Text, cwd: Text, stdout: Text, stderr: Text, index: usize,
+) -> Result<NativeTestOutcome, NativeError> {
+    _ = try native_join::<comptime 8>(&mut *command, [image, "\0", cwd, "\0", stdout, "\0", stderr, "\0"]);
+    try strings.append_usize(&mut *command, index).map_err(native_test_format_error);
+    try strings.append(&mut *command, "\0").map_err(native_alloc);
+    const args = core.text.bytes(try strings.view(&*command).map_err(native_text));
+    const outcome: NativeTestOutcome;
+    // SAFETY: The native adapter receives the framed argument buffer only for this execution.
+    unsafe {
+        outcome = zdev_run_test_case(core.mem.raw_slice(args), core.mem.len(args));
+    }
+    return Result.Ok(outcome);
+}
+
+fn native_test_case<'a>(plan: Text<'a>, offset: &mut usize) -> Result<NativeTestCase<'a>, NativeError> {
+    const named = try native_plan_number(plan, &mut *offset);
+    const line = try native_plan_number(plan, &mut *offset);
+    const column = try native_plan_number(plan, &mut *offset);
+    const label = try native_plan_text(plan, &mut *offset);
+    const path = try native_plan_text(plan, &mut *offset);
+    const excerpt = try native_plan_text(plan, offset);
+    return Result.Ok(NativeTestCase { named: named != 0, line, column, label, path, excerpt });
+}
+
+fn native_plan_number(plan: Text, offset: &mut usize) -> Result<usize, NativeError> {
+    const data = core.text.bytes(plan);
+    const start = *offset;
+    var end = start;
+    while end < core.mem.len(data) && data[end] != b':' {
+        end += 1;
+    }
+    if end == core.mem.len(data) {
+        return Result.Err(NativeError.Process);
+    }
+    *offset = end + 1;
+    return decimal.parse_usize(native_part(plan, start, end)).map_err(native_test_plan_error);
+}
+
+fn native_plan_text<'a>(plan: Text<'a>, offset: &mut usize) -> Result<Text<'a>, NativeError> {
+    const size = try native_plan_number(plan, &mut *offset);
+    const start = *offset;
+    if size > native_length(plan) - start {
+        return Result.Err(NativeError.Process);
+    }
+    *offset = start + size;
+    return core.text.validate(core.mem.subslice(core.text.bytes(plan), start, size)).map_err(native_text);
+}
+
+fn native_test_failure(
+    heap: &HeapAllocator, report: &mut strings.StringBuilder, item: NativeTestCase,
+    outcome: NativeTestOutcome, stdout: Text, stderr: Text,
+) -> Result<void, NativeError> {
+    var out = try native_test_output(heap, stdout);
+    defer file.release_contents(move out);
+    var err = try native_test_output(heap, stderr);
+    defer file.release_contents(move err);
+    const errors = file.contents_view(&err);
+    strings.clear(&mut *report);
+    _ = try native_join::<comptime 3>(&mut *report, ["FAIL ", item.label, ": "]);
+    try native_test_reason(&mut *report, item.named, outcome, errors);
+    try native_test_site(&mut *report, item);
+    try console.println(try strings.view(&*report).map_err(native_text)).map_err(native_test_console_error);
+    try native_report_stream(file.contents_view(&out), "  stdout:");
+    return native_report_stream(errors, "  stderr:");
+}
+
+fn native_test_reason(
+    report: &mut strings.StringBuilder, named: bool, outcome: NativeTestOutcome, errors: Slice,
+) -> Result<void, NativeError> {
+    if native_report_contains(errors, b"Zeo test assertion failed at ") {
+        try strings.append(&mut *report, "assertion failed").map_err(native_alloc);
+    } else if native_report_contains(errors, b"Zeo test failure at ") || native_report_contains(errors, b"Zeo test error code: ") {
+        try strings.append(&mut *report, "propagated Result error").map_err(native_alloc);
+    } else if outcome.kind == TEST_PROCESS_EXITED {
+        const reason = if named { "runtime trap; exit " } else { "runtime exited " };
+        try strings.append(&mut *report, reason).map_err(native_alloc);
+        try strings.append_i64(&mut *report, outcome.code).map_err(native_test_format_error);
+    } else if outcome.kind == TEST_PROCESS_SIGNALLED {
+        const reason = if named { "runtime trap; exit without an exit code" } else { "runtime exited without an exit code" };
+        try strings.append(&mut *report, reason).map_err(native_alloc);
+    } else {
+        try strings.append(&mut *report, "could not run test").map_err(native_alloc);
+    }
+    return Result.Ok();
+}
+
+fn native_test_site(report: &mut strings.StringBuilder, item: NativeTestCase) -> Result<void, NativeError> {
+    try strings.append(&mut *report, "\n  --> ").map_err(native_alloc);
+    try strings.append(&mut *report, item.path).map_err(native_alloc);
+    try strings.append(&mut *report, ":").map_err(native_alloc);
+    try strings.append_usize(&mut *report, item.line).map_err(native_test_format_error);
+    try strings.append(&mut *report, ":").map_err(native_alloc);
+    try strings.append_usize(&mut *report, item.column).map_err(native_test_format_error);
+    try strings.append(&mut *report, "\n  | ").map_err(native_alloc);
+    try strings.append(&mut *report, item.excerpt).map_err(native_alloc);
+    try strings.append(&mut *report, "\n  | ").map_err(native_alloc);
+    const indent: usize = if item.column > 241 { 241 } else { item.column };
+    for _ in 1..indent {
+        try strings.append(&mut *report, " ").map_err(native_alloc);
+    }
+    try strings.append(&mut *report, "^").map_err(native_alloc);
+    return Result.Ok();
+}
+
+fn native_test_output<'a>(heap: &'a HeapAllocator, path: Text) -> Result<file.Contents<'a>, NativeError> {
+    var disk = try native_buffer(heap);
+    defer core.mem.release(move disk);
+    const absolute = try formatter_disk_path(path, &mut disk).map_err(native_test_path_error);
+    const size = (try file.metadata(absolute).map_err(native_file_error)).size;
+    return file.read_whole(absolute, heap, core.num.assert_exact(usize, size)).map_err(native_file_error);
+}
+
+fn native_report_contains(data: Slice, phrase: Slice) -> bool {
+    return match core.bytes.find(data, phrase) { Option.Some(_) => true, Option.None => false };
+}
+
+fn native_report_stream(data: Slice, heading: Text) -> Result<void, NativeError> {
+    const size = core.mem.len(data);
+    if size == 0 {
+        return Result.Ok();
+    }
+    try console.println(heading).map_err(native_test_console_error);
+    var start: usize = 0;
+    while start < size {
+        var end = start;
+        while end < size && data[end] != b'\n' {
+            end += 1;
+        }
+        const line_end = if end > start && data[end - 1] == b'\r' { end - 1 } else { end };
+        try console.print("    ").map_err(native_test_console_error);
+        const part = core.mem.subslice(data, start, line_end - start);
+        const outcome = console_native.write(part, 1);
+        if outcome.code != 0 || outcome.written != core.mem.len(part) {
+            return Result.Err(NativeError.Process);
+        }
+        try console.println("").map_err(native_test_console_error);
+        start = end + 1;
+    }
+    return Result.Ok();
+}
+
+fn native_test_console_error(_: console.WriteError) -> NativeError { return NativeError.Process; }
+fn native_test_format_error(_: formatting.FormatError) -> NativeError { return NativeError.Storage; }
+fn native_test_plan_error(_: decimal.ParseError) -> NativeError { return NativeError.Process; }
+fn native_test_path_error(_: FormatError) -> NativeError { return NativeError.Path; }

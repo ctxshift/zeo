@@ -200,31 +200,91 @@ fn check_named_test(s: Text, tree: &parser.Tree, node: usize, state: &mut State)
     return Result.Ok();
 }
 
-fn c_test_entry(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &State, heap: &HeapAllocator) -> Result<void, Problem> {
+fn c_test_entry(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &State) -> Result<void, Problem> {
+    const tests = match input.selected_tests {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(checked_invariant()),
+    };
+    try w.put("#include <stdio.h>\nint main(int argc, char **argv) {\n");
+    try w.put("if (argc != 2) return 2;\nchar *end;\n");
+    try w.put("const unsigned long long selected = strtoull(argv[1], &end, 10);\n");
+    try w.put("if (end == argv[1] || *end) return 2;\n");
+    try w.put("zeo_process_argc = 1; zeo_process_argv = argv;\n");
+    try c_float_environment(w);
+    try w.put("switch (selected) {\n");
+    for index in 0..vectors.len::<NativeTest>(tests) {
+        const node = (*vectors.get::<NativeTest>(tests, index)).node;
+        const named = node_kind(input.text(), tree, node) == parser.Kind.Test;
+        const item = try c_find_function(input, tree, state, node, END);
+        try w.ids("case @: {\n", index, 0, 0, 0);
+        if named {
+            try c_type(w, input, tree, state, item.result);
+            try w.put(" result = ");
+        } else {
+            try w.put("return (int)");
+        }
+        try c_symbol(w, input, tree, state, item);
+        try w.put("();\n");
+        if named {
+            try w.put("if (result.tag == 0) return 0;\n");
+            try w.put("fprintf(stderr, \"Zeo test error code: %d\\n\", (int)result.payload.v1.f0);\nreturn 1;\n");
+        }
+        try w.put("}\n");
+    }
+    return w.put("default: return 2;\n}\n}\n");
+}
+
+fn c_test_plan(
+    w: &mut CWriter, input: CheckInput, tree: &parser.Tree, heap: &HeapAllocator,
+) -> Result<void, Problem> {
     const tests = match input.selected_tests {
         Option.Some(value) => value,
         Option.None => return Result.Err(checked_invariant()),
     };
     var label = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move label);
-    try w.put("#include <stdio.h>\nint main(int argc, char **argv) {\nzeo_process_argc = argc; zeo_process_argv = argv;\n");
-    try c_float_environment(w);
-    try w.put("size_t passed = 0, failed = 0;\n");
     for index in 0..vectors.len::<NativeTest>(tests) {
         const test = *vectors.get::<NativeTest>(tests, index);
-        const node = test.node;
-        const named = node_kind(input.text(), tree, node) == parser.Kind.Test;
-        const item = try c_find_function(input, tree, state, node, END);
-        try w.put("{ int failed_test = ");
-        try c_symbol(w, input, tree, state, item);
-        try w.put(if named { "().tag == 1;" } else { "() != 0;" });
-        try w.put("\nprintf(\"%s %s\\n\", failed_test ? \"FAILED\" : \"PASS\", ");
         strings.clear(&mut label);
         try native_test_label(input, tree, test, heap, &mut label);
-        try c_quoted(w, try strings.view(&label).map_err(package_text_storage));
-        try w.put(");\nif (failed_test) ++failed; else ++passed; }\n");
+        const span = try native_test_span(input, tree, test);
+        const location = source.location(span);
+        const data = span.input().text();
+        try w.ids("@:@:@:", if node_kind(input.text(), tree, test.node) == parser.Kind.Test { 1 } else { 0 },
+            location.start.line, location.start.column, 0);
+        try test_plan_field(w, try strings.view(&label).map_err(package_text_storage));
+        try test_plan_field(w, location.id.path());
+        try test_plan_field(w, native_test_excerpt(data, location.byte_start));
     }
-    return w.put("printf(\"%zu passed; %zu failed\\n\", passed, failed);\nreturn failed != 0;\n}\n");
+    return Result.Ok();
+}
+
+fn test_plan_field(w: &mut CWriter, value: Text) -> Result<void, Problem> {
+    try w.ids("@:", length(value), 0, 0, 0);
+    return w.put(value);
+}
+
+fn native_test_excerpt(text: Text, at: usize) -> Text {
+    const data = core.text.bytes(text);
+    var first = at;
+    while first != 0 && data[first - 1] != b'\n' {
+        first -= 1;
+    }
+    var last = first;
+    var columns: usize = 0;
+    while last < length(text) && data[last] != b'\n' {
+        if data[last] & 0xc0 != 0x80 {
+            if columns == 240 {
+                break;
+            }
+            columns += 1;
+        }
+        last += 1;
+    }
+    if last > first && data[last - 1] == b'\r' {
+        last -= 1;
+    }
+    return fragment(text, first, last);
 }
 
 fn test_name<'a>(text: Text, data: &'a mut Buffer) -> Result<Text<'a>, Problem> {
@@ -272,7 +332,7 @@ fn select_native_tests(
             if index != 0 {
                 try add(&mut report, "\n");
             }
-            try list_test(try native_test_location(input, tree, test), qualified, &mut report);
+            try list_test(source.location(try native_test_span(input, tree, test)), qualified, &mut report);
         }
         try write(&report);
     }
@@ -460,8 +520,10 @@ fn native_test_label(
                 const file = program.source_file(index);
                 if length(file.module_name) != 0 {
                     try test_module_path(&mut *label, file.module_name);
-                    try add(&mut *label, "::");
+                } else {
+                    try add(&mut *label, program.package_name());
                 }
+                try add(&mut *label, "::");
                 try add(&mut *label, fragment(file.name, 0, length(file.name) - 4));
                 try add(&mut *label, "::");
             },
@@ -478,7 +540,7 @@ fn native_test_label(
     return add(label, try test_name(text, &mut data));
 }
 
-fn native_test_location<'a>(input: CheckInput<'a>, tree: &parser.Tree, test: NativeTest) -> Result<source.Location<'a>, Problem> {
+fn native_test_span<'a>(input: CheckInput<'a>, tree: &parser.Tree, test: NativeTest) -> Result<source.Span<'a>, Problem> {
     if test.node == tree.len() - 1 {
         const index = try integration_source(input, test.target);
         const program = match input.program {
@@ -491,7 +553,7 @@ fn native_test_location<'a>(input: CheckInput<'a>, tree: &parser.Tree, test: Nat
             Option.None => file.logical_path,
         };
         const view = source.from_text(source.SourceId.new(path), file.text);
-        return Result.Ok(source.location(try source.span(view, 0, 0).map_err(test_span_error)));
+        return source.span(view, 0, 0).map_err(test_span_error);
     }
     const s = input.text();
     const position = if node_kind(s, tree, test.node) == parser.Kind.Test {
@@ -499,7 +561,7 @@ fn native_test_location<'a>(input: CheckInput<'a>, tree: &parser.Tree, test: Nat
     } else {
         name_node(s, tree, test.node)
     };
-    return Result.Ok(source.location(try located_span(input, tree, tree.node(position).span, SourceLocation.Physical).map_err(test_span_error)));
+    return located_span(input, tree, tree.node(position).span, SourceLocation.Physical).map_err(test_span_error);
 }
 
 fn list_test(location: source.Location, label: Text, report: &mut strings.StringBuilder) -> Result<void, Problem> {

@@ -580,19 +580,22 @@ static wchar_t *proof_environment(const wchar_t *stage) {
 
 // The first fields are executable, working directory, stdout and stderr.
 // Run the executable directly, with an isolated Lean import path when requested.
-int32_t zdev_proof_run(uint8_t *packed, uintptr_t size, uint32_t timeout_ms, uint32_t lean) {
+typedef struct { int64_t code; int32_t kind; } NativeProcessOutcome;
+enum { PROCESS_EXITED, PROCESS_SIGNALLED, PROCESS_TIMEOUT, PROCESS_FAILED };
+
+static NativeProcessOutcome run_redirected(uint8_t *packed, uintptr_t size, uint32_t timeout_ms, uint32_t lean) {
     char *args[48];
-    if (!proof_args((char *)packed, size, args, 48)) return -1;
+    if (!proof_args((char *)packed, size, args, 48)) return (NativeProcessOutcome){0, PROCESS_FAILED};
 #ifdef _WIN32
     wchar_t exe[PATH_CAPACITY], cwd[PATH_CAPACITY], out[PATH_CAPACITY], err[PATH_CAPACITY];
     if (!windows_path((uint8_t *)args[0], strlen(args[0]), exe) ||
         !windows_path((uint8_t *)args[1], strlen(args[1]), cwd) ||
         !windows_path((uint8_t *)args[2], strlen(args[2]), out) ||
-        !windows_path((uint8_t *)args[3], strlen(args[3]), err)) return -1;
+        !windows_path((uint8_t *)args[3], strlen(args[3]), err)) return (NativeProcessOutcome){0, PROCESS_FAILED};
     wchar_t command[32768];
     size_t used = 0;
-    if (!proof_quote(command, &used, args[0])) return -1;
-    for (size_t i = 4; args[i]; ++i) if (!proof_quote(command, &used, args[i])) return -1;
+    if (!proof_quote(command, &used, args[0])) return (NativeProcessOutcome){0, PROCESS_FAILED};
+    for (size_t i = 4; args[i]; ++i) if (!proof_quote(command, &used, args[i])) return (NativeProcessOutcome){0, PROCESS_FAILED};
     SECURITY_ATTRIBUTES inherit = {sizeof(inherit), NULL, TRUE};
     HANDLE stdout_file = CreateFileW(out, GENERIC_WRITE, 0, &inherit, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     HANDLE stderr_file = CreateFileW(err, GENERIC_WRITE, 0, &inherit, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -613,17 +616,17 @@ int32_t zdev_proof_run(uint8_t *packed, uintptr_t size, uint32_t timeout_ms, uin
     if (stdin_file != INVALID_HANDLE_VALUE) CloseHandle(stdin_file);
     if (stdout_file != INVALID_HANDLE_VALUE) CloseHandle(stdout_file);
     if (stderr_file != INVALID_HANDLE_VALUE) CloseHandle(stderr_file);
-    if (!started) return -1;
+    if (!started) return (NativeProcessOutcome){0, PROCESS_FAILED};
     CloseHandle(child.hThread);
     DWORD waited = WaitForSingleObject(child.hProcess, timeout_ms);
     DWORD code;
-    int32_t result = -1;
+    NativeProcessOutcome result = {0, PROCESS_FAILED};
     if (waited == WAIT_OBJECT_0) {
-        if (GetExitCodeProcess(child.hProcess, &code)) result = (int32_t)code;
+        if (GetExitCodeProcess(child.hProcess, &code)) result = (NativeProcessOutcome){(int32_t)code, PROCESS_EXITED};
     } else {
         TerminateProcess(child.hProcess, 1);
         WaitForSingleObject(child.hProcess, INFINITE);
-        if (waited == WAIT_TIMEOUT) result = -2;
+        if (waited == WAIT_TIMEOUT) result = (NativeProcessOutcome){0, PROCESS_TIMEOUT};
     }
     CloseHandle(child.hProcess);
     return result;
@@ -636,7 +639,7 @@ int32_t zdev_proof_run(uint8_t *packed, uintptr_t size, uint32_t timeout_ms, uin
         if (out >= 0) close(out);
         if (err >= 0) close(err);
         if (in >= 0) close(in);
-        return -1;
+        return (NativeProcessOutcome){0, PROCESS_FAILED};
     }
     char **environment = environ;
     char *isolated = NULL;
@@ -649,7 +652,7 @@ int32_t zdev_proof_run(uint8_t *packed, uintptr_t size, uint32_t timeout_ms, uin
             free(environment);
             free(isolated);
             close(in); close(out); close(err);
-            return -1;
+            return (NativeProcessOutcome){0, PROCESS_FAILED};
         }
         for (size_t i = 0; i < size; ++i) {
             if (strncasecmp(environ[i], "LEAN", 4) != 0) environment[used++] = environ[i];
@@ -669,14 +672,18 @@ int32_t zdev_proof_run(uint8_t *packed, uintptr_t size, uint32_t timeout_ms, uin
     if (lean) free(environment);
     free(isolated);
     close(in); close(out); close(err);
-    if (child < 0) return -1;
+    if (child < 0) return (NativeProcessOutcome){0, PROCESS_FAILED};
     struct timespec started, now, delay = {0, 5000000};
     clock_gettime(CLOCK_MONOTONIC, &started);
     int status;
     for (;;) {
-        pid_t done = waitpid(child, &status, WNOHANG);
-        if (done == child) return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-        if (done < 0 && errno != EINTR) return -1;
+        pid_t done = waitpid(child, &status, timeout_ms == UINT32_MAX ? 0 : WNOHANG);
+        if (done == child) {
+            if (WIFEXITED(status)) return (NativeProcessOutcome){WEXITSTATUS(status), PROCESS_EXITED};
+            if (WIFSIGNALED(status)) return (NativeProcessOutcome){WTERMSIG(status), PROCESS_SIGNALLED};
+            return (NativeProcessOutcome){0, PROCESS_FAILED};
+        }
+        if (done < 0 && errno != EINTR) return (NativeProcessOutcome){0, PROCESS_FAILED};
         clock_gettime(CLOCK_MONOTONIC, &now);
         int64_t elapsed = (now.tv_sec - started.tv_sec) * INT64_C(1000)
             + (now.tv_nsec - started.tv_nsec) / 1000000;
@@ -685,8 +692,19 @@ int32_t zdev_proof_run(uint8_t *packed, uintptr_t size, uint32_t timeout_ms, uin
     }
     kill(child, SIGKILL);
     while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
-    return -2;
+    return (NativeProcessOutcome){0, PROCESS_TIMEOUT};
 #endif
+}
+
+
+int32_t zdev_proof_run(uint8_t *packed, uintptr_t size, uint32_t timeout_ms, uint32_t lean) {
+    const NativeProcessOutcome outcome = run_redirected(packed, size, timeout_ms, lean);
+    if (outcome.kind == PROCESS_EXITED) return (int32_t)outcome.code;
+    return outcome.kind == PROCESS_TIMEOUT ? -2 : -1;
+}
+
+NativeProcessOutcome zdev_run_test_case(uint8_t *packed, uintptr_t size) {
+    return run_redirected(packed, size, UINT32_MAX, 0);
 }
 
 

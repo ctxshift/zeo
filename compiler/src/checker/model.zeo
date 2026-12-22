@@ -65,6 +65,7 @@ pub derive(Eq) enum ProblemKind {
     VoidParameter,
     DuplicateMethodParameter,
     MemoryArity,
+    MapMutableReceiver,
     MemoryMutableArray,
     FixedAllocatorSource,
     MemorySharedArray,
@@ -306,6 +307,7 @@ impl ProblemKind {
             ProblemKind.FlowReleaseArity => "E0302",
 
             ProblemKind.MemoryArity => "E0302",
+            ProblemKind.MapMutableReceiver => "E0302",
             ProblemKind.MemoryMutableArray => "E0302",
             ProblemKind.FixedAllocatorSource => "E0302",
             ProblemKind.MemorySharedArray => "E0302",
@@ -470,6 +472,7 @@ impl ProblemKind {
             ProblemKind.VoidParameter => "void parameters are not supported",
             ProblemKind.DuplicateMethodParameter => "duplicate parameter name",
             ProblemKind.MemoryArity => "wrong number of memory operation arguments",
+            ProblemKind.MapMutableReceiver => "hash map operation requires &mut HashMap",
             ProblemKind.MemoryMutableArray => "mem.slice_mut_from_array requires &mut [T; N]",
             ProblemKind.FixedAllocatorSource => "fixed allocator requires an exclusive reference to a byte array",
             ProblemKind.MemorySharedArray => "mem.slice_from_array requires &[T; N]",

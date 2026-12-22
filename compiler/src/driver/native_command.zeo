@@ -129,7 +129,7 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
     var filter: Option<usize> = Option.None();
     var list_tests = false;
     var lock = resolver.LockPolicy.IfPresent;
-    var profile = if mode == BuildMode.EmitC { BuildProfile.Debug } else { BuildProfile.Iteration };
+    var profile = if mode == BuildMode.EmitC || mode == BuildMode.Test { BuildProfile.Debug } else { BuildProfile.Iteration };
     var checks = true;
     var fast_float = false;
     var cache = true;
@@ -404,6 +404,9 @@ fn native_output(
     }
     if request.mode == BuildMode.Build {
         return Result.Ok(Exit.Success);
+    }
+    if request.mode == BuildMode.Test {
+        return run_native_tests(heap, image, stage, cwd, format);
     }
     var child = try process.Command.new(image).map_err(native_process_error);
     defer process.Command.close(move child);

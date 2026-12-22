@@ -277,7 +277,15 @@ fn emit_checked_c(
     try w.put("int zeo_process_argc;\nchar **zeo_process_argv;\n");
     try c_statics(&mut w, input, tree, state, true);
     if output.tests {
-        try c_test_entry(&mut w, input, tree, state, heap);
+        // The parent reads the plan before launching any test process.
+        var plan = CWriter {
+            text: try strings.heap(heap, 0).map_err(storage),
+            next: 0, loop_label: Option.None(), fast_float: false, strict_float: false,
+        };
+        defer strings.release(move plan.text);
+        try c_test_plan(&mut plan, input, tree, heap);
+        try c_save_unit(&mut plan, &mut path, output.directory, ".test-plan", Option.None());
+        try c_test_entry(&mut w, input, tree, state);
     } else if entry != NO_NODE {
         const item = try c_find_function(input, tree, state, entry, END);
         try w.put("int main(int argc, char **argv) {\nzeo_process_argc = argc; zeo_process_argv = argv;\n");

@@ -1607,6 +1607,10 @@ fn flow_call(
         Option.Some(operation) => operation == BootstrapIntrinsic.Length,
         _ => false,
     };
+    const shared_map_lookup = match intrinsic {
+        Option.Some(operation) => operation == BootstrapIntrinsic.MapGet,
+        _ => false,
+    };
     const map_lookup = match intrinsic {
         Option.Some(operation) => operation == BootstrapIntrinsic.MapGet || operation == BootstrapIntrinsic.MapGetMut,
         _ => false,
@@ -1732,7 +1736,11 @@ fn flow_call(
     while arg != node {
         const pair = flow_parameter(formal_types, &*state);
         formal_types = pair.1;
-        if place_reference(&*state, pair.0) != PlaceReference.Value && node_kind(s, tree, ungroup(s, tree, arg)) != parser.Kind.Move {
+        const operand = ungroup(s, tree, arg);
+        const kind = node_kind(s, tree, operand);
+        const explicit_loan = shared_map_lookup && arg == first_argument && kind != parser.Kind.Borrow &&
+            place_reference(&*state, flow_info(&*state, (*flow).floor, operand, FlowFactKind.Typed).ty) == PlaceReference.Mutable;
+        if !explicit_loan && place_reference(&*state, pair.0) != PlaceReference.Value && kind != parser.Kind.Move {
             current = try flow_call_operand(s, tree, arg, pair.0, FlowUse.Read, evaluation, current.version, flow, state);
         } else {
             current = try flow_expression(
@@ -1781,6 +1789,9 @@ fn flow_call(
         _ => {},
     }
     if map_lookup {
+        if shared_map_lookup && loan != 0 && node_kind(s, tree, ungroup(s, tree, first_argument)) == parser.Kind.Move {
+            loan = try flow_referent(s, tree, node, NO_NODE, NO_NODE, loan, loan, FlowUse.Shared, evaluation, current.version, flow, &*state);
+        }
         return Result.Ok(FlowValue {
             version: current.version,
             loan: try flow_variant_loan(flow, FLOW_SUCCESS, loan),
@@ -1866,6 +1877,7 @@ fn flow_error_mapping(
     });
 }
 
+// Keep large arm-local flow values out of the recursive dispatch frame.
 fn flow_expression(
     s: Text,
     tree: &parser.Tree,
@@ -1880,46 +1892,12 @@ fn flow_expression(
     const first = first_child(s, tree, node);
     return match kind {
         parser.Kind.Name => flow_place(s, tree, node, node, use_as, cx, version, flow, state),
-        parser.Kind.Literal => {
-            const shape = state.shape(flow_info(&*state, (*flow).floor, node, FlowFactKind.Typed).ty);
-            if shape == Shape.Text || shape == Shape.Slice {
-                const loan = try flow_loan(
-                    flow,
-                    FlowLoan.Place(
-                        FlowPath {
-                            root: FlowRoot.Static,
-                            field: NO_NODE,
-                            projection: NO_NODE,
-                            region_slot: NO_NODE,
-                        },
-                        false,
-                        0,
-                        NO_NODE,
-                    ),
-                );
-                return Result.Ok(FlowValue { version, loan, stop: FlowStop.None });
-            }
-            Result.Ok(flow_value(version))
-        },
+        parser.Kind.Literal => flow_literal(s, tree, node, version, flow, state),
         parser.Kind.Void => Result.Ok(flow_value(version)),
         parser.Kind.Operator => Result.Ok(flow_value(version)),
         parser.Kind.Group => flow_expression(s, tree, first, use_as, cx, version, flow, state),
         parser.Kind.Tail => flow_expression(s, tree, first, use_as, cx, version, flow, state),
-        parser.Kind.ExpressionStatement => {
-            const result = try flow_expression(s, tree, first, use_as, cx, version, flow, state);
-            const ty = flow_info(&*state, (*flow).floor, first, FlowFactKind.Typed).ty;
-            if flow_result(&*state, ty) {
-                var issue = flow_token(s, tree, first, ProblemKind.FlowDiscardResult);
-                if node_kind(s, tree, first) == parser.Kind.Call {
-                    issue.span = tree.node(first).call_open();
-                }
-                return Result.Err(issue);
-            }
-            if try derive_payload_owns(s, tree, tree.len() - 1, ty, state) {
-                return Result.Err(flow_token(s, tree, first, ProblemKind.FlowDiscard));
-            }
-            Result.Ok(FlowValue { version: result.version, loan: 0, stop: result.stop })
-        },
+        parser.Kind.ExpressionStatement => flow_statement(s, tree, first, use_as, cx, version, flow, state),
         parser.Kind.Move => {
             const place = ungroup(s, tree, first);
             flow_place(s, tree, place, place, FlowUse.Move, cx, version, flow, state)
@@ -1939,98 +1917,12 @@ fn flow_expression(
             flow,
             state,
         ),
-        parser.Kind.Member => {
-            const root = place_root(s, tree, node);
-            const owner = flow_info(&*state, (*flow).floor, root, FlowFactKind.Typed);
-            if owner.binding != NO_NODE || node_kind(s, tree, root) == parser.Kind.Dereference || (node_kind(s, tree, root) == parser.Kind.Name && static_declaration(s, tree, root) != tree.len() - 1) {
-                return flow_place(s, tree, node, node - 1, use_as, cx, version, flow, state);
-            }
-            if node_kind(s, tree, root) == parser.Kind.Name {
-                return Result.Ok(flow_value(version));
-            }
-            const holder = try flow_expression(s, tree, first, use_as, cx, version, flow, state);
-            const ty = flow_info(&*state, (*flow).floor, first, FlowFactKind.Typed).ty;
-            Result.Ok(FlowValue {
-                version: holder.version,
-                loan: try flow_project_member(s, tree, node, ty, holder.loan, flow, &*state),
-                stop: holder.stop,
-            })
-        },
+        parser.Kind.Member => flow_member(s, tree, node, first, use_as, cx, version, flow, state),
         parser.Kind.Dereference => flow_place(s, tree, node, node, use_as, cx, version, flow, state),
-        parser.Kind.Index => {
-            const root = place_root(s, tree, node);
-            const ty = flow_info(&*state, (*flow).floor, root, FlowFactKind.Typed).ty;
-            if node_kind(s, tree, root) == parser.Kind.Name || node_kind(s, tree, root) == parser.Kind.Dereference || (node_kind(s, tree, root) == parser.Kind.Call && ungroup(s, tree, first) == root && state.shape(ty) == Shape.SliceMut) {
-                return flow_place(s, tree, node, root, use_as, cx, version, flow, state);
-            }
-            const base = try flow_expression(s, tree, first, FlowUse.Read, cx, version, flow, state);
-            flow_expression(s, tree, node - 1, FlowUse.Value, cx, base.version, flow, state)
-        },
+        parser.Kind.Index => flow_index(s, tree, node, first, use_as, cx, version, flow, state),
         parser.Kind.Call => flow_call(s, tree, node, cx, version, flow, state),
-        parser.Kind.Try => {
-            const value = try flow_expression(s, tree, first, FlowUse.Value, cx, version, flow, state);
-            if value.stop != FlowStop.None {
-                return Result.Ok(value);
-            }
-            const temporary = vectors.len::<Row>(&(*flow).temporary);
-            defer restore::<Row>(&mut (*flow).temporary, temporary);
-            var returning = cx;
-            returning.temporary_floor = temporary;
-            const operand = flow_info(&*state, (*flow).floor, first, FlowFactKind.Typed).ty;
-            const error = payload(&*state, BuiltinVariant.Err, operand);
-            if try flow_property(s, tree, error, FlowProperty.Borrow, 0, state) {
-                const loan = try flow_variant_payload(flow, value.loan, FLOW_FAILURE, 0);
-                const output = flow_sum_lifetime(s, tree, (*flow).owner, 1);
-                if !flow_allowed(s, tree, loan, output, &*flow) {
-                    return Result.Err(flow_token(s, tree, node, ProblemKind.FlowEscape));
-                }
-                if loan != 0 {
-                    try push_flow_number(&mut (*flow).temporary, loan);
-                }
-            }
-            try flow_exit(
-                s,
-                tree,
-                flow_function_scope(s, tree, &*flow),
-                true,
-                value.version,
-                returning,
-                flow,
-                state,
-            );
-            const ty = flow_info(&*state, (*flow).floor, node, FlowFactKind.Typed).ty;
-            Result.Ok(FlowValue {
-                version: value.version,
-                loan: if try flow_property(s, tree, ty, FlowProperty.Borrow, 0, state) {
-                    try flow_variant_payload(flow, value.loan, FLOW_SUCCESS, 0)
-                } else {
-                    0
-                },
-                stop: value.stop,
-            })
-        },
-        parser.Kind.Local => {
-            const written = annotation(s, tree, node);
-            const initialized = node - 1 != written;
-            const value = if initialized {
-                try flow_expression(s, tree, node - 1, FlowUse.Value, cx, version, flow, state)
-            } else {
-                flow_value(version)
-            };
-            if value.stop != FlowStop.None {
-                return Result.Ok(value);
-            }
-            if written != node {
-                const lifetime = flow_lifetime(s, tree, written);
-                if lifetime != NO_NODE && !flow_allowed(s, tree, value.loan, lifetime, &*flow) {
-                    return Result.Err(flow_token(s, tree, lifetime, ProblemKind.FlowLocalContract));
-                }
-            }
-            if flow_outside(tree, cx.scope, value.loan, &*flow) {
-                return Result.Err(flow_token(s, tree, first, ProblemKind.FlowLocalEscape));
-            }
-            Result.Ok(flow_value(try flow_bind(s, tree, cx.scope, first, initialized, value.loan, value.version, flow, state)))
-        },
+        parser.Kind.Try => flow_try_expression(s, tree, node, first, cx, version, flow, state),
+        parser.Kind.Local => flow_local_value(s, tree, node, first, cx, version, flow, state),
         parser.Kind.Assignment => flow_assignment(s, tree, node, cx, version, flow, state),
         parser.Kind.Block => flow_block(
             s,
@@ -2053,21 +1945,7 @@ fn flow_expression(
         parser.Kind.Dispatch => flow_match(s, tree, node, cx, version, flow, state),
         parser.Kind.While => flow_loop(s, tree, node, cx, version, flow, state),
         parser.Kind.For => flow_loop(s, tree, node, cx, version, flow, state),
-        parser.Kind.Defer => {
-            const scheduled = FlowDefer {
-                node,
-                scope: cx.scope,
-                registration: version,
-                exercised: false,
-                unsafe_block: cx.unsafe_block,
-                error_only: declaration_keyword(node_text(s, tree, node), "errdefer"),
-            };
-            var registration = cx;
-            registration.registration = true;
-            try flow_run_defer(s, tree, scheduled, version, registration, flow, state);
-            try push_flow_entry(&mut (*flow).deferred, FlowEntry.Deferred(scheduled));
-            Result.Ok(flow_value(version))
-        },
+        parser.Kind.Defer => flow_schedule_cleanup(s, tree, node, cx, version, flow, state),
         parser.Kind.Return => {
             const value = if first == node {
                 flow_value(version)
@@ -2115,17 +1993,7 @@ fn flow_expression(
         parser.Kind.Initializer => flow_expression(s, tree, node - 1, use_as, cx, version, flow, state),
         parser.Kind.Tuple => flow_sequence(s, tree, node, first, FlowUse.Value, cx, version, flow, state),
         parser.Kind.Array => flow_sequence(s, tree, node, first, FlowUse.Value, cx, version, flow, state),
-        parser.Kind.Repeat => {
-            const value = try flow_expression(s, tree, first, FlowUse.Value, cx, version, flow, state);
-            if value.stop == FlowStop.None {
-                const ty = flow_info(&*state, (*flow).floor, node, FlowFactKind.Typed).ty;
-                match state.shape(ty) {
-                    Shape.Array(element, size) => try validate_repetition(s, tree, node, element, size, state),
-                    _ => return Result.Err(flow_token(s, tree, node, ProblemKind.Unsupported)),
-                };
-            }
-            Result.Ok(value)
-        },
+        parser.Kind.Repeat => flow_repeat(s, tree, node, first, cx, version, flow, state),
         parser.Kind.Binary => flow_binary(s, tree, node, cx, version, flow, state),
         parser.Kind.Unary => {
             const value = try flow_expression(s, tree, first, FlowUse.Read, cx, version, flow, state);
@@ -2133,6 +2001,237 @@ fn flow_expression(
         },
         _ => Result.Err(flow_token(s, tree, node, ProblemKind.Unsupported)),
     };
+}
+
+fn flow_literal(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    version: usize,
+    flow: &mut Flow,
+    state: &mut State,
+) -> Result<FlowValue, Problem> {
+    const shape = state.shape(flow_info(&*state, (*flow).floor, node, FlowFactKind.Typed).ty);
+    if shape == Shape.Text || shape == Shape.Slice {
+        const loan = try flow_loan(
+            flow,
+            FlowLoan.Place(
+                FlowPath {
+                    root: FlowRoot.Static,
+                    field: NO_NODE,
+                    projection: NO_NODE,
+                    region_slot: NO_NODE,
+                },
+                false,
+                0,
+                NO_NODE,
+            ),
+        );
+        return Result.Ok(FlowValue { version, loan, stop: FlowStop.None });
+    }
+    return Result.Ok(flow_value(version));
+}
+
+fn flow_statement(
+    s: Text,
+    tree: &parser.Tree,
+    first: usize,
+    use_as: FlowUse,
+    cx: FlowContext,
+    version: usize,
+    flow: &mut Flow,
+    state: &mut State,
+) -> Result<FlowValue, Problem> {
+    const result = try flow_expression(s, tree, first, use_as, cx, version, flow, state);
+    const ty = flow_info(&*state, (*flow).floor, first, FlowFactKind.Typed).ty;
+    if flow_result(&*state, ty) {
+        var issue = flow_token(s, tree, first, ProblemKind.FlowDiscardResult);
+        if node_kind(s, tree, first) == parser.Kind.Call {
+            issue.span = tree.node(first).call_open();
+        }
+        return Result.Err(issue);
+    }
+    if try derive_payload_owns(s, tree, tree.len() - 1, ty, state) {
+        return Result.Err(flow_token(s, tree, first, ProblemKind.FlowDiscard));
+    }
+    return Result.Ok(FlowValue { version: result.version, loan: 0, stop: result.stop });
+}
+
+fn flow_member(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    first: usize,
+    use_as: FlowUse,
+    cx: FlowContext,
+    version: usize,
+    flow: &mut Flow,
+    state: &mut State,
+) -> Result<FlowValue, Problem> {
+    const root = place_root(s, tree, node);
+    const owner = flow_info(&*state, (*flow).floor, root, FlowFactKind.Typed);
+    if owner.binding != NO_NODE || node_kind(s, tree, root) == parser.Kind.Dereference || (node_kind(s, tree, root) == parser.Kind.Name && static_declaration(s, tree, root) != tree.len() - 1) {
+        return flow_place(s, tree, node, node - 1, use_as, cx, version, flow, state);
+    }
+    if node_kind(s, tree, root) == parser.Kind.Name {
+        return Result.Ok(flow_value(version));
+    }
+    const holder = try flow_expression(s, tree, first, use_as, cx, version, flow, state);
+    const ty = flow_info(&*state, (*flow).floor, first, FlowFactKind.Typed).ty;
+    return Result.Ok(FlowValue {
+        version: holder.version,
+        loan: try flow_project_member(s, tree, node, ty, holder.loan, flow, &*state),
+        stop: holder.stop,
+    });
+}
+
+fn flow_index(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    first: usize,
+    use_as: FlowUse,
+    cx: FlowContext,
+    version: usize,
+    flow: &mut Flow,
+    state: &mut State,
+) -> Result<FlowValue, Problem> {
+    const root = place_root(s, tree, node);
+    const ty = flow_info(&*state, (*flow).floor, root, FlowFactKind.Typed).ty;
+    if node_kind(s, tree, root) == parser.Kind.Name || node_kind(s, tree, root) == parser.Kind.Dereference || (node_kind(s, tree, root) == parser.Kind.Call && ungroup(s, tree, first) == root && state.shape(ty) == Shape.SliceMut) {
+        return flow_place(s, tree, node, root, use_as, cx, version, flow, state);
+    }
+    const base = try flow_expression(s, tree, first, FlowUse.Read, cx, version, flow, state);
+    return flow_expression(s, tree, node - 1, FlowUse.Value, cx, base.version, flow, state);
+}
+
+fn flow_try_expression(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    first: usize,
+    cx: FlowContext,
+    version: usize,
+    flow: &mut Flow,
+    state: &mut State,
+) -> Result<FlowValue, Problem> {
+    const value = try flow_expression(s, tree, first, FlowUse.Value, cx, version, flow, state);
+    if value.stop != FlowStop.None {
+        return Result.Ok(value);
+    }
+    const temporary = vectors.len::<Row>(&(*flow).temporary);
+    defer restore::<Row>(&mut (*flow).temporary, temporary);
+    var returning = cx;
+    returning.temporary_floor = temporary;
+    const operand = flow_info(&*state, (*flow).floor, first, FlowFactKind.Typed).ty;
+    const error = payload(&*state, BuiltinVariant.Err, operand);
+    if try flow_property(s, tree, error, FlowProperty.Borrow, 0, state) {
+        const loan = try flow_variant_payload(flow, value.loan, FLOW_FAILURE, 0);
+        const output = flow_sum_lifetime(s, tree, (*flow).owner, 1);
+        if !flow_allowed(s, tree, loan, output, &*flow) {
+            return Result.Err(flow_token(s, tree, node, ProblemKind.FlowEscape));
+        }
+        if loan != 0 {
+            try push_flow_number(&mut (*flow).temporary, loan);
+        }
+    }
+    try flow_exit(
+        s,
+        tree,
+        flow_function_scope(s, tree, &*flow),
+        true,
+        value.version,
+        returning,
+        flow,
+        state,
+    );
+    const ty = flow_info(&*state, (*flow).floor, node, FlowFactKind.Typed).ty;
+    return Result.Ok(FlowValue {
+        version: value.version,
+        loan: if try flow_property(s, tree, ty, FlowProperty.Borrow, 0, state) {
+            try flow_variant_payload(flow, value.loan, FLOW_SUCCESS, 0)
+        } else {
+            0
+        },
+        stop: value.stop,
+    });
+}
+
+fn flow_local_value(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    first: usize,
+    cx: FlowContext,
+    version: usize,
+    flow: &mut Flow,
+    state: &mut State,
+) -> Result<FlowValue, Problem> {
+    const written = annotation(s, tree, node);
+    const initialized = node - 1 != written;
+    const value = if initialized {
+        try flow_expression(s, tree, node - 1, FlowUse.Value, cx, version, flow, state)
+    } else {
+        flow_value(version)
+    };
+    if value.stop != FlowStop.None {
+        return Result.Ok(value);
+    }
+    if written != node {
+        const lifetime = flow_lifetime(s, tree, written);
+        if lifetime != NO_NODE && !flow_allowed(s, tree, value.loan, lifetime, &*flow) {
+            return Result.Err(flow_token(s, tree, lifetime, ProblemKind.FlowLocalContract));
+        }
+    }
+    if flow_outside(tree, cx.scope, value.loan, &*flow) {
+        return Result.Err(flow_token(s, tree, first, ProblemKind.FlowLocalEscape));
+    }
+    return Result.Ok(flow_value(try flow_bind(s, tree, cx.scope, first, initialized, value.loan, value.version, flow, state)));
+}
+
+fn flow_schedule_cleanup(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    cx: FlowContext,
+    version: usize,
+    flow: &mut Flow,
+    state: &mut State,
+) -> Result<FlowValue, Problem> {
+    const scheduled = FlowDefer {
+        node,
+        scope: cx.scope,
+        registration: version,
+        exercised: false,
+        unsafe_block: cx.unsafe_block,
+        error_only: declaration_keyword(node_text(s, tree, node), "errdefer"),
+    };
+    var registration = cx;
+    registration.registration = true;
+    try flow_run_defer(s, tree, scheduled, version, registration, flow, state);
+    try push_flow_entry(&mut (*flow).deferred, FlowEntry.Deferred(scheduled));
+    return Result.Ok(flow_value(version));
+}
+
+fn flow_repeat(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    first: usize,
+    cx: FlowContext,
+    version: usize,
+    flow: &mut Flow,
+    state: &mut State,
+) -> Result<FlowValue, Problem> {
+    const value = try flow_expression(s, tree, first, FlowUse.Value, cx, version, flow, state);
+    if value.stop == FlowStop.None {
+        const ty = flow_info(&*state, (*flow).floor, node, FlowFactKind.Typed).ty;
+        match state.shape(ty) {
+            Shape.Array(element, size) => try validate_repetition(s, tree, node, element, size, state),
+            _ => return Result.Err(flow_token(s, tree, node, ProblemKind.Unsupported)),
+        }
+    }
+    return Result.Ok(value);
 }
 
 fn flow_binary(
