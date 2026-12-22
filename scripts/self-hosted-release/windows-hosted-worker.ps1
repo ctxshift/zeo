@@ -38,7 +38,7 @@ try {
         $ErrorActionPreference = 'Continue'
         & $config.cmake '-DZEO_WINDOWS_HOSTED_AUDIT=ON' "-DZEO_ARCHIVE=$PSScriptRoot/input/source.tar" `
             "-DZEO_SHA256=$($config.archiveSha256)" "-DZEO_HOST=$($config.zeoHost)" `
-            "-DZEO_REVISION=$($config.revision)" "-DZEO_WORK=$work/replay" `
+            "-DZEO_REVISION=$($config.revision)" "-DZEO_WORK=$work/replay" "-DZEO_NINJA=$($config.ninja)" `
             "-DZEO_LEAN_ARCHIVE=$PSScriptRoot/input/lean.zip" -P "$PSScriptRoot/kit/release/qualify.cmake" *> $log
         $replayExit = $LASTEXITCODE
     } finally {

@@ -133,8 +133,9 @@ Dispatch **Native compiler tests** on the candidate revision with
 preparation job packages both Windows archives and passes their digests to
 the `windows-2025` and `windows-11-arm` jobs. Each job verifies its
 source digest and the pinned Lean archive before starting the replay.
-The worker rejects Python, Lua, Rust, and existing Zeo tools found on
-the pruned native tool PATH before building.
+The worker uses a direct Ninja executable and rejects Python, Lua, Rust,
+and existing Zeo tools found on the pruned native tool PATH before
+building. The shared Chocolatey shim directory stays outside this PATH.
 
 The controller keeps the Actions agent connected. It starts the replay as
 a temporary standard user in a Windows job object and installs four
@@ -147,6 +148,17 @@ the runner. The user must connect before and after the policy's lifetime
 and receive access denied immediately before and after the replay. The
 controller must retain connectivity throughout those checks. Missing
 evidence, timeouts, and other socket failures fail qualification.
+
+The WFP rules outlive the controller. The controller removes them as a
+transaction only after worker termination is confirmed, including exit of
+the job's remaining processes. If either termination path needs a retry,
+the hosted job fails and reports the first and final cleanup statuses. If
+the retry also fails, the rules remain scoped to the replay SID until the
+ephemeral runner is discarded. The connected baseline and restoration
+probes deliberately run outside this policy and only exercise connectivity.
+The persistent rules survive a Base Filtering Engine restart. The hosted
+test requires a functioning filtering engine and exercises neither a
+filtering engine outage nor administrative changes to its rules.
 
 The hosted evidence artifact contains `host-evidence/result.txt`,
 `host-evidence/network-controls.jsonl` in UTF-8 without a byte-order mark,

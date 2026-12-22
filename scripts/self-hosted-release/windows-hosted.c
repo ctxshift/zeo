@@ -5,13 +5,29 @@
 #include <sddl.h>
 #include <wchar.h>
 
-__declspec(dllexport) DWORD DenyNetwork(const wchar_t *sid, HANDLE *session_handle) {
+static const GUID * const policy_layers[] = {
+    &FWPM_LAYER_ALE_AUTH_CONNECT_V4, &FWPM_LAYER_ALE_AUTH_CONNECT_V6,
+    &FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, &FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6
+};
+
+struct network_policy {
+    HANDLE engine;
+    GUID filters[ARRAYSIZE(policy_layers)];
+    BOOL cleanup_pending;
+};
+
+__declspec(dllexport) DWORD DenyNetwork(const wchar_t *sid, struct network_policy **result) {
     FWPM_SESSION0 session = {0};
     session.displayData.name = L"Zeo hosted distribution qualification";
-    session.flags = FWPM_SESSION_FLAG_DYNAMIC;
     HANDLE engine = NULL;
     DWORD status = FwpmEngineOpen0(NULL, RPC_C_AUTHN_WINNT, NULL, &session, &engine);
     if (status != ERROR_SUCCESS) return status;
+    struct network_policy *policy = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*policy));
+    if (policy == NULL) {
+        FwpmEngineClose0(engine);
+        return ERROR_OUTOFMEMORY;
+    }
+    policy->engine = engine;
 
     wchar_t sddl[256];
     PSECURITY_DESCRIPTOR descriptor = NULL;
@@ -30,34 +46,52 @@ __declspec(dllexport) DWORD DenyNetwork(const wchar_t *sid, HANDLE *session_hand
     condition.conditionValue.type = FWP_SECURITY_DESCRIPTOR_TYPE;
     condition.conditionValue.sd = &acl;
 
-    const GUID *layers[] = {
-        &FWPM_LAYER_ALE_AUTH_CONNECT_V4, &FWPM_LAYER_ALE_AUTH_CONNECT_V6,
-        &FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, &FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6
-    };
     FWPM_FILTER0 filter = {0};
     filter.displayData.name = L"Deny IP traffic for the Zeo replay account";
+    // Keep this SID-bound block installed if the controller dies before confirming cleanup.
+    filter.flags = FWPM_FILTER_FLAG_PERSISTENT;
     filter.subLayerKey = FWPM_SUBLAYER_UNIVERSAL;
     filter.numFilterConditions = 1;
     filter.filterCondition = &condition;
     filter.action.type = FWP_ACTION_BLOCK;
 
     if (status == ERROR_SUCCESS) status = FwpmTransactionBegin0(engine, 0);
-    for (size_t i = 0; status == ERROR_SUCCESS && i < ARRAYSIZE(layers); ++i) {
-        filter.layerKey = *layers[i];
+    for (size_t i = 0; status == ERROR_SUCCESS && i < ARRAYSIZE(policy_layers); ++i) {
+        RPC_STATUS generated = UuidCreate(&policy->filters[i]);
+        if (generated != RPC_S_OK && generated != RPC_S_UUID_LOCAL_ONLY) {
+            status = (DWORD)generated;
+            break;
+        }
+        filter.filterKey = policy->filters[i];
+        filter.layerKey = *policy_layers[i];
         status = FwpmFilterAdd0(engine, &filter, NULL, NULL);
     }
     if (status == ERROR_SUCCESS) status = FwpmTransactionCommit0(engine);
     LocalFree(descriptor);
     if (status != ERROR_SUCCESS) {
         FwpmEngineClose0(engine);
+        HeapFree(GetProcessHeap(), 0, policy);
         return status;
     }
-    *session_handle = engine;
+    *result = policy;
     return ERROR_SUCCESS;
 }
 
-__declspec(dllexport) DWORD CloseNetworkPolicy(HANDLE engine) {
-    return FwpmEngineClose0(engine);
+__declspec(dllexport) DWORD RemoveNetworkPolicy(struct network_policy *policy) {
+    if (policy->cleanup_pending) return ERROR_BUSY;
+
+    HANDLE engine = policy->engine;
+    DWORD status = FwpmTransactionBegin0(engine, 0);
+    if (status == ERROR_SUCCESS) {
+        for (size_t i = 0; status == ERROR_SUCCESS && i < ARRAYSIZE(policy->filters); ++i) {
+            status = FwpmFilterDeleteByKey0(engine, &policy->filters[i]);
+        }
+        if (status == ERROR_SUCCESS) status = FwpmTransactionCommit0(engine);
+    }
+    // Closing the engine aborts any open transaction without dropping the persistent rules.
+    FwpmEngineClose0(engine);
+    HeapFree(GetProcessHeap(), 0, policy);
+    return status;
 }
 
 static DWORD stop_suspended_worker(HANDLE process) {
@@ -84,11 +118,25 @@ static DWORD stop_job(HANDLE job) {
     }
 }
 
-__declspec(dllexport) DWORD RunWorker(const wchar_t *user, const wchar_t *password,
+static DWORD confirm_worker_cleanup(struct network_policy *policy, HANDLE target,
+                                    DWORD (*stop)(HANDLE), DWORD *first_error) {
+    *first_error = stop(target);
+    DWORD final_error = *first_error;
+    if (final_error != ERROR_SUCCESS) final_error = stop(target);
+    if (policy) policy->cleanup_pending = final_error != ERROR_SUCCESS;
+    return final_error;
+}
+
+__declspec(dllexport) DWORD RunWorker(struct network_policy *policy, const wchar_t *user, const wchar_t *password,
                                       const wchar_t *shell, wchar_t *command,
                                       const wchar_t *directory, DWORD timeout, DWORD *exit_code,
-                                      DWORD *cleanup_error) {
-    *cleanup_error = ERROR_SUCCESS;
+                                      DWORD *first_cleanup_error, DWORD *final_cleanup_error) {
+    *first_cleanup_error = ERROR_SUCCESS;
+    *final_cleanup_error = ERROR_SUCCESS;
+    if (policy && policy->cleanup_pending) {
+        *final_cleanup_error = ERROR_BUSY;
+        return ERROR_BUSY;
+    }
     HANDLE job = CreateJobObjectW(NULL, NULL);
     if (job == NULL) return GetLastError();
 
@@ -99,6 +147,7 @@ __declspec(dllexport) DWORD RunWorker(const wchar_t *user, const wchar_t *passwo
     PROCESS_INFORMATION process = {0};
     DWORD status = ERROR_SUCCESS;
     BOOL assigned = FALSE;
+    if (policy) policy->cleanup_pending = TRUE;
     if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
         status = GetLastError();
     } else if (!CreateProcessWithLogonW(user, L".", password, 0, shell, command,
@@ -118,13 +167,11 @@ __declspec(dllexport) DWORD RunWorker(const wchar_t *user, const wchar_t *passwo
             }
         }
     }
-    // The controller keeps the WFP session open during shutdown and its bounded retry.
-    if (assigned) {
-        *cleanup_error = stop_job(job);
-        if (*cleanup_error != ERROR_SUCCESS) stop_job(job);
-    } else if (process.hProcess) {
-        *cleanup_error = stop_suspended_worker(process.hProcess);
-        if (*cleanup_error != ERROR_SUCCESS) stop_suspended_worker(process.hProcess);
+    if (process.hProcess) {
+        *final_cleanup_error = confirm_worker_cleanup(policy, assigned ? job : process.hProcess,
+            assigned ? stop_job : stop_suspended_worker, first_cleanup_error);
+    } else if (policy) {
+        policy->cleanup_pending = FALSE;
     }
     if (process.hThread) CloseHandle(process.hThread);
     if (process.hProcess) CloseHandle(process.hProcess);

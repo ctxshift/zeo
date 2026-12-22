@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)][string]$Root
 )
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 Set-StrictMode -Version Latest
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     $env:RUNNER_OS -cne 'Windows') {
@@ -35,8 +36,15 @@ function Invoke-Checked([string]$program, [string[]]$arguments) {
     & $program @arguments
     if ($LASTEXITCODE -ne 0) { throw "$program exited $LASTEXITCODE" }
 }
+$chocolatey = if ($env:ChocolateyInstall) { $env:ChocolateyInstall } else {
+    Join-Path $env:ProgramData 'chocolatey'
+}
+$shimDirectory = [IO.Path]::GetFullPath((Join-Path $chocolatey 'bin'))
 function Find-Tool([string]$name) {
-    (Get-Command $name -CommandType Application | Select-Object -First 1).Source
+    $tool = Get-Command $name -CommandType Application -All |
+        Where-Object { (Split-Path $_.Source) -ne $shimDirectory } | Select-Object -First 1
+    if (!$tool) { throw "Missing direct native tool $name outside the Chocolatey shim directory" }
+    $tool.Source
 }
 
 $cmake = Find-Tool cmake.exe
@@ -45,8 +53,11 @@ $system = Join-Path $env:SystemRoot System32
 $vsNinja = if ($env:VSINSTALLDIR) {
     Join-Path $env:VSINSTALLDIR 'Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe'
 }
+$packagedNinja = Join-Path $chocolatey 'lib/ninja/tools/ninja.exe'
 $ninja = if ($vsNinja -and (Test-Path -LiteralPath $vsNinja -PathType Leaf)) {
     $vsNinja
+} elseif (Test-Path -LiteralPath $packagedNinja -PathType Leaf) {
+    $packagedNinja
 } else {
     Find-Tool ninja.exe
 }
@@ -62,7 +73,10 @@ Invoke-Checked "$system/tar.exe" @('-xf', $archive, '-C', $kit.FullName, 'releas
 $pins = Get-Content -Raw -LiteralPath "$($kit.FullName)/release/lean.json" | ConvertFrom-Json
 $leanSha256 = $pins.$ZeoHost.sha256
 $lean = "$Root/input/lean.zip"
-Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/leanprover/lean4/releases/download/v4.24.0/lean-4.24.0-windows.zip' -OutFile $lean
+Invoke-Checked "$system/curl.exe" @('--fail', '--silent', '--show-error', '--location',
+    '--proto', '=https', '--proto-redir', '=https', '--connect-timeout', '15', '--max-time', '180',
+    '--retry', '2', '--retry-max-time', '240', '--stderr', "$evidence/lean-download.stderr", '--output', $lean,
+    'https://github.com/leanprover/lean4/releases/download/v4.24.0/lean-4.24.0-windows.zip')
 if ((Get-FileHash -LiteralPath $lean -Algorithm SHA256).Hash -ne $leanSha256) {
     throw 'Lean archive SHA-256 mismatch'
 }
@@ -72,7 +86,7 @@ $dll = "$evidence/windows-hosted.dll"
 Push-Location $evidence
 try {
     Invoke-Checked $cc @('/nologo', '/W4', '/WX', '/MT', '/LD', "$PSScriptRoot/windows-hosted.c",
-        "/Fe:$dll", '/link', 'fwpuclnt.lib', 'advapi32.lib')
+        "/Fe:$dll", '/link', 'fwpuclnt.lib', 'advapi32.lib', 'rpcrt4.lib')
 } finally {
     Pop-Location
 }
@@ -82,12 +96,13 @@ using System.Runtime.InteropServices;
 using System.Text;
 public static class ZeoHostedWindows {
     [DllImport(@"$dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
-    public static extern uint DenyNetwork(string sid, out IntPtr engine);
+    public static extern uint DenyNetwork(string sid, out IntPtr policy);
     [DllImport(@"$dll", ExactSpelling = true)]
-    public static extern uint CloseNetworkPolicy(IntPtr engine);
+    public static extern uint RemoveNetworkPolicy(IntPtr policy);
     [DllImport(@"$dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
-    public static extern uint RunWorker(string account, IntPtr password, string shell,
-        StringBuilder command, string directory, uint timeout, out uint exitCode, out uint cleanupError);
+    public static extern uint RunWorker(IntPtr policy, string account, IntPtr password, string shell,
+        StringBuilder command, string directory, uint timeout, out uint exitCode,
+        out uint firstCleanupError, out uint finalCleanupError);
 }
 "@
 
@@ -103,14 +118,17 @@ function Invoke-Worker([string]$phase, [uint32]$timeout, [string]$expectedConnec
     $secret = [Runtime.InteropServices.Marshal]::SecureStringToCoTaskMemUnicode($password)
     try {
         [uint32]$exitCode = 0
-        [uint32]$cleanupError = 0
-        $status = [ZeoHostedWindows]::RunWorker($account.Name, $secret, $shell, $line, $Root, $timeout,
-            [ref]$exitCode, [ref]$cleanupError)
+        [uint32]$firstCleanupError = 0
+        [uint32]$finalCleanupError = 0
+        $workerCleanup.confirmed = $false
+        $status = [ZeoHostedWindows]::RunWorker($policy, $account.Name, $secret, $shell, $line, $Root, $timeout,
+            [ref]$exitCode, [ref]$firstCleanupError, [ref]$finalCleanupError)
+        $workerCleanup.confirmed = $finalCleanupError -eq 0
     } finally {
         [Runtime.InteropServices.Marshal]::ZeroFreeCoTaskMemUnicode($secret)
     }
-    if ($status -ne 0 -or $exitCode -ne 0 -or $cleanupError -ne 0) {
-        throw "Hosted worker $phase failed (Windows status $status, exit $exitCode, cleanup $cleanupError)"
+    if ($status -ne 0 -or $exitCode -ne 0 -or $firstCleanupError -ne 0 -or $finalCleanupError -ne 0) {
+        throw "Hosted worker $phase failed (Windows status $status, exit $exitCode, cleanup first $firstCleanupError, final $finalCleanupError)"
     }
     if ($expectedConnectivity) {
         $json = Get-Content -Raw -LiteralPath "$work/$phase.json"
@@ -124,7 +142,8 @@ $ipv4 = [Net.Dns]::GetHostAddresses('github.com') |
 if (!$ipv4) { throw 'No IPv4 address for the external TCP connectivity control' }
 $listeners = @()
 $account = $null
-$engine = [IntPtr]::Zero
+$policy = [IntPtr]::Zero
+$workerCleanup = @{ confirmed = $true }
 $password = $null
 try {
     $endpoints = @(@{ name = 'external-ipv4'; address = $ipv4.ToString(); port = 443 })
@@ -158,26 +177,33 @@ try {
     Invoke-Checked "$system/icacls.exe" @($Root, '/grant', "*${sid}:(OI)(CI)(RX)")
     Invoke-Checked "$system/icacls.exe" @($work.FullName, '/grant', "*${sid}:(OI)(CI)(M)")
     @{
-        sid = $sid; endpoints = $endpoints; toolchain = $toolchain; cmake = $cmake
+        sid = $sid; endpoints = $endpoints; toolchain = $toolchain; cmake = $cmake; ninja = $ninja
         archiveSha256 = $ArchiveSha256.ToLowerInvariant(); zeoHost = $ZeoHost; revision = $Revision
     } | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 -LiteralPath "$Root/worker.json"
 
     Confirm-Agent 'before-policy'
     Invoke-Worker 'before-policy' 60000 connected
-    $status = [ZeoHostedWindows]::DenyNetwork($sid, [ref]$engine)
-    if ($status -ne 0 -or $engine -eq [IntPtr]::Zero) { throw "WFP installation failed ($status)" }
+    $status = [ZeoHostedWindows]::DenyNetwork($sid, [ref]$policy)
+    if ($status -ne 0 -or $policy -eq [IntPtr]::Zero) { throw "WFP installation failed ($status)" }
 
     Confirm-Agent 'before-replay'
     Invoke-Worker 'before-replay' 60000 AccessDenied
     Invoke-Worker 'replay' 6600000
     Confirm-Agent 'after-replay'
     Invoke-Worker 'after-replay' 60000 AccessDenied
-    $status = [ZeoHostedWindows]::CloseNetworkPolicy($engine)
-    if ($status -ne 0) { throw "Closing the WFP session failed ($status)" }
-    $engine = [IntPtr]::Zero
+    $status = [ZeoHostedWindows]::RemoveNetworkPolicy($policy)
+    $policy = [IntPtr]::Zero
+    if ($status -ne 0) { throw "Removing the WFP filters failed ($status)" }
     Invoke-Worker 'after-policy' 60000 connected
 } finally {
-    if ($engine -ne [IntPtr]::Zero) { [void][ZeoHostedWindows]::CloseNetworkPolicy($engine) }
+    if ($policy -ne [IntPtr]::Zero) {
+        if ($workerCleanup.confirmed) {
+            $status = [ZeoHostedWindows]::RemoveNetworkPolicy($policy)
+            if ($status -ne 0) { Write-Warning "The WFP block remains installed after removal failed ($status)" }
+        } else {
+            Write-Warning 'The WFP block remains installed because worker termination was unconfirmed'
+        }
+    }
     if ($password) { $password.Dispose() }
     foreach ($listener in $listeners) { $listener.Stop() }
     if ($account) { Remove-LocalUser -SID $account.SID }

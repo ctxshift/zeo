@@ -41,7 +41,7 @@ jobs:
       - name: Verify the connectivity and native PATH controls
         shell: powershell
         run: |
-          ./scripts/self-hosted-release/test-windows-hosted.ps1
+          ./scripts/self-hosted-release/test-windows-hosted.ps1 -LogPath "$env:RUNNER_TEMP/zw/record-controls.jsonl"
           cmake "-DZEO_TEST_WORK=$env:RUNNER_TEMP/zw/path-controls" -P scripts/self-hosted-release/test-windows-hosted-path.cmake
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -52,6 +52,17 @@ jobs:
           SOURCE_ARCHIVE_SHA256: ${{ matrix.archive_sha256 }}
         run: |
           . ./scripts/setup-msvc.ps1
+          $testSource = (Resolve-Path ./scripts/self-hosted-release/test-windows-hosted-cleanup.c).Path
+          $testBuild = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/zw/cleanup-controls"
+          Push-Location $testBuild.FullName
+          try {
+            cl.exe /nologo /W4 /WX /MT $testSource /Fe:test-windows-hosted-cleanup.exe /link fwpuclnt.lib advapi32.lib rpcrt4.lib
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            ./test-windows-hosted-cleanup.exe
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
           ./scripts/self-hosted-release/windows-hosted.ps1 -ZeoHost $env:ZEO_HOST `
             -ArchiveSha256 $env:SOURCE_ARCHIVE_SHA256 -Revision $env:GITHUB_SHA `
             -Root (Join-Path $env:RUNNER_TEMP 'zw')
@@ -63,6 +74,7 @@ jobs:
           path: |
             ${{ runner.temp }}/zw/host-evidence/result.txt
             ${{ runner.temp }}/zw/host-evidence/network-controls.jsonl
+            ${{ runner.temp }}/zw/host-evidence/lean-download.stderr
             ${{ runner.temp }}/zw/work/*.log
             ${{ runner.temp }}/zw/work/replay/evidence/
           if-no-files-found: warn

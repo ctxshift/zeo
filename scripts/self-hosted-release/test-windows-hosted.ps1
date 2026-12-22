@@ -1,4 +1,7 @@
+param([Parameter(Mandatory)][string]$LogPath)
 $ErrorActionPreference = 'Stop'
+if (Test-Path -LiteralPath $LogPath) { throw 'The connectivity control log path must be fresh' }
+$LogPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LogPath)
 Set-StrictMode -Version Latest
 . "$PSScriptRoot/windows-hosted-probe.ps1"
 
@@ -80,17 +83,15 @@ $rows = @(
     'after-replay worker-child AccessDenied'
     'after-policy worker-child connected'
 )
-$jsonLog = foreach ($row in $rows) {
+foreach ($row in $rows) {
     $phase, $identity, $status = $row.Split(' ')
-    @{
-        phase = $phase
-        identity = $identity
-        endpoints = @($endpoints | ForEach-Object { $_ + @{ status = $status } })
-    } | ConvertTo-Json -Depth 4 -Compress
+    $observed = @($endpoints | ForEach-Object { $_ + @{ status = $status } })
+    Add-ReplayNetworkRecord $LogPath $phase $identity $observed
 }
+$bytes = [IO.File]::ReadAllBytes($LogPath)
+Confirm-ReplayNetworkLog $bytes $endpoints
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
-$log = ($jsonLog -join "`n") + "`n"
-Confirm-ReplayNetworkLog ($utf8.GetBytes($log)) $endpoints
+$log = $utf8.GetString($bytes)
 
 function Assert-LogRejected([byte[]]$bytes) {
     try {
