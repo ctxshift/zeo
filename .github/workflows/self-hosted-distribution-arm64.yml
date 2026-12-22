@@ -1,0 +1,58 @@
+name: Offline self-hosted source (Linux Arm64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      archive_url:
+        description: HTTPS URL of the prepared Linux Arm64 source archive
+        required: true
+        type: string
+      archive_sha256:
+        description: Trusted SHA-256 of the prepared archive
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      SOURCE_ARCHIVE_URL: ${{ inputs.archive_url }}
+      SOURCE_ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
+      REPLAY_ROOT: ${{ runner.temp }}/zeo-offline-arm64
+    steps:
+      - name: Prepare the native tools and pinned archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_ARCHIVE_URL" == https://* ]]
+          [[ "$SOURCE_ARCHIVE_SHA256" =~ ^[a-fA-F0-9]{64}$ ]]
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build strace
+          mkdir -p "$REPLAY_ROOT/kit"
+          cd "$REPLAY_ROOT"
+          curl --fail --location --proto '=https' --proto-redir '=https' --output source.tar "$SOURCE_ARCHIVE_URL"
+          printf '%s  source.tar\n' "$SOURCE_ARCHIVE_SHA256" | sha256sum --check
+          curl --fail --location --proto '=https' --proto-redir '=https' --output lean.tar.zst \
+            https://github.com/leanprover/lean4/releases/download/v4.24.0/lean-4.24.0-linux_aarch64.tar.zst
+          cmake -E chdir kit cmake -E tar xf ../source.tar
+
+      - name: Replay in a private network namespace
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$REPLAY_ROOT"
+          sudo env PATH=/usr/bin:/bin /usr/bin/cmake \
+            -DZEO_ARCHIVE=source.tar "-DZEO_SHA256=$SOURCE_ARCHIVE_SHA256" \
+            "-DZEO_REVISION=$GITHUB_SHA" -DZEO_HOST=linux-arm64 \
+            -DZEO_WORK=replay -DZEO_LEAN_ARCHIVE=lean.tar.zst -P kit/release/qualify.cmake
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always()
+        with:
+          name: self-hosted-linux-arm64-evidence
+          path: ${{ env.REPLAY_ROOT }}/replay/evidence/
+          if-no-files-found: warn

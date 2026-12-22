@@ -23,7 +23,9 @@ From a source checkout, supply the full commit SHA, the corresponding
 indexed [v1 snapshot](../../docs/bootstrap-snapshot-v1.json) for the host,
 and an already hydrated package cache. The maintainer-side packer uses Git and
 Python 3.12 or newer. It archives the named commit and verifies the cached
-package content against that commit's lock before including it.
+package content against that commit's lock before including it. The
+packer reads the selected Git tree and blobs directly so archive attributes
+cannot omit or rewrite required sources.
 
 ```sh
 python -B scripts/package-self-hosted-release.py --revision REVISION --host HOST --stage0 V1.tar --cache CACHE --out artifacts
@@ -51,6 +53,9 @@ cmake -DZEO_ARCHIVE=CANDIDATE.tar -DZEO_SHA256=SHA256 -DZEO_REVISION=REVISION -D
 
 Compare the printed digest with the authenticated value before extracting the
 archive. Choose fresh build and installation directories with existing parents.
+The filesystem containing the installation prefix must support an atomic
+directory rename that refuses an existing destination. For example, use
+Linux filesystem storage when running under WSL.
 Use `-DZEO_JOBS=N` to set the Ninja parallelism.
 
 The prefix contains `bin/zeo-dev`, `bin/zeo-lsp`, and `share/zeo`. On
@@ -73,7 +78,10 @@ directories. To roll back, point the editor and CLI at that prefix again.
 
 Use the same candidate commit as the parity run. Collect one replay per host
 above. Use the project Mac mini on macOS and explicit qualification runs on
-the other hosts. Prepare the candidate, native tools, and pinned Lean archive
+the other hosts. The [Linux Arm64 workflow](../../.github/workflows/self-hosted-distribution-arm64.yml)
+can run on demand with the prepared archive's HTTPS URL and digest. Its
+selected workflow revision must match the source archive revision.
+Prepare the candidate, native tools, and pinned Lean archive
 before setting up isolation. Select the asset from the
 [Lean 4.24.0 release](https://github.com/leanprover/lean4/releases/tag/v4.24.0).
 

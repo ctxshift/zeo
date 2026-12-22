@@ -1,18 +1,19 @@
 """Assemble the current locked source release around an unchanged v1 Stage 0."""
 
 import argparse
+from hashlib import sha256
 from importlib import import_module
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
-import tarfile
 from tempfile import TemporaryDirectory
 import tomllib
 
 snapshot = import_module("bootstrap-snapshot")
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
+GIT = ("git", "-c", "core.autocrlf=false")
 SUPPORT = "scripts/self-hosted-release"
 SOURCE = (*snapshot.SOURCE_PATHS, "examples/verified-occupancy", "tests/fixtures/compiler-prerequisites/package.toml",
           "tests/fixtures/compiler-prerequisites/package.lock")
@@ -20,20 +21,61 @@ BOOTSTRAP = ("docs/bootstrap-snapshot-v1.json", "scripts/bootstrap-release/verif
              "scripts/bootstrap-release/toolchain.cmake")
 
 
+def copy_revision_sources(revision, root):
+    scopes = (SUPPORT, *BOOTSTRAP, *SOURCE)
+    records = subprocess.check_output(
+        [*GIT, "ls-tree", "-r", "-z", "--full-tree", revision, "--", *scopes], cwd=ROOT
+    )
+    entries = {}
+    for record in records.split(b"\0"):
+        if not record:
+            continue
+        metadata, name = record.split(b"\t", 1)
+        mode, kind, oid = metadata.split()
+        path = PurePosixPath(name.decode("utf-8"))
+        snapshot.require(kind == b"blob" and mode in (b"100644", b"100755")
+                         and not path.is_absolute() and ".." not in path.parts,
+                         f"Unsupported source tree entry: {path}")
+        snapshot.require(path not in entries, f"Duplicate source tree entry: {path}")
+        entries[path] = oid
+    for scope in map(PurePosixPath, scopes):
+        snapshot.require(any(path == scope or path.is_relative_to(scope) for path in entries),
+                         f"Missing source tree input: {scope}")
+
+    # Read Git blobs directly. Archive attributes may hide or rewrite tracked inputs.
+    expected = {}
+    with subprocess.Popen([*GIT, "cat-file", "--batch"], cwd=ROOT,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as blobs:
+        for path, oid in entries.items():
+            blobs.stdin.write(oid + b"\n")
+            blobs.stdin.flush()
+            header = blobs.stdout.readline().split()
+            snapshot.require(len(header) == 3 and header[:2] == [oid, b"blob"]
+                             and header[2].isdigit(), f"Invalid source blob: {path}")
+            size = int(header[2])
+            data = blobs.stdout.read(size)
+            snapshot.require(len(data) == size and blobs.stdout.read(1) == b"\n",
+                             f"Truncated source blob: {path}")
+            destination = root / path
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(data)
+            expected[path.as_posix()] = sha256(data).hexdigest()
+            expected.update({parent.as_posix(): "directory" for parent in path.parents
+                             if parent != PurePosixPath(".")})
+        blobs.stdin.close()
+        snapshot.require(blobs.wait() == 0, "Could not read Git source blobs")
+    snapshot.match(snapshot.inventory(root), expected)
+
+
 def bundle(args):
     revision = subprocess.check_output(
-        ["git", "rev-parse", f"{args.revision}^{{commit}}"], cwd=ROOT, text=True
+        [*GIT, "rev-parse", "--verify", "--end-of-options", f"{args.revision}^{{commit}}"],
+        cwd=ROOT, text=True,
     ).strip()
     with TemporaryDirectory(dir=args.out) as tmp:
         root = Path(tmp) / "payload"
         root.mkdir()
-        archive = Path(tmp) / "source.tar"
-        subprocess.run(
-            ["git", "-c", "core.autocrlf=false", "archive", f"--output={archive}", revision, SUPPORT, *BOOTSTRAP, *SOURCE],
-            cwd=ROOT, check=True,
-        )
-        with tarfile.open(archive) as source:
-            source.extractall(root, filter="data")
+        copy_revision_sources(revision, root)
         shutil.move(root / SUPPORT, root / "release")
         shutil.move(root / BOOTSTRAP[0], root / "index.json")
         for path in BOOTSTRAP[1:]:
