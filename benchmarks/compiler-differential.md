@@ -68,12 +68,18 @@ after the unsuccessful probe build.
   byte-identical.
 
 At `5eed6f74a3672a11379b8024748a3db80b0f9167`, both compilers complete all 52
-observations and satisfy every corpus oracle on Windows. It copies text keys
-and supports Boolean, word and integer keys through 64 bits, with stored
-values that carry neither borrows nor resource obligations. Owned-string
-keys, key wrappers, wide integer keys and resource values still need
-qualification. The strict comparison retains four artifact differences
-across generated C and verification exports.
+observations and satisfy every corpus oracle on Windows. The strict
+comparison retains four artifact differences in generated C and
+verification exports.
+
+The development driver copies text keys and supports Boolean, word and
+integer keys through 64 bits. Stored values carry neither borrows nor
+resource obligations. Read-only signatures accept generic and resource
+value types. Owned-string keys, key wrappers, wide integer keys and storing
+resource values still need qualification. A shared lookup permits other
+shared reads while its result is live. For a named exclusive reference, the
+development driver supports implicit mutable reborrowing at `get_mut`.
+The pinned Rust seed requires an explicit reborrow or move in that case.
 
 Focused Windows controls also exercised package source protection, native
 assets, loose imports, and the installed language server's live diagnostic
@@ -93,10 +99,10 @@ mise run toolchain -- python benchmarks/replay_emitted_c.py --differential DIFFE
 
 The replay checks each producer executable, its original and repeated emission
 receipts, and the saved translation-unit and package inventories against the
-strict report. Keep both producers available at their recorded paths. The
-replay clears ambient `CL` and `_CL_` switches before compiling the C with strict
-floating point. It checks the
-valid package and the locked probe's fold, missing assembler, missing source
+strict report. Use a strict report with per-lane C inventory digests. Keep
+both producers available at their recorded paths. The replay clears ambient
+`CL` and `_CL_` switches before compiling the C with strict floating point.
+It checks the valid package and the locked probe's fold, missing assembler, missing source
 and unknown symbol outcomes. The Windows replay at `5eed6f74` passed eight
 C compilations and 20 executions. The execution report retains compiler
 hashes, input hashes, exit codes, streams and generated files. The original

@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from compiler_differential import corpus, inventory, save
-from replay_emitted_c import ARMS, PROGRAMS, compile_environment, sha256, verified_emissions
+from compiler_differential import corpus, file_inventory_sha256, inventory, parse_json, save
+from replay_emitted_c import ARMS, PROGRAMS, compile_environment, save_report, sha256, verified_emissions
 
 
 class EmittedReplayTests(unittest.TestCase):
@@ -18,6 +18,7 @@ class EmittedReplayTests(unittest.TestCase):
                       if step.name in {f"{case}-emit" for case in PROGRAMS}}
         self.report = {
             "compiler_sha256": {},
+            "c_inventory_sha256": {},
             "comparisons": {
                 "rust-repeat": {"mismatches": {}},
                 "candidate-repeat": {"mismatches": {}},
@@ -35,6 +36,7 @@ class EmittedReplayTests(unittest.TestCase):
             info.mkdir()
             save(info / "command.json", {"command": [str(producer), "--build-info"], "exit": 0})
             for lane in (arm, f"{arm}-repeat"):
+                inventories = self.report["c_inventory_sha256"].setdefault(lane, {})
                 for case, step in self.steps.items():
                     output = self.root / lane / "outputs" / step.name
                     unit = output / "unit.c" / "unit.c"
@@ -50,7 +52,9 @@ class EmittedReplayTests(unittest.TestCase):
                         "cwd": str(self.root / "active" / case),
                         "exit": 0,
                     })
-                    save(receipt / "files.json", inventory(output))
+                    files = inventory(output)
+                    save(receipt / "files.json", files)
+                    inventories[step.name] = file_inventory_sha256(files)
                     (receipt / "stdout").touch()
                     (receipt / "stderr").touch()
 
@@ -80,8 +84,30 @@ class EmittedReplayTests(unittest.TestCase):
                                 rust / "outputs" / step.name / "unit.c" / "unit.c")
                 shutil.copyfile(candidate / "evidence" / step.name / "files.json",
                                 rust / "evidence" / step.name / "files.json")
-        with self.assertRaisesRegex(ValueError, "disagree with the strict comparison"):
+        with self.assertRaisesRegex(ValueError, "Emitted inventory digest changed"):
             verified_emissions(self.root, self.report)
+
+    def test_two_sided_file_exchange_rejected(self):
+        for suffix in ("", "-repeat"):
+            for step in self.steps.values():
+                for relative in (("outputs", step.name, "unit.c", "unit.c"),
+                                 ("evidence", step.name, "files.json")):
+                    rust = self.root.joinpath(f"rust{suffix}", *relative)
+                    candidate = self.root.joinpath(f"candidate{suffix}", *relative)
+                    first, second = rust.read_bytes(), candidate.read_bytes()
+                    rust.write_bytes(second)
+                    candidate.write_bytes(first)
+        with self.assertRaisesRegex(ValueError, "Emitted inventory digest changed"):
+            verified_emissions(self.root, self.report)
+
+    def test_portable_summary_keeps_receipt_commands_raw(self):
+        path = self.root / "summary.json"
+        tool = Path.home() / "toolchain" / "cl.exe"
+        save_report(path, {"link": {"path": str(tool)}})
+        result = parse_json(path.read_bytes())
+        self.assertEqual(result["link"]["path"].replace(os.sep, "/"), "<home>/toolchain/cl.exe")
+        raw = parse_json((self.root / "rust-info" / "command.json").read_bytes())
+        self.assertEqual(raw["command"][0], str(self.root / "rust.exe"))
 
     def test_changed_producer_rejected(self):
         (self.root / "rust.exe").write_bytes(b"other executable")

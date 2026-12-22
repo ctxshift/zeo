@@ -9,7 +9,9 @@ import shutil
 import tomllib
 from pathlib import Path
 
-from compiler_differential import capture, corpus, differences, inventory, observe, parse_json, program, save_report
+from compiler_differential import (
+    capture, corpus, differences, file_inventory_sha256, inventory, observe, parse_json, program, save_report,
+)
 
 
 ARMS = ("rust", "candidate")
@@ -56,7 +58,7 @@ def producer(root, arm, expected):
     return command[0]
 
 
-def emission(root, lane, case, producer_path, step):
+def emission(root, lane, case, producer_path, step, expected_inventory):
     name = step.name
     artifact, units, files = present_artifact(root, lane, case)
     receipt = root / lane / "evidence" / name
@@ -74,18 +76,24 @@ def emission(root, lane, case, producer_path, step):
     paths = [(workspace, f"<fixture:{case}>"), (active / "packages", "<packages>"),
              (active / "outputs", "<outputs>")]
     observed = observe(command, stdout, stderr, files, paths, step.stream)
+    if file_inventory_sha256(files) != expected_inventory:
+        raise ValueError(f"Emitted inventory digest changed for {lane}/{name}")
     return artifact, units, observed
 
 
 def verified_emissions(root, strict):
     steps = {step.name: step for step in corpus() if step.name in {f"{case}-emit" for case in PROGRAMS}}
     receipts = {}
+    inventories = strict.get("c_inventory_sha256")
+    if not inventories:
+        raise ValueError("Re-run the strict comparison to record its emitted inventory digests")
     for arm in ARMS:
         producer_path = producer(root, arm, strict["compiler_sha256"][arm])
         for case in PROGRAMS:
             name = f"{case}-emit"
-            first = emission(root, arm, case, producer_path, steps[name])
-            repeat = emission(root, f"{arm}-repeat", case, producer_path, steps[name])
+            repeat_lane = f"{arm}-repeat"
+            first = emission(root, arm, case, producer_path, steps[name], inventories[arm][name])
+            repeat = emission(root, repeat_lane, case, producer_path, steps[name], inventories[repeat_lane][name])
             fields = differences(first[2], repeat[2])
             if fields or strict["comparisons"][f"{arm}-repeat"]["mismatches"].get(name):
                 raise ValueError(f"Repeat emission receipt disagrees for {arm}/{name}")

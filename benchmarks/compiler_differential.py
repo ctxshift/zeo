@@ -68,6 +68,10 @@ def canonical_json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
+def file_inventory_sha256(files):
+    return sha256(canonical_json(files).encode("utf-8")).hexdigest()
+
+
 def inventory(root, *, exclude=None, directories=False):
     if root.is_symlink():
         raise ValueError(f"Symlink in fixture or output: {root}")
@@ -640,7 +644,7 @@ def main():
               "mode": ("reference" if not candidate else "seed-replay" if hashes["rust"] == hashes["candidate"]
                        else "candidate-comparison"), "strict_c": True,
               "scope": "compiler prerequisite probe; no self-hosted compiler build or bootstrap gate",
-              "failures": {}, "comparisons": {}, "measurements": {}}
+              "failures": {}, "comparisons": {}, "measurements": {}, "c_inventory_sha256": {}}
     try:
         fixtures = output / "fixtures"
         inputs = prepare_fixtures(fixtures)
@@ -674,6 +678,10 @@ def main():
             repeat, repeat_failures, _ = replay(binary, output, f"{name}-repeat", fixtures, inputs, packages, args.timeout)
             report["failures"][name] = failures + repeat_failures
             report["comparisons"][f"{name}-repeat"] = compare(first, repeat, kinds)
+            for lane, observations in ((name, first), (f"{name}-repeat", repeat)):
+                report["c_inventory_sha256"][lane] = {
+                    case: file_inventory_sha256(result.files) for case, result in observations.items() if kinds[case] == "c"
+                }
             report.setdefault("observations", {})[name] = len(first)
             if reference is None:
                 reference = first
