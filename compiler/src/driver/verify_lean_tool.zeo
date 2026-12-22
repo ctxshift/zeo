@@ -85,7 +85,7 @@ fn lean_root(exe: Text) -> Result<Text, ProofError> {
     return Result.Ok(proof_part(bin, 0, proof_len(bin) - 4));
 }
 
-fn lean_init(heap: &HeapAllocator, tool: &mut LeanTool, paths: VerifyLocation, selected: Text, contracts: bool, report: &mut strings.StringBuilder, detail: &mut strings.StringBuilder) -> Result<void, ProofError> {
+fn lean_init(heap: &HeapAllocator, tool: &mut LeanTool, paths: VerifyLocation, selected: Text, support: ProofSupport, report: &mut strings.StringBuilder, detail: &mut strings.StringBuilder) -> Result<void, ProofError> {
     try lean_find(heap, &mut (*tool).exe, selected);
     const exe = try proof_view(&(*tool).exe);
     try lean_installation(heap, exe, &mut (*tool).installation, &mut (*tool).resolved_paths);
@@ -116,8 +116,8 @@ fn lean_init(heap: &HeapAllocator, tool: &mut LeanTool, paths: VerifyLocation, s
     const expected = try proof_name::<comptime 2>(&mut name, [try lean_root(exe), "lib/lean"]);
     if !equals(lib, expected) { return Result.Err(ProofError.LeanPin); }
     for index in 0..12 {
-        if !contracts && index == 1 { continue; }
         const source = proof_semantic_name(index);
+        if !proof_supports_module(support, source) { continue; }
         const output = try proof_name::<comptime 2>(&mut name, [proof_part(source, 0, proof_len(source) - 5), ".olean"]);
         try lean_command::<comptime 3>(heap, &*tool, paths.stage, ["-o", output, source], &mut out, detail);
     }

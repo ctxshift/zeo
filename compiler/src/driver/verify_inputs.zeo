@@ -11,6 +11,15 @@ const PROOF_REPORT_SCHEMA: Text = "zeo-verify-report-v2";
 const PROOF_TRUST: Text = "[\"Zeo project loading, resolution, checking and compile-time evaluation\",\"Zeo Lean exporter, semantics library and proof validation\",\"Lean kernel, bundled libraries and trusted elaboration environment\",\"Native execution additionally relies on C lowering, toolchain, linker, ABI, runtime and execution environment\"]";
 
 derive(Eq) enum ProofSemanticsMode { Export, Stage, Revalidate }
+derive(Eq) enum ProofSupport { Laws, NativeContracts }
+
+fn proof_support(opts: VerifyOptions) -> ProofSupport {
+    return if opts.contracts { ProofSupport.NativeContracts } else { ProofSupport.Laws };
+}
+
+fn proof_supports_module(mode: ProofSupport, name: Text) -> bool {
+    return mode == ProofSupport.NativeContracts || !equals(name, "Zeo/ContractObservation.lean");
+}
 
 fn proof_semantic_name(index: usize) -> Text<'static> {
     return match index {
@@ -41,7 +50,7 @@ fn verify_inputs(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, pa
     var checked = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move checked);
     const mode = if opts.action == ProofAction.Export { ProofSemanticsMode.Export } else { ProofSemanticsMode.Stage };
-    try proof_semantics(heap, paths, &mut semantics, mode, opts.contracts);
+    try proof_semantics(heap, paths, &mut semantics, mode, proof_support(opts));
     try proof_base_inputs(heap, pool, opts, paths, &mut inputs, &mut base);
     if opts.laws.size != 0 {
         try proof_read_file(heap, &mut law_data, pool.get(opts.laws), PROOF_LAW_MANIFEST_LIMIT);
@@ -65,10 +74,11 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, p
     var model = try new_proof_model(heap);
     defer release_proof_model(move model);
     if opts.contracts { try proof_write::<comptime 1>(&mut model.definitions, ["import Zeo.ContractObservation\n"]); }
-    try proof_write::<comptime 1>(&mut model.definitions, ["import Zeo\n\nset_option autoImplicit false\nopen Zeo\n"]);
+    try proof_write::<comptime 1>(&mut model.definitions, [MODEL_OPEN_HEADER]);
     var exported = try new_proof_export(heap);
     defer release_proof_export(move exported);
     try proof_build_goals(&mut exported, &mut model, program, heap, opts.contracts, opts.total, laws);
+    if !opts.contracts && model.all_linear { try proof_finish_linear_model(&mut model, heap); }
     if vectors.len::<ProofGoal>(&exported.goals) == 0 { return Result.Err(ProofError.NoObligations); }
     var artifacts = try new_proof_artifacts(heap);
     defer release_proof_artifacts(move artifacts);
@@ -109,7 +119,7 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, p
     }
     strings.clear(&mut sources);
     const final_mode = if opts.action == ProofAction.Export { ProofSemanticsMode.Export } else { ProofSemanticsMode.Revalidate };
-    try proof_semantics(heap, paths, &mut sources, final_mode, opts.contracts);
+    try proof_semantics(heap, paths, &mut sources, final_mode, proof_support(opts));
     if !equals(try proof_view(&sources), semantics) { return Result.Err(ProofError.InputChanged); }
     try publish_proof_artifacts(heap, paths.stage, paths.output, &model, &exported, &artifacts);
     if opts.action != ProofAction.Export { try proof_publish_run(heap, opts, paths, &run, &stages); }
@@ -160,11 +170,11 @@ fn proof_export_report(out: &mut strings.StringBuilder, snapshot: Text, manifest
         "\",\"command\":\"export\",\"state\":\"exported\",\"inputs\":", manifest,
         ",\"manifest_sha256\":\"", snapshot, "\",", dependencies]);
     try proof_write::<comptime 1>(out, [",\"lean\":null,\"permitted_axioms\":"]);
-    try proof_ax_list(out, 7);
+    try proof_ax_list(out, PROOF_CLASSICAL_CHOICE | PROOF_QUOT_SOUND | PROOF_PROPEXT);
     return proof_write::<comptime 3>(out, [",\"used_axioms\":null,\"trusted_boundaries\":", PROOF_TRUST, ",\"failure\":null"]);
 }
 
-fn proof_semantics(heap: &HeapAllocator, paths: VerifyLocation, out: &mut strings.StringBuilder, mode: ProofSemanticsMode, contracts: bool) -> Result<void, ProofError> {
+fn proof_semantics(heap: &HeapAllocator, paths: VerifyLocation, out: &mut strings.StringBuilder, mode: ProofSemanticsMode, support: ProofSupport) -> Result<void, ProofError> {
     var scratch = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move scratch);
     var payload = try strings.heap(heap, 0).map_err(proof_alloc);
@@ -180,8 +190,8 @@ fn proof_semantics(heap: &HeapAllocator, paths: VerifyLocation, out: &mut string
         "\",\"lean_commit\":\"", VERIFY_LEAN_COMMIT, "\",\"embedded_modules\":{"]);
     var first = true;
     for index in 0..12 {
-        if !contracts && index == 1 { continue; }
         const name = proof_semantic_name(index);
+        if !proof_supports_module(support, name) { continue; }
         const path = try proof_path(&mut scratch, paths.semantics, name);
         strings.clear(&mut payload);
         try proof_read_file(heap, &mut payload, path, PROOF_STREAM_LIMIT);
@@ -265,7 +275,7 @@ fn proof_sources(heap: &HeapAllocator, paths: VerifyLocation, program: &ProofPro
         try proof_file_hash(heap, disk, false, &mut scratch);
         if !equals(try proof_view(&scratch), entry.digest) { return Result.Err(ProofError.InputChanged); }
         if index != 0 { try proof_write::<comptime 1>(out, [","]); }
-        try proof_write::<comptime 3>(out, ["{\"sha256\":\"", entry.digest, "\",\"source\":"]);
+        try proof_write::<comptime 3>(out, ["{\"sha256\":\"", entry.digest, "\",\"logical\":"]);
         try proof_escape(out, name, false);
         try proof_write::<comptime 1>(out, ["}"]);
     }
@@ -298,6 +308,11 @@ fn proof_manifest(out: &mut strings.StringBuilder, pool: &ProofPool, opts: Verif
     else { try proof_escape(out, pool.get(opts.target), false); }
     try proof_write::<comptime 7>(out, [",\"locked\":", if opts.locked { "true" } else { "false" }, "},", semantics, ",\"inputs\":", inputs, ",\"artifacts\":{"]);
     try write_proof_artifact_hashes(out, model, exported, artifacts);
-    return proof_write::<comptime 3>(out, ["},\"translation_validation\":", try proof_view(&(*artifacts).coverage),
-        ",\"c_translation_validation\":{\"covered\":[],\"state\":\"not_requested\"},\"backend_preservation\":{\"covered\":[],\"state\":\"not_requested\"}}\n"]);
+    try proof_write::<comptime 1>(out, ["},"]);
+    try proof_named_hash(out, "model_sha256", try proof_view(&(*model).definitions));
+    try proof_write::<comptime 1>(out, [","]);
+    try proof_named_hash(out, "obligations_sha256", try proof_view(&(*exported).obligations));
+    try proof_write::<comptime 1>(out, [",\"translation_validation\":"]);
+    try proof_translation_manifest(out, artifacts);
+    return proof_write::<comptime 1>(out, [",\"c_translation_validation\":{\"covered\":[],\"state\":\"not_requested\"},\"backend_preservation\":{\"covered\":[],\"state\":\"not_requested\"}}\n"]);
 }

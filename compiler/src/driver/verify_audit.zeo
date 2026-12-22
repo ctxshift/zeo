@@ -105,6 +105,10 @@ fn proof_audit_marker<'a>(output: Text<'a>) -> Result<Text<'a>, ProofError> {
     return Result.Ok(found);
 }
 
+const PROOF_CLASSICAL_CHOICE: u8 = 1;
+const PROOF_QUOT_SOUND: u8 = 2;
+const PROOF_PROPEXT: u8 = 4;
+
 fn proof_audit_rows(data: &json.Value, pool: &ProofPool, goals: &vectors.Vec<ProofGoal>, first: usize, end: usize, out: &mut strings.StringBuilder, used: &mut u8) -> Result<void, ProofError> {
     const root = proof_json_index(json.root(data));
     if root == PROOF_NONE { return Result.Err(ProofError.LeanAudit); }
@@ -124,8 +128,10 @@ fn proof_audit_rows(data: &json.Value, pool: &ProofPool, goals: &vectors.Vec<Pro
         var bits: u8 = 0;
         while axiom != PROOF_NONE {
             const name = try proof_json_text(data, axiom, false);
-            const bit: u8 = if equals(name, "Classical.choice") { 1 } else if equals(name, "Quot.sound") { 2 }
-                else if equals(name, "propext") { 4 } else { return Result.Err(ProofError.LeanAudit); };
+            const bit: u8 = if equals(name, "Classical.choice") { PROOF_CLASSICAL_CHOICE }
+                else if equals(name, "Quot.sound") { PROOF_QUOT_SOUND }
+                else if equals(name, "propext") { PROOF_PROPEXT }
+                else { return Result.Err(ProofError.LeanAudit); };
             bits |= bit;
             axiom = proof_json_index(json.next(data, axiom));
         }

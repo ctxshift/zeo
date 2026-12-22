@@ -18,7 +18,7 @@ git rev-parse b5e698e39a356f5495461ce2b74c758d22140e81:Cargo.lock b5e698e39a356f
 Create an empty `target/seed-src` directory, then run the following commands from the repository root, proceeding after each succeeds. `tar` here is a host utility. Build with the repository's pinned Rust toolchain. The seed and its Cargo build files live under ignored directories.
 
 ```sh
-git archive --format=tar -o target/seed.tar b5e698e39a356f5495461ce2b74c758d22140e81
+git --no-replace-objects -c core.autocrlf=false archive --format=tar -o target/seed.tar b5e698e39a356f5495461ce2b74c758d22140e81
 tar -xf target/seed.tar -C target/seed-src
 mise exec -- cargo build --release --locked --bins --manifest-path target/seed-src/Cargo.toml --target-dir target/seed-cargo
 ```
@@ -30,6 +30,14 @@ mise run toolchain -- python benchmarks/compiler_differential.py --seed target/s
 ```
 
 Omit `--candidate` to record the reference and a fresh reference repeat. Supplying a binary with the same digest produces a `seed-replay` report. `--seed-source-revision` records an optional operator declaration. The report separately records the measured SHA-256 of each supplied executable, and the raw evidence records `--build-info`. Source provenance and the absence of a fallback inside a candidate require independent evidence.
+
+The verification manifests record hashes of the exact Lean semantic modules
+each compiler uses. For a candidate packaged from canonical Git blobs, rebuild
+the Rust seed at the pinned revision with the same LF module bytes. Verify the
+extracted modules against their Git blobs before building. The historical
+Windows seed embedded CRLF bytes. A comparison against that binary requires
+the same verified CRLF semantic payload. The recorded hashes always reflect
+the actual bytes used by each exporter.
 
 ## What is compared
 

@@ -1,0 +1,185 @@
+﻿use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+
+struct LinearProof {
+    parameters: usize,
+    next: usize,
+    indent: usize,
+}
+
+fn proof_linear_model(
+    out: &mut strings.StringBuilder, program: &ProofProgram, model: &ProofModel,
+    heap: &HeapAllocator, function: ProofFunction, name: Text, root: usize,
+) -> Result<void, ProofError> {
+    const body = if equals(function.kind, "law") {
+        root
+    } else {
+        const block = try proof_node(program, root);
+        if !equals(block.op, "block") || !equals(block.arg(1), "-") || !equals(block.arg(2), "-") {
+            return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+        }
+        if block.child(0) == PROOF_NONE { return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage); }
+        const statement = try proof_node(program, block.child(0));
+        if !equals(statement.op, "return") || statement.next != PROOF_NONE ||
+            !equals(statement.arg(1), "-") || !equals(statement.arg(2), "-") || !equals(statement.arg(3), "normal") {
+            return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+        }
+        statement.child(0)
+    };
+    try proof_write::<comptime 2>(out, ["\n@[zeo_model_unfold] def ", name]);
+    var count: usize = 0;
+    var parameter = function.params;
+    while parameter != PROOF_NONE {
+        const input = try proof_node(program, parameter);
+        try proof_write::<comptime 1>(out, [" (_arg"]);
+        try proof_nat(out, count);
+        try proof_write::<comptime 1>(out, [" : "]);
+        try proof_qualified_type(out, program, input.ty);
+        try proof_write::<comptime 1>(out, [")"]);
+        parameter = input.next;
+        count += 1;
+    }
+    try proof_write::<comptime 1>(out, [" : Zeo.Outcome "]);
+    try proof_qualified_type(out, program, function.result);
+    try proof_write::<comptime 1>(out, [" :=\n"]);
+    var state = LinearProof { parameters: function.params, next: count, indent: 2 };
+    const result = try proof_linear_value(out, program, model, heap, &mut state, body, 0);
+    try proof_linear_indent(out, state.indent);
+    try proof_write::<comptime 1>(out, [".ok "]);
+    try proof_linear_name(out, result);
+    return proof_write::<comptime 1>(out, ["\n"]);
+}
+
+fn proof_linear_indent(out: &mut strings.StringBuilder, count: usize) -> Result<void, ProofError> {
+    for _ in 0..count { try proof_write::<comptime 1>(out, [" "]); }
+    return Result.Ok();
+}
+
+fn proof_linear_name(out: &mut strings.StringBuilder, id: usize) -> Result<void, ProofError> {
+    if id == PROOF_NONE { return proof_write::<comptime 1>(out, ["()"]); }
+    try proof_write::<comptime 1>(out, ["_value"]);
+    return proof_nat(out, id);
+}
+
+fn proof_linear_argument(program: &ProofProgram, start: usize, binding: usize) -> Result<usize, ProofError> {
+    var id = start;
+    var index: usize = 0;
+    while id != PROOF_NONE {
+        const param = try proof_node(program, id);
+        if binding == param.child(0) { return Result.Ok(index); }
+        id = param.next;
+        index += 1;
+    }
+    return Result.Err(ProofError.ReadBeforeInitializationInCheckedScalarModel);
+}
+
+fn proof_linear_callee<'a>(program: &ProofProgram, model: &'a ProofModel, source_id: usize) -> Result<Text<'a>, ProofError> {
+    const records = &(*model).bodies;
+    for index in 0..vectors.len::<ProofBody>(records) {
+        const body = *vectors.get::<ProofBody>(records, index);
+        const function = try proof_function_row(program, body.function);
+        if function.id == source_id && equals(function.kind, "zeo") {
+            return Result.Ok((*model).symbols.get(body.symbol));
+        }
+    }
+    return Result.Err(ProofError.CalleeHasNoEligibleCheckedScalarBody);
+}
+
+fn proof_linear_value(
+    out: &mut strings.StringBuilder, program: &ProofProgram, model: &ProofModel, heap: &HeapAllocator,
+    state: &mut LinearProof, root: usize, depth: usize,
+) -> Result<usize, ProofError> {
+    if root == PROOF_NONE { return Result.Ok(PROOF_NONE); }
+    if depth >= MODEL_DEPTH_LIMIT || (*state).next >= MODEL_TEMPORARY_LIMIT {
+        return Result.Err(ProofError.CheckedScalarModelExceedsExpansionLimit);
+    }
+    const node = try proof_node(program, root);
+    if equals(node.op, "void") { return Result.Ok(PROOF_NONE); }
+    var term = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move term);
+    const bind = try proof_linear_term(&mut term, out, program, model, heap, state, node, depth);
+    const id = (*state).next;
+    (*state).next += 1;
+    try proof_linear_indent(out, (*state).indent);
+    if bind {
+        try proof_write::<comptime 3>(out, ["Zeo.Outcome.bind (", try proof_view(&term), ") fun "]);
+        try proof_linear_name(out, id);
+        try proof_write::<comptime 1>(out, [" =>\n"]);
+        (*state).indent += 2;
+    } else {
+        try proof_write::<comptime 1>(out, ["let "]);
+        try proof_linear_name(out, id);
+        try proof_write::<comptime 1>(out, [" : "]);
+        try proof_qualified_type(out, program, node.ty);
+        try proof_write::<comptime 3>(out, [" := ", try proof_view(&term), "\n"]);
+    }
+    return Result.Ok(id);
+}
+
+fn proof_linear_term(
+    term: &mut strings.StringBuilder, out: &mut strings.StringBuilder, program: &ProofProgram,
+    model: &ProofModel, heap: &HeapAllocator, state: &mut LinearProof, node: ProofNode, depth: usize,
+) -> Result<bool, ProofError> {
+    const op = node.op;
+    if equals(op, "boolean") {
+        try proof_write::<comptime 1>(term, [node.arg(0)]);
+    } else if equals(op, "integer") {
+        const width = try proof_width(program, node.ty);
+        const sign = if core.text.bytes(node.ty)[0] == b'i' { "i" } else { "u" };
+        try proof_write::<comptime 7>(term, ["(Zeo.Word.ofInt (Zeo.IntType.", sign, " ", width, ") (", node.arg(0), "))"]);
+    } else if equals(op, "local") {
+        const index = try proof_linear_argument(program, (*state).parameters, node.child(0));
+        try proof_write::<comptime 1>(term, ["(_arg"]);
+        try proof_nat(term, index);
+        try proof_write::<comptime 1>(term, [")"]);
+    } else if equals(op, "unary") {
+        const inner = try proof_linear_value(out, program, model, heap, state, node.child(1), depth + 1);
+        const operator = node.arg(0);
+        const prefix = if equals(operator, "!") { "!" }
+        else if equals(operator, "~") { "Zeo.Word.bitNot " }
+        else if equals(operator, "-") { "Zeo.Word.neg .trap " }
+        else { return Result.Err(ProofError.UnsupportedCheckedUnaryOperator); };
+        try proof_write::<comptime 1>(term, [prefix]);
+        try proof_linear_name(term, inner);
+        return Result.Ok(equals(operator, "-"));
+    } else if equals(op, "binary") {
+        const operator = node.arg(0);
+        if equals(operator, "&&") || equals(operator, "||") {
+            return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+        }
+        const left = try proof_linear_value(out, program, model, heap, state, node.child(1), depth + 1);
+        const right = try proof_linear_value(out, program, model, heap, state, node.child(2), depth + 1);
+        const operand = try proof_node(program, node.child(1));
+        const checked = model_checked_operator(operator);
+        const boolean = equals(operand.ty, "bool");
+        if !boolean {
+            const word = if equals(checked, "") {
+                const spelling = model_word_operator(operator);
+                if equals(spelling, "") { return Result.Err(ProofError.UnsupportedCheckedBinaryOperator); }
+                proof_part(spelling, 1, proof_len(spelling))
+            } else {
+                checked
+            };
+            try proof_write::<comptime 2>(term, ["Zeo.", word]);
+        }
+        try proof_linear_name(term, left);
+        const between = if !boolean { " " } else if equals(operator, "==") { " == " } else { " != " };
+        try proof_write::<comptime 1>(term, [between]);
+        try proof_linear_name(term, right);
+        return Result.Ok(!equals(checked, ""));
+    } else if equals(op, "call") && equals(node.arg(1), "") {
+        try proof_write::<comptime 2>(term, [try proof_linear_callee(program, model, node.child(0)), " "]);
+        var argument = node.child(2);
+        while argument != PROOF_NONE {
+            const value = try proof_linear_value(out, program, model, heap, state, argument, depth + 1);
+            try proof_linear_name(term, value);
+            argument = try proof_next(program, argument);
+            if argument != PROOF_NONE { try proof_write::<comptime 1>(term, [" "]); }
+        }
+        return Result.Ok(true);
+    } else {
+        return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+    }
+    return Result.Ok(false);
+}

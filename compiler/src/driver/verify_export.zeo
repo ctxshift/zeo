@@ -33,7 +33,7 @@ fn proof_translation(exported: &mut ProofExport, artifacts: &mut ProofArtifacts,
     const covered = &mut (*artifacts).coverage;
     try proof_write::<comptime 1>(ir, ["import Zeo.CheckedIR\n\nset_option autoImplicit false\nopen ZeoCheckedIR\n\ndef ZeoIR.program : Program := [\n"]);
     try proof_write::<comptime 1>(equivalence, [IR_BRIDGE]);
-    try proof_write::<comptime 1>(covered, ["{\"covered\":["]);
+    try proof_write::<comptime 1>(covered, ["\"covered\":["]);
     var uncovered = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move uncovered);
     var code = try strings.heap(heap, 0).map_err(proof_alloc);
@@ -126,7 +126,7 @@ fn proof_translation(exported: &mut ProofExport, artifacts: &mut ProofArtifacts,
         try proof_nat(covered, bits);
         try proof_write::<comptime 5>(covered, [",\"proposition\":\"", pool.get(goal.proposition), "\",\"theorem\":\"", pool.get(goal.theorem), "\"}"]);
     }
-    try proof_write::<comptime 3>(covered, ["],\"uncovered\":[", try proof_view(&uncovered), "]}"]);
+    try proof_write::<comptime 3>(covered, ["],\"uncovered\":[", try proof_view(&uncovered), "]"]);
     for index in 0..vectors.len::<Option<ProofText>>(&lines) {
         match *vectors.get::<Option<ProofText>>(&lines, index) {
             Option.Some(entry) => try proof_write::<comptime 1>(ir, [bodies.get(entry)]),
@@ -158,12 +158,29 @@ fn proof_input_bits(program: &ProofProgram, params: usize) -> Result<usize, Proo
     return Result.Ok(bits);
 }
 
-fn write_proof_artifact_hashes(out: &mut strings.StringBuilder, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts) -> Result<void, ProofError> {
+fn proof_translation_manifest(out: &mut strings.StringBuilder, artifacts: &ProofArtifacts) -> Result<void, ProofError> {
+    try proof_write::<comptime 3>(out, ["{\"schema\":\"zeo-checked-ir-equivalence-v1\",",
+        try proof_view(&(*artifacts).coverage), ",\"artifact_sha256\":{"]);
+    try write_translation_artifact_hashes(out, artifacts);
+    try proof_write::<comptime 1>(out, ["},\"trusted_boundaries\":["]);
+    try proof_write::<comptime 3>(out, [
+        "\"Final Zeo checked program and independent IR serialization\",",
+        "\"Independent scalar interpreter and typed observation of the exported definition\",",
+        "\"Lean kernel, bundled libraries, trusted elaboration environment and dependency audit\"]}",
+    ]);
+    return Result.Ok();
+}
+
+fn write_translation_artifact_hashes(out: &mut strings.StringBuilder, artifacts: &ProofArtifacts) -> Result<void, ProofError> {
     try proof_named_hash(out, "CheckedIR.lean", try proof_view(&(*artifacts).ir));
     try proof_write::<comptime 1>(out, [","]);
     try proof_named_hash(out, "Equivalence.lean", try proof_view(&(*artifacts).equivalence));
     try proof_write::<comptime 1>(out, [","]);
-    try proof_named_hash(out, "EquivalenceProofs.lean", try proof_view(&(*artifacts).proofs));
+    return proof_named_hash(out, "EquivalenceProofs.lean", try proof_view(&(*artifacts).proofs));
+}
+
+fn write_proof_artifact_hashes(out: &mut strings.StringBuilder, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts) -> Result<void, ProofError> {
+    try write_translation_artifact_hashes(out, artifacts);
     try proof_write::<comptime 1>(out, [","]);
     try proof_named_hash(out, "Model.lean", try proof_view(&(*model).definitions));
     try proof_write::<comptime 1>(out, [","]);

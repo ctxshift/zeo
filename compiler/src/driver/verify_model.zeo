@@ -3,6 +3,8 @@ use core.buffer as buffers;
 use core.string_builder as strings;
 use core.vector as vectors;
 
+const MODEL_OPEN_HEADER: Text = "import Zeo\n\nset_option autoImplicit false\nopen Zeo\n";
+
 struct ProofBody {
     function: ProofText,
     symbol: ProofText,
@@ -15,6 +17,7 @@ resource struct ProofModel {
     active: vectors.Vec<usize>,
     definitions: strings.StringBuilder,
     serial: usize,
+    all_linear: bool,
 }
 
 fn new_proof_model(heap: &HeapAllocator) -> Result<ProofModel, ProofError> {
@@ -43,7 +46,18 @@ fn new_proof_model(heap: &HeapAllocator) -> Result<ProofModel, ProofError> {
             return Result.Err(problem);
         },
     };
-    return Result.Ok(ProofModel { symbols: move symbols, bodies: move bodies, active: move active, definitions: move definitions, serial: 0 });
+    return Result.Ok(ProofModel { symbols: move symbols, bodies: move bodies, active: move active, definitions: move definitions, serial: 0, all_linear: true });
+}
+
+fn proof_finish_linear_model(model: &mut ProofModel, heap: &HeapAllocator) -> Result<void, ProofError> {
+    var document = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move document);
+    const previous = try proof_view(&(*model).definitions);
+    const start = proof_len(MODEL_OPEN_HEADER);
+    if proof_len(previous) <= start { return Result.Ok(); }
+    try proof_write::<comptime 3>(&mut document, ["import Zeo\n", proof_part(previous, start, proof_len(previous)), "\n"]);
+    strings.clear(&mut (*model).definitions);
+    return proof_write::<comptime 1>(&mut (*model).definitions, [try proof_view(&document)]);
 }
 
 fn release_proof_model(model: ProofModel) -> void {
@@ -181,10 +195,31 @@ fn model_add(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocato
     if prior_size >= MODEL_SOURCE_LIMIT || proof_len(definition) >= MODEL_SOURCE_LIMIT - prior_size {
         return Result.Err(ProofError.CheckedScalarModelExceedsExpansionLimit);
     }
-    if vectors.len::<ProofBody>(&(*model).bodies) != 0 && !core.bytes.starts_with(core.text.bytes(definition), b"\n") {
-        try proof_write::<comptime 1>(&mut (*model).definitions, ["\n"]);
+    var canonical = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move canonical);
+    // Keep the original checker and expansion limits for every admitted body.
+    const linear = if site == PROOF_NONE {
+        match proof_linear_model(&mut canonical, program, &*model, heap, function, name, body) {
+            Result.Ok => true,
+            Result.Err(problem) if problem == ProofError.OperationIsOutsideCheckedScalarProofCoverage => false,
+            Result.Err(problem) => return Result.Err(problem),
+        }
+    } else {
+        false
+    };
+    (*model).all_linear = (*model).all_linear && linear;
+    if linear {
+        const rendered = try proof_view(&canonical);
+        if proof_len(rendered) >= MODEL_SOURCE_LIMIT - prior_size {
+            return Result.Err(ProofError.CheckedScalarModelExceedsExpansionLimit);
+        }
+        try proof_write::<comptime 1>(&mut (*model).definitions, [rendered]);
+    } else {
+        if vectors.len::<ProofBody>(&(*model).bodies) != 0 && !core.bytes.starts_with(core.text.bytes(definition), b"\n") {
+            try proof_write::<comptime 1>(&mut (*model).definitions, ["\n"]);
+        }
+        try proof_write::<comptime 1>(&mut (*model).definitions, [definition]);
     }
-    try proof_write::<comptime 1>(&mut (*model).definitions, [definition]);
     const symbol = try (*model).symbols.put(name);
     if site == PROOF_NONE {
         try proof_push::<ProofBody>(&mut (*model).bodies, ProofBody { function: function.row, symbol, body });

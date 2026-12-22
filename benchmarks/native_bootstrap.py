@@ -886,11 +886,19 @@ def surface_fixture(out, checkout, driver, seed, env):
         reference = proof_workspace / f"{name}-seed"
         invoke(out, f"proof-artifacts-{name}-seed", [seed, "verify", "export", source, *options, "-o", reference],
                cwd=proof_workspace, env=env)
-        for artifact in ("CheckedIR.lean", "Equivalence.lean", "EquivalenceProofs.lean", "Obligations.lean"):
+        artifacts = ("CheckedIR.lean", "Equivalence.lean", "EquivalenceProofs.lean", "Obligations.lean")
+        if name == "requires":
+            artifacts += ("Model.lean",)
+        for artifact in artifacts:
             require((candidate / artifact).read_bytes() == (reference / artifact).read_bytes(),
                     f"{name}: {artifact} differs from the seed")
         candidate_report = json.loads((candidate / "report.json").read_bytes())
         reference_report = json.loads((reference / "report.json").read_bytes())
+        require(candidate_report["dependencies"] == reference_report["dependencies"],
+                f"{name}: candidate and seed require the same byte-for-byte Lean semantic payload")
+        for field in ("sources", "translation_validation", "obligations_sha256"):
+            require(candidate_report["inputs"][field] == reference_report["inputs"][field],
+                    f"{name}: {field} differs from the seed")
         for report in (candidate_report, reference_report):
             del report["inputs"], report["manifest_sha256"]
         require(candidate_report == reference_report, f"{name}: verification export report fields differ")

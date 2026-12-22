@@ -70,22 +70,22 @@ fn write_proof_slots(s: Text, tree: &parser.Tree, state: &State, heap: &HeapAllo
             }
             declaration = next_child(s, tree, root, declaration);
         }
-        start = end;
-    }
-    // The reference program installs concrete implementation methods after the ordinary declarations and laws.
-    var implementation = first_child(s, tree, root);
-    while implementation != root {
-        if node_kind(s, tree, implementation) == parser.Kind.Implementation && !has_type_parameters(s, tree, implementation) {
-            try write_proof_specializations(tree, state, implementation, &mut seen, buffer);
-            var member = first_child(s, tree, implementation);
-            while member != implementation {
-                if node_kind(s, tree, member) == parser.Kind.Function && !has_type_parameters(s, tree, member) {
-                    try write_proof_slot(tree, member, "function", buffer);
+        // Concrete implementation methods follow the ordinary declarations and laws of their source.
+        var implementation = start;
+        while implementation != end {
+            if node_kind(s, tree, implementation) == parser.Kind.Implementation && !has_type_parameters(s, tree, implementation) {
+                try write_proof_specializations(tree, state, implementation, &mut seen, buffer);
+                var member = first_child(s, tree, implementation);
+                while member != implementation {
+                    if node_kind(s, tree, member) == parser.Kind.Function && !has_type_parameters(s, tree, member) {
+                        try write_proof_slot(tree, member, "function", buffer);
+                    }
+                    member = next_child(s, tree, implementation, member);
                 }
-                member = next_child(s, tree, implementation, member);
             }
+            implementation = next_child(s, tree, root, implementation);
         }
-        implementation = next_child(s, tree, root, implementation);
+        start = end;
     }
     return Result.Ok();
 }
