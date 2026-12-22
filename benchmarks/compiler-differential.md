@@ -707,6 +707,48 @@ locked package tests exercise the development driver's native source and
 directory paths. Each run retains input bytes, command arguments, output
 streams and executable digests.
 
+### Compile-time evaluation outside the locked compiler closure
+
+Run the qualification matrix with the same pinned seed, development driver, and
+hydrated package cache. Choose an output directory that does not exist yet.
+
+~~~sh
+mise run toolchain -- node benchmarks/comptime_qualification.mjs SEED DRIVER target/comptime-qualification SEED_SHA256 PACKAGE_CACHE
+~~~
+
+The matrix retains Zeo sources, input files, command arguments, exit statuses,
+output streams, and native executables. It compares folded scalar values and
+complete ordered diagnostics. Native runs cover both boolean specializations,
+selected branches, and wrapping arithmetic. Both compilers emit C for locked
+packages that use `eval(true)` in type and boolean value specializations.
+For these two cases the matrix compares the exit status of a loose-source
+seed build with that of a locked-package development build.
+Separate scalar and repeated-array
+budget probes check the step boundary, cumulative allocation charge, and the
+one-million-element repeat cap. Seed executables supply the reference values
+for evaluator cases that the development driver exposes through fold records.
+
+The matrix records these development driver differences explicitly.
+
+| Witness | Pinned Rust seed | Development driver |
+| --- | --- | --- |
+| Missing declared input, including a repeated name with a missing second file | Reports the name and host OS error | Reports that the declared input could not be read |
+| Missing source and missing declared input | Reports the missing input first | Reports the missing source first |
+| Loose source selected with `--platform wasm32-wasip3` | Requires a manifest target with a pinned WIT world | Allows loose target-property queries during checking |
+
+The following evaluator and lowering differences remain outside the matrix.
+
+| Witness | Pinned Rust seed | Development driver |
+| --- | --- | --- |
+| Boolean specialization parameter `B` used in `eval(B)` or `B && eval(true)` | Selects the branch using the supplied parameter | Rejects the condition with E0302 |
+| Scalar static initialized with `comptime if true { 1 } else { 2 }` at a three-step budget | Accepts the initializer | Exhausts the step budget while evaluating the conditional and its selected block |
+| Static array initializer selected by `comptime if` | Folds the selected branch into static data | Rejects the initializer during static folding |
+| `comptime.eval(intrinsic.num.wrapping_shl(1, 1) == 2)` as a condition | Rejects the condition as requiring a compile-time boolean | Folds the operation and selects the true branch |
+| Function returns a `comptime.eval` expression directly during checked C emission | Emits the folded return value | Reports unsupported checked lowering |
+
+The locked compiler build uses a hosted package target and its pinned
+dependencies. These witnesses use separate sources outside its closure.
+
 ## Compare native C emission
 
 Build the development driver through the

@@ -1,6 +1,7 @@
 use checker;
 use core;
 use core.decimal;
+use core.string_builder as builder;
 use std.file;
 
 struct CheckOptions {
@@ -15,6 +16,7 @@ fn check_options(
     args: &mut Buffer,
     mode: checker.Mode,
     inputs: &mut checker.ComptimeInputs,
+    details: &mut builder.StringBuilder,
 ) -> Result<CheckOptions, Text<'static>> {
     var options = CheckOptions { mode, target: checker.host_target(), limits: checker.default_limits() };
     var values = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
@@ -23,8 +25,8 @@ fn check_options(
     };
     defer core.mem.release(move values);
     var index: usize = 3;
-    var selected_target = false;
-    var fixed_width_target = false;
+    var platform = checker.host_target();
+    var selected_native = false;
     var pointer_bits: Option<u32> = Option.None();
     while index < argc {
         const flag = try argument(index, args).map_err(argument_message);
@@ -49,15 +51,14 @@ fn check_options(
         }
         const value = try argument(index, &mut values).map_err(argument_message);
         index = index + 1;
-        if equals(flag, "--native-target") || equals(flag, "--platform") {
-            if selected_target {
-                return Result.Err("select one target");
-            }
-            options.target = try parse_check_target(flag, value);
-            selected_target = true;
-            fixed_width_target = !equals(flag, "--platform") || !equals(value, "host");
+        if equals(flag, "--platform") {
+            platform = try parse_check_target(flag, value, &mut *details);
+        } else if equals(flag, "--native-target") {
+            if selected_native { return Result.Err("duplicate --native-target"); }
+            options.target = try parse_check_target(flag, value, &mut *details);
+            selected_native = true;
         } else if equals(flag, "--comptime-input") {
-            try read_comptime_input(heap, value, inputs);
+            try read_comptime_input(heap, value, inputs, &mut *details);
         } else if equals(flag, "--target-pointer-bits") {
             pointer_bits = Option.Some(try parse_pointer_width(value));
         } else if equals(flag, "--runtime-checks") {
@@ -79,17 +80,38 @@ fn check_options(
             return Result.Err("unknown check option");
         }
     }
+    const wasm = platform.architecture == checker.Architecture.Wasm;
+    if !selected_native {
+        options.target = platform;
+    } else if wasm {
+        return Result.Err("--native-target conflicts with the selected WASM platform");
+    }
+    const fixed_width_target = wasm || (selected_native && options.target.architecture != checker.Architecture.OtherNative);
     match pointer_bits {
         Option.Some(bits) => {
             if fixed_width_target && options.target.bits != bits {
-                return Result.Err("pointer width conflicts with the selected target");
+                return Result.Err(pointer_width_requirement(options.target));
             }
             options.target.bits = bits;
         },
-        Option.None => {
-        },
+        Option.None => {},
     }
     return Result.Ok(options);
+}
+
+fn pointer_width_requirement(target: checker.Target) -> Text<'static> {
+    return match target.architecture {
+        checker.Architecture.X64 => "x86_64 requires 64-bit pointers",
+        checker.Architecture.Arm64 => "aarch64 requires 64-bit pointers",
+        checker.Architecture.Wasm => if target.platform == checker.Platform.Wasi {
+            "wasm32-wasip3 requires 32-bit pointers"
+        } else if target.bits == 32 {
+            "wasm32-freestanding requires 32-bit pointers"
+        } else {
+            "wasm64-freestanding requires 64-bit pointers"
+        },
+        checker.Architecture.OtherNative => "pointer width conflicts with the selected target",
+    };
 }
 
 fn parse_eval_limit(value: Text) -> Result<u64, Text<'static>> {
@@ -111,11 +133,9 @@ fn parse_pointer_width(value: Text) -> Result<u32, Text<'static>> {
     };
 }
 
-fn parse_check_target(flag: Text, value: Text) -> Result<checker.Target, Text<'static>> {
+fn parse_check_target(flag: Text, value: Text, details: &mut builder.StringBuilder) -> Result<checker.Target, Text<'static>> {
     if equals(flag, "--platform") {
-        if equals(value, "host") {
-            return Result.Ok(checker.host_target());
-        }
+        if equals(value, "host") { return Result.Ok(checker.host_target()); }
         if equals(value, "wasm32-wasip3") {
             return Result.Ok(checker.Target {
                 platform: checker.Platform.Wasi,
@@ -128,6 +148,7 @@ fn parse_check_target(flag: Text, value: Text) -> Result<checker.Target, Text<'s
         } else if equals(value, "wasm64-freestanding") {
             64
         } else {
+            option_details(details, "unsupported platform '", value, "'; expected host, wasm32-wasip3, wasm32-freestanding, or wasm64-freestanding");
             return Result.Err("unknown check platform");
         };
         return Result.Ok(checker.Target {
@@ -147,6 +168,8 @@ fn parse_check_target(flag: Text, value: Text) -> Result<checker.Target, Text<'s
         checker.Architecture.X64
     } else if equals(arch, "aarch64") {
         checker.Architecture.Arm64
+    } else if valid_native_architecture(arch) {
+        checker.Architecture.OtherNative
     } else {
         return Result.Err("unsupported native architecture");
     };
@@ -159,7 +182,27 @@ fn parse_check_target(flag: Text, value: Text) -> Result<checker.Target, Text<'s
     } else {
         return Result.Err("--native-target expects ARCH-OS (linux, windows, or macos)");
     };
-    return Result.Ok(checker.Target { platform, architecture, bits: 64 });
+    const bits: u32 = if architecture == checker.Architecture.OtherNative { checker.host_target().bits } else { 64 };
+    return Result.Ok(checker.Target { platform, architecture, bits });
+}
+
+fn valid_native_architecture(arch: Text) -> bool {
+    const bytes = core.text.bytes(arch);
+    const size = core.mem.len(bytes);
+    if size == 0 || bytes[0] < b'a' || bytes[0] > b'z' { return false; }
+    var separator = false;
+    for i in 0..size {
+        const byte = bytes[i];
+        if byte == b'_' {
+            if separator { return false; }
+            separator = true;
+        } else if (byte >= b'a' && byte <= b'z') || (byte >= b'0' && byte <= b'9') {
+            separator = false;
+        } else {
+            return false;
+        }
+    }
+    return !separator;
 }
 
 fn argument_separator(value: Text, separator: u8) -> usize {
@@ -183,6 +226,7 @@ fn read_comptime_input(
     heap: &HeapAllocator,
     value: Text,
     inputs: &mut checker.ComptimeInputs,
+    details: &mut builder.StringBuilder,
 ) -> Result<void, Text<'static>> {
     const split = argument_separator(value, b'=');
     const bytes = core.text.bytes(value);
@@ -191,6 +235,9 @@ fn read_comptime_input(
         return Result.Err("--comptime-input expects NAME=FILE");
     }
     const name = option_fragment(bytes, 0, split);
+    if !checker.valid_comptime_input_name(name) {
+        return Result.Err("comptime input needs an identifier");
+    }
     const path = option_fragment(bytes, split + 1, length);
     var contents = match file.read_whole(path, heap, checker.COMPTIME_INPUT_MAX_BYTES) {
         Result.Ok(value) => move value,
@@ -208,9 +255,25 @@ fn read_comptime_input(
         Result.Ok => Result.Ok(),
         Result.Err(problem) => Result.Err(match problem {
             checker.InputError.Identifier => "comptime input needs an identifier",
-            checker.InputError.Duplicate => "duplicate comptime input",
+            checker.InputError.Duplicate => {
+                option_details(details, "duplicate comptime input '", name, "'");
+                "duplicate comptime input"
+            },
             checker.InputError.TooLarge => "comptime input exceeds 4096 bytes",
             checker.InputError.Storage => "could not allocate comptime input storage",
         }),
     };
+}
+
+fn option_details(details: &mut builder.StringBuilder, prefix: Text, value: Text, suffix: Text) -> void {
+    match append_option_details(details, prefix, value, suffix) {
+        Result.Err(_) => builder.clear(details),
+        Result.Ok => {},
+    }
+}
+
+fn append_option_details(details: &mut builder.StringBuilder, prefix: Text, value: Text, suffix: Text) -> Result<void, AllocError> {
+    try builder.append(details, prefix);
+    try builder.append(details, value);
+    return builder.append(details, suffix);
 }

@@ -1,14 +1,31 @@
 use core;
 use parser;
 
-// The exact decimal integers represented by the largest finite IEEE values.
-// f64 has 309 integral decimal digits. Beyond one more than that and the
-// source length, the exponent's sign decides the range without its exact value.
-const F64_EXPONENT_MARGIN: i64 = 310;
+// Beyond the source length plus the largest decimal exponent tested here,
+// the exponent sign decides the comparison without its exact value.
+const F64_EXPONENT_MARGIN: i64 = 325;
 
 const MAX_F32: Text = "340282346638528859811704183484516925440";
 
 const MAX_F64: Text = "179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368";
+
+// Half of the least positive subnormal is 2^-150 for f32 and 2^-1075 for f64.
+// At the halfway point, nearest-even rounding produces zero.
+const HALF_MIN_SUBNORMAL_F32: Text = "700649232162408535461864791644958065640130970938257885878534141944895541342930300743319094181060791015625";
+const HALF_MIN_SUBNORMAL_F64: Text = "24703282292062327208828439643411068618252990130716238221279284125033775363510437593264991818081799618989828234772285886546332835517796989819938739800539093906315035659515570226392290858392449105184435931802849936536152500319370457678249219365623669863658480757001585769269903706311928279558551332927834338409351978015531246597263579574622766465272827220056374006485499977096599470454020828166226237857393450736339007967761930577506740176324673600968951340535537458516661134223766678604162159680461914467291840300530057530849048765391711386591646239524912623653881879636239373280423891018672348497668235089863388587925628302755995657524455507255189313690836254779186948667994968324049705821028513185451396213837722826145437693412532098591327667236328125";
+
+fn positive_float_zero(text: Text, ty: Shape) -> bool {
+    if core.text.bytes(text)[0] == b'-' { return false; }
+    const rounded = if ty == Shape.Float(32) {
+        decimal_at_most(text, HALF_MIN_SUBNORMAL_F32, -150)
+    } else {
+        decimal_at_most(text, HALF_MIN_SUBNORMAL_F64, -1075)
+    };
+    return match rounded {
+        Result.Ok(zero) => zero,
+        Result.Err(_) => false,
+    };
+}
 
 fn is_float(state: &State, ty: usize) -> bool {
     return match state.shape(ty) {
@@ -65,11 +82,15 @@ fn decimal_digit(byte: u8) -> bool {
 }
 
 fn finite_decimal(text: Text, maximum: Text) -> Result<bool, ProblemKind> {
+    return decimal_at_most(text, maximum, 0);
+}
+
+fn decimal_at_most(text: Text, coefficient: Text, power: i64) -> Result<bool, ProblemKind> {
     const bytes = core.text.bytes(text);
     const size = length(text);
     var index: usize = 0;
-    const largest = core.text.bytes(maximum);
-    const limit = length(maximum);
+    const largest = core.text.bytes(coefficient);
+    const limit = length(coefficient);
     var integral: i64 = 0;
     var leading: i64 = 0;
     var digits: usize = 0;
@@ -139,7 +160,7 @@ fn finite_decimal(text: Text, maximum: Text) -> Result<bool, ProblemKind> {
         return Result.Ok(true);
     }
     const adjusted = integral - leading + exponent;
-    const limit_digits = core.num.assert_exact(i64, limit);
+    const limit_digits = core.num.assert_exact(i64, limit) + power;
     return Result.Ok(adjusted < limit_digits || (adjusted == limit_digits && ordering <= 0));
 }
 

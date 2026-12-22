@@ -1,3 +1,4 @@
+use core;
 use core.vector as vectors;
 use lexer;
 use parser;
@@ -5,6 +6,8 @@ use parser;
 struct StaticFold {
     scalar: Option<FoldValue>,
     initializer: Option<usize>,
+    bytes: u64,
+    all_zero: bool,
 }
 
 fn checked_static_type(state: &State, ty: usize) -> bool {
@@ -54,6 +57,10 @@ fn publish_static_fold(
     lower: bool,
     state: &mut State,
 ) -> Result<void, Problem> {
+    (*state).comptime_memory = core.num.saturating_add((*state).comptime_memory, fold.bytes);
+    if (*state).comptime_memory > (*state).limits.memory {
+        return Result.Err(at_node(s, tree, name_node(s, tree, job.node), ProblemKind.StaticStorageLimit));
+    }
     match fold.scalar {
         Option.Some(value) => { try publish_fold(state, job.node, value); },
         Option.None => {
@@ -100,14 +107,35 @@ fn fold_static(
     state: &mut State,
 ) -> Result<StaticFold, Problem> {
     const value = ungroup(s, tree, node);
+    try comptime_tick(s, tree, value, state);
+    if is_float(&*state, ty) {
+        // Checked float constants already hold a literal and take only the static tick.
+        const scalar = try fold_inner(s, tree, value, ty, FoldMode.Scalar, state);
+        if scalar.ty != ty {
+            return Result.Err(at_node(s, tree, value, ProblemKind.ConstantMismatch));
+        }
+        const all_zero = match scalar.data {
+            FoldData.Literal(literal) => positive_float_zero(node_text(s, tree, literal), (*state).shape(ty)),
+            _ => false,
+        };
+        return Result.Ok(StaticFold { scalar: Option.Some(scalar), initializer: Option.None(), bytes: STATIC_NODE_BYTES, all_zero });
+    }
     match (*state).shape(ty) {
         Shape.Array(element, size) => {
-            try comptime_tick(s, tree, value, state);
             const first = first_child(s, tree, value);
             const kind = node_kind(s, tree, value);
             var initializer: Option<usize> = Option.None();
+            var children_bytes: u64 = 0;
+            var all_zero = true;
             if kind == parser.Kind.Repeat {
+                if size > STATIC_REPEAT_LIMIT {
+                    return Result.Err(at_anchor(s, tree, value, ProblemKind.StaticRepeatLimit));
+                }
                 const item = try fold_static(s, tree, first, element, lower, state);
+                all_zero = size == 0 || item.all_zero;
+                if !all_zero {
+                    children_bytes = core.num.saturating_mul(item.bytes, core.num.assert_exact(u64, size));
+                }
                 match item.initializer {
                     Option.Some(index) => {
                         initializer = Option.Some(try checked_add(
@@ -126,6 +154,8 @@ fn fold_static(
                 var items = checked_empty();
                 while child != value {
                     const item = try fold_static(s, tree, child, element, lower, state);
+                    all_zero = all_zero && item.all_zero;
+                    children_bytes = core.num.saturating_add(children_bytes, item.bytes);
                     match item.initializer {
                         Option.Some(index) => { items = checked_append(state, items, index); },
                         Option.None => {
@@ -139,11 +169,15 @@ fn fold_static(
             } else {
                 return Result.Err(at_anchor(s, tree, value, ProblemKind.Unsupported));
             }
-            return Result.Ok(StaticFold { scalar: Option.None(), initializer });
+            return Result.Ok(StaticFold {
+                scalar: Option.None(),
+                initializer,
+                bytes: core.num.saturating_add(STATIC_NODE_BYTES, children_bytes),
+                all_zero,
+            });
         },
         Shape.Nominal(owner, arguments) => {
-            try fold_static_record(s, tree, value, owner, arguments, state);
-            return Result.Ok(StaticFold { scalar: Option.None(), initializer: Option.None() });
+            return fold_static_record(s, tree, value, owner, arguments, state);
         },
         _ => {
         },
@@ -159,7 +193,12 @@ fn fold_static(
     } else {
         Option.None()
     };
-    return Result.Ok(StaticFold { scalar: Option.Some(scalar), initializer });
+    const all_zero = match scalar.data {
+        FoldData.Integer(integer) => integer.magnitude == 0,
+        FoldData.Boolean(boolean) => !boolean,
+        _ => false,
+    };
+    return Result.Ok(StaticFold { scalar: Option.Some(scalar), initializer, bytes: STATIC_NODE_BYTES, all_zero });
 }
 
 fn fold_static_record(
@@ -169,7 +208,7 @@ fn fold_static_record(
     owner: usize,
     arguments: usize,
     state: &mut State,
-) -> Result<void, Problem> {
+) -> Result<StaticFold, Problem> {
     if node_kind(s, tree, node) != parser.Kind.Call || node_kind(s, tree, owner) != parser.Kind.Struct {
         return Result.Err(at_anchor(s, tree, node, ProblemKind.Unsupported));
     }
@@ -185,18 +224,21 @@ fn fold_static_record(
     if node_kind(s, tree, head) != parser.Kind.Name || !same(name, node_text(s, tree, head)) || named_child(s, tree, root, parser.Kind.Function, name) != root {
         return Result.Err(at_anchor(s, tree, node, ProblemKind.Unsupported));
     }
-    try comptime_tick(s, tree, node, state);
+    var bytes = STATIC_NODE_BYTES;
+    var all_zero = true;
     const fields = child_kind(s, tree, owner, parser.Kind.Fields);
     var field = first_child(s, tree, fields);
     var argument = next_child(s, tree, node, written);
     while argument != node && field != fields {
         const element = try field_type(s, tree, owner, arguments, field, state);
-        try fold_static(s, tree, argument, element, false, state);
+        const item = try fold_static(s, tree, argument, element, false, state);
+        bytes = core.num.saturating_add(bytes, item.bytes);
+        all_zero = all_zero && item.all_zero;
         field = next_child(s, tree, fields, field);
         argument = next_child(s, tree, node, argument);
     }
     if argument != node || field != fields {
         return Result.Err(at_anchor(s, tree, node, ProblemKind.Unsupported));
     }
-    return Result.Ok();
+    return Result.Ok(StaticFold { scalar: Option.None(), initializer: Option.None(), bytes, all_zero });
 }

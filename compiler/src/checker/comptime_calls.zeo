@@ -21,6 +21,18 @@ fn comptime_operation<'a>(s: Text<'a>, tree: &parser.Tree, head: usize) -> Optio
     const prefix = fragment(path, 0, split);
     const operation = fragment(path, split + 1, length(path));
     const builtin = core.bytes.starts_with(core.text.bytes(operation), b"comptime.") || core.bytes.starts_with(core.text.bytes(operation), b"num.");
+    const family = comptime_import(s, tree, head, prefix);
+    if builtin && intrinsic_family(family) {
+        return Option.Some(operation);
+    }
+    return if same(family, "comptime") { Option.Some(path) } else { Option.None() };
+}
+
+fn intrinsic_family(family: Text) -> bool {
+    return same(family, "intrinsic") || same(family, "core") || same(family, "std");
+}
+
+fn comptime_import<'a>(s: Text<'a>, tree: &parser.Tree, head: usize, prefix: Text) -> Text<'a> {
     const root = tree.len() - 1;
     var node = first_child(s, tree, root);
     while node != root {
@@ -34,16 +46,27 @@ fn comptime_operation<'a>(s: Text<'a>, tree: &parser.Tree, head: usize) -> Optio
                 node_text(s, tree, alias)
             };
             if same(prefix, name) {
-                if builtin && (same(family, "intrinsic") || same(family, "core") || same(family, "std")) {
-                    return Option.Some(operation);
-                }
-                if same(family, "comptime") {
-                    return Option.Some(path);
-                }
-                return Option.None();
+                return family;
             }
         }
         node = next_child(s, tree, root, node);
+    }
+    return "";
+}
+
+fn input_path(s: Text, tree: &parser.Tree, head: usize) -> Option<lexer.Span> {
+    var member = head;
+    while node_kind(s, tree, member) == parser.Kind.Member {
+        const receiver = first_child(s, tree, member);
+        if node_kind(s, tree, receiver) != parser.Kind.Member { break; }
+        const family = first_child(s, tree, receiver);
+        if same(node_text(s, tree, receiver - 1), "input") && node_kind(s, tree, family) == parser.Kind.Member && same(node_text(s, tree, family - 1), "comptime") {
+            const base = first_child(s, tree, family);
+            if node_kind(s, tree, base) == parser.Kind.Name && intrinsic_family(comptime_import(s, tree, head, node_text(s, tree, base))) {
+                return Option.Some(lexer.Span { start: tree.node(member - 1).span.start, end: tree.node(head).span.end });
+            }
+        }
+        member = receiver;
     }
     return Option.None();
 }
@@ -57,6 +80,16 @@ fn fold_call(
     state: &mut State,
 ) -> Result<FoldValue, Problem> {
     const head = first_child(s, tree, node);
+    match input_path(s, tree, head) {
+        Option.Some(name) => {
+            const value = try fold_input(s, tree, node, name, expected, mode, state);
+            if (*state).record_evidence && (*state).record_flow {
+                try state.row(RowKind.Call, node, head, value.ty);
+            }
+            return Result.Ok(value);
+        },
+        Option.None => {},
+    }
     const op = match comptime_operation(s, tree, head) {
         Option.Some(value) => value,
         Option.None => {
@@ -102,14 +135,20 @@ fn fold_call(
     } else if same(op, "comptime.is_aarch64") {
         boolean_fold(arch == Architecture.Arm64)
     } else if same(op, "comptime.has_atomics") {
-        boolean_fold(!wasm)
+        boolean_fold(arch == Architecture.X64 || arch == Architecture.Arm64)
     } else if same(op, "comptime.single_threaded") {
         boolean_fold(platform == Platform.Freestanding)
-    } else if core.bytes.starts_with(core.text.bytes(op), b"comptime.input.") {
-        const name = fragment(op, length("comptime.input."), length(op));
-        try fold_input(s, tree, node, head, name, expected, mode, state)
     } else {
         if mode == FoldMode.Scalar {
+            if same(op, "comptime.eval") {
+                if (*state).condition_phase == ComptimeConditionPhase.Probe {
+                    return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEvalNeedsCheck));
+                }
+                if arg == node || next_child(s, tree, node, arg) != node {
+                    return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEvalArity));
+                }
+                return fold_expression(s, tree, arg, expected, mode, state);
+            }
             match numeric_operation(op) {
                 Option.Some(operation) => return fold_numeric_operation(s, tree, node, expected, operation, state),
                 Option.None => {
@@ -119,13 +158,6 @@ fn fold_call(
         if (*state).executing && mode == FoldMode.Scalar {
             if same(op, "num.truncate") || same(op, "num.assert_exact") {
                 return fold_integer_conversion(s, tree, node, same(op, "num.truncate"), state);
-            }
-            if same(op, "comptime.eval") {
-                match folded(&(*state).folds, node) {
-                    Option.Some(value) => return Result.Ok(value),
-                    Option.None => {
-                    },
-                };
             }
             return execute_call(s, tree, node, head, expected, state);
         }
@@ -144,8 +176,7 @@ fn fold_input(
     s: Text,
     tree: &parser.Tree,
     node: usize,
-    head: usize,
-    name: Text,
+    name: lexer.Span,
     expected: usize,
     mode: FoldMode,
     state: &mut State,
@@ -155,16 +186,21 @@ fn fold_input(
     } else {
         try default_integer(state)
     };
-    const raw = match (*state).inputs.get(name) {
+    const path = fragment(s, name.start, name.end);
+    const raw = match (*state).inputs.get(path) {
         Option.Some(value) => value,
         Option.None => {
-            var issue = at_anchor(s, tree, head, ProblemKind.ComptimeInput);
-            const end = tree.node(head).span.end;
-            issue.subject = lexer.Span { start: end - length(name), end };
+            var issue = at_anchor(s, tree, node, ProblemKind.ComptimeInput);
+            issue.subject = name;
             issue.span = tree.node(node).call_open();
             return Result.Err(issue);
         },
     };
+    if next_child(s, tree, node, first_child(s, tree, node)) != node {
+        var issue = at_anchor(s, tree, node, ProblemKind.ComptimePropertyArity);
+        issue.span = tree.node(node).call_open();
+        return Result.Err(issue);
+    }
     const text = trim_input(raw);
     if same(text, "true") || same(text, "false") {
         return Result.Ok(boolean_fold(same(text, "true")));
@@ -178,16 +214,23 @@ fn fold_input(
     const value = match integer_magnitude(digits, ~0) {
         Result.Ok(magnitude) => folded_integer(magnitude, negative),
         Result.Err(kind) => {
-            var issue = fold_width(s, tree, head, ty, kind, mode);
-            if kind == ProblemKind.MalformedInteger {
+            var issue = fold_width(s, tree, node, ty, kind, mode);
+            issue.span = tree.node(node).call_open();
+            if kind == ProblemKind.MalformedInteger && mode == FoldMode.Scalar && (*state).folding_condition {
+                issue.kind = ProblemKind.ComptimeConditionInputInteger;
+                return Result.Err(issue);
+            }
+            if kind == ProblemKind.MalformedInteger && mode == FoldMode.Scalar {
+                issue.span = lexer.Span { start: issue.span.start, end: tree.node(node).span.end };
+            }
+            if kind == ProblemKind.MalformedInteger && mode != FoldMode.Scalar {
                 issue.kind = ProblemKind.ComptimeInputInteger;
             }
-            issue.span = tree.node(node).call_open();
             return Result.Err(issue);
         },
     };
     if !integer_fits(&*state, ty, value) {
-        var issue = fold_width(s, tree, head, ty, ProblemKind.Width, mode);
+        var issue = fold_width(s, tree, node, ty, ProblemKind.Width, mode);
         issue.span = tree.node(node).call_open();
         return Result.Err(issue);
     }
@@ -235,7 +278,8 @@ fn comptime_tick(
     if steps > limits.steps {
         return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeSteps));
     }
-    if steps > limits.memory / COMPTIME_STEP_BYTES {
+    (*state).comptime_memory = core.num.saturating_add((*state).comptime_memory, COMPTIME_STEP_BYTES);
+    if (*state).comptime_memory > limits.memory {
         return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeMemory));
     }
     const start = (*state).started;
@@ -257,7 +301,10 @@ fn comptime_call_type(
 ) -> Result<usize, Problem> {
     const op = match comptime_operation(s, tree, head) {
         Option.Some(value) => value,
-        Option.None => return Result.Ok(END),
+        Option.None => match input_path(s, tree, head) {
+            Option.Some(_) => "comptime.input",
+            Option.None => return Result.Ok(END),
+        },
     };
     match numeric_operation(op) {
         Option.Some(operation) => {
@@ -298,14 +345,20 @@ fn comptime_call_type(
         if first == node || next_child(s, tree, node, first) != node {
             return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEvalArity));
         }
+        // An enclosing eval interprets nested eval expressions itself.
+        const jobs = vectors.len::<Row>(&(*state).evaluation_jobs);
         const ty = try expression(s, tree, cx, first, expected, state);
+        restore::<Row>(&mut (*state).evaluation_jobs, jobs);
         if !is_integer(&*state, ty) && ty != BOOL {
             return Result.Err(at_anchor(s, tree, node, ProblemKind.Unsupported));
         }
-        if vectors.len::<Substitution>(&(*state).substitutions) != 0 {
-            return Result.Err(at_anchor(s, tree, node, ProblemKind.Unsupported));
+        // Conditional selection folds the typed expression in its specialized scope.
+        if (*state).condition_phase != ComptimeConditionPhase.Validate {
+            if vectors.len::<Substitution>(&(*state).substitutions) != 0 {
+                return Result.Err(at_anchor(s, tree, node, ProblemKind.Unsupported));
+            }
+            try queue_eval(node, ty, state);
         }
-        try queue_eval(node, ty, state);
         return Result.Ok(ty);
     }
     if core.bytes.starts_with(core.text.bytes(op), b"comptime.") {

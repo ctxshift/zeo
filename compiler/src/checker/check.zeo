@@ -1338,6 +1338,7 @@ fn global(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Result
     if node - 1 == annotated || node - 1 == name_node(s, tree, node) {
         return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
     }
+    const jobs = vectors.len::<Row>(&(*state).evaluation_jobs);
     const ty = match expression(s, tree, cx, node - 1, expected, state) {
         Result.Ok(value) => value,
         Result.Err(problem) => {
@@ -1357,6 +1358,8 @@ fn global(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Result
             return Result.Err(issue);
         },
     };
+    // The static job interprets the initializer, including any nested eval.
+    restore::<Row>(&mut (*state).evaluation_jobs, jobs);
     if !static_fold_supported(&*state, ty) {
         return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
     }
@@ -2603,13 +2606,21 @@ fn describe(
             try add(message, "comptime integer overflow for ");
             render_type(s, tree, state, issue.expected, TypeText.Diagnostic, message)
         },
-        ProblemKind.ComptimeInput => quoted(
-            s,
-            issue.subject,
-            "undeclared comptime input '",
-            "'; declare it with --comptime-input NAME=FILE",
-            message,
-        ),
+        ProblemKind.ComptimeInput => {
+            try add(message, "undeclared comptime input '");
+            const path = fragment(s, issue.subject.start, issue.subject.end);
+            var scanner = lexer.Scanner.new(path);
+            while true {
+                match scanner.next() {
+                    lexer.Item.Token(token) => {
+                        if token.kind == lexer.Kind.Eof { break; }
+                        try add(message, fragment(path, token.span.start, token.span.end));
+                    },
+                    lexer.Item.Error(_) => break,
+                }
+            }
+            add(message, "'; declare it with --comptime-input NAME=FILE")
+        },
         _ => if issue.constant_references != 0 || issue.static_initializer {
             add(message, issue.kind.message())
         } else {

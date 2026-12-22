@@ -947,6 +947,48 @@ fn statement(
     };
 }
 
+fn abstract_value_condition(s: Text, tree: &parser.Tree, cx: Context, node: usize, state: &State) -> bool {
+    const value = ungroup(s, tree, node);
+    if node_kind(s, tree, value) != parser.Kind.Name { return false; }
+    const parameter = value_parameter(s, tree, cx.owner, node_text(s, tree, value));
+    if parameter == child_kind(s, tree, cx.owner, parser.Kind.Generics) { return false; }
+    return match value_argument(state, parameter) {
+        Option.None => true,
+        Option.Some(_) => false,
+    };
+}
+
+fn checked_comptime_branch(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    // A short-circuited condition can select its branch without reaching eval.
+    const previous = (*state).condition_phase;
+    (*state).condition_phase = ComptimeConditionPhase.Probe;
+    const selected = comptime_branch(s, tree, node, state);
+    (*state).condition_phase = previous;
+    match selected {
+        Result.Err(issue) if issue.kind == ProblemKind.ComptimeEvalNeedsCheck => {},
+        _ => return selected,
+    }
+    const rows = vectors.len::<Row>(&(*state).rows);
+    const facts = vectors.len::<Row>(&(*state).flow_facts);
+    const jobs = vectors.len::<Row>(&(*state).evaluation_jobs);
+    defer restore::<Row>(&mut (*state).rows, rows);
+    defer restore::<Row>(&mut (*state).flow_facts, facts);
+    defer restore::<Row>(&mut (*state).evaluation_jobs, jobs);
+    const condition = first_child(s, tree, node);
+    // Type-check both operands once an eval is needed to select the branch.
+    (*state).condition_phase = ComptimeConditionPhase.Validate;
+    const checked = expression(s, tree, cx, condition, BOOL, state);
+    (*state).condition_phase = previous;
+    try checked;
+    return comptime_branch(s, tree, node, state);
+}
+
 fn conditional(
     s: Text,
     tree: &parser.Tree,
@@ -956,9 +998,10 @@ fn conditional(
     mode: InferenceMode,
     state: &mut State,
 ) -> Result<usize, Problem> {
-    if tree.node(node).compile_time {
-        const condition = first_child(s, tree, node);
-        const selected = match comptime_branch(s, tree, node, state) {
+    const condition = first_child(s, tree, node);
+    const abstract = tree.node(node).compile_time && abstract_value_condition(s, tree, cx, condition, &*state);
+    if tree.node(node).compile_time && !abstract {
+        const selected = match checked_comptime_branch(s, tree, cx, node, state) {
             Result.Ok(value) => value,
             Result.Err(issue) => {
                 if issue.kind == ProblemKind.ComptimeCondition {
@@ -985,7 +1028,9 @@ fn conditional(
         }
         return infer_with(s, tree, cx, selected, expected, mode, state);
     }
-    const condition = first_child(s, tree, node);
+    if abstract && (*state).record_flow {
+        try flow_fact(state, node, END, END);
+    }
     const yes = next_child(s, tree, node, condition);
     const no = next_child(s, tree, node, yes);
     try expression(s, tree, cx, condition, BOOL, state);

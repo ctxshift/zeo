@@ -301,17 +301,21 @@ fn c_numeric(
             return Result.Ok(CExpression.Value(result));
         },
         RuntimeNumeric.Arithmetic(arithmetic) => {
-            const right = match try c_operand(w, input, tree, state, c_next(input, tree, state, first)) {
+            const second = c_next(input, tree, state, first);
+            const right = match try c_operand(w, input, tree, state, second) {
                 Option.Some(temporary) => temporary,
                 Option.None => return Result.Ok(CExpression.Diverges),
             };
             const integer = try c_integer(input, tree, state, ty);
-            const operation: usize = match arithmetic.operation {
-                IntegerOp.Add => 0,
-                IntegerOp.Subtract => 1,
-                IntegerOp.Multiply => 2,
+            const rhs = try c_integer(input, tree, state, (try c_node(input, tree, state, second)).ty);
+            const operation = c_opcode(match arithmetic.operation {
+                IntegerOp.Add => CheckedOperator.Add,
+                IntegerOp.Subtract => CheckedOperator.Subtract,
+                IntegerOp.Multiply => CheckedOperator.Multiply,
+                IntegerOp.Divide => CheckedOperator.Divide,
+                IntegerOp.LeftShift => CheckedOperator.ShiftLeft,
                 _ => return Result.Err(checked_invariant()),
-            };
+            });
             const mode: usize = match arithmetic.mode {
                 OverflowMode.Checked => 0,
                 OverflowMode.Wrap => 1,
@@ -320,20 +324,26 @@ fn c_numeric(
             const number = w.fresh();
             if integer.width > 64 {
                 try w.ids(
-                    "zeo_wide_number zc@ = zeo_wide_number_mode(@, zv@, zv@",
+                    "zeo_wide_number zc@ = zeo_wide_number_mode(@, zv@, ",
                     number,
                     operation,
                     left,
-                    right,
+                    0,
                 );
+                try c_wide_value(w, right, rhs);
             } else {
                 try w.ids(
-                    "zeo_number zc@ = zeo_number_mode(@, (uint64_t)zv@, (uint64_t)zv@",
+                    "zeo_number zc@ = zeo_number_mode(@, (uint64_t)zv@, ",
                     number,
                     operation,
                     left,
-                    right,
+                    0,
                 );
+                if rhs.width > 64 {
+                    try w.ids("zeo_wide_count(zv@)", right, 0, 0, 0);
+                } else {
+                    try w.ids("(uint64_t)zv@", right, 0, 0, 0);
+                }
             }
             try w.ids(", @, @, @);\n", integer.width, integer.signed, mode, 0);
             if mode == 0 {
@@ -348,6 +358,11 @@ fn c_numeric(
                 try c_decode(w, integer, ".bits", number);
                 try w.put("; }\n");
                 return Result.Ok(CExpression.Value(result));
+            }
+            if arithmetic.operation == IntegerOp.Divide || arithmetic.operation == IntegerOp.LeftShift {
+                try w.ids("zdev_number_check(zc@.error, ", number, 0, 0, 0);
+                try c_site(w, input, tree, state, node);
+                try w.put(");\n");
             }
             const result = try c_temp(w, input, tree, state, node.ty);
             try w.put(" = ");

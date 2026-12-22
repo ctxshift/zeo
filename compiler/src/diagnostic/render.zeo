@@ -141,8 +141,17 @@ fn write_error(writer: &mut json.Writer, error: Error, message: Text) -> Result<
         Origin.None => { try writer.write_null(); },
         Origin.Path(_) => { try writer.write_null(); },
     }
+    try empty_array_field(writer, "related");
+    try empty_array_field(writer, "notes");
+    try empty_array_field(writer, "suggestions");
     try writer.end();
     try writer.end();
+    return writer.end();
+}
+
+fn empty_array_field(writer: &mut json.Writer, key: Text) -> Result<void, json.Error> {
+    try writer.write_key(key);
+    try writer.begin_array();
     return writer.end();
 }
 

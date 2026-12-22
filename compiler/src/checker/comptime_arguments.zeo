@@ -110,7 +110,7 @@ fn array_length(
     const name = node_text(s, tree, node);
     const word = try state.intern(Shape.Word(false));
     if node_kind(s, tree, node) == parser.Kind.Literal {
-        const value = try fold_literal(s, tree, node, word, FoldMode.Constant, state);
+        const value = try fold_literal(s, tree, node, word, FoldMode.Scalar, state);
         return length_from_fold(s, tree, node, value, &*state, word);
     }
     const parameter = value_parameter(s, tree, owner, name);

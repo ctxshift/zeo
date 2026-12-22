@@ -157,6 +157,9 @@ fn call(
         if arguments != END {
             return Result.Err(at_node(s, tree, head, ProblemKind.GenericCall));
         }
+        if tree.file_count() == 0 && intrinsic_imports_only(s, tree, root) {
+            return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
+        }
     }
     if kind == parser.Kind.Member {
         const raw = try raw_call(s, tree, cx, node, head, arguments, state);
@@ -478,6 +481,21 @@ fn rewrite_type_argument_bounds(
     return Result.Ok();
 }
 
+fn intrinsic_imports_only(s: Text, tree: &parser.Tree, root: usize) -> bool {
+    var item = first_child(s, tree, root);
+    while item != root {
+        const kind = node_kind(s, tree, item);
+        if kind == parser.Kind.CImport || kind == parser.Kind.CppImport {
+            return false;
+        }
+        if kind == parser.Kind.Import && !same(node_text(s, tree, first_child(s, tree, item)), "intrinsic") {
+            return false;
+        }
+        item = next_child(s, tree, root, item);
+    }
+    return true;
+}
+
 fn numeric_conversion(
     s: Text,
     tree: &parser.Tree,
@@ -487,14 +505,14 @@ fn numeric_conversion(
     arguments: usize,
     state: &mut State,
 ) -> Result<usize, Problem> {
-    const path = node_text(s, tree, head);
-    const truncate = same(path, "core.num.truncate") || same(path, "std.num.truncate");
-    const checked = tree.file_count() != 0 && (same(path, "core.num.exact") || same(path, "std.num.exact"));
-    if !truncate && !checked && !same(path, "core.num.assert_exact") && !same(path, "std.num.assert_exact") {
+    const operation = match comptime_operation(s, tree, head) {
+        Option.Some(value) => value,
+        Option.None => "",
+    };
+    const truncate = same(operation, "num.truncate");
+    const checked = tree.file_count() != 0 && same(operation, "num.exact");
+    if !truncate && !checked && !same(operation, "num.assert_exact") {
         return Result.Ok(END);
-    }
-    if !has_import(s, tree, head, fragment(path, 0, path_dot(path))) {
-        return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
     }
     if arguments != END {
         return Result.Err(at_node(s, tree, head, ProblemKind.Call));

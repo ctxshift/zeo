@@ -24,6 +24,10 @@ fn numeric_operation(path: Text) -> Option<NumericOperation> {
         IntegerOp.Subtract
     } else if same(name, "mul") {
         IntegerOp.Multiply
+    } else if mode == OverflowMode.Wrap && same(name, "div") {
+        IntegerOp.Divide
+    } else if mode == OverflowMode.Wrap && same(name, "shl") {
+        IntegerOp.LeftShift
     } else {
         return Option.None();
     };
@@ -48,7 +52,7 @@ fn numeric_hint(
     if left != END {
         return left;
     }
-    const right = binary_hint(s, tree, second, state);
+    const right = if op.operation == IntegerOp.LeftShift { END } else { binary_hint(s, tree, second, state) };
     if right != END {
         return right;
     }
@@ -81,7 +85,14 @@ fn check_numeric_operation(
     if !is_integer(&*state, ty) {
         return Result.Err(at_anchor(s, tree, first, ProblemKind.ComptimeIntegerOperand));
     }
-    try expression(s, tree, cx, second, ty, state);
+    if op.operation == IntegerOp.LeftShift {
+        const right = try infer(s, tree, cx, second, END, state);
+        if !is_integer(&*state, right) {
+            return Result.Err(at_anchor(s, tree, second, ProblemKind.ComptimeIntegerOperand));
+        }
+    } else {
+        try expression(s, tree, cx, second, ty, state);
+    }
     return if op.mode == OverflowMode.Checked {
         state.intern(Shape.Optional(ty))
     } else {
@@ -111,7 +122,7 @@ fn fold_numeric_operation(
         FoldMode.Scalar,
         state,
     );
-    const right = try fold_expression(s, tree, second, left.ty, FoldMode.Scalar, state);
+    const right = try fold_expression(s, tree, second, if op.operation == IntegerOp.LeftShift { END } else { left.ty }, FoldMode.Scalar, state);
     const a = match left.data {
         FoldData.Integer(value) => value,
         _ => return Result.Err(at_anchor(s, tree, first, ProblemKind.ComptimeIntegerOperand)),
@@ -129,6 +140,20 @@ fn fold_numeric_operation(
             IntegerOp.Add => core.num.wrapping_add(integer_bits(a), integer_bits(b)),
             IntegerOp.Subtract => core.num.wrapping_sub(integer_bits(a), integer_bits(b)),
             IntegerOp.Multiply => core.num.wrapping_mul(integer_bits(a), integer_bits(b)),
+            IntegerOp.Divide => {
+                if b.magnitude == 0 {
+                    return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeDivideByZero));
+                }
+                integer_bits(folded_integer(a.magnitude / b.magnitude, a.negative != b.negative))
+            },
+            IntegerOp.LeftShift => {
+                if b.negative || b.magnitude >= core.num.assert_exact(u128, folded_bits(&*state, ty)) {
+                    return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeShift));
+                }
+                // Discard the outgoing bits before the bootstrap compiler's checked shift.
+                const count = core.num.assert_exact(u32, b.magnitude);
+                (integer_bits(a) & bit_mask(128 - count)) << count
+            },
             _ => return Result.Err(at_anchor(s, tree, node, ProblemKind.Unsupported)),
         };
         return Result.Ok(integer_fold(ty, from_bits(&*state, ty, raw)));

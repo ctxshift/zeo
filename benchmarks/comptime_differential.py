@@ -20,6 +20,7 @@ class Proof:
         self.out.mkdir(parents=True)
         self.seed = args.seed.resolve(strict=True)
         self.compiler = args.compiler.resolve(strict=True)
+        self.package_cache = (args.package_cache or self.compiler / ".zeo-packages").resolve(strict=True)
         self.driver = self.out / args.driver.name
         require(fingerprint(self.seed) == args.seed_sha256.lower(), "seed digest differs")
         shutil.copy2(args.driver, self.driver)
@@ -364,7 +365,7 @@ def bootstrap_paths(proof):
         shutil.copyfile(proof.compiler / name, package / name)
     shutil.copytree(proof.compiler / "src" / "native", package / "src" / "native")
     base = ("locked/package.toml", "--target", "zeo-dev", "--locked", "--package-cache",
-            proof.compiler / ".zeo-packages", "--diagnostic-format=json")
+            proof.package_cache, "--diagnostic-format=json")
     proof.source = module / "main.zeo"
     rel = proof.source.relative_to(proof.out)
     digest = (proof.compiler / "src/resolver/digest.zeo").read_text(encoding="utf-8")
@@ -437,6 +438,7 @@ def main():
     for flag in ("seed", "driver", "compiler", "out"):
         parser.add_argument("--" + flag, required=True, type=Path)
     parser.add_argument("--seed-sha256", required=True)
+    parser.add_argument("--package-cache", type=Path)
     proof = Proof(parser.parse_args())
     arithmetic(proof)
     reviewed_arithmetic(proof)

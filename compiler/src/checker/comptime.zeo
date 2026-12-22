@@ -51,7 +51,7 @@ fn comptime_branch(
 ) -> Result<usize, Problem> {
     const condition = first_child(s, tree, node);
     const yes = next_child(s, tree, node, condition);
-    const value = match fold_expression(s, tree, condition, BOOL, FoldMode.Scalar, state) {
+    const value = match fold_condition(s, tree, condition, FoldMode.Scalar, state) {
         Result.Ok(value) => value,
         Result.Err(issue) => {
             if issue.kind != ProblemKind.NotConstant && issue.kind != ProblemKind.ConstantMismatch {
@@ -68,6 +68,19 @@ fn comptime_branch(
         }),
         _ => Result.Err(at_anchor(s, tree, condition, ProblemKind.ComptimeCondition)),
     };
+}
+
+fn fold_condition(
+    s: Text,
+    tree: &parser.Tree,
+    condition: usize,
+    mode: FoldMode,
+    state: &mut State,
+) -> Result<FoldValue, Problem> {
+    const previous = (*state).folding_condition;
+    (*state).folding_condition = true;
+    defer { (*state).folding_condition = previous; }
+    return fold_expression(s, tree, condition, BOOL, mode, state);
 }
 
 fn fold_constant(
@@ -208,7 +221,7 @@ fn fold_inner(
         parser.Kind.If => {
             if tree.node(node).compile_time {
                 const yes = next_child(s, tree, node, first);
-                const condition = try fold_expression(s, tree, first, BOOL, mode, state);
+                const condition = try fold_condition(s, tree, first, mode, state);
                 const taken = match condition.data {
                     FoldData.Boolean(value) => value,
                     _ => return Result.Err(at_anchor(s, tree, first, ProblemKind.NotConstant)),
@@ -320,14 +333,21 @@ fn fold_unary(
         if start >= b'0' && start <= b'9' {
             const magnitude = match integer_magnitude(text, ~0) {
                 Result.Ok(value) => value,
-                Result.Err(kind) => return Result.Err(fold_width(s, tree, node, expected, kind, mode)),
+                Result.Err(kind) => {
+                    var issue = fold_width(s, tree, node, expected, kind, mode);
+                    issue.span = tree.node(node).diagnostic_anchor();
+                    return Result.Err(issue);
+                },
             };
             const signed = folded_integer(magnitude, true);
             if !integer_fits(&*state, expected, signed) {
-                return Result.Err(fold_width(s, tree, node, expected, ProblemKind.Width, mode));
+                return Result.Err(fold_operation_error(s, tree, node, expected, ProblemKind.ComptimeOverflow, mode));
             }
             return Result.Ok(integer_fold(expected, signed));
         }
+    }
+    if op == b'~' && mode == FoldMode.ConstantComparison {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.NotConstant));
     }
     const inner = try fold_expression(s, tree, operand, expected, mode, state);
     match inner.data {
@@ -553,6 +573,12 @@ fn fold_comparison_operand(
                     ProblemKind.Width => return Result.Err(at_anchor(s, tree, comparison, ProblemKind.NotConstant)),
                     ProblemKind.ConstantReferenceType => return Result.Err(at_anchor(s, tree, comparison, ProblemKind.NotConstant)),
                     ProblemKind.ConstantMismatch => return Result.Err(at_anchor(s, tree, comparison, ProblemKind.NotConstant)),
+                    ProblemKind.NotConstant => {
+                        const bare = ungroup(s, tree, node);
+                        if node_kind(s, tree, bare) == parser.Kind.Unary && core.text.bytes(node_text(s, tree, bare))[0] == b'~' {
+                            return Result.Err(at_anchor(s, tree, comparison, ProblemKind.NotConstant));
+                        }
+                    },
                     ProblemKind.ComptimeOverflow => return Result.Err(at_anchor(s, tree, comparison, ProblemKind.NotConstant)),
                     ProblemKind.ComptimeDivideByZero => return Result.Err(at_anchor(s, tree, comparison, ProblemKind.NotConstant)),
                     ProblemKind.ComptimeShift => return Result.Err(at_anchor(s, tree, comparison, ProblemKind.NotConstant)),

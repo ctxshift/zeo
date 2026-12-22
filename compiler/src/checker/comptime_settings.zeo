@@ -19,6 +19,10 @@ const DEFAULT_COMPTIME_MILLISECONDS: u64 = 1_000;
 // Match the seed's per-step charge so both evaluators exhaust memory at the same rate.
 const COMPTIME_STEP_BYTES: u64 = 1_024;
 
+// The seed bounds repeats before expanding static data for C emission.
+const STATIC_REPEAT_LIMIT: usize = 1_000_000;
+const STATIC_NODE_BYTES: u64 = 128;
+
 // Convert the monotonic clock to the millisecond units used by the timeout.
 const NANOSECONDS_PER_MILLISECOND: u64 = 1_000_000;
 
@@ -36,6 +40,7 @@ pub derive(Eq) enum Platform {
 pub derive(Eq) enum Architecture {
     X64,
     Arm64,
+    OtherNative,
     Wasm,
 }
 
@@ -102,15 +107,8 @@ fn input_storage(_: AllocError) -> InputError {
 impl ComptimeInputs {
     pub fn insert(self: &mut Self, name: Text, value: Text) -> Result<void,
     InputError> {
-        if length(name) == 0 {
+        if !valid_comptime_input_name(name) {
             return Result.Err(InputError.Identifier);
-        }
-        const bytes = core.text.bytes(name);
-        for index in 0..length(name) {
-            const byte = bytes[index];
-            if byte != b'_' && !((byte >= b'a' && byte <= b'z') || (byte >= b'A' && byte <= b'Z')) && !(index > 0 && byte >= b'0' && byte <= b'9') {
-                return Result.Err(InputError.Identifier);
-            }
         }
         if length(name) > COMPTIME_INPUT_MAX_BYTES || length(value) > COMPTIME_INPUT_MAX_BYTES {
             return Result.Err(InputError.TooLarge);
@@ -133,7 +131,7 @@ impl ComptimeInputs {
         for index in 0..4 {
             try bytes_buffer.push(&mut (*self).bytes, header[index]).map_err(input_storage);
         }
-        try bytes_buffer.append(&mut (*self).bytes, bytes).map_err(input_storage);
+        try bytes_buffer.append(&mut (*self).bytes, core.text.bytes(name)).map_err(input_storage);
         return bytes_buffer.append(&mut (*self).bytes, core.text.bytes(value)).map_err(input_storage);
     }
 
@@ -159,4 +157,18 @@ impl ComptimeInputs {
 
 fn input_length(bytes: Slice, start: usize) -> usize {
     return core.num.assert_exact(usize, bytes[start]) | (core.num.assert_exact(usize, bytes[start + 1]) << 8);
+}
+
+pub fn valid_comptime_input_name(name: Text) -> bool {
+    if length(name) == 0 {
+        return false;
+    }
+    const bytes = core.text.bytes(name);
+    for index in 0..length(name) {
+        const byte = bytes[index];
+        if byte != b'_' && !((byte >= b'a' && byte <= b'z') || (byte >= b'A' && byte <= b'Z')) && !(index > 0 && byte >= b'0' && byte <= b'9') {
+            return false;
+        }
+    }
+    return true;
 }

@@ -31,11 +31,16 @@ fn check_source(
             Result.Err(_) => return error(heap, "could not report syntax errors", format),
         }
     }
+    var details = match builder.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate option diagnostic storage", format),
+    };
+    defer builder.release(move details);
     var inputs = match checker.comptime_inputs(heap) {
         Result.Ok(value) => move value,
         Result.Err(_) => return error(heap, "could not allocate comptime inputs", format),
     };
-    const options = check_options(heap, argc, args, default_mode, &mut inputs);
+    const options = check_options(heap, argc, args, default_mode, &mut inputs, &mut details);
     match options {
         Result.Ok(value) => return match checker.check(
             input,
@@ -57,7 +62,11 @@ fn check_source(
         },
         Result.Err(message) => {
             checker.release_inputs(move inputs);
-            return error(heap, message, format);
+            const detail = match builder.view(&details) {
+                Result.Ok(text) if !equals(text, "") => text,
+                _ => message,
+            };
+            return error(heap, detail, format);
         },
     }
 }

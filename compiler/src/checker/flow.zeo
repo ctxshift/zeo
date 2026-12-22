@@ -1075,7 +1075,10 @@ fn flow_if(
         if selected == NO_NODE {
             return Result.Err(flow_token(s, tree, node, ProblemKind.Unsupported));
         }
-        return flow_expression(s, tree, selected, FlowUse.Value, cx, version, flow, state);
+        // Abstract generic bodies check both branches before specialization.
+        if selected != END {
+            return flow_expression(s, tree, selected, FlowUse.Value, cx, version, flow, state);
+        }
     }
     const condition = first_child(s, tree, node);
     const yes = next_child(s, tree, node, condition);
