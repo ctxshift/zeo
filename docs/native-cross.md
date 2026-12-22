@@ -26,8 +26,9 @@ A matching native tuple keeps Zig's host target and SDK selection.
 
 Zeo checks link inputs and the staged image before replacing the requested
 output. Zig builds compile and link with fresh native artifacts. With caching
-enabled, a cross build keeps generated C under `targets/<tuple>/generated`
-inside the cache directory. `--cache-dir` selects the cache root.
+enabled, a cross build publishes immutable generated C snapshots under
+`targets/<tuple>/generated`
+inside the cache directory. The compiler checks cache paths against declared inputs before staging. `--cache-dir` selects the cache root.
 `--no-cache` leaves generated C in private build staging for that invocation.
 
 ## Replay against the seed
@@ -41,7 +42,9 @@ mise run toolchain -- python scripts/verify-native-cross.py --seed SEED --candid
 
 Select `--library-fixture manifest` to exercise the package entry points for
 shared libraries, archives and their consumers. The default uses loose sources
-for those cases.
+for those cases. Add `--review-controls` to check C overlay order, empty
+macro replacements, language standards, target guards, cache collisions, and
+shared-library identity and exports.
 
 The replay records exit status, diagnostics and compiler digests, checks the
 output headers and cache layout, and runs executables that match the host.

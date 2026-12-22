@@ -1,0 +1,27 @@
+fn c_native_target_guard(writer: &mut CWriter, target: Target) -> Result<void, Problem> {
+    const host = host_target();
+    if target.platform == host.platform && target.architecture == host.architecture { return Result.Ok(); }
+
+    const os_test = match target.platform {
+        Platform.Windows => "!defined(_WIN32)",
+        Platform.Linux => "!defined(__linux__)",
+        Platform.Macos => "!defined(__APPLE__) || !defined(__MACH__) || !defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)",
+        Platform.Wasi => return Result.Ok(),
+        Platform.Freestanding => return Result.Ok(),
+    };
+    const arch_test = match target.architecture {
+        Architecture.X64 => "!defined(__x86_64__) && !defined(_M_X64)",
+        Architecture.Arm64 => "!defined(__aarch64__) && !defined(_M_ARM64)",
+        Architecture.OtherNative => "",
+        Architecture.Wasm => "",
+    };
+    try writer.put("#if ");
+    try writer.put(os_test);
+    try writer.put("\n#error \"Zeo target operating system mismatch\"\n#endif\n");
+    if !same(arch_test, "") {
+        try writer.put("#if ");
+        try writer.put(arch_test);
+        try writer.put("\n#error \"Zeo target architecture mismatch\"\n#endif\n");
+    }
+    return Result.Ok();
+}

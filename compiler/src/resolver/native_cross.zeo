@@ -2,7 +2,7 @@ use core;
 
 pub enum NativePlatform { WindowsX64, WindowsArm64, LinuxX64, LinuxArm64, MacArm64 }
 
-fn host_native_platform() -> NativePlatform {
+pub fn host_native_platform() -> NativePlatform {
     return comptime if core.comptime.is_windows() {
         comptime if core.comptime.is_aarch64() { NativePlatform.WindowsArm64 } else { NativePlatform.WindowsX64 }
     } else if core.comptime.is_macos() {

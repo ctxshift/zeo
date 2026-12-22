@@ -7,6 +7,7 @@ import os
 import platform
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 
 
@@ -114,7 +115,7 @@ link-inputs = ['src/{overlay}/libanswer.a']
         self.run("ios-fixture", (self.zig, "cc", "-target", "aarch64-ios", "-c", work / "explicit.c", "-o", work / "ios.o"), work)
         self.run("ios-archive", (self.zig, "ar", "rcs", work / "libios.a", work / "ios.o"), work)
 
-    def lane(self, name, driver, runtime, work, library_fixture):
+    def lane(self, name, driver, runtime, work, library_fixture, review_controls):
         destination = work / name
         destination.mkdir()
 
@@ -202,6 +203,8 @@ link-inputs = ['src/{overlay}/libanswer.a']
         before = host.read_bytes()
         wrong = build("wrong-host-kind", source, host, "--no-cache", cc=self.cc + " -shared", status=1)
         assert b"requested Executable kind" in wrong.stderr and host.read_bytes() == before
+        if review_controls:
+            self.review_controls(name, driver, runtime, work, destination, build)
         if os.name != "nt":
             fake = destination / "zig"
             host_elf = bytearray(32)
@@ -226,6 +229,156 @@ exit 1
             target = "aarch64-macos" if HOST == "aarch64-linux" else "aarch64-linux"
             wrong = build("wrong-link-image", source, host, "--native-target", target, "--no-cache", cc=f'"{fake}" cc', status=1)
             assert b"does not match native target" in wrong.stderr and host.read_bytes() == before
+
+
+    def review_controls(self, name, driver, runtime, work, destination, build):
+        target = "x86_64-linux"
+        linux = ("--native-target", target)
+        fixture = work / "ordered-c"
+        manifest = package(fixture, "executable", "fn main() -> i32 { return 42; }\n")
+        with manifest.open("a", encoding="utf-8") as out:
+            out.write("""
+[c.linux-x64]
+include-dirs = ['src/target']
+[c]
+include-dirs = ['src/base']
+sources = ['src/check.c']
+language-standard = 'c17'
+defines = { EMPTY = "" }
+""")
+        write(fixture / "src/base/order.h", "#define BASE 1\n")
+        write(fixture / "src/target/order.h", "#define BASE 0\n")
+        write(fixture / "src/check.c", """
+#include <order.h>
+#if BASE != 1 || __STDC_VERSION__ != 201710L
+#error incorrect C include order or language standard
+#endif
+#ifndef EMPTY
+#error expected EMPTY macro
+#endif
+#define STRINGIFY_INNER(value) #value
+#define STRINGIFY(value) STRINGIFY_INNER(value)
+_Static_assert(sizeof(STRINGIFY(EMPTY)) == 1, "expected empty macro replacement");
+int reviewed_value(void) { return 42; }
+""")
+        build("ordered-c", manifest, destination / "ordered-c", *linux, "--linker", "auto")
+        self.cache_collision(name, work, destination, build, target, hardlink=False)
+        if name == "candidate":
+            self.cache_collision(name, work, destination, build, target, hardlink=True)
+
+        shared = work / "shared/package.toml"
+        if not shared.exists():
+            shared = package(work / "shared", "shared-library", "export C fn marker() -> i32 { return 1; }\n")
+        library = destination / "libmarker.so"
+        before = library.read_bytes()
+        missing = package(work / "missing", "shared-library", """
+extern C fn missing_fn() -> i32;
+export C fn marker() -> i32 { unsafe { return missing_fn(); } }
+""")
+        result = build("undefined-shared", missing, library, *linux, status=1)
+        assert b"missing_fn" in result.stderr and library.read_bytes() == before
+        assert elf_exports(library) == {b"marker"}
+
+        dylib = destination / "libmarker.dylib"
+        build("dylib-name", shared, dylib, "--native-target", "aarch64-macos")
+        assert mach_id(dylib) == b"@loader_path/libmarker.dylib"
+        if os.name == "nt":
+            dll = destination / "final-marker.dll"
+            build("dll-name", shared, dll)
+            assert pe_exports(dll) == (b"final-marker.dll", {b"marker"})
+
+        source = work / "target-guard.zeo"
+        write(source, "fn main() -> i32 { return 42; }\n")
+        generated = destination / "guard.c"
+        matching = "aarch64-linux-gnu" if HOST != "aarch64-linux" else "x86_64-linux-gnu"
+        wrong_arch = "x86_64-linux-gnu" if matching == "aarch64-linux-gnu" else "aarch64-linux-gnu"
+        wrong_os = "aarch64-macos" if matching == "aarch64-linux-gnu" else "x86_64-windows-gnu"
+        tuple_name = matching.removesuffix("-gnu")
+        self.run(name + "-emit-guard", (driver, "emit-c", source, "-o", generated, "--native-target", tuple_name), work)
+        support = ("-I", runtime / "compiler/src/native", "-I", runtime / "src/codegen/runtime") if runtime else ()
+        compile_args = ("-c", generated, *support, "-o", destination / "guard.o")
+        self.run(name + "-correct-guard", (self.zig, "cc", "-target", matching, *compile_args), work)
+        for wrong in (wrong_arch, wrong_os):
+            result = self.run(name + "-wrong-guard", (self.zig, "cc", "-target", wrong, *compile_args), work, 1)
+            assert b"Zeo target" in result.stderr
+
+    def cache_collision(self, name, work, destination, build, target, hardlink):
+        suffix = "-alias" if hardlink else ""
+        fixture = work / f"collision-{name}{suffix}"
+        manifest = package(fixture, "executable", "fn main() -> i32 { return 42; }\n")
+        cache = fixture / "src/cache"
+        generated = cache / "generated" if target == HOST else cache / "targets" / target / "generated"
+        collide = generated / "zeo_entry.c"
+        input_path = fixture / "src/original.c" if hardlink else collide
+        original = "int reviewed_value(void) { return 123; }\n"
+        write(input_path, original)
+        if hardlink:
+            collide.parent.mkdir(parents=True)
+            os.link(input_path, collide)
+        with manifest.open("a", encoding="utf-8") as out:
+            out.write(f"\n[c]\nsources = ['{input_path.relative_to(fixture).as_posix()}']\n")
+        output = destination / f"collision{suffix}" / "image"
+        if name == "seed":
+            output.parent.mkdir()
+        before = {path.relative_to(cache) for path in cache.rglob("*")}
+        build("cache-source-collision" + suffix, manifest, output, "--native-target", target,
+              "--cache-dir", cache, status=0 if name == "seed" else 1)
+        assert input_path.read_text(encoding="utf-8") == original
+        if name == "candidate":
+            assert not output.parent.exists()
+            assert before == {path.relative_to(cache) for path in cache.rglob("*")}
+
+
+def c_string(data, offset):
+    return data[offset:data.index(0, offset)]
+
+
+def elf_exports(path):
+    data = path.read_bytes()
+    start = struct.unpack_from("<Q", data, 40)[0]
+    count = struct.unpack_from("<H", data, 60)[0]
+    sections = [struct.unpack_from("<IIQQQQIIQQ", data, start + index * 64) for index in range(count)]
+    table = next(section for section in sections if section[1] == 11)
+    strings = sections[table[6]][4]
+    names = set()
+    for entry in range(table[4], table[4] + table[5], 24):
+        name, info, _, section = struct.unpack_from("<IBBH", data, entry)
+        if name and section and info >> 4 != 0:
+            names.add(c_string(data, strings + name))
+    return names
+
+
+def mach_id(path):
+    data = path.read_bytes()
+    offset = 32
+    for _ in range(struct.unpack_from("<I", data, 16)[0]):
+        command, size = struct.unpack_from("<II", data, offset)
+        if command == 0xD:
+            return c_string(data, offset + struct.unpack_from("<I", data, offset + 8)[0])
+        offset += size
+    raise AssertionError("missing LC_ID_DYLIB")
+
+
+def pe_exports(path):
+    data = path.read_bytes()
+    pe = struct.unpack_from("<I", data, 60)[0]
+    section_count = struct.unpack_from("<H", data, pe + 6)[0]
+    option_size = struct.unpack_from("<H", data, pe + 20)[0]
+
+    def offset(rva):
+        for index in range(section_count):
+            start = pe + 24 + option_size + index * 40 + 8
+            _, address, size, raw = struct.unpack_from("<IIII", data, start)
+            if address <= rva < address + size:
+                return raw + rva - address
+        raise AssertionError(f"unmapped RVA {rva}")
+
+    export = offset(struct.unpack_from("<I", data, pe + 24 + 112)[0])
+    name = c_string(data, offset(struct.unpack_from("<I", data, export + 12)[0]))
+    count = struct.unpack_from("<I", data, export + 24)[0]
+    table = offset(struct.unpack_from("<I", data, export + 32)[0])
+    names = {c_string(data, offset(struct.unpack_from("<I", data, table + index * 4)[0])) for index in range(count)}
+    return name, names
 
 
 def package(root, kind, source):
@@ -269,6 +422,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--zig", default="zig")
     parser.add_argument("--library-fixture", choices=("loose", "manifest"), default="loose")
+    parser.add_argument("--review-controls", action="store_true")
     args = parser.parse_args()
     zig = shutil.which(args.zig)
     if zig is None:
@@ -282,7 +436,7 @@ def main():
         ("candidate", args.candidate.resolve(), args.runtime_root.resolve()),
     ):
         print(f"{lane}: sha256 {hashlib.sha256(executable.read_bytes()).hexdigest()}", flush=True)
-        replay.lane(lane, executable, runtime, work, args.library_fixture)
+        replay.lane(lane, executable, runtime, work, args.library_fixture, args.review_controls)
     print(f"Passed {replay.count} commands. Evidence: {replay.evidence}")
 
 

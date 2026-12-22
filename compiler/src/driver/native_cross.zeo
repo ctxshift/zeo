@@ -8,6 +8,7 @@ use std.file;
 use std.process;
 
 derive(Eq) enum CrossTarget { Host, LinuxX64, LinuxArm64, MacArm64, WindowsX64, WindowsArm64 }
+derive(Eq) enum NativeDriver { Host, Zig }
 derive(Eq) enum NativeKind { Default, Executable, Static, Shared }
 
 enum CrossProblem {
@@ -131,7 +132,9 @@ impl CrossTarget {
             CrossTarget.LinuxX64 => checker.Target { platform: checker.Platform.Linux, architecture: checker.Architecture.X64, bits: 64 },
             CrossTarget.LinuxArm64 => checker.Target { platform: checker.Platform.Linux, architecture: checker.Architecture.Arm64, bits: 64 },
             CrossTarget.MacArm64 => checker.Target { platform: checker.Platform.Macos, architecture: checker.Architecture.Arm64, bits: 64 },
-            _ => checker.host_target(),
+            CrossTarget.Host => checker.host_target(),
+            CrossTarget.WindowsX64 => checker.Target { platform: checker.Platform.Windows, architecture: checker.Architecture.X64, bits: 64 },
+            CrossTarget.WindowsArm64 => checker.Target { platform: checker.Platform.Windows, architecture: checker.Architecture.Arm64, bits: 64 },
         };
     }
 
@@ -141,15 +144,19 @@ impl CrossTarget {
             CrossTarget.LinuxArm64 => "aarch64-linux",
             CrossTarget.MacArm64 => "aarch64-macos",
             CrossTarget.WindowsX64 => "x86_64-windows",
-            _ => "aarch64-windows",
+            CrossTarget.WindowsArm64 => "aarch64-windows",
+            CrossTarget.Host => "",
         };
     }
 
-    fn zig_triple(self: Self) -> Text<'static> {
+    fn zig_triple(self: Self) -> Result<Text<'static>, NativeError> {
         return match self {
-            CrossTarget.LinuxX64 => "x86_64-linux-gnu",
-            CrossTarget.LinuxArm64 => "aarch64-linux-gnu",
-            _ => "aarch64-macos",
+            CrossTarget.LinuxX64 => Result.Ok("x86_64-linux-gnu"),
+            CrossTarget.LinuxArm64 => Result.Ok("aarch64-linux-gnu"),
+            CrossTarget.MacArm64 => Result.Ok("aarch64-macos"),
+            CrossTarget.WindowsX64 => Result.Err(NativeError.Cross(CrossProblem.UnsupportedTarget)),
+            CrossTarget.WindowsArm64 => Result.Err(NativeError.Cross(CrossProblem.UnsupportedTarget)),
+            CrossTarget.Host => Result.Err(NativeError.Cross(CrossProblem.UnsupportedTarget)),
         };
     }
 
@@ -159,7 +166,8 @@ impl CrossTarget {
             CrossTarget.LinuxArm64 => resolver.NativePlatform.LinuxArm64,
             CrossTarget.MacArm64 => resolver.NativePlatform.MacArm64,
             CrossTarget.WindowsX64 => resolver.NativePlatform.WindowsX64,
-            _ => resolver.NativePlatform.WindowsArm64,
+            CrossTarget.WindowsArm64 => resolver.NativePlatform.WindowsArm64,
+            CrossTarget.Host => resolver.host_native_platform(),
         };
     }
 
@@ -192,16 +200,12 @@ struct CrossWord { start: usize, end: usize }
 resource struct CrossPrefix<'a> {
     text: strings.StringBuilder,
     words: vectors.Vec<CrossWord>,
+    mode: NativeDriver,
 }
 
 impl CrossPrefix {
-    fn zig(self: &Self) -> bool {
-        if vectors.len::<CrossWord>(&(*self).words) < 2 { return false; }
-        const mode = match self.word(1) { Result.Ok(value) => value, Result.Err(_) => return false };
-        if !equals(mode, "cc") { return false; }
-        const program = match self.word(0) { Result.Ok(value) => value, Result.Err(_) => return false };
-        const exe = native_basename(program);
-        return equals(exe, "zig") || equals(exe, "zig.exe");
+    fn driver(self: &Self) -> NativeDriver {
+        return (*self).mode;
     }
 
     fn word<'a>(self: &'a Self, index: usize) -> Result<Text<'a>, NativeError> {
@@ -209,6 +213,21 @@ impl CrossPrefix {
         const word = *vectors.get::<CrossWord>(&(*self).words, index);
         return Result.Ok(native_part(text, word.start, word.end));
     }
+}
+
+fn cross_driver(prefix: &CrossPrefix) -> NativeDriver {
+    if vectors.len::<CrossWord>(&(*prefix).words) < 2 { return NativeDriver.Host; }
+    const mode = match prefix.word(1) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return NativeDriver.Host,
+    };
+    if !equals(mode, "cc") { return NativeDriver.Host; }
+    const program = match prefix.word(0) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return NativeDriver.Host,
+    };
+    const exe = native_basename(program);
+    return if equals(exe, "zig") || equals(exe, "zig.exe") { NativeDriver.Zig } else { NativeDriver.Host };
 }
 
 fn cross_release(prefix: CrossPrefix) -> void {
@@ -225,17 +244,19 @@ fn cross_prefix<'a>(heap: &'a HeapAllocator, request: BuildRequest, environment:
             return Result.Err(native_alloc(problem));
         },
     };
-    var prefix = CrossPrefix { text: move text, words: move words };
+    var prefix = CrossPrefix { text: move text, words: move words, mode: NativeDriver.Host };
     errdefer cross_release(move prefix);
     if request.mode == BuildMode.EmitC || request.selection.is_wasm() { return Result.Ok(move prefix); }
     match try process.environment("CC", environment).map_err(native_process_error) {
         Option.Some(value) if !native_exists(value) => try cross_split(value, &mut prefix),
         _ => {},
     }
-    if !prefix.zig() && request.cross.is_cross() {
+    const mode = cross_driver(&prefix);
+    prefix.mode = mode;
+    if mode != NativeDriver.Zig && request.cross.is_cross() {
         return Result.Err(NativeError.Cross(CrossProblem.ZigRequired));
     }
-    if !prefix.zig() && (request.link_inputs != 0 ||
+    if mode != NativeDriver.Zig && (request.link_inputs != 0 ||
         request.kind == NativeKind.Static || request.kind == NativeKind.Shared) {
         return Result.Err(NativeError.Cross(CrossProblem.ZigOptions));
     }
@@ -358,38 +379,4 @@ fn cross_contains_path(directory: Text, path: Text) -> bool {
     const length = native_length(directory);
     return equals(directory, "/") || (bytes.starts_with(core.text.bytes(path), core.text.bytes(directory)) &&
         (native_length(path) == length || core.text.bytes(path)[length] == b'/'));
-}
-
-fn cross_generated(heap: &HeapAllocator, stage: Text, cache: Text) -> Result<void, NativeError> {
-    if equals(cache, "") { return Result.Ok(); }
-    try file.create_directory_all(cache).map_err(native_file_error);
-    var staging = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move staging);
-    var source_path = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move source_path);
-    var candidate_path = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move candidate_path);
-    var final_path = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move final_path);
-    const parent = try native_join::<comptime 2>(&mut final_path, [cache, "/"]);
-    const temp = try native_stage(&mut staging, parent, heap);
-    defer native_cleanup(heap, temp);
-    var directory = try file.open_directory(stage).map_err(native_file_error);
-    defer file.close_directory(move directory);
-    var entry = try native_buffer(heap);
-    defer core.mem.release(move entry);
-    while true {
-        const name = match try file.next_entry(&mut directory, &mut entry).map_err(native_file_error) {
-            Option.Some(value) => value,
-            Option.None => break,
-        };
-        const data = core.text.bytes(name);
-        if !bytes.ends_with(data, b".c") && !bytes.ends_with(data, b".h") { continue; }
-        const origin = try native_join::<comptime 3>(&mut source_path, [stage, "/", name]);
-        const candidate = try native_join::<comptime 3>(&mut candidate_path, [temp, "/", name]);
-        const to = try native_join::<comptime 3>(&mut final_path, [cache, "/", name]);
-        try native_copy_file(heap, origin, candidate);
-        try file.rename(candidate, to).map_err(native_file_error);
-    }
-    return Result.Ok();
 }

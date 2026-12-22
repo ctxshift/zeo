@@ -1,0 +1,151 @@
+use core;
+use core.bytes;
+use core.string_builder as strings;
+use resolver;
+use std.file;
+
+fn cross_guard_cache(
+    heap: &HeapAllocator, cache: Text, request: BuildRequest,
+    program: Option<&resolver.Program>, inputs: Option<&resolver.NativeInputs>,
+) -> Result<void, NativeError> {
+    var cache_data = try native_buffer(heap);
+    defer core.mem.release(move cache_data);
+    var input_data = try native_buffer(heap);
+    defer core.mem.release(move input_data);
+    const cache_path = match proof_real(cache, &mut cache_data) {
+        Result.Ok(value) => native_trim_directory(value),
+        Result.Err(_) => return Result.Ok(),
+    };
+    try cross_guard_cache_input(cache_path, request.path, &mut input_data);
+    match program {
+        Option.Some(project) => try cross_guard_cache_sources(cache_path, project, &mut input_data),
+        Option.None => {},
+    }
+    match inputs {
+        Option.Some(assets) => {
+            try cross_guard_cache_assets(cache_path, assets, &mut input_data);
+        },
+        Option.None => {},
+    }
+    var arguments = try native_buffer(heap);
+    defer core.mem.release(move arguments);
+    var cursor: usize = 2;
+    while try cross_next_link(request, &mut cursor, &mut arguments) {
+        const path = try request.arguments.read(cursor - 1, &mut arguments).map_err(native_argument_error);
+        try cross_guard_cache_input(cache_path, path, &mut input_data);
+    }
+    // Older builds wrote predictable filenames. Check their identities before opening staging.
+    var directory = try file.open_directory(cache).map_err(native_file_error);
+    defer file.close_directory(move directory);
+    var path_data = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path_data);
+    while true {
+        const name = match try file.next_entry(&mut directory, &mut arguments).map_err(native_file_error) {
+            Option.Some(value) => value,
+            Option.None => break,
+        };
+        if !cross_generated_name(name) { continue; }
+        const path = try native_join::<comptime 3>(&mut path_data, [cache, "/", name]);
+        try native_distinct_output(heap, request.path, path, program, inputs);
+        try cross_distinct_output(heap, request, path);
+    }
+    return Result.Ok();
+}
+
+fn cross_guard_cache_sources(cache: Text, project: &resolver.Program, scratch: &mut Buffer) -> Result<void, NativeError> {
+    for index in 0..project.source_count() {
+        match project.source_file(index).physical_path {
+            Option.Some(path) => try cross_guard_cache_input(cache, path, &mut *scratch),
+            Option.None => {},
+        }
+    }
+    return Result.Ok();
+}
+
+fn cross_guard_cache_assets(cache: Text, assets: &resolver.NativeInputs, scratch: &mut Buffer) -> Result<void, NativeError> {
+    for index in 0..assets.count() {
+        const kind = assets.kind(index);
+        if kind == resolver.NativeKind.Source || kind == resolver.NativeKind.Library || kind == resolver.NativeKind.Include {
+            try cross_guard_cache_input(cache, assets.path(index), &mut *scratch);
+        }
+    }
+    return Result.Ok();
+}
+
+fn cross_guard_cache_input(cache: Text, input: Text, scratch: &mut Buffer) -> Result<void, NativeError> {
+    const physical = match proof_real(input, scratch) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Ok(),
+    };
+    comptime if core.comptime.is_windows() {
+        return native_validate_cache(cache, physical);
+    } else {
+        if cross_contains_path(cache, physical) { return Result.Err(NativeError.CacheOverlapsOutput); }
+        return Result.Ok();
+    }
+}
+
+fn cross_generated_name(name: Text) -> bool {
+    const data = core.text.bytes(name);
+    return bytes.ends_with(data, b".c") || bytes.ends_with(data, b".h");
+}
+
+fn cross_generated(heap: &HeapAllocator, stage: Text, cache: Text) -> Result<void, NativeError> {
+    if equals(cache, "") { return Result.Ok(); }
+    try file.create_directory_all(cache).map_err(native_file_error);
+    var staging = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move staging);
+    var path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path);
+    const parent = try native_join::<comptime 2>(&mut path, [cache, "/"]);
+    const temp = try native_stage(&mut staging, parent, heap);
+    defer native_cleanup(heap, temp);
+    var key = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move key);
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    var data = try native_buffer(heap);
+    defer core.mem.release(move data);
+    try cross_snapshot_unit(heap, stage, temp, "zeo_program.h", &mut key, &mut scratch, &mut data);
+    try cross_snapshot_unit(heap, stage, temp, "zeo_entry.c", &mut key, &mut scratch, &mut data);
+    var name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move name);
+    var index: usize = 0;
+    while true {
+        const unit = try native_index(&mut name, "zeo_unit_", index, ".c");
+        const origin = try native_join::<comptime 3>(&mut scratch, [stage, "/", unit]);
+        if !native_exists(origin) { break; }
+        try cross_snapshot_unit(heap, stage, temp, unit, &mut key, &mut scratch, &mut data);
+        index += 1;
+    }
+    const digest = resolver.native_text_digest(try strings.view(&key).map_err(native_text));
+    const final = try native_join::<comptime 3>(&mut path, [cache, "/", try native_digest_text(&digest)]);
+    if cross_snapshot_exists(final) { return Result.Ok(); }
+    match native_publish_directory(temp, final) {
+        Result.Ok => return Result.Ok(),
+        Result.Err(problem) => {
+            if cross_snapshot_exists(final) { return Result.Ok(); }
+            return Result.Err(problem);
+        },
+    }
+}
+
+fn cross_snapshot_exists(path: Text) -> bool {
+    return match file.metadata(path) {
+        Result.Ok(value) => value.kind == file.EntryKind.Directory,
+        Result.Err(_) => false,
+    };
+}
+
+fn cross_snapshot_unit(
+    heap: &HeapAllocator, stage: Text, snapshot: Text, unit: Text,
+    key: &mut strings.StringBuilder, scratch: &mut strings.StringBuilder, data: &mut Buffer,
+) -> Result<void, NativeError> {
+    const origin = try native_join::<comptime 3>(scratch, [stage, "/", unit]);
+    const digest = try native_digest(origin, data);
+    try strings.append(key, try native_digest_text(&digest)).map_err(native_alloc);
+    var target_data = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move target_data);
+    const target = try native_join::<comptime 3>(&mut target_data, [snapshot, "/", unit]);
+    return native_copy_file(heap, origin, target);
+}

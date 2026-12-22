@@ -41,7 +41,7 @@ fn cross_link(
         try link.arg(image).map_err(native_process_error);
     } else {
         try cross_target_flags(&mut link, build);
-        if kind == NativeKind.Shared { try link.arg("-shared").map_err(native_process_error); }
+        if kind == NativeKind.Shared { try cross_shared_link(heap, &mut link, target, image); }
         if request.fast_float { try link.arg("-ffast-math").map_err(native_process_error); }
     }
     var minimum: u64 = 0;
@@ -69,22 +69,40 @@ fn cross_link(
         const explanation = try strings.view(&message).map_err(native_text);
         match format {
             diagnostic.Format.Human => { _ = console.eprintln(explanation); },
-            _ => { _ = console.println(explanation); },
+            diagnostic.Format.Json => { _ = console.println(explanation); },
+            diagnostic.Format.Captured(_) => { _ = console.println(explanation); },
         }
     }
     return Result.Ok();
 }
 
+fn cross_shared_link(heap: &HeapAllocator, link: &mut process.Command, target: CrossTarget, image: Text) -> Result<void, NativeError> {
+    if target == CrossTarget.MacArm64 {
+        var name = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move name);
+        try link.arg("-dynamiclib").map_err(native_process_error);
+        try link.arg("-Wl,-undefined,error").map_err(native_process_error);
+        try link.arg("-Xlinker").map_err(native_process_error);
+        try link.arg("-install_name").map_err(native_process_error);
+        try link.arg("-Xlinker").map_err(native_process_error);
+        const install = try native_join::<comptime 2>(&mut name, ["@loader_path/", native_basename(image)]);
+        return link.arg(install).map_err(native_process_error);
+    }
+    try link.arg("-shared").map_err(native_process_error);
+    if target.windows() { return Result.Ok(); }
+    return link.arg("-Wl,-z,defs").map_err(native_process_error);
+}
+
 fn cross_target_flags(command: &mut process.Command, build: CrossBuild) -> Result<void, NativeError> {
     if build.request.cross.is_cross() {
         try command.arg("-target").map_err(native_process_error);
-        try command.arg(build.target.zig_triple()).map_err(native_process_error);
+        try command.arg(try build.target.zig_triple()).map_err(native_process_error);
     }
     return Result.Ok();
 }
 
 fn cross_units(heap: &HeapAllocator, build: CrossBuild, prefix: &CrossPrefix, link: &mut process.Command, minimum: &mut u64) -> Result<usize, NativeError> {
-    try cross_unit(heap, build, prefix, link, "zeo_entry.c", 0, Option.None(), minimum);
+    try cross_unit(heap, build, prefix, link, "zeo_entry.c", 0, Option.None(), resolver.NativeCStandard.C11, minimum);
     var name = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move name);
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
@@ -94,7 +112,7 @@ fn cross_units(heap: &HeapAllocator, build: CrossBuild, prefix: &CrossPrefix, li
         const source = try native_index(&mut name, "zeo_unit_", count - 1, ".c");
         const path = try native_join::<comptime 3>(&mut scratch, [build.stage, "/", source]);
         if !native_exists(path) { break; }
-        try cross_unit(heap, build, prefix, &mut *link, source, count, Option.None(), &mut *minimum);
+        try cross_unit(heap, build, prefix, &mut *link, source, count, Option.None(), resolver.NativeCStandard.C11, &mut *minimum);
         count += 1;
     }
     var header: usize = 0;
@@ -104,7 +122,7 @@ fn cross_units(heap: &HeapAllocator, build: CrossBuild, prefix: &CrossPrefix, li
             Option.None => break,
         };
         if native_cpp_unit(source) { return Result.Err(NativeError.Cross(CrossProblem.HeaderUnits)); }
-        try cross_unit(heap, build, prefix, &mut *link, source, count, Option.None(), &mut *minimum);
+        try cross_unit(heap, build, prefix, &mut *link, source, count, Option.None(), resolver.NativeCStandard.C11, &mut *minimum);
         count += 1;
         header += 1;
     }
@@ -114,7 +132,7 @@ fn cross_units(heap: &HeapAllocator, build: CrossBuild, prefix: &CrossPrefix, li
     };
     for index in 0..assets.count() {
         if assets.kind(index) != resolver.NativeKind.Source { continue; }
-        try cross_unit(heap, build, prefix, &mut *link, assets.path(index), count, Option.Some(assets.owner(index)), &mut *minimum);
+        try cross_unit(heap, build, prefix, &mut *link, assets.path(index), count, Option.Some(assets.owner(index)), assets.c_standard(index), &mut *minimum);
         count += 1;
     }
     return Result.Ok(count);
@@ -122,16 +140,19 @@ fn cross_units(heap: &HeapAllocator, build: CrossBuild, prefix: &CrossPrefix, li
 
 fn cross_unit(
     heap: &HeapAllocator, build: CrossBuild, prefix: &CrossPrefix, link: &mut process.Command,
-    source: Text, index: usize, owner: Option<usize>, minimum: &mut u64,
+    source: Text, index: usize, owner: Option<usize>, standard: resolver.NativeCStandard, minimum: &mut u64,
 ) -> Result<void, NativeError> {
     var command = try cross_command(prefix, build.compiler, build.stage, false);
     defer process.Command.close(move command);
     try cross_target_flags(&mut command, build);
-    try command.arg("-std=c11").map_err(native_process_error);
+    try command.arg(standard.flag()).map_err(native_process_error);
     if !build.target.windows() {
         try command.arg("-pthread").map_err(native_process_error);
         try command.arg(if build.target == CrossTarget.MacArm64 { "-D_DARWIN_C_SOURCE" } else { "-D_DEFAULT_SOURCE" }).map_err(native_process_error);
-        if build.request.kind == NativeKind.Shared { try command.arg("-fPIC").map_err(native_process_error); }
+        if build.request.kind == NativeKind.Shared {
+            try command.arg("-fPIC").map_err(native_process_error);
+            try command.arg("-fvisibility=hidden").map_err(native_process_error);
+        }
     }
     try command.arg(if build.request.profile == BuildProfile.Debug { "-O0" } else { "-O2" }).map_err(native_process_error);
     if build.request.fast_float {

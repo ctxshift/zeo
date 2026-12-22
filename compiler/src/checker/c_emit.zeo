@@ -274,6 +274,7 @@ fn emit_checked_c(
         0,
         0,
     );
+    if !wasm { try c_native_target_guard(&mut w, (*state).target); }
     try c_layouts(&mut w, input, tree, state, heap);
     const count = (*state).checked.function_count();
     var entry = c_optional((*state).checked.entry);
