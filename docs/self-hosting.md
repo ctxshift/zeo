@@ -1338,7 +1338,8 @@ Save hand-edited proof terms in a separate proof directory.
 Source-law and contract audits appear in `theorem_axioms`. The separate
 `translation_theorem_axioms` field records kernel-checked comparisons of
 scalar definitions with the independent `Zeo.CheckedIR` interpreter. The
-exported `EquivalenceProofs.lean` is the source audited during check. Its
+compiled verifier publishes the `EquivalenceProofs.lean` source it audits
+during check. Translation validation's
 coverage is limited to loop-free definitions with at most eight input bits,
 192 serialized nodes per body and covered callees. The manifest records the
 excluded definitions. Native compilation and execution exercise the emitted C
@@ -1350,7 +1351,8 @@ under the documented semantics and trust assumptions.
 The self-hosted export uses its own checked node indices, source spans,
 artifact digests and private Lean import directory. The Lean and Python host
 adapters still handle process execution, proof files, audit collection and
-evidence publication. The adapter checks the pinned Lean version and bundled
+evidence publication. Both use the same output lock as the Rust verifier.
+The Python adapter also locks an existing legacy lock file. The adapter checks the pinned Lean version and bundled
 library root and records and revalidates the live distribution's file hashes.
 The manifest binds package lockfile presence and contents and the semantic
 modules used by the adapter. Use the same export and check host to replay generated

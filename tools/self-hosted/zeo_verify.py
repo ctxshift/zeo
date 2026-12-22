@@ -1,7 +1,7 @@
 """Export and check checked scalar laws with the self-hosted Zeo frontend."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from hashlib import file_digest, sha256
 import json
 import os
@@ -66,7 +66,22 @@ def publish(path, data):
 
 @contextmanager
 def attempt(directory):
-    with (directory / ".zeo-proof.lock").open("a+b") as lock:
+    with ExitStack() as locks:
+        locks.enter_context(attempt_lock(directory / ".zeo-verify.lock"))
+        legacy = directory / ".zeo-proof.lock"
+        if legacy.exists():
+            locks.enter_context(attempt_lock(legacy))
+        yield
+
+
+@contextmanager
+def attempt_lock(path):
+    try:
+        handle = path.open("a+b")
+    except PermissionError as error:
+        # The installed Windows driver takes an exclusive file handle.
+        raise VerificationError("another verification attempt owns this output directory") from error
+    with handle as lock:
         lock.seek(0)
         try:
             if os.name == "nt":

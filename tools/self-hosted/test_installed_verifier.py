@@ -10,6 +10,8 @@ import subprocess
 import sys
 import time
 
+from zeo_verify import attempt, attempt_lock
+
 
 ROOT = Path(__file__).resolve().parents[2]
 PAIRED = ROOT / "verification/lean/tests/paired-laws"
@@ -63,6 +65,50 @@ def failed(result, label):
             and not any(report.get(key) for key in ("theorem_axioms", "translation_theorem_axioms",
                                                     "candidate_theorem_axioms")),
             f"{label}: expected failed report without audit")
+
+
+def lock_contention(args):
+    message = b"another verification attempt owns this output directory"
+    source = PAIRED / "input.zeo"
+    tag = "python-owns-lock"
+    output = args.out / tag
+    output.mkdir()
+    progress = b'{"state":"in_progress","used_axioms":null}\n'
+    report = output / "report.json"
+    with attempt(output):
+        report.write_bytes(progress)
+        exit_code, _, stderr = cli(args, tag, source)
+        require(exit_code == 1 and message in stderr and report.read_bytes() == progress,
+                "Installed verifier published over an active Python attempt")
+    require((output / ".zeo-verify.lock").is_file() and not (output / ".zeo-proof.lock").exists(),
+            "Fresh Python output used a separate lock path")
+
+    def python_export(output):
+        command = [sys.executable, "-B", str(ROOT / "tools/self-hosted/zeo_verify.py"),
+                   "--frontend", str(args.frontend), "verify", "export", str(source), "-o", str(output)]
+        return subprocess.run(command, cwd=ROOT, env=args.env, capture_output=True, timeout=30)
+
+    legacy = args.out / "legacy-owns-lock"
+    legacy.mkdir()
+    with attempt_lock(legacy / ".zeo-proof.lock"):
+        rejected = python_export(legacy)
+        require(rejected.returncode == 1 and message in rejected.stderr and not (legacy / "report.json").exists(),
+                "Python verifier ignored an existing lock held by a legacy writer")
+
+    def compete(output):
+        report = output / "report.json"
+        snapshot = report.read_bytes()
+        if json.loads(snapshot)["state"] != "in_progress":
+            return False
+        rejected = python_export(output)
+        require(rejected.returncode == 1 and message in rejected.stderr and report.read_bytes() == snapshot,
+                "Python verifier published over an active installed attempt")
+        return True
+
+    exit_code, verified, _ = cli(args, "installed-owns-lock", source, "--proofs", PAIRED / "proofs",
+                                 action="check", edit=compete)
+    require(exit_code == 0 and verified.get("state") == "verified",
+            "Installed verifier did not complete after rejecting the competing Python process")
 
 
 def integrity(args):
@@ -347,7 +393,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("frontend", "lean", "out"):
         parser.add_argument("--" + name, type=lambda value: Path(value).resolve(), required=True)
-    parser.add_argument("--group", choices=("surface", "integrity", "all"), default="all")
+    parser.add_argument("--group", choices=("surface", "integrity", "lock", "all"), default="all")
     args = parser.parse_args()
     args.out.mkdir(parents=True)
     args.env = dict(os.environ)
@@ -359,6 +405,8 @@ def main():
         surface(args)
     if args.group in ("integrity", "all"):
         integrity(args)
+    if args.group in ("lock", "all"):
+        lock_contention(args)
     print(f"Installed verifier regressions passed. Receipts in {args.out}")
 
 
