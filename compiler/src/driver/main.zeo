@@ -133,7 +133,7 @@ fn checker_value_option(option: Text) -> bool {
 }
 
 fn argument_takes_value(option: Text) -> bool {
-    return package_value_option(option) || checker_value_option(option) ||
+    return wasi_runtime_option(option) || wasi_setup_option(option) || wasi_serve_option(option) || equals(option, "--world") || package_value_option(option) || checker_value_option(option) ||
         equals(option, "-o") || equals(option, "--runtime-root") || equals(option, "--cache-dir") ||
         equals(option, "--filter") || equals(option, "--profile") ||
         equals(option, "--float-mode") || equals(option, "--linker") ||
@@ -245,6 +245,15 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
     }
     if equals(command, "doctor") {
         return wasi_doctor_command(heap, arguments, format);
+    }
+    if equals(command, "serve") {
+        return native_command(heap, arguments, format, BuildMode.Serve);
+    }
+    if equals(command, "component") {
+        return wasi_inspect_command(heap, arguments, format);
+    }
+    if equals(command, "setup") {
+        return wasi_setup_command(heap, arguments, format);
     }
     if equals(command, "verify") {
         return verify_command(heap, arguments, format);

@@ -8,7 +8,7 @@ use source;
 use std.file;
 use std.process;
 
-derive(Eq) enum BuildMode { Build, Run, Test, EmitC }
+derive(Eq) enum BuildMode { Build, Run, Serve, Test, EmitC }
 derive(Eq) enum BuildProfile { Debug, Iteration, Shipping }
 
 
@@ -21,6 +21,7 @@ enum NativeError {
     Cross(CrossProblem), Reported,
     OutputTarget(OutputTargetError),
     WasmToolchain(WasiError),
+    Wasi(WasiError),
     Argument(ArgumentError),
     Source(source.LoadError),
     Resolution(resolver.Error),
@@ -71,6 +72,7 @@ impl NativeError {
             NativeError.Reported => "native build failed",
             NativeError.OutputTarget(problem) => problem.message(),
             NativeError.WasmToolchain(problem) => problem.message(),
+            NativeError.Wasi(problem) => problem.message(),
             NativeError.Argument(problem) => argument_message(problem),
             NativeError.Source(problem) => source_error(problem),
             NativeError.Resolution(problem) => problem.message(),
@@ -102,6 +104,7 @@ struct BuildRequest<'a> {
     arguments: Arguments,
     link_inputs: usize,
     selection: OutputSelection,
+    wasi_grants: bool,
 }
 
 fn native_command(heap: &HeapAllocator, arguments: Arguments, format: diagnostic.Format, mode: BuildMode) -> Exit {
@@ -154,6 +157,7 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
     var cache = true;
     var explain = false;
     var run_arg = argc;
+    var wasi_grants = false;
     while index < argc {
         const flag = try arguments.read(index, &mut scratch).map_err(native_argument_error);
         if mode == BuildMode.Run && equals(flag, "--") {
@@ -212,6 +216,9 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
             output = next;
         } else if equals(flag, "--target") {
             target = next;
+        } else if ((mode == BuildMode.Run || mode == BuildMode.Serve) && wasi_runtime_option(flag)) ||
+                  (mode == BuildMode.Serve && wasi_serve_option(flag)) {
+            wasi_grants = true;
         } else if output_value_option(flag) {
             const value = try arguments.read(index + 1, &mut value_data).map_err(native_argument_error);
             try select_output_value(&mut selection, flag, value).map_err(output_target_error);
@@ -298,9 +305,18 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
         cache_directory: try optional_argument(arguments, object_cache, &mut object_cache_data).map_err(native_argument_error),
         runtime: try optional_argument(arguments, runtime, &mut runtime_data).map_err(native_argument_error),
         test_filter: try optional_argument(arguments, filter, &mut filter_data).map_err(native_argument_error),
-        cross, kind, arguments, link_inputs, selection,
+        cross, kind, arguments, link_inputs, selection, wasi_grants,
         lock, profile, checks, fast_float, cache, explain, list_tests, run_arg: arguments.original(run_arg), argc: arguments.original(argc), mode,
     };
+    if (mode == BuildMode.Run || mode == BuildMode.Serve) && bytes.ends_with(core.text.bytes(path), b".wasm") {
+        if !equals(request.target, "") || !equals(request.packages, "") || !equals(request.cache_directory, "") ||
+           !equals(request.runtime, "") || !equals(request.output, "") || request.profile != BuildProfile.Iteration ||
+           request.lock == resolver.LockPolicy.Required || !request.checks || request.fast_float || !request.cache {
+            return Result.Err(NativeError.Option);
+        }
+        try wasi_output_selection(request);
+        return wasi_prebuilt(heap, request, arguments);
+    }
     return native_build(heap, request, format);
 }
 
@@ -323,6 +339,14 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
                 Option.None => {},
             }
         }
+        match program.wasi_target() {
+            Option.Some(target) if request.mode != BuildMode.EmitC => {
+                try wasi_output_selection(request);
+                return wasi_build(heap, request, format, &program, target, request.arguments);
+            },
+            _ => {},
+        }
+        if request.mode == BuildMode.Serve || request.wasi_grants { return Result.Err(NativeError.Option); }
         try validate_output(request, ManifestInput.Package).map_err(output_target_error);
         const prefix = try cross_prefix(heap, request, &mut driver_data);
         defer cross_release(move prefix);
@@ -364,6 +388,7 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
         defer resolver.release_native_inputs(move inputs);
         return native_output(heap, request, format, name, Option.Some(&program), Option.Some(&inputs), &prefix);
     }
+    if request.mode == BuildMode.Serve || request.wasi_grants { return Result.Err(NativeError.Option); }
     try validate_output(request, ManifestInput.Loose).map_err(output_target_error);
     const prefix = try cross_prefix(heap, request, &mut driver_data);
     defer cross_release(move prefix);

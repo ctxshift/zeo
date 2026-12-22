@@ -1,0 +1,21 @@
+use core.vector as vectors;
+
+pub struct WasiTarget<'a> {
+    pub name: Text<'a>,
+    pub world: Text<'a>,
+    pub bindings: Text<'a>,
+    pub integration: bool,
+}
+
+fn wasi_command_target(pool: &TextPool, target: Target) -> bool {
+    const world = get(pool, target.world);
+    return same(get(pool, target.kind), "component") &&
+        (same(world, "wasi:cli/command@0.3.0") || same(world, "wasi:cli/command@0.3.1"));
+}
+
+fn wasi_package_backend(input: Text, fields: &vectors.Vec<Field>) -> Result<bool, Error> {
+    const common = field_value(input, fields, "", 0, "common-sources");
+    const wasi = field_value(input, fields, "", 0, "wasi-sources");
+    return Result.Ok((length(common) != 0 && try has_native_source_entries(common)) ||
+        (length(wasi) != 0 && try has_native_source_entries(wasi)));
+}

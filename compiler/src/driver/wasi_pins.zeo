@@ -1,6 +1,6 @@
 use core;
 
-struct WasiHost<'a> { platform: Text<'a>, archives: [Text<'a>; 4] }
+struct WasiHost<'a> { platform: Text<'a>, archives: [Text<'a>; 4], urls: [Text<'a>; 4], sizes: [u64; 4] }
 
 fn wasi_host() -> WasiHost<'static> {
     comptime if core.comptime.is_windows() && !core.comptime.is_aarch64() {
@@ -9,7 +9,12 @@ fn wasi_host() -> WasiHost<'static> {
             "db0dd3dd77696fa189b08e256a50ddbe46d10a4d1e6c862d8d268ad0abc8c2c1",
             "3c669d3706a5db7611a11afc422124df53a2c67294575e21f28c9b3deb95fa08",
             "9c9ffe30e8043cf162df53c5d98818e157f9f985d8248a0c2596812b50f0f183",
-        ] };
+        ], urls: [
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-windows.tar.gz",
+            "https://github.com/bytecodealliance/wasmtime/releases/download/v49.0.1/wasmtime-v49.0.1-x86_64-windows.zip",
+            "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.259.0/wasm-tools-1.259.0-x86_64-windows.zip",
+            "https://github.com/bytecodealliance/wit-bindgen/releases/download/v0.62.0/wit-bindgen-0.62.0-x86_64-windows.zip",
+        ], sizes: [619003408, 13327962, 4625989, 4701204] };
     }
     comptime if core.comptime.is_windows() && core.comptime.is_aarch64() {
         return WasiHost { platform: "aarch64-windows", archives: [
@@ -17,7 +22,12 @@ fn wasi_host() -> WasiHost<'static> {
             "98c4b6efc086198df195564573904ef0b0bcd435ab15a5469094c953b4b981bc",
             "32f90b70a645a239171bc9e2f84e6605b5a83723e042c2da477cc83d17263502",
             "c9cccf5ecbf51f0e7dd12d38654c9dbe8aef433711d3c52ffdbb82c22e8a1209",
-        ] };
+        ], urls: [
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-arm64-windows.tar.gz",
+            "https://github.com/bytecodealliance/wasmtime/releases/download/v49.0.1/wasmtime-v49.0.1-aarch64-windows.zip",
+            "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.259.0/wasm-tools-1.259.0-aarch64-windows.zip",
+            "https://github.com/bytecodealliance/wit-bindgen/releases/download/v0.62.0/wit-bindgen-0.62.0-aarch64-windows.zip",
+        ], sizes: [620307231, 12189774, 4304680, 4389045] };
     }
     comptime if core.comptime.is_linux() && !core.comptime.is_aarch64() {
         return WasiHost { platform: "x86_64-linux", archives: [
@@ -25,7 +35,12 @@ fn wasi_host() -> WasiHost<'static> {
             "c71f7e0d30a92e418f0d17db7c6d8f6664c1ad764340a1278678f4209deab534",
             "3e9b374b4c7715b771b69bf0d65a337990ed4546ec5e97e01c0ff587dfc52160",
             "3e81cc6523729f7532b4aa7968648a04abf0c711b7d1677150e9121f4e6458fe",
-        ] };
+        ], urls: [
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz",
+            "https://github.com/bytecodealliance/wasmtime/releases/download/v49.0.1/wasmtime-v49.0.1-x86_64-linux.tar.xz",
+            "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.259.0/wasm-tools-1.259.0-x86_64-linux.tar.gz",
+            "https://github.com/bytecodealliance/wit-bindgen/releases/download/v0.62.0/wit-bindgen-0.62.0-x86_64-linux.tar.gz",
+        ], sizes: [192383077, 11615796, 5853150, 6007229] };
     }
     comptime if core.comptime.is_linux() && core.comptime.is_aarch64() {
         return WasiHost { platform: "aarch64-linux", archives: [
@@ -33,7 +48,12 @@ fn wasi_host() -> WasiHost<'static> {
             "7607529c40fed69c0f5d2a6fafa8c560b9e3c18ded31d8f1b13098afe49b7480",
             "9e1644f3841f2b783dd8af82de054667388e46689806fba4909ed45f3182800f",
             "16829d8e4b81ef381c7007ad94d2b14c365360d0024cdfb5a34e5fbd4d8f1d89",
-        ] };
+        ], urls: [
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-arm64-linux.tar.gz",
+            "https://github.com/bytecodealliance/wasmtime/releases/download/v49.0.1/wasmtime-v49.0.1-aarch64-linux.tar.xz",
+            "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.259.0/wasm-tools-1.259.0-aarch64-linux.tar.gz",
+            "https://github.com/bytecodealliance/wit-bindgen/releases/download/v0.62.0/wit-bindgen-0.62.0-aarch64-linux.tar.gz",
+        ], sizes: [192255247, 10974932, 5948610, 6060434] };
     }
     comptime if core.comptime.is_macos() && core.comptime.is_aarch64() {
         return WasiHost { platform: "aarch64-macos", archives: [
@@ -41,7 +61,12 @@ fn wasi_host() -> WasiHost<'static> {
             "93dde14d4efb20046e5af75517ac6a7f2246f6c2370fecff8f68839d4a9028f7",
             "b662d939220b2c49ea9f1d81a19776e47d72bb5ba580f08107c7dc865e1f8c66",
             "68a8898f8d139d24bd129c5206007dfb7636898edf7659348760d8159ecea9d6",
-        ] };
+        ], urls: [
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-arm64-macos.tar.gz",
+            "https://github.com/bytecodealliance/wasmtime/releases/download/v49.0.1/wasmtime-v49.0.1-aarch64-macos.tar.xz",
+            "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.259.0/wasm-tools-1.259.0-aarch64-macos.tar.gz",
+            "https://github.com/bytecodealliance/wit-bindgen/releases/download/v0.62.0/wit-bindgen-0.62.0-aarch64-macos.tar.gz",
+        ], sizes: [180322002, 9566152, 5121483, 5251430] };
     }
-    return WasiHost { platform: "", archives: ["", "", "", ""] };
+    return WasiHost { platform: "", archives: ["", "", "", ""], urls: ["", "", "", ""], sizes: [0, 0, 0, 0] };
 }

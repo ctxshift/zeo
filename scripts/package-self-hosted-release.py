@@ -15,7 +15,11 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 GIT = ("git", "--no-replace-objects", "-c", "core.autocrlf=false")
 SUPPORT = "scripts/self-hosted-release"
-SOURCE = (*snapshot.SOURCE_PATHS, "verification/lean/lean-toolchain",
+WASI_WIT_PINS = {
+    "assets/wasi-wit-0.3.0.tar.gz": "596182ecd79311c8d010389b78b0253d54bee596254002df504ea5cf0124b894",
+    "assets/wasi-wit-0.3.1.tar.gz": "319d0eacc2d7abb8d5ccc44ac0e5c0d1ea0ebd8098ec83569aced46dbf9eb3e8",
+}
+SOURCE = (*snapshot.SOURCE_PATHS, *WASI_WIT_PINS, "verification/lean/lean-toolchain",
           "verification/lean/Zeo.lean", "verification/lean/Zeo", "examples/verified-occupancy",
           "tests/fixtures/compiler-prerequisites/package.toml", "tests/fixtures/compiler-prerequisites/package.lock")
 BOOTSTRAP = ("docs/bootstrap-snapshot-v1.json", "scripts/bootstrap-release/verify.cmake",
@@ -76,6 +80,8 @@ def bundle(args):
         root = Path(tmp) / "payload"
         root.mkdir()
         copy_revision_sources(revision, root)
+        for path, digest in WASI_WIT_PINS.items():
+            snapshot.require(snapshot.digest(root / path) == digest, f"WASI WIT pin mismatch: {path}")
         shutil.move(root / SUPPORT, root / "release")
         shutil.move(root / BOOTSTRAP[0], root / "index.json")
         for path in BOOTSTRAP[1:]:

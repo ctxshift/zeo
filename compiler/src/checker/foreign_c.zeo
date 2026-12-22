@@ -146,6 +146,9 @@ fn validate_c_boundary(
 ) -> Result<void, Problem> {
     const name = name_node(s, tree, node);
     const symbol = node_text(s, tree, name);
+    if (*state).target.platform == Platform.Wasi && !wasi_c_boundary(s, tree, node, &*state) {
+        return Result.Err(at_node(s, tree, name, ProblemKind.WasiCBackend));
+    }
     if same(symbol, "main") || core.bytes.starts_with(core.text.bytes(symbol), b"zeo_") || !c_identifier(symbol) {
         return Result.Err(at_node(s, tree, name, ProblemKind.CBoundarySymbol));
     }
@@ -266,4 +269,16 @@ fn raw_call(
         },
     );
     return Result.Ok(ty);
+}
+
+
+fn wasi_c_boundary(s: Text, tree: &parser.Tree, node: usize, state: &State) -> bool {
+    const owner = match tree.file_of_byte(tree.node(node).span.start) {
+        Option.Some(index) => index,
+        Option.None => return false,
+    };
+    return match (*state).program {
+        Option.Some(program) => program.wasi_c_boundary(owner, !c_import(s, tree, node)),
+        Option.None => false,
+    };
 }

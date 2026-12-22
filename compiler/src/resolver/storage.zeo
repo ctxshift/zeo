@@ -64,7 +64,7 @@ impl Error {
             Error.Manifest => "invalid or unsupported package manifest",
             Error.NativeConfiguration => "unsupported native build configuration",
             Error.NativeAssets => "package native assets are missing for the host target",
-            Error.NativeWasmSources => "package has host native code but no wasi-sources backend",
+            Error.NativeWasmSources => "package has host native code but no wasi-sources backend; add a wasi-sources backend",
             Error.BuildStep => "invalid template build step, missing declared input or conflicting generated module",
             Error.BuildStepTool => "the development driver supports the controlled zeo:template build tool",
             Error.Lock => "missing lockfile or dependency resolution differs from the lockfile",

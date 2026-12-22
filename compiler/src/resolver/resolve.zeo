@@ -129,7 +129,9 @@ impl Program {
             if primary.integration || !same(get(&(*self).pool, primary.kind), "executable") {
                 return Option.None();
             }
-        } else if (*self).mode != Mode.Build || vectors.len::<Target>(&(*self).selected) != 1 {
+        } else if ((*self).mode != Mode.Build && (*self).mode != Mode.Test) || vectors.len::<Target>(&(*self).selected) != 1 {
+            return Option.None();
+        } else if (*self).mode == Mode.Test && !wasi_command_target(&(*self).pool, *vectors.get::<Target>(&(*self).selected, 0)) {
             return Option.None();
         }
         return self.entry_module();
@@ -138,7 +140,7 @@ impl Program {
     pub fn entry_module(self: &Self) -> Option<usize> {
         for target_index in 0..vectors.len::<Target>(&(*self).selected) {
             const target = *vectors.get::<Target>(&(*self).selected, target_index);
-            if !same(get(&(*self).pool, target.kind), "executable") {
+            if !same(get(&(*self).pool, target.kind), "executable") && !wasi_command_target(&(*self).pool, target) {
                 continue;
             }
             match self.target_module(target) {
@@ -479,4 +481,34 @@ pub struct BuildOutput<'a> {
     pub name: Text<'a>,
     pub platform: Text<'a>,
     pub kind: Text<'a>,
+}
+
+impl Program {
+    pub fn wasi_target<'a>(self: &'a Self) -> Option<WasiTarget<'a>> {
+        if self.target_count() != 1 { return Option.None(); }
+        const target = *vectors.get::<Target>(&(*self).selected, 0);
+        if !same(get(&(*self).pool, target.platform), "wasm32-wasip3") { return Option.None(); }
+        return Option.Some(WasiTarget {
+            name: get(&(*self).pool, target.name),
+            world: get(&(*self).pool, target.world),
+            bindings: get(&(*self).pool, target.bindings),
+            integration: target.integration,
+        });
+    }
+
+}
+
+impl Program {
+    pub fn wasi_c_boundary(self: &Self, file_index: usize, exported: bool) -> bool {
+        const file = *vectors.get::<Source>(&(*self).modules.files, file_index);
+        const module = *vectors.get::<Module>(&(*self).modules.modules, file.module);
+        const package = *vectors.get::<Package>(&(*self).graph.entries, module.package);
+        if package.wasi_backend { return true; }
+        if exported {
+            for index in 0..vectors.len::<Package>(&(*self).graph.entries) {
+                if (*vectors.get::<Package>(&(*self).graph.entries, index)).wasi_backend { return true; }
+            }
+        }
+        return false;
+    }
 }

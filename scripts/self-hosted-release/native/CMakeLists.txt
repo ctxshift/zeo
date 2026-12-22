@@ -55,6 +55,8 @@ install(TARGETS zeo-dev RUNTIME DESTINATION bin)
 install(PROGRAMS "$<TARGET_FILE:zeo-dev>" DESTINATION bin RENAME "zeo-lsp${CMAKE_EXECUTABLE_SUFFIX}")
 install(DIRECTORY "${bundle}/compiler" "${bundle}/src" "${bundle}/verification"
   DESTINATION share/zeo/source)
+install(FILES "${bundle}/assets/wasi-wit-0.3.0.tar.gz" "${bundle}/assets/wasi-wit-0.3.1.tar.gz"
+  DESTINATION share/zeo/source/assets)
 install(DIRECTORY "${bundle}/packages" DESTINATION share/zeo)
 install(FILES "${bundle}/distribution.json" DESTINATION share/zeo)
 install(FILES "${ZEO_UV_SOURCE}/LICENSE" "${ZEO_UV_SOURCE}/LICENSE-extra" "${ZEO_UV_SOURCE}/LICENSE-docs"

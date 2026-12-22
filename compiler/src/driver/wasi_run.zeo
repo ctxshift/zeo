@@ -1,0 +1,222 @@
+use core;
+use core.bytes;
+use core.json;
+use core.string_builder as strings;
+use diagnostic;
+use std.file;
+use std.process;
+
+fn wasi_runtime_option(flag: Text) -> bool {
+    return equals(flag, "--allow-dir") || equals(flag, "--allow-env") || equals(flag, "--allow-net");
+}
+
+fn wasi_serve_option(flag: Text) -> bool {
+    return equals(flag, "--addr") || equals(flag, "--shutdown-addr");
+}
+
+fn wasi_launch(heap: &HeapAllocator, tools: &WasiSelection, image: Text, request: BuildRequest, arguments: Arguments) -> Result<Exit, WasiError> {
+    var command = try process.Command.new(tools.tools[WASI_RUNTIME].path).map_err(wasi_process_error);
+    defer process.Command.close(move command);
+    const serve = request.mode == BuildMode.Serve;
+    try command.arg(if serve { "serve" } else { "run" }).map_err(wasi_process_error);
+    var addressed = false;
+    var scratch = try native_buffer(heap).map_err(wasi_native);
+    defer core.mem.release(move scratch);
+    var value = try native_buffer(heap).map_err(wasi_native);
+    defer core.mem.release(move value);
+    var resolved = try native_buffer(heap).map_err(wasi_native);
+    defer core.mem.release(move resolved);
+    var mapped = try strings.heap(heap, 0).map_err(wasi_storage);
+    defer strings.release(move mapped);
+    var guests = try strings.heap(heap, 0).map_err(wasi_storage);
+    defer strings.release(move guests);
+    var network = false;
+    var index: usize = 2;
+    while index < arguments.count {
+        const flag = match arguments.read(index, &mut scratch) {
+            Result.Ok(text) => text,
+            Result.Err(_) => return Result.Err(WasiError.Grant),
+        };
+        if equals(flag, "--") { break; }
+        if !wasi_runtime_option(flag) && !wasi_serve_option(flag) {
+            index += if argument_takes_value(flag) { 2 } else { 1 };
+            continue;
+        }
+        const grant = match arguments.read(index + 1, &mut value) {
+            Result.Ok(text) => text,
+            Result.Err(_) => return Result.Err(WasiError.Grant),
+        };
+        if wasi_serve_option(flag) {
+            if !serve || equals(grant, "") { return Result.Err(WasiError.Grant); }
+            try command.arg(flag).map_err(wasi_process_error);
+            try command.arg(grant).map_err(wasi_process_error);
+            addressed = addressed || equals(flag, "--addr");
+        } else if equals(flag, "--allow-net") {
+            if !equals(grant, "all") { return Result.Err(WasiError.NetworkGrant); }
+            network = true;
+        } else if equals(flag, "--allow-env") {
+            if !wasi_environment_name(grant) { return Result.Err(WasiError.Grant); }
+            try command.arg("--env").map_err(wasi_process_error);
+            try command.arg(grant).map_err(wasi_process_error);
+        } else {
+            try wasi_directory_grant(heap, &mut command, grant, &mut resolved, &mut mapped, &mut guests);
+        }
+        index += 2;
+    }
+    if serve && !addressed {
+        try command.arg("--addr").map_err(wasi_process_error);
+        try command.arg("127.0.0.1:8080").map_err(wasi_process_error);
+    }
+    try wasi_runtime_flags(&mut command, network, serve);
+    if serve || !network {
+        var result = try core.mem.allocate_heap(heap, 1048576, 0).map_err(wasi_storage);
+        defer core.mem.release(move result);
+        const used = try wasi_capture::<comptime 3>(tools.tools[WASI_VALIDATOR].path, ["component", "wit", image], &mut result);
+        const wit = try wasi_response(&result, used);
+        if serve && !wasi_world_entry(wit, "export wasi:http/handler@0.3.0;") && !wasi_world_entry(wit, "export wasi:http/handler@0.3.1;") {
+            return Result.Err(WasiError.World);
+        }
+        if !network && (wasi_world_entry(wit, "import wasi:http/client@0.3.0;") || wasi_world_entry(wit, "import wasi:http/client@0.3.1;")) {
+            return Result.Err(WasiError.HttpGrant);
+        }
+    }
+    try command.arg(image).map_err(wasi_process_error);
+    for argument_index in request.run_arg..request.argc {
+        const value = match argument(argument_index, &mut scratch) {
+            Result.Ok(text) => text,
+            Result.Err(_) => return Result.Err(WasiError.Grant),
+        };
+        try command.arg(value).map_err(wasi_process_error);
+    }
+    return Result.Ok(Exit.Child(try native_wait(&command).map_err(wasi_native)));
+}
+
+fn wasi_runtime_flags(command: &mut process.Command, network: bool, serve: bool) -> Result<void, WasiError> {
+    const settings = [
+        "p3=y", "inherit-env=n",
+        if network { "inherit-network=y" } else { "inherit-network=n" },
+        if network { "allow-ip-name-lookup=y" } else { "allow-ip-name-lookup=n" },
+        if network || serve { "http=y" } else { "http=n" },
+        if network { "tcp=y" } else { "tcp=n" },
+        if network { "udp=y" } else { "udp=n" },
+    ];
+    for index in 0..7 {
+        try command.arg("-S").map_err(wasi_process_error);
+        try command.arg(settings[index]).map_err(wasi_process_error);
+    }
+    return Result.Ok();
+}
+
+fn wasi_environment_name(grant: Text) -> bool {
+    const data = core.text.bytes(grant);
+    if core.mem.len(data) == 0 || (data[0] >= b'0' && data[0] <= b'9') { return false; }
+    for index in 0..core.mem.len(data) {
+        const value = data[index];
+        if value == b'=' { return index != 0; }
+        if value != b'_' && !(value >= b'0' && value <= b'9') && !(value >= b'A' && value <= b'Z') && !(value >= b'a' && value <= b'z') {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn wasi_directory_grant(heap: &HeapAllocator, command: &mut process.Command, grant: Text, resolved: &mut Buffer, mapped: &mut strings.StringBuilder, guests: &mut strings.StringBuilder) -> Result<void, WasiError> {
+    const data = core.text.bytes(grant);
+    const size = core.mem.len(data);
+    var split = size;
+    if size > 1 {
+        for index in 0..size - 1 {
+            if data[index] == b':' && data[index + 1] == b':' { split = index; break; }
+        }
+    }
+    const host = native_part(grant, 0, split);
+    const location = match proof_real(host, resolved) {
+        Result.Ok(path) => path,
+        Result.Err(_) => return Result.Err(WasiError.Grant),
+    };
+    match file.metadata(location) {
+        Result.Ok(info) if info.kind == file.EntryKind.Directory => {},
+        _ => return Result.Err(WasiError.Grant),
+    }
+    const guest = if split < size {
+        native_part(grant, split + 2, size)
+    } else {
+        try native_join::<comptime 2>(mapped, ["/", native_basename(native_trim_directory(host))]).map_err(wasi_native)
+    };
+    if !wasi_valid_guest(guest) { return Result.Err(WasiError.Grant); }
+    const existing = try strings.view(&*guests).map_err(wasi_receipt_error);
+    const names = core.text.bytes(existing);
+    var start: usize = 0;
+    for index in 0..core.mem.len(names) {
+        if names[index] != 0 { continue; }
+        if equals(native_part(existing, start, index), guest) { return Result.Err(WasiError.Grant); }
+        start = index + 1;
+    }
+    try strings.append(guests, guest).map_err(wasi_storage);
+    try strings.append(guests, "\0").map_err(wasi_storage);
+    try command.arg("--dir").map_err(wasi_process_error);
+    // The inferred guest spelling may borrow mapped, so add directory arguments in a separate buffer.
+    return wasi_add_directory(heap, command, location, guest);
+}
+
+fn wasi_add_directory(heap: &HeapAllocator, command: &mut process.Command, location: Text, guest: Text) -> Result<void, WasiError> {
+    var path = try strings.heap(heap, 0).map_err(wasi_storage);
+    defer strings.release(move path);
+    const grant = try native_join::<comptime 3>(&mut path, [location, "::", guest]).map_err(wasi_native);
+    return command.arg(grant).map_err(wasi_process_error);
+}
+
+fn wasi_valid_guest(guest: Text) -> bool {
+    const data = core.text.bytes(guest);
+    const size = core.mem.len(data);
+    if size < 2 || data[0] != b'/' { return false; }
+    var start: usize = 1;
+    for index in 1..size {
+        if data[index] != b'/' { continue; }
+        const name = native_part(guest, start, index);
+        if equals(name, ".") || equals(name, "..") { return false; }
+        start = index + 1;
+    }
+    const tail = native_part(guest, start, size);
+    return !equals(tail, ".") && !equals(tail, "..");
+}
+
+fn wasi_prebuilt(heap: &HeapAllocator, request: BuildRequest, arguments: Arguments) -> Result<Exit, NativeError> {
+    try wasi_prebuilt_arguments(heap, request.mode, arguments);
+    var path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path);
+    const receipt_path = try wasi_receipt_path(heap, &mut path).map_err(wasi_error);
+    const receipt = try wasi_read_receipt(heap, receipt_path).map_err(wasi_error);
+    defer json.release(move receipt);
+    const selected = try wasi_selected(heap, &receipt).map_err(wasi_error);
+    try wasi_check_component(heap, &selected, request.path, "").map_err(wasi_error);
+    return wasi_launch(heap, &selected, request.path, request, arguments).map_err(wasi_error);
+}
+
+fn wasi_test(heap: &HeapAllocator, runtime: Text, image: Text, stage: Text, cwd: Text, format: diagnostic.Format) -> Result<Exit, NativeError> {
+    var path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path);
+    const plan_path = try native_join::<comptime 2>(&mut path, [stage, "/.test-plan"]);
+    const plan = try native_test_output(heap, plan_path);
+    defer file.release_contents(move plan);
+    const records = try core.text.validate(file.contents_view(&plan)).map_err(native_text);
+    return run_native_plan(heap, NativeTestRun { image, cwd, wasi_runtime: runtime }, records, format);
+}
+
+fn wasi_prebuilt_arguments(heap: &HeapAllocator, mode: BuildMode, arguments: Arguments) -> Result<void, NativeError> {
+    var buffer = try native_buffer(heap);
+    defer core.mem.release(move buffer);
+    var index: usize = 2;
+    while index < arguments.count {
+        const flag = try arguments.read(index, &mut buffer).map_err(native_argument_error);
+        if equals(flag, "--") && mode == BuildMode.Run { break; }
+        if wasi_runtime_option(flag) || (mode == BuildMode.Serve && wasi_serve_option(flag)) {
+            index += 2;
+        } else if bytes.starts_with(core.text.bytes(flag), b"-") {
+            return Result.Err(NativeError.Wasi(WasiError.PrebuiltOptions));
+        } else {
+            index += 1;
+        }
+    }
+    return Result.Ok();
+}

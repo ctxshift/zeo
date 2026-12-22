@@ -248,7 +248,21 @@ fn check_package_targets(heap: &HeapAllocator, format: diagnostic.Format, reques
 }
 
 fn check_package_graph(program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format) -> Exit {
-    return match checker.check_program(program, heap, format, checker.Mode.Check, Option.None()) {
+    const target = match program.wasi_target() {
+        Option.Some(_) => wasi_compilation_target(),
+        Option.None => checker.host_target(),
+    };
+    match program.wasi_target() {
+        Option.Some(_) => {
+            const assets = match program.native_inputs_for_wasm(heap) {
+                Result.Ok(value) => move value,
+                Result.Err(problem) => return resolution_error(heap, problem, format),
+            };
+            resolver.release_native_inputs(move assets);
+        },
+        Option.None => {},
+    }
+    return match checker.check_program_for_target(program, heap, format, checker.Mode.Check, Option.None(), target) {
         Result.Ok(accepted) => if accepted { Exit.Success } else { Exit.Failure },
         Result.Err(problem) => error(heap, problem.kind.message(), format),
     };

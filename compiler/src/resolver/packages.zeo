@@ -16,6 +16,7 @@ struct Package {
     lock_entry: usize,
     editable: bool,
     active: bool,
+    wasi_backend: bool,
 }
 
 struct Edge {
@@ -31,6 +32,8 @@ struct Target {
     physical: TextId,
     kind: TextId,
     platform: TextId,
+    world: TextId,
+    bindings: TextId,
     integration: bool,
     law: bool,
 }
@@ -239,6 +242,8 @@ fn target_fields(
             physical: try put(pool, canonical),
             kind: try put(pool, kind),
             platform: try put(pool, platform),
+            world: try put(pool, world),
+            bindings: try put(pool, bindings),
             integration,
             law,
         };
@@ -495,6 +500,7 @@ fn package_entry(
         lock_entry: entry,
         editable: length(origin) == 0 || same(origin, "path"),
         active: true,
+        wasi_backend: try wasi_package_backend(input, &fields),
     };
     const owner = vectors.len::<Package>(&(*graph).entries);
     try append::<Package>(&mut (*graph).entries, package);

@@ -1,0 +1,282 @@
+use checker;
+use core;
+use core.bytes;
+use core.json;
+use core.string_builder as strings;
+use diagnostic;
+use resolver;
+use std.file;
+use std.process;
+
+fn wasi_compilation_target() -> checker.Target {
+    return checker.Target { platform: checker.Platform.Wasi, architecture: checker.Architecture.Wasm, bits: 32 };
+}
+
+fn wasi_command_world(world: Text) -> bool {
+    return equals(world, "wasi:cli/command@0.3.0") || equals(world, "wasi:cli/command@0.3.1");
+}
+
+fn wasi_build(
+    heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format,
+    program: &resolver.Program, target: resolver.WasiTarget, arguments: Arguments,
+) -> Result<Exit, NativeError> {
+    const command_world = wasi_command_world(target.world);
+    if !command_world && !equals(target.bindings, "native") { return Result.Err(NativeError.Wasi(WasiError.World)); }
+    if request.mode == BuildMode.Serve && !wasi_http_world(target.world) { return Result.Err(NativeError.Wasi(WasiError.World)); }
+    if request.mode == BuildMode.Run && !command_world { return Result.Err(NativeError.Wasi(WasiError.World)); }
+    const assets = try program.native_inputs_for_wasm(heap).map_err(resolver_message);
+    defer resolver.release_native_inputs(move assets);
+    var cwd_data = try native_buffer(heap);
+    defer core.mem.release(move cwd_data);
+    const cwd = try process.current_directory(&mut cwd_data).map_err(native_process_error);
+    var output_data = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move output_data);
+    const output = if equals(request.output, "") {
+        try native_join::<comptime 4>(&mut output_data, [cwd, "/build/", target.name, if request.mode == BuildMode.Test { "-test.wasm" } else { ".wasm" }])
+    } else {
+        try native_absolute(&mut output_data, cwd, request.output)
+    };
+    try native_distinct_output(heap, request.path, output, Option.Some(program), Option.Some(&assets));
+    const parent = proof_parent(output);
+    try file.create_directory_all(parent).map_err(native_file_error);
+    var work = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move work);
+    const stage = try native_stage(&mut work, parent, heap);
+    defer wasi_cleanup_stage(heap, stage);
+    const profile_debug = request.profile == BuildProfile.Debug;
+    const emission = checker.COutput {
+        directory: stage, layout: checker.CLayout.SingleFile, loose_site_path: Option.None(),
+        checks: request.checks, locations: profile_debug, fast_float: request.fast_float,
+        tests: request.mode == BuildMode.Test && !target.integration,
+        test_filter: request.test_filter, list_tests: request.list_tests,
+        artifact: if command_world { checker.CArtifact.Executable } else { checker.CArtifact.SharedLibrary },
+        destination: output, wasm: checker.WasmOutput.None,
+    };
+    const accepted = try checker.check_program_for_target(
+        program, heap, format, checker.Mode.Checked, Option.Some(emission), wasi_compilation_target(),
+    ).map_err(checker_message);
+    if !accepted { return Result.Ok(Exit.Failure); }
+    if request.list_tests { return Result.Ok(Exit.Success); }
+
+    var runtime_data = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move runtime_data);
+    const runtime = try native_runtime_root(heap, request.runtime, cwd, &mut runtime_data);
+    var receipt_data = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move receipt_data);
+    const receipt_path = try wasi_receipt_path(heap, &mut receipt_data).map_err(wasi_error);
+    const receipt = try wasi_read_receipt(heap, receipt_path).map_err(wasi_error);
+    defer json.release(move receipt);
+    const selected = try wasi_selected(heap, &receipt).map_err(wasi_error);
+
+    var image_data = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move image_data);
+    const image = try native_join::<comptime 2>(&mut image_data, [stage, "/component.wasm"]);
+    var bindings_data = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move bindings_data);
+    const bindings = if command_world { "" } else {
+        try wasi_bindings_directory(heap, request, &selected, runtime, stage, target.world, &mut bindings_data)
+    };
+    try wasi_link(heap, request, &selected, target.world, stage, runtime, image, &assets, bindings);
+    const verified_world = if command_world || wasi_http_world(target.world) { target.world } else { "" };
+    try wasi_check_component(heap, &selected, image, verified_world).map_err(wasi_error);
+    try file.rename(image, output).map_err(native_file_error);
+    if request.mode == BuildMode.Build { return Result.Ok(Exit.Success); }
+    if request.mode == BuildMode.Test && !target.integration {
+        return wasi_test(heap, selected.tools[WASI_RUNTIME].path, output, stage, cwd, format);
+    }
+    return wasi_launch(heap, &selected, output, request, arguments).map_err(wasi_error);
+}
+
+fn wasi_error(problem: WasiError) -> NativeError { return NativeError.Wasi(problem); }
+
+fn wasi_link(
+    heap: &HeapAllocator, request: BuildRequest, tools: &WasiSelection, world: Text,
+    stage: Text, runtime: Text, image: Text, assets: &resolver.NativeInputs, bindings: Text,
+) -> Result<void, NativeError> {
+    var command = try process.Command.new(tools.tools[WASI_SDK].path).map_err(native_process_error);
+    defer process.Command.close(move command);
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    try command.arg("--target=wasm32-wasip3").map_err(native_process_error);
+    try command.arg("-std=c17").map_err(native_process_error);
+    try command.arg(if request.profile == BuildProfile.Debug { "-O0" } else if request.profile == BuildProfile.Shipping { "-O3" } else { "-O2" }).map_err(native_process_error);
+    if request.profile == BuildProfile.Debug { try command.arg("-g").map_err(native_process_error); }
+    if request.fast_float {
+        try command.arg("-ffast-math").map_err(native_process_error);
+    } else {
+        try command.arg("-fno-fast-math").map_err(native_process_error);
+        try command.arg("-ffp-contract=off").map_err(native_process_error);
+    }
+    try command.arg(try native_join::<comptime 3>(&mut scratch, ["-I", runtime, "/compiler/src/native"])).map_err(native_process_error);
+    try command.arg(try native_join::<comptime 3>(&mut scratch, ["-I", runtime, "/src/codegen/runtime"])).map_err(native_process_error);
+    if equals(world, "wasi:cli/command@0.3.1") {
+        const startup = try native_join::<comptime 2>(&mut scratch, [stage, "/crt1-command-0.3.1.o"]);
+        try wasi_startup_031(heap, tools.startup, startup);
+        try command.arg("-nostartfiles").map_err(native_process_error);
+        try command.arg(startup).map_err(native_process_error);
+    }
+    if !equals(bindings, "") {
+        try command.arg("-mexec-model=reactor").map_err(native_process_error);
+        try wasi_link_bindings(heap, &mut command, bindings, &mut scratch);
+    }
+    const program = try native_join::<comptime 2>(&mut scratch, [stage, "/program.c"]);
+    try command.arg(program).map_err(native_process_error);
+    for index in 0..assets.count() {
+        try command.arg(assets.path(index)).map_err(native_process_error);
+    }
+    try command.arg("-lm").map_err(native_process_error);
+    try command.arg("-o").map_err(native_process_error);
+    try command.arg(image).map_err(native_process_error);
+    if try native_wait(&command) != 0 { return Result.Err(NativeError.Wasi(WasiError.Build)); }
+    return Result.Ok();
+}
+
+fn wasi_read_binary<'a>(heap: &'a HeapAllocator, path: Text, limit: usize) -> Result<file.Contents<'a>, NativeError> {
+    return file.read_whole(path, heap, limit).map_err(native_file_error);
+}
+
+fn wasi_startup_031(heap: &HeapAllocator, source: Text, output: Text) -> Result<void, NativeError> {
+    var disk = try native_buffer(heap);
+    defer core.mem.release(move disk);
+    const path = match formatter_disk_path(source, &mut disk) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(NativeError.Path),
+    };
+    const original = try wasi_read_binary(heap, path, 1048576);
+    defer file.release_contents(move original);
+    const input = file.contents_view(&original);
+    const size = core.mem.len(input);
+    var patched = try core.mem.allocate_heap(heap, size, 0).map_err(native_alloc);
+    defer core.mem.release(move patched);
+    const expected = comptime if core.comptime.is_windows() {
+        "8a19f6bf568481e2d7a91caa3b80da7d912a36649db870176f12881f1dd5f420"
+    } else {
+        "c04481eba27a3401d63e9d1bdbaeb00c08860ae01899688e148e6ce993501454"
+    };
+    if !try wasi_expected_digest(heap, path, expected) {
+        return Result.Err(NativeError.Wasi(WasiError.Sdk));
+    }
+    {
+        var data = core.mem.slice_mut(&mut patched);
+        for index in 0..size { data[index] = input[index]; }
+        if size >= 5 {
+            for index in 0..size - 4 {
+                if input[index] == b'0' && input[index + 1] == b'.' && input[index + 2] == b'3' &&
+                   input[index + 3] == b'.' && input[index + 4] == b'0' { data[index + 4] = b'1'; }
+            }
+        }
+    }
+    var target = try file.open(output, file.Mode.Write).map_err(native_file_error);
+    const written = file.write_all(&mut target, core.mem.slice(&patched));
+    const closed = file.close(move target);
+    match written {
+        Result.Ok => try closed.map_err(native_file_error),
+        Result.Err(_) => { _ = closed; return Result.Err(NativeError.File); },
+    }
+    const patched_identity = comptime if core.comptime.is_windows() {
+        "bec7be94f51e1a72cb3932ccb708c5eaeb4b2a1f9a1bf0043b3dacefed5e4011"
+    } else {
+        "e9ed6a43ad9653368c61afce18ebf3904cf785cc37cbe073a16283a4e0f904a4"
+    };
+    if !try wasi_expected_digest(heap, output, patched_identity) {
+        return Result.Err(NativeError.Wasi(WasiError.Sdk));
+    }
+    return Result.Ok();
+}
+
+fn wasi_expected_digest(heap: &HeapAllocator, path: Text, expected: Text) -> Result<bool, NativeError> {
+    var data = try core.mem.allocate_heap(heap, 65536, 0).map_err(native_alloc);
+    defer core.mem.release(move data);
+    const digest = try native_digest(path, &mut data);
+    return Result.Ok(equals(try native_digest_text(&digest), expected));
+}
+
+fn wasi_check_component(heap: &HeapAllocator, tools: &WasiSelection, path: Text, world: Text) -> Result<void, WasiError> {
+    var header: [u8; 8] = [0; 8];
+    var image = match file.open(path, file.Mode.Read) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Result.Err(WasiError.Build),
+    };
+    const read = file.read_exact_slice(&mut image, core.mem.slice_mut_from_array(&mut header));
+    _ = file.close(move image);
+    match read {
+        Result.Ok => {},
+        Result.Err(_) => return Result.Err(WasiError.Build),
+    }
+    const marker: [u8; 8] = [0, 97, 115, 109, 13, 0, 1, 0];
+    if !bytes.equal(core.mem.slice_from_array(&header), core.mem.slice_from_array(&marker)) {
+        return Result.Err(WasiError.Build);
+    }
+    const validator = tools.tools[WASI_VALIDATOR].path;
+    var command = try process.Command.new(validator).map_err(wasi_process_error);
+    defer process.Command.close(move command);
+    try command.arg("validate").map_err(wasi_process_error);
+    try command.arg(path).map_err(wasi_process_error);
+    if try native_wait(&command).map_err(wasi_native) != 0 { return Result.Err(WasiError.Build); }
+    if !equals(world, "") {
+        var result = try core.mem.allocate_heap(heap, 1048576, 0).map_err(wasi_storage);
+        defer core.mem.release(move result);
+        const used = try wasi_capture::<comptime 3>(validator, ["component", "wit", path], &mut result);
+        const wit = try wasi_response(&result, used);
+        const expected = if equals(world, "wasi:cli/command@0.3.1") {
+            "export wasi:cli/run@0.3.1;"
+        } else if equals(world, "wasi:cli/command@0.3.0") {
+            "export wasi:cli/run@0.3.0;"
+        } else if equals(world, "wasi:http/service@0.3.1") {
+            "export wasi:http/handler@0.3.1;"
+        } else if equals(world, "wasi:http/service@0.3.0") {
+            "export wasi:http/handler@0.3.0;"
+        } else {
+            return Result.Err(WasiError.World);
+        };
+        if !wasi_world_entry(wit, expected) { return Result.Err(WasiError.World); }
+    }
+    return Result.Ok();
+}
+
+fn wasi_world_entry(wit: Text, expected: Text) -> bool {
+    const data = core.text.bytes(wit);
+    var root = false;
+    var depth: usize = 0;
+    var start: usize = 0;
+    for index in 0..core.mem.len(data) {
+        if data[index] != b'\n' { continue; }
+        var first = start;
+        while first < index && (data[first] == b' ' || data[first] == b'\t') { first += 1; }
+        const line = wasi_line(native_part(wit, first, index));
+        start = index + 1;
+        if !root {
+            if equals(line, "world root {") { root = true; depth = 1; }
+            continue;
+        }
+        if depth == 1 && equals(line, expected) { return true; }
+        if bytes.ends_with(core.text.bytes(line), b" {") {
+            depth += 1;
+        } else if equals(line, "}") {
+            depth -= 1;
+            if depth == 0 { return false; }
+        }
+    }
+    return false;
+}
+
+fn wasi_output_selection(request: BuildRequest) -> Result<void, NativeError> {
+    if request.cross != CrossTarget.Host {
+        return Result.Err(NativeError.OutputTarget(OutputTargetError.NativeConflict));
+    }
+    if request.kind != NativeKind.Default || request.link_inputs != 0 ||
+       request.selection.backend != OutputBackend.C || request.selection.object {
+        return Result.Err(NativeError.Option);
+    }
+    match request.selection.platform {
+        Option.Some(value) if value.platform != checker.Platform.Wasi => {
+            return Result.Err(NativeError.OutputTarget(OutputTargetError.ManifestPlatform));
+        },
+        _ => {},
+    }
+    match request.selection.bits {
+        Option.Some(bits) if bits != 32 => return Result.Err(NativeError.OutputTarget(OutputTargetError.WasiBits)),
+        _ => {},
+    }
+    return Result.Ok();
+}

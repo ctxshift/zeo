@@ -30,12 +30,14 @@ const WASI_RECEIPT_MAX_NODES: usize = 128;
 const WASI_DOCTOR_HELP: Text = "zeo doctor wasm\n\nVerify the installed WASI toolchain receipt, tool versions, hashes, and wasm32-wasip3 sysroot without network access.\n";
 
 enum WasiError {
-    Usage, Storage, MissingReceipt, Receipt, Host, Hash, Version, Sdk, Output, Process, Build, World,
+    Usage, SetupUsage, InspectUsage, Storage, MissingReceipt, Receipt, Host, Hash, Version, Sdk, Output, Process, Build, World, Grant, NetworkGrant, HttpGrant, PrebuiltOptions,
 }
 
 impl WasiError {
     fn message(self: Self) -> Text<'static> {
         return match self {
+            WasiError.InspectUsage => "usage: zeo component inspect [COMPONENT.wasm|MANIFEST] [--target NAME] [--world WIT_WORLD]",
+            WasiError.SetupUsage => "usage: zeo setup wasm [--sdk-dir DIR --runtime FILE --validator FILE --bindgen FILE]",
             WasiError.Usage => "usage: zeo doctor wasm",
             WasiError.Storage => "could not allocate WASI command storage",
             WasiError.MissingReceipt => "WASI toolchain is missing; run `zeo setup wasm`",
@@ -47,7 +49,11 @@ impl WasiError {
             WasiError.Output => "could not write WASI command output",
             WasiError.Process => "could not run WASI component tool",
             WasiError.Build => "could not build WASI component",
-            WasiError.World => "unsupported WASI component world",
+            WasiError.World => "invalid WASI component world or missing expected export",
+            WasiError.Grant => "invalid WASI directory or environment grant",
+            WasiError.NetworkGrant => "the pinned Wasmtime CLI supports only full network inheritance; use --allow-net all",
+            WasiError.PrebuiltOptions => "prebuilt .wasm inputs accept runtime grants and program arguments only",
+            WasiError.HttpGrant => "this component imports wasi:http/client; pass --allow-net all to grant outbound HTTP",
         };
     }
 }
@@ -113,7 +119,10 @@ fn wasi_read_receipt<'a>(heap: &'a HeapAllocator, path: Text) -> Result<json.Val
         Result.Ok => {},
         Result.Err(_) => return Result.Err(WasiError.MissingReceipt),
     }
-    const text = try strings.view(&input).map_err(wasi_receipt_error);
+    return wasi_parse_receipt(heap, try strings.view(&input).map_err(wasi_receipt_error));
+}
+
+fn wasi_parse_receipt<'a>(heap: &'a HeapAllocator, text: Text) -> Result<json.Value<'a>, WasiError> {
     const data = try json.heap(heap, 0, 0).map_err(wasi_storage);
     return match json.parse(text, move data, json.Limits {
         max_input_bytes: WASI_RECEIPT_MAX_BYTES, max_depth: WASI_RECEIPT_MAX_DEPTH,
@@ -492,15 +501,19 @@ fn wasi_doctor(heap: &HeapAllocator, arguments: Arguments) -> Result<void, WasiE
     const receipt = try wasi_read_receipt(heap, selection_path);
     defer json.release(move receipt);
     const tools = try wasi_selected(heap, &receipt);
+    return wasi_print_selection(heap, selection_path, &tools);
+}
+
+fn wasi_print_selection(heap: &HeapAllocator, selection_path: Text, tools: &WasiSelection) -> Result<void, WasiError> {
     var out = try strings.heap(heap, 0).map_err(wasi_storage);
     defer strings.release(move out);
     const labels = ["SDK", "linker", "runtime", "validator", "bindings"];
-    try wasi_output::<comptime 5>(&mut out, ["WASI component tools (", tools.platform, ", ", tools.origin, "):\n"]);
+    try wasi_output::<comptime 5>(&mut out, ["WASI component tools (", (*tools).platform, ", ", (*tools).origin, "):\n"]);
     for index in 0..5 {
-        const tool = tools.tools[index];
+        const tool = (*tools).tools[index];
         try wasi_output::<comptime 7>(&mut out, ["  ", labels[index], ": ", tool.version, " [", tool.path, "]\n"]);
     }
-    return wasi_output::<comptime 5>(&mut out, ["  sysroot: ", tools.sysroot, "\n  receipt: ", selection_path, "\n"]);
+    return wasi_output::<comptime 5>(&mut out, ["  sysroot: ", (*tools).sysroot, "\n  receipt: ", selection_path, "\n"]);
 }
 
 fn wasi_doctor_command(heap: &HeapAllocator, arguments: Arguments, format: diagnostic.Format) -> Exit {

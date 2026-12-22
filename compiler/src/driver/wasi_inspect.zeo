@@ -1,0 +1,141 @@
+use core;
+use core.bytes;
+use core.json;
+use core.string_builder as strings;
+use diagnostic;
+use resolver;
+
+fn wasi_inspect_command(heap: &HeapAllocator, arguments: Arguments, format: diagnostic.Format) -> Exit {
+    return match wasi_inspect(heap, arguments) {
+        Result.Ok => Exit.Success,
+        Result.Err(problem) => error(heap, problem.message(), format),
+    };
+}
+
+fn wasi_inspect(heap: &HeapAllocator, arguments: Arguments) -> Result<void, WasiError> {
+    var scratch = try native_buffer(heap).map_err(wasi_native);
+    defer core.mem.release(move scratch);
+    var input_data = try native_buffer(heap).map_err(wasi_native);
+    defer core.mem.release(move input_data);
+    var target_data = try native_buffer(heap).map_err(wasi_native);
+    defer core.mem.release(move target_data);
+    var world_data = try native_buffer(heap).map_err(wasi_native);
+    defer core.mem.release(move world_data);
+    if arguments.count < 3 || !equals(try wasi_inspect_arg(arguments, 2, &mut scratch), "inspect") {
+        return Result.Err(WasiError.InspectUsage);
+    }
+    var input_index: usize = 0;
+    var target_index: usize = 0;
+    var world_index: usize = 0;
+    var index: usize = 3;
+    while index < arguments.count {
+        const option = try wasi_inspect_arg(arguments, index, &mut scratch);
+        if equals(option, "--target") || equals(option, "--world") {
+            if index + 1 >= arguments.count { return Result.Err(WasiError.InspectUsage); }
+            if equals(option, "--target") {
+                target_index = index + 1;
+            } else {
+                world_index = index + 1;
+            }
+            index += 2;
+        } else if input_index == 0 && !bytes.starts_with(core.text.bytes(option), b"-") {
+            input_index = index;
+            index += 1;
+        } else {
+            return Result.Err(WasiError.InspectUsage);
+        }
+    }
+    const input = if input_index == 0 { "package.toml" } else { try wasi_inspect_arg(arguments, input_index, &mut input_data) };
+    const target = if target_index == 0 { "" } else { try wasi_inspect_arg(arguments, target_index, &mut target_data) };
+    const world = if world_index == 0 { "" } else { try wasi_inspect_arg(arguments, world_index, &mut world_data) };
+    var receipt_data = try strings.heap(heap, 0).map_err(wasi_storage);
+    defer strings.release(move receipt_data);
+    const receipt_path = try wasi_receipt_path(heap, &mut receipt_data);
+    const receipt = try wasi_read_receipt(heap, receipt_path);
+    defer json.release(move receipt);
+    const selected = try wasi_selected(heap, &receipt);
+    if manifest_path(input) {
+        const program = match resolver.resolve_program(resolver.Request {
+            manifest: input, target, cache: "", mode: resolver.Mode.Build, lock: resolver.LockPolicy.IfPresent,
+        }, heap) {
+            Result.Ok(value) => move value,
+            Result.Err(_) => return Result.Err(WasiError.InspectUsage),
+        };
+        defer resolver.release_program(move program);
+        const guest = match program.wasi_target() {
+            Option.Some(value) => value,
+            Option.None => return Result.Err(WasiError.World),
+        };
+        if !equals(world, "") && !equals(world, guest.world) { return Result.Err(WasiError.World); }
+        var output = try strings.heap(heap, 0).map_err(wasi_storage);
+        defer strings.release(move output);
+        const path = try native_join::<comptime 3>(&mut output, ["build/", guest.name, ".wasm"]).map_err(wasi_native);
+        return wasi_inspect_artifact(heap, &selected, path, guest.world);
+    }
+    if !equals(target, "") { return Result.Err(WasiError.InspectUsage); }
+    return wasi_inspect_artifact(heap, &selected, input, world);
+}
+
+fn wasi_inspect_arg<'a>(arguments: Arguments, index: usize, buffer: &'a mut Buffer) -> Result<Text<'a>, WasiError> {
+    return match arguments.read(index, buffer) {
+        Result.Ok(text) => Result.Ok(text),
+        Result.Err(_) => Result.Err(WasiError.InspectUsage),
+    };
+}
+
+fn wasi_inspect_artifact(heap: &HeapAllocator, tools: &WasiSelection, path: Text, world: Text) -> Result<void, WasiError> {
+    try wasi_check_component(heap, tools, path, world);
+    var text = try core.mem.allocate_heap(heap, 1048576, 0).map_err(wasi_storage);
+    defer core.mem.release(move text);
+    const used = try wasi_capture::<comptime 3>((*tools).tools[WASI_VALIDATOR].path, ["component", "wit", path], &mut text);
+    const wit = try wasi_response(&text, used);
+    var digest = try strings.heap(heap, 0).map_err(wasi_storage);
+    defer strings.release(move digest);
+    match lean_file_hash(heap, path, &mut digest) {
+        Result.Ok => {},
+        Result.Err(_) => return Result.Err(WasiError.Hash),
+    }
+    var output = try strings.heap(heap, 0).map_err(wasi_storage);
+    defer strings.release(move output);
+    const name = if equals(world, "") { "root (use --world to check a selected WIT world)" } else { world };
+    try wasi_output::<comptime 7>(&mut output, [
+        "component: ", path, "\nsha256: ", try strings.view(&digest).map_err(wasi_receipt_error), "\nworld: ", name, "\n",
+    ]);
+    try wasi_output::<comptime 1>(&mut output, ["imports (host requirements):\n"]);
+    try wasi_inspect_entries(wit, "import ", &mut output);
+    try wasi_output::<comptime 1>(&mut output, ["exports:\n"]);
+    return wasi_inspect_entries(wit, "export ", &mut output);
+}
+
+fn wasi_inspect_entries(wit: Text, prefix: Text, output: &mut strings.StringBuilder) -> Result<void, WasiError> {
+    const data = core.text.bytes(wit);
+    var depth: usize = 0;
+    var root = false;
+    var found = false;
+    var start: usize = 0;
+    for index in 0..core.mem.len(data) {
+        if data[index] != b'\n' { continue; }
+        const line = proof_trim(native_part(wit, start, index));
+        start = index + 1;
+        if !root {
+            if equals(line, "world root {") { root = true; depth = 1; }
+            continue;
+        }
+        if depth == 1 && bytes.starts_with(core.text.bytes(line), core.text.bytes(prefix)) {
+            const size = native_length(line);
+            const end = if bytes.ends_with(core.text.bytes(line), b";") { size - 1 } else { size };
+            try wasi_output::<comptime 3>(output, ["  ", native_part(line, native_length(prefix), end), "\n"]);
+            found = true;
+        }
+        if bytes.ends_with(core.text.bytes(line), b" {") {
+            depth += 1;
+        } else if equals(line, "}") {
+            depth -= 1;
+            if depth == 0 {
+                if !found { try wasi_output::<comptime 1>(output, ["  (none)\n"]); }
+                return Result.Ok();
+            }
+        }
+    }
+    return Result.Err(WasiError.World);
+}

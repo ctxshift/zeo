@@ -1,0 +1,222 @@
+use core;
+use core.bytes;
+use core.json;
+use core.string_builder as strings;
+use diagnostic;
+use std.console;
+use std.file;
+
+const WASI_SETUP_HELP: Text = "zeo setup wasm [--sdk-dir DIR --runtime FILE --validator FILE --bindgen FILE]\n\nInstall the pinned WASI SDK and component tools, or record paths to an existing installation.\n";
+
+fn wasi_setup_option(flag: Text) -> bool {
+    return equals(flag, "--sdk-dir") || equals(flag, "--runtime") || equals(flag, "--validator") || equals(flag, "--bindgen");
+}
+
+fn wasi_setup_help() -> Result<void, WasiError> {
+    return match console.print(WASI_SETUP_HELP) {
+        Result.Ok => Result.Ok(),
+        Result.Err(_) => Result.Err(WasiError.Output),
+    };
+}
+
+fn wasi_setup_command(heap: &HeapAllocator, arguments: Arguments, format: diagnostic.Format) -> Exit {
+    return match wasi_setup(heap, arguments) {
+        Result.Ok => Exit.Success,
+        Result.Err(problem) => error(heap, problem.message(), format),
+    };
+}
+
+fn wasi_setup(heap: &HeapAllocator, arguments: Arguments) -> Result<void, WasiError> {
+    var argument_data = try native_buffer(heap).map_err(wasi_native);
+    defer core.mem.release(move argument_data);
+    if arguments.count < 3 { return Result.Err(WasiError.SetupUsage); }
+    const mode = try wasi_arg(arguments, 2, &mut argument_data);
+    if arguments.count == 3 && wasi_help_flag(mode) { return wasi_setup_help(); }
+    if !equals(mode, "wasm") { return Result.Err(WasiError.SetupUsage); }
+    if arguments.count == 4 {
+        const flag = try wasi_arg(arguments, 3, &mut argument_data);
+        return if wasi_help_flag(flag) { wasi_setup_help() } else { Result.Err(WasiError.SetupUsage) };
+    }
+    var path_data = try strings.heap(heap, 0).map_err(wasi_storage);
+    defer strings.release(move path_data);
+    const receipt_path = try wasi_receipt_path(heap, &mut path_data);
+    if arguments.count == 3 {
+        match wasi_print_existing(heap, receipt_path) {
+            Result.Ok => return Result.Ok(),
+            Result.Err(_) => return wasi_managed_setup(heap, receipt_path),
+        }
+    }
+    if arguments.count != 11 { return Result.Err(WasiError.SetupUsage); }
+    var sdk_data = try native_buffer(heap).map_err(wasi_native);
+    defer core.mem.release(move sdk_data);
+    var runtime_data = try native_buffer(heap).map_err(wasi_native);
+    defer core.mem.release(move runtime_data);
+    var validator_data = try native_buffer(heap).map_err(wasi_native);
+    defer core.mem.release(move validator_data);
+    var bindings_data = try native_buffer(heap).map_err(wasi_native);
+    defer core.mem.release(move bindings_data);
+    const sdk = try wasi_setup_value(arguments, "--sdk-dir", &mut argument_data, &mut sdk_data);
+    const runtime = try wasi_setup_value(arguments, "--runtime", &mut argument_data, &mut runtime_data);
+    const validator = try wasi_setup_value(arguments, "--validator", &mut argument_data, &mut validator_data);
+    const bindgen = try wasi_setup_value(arguments, "--bindgen", &mut argument_data, &mut bindings_data);
+    var sdk_path = try strings.heap(heap, 0).map_err(wasi_storage);
+    defer strings.release(move sdk_path);
+    var name_data = try strings.heap(heap, 0).map_err(wasi_storage);
+    defer strings.release(move name_data);
+    const suffix = comptime if core.comptime.is_windows() { ".exe" } else { "" };
+    const name = try native_join::<comptime 2>(&mut name_data, ["clang", suffix]).map_err(wasi_native);
+    var root_data = try native_buffer(heap).map_err(wasi_native);
+    defer core.mem.release(move root_data);
+    const sdk_root = try wasi_canonical(sdk, &mut root_data);
+    if !try wasi_find_tool(heap, sdk_root, name, &mut sdk_path, 0) { return Result.Err(WasiError.Sdk); }
+    var clang_data = try native_buffer(heap).map_err(wasi_native);
+    defer core.mem.release(move clang_data);
+    const clang = try wasi_canonical(try strings.view(&sdk_path).map_err(wasi_receipt_error), &mut clang_data);
+    const bin = proof_parent(clang);
+    var linker_path = try strings.heap(heap, 0).map_err(wasi_storage);
+    defer strings.release(move linker_path);
+    const linker = try native_join::<comptime 3>(&mut linker_path, [bin, "wasm-component-ld", suffix]).map_err(wasi_native);
+    var sysroot_path = try strings.heap(heap, 0).map_err(wasi_storage);
+    defer strings.release(move sysroot_path);
+    const sysroot = try native_join::<comptime 2>(&mut sysroot_path, [bin, "../share/wasi-sysroot"]).map_err(wasi_native);
+    return wasi_record_selection(heap, receipt_path, [clang, linker, runtime, validator, bindgen], sysroot, false);
+}
+
+fn wasi_arg<'a>(arguments: Arguments, index: usize, buffer: &'a mut Buffer) -> Result<Text<'a>, WasiError> {
+    return match arguments.read(index, buffer) {
+        Result.Ok(value) => Result.Ok(value),
+        Result.Err(_) => Result.Err(WasiError.SetupUsage),
+    };
+}
+
+fn wasi_setup_value<'a>(arguments: Arguments, name: Text, scratch: &mut Buffer, value: &'a mut Buffer) -> Result<Text<'a>, WasiError> {
+    const found = try wasi_setup_index(arguments, name, scratch);
+    return wasi_arg(arguments, found, value);
+}
+
+fn wasi_setup_index(arguments: Arguments, name: Text, scratch: &mut Buffer) -> Result<usize, WasiError> {
+    var index: usize = 3;
+    var found: usize = 0;
+    while index < arguments.count {
+        if equals(try wasi_arg(arguments, index, scratch), name) {
+            if found != 0 { return Result.Err(WasiError.SetupUsage); }
+            found = index + 1;
+        }
+        index += 2;
+    }
+    if found == 0 { return Result.Err(WasiError.SetupUsage); }
+    return Result.Ok(found);
+}
+
+fn wasi_record_selection(heap: &HeapAllocator, receipt: Text, tools: [Text; 5], root: Text, managed: bool) -> Result<void, WasiError> {
+    const host = wasi_host();
+    if equals(host.platform, "") { return Result.Err(WasiError.Host); }
+    var text = try strings.heap(heap, 0).map_err(wasi_storage);
+    defer strings.release(move text);
+    var scratch = try strings.heap(heap, 0).map_err(wasi_storage);
+    defer strings.release(move scratch);
+    var canonical = try native_buffer(heap).map_err(wasi_native);
+    defer core.mem.release(move canonical);
+    var stdout = try native_buffer(heap).map_err(wasi_native);
+    defer core.mem.release(move stdout);
+    try wasi_append(&mut text, "{\"schema\":3,\"source\":");
+    try wasi_quote(&mut text, if managed { "managed" } else { "system override" });
+    try wasi_append(&mut text, ",\"platform\":");
+    try wasi_quote(&mut text, host.platform);
+    const keys = ["sdk", "linker", "runtime", "validator", "bindgen"];
+    for index in 0..5 {
+        const path = try wasi_canonical(tools[index], &mut canonical);
+        const used = try wasi_capture::<comptime 1>(path, ["--version"], &mut stdout);
+        const version = wasi_line(try wasi_response(&stdout, used));
+        try wasi_append(&mut text, ",");
+        try wasi_quote(&mut text, keys[index]);
+        try wasi_append(&mut text, ":{\"path\":");
+        try wasi_quote(&mut text, path);
+        try wasi_append(&mut text, ",\"version\":");
+        try wasi_quote(&mut text, version);
+        try wasi_append(&mut text, ",\"sha256\":");
+        try wasi_append_digest(heap, &mut text, path, &mut scratch);
+        if managed {
+            try wasi_append(&mut text, ",\"archive_sha256\":");
+            const archive_index: usize = if index == 0 { 0 } else { index - 1 };
+            try wasi_quote(&mut text, host.archives[archive_index]);
+        }
+        try wasi_append(&mut text, "}");
+    }
+    var root_data = try native_buffer(heap).map_err(wasi_native);
+    defer core.mem.release(move root_data);
+    const sysroot = try wasi_canonical(root, &mut root_data);
+    try wasi_append(&mut text, ",\"sysroot\":");
+    try wasi_quote(&mut text, sysroot);
+    try wasi_append(&mut text, ",\"sysroot_files\":[");
+    const names = ["crt1-command.o", "libc.a"];
+    for index in 0..2 {
+        const file = try native_join::<comptime 3>(&mut scratch, [sysroot, "/lib/wasm32-wasip3/", names[index]]).map_err(wasi_native);
+        const path = try wasi_canonical(file, &mut canonical);
+        try wasi_append(&mut text, if index == 0 { "{\"path\":" } else { ",{\"path\":" });
+        try wasi_quote(&mut text, path);
+        try wasi_append(&mut text, ",\"sha256\":");
+        try wasi_append_digest(heap, &mut text, path, &mut scratch);
+        try wasi_append(&mut text, "}");
+    }
+    try wasi_append(&mut text, "]}\n");
+    const rendered = try strings.view(&text).map_err(wasi_receipt_error);
+    const parsed = try wasi_parse_receipt(heap, rendered);
+    defer json.release(move parsed);
+    const selected = try wasi_selected(heap, &parsed);
+    const parent = proof_parent(receipt);
+    if !equals(parent, ".") {
+        try file.create_directory_all(parent).map_err(wasi_file_error);
+    }
+    var stage_data = try strings.heap(heap, 0).map_err(wasi_storage);
+    defer strings.release(move stage_data);
+    var parent_data = try strings.heap(heap, 0).map_err(wasi_storage);
+    defer strings.release(move parent_data);
+    const staging_parent = if equals(parent, ".") { "./" } else { parent };
+    const stage = try native_stage(&mut stage_data, staging_parent, heap).map_err(wasi_native);
+    defer native_cleanup(heap, stage);
+    const temporary = try native_join::<comptime 2>(&mut parent_data, [stage, "/selection.json"]).map_err(wasi_native);
+    match proof_write_file(heap, temporary, rendered) {
+        Result.Ok => {},
+        Result.Err(_) => return Result.Err(WasiError.Output),
+    }
+    try wasi_print_selection(heap, receipt, &selected);
+    return file.rename(temporary, receipt).map_err(wasi_file_error);
+}
+
+fn wasi_append(out: &mut strings.StringBuilder, value: Text) -> Result<void, WasiError> {
+    return strings.append(out, value).map_err(wasi_storage);
+}
+
+fn wasi_quote(out: &mut strings.StringBuilder, value: Text) -> Result<void, WasiError> {
+    return match proof_escape(out, value, false) {
+        Result.Ok => Result.Ok(),
+        Result.Err(_) => Result.Err(WasiError.Output),
+    };
+}
+
+fn wasi_append_digest(heap: &HeapAllocator, out: &mut strings.StringBuilder, path: Text, scratch: &mut strings.StringBuilder) -> Result<void, WasiError> {
+    strings.clear(scratch);
+    match lean_file_hash(heap, path, scratch) {
+        Result.Ok => {},
+        Result.Err(_) => return Result.Err(WasiError.Hash),
+    }
+    return wasi_quote(out, try strings.view(&*scratch).map_err(wasi_receipt_error));
+}
+
+fn wasi_canonical<'a>(path: Text, scratch: &'a mut Buffer) -> Result<Text<'a>, WasiError> {
+    return match proof_real(path, scratch) {
+        Result.Ok(value) => Result.Ok(value),
+        Result.Err(_) => Result.Err(WasiError.Sdk),
+    };
+}
+
+fn wasi_file_error(_: file.FileError) -> WasiError { return WasiError.Output; }
+
+
+fn wasi_print_existing(heap: &HeapAllocator, path: Text) -> Result<void, WasiError> {
+    const receipt = try wasi_read_receipt(heap, path);
+    defer json.release(move receipt);
+    const selected = try wasi_selected(heap, &receipt);
+    return wasi_print_selection(heap, path, &selected);
+}
