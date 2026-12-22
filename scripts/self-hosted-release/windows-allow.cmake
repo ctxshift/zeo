@@ -9,7 +9,7 @@ foreach(name rc mt)
   find_program(path NAMES "${name}.exe" PATHS ENV PATH NO_DEFAULT_PATH REQUIRED)
   list(APPEND allowed "${path}")
 endforeach()
-list(APPEND allowed "${system_root}/cmd.exe")
+list(APPEND allowed "${system_root}/cmd.exe" "${system_root}/conhost.exe")
 # Visual Studio discovery is part of some CMake startup builds.
 if(EXISTS "${installer}")
   list(APPEND allowed "${installer}")
