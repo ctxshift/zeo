@@ -13,7 +13,7 @@ enum {
     AUDIT_FAILURE = 125,
     FORBIDDEN = 126,
     PATH_CAPACITY = 32768,
-    SERVER_CAPACITY = 16,
+    HELPER_DRAIN_TIMEOUT_MS = 15000,
     DEBUG_IDLE_TIMEOUT_MS = 600000,
     COMPLETION_RECHECK_MS = 25
 };
@@ -28,6 +28,10 @@ static const wchar_t *name(const wchar_t *path) {
     return slash ? slash + 1 : path;
 }
 
+static const wchar_t *without_device_prefix(const wchar_t *path) {
+    return wcsncmp(path, L"\\\\?\\", 4) == 0 ? path + 4 : path;
+}
+
 static int permitted(const wchar_t *image, const wchar_t *allow_path) {
     wchar_t line[PATH_CAPACITY];
     FILE *allow = _wfopen(allow_path, L"rt, ccs=UTF-8");
@@ -37,8 +41,7 @@ static int permitted(const wchar_t *image, const wchar_t *allow_path) {
         for (wchar_t *c = line; *c; ++c) {
             if (*c == L'/') *c = L'\\';
         }
-        const wchar_t *canonical = image;
-        if (wcsncmp(canonical, L"\\\\?\\", 4) == 0) canonical += 4;
+        const wchar_t *canonical = without_device_prefix(image);
         if (line[0] == L'*') {
             const wchar_t *directory = line + 1;
             size_t count = wcslen(directory);
@@ -61,84 +64,204 @@ static int permitted(const wchar_t *image, const wchar_t *allow_path) {
     return 0;
 }
 
+typedef enum {
+    AUDITED_PROCESS,
+    AUDITED_PDB_SERVER,
+    AUDITED_SYSTEM_CONSOLE
+} ProcessKind;
+
 typedef struct {
     DWORD pid;
-    HANDLE process;
-} CompilerServer;
+    ProcessKind kind;
+    HANDLE server;
+    BOOL stopping;
+} Debuggee;
 
-/* CREATE_PROCESS debug notifications may arrive after the root has exited.
-   A child already counted in the job still has to be audited. */
-static int job_contains_only_servers(HANDLE job, const CompilerServer *servers, unsigned count) {
-    union {
-        JOBOBJECT_BASIC_PROCESS_ID_LIST info;
-        unsigned char bytes[offsetof(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList) +
-                            (SERVER_CAPACITY + 1) * sizeof(ULONG_PTR)];
-    } list;
-    if (!QueryInformationJobObject(job, JobObjectBasicProcessIdList, &list, sizeof(list), NULL)) {
-        if (GetLastError() == ERROR_MORE_DATA) return 0;
+typedef struct {
+    Debuggee *processes;
+    size_t count;
+    size_t capacity;
+    DWORD root;
+    BOOL root_exited;
+    int result;
+} ProcessTree;
+
+static Debuggee *debuggee_for(const ProcessTree *tree, DWORD pid) {
+    for (size_t i = 0; i < tree->count; ++i) {
+        if (tree->processes[i].pid == pid) return &tree->processes[i];
+    }
+    return NULL;
+}
+
+static int record_debuggee(ProcessTree *tree, DWORD pid, ProcessKind kind) {
+    if (debuggee_for(tree, pid)) {
+        SetLastError(ERROR_INVALID_DATA);
+        return 0;
+    }
+    if (tree->count == tree->capacity) {
+        if (tree->capacity > MAXDWORD / (2 * sizeof(Debuggee))) {
+            SetLastError(ERROR_OUTOFMEMORY);
+            return 0;
+        }
+        size_t capacity = tree->capacity ? tree->capacity * 2 : 16;
+        Debuggee *processes = realloc(tree->processes, capacity * sizeof(Debuggee));
+        if (!processes) {
+            SetLastError(ERROR_OUTOFMEMORY);
+            return 0;
+        }
+        tree->processes = processes;
+        tree->capacity = capacity;
+    }
+    HANDLE server = NULL;
+    if (kind == AUDITED_PDB_SERVER) {
+        server = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!server) return 0;
+    }
+    tree->processes[tree->count++] = (Debuggee){pid, kind, server, FALSE};
+    return 1;
+}
+
+static const wchar_t *process_kind(ProcessKind kind) {
+    switch (kind) {
+    case AUDITED_PDB_SERVER: return L"PDB server";
+    case AUDITED_SYSTEM_CONSOLE: return L"system console host";
+    default: return L"ordinary process";
+    }
+}
+
+static BOOL only_helpers(const ProcessTree *tree) {
+    for (size_t i = 0; i < tree->count; ++i) {
+        if (tree->processes[i].kind == AUDITED_PROCESS) return FALSE;
+    }
+    return TRUE;
+}
+
+/* An additional job member may still have a queued CREATE_PROCESS event.
+   Consider the snapshot complete only when every member has been audited. */
+static int accounted_job(HANDLE job, const ProcessTree *tree, BOOL diagnostic) {
+    size_t members = tree->count + 1;
+    if (diagnostic && members < 64) members = 64;
+    size_t bytes = offsetof(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList) + members * sizeof(ULONG_PTR);
+    JOBOBJECT_BASIC_PROCESS_ID_LIST *list = malloc(bytes);
+    if (!list) {
+        SetLastError(ERROR_OUTOFMEMORY);
         return -1;
     }
-    if (list.info.NumberOfAssignedProcesses != list.info.NumberOfProcessIdsInList) return 0;
-    for (DWORD index = 0; index < list.info.NumberOfProcessIdsInList; ++index) {
-        unsigned server = 0;
-        while (server < count && servers[server].pid != list.info.ProcessIdList[index]) ++server;
-        if (server == count) return 0;
+    if (!QueryInformationJobObject(job, JobObjectBasicProcessIdList, list, (DWORD)bytes, NULL)) {
+        DWORD error = GetLastError();
+        free(list);
+        if (diagnostic) fwprintf(stderr, L"audit job snapshot failed (%lu)\n", error);
+        SetLastError(error);
+        return error == ERROR_MORE_DATA ? 0 : -1;
+    }
+    int accounted = list->NumberOfAssignedProcesses == list->NumberOfProcessIdsInList;
+    if (diagnostic) {
+        fwprintf(stderr, L"audit job assigned=%lu listed=%lu\n",
+            list->NumberOfAssignedProcesses, list->NumberOfProcessIdsInList);
+    }
+    for (DWORD i = 0; i < list->NumberOfProcessIdsInList; ++i) {
+        DWORD pid = (DWORD)list->ProcessIdList[i];
+        Debuggee *known = debuggee_for(tree, pid);
+        if (!known) accounted = 0;
+        if (diagnostic && i < 24) {
+            fwprintf(stderr, L"audit job member %lu (%ls)\n",
+                pid, known ? process_kind(known->kind) : L"no pending debuggee record");
+        }
+    }
+    free(list);
+    return accounted;
+}
+
+static int stop_pdb_servers(HANDLE job, ProcessTree *tree) {
+    for (size_t i = 0; i < tree->count; ++i) {
+        Debuggee *entry = &tree->processes[i];
+        if (!entry->server || entry->stopping) continue;
+        BOOL in_job;
+        if (!IsProcessInJob(entry->server, job, &in_job)) return 0;
+        if (!in_job) {
+            if (WaitForSingleObject(entry->server, 0) != WAIT_OBJECT_0) {
+                SetLastError(ERROR_ACCESS_DENIED);
+                return 0;
+            }
+        } else if (!TerminateProcess(entry->server, ERROR_PROCESS_ABORTED)) {
+            DWORD error = GetLastError();
+            if (WaitForSingleObject(entry->server, 0) != WAIT_OBJECT_0) {
+                SetLastError(error);
+                return 0;
+            }
+        }
+        entry->stopping = TRUE;
+        fwprintf(stderr, L"audit stopping idle MSVC PDB server %lu\n", entry->pid);
     }
     return 1;
 }
 
-static int traced(PROCESS_INFORMATION process, HANDLE job, const wchar_t *allow) {
+static int trace_timeout(HANDLE job, const ProcessTree *tree) {
+    fwprintf(stderr, L"audit timeout root=%lu exited=%d result=%d pending=%zu\n",
+        tree->root, tree->root_exited, tree->result, tree->count);
+    for (size_t i = 0; i < tree->count && i < 24; ++i) {
+        const Debuggee *entry = &tree->processes[i];
+        fwprintf(stderr, L"audit timeout pending debuggee %lu (%ls, stopping=%d)\n",
+            entry->pid, process_kind(entry->kind), entry->stopping);
+    }
+    accounted_job(job, tree, TRUE);
+    SetLastError(ERROR_SEM_TIMEOUT);
+    return win_error(L"WaitForDebugEvent");
+}
+
+static int trace_events(ProcessTree *tree, HANDLE job, const wchar_t *allow) {
     wchar_t path[PATH_CAPACITY];
-    unsigned live = 0;
-    unsigned servers = 0;
-    CompilerServer compiler_servers[SERVER_CAPACITY];
-    int root_exited = 0;
-    int result = AUDIT_FAILURE;
-    CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
+    wchar_t system_console[MAX_PATH];
+    UINT system_len = GetSystemDirectoryW(system_console, MAX_PATH);
+    if (!system_len) return win_error(L"GetSystemDirectory");
+    const wchar_t console_name[] = L"\\conhost.exe";
+    if (system_len > MAX_PATH - ARRAYSIZE(console_name)) {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return win_error(L"GetSystemDirectory");
+    }
+    wcscat_s(system_console, MAX_PATH, console_name);
     ULONGLONG last_event = GetTickCount64();
+    ULONGLONG drain_started = 0;
     for (;;) {
-        int completion_pending = root_exited && live == servers;
+        BOOL completion_pending = tree->root_exited && only_helpers(tree);
         if (completion_pending) {
-            int complete = job_contains_only_servers(job, compiler_servers, servers);
-            if (complete < 0) return win_error(L"QueryInformationJobObject");
-            if (complete) {
-                /* The approved MSVC PDB server may idle after all replay processes exit. */
-                for (unsigned index = 0; index < servers; ++index) {
-                    CompilerServer server = compiler_servers[index];
-                    if (DebugActiveProcessStop(server.pid)) {
-                        fwprintf(stderr, L"audit detached idle MSVC PDB server %lu\n", server.pid);
-                    } else {
-                        DWORD error = GetLastError();
-                        if (WaitForSingleObject(server.process, 0) != WAIT_OBJECT_0) {
-                            SetLastError(error);
-                            return win_error(L"detach idle MSVC PDB server");
-                        }
-                    }
+            int accounted = accounted_job(job, tree, FALSE);
+            if (accounted < 0) return win_error(L"QueryInformationJobObject");
+            if (accounted) {
+                if (!tree->count) return tree->result;
+                /* Reap idle servers through debug events. Their console hosts must
+                   leave on their own, and any new child is still subject to policy. */
+                if (!stop_pdb_servers(job, tree)) {
+                    DWORD error = GetLastError();
+                    accounted_job(job, tree, TRUE);
+                    SetLastError(error);
+                    return win_error(L"stop idle PDB server");
                 }
-                return result;
+                if (!drain_started) drain_started = GetTickCount64();
             }
+        } else {
+            drain_started = 0;
         }
 
-        ULONGLONG elapsed = GetTickCount64() - last_event;
-        if (elapsed >= DEBUG_IDLE_TIMEOUT_MS) {
-            SetLastError(ERROR_SEM_TIMEOUT);
-            return win_error(L"WaitForDebugEvent");
+        ULONGLONG now = GetTickCount64();
+        ULONGLONG deadline = last_event + DEBUG_IDLE_TIMEOUT_MS;
+        if (drain_started && drain_started + HELPER_DRAIN_TIMEOUT_MS < deadline) {
+            deadline = drain_started + HELPER_DRAIN_TIMEOUT_MS;
         }
-        DWORD wait = DEBUG_IDLE_TIMEOUT_MS - (DWORD)elapsed;
+        if (now >= deadline) return trace_timeout(job, tree);
+        DWORD wait = (DWORD)(deadline - now);
         /* Job membership can update after the final exit event is continued. */
         if (completion_pending && wait > COMPLETION_RECHECK_MS) wait = COMPLETION_RECHECK_MS;
         DEBUG_EVENT event;
         if (!WaitForDebugEvent(&event, wait)) {
             DWORD error = GetLastError();
-            if (completion_pending && (error == ERROR_SEM_TIMEOUT || error == WAIT_TIMEOUT)) continue;
+            if (error == ERROR_SEM_TIMEOUT || error == WAIT_TIMEOUT) continue;
             return win_error(L"WaitForDebugEvent");
         }
         last_event = GetTickCount64();
         DWORD action = DBG_CONTINUE;
         switch (event.dwDebugEventCode) {
         case CREATE_PROCESS_DEBUG_EVENT: {
-            ++live;
             DWORD length = PATH_CAPACITY;
             if (!QueryFullProcessImageNameW(event.u.CreateProcessInfo.hProcess, 0, path, &length)) {
                 return win_error(L"QueryFullProcessImageName");
@@ -154,11 +277,15 @@ static int traced(PROCESS_INFORMATION process, HANDLE job, const wchar_t *allow)
                 fwprintf(stderr, L"audit forbidden exec %ls\n", path);
                 return FORBIDDEN;
             }
-            if (_wcsicmp(name(path), L"mspdbsrv.exe") == 0) {
-                if (servers == SERVER_CAPACITY) return AUDIT_FAILURE;
-                compiler_servers[servers++] = (CompilerServer){
-                    event.dwProcessId, event.u.CreateProcessInfo.hProcess
-                };
+            ProcessKind kind = AUDITED_PROCESS;
+            if (event.dwProcessId != tree->root) {
+                if (_wcsicmp(name(path), L"mspdbsrv.exe") == 0) kind = AUDITED_PDB_SERVER;
+                else if (_wcsicmp(without_device_prefix(path), system_console) == 0) {
+                    kind = AUDITED_SYSTEM_CONSOLE;
+                }
+            }
+            if (!record_debuggee(tree, event.dwProcessId, kind)) {
+                return win_error(L"record debuggee");
             }
             break;
         }
@@ -176,19 +303,23 @@ static int traced(PROCESS_INFORMATION process, HANDLE job, const wchar_t *allow)
             }
             break;
         }
-        case EXIT_PROCESS_DEBUG_EVENT:
-            --live;
-            for (unsigned index = 0; index < servers; ++index) {
-                if (compiler_servers[index].pid == event.dwProcessId) {
-                    compiler_servers[index] = compiler_servers[--servers];
-                    break;
-                }
+        case EXIT_PROCESS_DEBUG_EVENT: {
+            Debuggee *entry = debuggee_for(tree, event.dwProcessId);
+            if (!entry) {
+                fwprintf(stderr, L"audit unexpected exit notification %lu\n", event.dwProcessId);
+                return AUDIT_FAILURE;
             }
-            if (event.dwProcessId == process.dwProcessId) {
-                root_exited = 1;
-                result = (int)event.u.ExitProcess.dwExitCode;
+            if (entry->stopping) {
+                fwprintf(stderr, L"audit reaped idle MSVC PDB server %lu\n", entry->pid);
+            }
+            if (entry->server) CloseHandle(entry->server);
+            *entry = tree->processes[--tree->count];
+            if (event.dwProcessId == tree->root) {
+                tree->root_exited = TRUE;
+                tree->result = (int)event.u.ExitProcess.dwExitCode;
             }
             break;
+        }
         case EXCEPTION_DEBUG_EVENT:
             if (event.u.Exception.ExceptionRecord.ExceptionCode != EXCEPTION_BREAKPOINT &&
                 event.u.Exception.ExceptionRecord.ExceptionCode != EXCEPTION_SINGLE_STEP) {
@@ -200,6 +331,20 @@ static int traced(PROCESS_INFORMATION process, HANDLE job, const wchar_t *allow)
             return win_error(L"ContinueDebugEvent");
         }
     }
+}
+
+static int traced(PROCESS_INFORMATION process, HANDLE job, const wchar_t *allow) {
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    ProcessTree tree = {0};
+    tree.root = process.dwProcessId;
+    tree.result = AUDIT_FAILURE;
+    int result = trace_events(&tree, job, allow);
+    for (size_t i = 0; i < tree.count; ++i) {
+        if (tree.processes[i].server) CloseHandle(tree.processes[i].server);
+    }
+    free(tree.processes);
+    return result;
 }
 
 static wchar_t *quote_command(wchar_t **args) {
