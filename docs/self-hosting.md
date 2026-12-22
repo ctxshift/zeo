@@ -944,12 +944,23 @@ checking. The driver can lower the supported operations of the root
 module directories from a loose source and lowering all qualified intrinsic
 families remain open. Package manifests use the package resolver.
 
-The build driver currently links hosted Windows x64 executables using MSVC.
-Other hosts, cross targets, static and shared library publication, components,
-alternate compiler and linker drivers, arbitrary native flags, and incremental
-link slots remain parity work. Freestanding shared-library export validation
-also remains open. The Windows replay exercises rejection of
-alternate linkers, incremental linking, native defines, and library targets.
+The installed driver can create a project and write its lockfile from
+installed packages. Its `fetch` command works offline. Populate the
+package cache with the exact versions named in the generated manifest
+before running it. Downloading missing packages remains a parity gap.
+
+The compiled driver links Windows x64 executables with MSVC and uses
+[Zig for cross builds](native-cross.md), including static and shared
+libraries. Other linker choices, arbitrary native flags, and incremental
+link slots still need parity checks.
+
+Freestanding Wasm supports C-backed builds and direct emission for a
+subset of checked programs. The direct backend still lacks broad memory
+and aggregate support. Mixed builds require a guest C toolchain. Cached
+relinking without that toolchain remains open. WASI components can use
+native adapters for custom worlds. Generated Zeo WIT bindings and
+component caching remain open.
+
 The seed runs an external generator and preserves its last image after a
 generator failure. The development driver rejects external generators and
 supports editable-package `zeo:template` steps. Registry build steps and
