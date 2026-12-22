@@ -113,6 +113,16 @@ pub derive(Eq) enum ProblemKind {
     CBoundaryVisibility,
     CRecord,
     CCallUnsafe,
+    HeaderLibrary,
+    HeaderRead,
+    HeaderMissing,
+    HeaderOverload,
+    HeaderType,
+    HeaderThrowing,
+    HeaderAlias,
+    HeaderTarget,
+    HeaderOutput,
+    CallbackExport,
     RawUnsafe,
     RawCopyPointee,
     RawMutableRef,
@@ -355,6 +365,16 @@ impl ProblemKind {
             ProblemKind.CBoundaryVisibility => "E0001",
             ProblemKind.CRecord => "E0001",
             ProblemKind.CCallUnsafe => "E0302",
+            ProblemKind.HeaderLibrary => "E0001",
+            ProblemKind.HeaderRead => "E0001",
+            ProblemKind.HeaderMissing => "E0001",
+            ProblemKind.HeaderOverload => "E0001",
+            ProblemKind.HeaderType => "E0001",
+            ProblemKind.HeaderThrowing => "E0001",
+            ProblemKind.HeaderAlias => "E0001",
+            ProblemKind.HeaderTarget => "E0001",
+            ProblemKind.HeaderOutput => "E0001",
+            ProblemKind.CallbackExport => "E0302",
             ProblemKind.RawUnsafe => "E0302",
             ProblemKind.RawCopyPointee => "E0302",
             ProblemKind.RawMutableRef => "E0302",
@@ -583,6 +603,16 @@ impl ProblemKind {
             ProblemKind.CBoundaryVisibility => "C boundary declarations cannot be file-private",
             ProblemKind.CRecord => "repr(C) records require nonempty C-compatible fields without resource ownership",
             ProblemKind.CCallUnsafe => "foreign calls require an unsafe block and a reviewed C safety contract",
+            ProblemKind.HeaderLibrary => "header imports require libclang. Install LLVM/Clang or set LIBCLANG_PATH",
+            ProblemKind.HeaderRead => "could not read or parse foreign header",
+            ProblemKind.HeaderMissing => "selected foreign declaration was not found",
+            ProblemKind.HeaderOverload => "selected C++ declaration is overloaded; specify a parameter signature",
+            ProblemKind.HeaderType => "selected declaration has an unsupported foreign binding",
+            ProblemKind.HeaderThrowing => "potentially throwing C++ functions require an exception boundary",
+            ProblemKind.HeaderAlias => "duplicate foreign binding name",
+            ProblemKind.HeaderTarget => "header imports require the native host target",
+            ProblemKind.HeaderOutput => "native output would overwrite a foreign header input",
+            ProblemKind.CallbackExport => "callback requires an export C function with scalar or RawPointer parameters and result",
             ProblemKind.RawUnsafe => "raw access and initialization assertions require an unsafe block and a valid storage contract",
             ProblemKind.RawCopyPointee => "mem.raw_ref_mut requires a plain copyable pointee without resources, borrows, or Result values",
             ProblemKind.RawMutableRef => "mem.raw_ref_mut requires &mut T",
@@ -1009,6 +1039,8 @@ derive(Eq) enum RawOperation {
     SliceMut,
     RefMut,
     Buffer,
+    Callback(usize),
+    CallbackNull,
 }
 
 enum OwnershipOperation {
@@ -1272,6 +1304,7 @@ derive(Eq) enum ComptimeConditionPhase {
 
 resource struct State<'a> {
     program: Option<&'a resolver.Program>,
+    headers: HeaderBindings,
     flow_facts: vectors.Vec<Row>,
     record_flow: bool,
     lower: bool,
@@ -1346,6 +1379,8 @@ fn state<'a>(
     errdefer release_inputs(move inputs);
     const checked = try checked_program(heap);
     errdefer release_checked_program(move checked);
+    const headers = try new_header_bindings(heap);
+    errdefer release_header_bindings(move headers);
     var evaluation_jobs = try vectors.heap::<Row>(heap, 0).map_err(storage);
     errdefer vectors.release::<Row>(move evaluation_jobs);
     var folds = try vectors.heap::<Row>(heap, 0).map_err(storage);
@@ -1370,6 +1405,7 @@ fn state<'a>(
     try push::<Shape>(&mut shapes, Shape.Bool);
     return Result.Ok(State {
         program,
+        headers: move headers,
         flow_facts: move flow_facts,
         record_flow: false,
         lower: false,
@@ -1410,6 +1446,7 @@ fn state<'a>(
 
 fn release(state: State) -> void {
     release_checked_program(move state.checked);
+    release_header_bindings(move state.headers);
     vectors.release::<Row>(move state.evidence);
     vectors.release::<Row>(move state.flow_facts);
     release_inputs(move state.inputs);

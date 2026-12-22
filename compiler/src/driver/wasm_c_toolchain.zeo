@@ -126,6 +126,7 @@ fn wasm_inputs(
         match assets.kind(i) {
             resolver.NativeKind.Source => try wasm_arg(&mut *command, path),
             resolver.NativeKind.Include => try wasm_arg(&mut *command, try native_join::<comptime 2>(&mut *scratch,["-I", path])),
+            resolver.NativeKind.CppInclude => return Result.Err(NativeError.OutputTarget(OutputTargetError.LinkInputs)),
             resolver.NativeKind.Define => return Result.Err(NativeError.OutputTarget(OutputTargetError.LinkInputs)),
             resolver.NativeKind.Library => return Result.Err(NativeError.OutputTarget(OutputTargetError.LinkInputs)),
         }

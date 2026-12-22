@@ -483,8 +483,9 @@ fn native_units(heap: &HeapAllocator, build: NativeBuild, link: &mut process.Com
         try native_unit(heap, build, source, unit + 1, &mut *link, pass);
         unit += 1;
     }
+    const next = try native_header_units(heap, build, link, unit + 1, pass);
     match build.inputs {
-        Option.Some(assets) => try native_link_inputs(heap, build, assets, link, unit + 1, pass),
+        Option.Some(assets) => try native_link_inputs(heap, build, assets, link, next, pass),
         Option.None => {},
     }
     return Result.Ok();
@@ -602,7 +603,7 @@ fn native_object(
     var cache_path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move cache_path);
     const key_data = if build.request.cache {
-        const inputs = try native_join::<comptime 3>(&mut scratch, [build.cache.identity, digest, preprocessed]);
+        const inputs = try native_join::<comptime 4>(&mut scratch, [build.cache.identity, native_source_language(source), digest, preprocessed]);
         resolver.native_text_digest(inputs)
     } else { [0; 64] };
     const key = try native_digest_text(&key_data);
@@ -623,11 +624,12 @@ fn native_object(
     native_cache_report(build.cache, false, source);
     var compile = try process.Command.new(build.compiler).map_err(native_process_error);
     defer process.Command.close(move compile);
-    try native_command_flags(&mut compile, build);
+    const cpp_unit = native_cpp_unit(source);
+    try native_command_flags(&mut compile, build, cpp_unit);
     try compile.arg("/c").map_err(native_process_error);
     // The preprocessor output becomes the precise source consumed by the compiler.
     try compile.arg(try native_join::<comptime 2>(&mut scratch, ["/Fo", object])).map_err(native_process_error);
-    try compile.arg(try native_join::<comptime 2>(&mut scratch, ["/Tc", preprocessed])).map_err(native_process_error);
+    try compile.arg(try native_join::<comptime 2>(&mut scratch, [if cpp_unit { "/Tp" } else { "/Tc" }, preprocessed])).map_err(native_process_error);
     if try native_tool_wait(&compile, NativeToolOutput.Compile(native_basename(preprocessed))) != 0 {
         return Result.Err(NativeError.Compile);
     }
@@ -642,10 +644,15 @@ fn native_object(
     return Result.Ok();
 }
 
-fn native_command_flags(command: &mut process.Command, build: NativeBuild) -> Result<void, NativeError> {
+fn native_command_flags(command: &mut process.Command, build: NativeBuild, cpp_unit: bool) -> Result<void, NativeError> {
     try command.working_directory(build.stage).map_err(native_process_error);
     try command.arg("/nologo").map_err(native_process_error);
-    try command.arg("/std:c17").map_err(native_process_error);
+    if cpp_unit {
+        try command.arg("/std:c++20").map_err(native_process_error);
+        try command.arg("/EHsc").map_err(native_process_error);
+    } else {
+        try command.arg("/std:c17").map_err(native_process_error);
+    }
     try command.arg("/utf-8").map_err(native_process_error);
     try command.arg(if build.request.profile == BuildProfile.Debug { "/Od" } else { "/O2" }).map_err(native_process_error);
     return command.arg(if build.request.fast_float { "/fp:fast" } else { "/fp:strict" }).map_err(native_process_error);
@@ -654,7 +661,8 @@ fn native_command_flags(command: &mut process.Command, build: NativeBuild) -> Re
 fn native_preprocess(heap: &HeapAllocator, build: NativeBuild, source: Text, preprocessed: Text) -> Result<void, NativeError> {
     var command = try process.Command.new(build.compiler).map_err(native_process_error);
     defer process.Command.close(move command);
-    try native_command_flags(&mut command, build);
+    const cpp_unit = native_cpp_unit(source);
+    try native_command_flags(&mut command, build, cpp_unit);
     try command.arg("/P").map_err(native_process_error);
     try command.arg("/EP").map_err(native_process_error);
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
@@ -663,19 +671,20 @@ fn native_preprocess(heap: &HeapAllocator, build: NativeBuild, source: Text, pre
     try command.arg(try native_join::<comptime 3>(&mut scratch, ["/I", build.runtime, "/compiler/src/native"])).map_err(native_process_error);
     try command.arg(try native_join::<comptime 3>(&mut scratch, ["/I", build.runtime, "/src/codegen/runtime"])).map_err(native_process_error);
     match build.inputs {
-        Option.Some(assets) => try native_includes(assets, &mut command, &mut scratch),
+        Option.Some(assets) => try native_includes(assets, &mut command, &mut scratch, cpp_unit),
         Option.None => {},
     }
-    try command.arg(try native_join::<comptime 2>(&mut scratch, ["/Tc", source])).map_err(native_process_error);
+    try command.arg(try native_join::<comptime 2>(&mut scratch, [if cpp_unit { "/Tp" } else { "/Tc" }, source])).map_err(native_process_error);
     if try native_tool_wait(&command, NativeToolOutput.Preprocess(native_basename(source))) != 0 {
         return Result.Err(NativeError.Preprocess);
     }
     return Result.Ok();
 }
 
-fn native_includes(assets: &resolver.NativeInputs, command: &mut process.Command, scratch: &mut strings.StringBuilder) -> Result<void, NativeError> {
+fn native_includes(assets: &resolver.NativeInputs, command: &mut process.Command, scratch: &mut strings.StringBuilder, cpp_unit: bool) -> Result<void, NativeError> {
     for index in 0..assets.count() {
-        if assets.kind(index) == resolver.NativeKind.Include {
+        const kind = assets.kind(index);
+        if kind == resolver.NativeKind.Include || (cpp_unit && kind == resolver.NativeKind.CppInclude) {
             try command.arg(try native_join::<comptime 2>(&mut *scratch, ["/I", assets.path(index)])).map_err(native_process_error);
         }
     }

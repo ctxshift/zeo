@@ -133,7 +133,11 @@ fn lower_call(
                 );
             },
             FlowEntry.CheckedRaw(operation) => {
-                const operands = try lower_operands(s, tree, node, first, cx, parameters, state);
+                const operands = match operation {
+                    RawOperation.Callback(_) => checked_empty(),
+                    RawOperation.CallbackNull => checked_empty(),
+                    _ => try lower_operands(s, tree, node, first, cx, parameters, state),
+                };
                 return checked_add(
                     state,
                     CheckedOperation.Raw(operation, operands),
@@ -192,6 +196,10 @@ fn lower_call(
         },
         Option.None => {
         },
+    }
+    if header_function_at(&*state, call.target) {
+        const operands = try lower_operands(s, tree, node, first, cx, parameters, state);
+        return checked_add(state, CheckedOperation.Call(call.target, END, operands), ty, span, Option.Some(tree.node(head).span.start));
     }
     if node_kind(s, tree, call.target) == parser.Kind.Struct {
         return lower_tuple_fields(s, tree, node, first, ty, cx, state);

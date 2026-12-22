@@ -1,0 +1,766 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use lexer;
+use parser;
+use resolver;
+use source;
+use std;
+
+extern C fn zdev_foreign_open(
+    origin: RawPointer,
+    origin_len: usize,
+    path: RawPointer,
+    path_len: usize,
+    language_code: u32,
+    includes: RawPointer,
+    includes_len: usize,
+    status: RawPointer,
+) -> RawPointer;
+
+extern C fn zdev_foreign_close(header: RawPointer) -> void;
+
+extern C fn zdev_foreign_output_conflict(
+    header: RawPointer,
+    output: RawPointer,
+    length: usize,
+) -> u32;
+
+extern C fn zdev_foreign_select(
+    header: RawPointer,
+    name: RawPointer,
+    name_len: usize,
+    signature: RawPointer,
+    signature_len: usize,
+    infer_name: u32,
+) -> u32;
+
+extern C fn zdev_foreign_name(header: RawPointer, data: RawPointer, capacity: usize) -> usize;
+
+extern C fn zdev_foreign_path(header: RawPointer, data: RawPointer, capacity: usize) -> usize;
+
+extern C fn zdev_foreign_arity(header: RawPointer) -> usize;
+
+extern C fn zdev_foreign_type(header: RawPointer, slot: usize) -> u32;
+
+extern C fn zdev_foreign_callback_arity(header: RawPointer, slot: usize) -> usize;
+
+extern C fn zdev_foreign_callback_type(header: RawPointer, slot: usize, argument: usize) -> u32;
+
+extern C fn zdev_foreign_spelling(
+    header: RawPointer,
+    slot: usize,
+    data: RawPointer,
+    capacity: usize,
+) -> usize;
+
+// Result and type codes belong to the foreign_clang.c adapter ABI.
+const HEADER_OK: u32 = 1;
+
+const HEADER_CALLBACK: u32 = 16;
+
+const HEADER_PATH_CAPACITY: usize = 32768;
+
+derive(Eq) enum HeaderLanguage { C, Cpp }
+
+struct HeaderText {
+    start: usize,
+    end: usize,
+}
+
+struct HeaderImport {
+    declaration: usize,
+    alias: usize,
+    path: HeaderText,
+    language: HeaderLanguage,
+    first: usize,
+    end: usize,
+}
+
+struct HeaderBinding {
+    selection: usize,
+    alias: usize,
+    symbol: HeaderText,
+    first: usize,
+    end: usize,
+    result: usize,
+    parameters: usize,
+}
+
+struct HeaderType {
+    ty: usize,
+    spelling: HeaderText,
+}
+
+resource struct HeaderBindings {
+    imports: vectors.Vec<HeaderImport>,
+    functions: vectors.Vec<HeaderBinding>,
+    types: vectors.Vec<HeaderType>,
+    text: strings.StringBuilder,
+}
+
+resource struct ParsedHeader {
+    handle: RawPointer,
+}
+
+fn close_header(header: ParsedHeader) -> void {
+    const handle = header.handle;
+    // SAFETY: This resource uniquely owns the open translation unit.
+    unsafe {
+        std.ownership.assume_released(move header);
+        zdev_foreign_close(handle);
+    }
+}
+
+fn new_header_bindings(heap: &HeapAllocator) -> Result<HeaderBindings, Problem> {
+    const imports = try vectors.heap::<HeaderImport>(heap, 0).map_err(storage);
+    errdefer vectors.release::<HeaderImport>(move imports);
+    const functions = try vectors.heap::<HeaderBinding>(heap, 0).map_err(storage);
+    errdefer vectors.release::<HeaderBinding>(move functions);
+    const types = try vectors.heap::<HeaderType>(heap, 0).map_err(storage);
+    errdefer vectors.release::<HeaderType>(move types);
+    const text = try strings.heap(heap, 0).map_err(storage);
+    return Result.Ok(HeaderBindings {
+        imports: move imports,
+        functions: move functions,
+        types: move types,
+        text: move text,
+    });
+}
+
+fn release_header_bindings(bindings: HeaderBindings) -> void {
+    vectors.release::<HeaderImport>(move bindings.imports);
+    vectors.release::<HeaderBinding>(move bindings.functions);
+    vectors.release::<HeaderType>(move bindings.types);
+    strings.release(move bindings.text);
+}
+
+fn header_text<'a>(table: &'a HeaderBindings, range: HeaderText) -> Result<Text<'a>, Problem> {
+    return Result.Ok(fragment(
+        try strings.view(&table.text).map_err(package_text_storage),
+        range.start,
+        range.end,
+    ));
+}
+
+fn store_header_text(table: &mut HeaderBindings, text: Text) -> Result<HeaderText, Problem> {
+    const start = strings.len(&(*table).text);
+    try add(&mut (*table).text, text);
+    return Result.Ok(HeaderText { start, end: strings.len(&(*table).text) });
+}
+
+fn header_problem(s: Text, tree: &parser.Tree, site: usize, status: u32) -> Problem {
+    const kind = match status {
+        2 => ProblemKind.HeaderLibrary,
+        3 => ProblemKind.HeaderRead,
+        4 => ProblemKind.HeaderMissing,
+        5 => ProblemKind.HeaderOverload,
+        6 => ProblemKind.HeaderType,
+        7 => ProblemKind.HeaderThrowing,
+        _ => ProblemKind.Storage,
+    };
+    return at_node(s, tree, site, kind);
+}
+
+fn parse_header(
+    origin: Text,
+    path: Text,
+    language: HeaderLanguage,
+    includes: Text,
+    s: Text,
+    tree: &parser.Tree,
+    site: usize,
+) -> Result<ParsedHeader, Problem> {
+    const origin_bytes = core.text.bytes(origin);
+    const name = core.text.bytes(path);
+    const dirs = core.text.bytes(includes);
+    var status: u8 = 0;
+    const handle: RawPointer;
+    // SAFETY: The adapter reads both live slices and writes only one status byte.
+    unsafe {
+        handle = zdev_foreign_open(
+            core.mem.raw_slice(origin_bytes),
+            core.mem.len(origin_bytes),
+            core.mem.raw_slice(name),
+            core.mem.len(name),
+            if language == HeaderLanguage.Cpp {
+                1
+            } else {
+                0
+            },
+            core.mem.raw_slice(dirs),
+            core.mem.len(dirs),
+            core.mem.raw_ref_mut(&mut status),
+        );
+    }
+    if core.num.assert_exact(u32, status) != HEADER_OK {
+        return Result.Err(header_problem(s, tree, site, core.num.assert_exact(u32, status)));
+    }
+    return Result.Ok(ParsedHeader { handle });
+}
+
+fn collect_headers(
+    input: CheckInput,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const s = input.text();
+    const root = tree.len() - 1;
+    var item = first_child(s, tree, root);
+    while item != root {
+        match node_kind(s, tree, item) {
+            parser.Kind.CImport => try collect_header(input, tree, heap, item, HeaderLanguage.C, state),
+            parser.Kind.CppImport => try collect_header(input, tree, heap, item, HeaderLanguage.Cpp, state),
+            _ => {
+            },
+        }
+        item = next_child(s, tree, root, item);
+    }
+    return Result.Ok();
+}
+
+fn header_include_paths(
+    input: CheckInput,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    site: usize,
+    language: HeaderLanguage,
+    paths: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    const program = match input.program {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(),
+    };
+    const file = match tree.file_of_node(site) {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(checked_invariant()),
+    };
+    const native = match program.header_inputs(file, heap) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Result.Err(at_node(input.text(), tree, site, ProblemKind.HeaderRead)),
+    };
+    defer resolver.release_native_inputs(move native);
+    for index in 0..native.count() {
+        const kind = native.kind(index);
+        if kind == resolver.NativeKind.Include || (language == HeaderLanguage.Cpp && kind == resolver.NativeKind.CppInclude) {
+            const path = native.path(index);
+            const bytes = core.text.bytes(path);
+            for offset in 0..core.mem.len(bytes) {
+                if bytes[offset] == b'\n' || bytes[offset] == 0 {
+                    return Result.Err(at_node(input.text(), tree, site, ProblemKind.HeaderRead));
+                }
+            }
+            try add(paths, path);
+            try add(paths, "\n");
+        }
+    }
+    return Result.Ok();
+}
+
+fn collect_header(
+    input: CheckInput,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    declaration: usize,
+    language: HeaderLanguage,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const s = input.text();
+    const target = (*state).target;
+    const host = host_target();
+    if target.platform != host.platform || target.architecture != host.architecture || target.bits != host.bits {
+        return Result.Err(at_node(s, tree, declaration, ProblemKind.HeaderTarget));
+    }
+    const alias = first_child(s, tree, declaration);
+    const literal = next_child(s, tree, declaration, alias);
+    const source_file = try located_span(input, tree, tree.node(literal).span, SourceLocation.Physical).map_err(test_span_error);
+    const origin = source.location(source_file).id.path();
+    var buffer = try core.mem.allocate_heap(heap, HEADER_PATH_CAPACITY, 0).map_err(storage);
+    defer core.mem.release(move buffer);
+    const label = tree.node(literal).span;
+    const token = lexer.Token { kind: lexer.Kind.TextLiteral, span: label };
+    const size = match lexer.decode(token, core.text.bytes(s), &mut buffer) {
+        Result.Ok(count) => count,
+        Result.Err(_) => return Result.Err(at_node(s, tree, literal, ProblemKind.HeaderRead)),
+    };
+    var include_paths = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move include_paths);
+    try header_include_paths(input, tree, heap, literal, language, &mut include_paths);
+    const includes = try strings.view(&include_paths).map_err(package_text_storage);
+    const header = try parse_header(origin, try header_buffer(&buffer, size), language, includes, s, tree, literal);
+    defer close_header(move header);
+    match input.output {
+        Option.Some(output) => {
+            const destination = core.text.bytes(output.destination);
+            if core.mem.len(destination) != 0 {
+                const conflict: u32;
+                // SAFETY: The adapter reads the live destination and inspects the open translation unit.
+                unsafe {
+                    conflict = zdev_foreign_output_conflict(header.handle, core.mem.raw_slice(destination), core.mem.len(destination));
+                }
+                if conflict != 0 {
+                    return Result.Err(at_node(s, tree, literal, ProblemKind.HeaderOutput));
+                }
+            }
+        },
+        Option.None => {
+        },
+    }
+    const path_size: usize;
+    {
+        const out = core.mem.slice_mut(&mut buffer);
+        // SAFETY: The translation unit is live, and the adapter bounds the copy by the output length.
+        unsafe {
+            path_size = zdev_foreign_path(header.handle, core.mem.raw_slice_mut(&out), core.mem.len(out));
+        }
+    }
+    if path_size == 0 {
+        return Result.Err(at_node(s, tree, literal, ProblemKind.HeaderRead));
+    }
+    const path = try header_buffer(&buffer, path_size);
+    const bytes = core.text.bytes(path);
+    for index in 0..core.mem.len(bytes) {
+        if bytes[index] == b'"' || bytes[index] < 32 {
+            return Result.Err(at_node(s, tree, literal, ProblemKind.HeaderRead));
+        }
+    }
+    const stored_path = try store_header_text(&mut (*state).headers, path);
+    const first = vectors.len::<HeaderBinding>(&(*state).headers.functions);
+    var selection = next_child(s, tree, declaration, literal);
+    if selection == declaration && language == HeaderLanguage.Cpp {
+        try infer_header_functions(s, tree, alias, first, &header, &mut buffer, state);
+    }
+    while selection != declaration {
+        try collect_header_function(s, tree, heap, selection, first, &header, &mut buffer, state);
+        selection = next_child(s, tree, declaration, selection);
+    }
+    try push::<HeaderImport>(
+        &mut (*state).headers.imports,
+        HeaderImport {
+            declaration,
+            alias,
+            path: stored_path,
+            language,
+            first,
+            end: vectors.len::<HeaderBinding>(&(*state).headers.functions),
+        },
+    );
+    return Result.Ok();
+}
+
+fn header_buffer<'a>(buffer: &'a Buffer, size: usize) -> Result<Text<'a>, Problem> {
+    return core.text.validate(core.mem.subslice(core.mem.slice(buffer), 0, size)).map_err(package_text_storage);
+}
+
+fn compact_header_text(text: Text, out: &mut strings.StringBuilder) -> Result<void, Problem> {
+    var scan = lexer.Scanner.new(text);
+    while true {
+        match scan.next() {
+            lexer.Item.Token(token) => {
+                if token.kind == lexer.Kind.Eof {
+                    break;
+                }
+                try add(out, fragment(text, token.span.start, token.span.end));
+            },
+            lexer.Item.Error(_) => return Result.Err(storage(AllocError.OutOfMemory)),
+        }
+    }
+    return Result.Ok();
+}
+
+fn collect_header_function(
+    s: Text,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    selection: usize,
+    first: usize,
+    header: &ParsedHeader,
+    scratch: &mut Buffer,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const name = first_child(s, tree, selection);
+    if node_kind(s, tree, name) != parser.Kind.Name || tree.node(name).span.start != tree.node(selection).span.start {
+        return Result.Err(at_node(s, tree, selection, ProblemKind.HeaderType));
+    }
+    var symbol = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move symbol);
+    try compact_header_text(node_text(s, tree, name), &mut symbol);
+    const qualified = try strings.view(&symbol).map_err(package_text_storage);
+    const signature = child_kind(s, tree, selection, parser.Kind.ForeignSignature);
+    var shape = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move shape);
+    var alias = next_child(s, tree, selection, name);
+    if signature != selection {
+        try compact_header_text(node_text(s, tree, signature), &mut shape);
+        alias = next_child(s, tree, selection, signature);
+    }
+    if alias != selection && (node_kind(s, tree, alias) != parser.Kind.Name || next_child(s, tree, selection, alias) != selection) {
+        return Result.Err(at_node(s, tree, selection, ProblemKind.HeaderType));
+    }
+    const matched = try strings.view(&shape).map_err(package_text_storage);
+    const binding_name = if alias == selection {
+        header_tail(qualified)
+    } else {
+        node_text(s, tree, alias)
+    };
+    if try header_has_function(s, tree, &(*state).headers, first, binding_name) {
+        return Result.Err(at_node(s, tree, name, ProblemKind.HeaderAlias));
+    }
+    try bind_header_function(
+        s,
+        tree,
+        HeaderSelection {
+            node: selection,
+            alias,
+            name: qualified,
+            signature: matched,
+            lookup: HeaderLookup.Exact,
+        },
+        header,
+        scratch,
+        state,
+    );
+    return Result.Ok();
+}
+
+enum HeaderLookup { Exact, Unqualified }
+
+struct HeaderSelection<'a> {
+    node: usize,
+    alias: usize,
+    name: Text<'a>,
+    signature: Text<'a>,
+    lookup: HeaderLookup,
+}
+
+fn header_has_function(
+    s: Text,
+    tree: &parser.Tree,
+    headers: &HeaderBindings,
+    first: usize,
+    name: Text,
+) -> Result<bool, Problem> {
+    for index in first..vectors.len::<HeaderBinding>(&headers.functions) {
+        const prior = *vectors.get::<HeaderBinding>(&headers.functions, index);
+        if same(name, try header_binding_name(s, tree, headers, prior)) {
+            return Result.Ok(true);
+        }
+    }
+    return Result.Ok(false);
+}
+
+fn infer_header_functions(
+    s: Text,
+    tree: &parser.Tree,
+    alias: usize,
+    first: usize,
+    header: &ParsedHeader,
+    scratch: &mut Buffer,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const module = node_text(s, tree, alias);
+    for node in 0..tree.len() {
+        if node_kind(s, tree, node) != parser.Kind.Call || !same_file(tree, node, alias) {
+            continue;
+        }
+        const head = ungroup(s, tree, first_child(s, tree, node));
+        if node_kind(s, tree, head) != parser.Kind.Member {
+            continue;
+        }
+        const receiver = first_child(s, tree, head);
+        if node_kind(s, tree, receiver) != parser.Kind.Name || !same(module, node_text(s, tree, receiver)) {
+            continue;
+        }
+        const name = node_text(s, tree, head - 1);
+        if try header_has_function(s, tree, &(*state).headers, first, name) {
+            continue;
+        }
+        try bind_header_function(
+            s,
+            tree,
+            HeaderSelection {
+                node: head,
+                alias: head - 1,
+                name,
+                signature: "",
+                lookup: HeaderLookup.Unqualified,
+            },
+            header,
+            scratch,
+            state,
+        );
+    }
+    return Result.Ok();
+}
+
+fn bind_header_function(
+    s: Text,
+    tree: &parser.Tree,
+    selection: HeaderSelection,
+    header: &ParsedHeader,
+    scratch: &mut Buffer,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const raw_symbol = core.text.bytes(selection.name);
+    const raw_signature = core.text.bytes(selection.signature);
+    const status: u32;
+    // SAFETY: The header belongs to this import, and the adapter reads only these live slices.
+    unsafe {
+        status = zdev_foreign_select(
+            (*header).handle,
+            core.mem.raw_slice(raw_symbol),
+            core.mem.len(raw_symbol),
+            core.mem.raw_slice(raw_signature),
+            core.mem.len(raw_signature),
+            match selection.lookup {
+                HeaderLookup.Exact => 0,
+                HeaderLookup.Unqualified => 1
+            },
+        );
+    }
+    if status != HEADER_OK {
+        return Result.Err(header_problem(s, tree, selection.node, status));
+    }
+    const name_size: usize;
+    {
+        const out = core.mem.slice_mut(&mut *scratch);
+        // SAFETY: The selected declaration is live and the destination is bounded.
+        unsafe {
+            name_size = zdev_foreign_name((*header).handle, core.mem.raw_slice_mut(&out), core.mem.len(out));
+        }
+    }
+    if name_size == 0 {
+        return Result.Err(at_node(s, tree, selection.node, ProblemKind.HeaderType));
+    }
+    const saved_symbol = try store_header_text(&mut (*state).headers, try header_buffer(&*scratch, name_size));
+    const count: usize;
+    // SAFETY: Selection succeeded and the header remains live.
+    unsafe {
+        count = zdev_foreign_arity((*header).handle);
+    }
+    const first_type = vectors.len::<HeaderType>(&(*state).headers.types);
+    for slot in 0..count + 1 {
+        try save_header_type(header, slot, scratch, state);
+    }
+    const return_type = (*vectors.get::<HeaderType>(&(*state).headers.types, first_type)).ty;
+    var parameters = END;
+    for offset in 0..count {
+        const param = *vectors.get::<HeaderType>(&(*state).headers.types, first_type + count - offset);
+        parameters = try state.intern(Shape.Pair(param.ty, parameters));
+    }
+    try push::<HeaderBinding>(
+        &mut (*state).headers.functions,
+        HeaderBinding {
+            selection: selection.node,
+            alias: selection.alias,
+            symbol: saved_symbol,
+            first: first_type,
+            end: first_type + count + 1,
+            result: return_type,
+            parameters,
+        },
+    );
+    return Result.Ok();
+}
+
+fn save_header_type(
+    header: &ParsedHeader,
+    slot: usize,
+    scratch: &mut Buffer,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const code: u32;
+    const count: usize;
+    {
+        const out = core.mem.slice_mut(&mut *scratch);
+        // SAFETY: This slot belongs to the current function. The spelling copy is bounds checked.
+        unsafe {
+            code = zdev_foreign_type((*header).handle, slot);
+            count = zdev_foreign_spelling((*header).handle, slot, core.mem.raw_slice_mut(&out), core.mem.len(out));
+        }
+    }
+    const ty = if code == HEADER_CALLBACK {
+        try header_callback_type(header, slot, state)
+    } else {
+        try header_scalar_type(code, state)
+    };
+    if count == 0 {
+        return Result.Err(checked_invariant());
+    }
+    const spelling = try store_header_text(&mut (*state).headers, try header_buffer(&*scratch, count));
+    return push::<HeaderType>(&mut (*state).headers.types, HeaderType { ty, spelling });
+}
+
+fn header_callback_type(
+    header: &ParsedHeader,
+    slot: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const count: usize;
+    const result: u32;
+    // SAFETY: The adapter classified this live selected slot as a concrete callback.
+    unsafe {
+        count = zdev_foreign_callback_arity((*header).handle, slot);
+        result = zdev_foreign_callback_type((*header).handle, slot, 0);
+    }
+    var parameters = END;
+    for index in 0..count {
+        const code: u32;
+        // SAFETY: The index lies within the callback's parameter range.
+        unsafe {
+            code = zdev_foreign_callback_type((*header).handle, slot, count - index);
+        }
+        const argument = try header_scalar_type(code, state);
+        parameters = try state.intern(Shape.Pair(argument, parameters));
+    }
+    const returns = try header_scalar_type(result, state);
+    return state.intern(Shape.Function(parameters, returns));
+}
+
+fn header_scalar_type(code: u32, state: &mut State) -> Result<usize, Problem> {
+    const shape = match code {
+        1 => Shape.Void,
+        2 => Shape.Bool,
+        3 => Shape.Integer(true, 8),
+        4 => Shape.Integer(true, 16),
+        5 => Shape.Integer(true, 32),
+        6 => Shape.Integer(true, 64),
+        7 => Shape.Integer(false, 8),
+        8 => Shape.Integer(false, 16),
+        9 => Shape.Integer(false, 32),
+        10 => Shape.Integer(false, 64),
+        11 => Shape.Float(32),
+        12 => Shape.Float(64),
+        13 => Shape.RawPointer,
+        14 => Shape.Word(true),
+        15 => Shape.Word(false),
+        _ => return Result.Err(checked_invariant()),
+    };
+    return state.intern(shape);
+}
+
+fn header_tail(symbol: Text) -> Text {
+    const bytes = core.text.bytes(symbol);
+    var start: usize = 0;
+    for index in 0..core.mem.len(bytes) {
+        if bytes[index] == b':' {
+            start = index + 1;
+        }
+    }
+    return fragment(symbol, start, core.mem.len(bytes));
+}
+
+fn header_binding_name<'a>(
+    s: Text<'a>,
+    tree: &parser.Tree,
+    headers: &'a HeaderBindings,
+    binding: HeaderBinding,
+) -> Result<Text<'a>, Problem> {
+    if binding.alias != binding.selection {
+        return Result.Ok(node_text(s, tree, binding.alias));
+    }
+    return Result.Ok(header_tail(try header_text(headers, binding.symbol)));
+}
+
+fn header_call(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    written: usize,
+    head: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const receiver = first_child(s, tree, head);
+    if node_kind(s, tree, receiver) != parser.Kind.Name || local_type(s, tree, receiver, &*state) != END {
+        return Result.Ok(END);
+    }
+    const alias = node_text(s, tree, receiver);
+    const name = node_text(s, tree, head - 1);
+    for index in 0..vectors.len::<HeaderImport>(&(*state).headers.imports) {
+        const item = *vectors.get::<HeaderImport>(&(*state).headers.imports, index);
+        if !same_file(tree, item.declaration, node) || !same(alias, node_text(s, tree, item.alias)) {
+            continue;
+        }
+        for function in item.first..item.end {
+            const binding = *vectors.get::<HeaderBinding>(&(*state).headers.functions, function);
+            if same(name, try header_binding_name(s, tree, &(*state).headers, binding)) {
+                return apply_header_call(s, tree, cx, node, written, head, binding, state);
+            }
+        }
+        return Result.Err(at_node(s, tree, head, ProblemKind.HeaderMissing));
+    }
+    return Result.Ok(END);
+}
+
+fn apply_header_call(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    written: usize,
+    head: usize,
+    binding: HeaderBinding,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    var arg = next_child(s, tree, node, written);
+    const actual = child_count(s, tree, node, arg);
+    const expected = binding.end - binding.first - 1;
+    if actual != expected {
+        var issue = at_node(s, tree, head, ProblemKind.Arity);
+        issue.span = tree.node(node).call_open();
+        issue.expected = expected;
+        issue.actual = actual;
+        return Result.Err(issue);
+    }
+    for slot in binding.first + 1..binding.end {
+        const formal = (*vectors.get::<HeaderType>(&(*state).headers.types, slot)).ty;
+        const actual_type = try expression(s, tree, cx, arg, formal, state);
+        try require_expression_type(s, tree, arg, &*state, actual_type, formal);
+        arg = next_child(s, tree, node, arg);
+    }
+    try state.row(RowKind.Call, node, binding.selection, binding.result);
+    const signature = try state.intern(Shape.Function(binding.parameters, binding.result));
+    try state.row(RowKind.Signature, node, binding.selection, signature);
+    return Result.Ok(binding.result);
+}
+
+fn header_function_at(state: &State, node: usize) -> bool {
+    for index in 0..vectors.len::<HeaderBinding>(&(*state).headers.functions) {
+        if (*vectors.get::<HeaderBinding>(&(*state).headers.functions, index)).selection == node {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn lower_header_functions(tree: &parser.Tree, state: &mut State) -> Result<void, Problem> {
+    for index in 0..vectors.len::<HeaderBinding>(&(*state).headers.functions) {
+        const function = *vectors.get::<HeaderBinding>(&(*state).headers.functions, index);
+        const span = tree.node(function.selection).span;
+        var params = checked_empty();
+        for slot in function.first + 1..function.end {
+            const ty = (*vectors.get::<HeaderType>(&(*state).headers.types, slot)).ty;
+            const item = try checked_add(
+                state,
+                CheckedOperation.Parameter(slot - function.first),
+                ty,
+                span,
+                Option.None(),
+            );
+            params = checked_append(state, params, item);
+        }
+        try push_flow_entry(
+            &mut (*state).checked.functions,
+            FlowEntry.CheckedFunction(CheckedFunction {
+                declaration: function.selection,
+                arguments: END,
+                result: function.result,
+                parameters: params,
+                body: CheckedBody.CImport,
+            }),
+        );
+    }
+    return Result.Ok();
+}

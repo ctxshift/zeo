@@ -97,6 +97,17 @@ fn cross_units(heap: &HeapAllocator, build: CrossBuild, prefix: &CrossPrefix, li
         try cross_unit(heap, build, prefix, &mut *link, source, count, Option.None(), &mut *minimum);
         count += 1;
     }
+    var header: usize = 0;
+    while true {
+        const source = match try native_header_unit(build.stage, header, &mut name, &mut scratch) {
+            Option.Some(value) => value,
+            Option.None => break,
+        };
+        if native_cpp_unit(source) { return Result.Err(NativeError.Cross(CrossProblem.HeaderUnits)); }
+        try cross_unit(heap, build, prefix, &mut *link, source, count, Option.None(), &mut *minimum);
+        count += 1;
+        header += 1;
+    }
     const assets = match build.inputs {
         Option.Some(value) => value,
         Option.None => return Result.Ok(count),

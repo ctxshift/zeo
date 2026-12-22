@@ -1,5 +1,5 @@
 manifest-version = 1
-common-sources = ["src/native/payload_path.c", "src/native/lsp_stdio.c"]
+common-sources = ["src/native/payload_path.c", "src/native/lsp_stdio.c", "src/native/foreign_clang.c"]
 
 [package]
 name = "zeo-compiler"

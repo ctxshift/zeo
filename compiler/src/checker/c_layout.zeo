@@ -60,6 +60,7 @@ fn c_type(
         Shape.Slice => return w.put("zeo_slice"),
         Shape.SliceMut => return w.put("zeo_slice_mut"),
         Shape.RawPointer => return w.put("uint8_t *"),
+        Shape.Function(_, _) => return w.ids("zt@", ty, 0, 0, 0),
         Shape.AllocError => return w.put("zdev_error"),
         Shape.TextError => return w.put("zdev_error"),
         Shape.MemoryOwner(kind) => return w.put(match kind {
@@ -180,6 +181,7 @@ fn c_forward(
     }
     core.mem.slice_mut(&mut *emitted)[ty] = 1;
     match (*state).shape(ty) {
+        Shape.Function(params, returns) => return c_callback_type(w, input, tree, state, ty, params, returns),
         Shape.Reference(_, inner) => return c_forward(w, input, tree, state, inner, emitted),
         Shape.Array(inner, _) => try c_forward(w, input, tree, state, inner, &mut *emitted),
         Shape.Optional(inner) => try c_forward(w, input, tree, state, inner, &mut *emitted),

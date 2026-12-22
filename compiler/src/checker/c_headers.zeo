@@ -1,0 +1,151 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use parser;
+
+fn c_header_units(
+    w: &mut CWriter,
+    path: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    directory: Text,
+) -> Result<void, Problem> {
+    const headers = &(*state).headers;
+    for index in 0..vectors.len::<HeaderImport>(&headers.imports) {
+        const item = *vectors.get::<HeaderImport>(&headers.imports, index);
+        try w.put("#include <stdbool.h>\n#include <stdint.h>\n#include \"");
+        try w.put(try header_text(headers, item.path));
+        try w.put("\"\n");
+        try c_header_callback_types(w, input, tree, state, item);
+        for function in item.first..item.end {
+            const binding = *vectors.get::<HeaderBinding>(&headers.functions, function);
+            try c_header_function(w, input, tree, state, binding, item.language);
+        }
+        strings.clear(&mut (*path).text);
+        try path.put(directory);
+        try path.ids("/zeo_header_@", index, 0, 0, 0);
+        try path.put(if item.language == HeaderLanguage.Cpp {
+            ".cpp"
+        } else {
+            ".c"
+        });
+        try c_save(w, try strings.view(&(*path).text).map_err(package_text_storage));
+    }
+    return Result.Ok();
+}
+
+fn c_header_callback_types(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    item: HeaderImport,
+) -> Result<void, Problem> {
+    if item.first == item.end {
+        return Result.Ok();
+    }
+    const headers = &(*state).headers;
+    const first = (*vectors.get::<HeaderBinding>(&headers.functions, item.first)).first;
+    const end = (*vectors.get::<HeaderBinding>(&headers.functions, item.end - 1)).end;
+    for index in first..end {
+        const ty = (*vectors.get::<HeaderType>(&headers.types, index)).ty;
+        match state.shape(ty) {
+            Shape.Function(params, returns) => {
+                var previous = first;
+                while previous < index && (*vectors.get::<HeaderType>(&headers.types, previous)).ty != ty {
+                    previous += 1;
+                }
+                if previous == index {
+                    try c_callback_type(w, input, tree, state, ty, params, returns);
+                }
+            },
+            _ => {
+            },
+        }
+    }
+    return Result.Ok();
+}
+
+fn c_header_function(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    binding: HeaderBinding,
+    language: HeaderLanguage,
+) -> Result<void, Problem> {
+    const headers = &(*state).headers;
+    const item = try c_find_function(input, tree, state, binding.selection, END);
+    const symbol = try header_text(headers, binding.symbol);
+    if language == HeaderLanguage.Cpp {
+        try w.put("extern \"C\" ");
+    } else {
+        try w.put("_Static_assert(_Generic(&");
+        try w.put(symbol);
+        try w.put(", ");
+        try c_header_prototype(w, headers, binding);
+        try w.put(": 1, default: 0), \"C header signature changed\");\n");
+    }
+    try c_signature(w, input, tree, state, item);
+    try w.put(" {\n");
+    if binding.result != VOID {
+        try w.put("return (");
+        try c_type(w, input, tree, state, binding.result);
+        try w.put(")(");
+    }
+    if language == HeaderLanguage.Cpp {
+        try w.put("(static_cast<");
+        try c_header_prototype(w, headers, binding);
+        try w.put(" noexcept>(&");
+        if !core.bytes.starts_with(core.text.bytes(symbol), b"::") {
+            try w.put("::");
+        }
+        try w.put(symbol);
+        try w.put("))");
+    } else {
+        try w.put(symbol);
+    }
+    try w.put("(");
+    for index in binding.first + 1..binding.end {
+        if index != binding.first + 1 {
+            try w.put(", ");
+        }
+        try w.put("(");
+        try c_header_spelling(w, headers, index);
+        try w.ids(")zl@", index - binding.first, 0, 0, 0);
+    }
+    try w.put(")");
+    if binding.result != VOID {
+        try w.put(")");
+    }
+    return w.put(";\n}\n");
+}
+
+fn c_header_prototype(
+    w: &mut CWriter,
+    headers: &HeaderBindings,
+    binding: HeaderBinding,
+) -> Result<void, Problem> {
+    try c_header_spelling(w, headers, binding.first);
+    try w.put(" (*)(");
+    if binding.end == binding.first + 1 {
+        try w.put("void");
+    }
+    for index in binding.first + 1..binding.end {
+        if index != binding.first + 1 {
+            try w.put(", ");
+        }
+        try c_header_spelling(w, headers, index);
+    }
+    return w.put(")");
+}
+
+fn c_header_spelling(
+    w: &mut CWriter,
+    headers: &HeaderBindings,
+    index: usize,
+) -> Result<void, Problem> {
+    const info = *vectors.get::<HeaderType>(&headers.types, index);
+    return w.put(try header_text(headers, info.spelling));
+}

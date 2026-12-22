@@ -597,6 +597,9 @@ fn builtin_type(
     resolution: Resolution,
     state: &mut State,
 ) -> Result<usize, Problem> {
+    if same(name, "Callback") {
+        return callback_annotation(s, tree, node, types, state);
+    }
     match state.shape(types) {
         Shape.Pair(first, rest) => {
             if same(name, "Option") && rest == END {
@@ -825,7 +828,7 @@ fn resolve_named_type(
     if same(name, "TextError") {
         return state.intern(Shape.TextError);
     }
-    if tree.file_count() != 0 && same(name, "RawPointer") {
+    if same(name, "RawPointer") {
         return state.intern(Shape.RawPointer);
     }
     if same(name, "AllocError") {

@@ -104,6 +104,7 @@ fn c_value(
         Shape.Word(_) => Result.Ok(true),
         Shape.Float(_) => Result.Ok(true),
         Shape.RawPointer => Result.Ok(true),
+        Shape.Function(_, _) => Result.Ok(!field),
         Shape.Integer(_, bits) => Result.Ok(bits == 8 || bits == 16 || bits == 32 || bits == 64),
         Shape.Array(element, count) => {
             if !field || count == 0 {

@@ -327,7 +327,7 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
         const prefix = try cross_prefix(heap, request, &mut driver_data);
         defer cross_release(move prefix);
         if request.list_tests {
-            return native_emit(heap, request, format, "", Option.Some(&program));
+            return native_emit(heap, request, format, "", "", Option.Some(&program));
         }
         if request.mode == BuildMode.EmitC {
             return native_output(heap, request, format, "", Option.Some(&program), Option.None(), &prefix);
@@ -373,7 +373,7 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
         return Result.Err(NativeError.Input);
     }
     if request.list_tests {
-        return native_emit(heap, request, format, "", Option.None());
+        return native_emit(heap, request, format, "", "", Option.None());
     }
     const name = native_basename(request.path);
     const stem = native_part(name, 0, native_length(name) - 4);
@@ -470,7 +470,7 @@ fn native_output(
     defer strings.release(move stage_data);
     const stage = try native_stage(&mut stage_data, parent, heap);
     defer native_cleanup(heap, stage);
-    const emitted = try native_emit(heap, request, format, stage, program);
+    const emitted = try native_emit(heap, request, format, stage, output, program);
     if emitted.status() != 0 {
         return Result.Ok(emitted);
     }
@@ -478,6 +478,10 @@ fn native_output(
         match program {
             Option.Some(_) => try native_publish_directory(stage, output),
             Option.None => {
+                if try native_has_header_units(heap, stage) {
+                    try native_publish_directory(stage, output);
+                    return Result.Ok(Exit.Success);
+                }
                 var generated_path = try strings.heap(heap, 0).map_err(native_alloc);
                 defer strings.release(move generated_path);
                 const generated = try native_join::<comptime 2>(&mut generated_path, [stage, "/program.c"]);
@@ -641,7 +645,7 @@ fn native_runtime_headers(runtime: Text, probe: &mut strings.StringBuilder) -> R
 }
 
 fn native_emit(
-    heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format, directory: Text,
+    heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format, directory: Text, destination: Text,
     program: Option<&resolver.Program>,
 ) -> Result<Exit, NativeError> {
     const layout = match program {
@@ -652,7 +656,12 @@ fn native_emit(
         directory, layout, loose_site_path: Option.None(), checks: request.checks, locations: request.profile == BuildProfile.Debug,
         fast_float: request.fast_float, tests: request.mode == BuildMode.Test,
         test_filter: request.test_filter, list_tests: request.list_tests,
-        library: request.kind == NativeKind.Static || request.kind == NativeKind.Shared,
+        artifact: match request.kind {
+            NativeKind.Static => checker.CArtifact.StaticLibrary,
+            NativeKind.Shared => checker.CArtifact.SharedLibrary,
+            _ => checker.CArtifact.Executable,
+        },
+        destination,
         wasm: wasm_output(request),
     };
     match program {

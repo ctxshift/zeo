@@ -26,7 +26,7 @@ fn emission_tests(input: CheckInput) -> bool {
 
 fn emission_library(input: CheckInput) -> bool {
     return match input.output {
-        Option.Some(output) => output.library,
+        Option.Some(output) => output.artifact != CArtifact.Executable,
         Option.None => false,
     };
 }

@@ -449,6 +449,16 @@ impl Program {
         return Result.Ok(move result);
     }
 
+    pub fn header_inputs<'a>(self: &Self, file: usize, heap: &'a HeapAllocator) -> Result<NativeInputs<'a>, Error> {
+        const source = *vectors.get::<Source>(&(*self).modules.files, file);
+        const module = *vectors.get::<Module>(&(*self).modules.modules, source.module);
+        const package = *vectors.get::<Package>(&(*self).graph.entries, module.package);
+        var result = try empty_native_inputs(heap);
+        errdefer release_native_inputs(move result);
+        try native_manifest(heap, get(&(*self).pool, package.directory), module.package, host_native_platform(), false, &mut result);
+        return Result.Ok(move result);
+    }
+
     pub fn native_inputs<'a>(self: &Self, heap: &'a HeapAllocator) -> Result<NativeInputs<'a>,
     Error> {
         var result = try empty_native_inputs(heap);

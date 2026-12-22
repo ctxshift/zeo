@@ -1,0 +1,141 @@
+use core;
+use parser;
+
+fn callback_scalar(state: &State, ty: usize) -> bool {
+    return match state.shape(ty) {
+        Shape.Bool => true,
+        Shape.RawPointer => true,
+        Shape.Word(_) => true,
+        Shape.Float(_) => true,
+        Shape.Integer(_, bits) => bits == 8 || bits == 16 || bits == 32 || bits == 64,
+        _ => false,
+    };
+}
+
+fn callback_annotation(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    types: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    var reversed = try reverse_type_list(s, tree, node, types, state);
+    const returns = match state.shape(reversed) {
+        Shape.Pair(result, next) => { reversed = next; result },
+        _ => return Result.Err(at_node(s, tree, node, ProblemKind.CBoundaryType)),
+    };
+    if returns != VOID && !callback_scalar(&*state, returns) {
+        return Result.Err(at_node(s, tree, node, ProblemKind.CBoundaryType));
+    }
+    var parameters = END;
+    while reversed != END {
+        match state.shape(reversed) {
+            Shape.Pair(ty, next) => {
+                if !callback_scalar(&*state, ty) {
+                    return Result.Err(at_node(s, tree, node, ProblemKind.CBoundaryType));
+                }
+                parameters = try state.intern(Shape.Pair(ty, parameters));
+                reversed = next;
+            },
+            _ => return Result.Err(checked_invariant()),
+        }
+    }
+    return state.intern(Shape.Function(parameters, returns));
+}
+
+fn callback_call(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    written: usize,
+    head: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    if !has_import(s, tree, head, "intrinsic") {
+        return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
+    }
+    const argument = next_child(s, tree, node, written);
+    if child_count(s, tree, node, argument) != 1 || node_kind(s, tree, argument) != parser.Kind.Name {
+        return Result.Err(at_node(s, tree, head, ProblemKind.CallbackExport));
+    }
+    const function = top_named(s, tree, argument, parser.Kind.Function, node_text(s, tree, argument));
+    if function == tree.len() - 1 || !foreign_function(s, tree, function) || c_import(s, tree, function) {
+        return Result.Err(at_node(s, tree, argument, ProblemKind.CallbackExport));
+    }
+    const returns = try resolve_type(s, tree, function, annotation(s, tree, function), state);
+    if returns != VOID && !callback_scalar(&*state, returns) {
+        return Result.Err(at_node(s, tree, argument, ProblemKind.CallbackExport));
+    }
+    const form = child_kind(s, tree, function, parser.Kind.Parameters);
+    var parameters = END;
+    var boundary = form;
+    while boundary > tree.node(form).first {
+        const ty = try resolve_type(s, tree, function, annotation(s, tree, boundary - 1), state);
+        if !callback_scalar(&*state, ty) {
+            return Result.Err(at_node(s, tree, argument, ProblemKind.CallbackExport));
+        }
+        parameters = try state.intern(Shape.Pair(ty, parameters));
+        boundary = tree.node(boundary - 1).first;
+    }
+    const ty = try state.intern(Shape.Function(parameters, returns));
+    try typed_builtin_call(node, head, ty, FlowEntry.CheckedRaw(RawOperation.Callback(function)), state);
+    return Result.Ok(ty);
+}
+
+fn callback_null(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    written: usize,
+    head: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    if !has_import(s, tree, head, "intrinsic") {
+        return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
+    }
+    const argument = next_child(s, tree, node, written);
+    if child_count(s, tree, node, argument) != 1 || node_kind(s, tree, argument) != parser.Kind.Specialize {
+        return Result.Err(at_node(s, tree, head, ProblemKind.CBoundaryType));
+    }
+    const family = first_child(s, tree, argument);
+    if !same(node_text(s, tree, family), "Callback") {
+        return Result.Err(at_node(s, tree, argument, ProblemKind.CBoundaryType));
+    }
+    const parameters = child_kind(s, tree, argument, parser.Kind.GenericArguments);
+    const types = try type_list(s, tree, cx.owner, parameters, state);
+    const ty = try callback_annotation(s, tree, argument, types, state);
+    try typed_builtin_call(node, head, ty, FlowEntry.CheckedRaw(RawOperation.CallbackNull), state);
+    return Result.Ok(ty);
+}
+
+fn c_callback_type(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    parameters: usize,
+    returns: usize,
+) -> Result<void, Problem> {
+    try w.put("typedef ");
+    try c_type(w, input, tree, state, returns);
+    try w.ids(" (*zt@)(", ty, 0, 0, 0);
+    if parameters == END {
+        try w.put("void");
+    }
+    var next = parameters;
+    while next != END {
+        match state.shape(next) {
+            Shape.Pair(parameter, rest) => {
+                try c_type(w, input, tree, state, parameter);
+                next = rest;
+            },
+            _ => return Result.Err(checked_invariant()),
+        }
+        if next != END {
+            try w.put(", ");
+        }
+    }
+    return w.put(");\n");
+}

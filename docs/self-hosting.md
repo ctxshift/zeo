@@ -904,6 +904,38 @@ That third compiler also passed all five compiler package tests.
 The executable digest depends on the native toolchain. Compare successive
 builds within one environment.
 
+#### Native header imports in the compiled compiler
+
+The compiled native driver resolves selected C functions and C++ functions
+with non-throwing signatures through libclang. C++ imports can select an
+overload by its parameter types or infer a unique function from a short
+import. C function pointer parameters use typed `Callback` values when their
+ABI is supported. Calls through foreign bindings require an `unsafe` block.
+
+The compiler generates C ABI adapters and compiles them with the host
+toolchain. Header changes participate in native input revalidation. The
+driver checks the selected header and its transitive includes before
+publishing output over an existing path. Native shared-library C emission
+marks explicit `export C` declarations for the platform linker.
+
+Libclang is opened when the compiler reads a header import. The compiler
+and the C-only bootstrap can build with libclang unavailable. Set
+`LIBCLANG_PATH` to an installed LLVM library directory for the import probes.
+
+Run the [compiled foreign interface probes](../tests/interop/compiled_headers.py)
+from the repository root. Supply the compiled driver, an existing scratch
+directory, and its archived runtime source tree.
+
+```powershell
+mise run toolchain -- python tests/interop/compiled_headers.py $candidateExe $scratchParent --runtime-root $runtimeRoot
+```
+
+The probes exercise native C and C++ calls, header edits, overload selection,
+callbacks, and loose C exports. On Windows they also link the emitted C into
+a DLL and call normal and packed `repr(C)` exports by value. Selected header
+records, constants and macros, C++ classes and templates, and mapped C++
+exception results remain part of foreign interface parity.
+
 #### Remaining build parity
 
 Loose sources validate import aliases and missing modules before type

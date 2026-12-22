@@ -752,6 +752,8 @@ fn write_checked_operation(
                     RawOperation.SliceMut => "raw-slice-mut",
                     RawOperation.RefMut => "raw-ref-mut",
                     RawOperation.Buffer => "raw-buffer",
+                    RawOperation.Callback(_) => "c-callback",
+                    RawOperation.CallbackNull => "c-callback-null",
                 },
             );
             try checked_optional(buffer, operands.first);

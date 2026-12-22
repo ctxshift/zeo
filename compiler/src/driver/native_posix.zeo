@@ -32,10 +32,21 @@ fn native_link_posix(
         Option.None => "cc",
     };
     const build = PosixBuild { request, stage, runtime, compiler, inputs };
+    var cpp_data = try native_buffer(heap);
+    defer core.mem.release(move cpp_data);
+    const cpp_sources = match inputs {
+        Option.Some(assets) => has_cpp_native_inputs(assets),
+        Option.None => false,
+    };
+    const linker = if cpp_sources || try has_cpp_header_units(heap, stage) {
+        try posix_cpp_compiler(&mut cpp_data)
+    } else {
+        compiler
+    };
     if request.explain {
         _ = console.eprintln("native POSIX build: compiling without an object cache");
     }
-    var link = try process.Command.new(compiler).map_err(native_process_error);
+    var link = try process.Command.new(linker).map_err(native_process_error);
     defer process.Command.close(move link);
     try link.working_directory(stage).map_err(native_process_error);
     try posix_units(heap, build, &mut link);
@@ -72,6 +83,7 @@ fn posix_units(heap: &HeapAllocator, build: PosixBuild, link: &mut process.Comma
         index += 1;
         try posix_unit(heap, build, &mut *link, source, index);
     }
+    index = try posix_header_units(heap, build, link, index);
     const assets = match build.inputs {
         Option.Some(value) => value,
         Option.None => return Result.Ok(),
@@ -97,10 +109,14 @@ fn posix_unit(
     source: Text,
     index: usize,
 ) -> Result<void, NativeError> {
-    var command = try process.Command.new(build.compiler).map_err(native_process_error);
+    const cpp_unit = native_cpp_unit(source);
+    var cpp_data = try native_buffer(heap);
+    defer core.mem.release(move cpp_data);
+    const compiler = if cpp_unit { try posix_cpp_compiler(&mut cpp_data) } else { build.compiler };
+    var command = try process.Command.new(compiler).map_err(native_process_error);
     defer process.Command.close(move command);
     try command.working_directory(build.stage).map_err(native_process_error);
-    try command.arg("-std=c11").map_err(native_process_error);
+    try command.arg(if cpp_unit { "-std=c++20" } else { "-std=c11" }).map_err(native_process_error);
     try command.arg("-pthread").map_err(native_process_error);
     comptime if core.comptime.is_linux() {
         try command.arg("-D_DEFAULT_SOURCE").map_err(native_process_error);
@@ -117,14 +133,14 @@ fn posix_unit(
     } else {
         try command.arg("-ffp-contract=off").map_err(native_process_error);
         try command.arg("-frounding-math").map_err(native_process_error);
-        try command.arg("-fexcess-precision=standard").map_err(native_process_error);
+        if !cpp_unit { try command.arg("-fexcess-precision=standard").map_err(native_process_error); }
     }
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move scratch);
     try command.arg(try native_join:: <comptime 3>(&mut scratch, ["-I", build.runtime, "/compiler/src/native"])).map_err(native_process_error);
     try command.arg(try native_join:: <comptime 3>(&mut scratch, ["-I", build.runtime, "/src/codegen/runtime"])).map_err(native_process_error);
     match build.inputs {
-        Option.Some(assets) => try posix_includes(assets, &mut command, &mut scratch),
+        Option.Some(assets) => try posix_includes(assets, &mut command, &mut scratch, cpp_unit),
         Option.None => {},
     }
     const object = try native_index(&mut scratch, "object-", index, ".o");
@@ -142,9 +158,11 @@ fn posix_includes(
     assets: &resolver.NativeInputs,
     command: &mut process.Command,
     scratch: &mut strings.StringBuilder,
+    cpp_unit: bool,
 ) -> Result<void, NativeError> {
     for index in 0..assets.count() {
-        if assets.kind(index) == resolver.NativeKind.Include {
+        const kind = assets.kind(index);
+        if kind == resolver.NativeKind.Include || (cpp_unit && kind == resolver.NativeKind.CppInclude) {
             const path = try native_join:: <comptime 2>(&mut *scratch, ["-I", assets.path(index)]);
             try command.arg(path).map_err(native_process_error);
         }

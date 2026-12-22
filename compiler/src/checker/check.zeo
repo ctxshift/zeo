@@ -105,6 +105,14 @@ fn check_input(
             return Result.Ok(false);
         }
     }
+    match collect_headers(input, tree, heap, &mut state) {
+        Result.Ok => {},
+        Result.Err(issue) => {
+            try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+            try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+            return Result.Ok(false);
+        },
+    }
     var failures = try report_hidden_bindings(input, tree, heap, format, &state, &mut message, &mut batch);
     if failures != 0 {
         try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
@@ -266,7 +274,7 @@ fn check_input(
             state.lower = false;
         }
         if mode == Mode.Checked && state.lower && !test && kind != parser.Kind.Function && kind != parser.Kind.Constant && kind != parser.Kind.Static && kind != parser.Kind.Struct && kind != parser.Kind.Enum && kind != parser.Kind.Law &&
-            kind != parser.Kind.Import {
+            kind != parser.Kind.Import && kind != parser.Kind.CImport && kind != parser.Kind.CppImport {
             remember_lowering_problem(&mut state, at_node(s, tree, node, ProblemKind.LoweringUnsupported));
         }
         const checked = if state.record_evidence && kind == parser.Kind.Implementation {
@@ -406,6 +414,7 @@ fn check_input(
                 return Result.Ok(false);
             },
             Option.None => {
+                try lower_header_functions(tree, &mut state);
                 match collect_checked_layouts(s, tree, &mut state) {
                     Result.Ok => {
                     },
@@ -1299,6 +1308,8 @@ fn declaration(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> R
             methods(s, tree, node, state)
         },
         parser.Kind.Implementation => methods(s, tree, node, state),
+        parser.Kind.CImport => Result.Ok(),
+        parser.Kind.CppImport => Result.Ok(),
         parser.Kind.Import => {
             const path = node_text(s, tree, first_child(s, tree, node));
             if tree.file_count() != 0 || same(path, "core") || same(path, "std") || same(path, "intrinsic") || same(path, "comptime") {
@@ -1482,7 +1493,7 @@ fn function_with(
 ) -> Result<void, Problem> {
     const foreign = foreign_function(s, tree, node);
     if foreign {
-        if tree.file_count() == 0 && (*state).target.platform != Platform.Freestanding {
+        if tree.file_count() == 0 && (*state).target.platform == Platform.Wasi {
             return Result.Err(at_node(s, tree, name_node(s, tree, node), ProblemKind.Unsupported));
         }
         try validate_c_boundary(s, tree, node, state);
@@ -2072,7 +2083,7 @@ fn aggregate_layout(
 
 fn aggregate(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Result<void, Problem> {
     const ty = try aggregate_layout(s, tree, node, state);
-    if tree.file_count() != 0 && c_record(s, tree, node) && !try c_value(s, tree, ty, false, 0, state) {
+    if c_record(s, tree, node) && !try c_value(s, tree, ty, false, 0, state) {
         var issue = at_node(s, tree, node, ProblemKind.CRecord);
         issue.span = initial_source_span(s, tree.node(node).span.start);
         return Result.Err(issue);

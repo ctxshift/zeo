@@ -163,6 +163,15 @@ fn call(
         }
     }
     if kind == parser.Kind.Member {
+        if arguments == END {
+            const name = node_text(s, tree, head);
+            if same(name, "intrinsic.ffi.callback") { return callback_call(s, tree, node, written, head, state); }
+            if same(name, "intrinsic.ffi.callback_null") { return callback_null(s, tree, cx, node, written, head, state); }
+        }
+        if arguments == END {
+            const foreign = try header_call(s, tree, cx, node, written, head, state);
+            if foreign != END { return Result.Ok(foreign); }
+        }
         const raw = try raw_call(s, tree, cx, node, head, arguments, state);
         if raw != END {
             return Result.Ok(raw);
@@ -1014,7 +1023,7 @@ fn child_count(s: Text, tree: &parser.Tree, parent: usize, first: usize) -> usiz
 }
 
 fn unavailable_function(s: Text, tree: &parser.Tree, function: usize, platform: Platform) -> bool {
-    if tree.file_count() == 0 && platform != Platform.Freestanding && foreign_function(s, tree, function) {
+    if tree.file_count() == 0 && platform == Platform.Wasi && foreign_function(s, tree, function) {
         return true;
     }
     return child_kind(s, tree, function, parser.Kind.Block) == function && !foreign_function(s, tree, function);

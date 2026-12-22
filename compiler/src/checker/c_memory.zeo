@@ -220,10 +220,16 @@ fn c_raw(
     const result = try c_temp(w, input, tree, state, node.ty);
     match op {
         RawOperation.Null => try w.put(" = NULL;\n"),
+        RawOperation.CallbackNull => try w.put(" = NULL;\n"),
         RawOperation.Slice => try w.ids(" = (uint8_t *)(void *)zv@.data;\n", a, 0, 0, 0),
         RawOperation.SliceMut => try w.ids(" = zv@->data;\n", a, 0, 0, 0),
         RawOperation.RefMut => try w.ids(" = (uint8_t *)(void *)zv@;\n", a, 0, 0, 0),
         RawOperation.Buffer => try w.ids(" = zv@->data;\n", a, 0, 0, 0),
+        RawOperation.Callback(function) => {
+            try w.put(" = &");
+            try c_symbol(w, input, tree, state, try c_find_function(input, tree, state, function, END));
+            try w.put(";\n");
+        },
         RawOperation.None => return Result.Err(checked_invariant()),
     }
     return Result.Ok(CExpression.Value(result));

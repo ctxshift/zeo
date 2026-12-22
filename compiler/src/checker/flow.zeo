@@ -1596,6 +1596,9 @@ fn flow_call(
     }
     const resolved = flow_call_row(node, RowKind.Call, &*state);
     const target = resolved.target;
+    if target == head && (same(path, "intrinsic.ffi.callback") || same(path, "intrinsic.ffi.callback_null")) {
+        return Result.Ok(flow_value(version));
+    }
     const intrinsic = match resolved.flow {
         Option.Some(entry) => match entry {
             FlowEntry.CheckedIntrinsic(operation) => Option.Some(operation),
@@ -1615,11 +1618,14 @@ fn flow_call(
         Option.Some(operation) => operation == BootstrapIntrinsic.MapGet || operation == BootstrapIntrinsic.MapGetMut,
         _ => false,
     };
-    if !cx.unsafe_block && (tree.file_count() != 0 || (*state).target.platform == Platform.Freestanding) {
-        if target != NO_NODE && node_kind(s, tree, target) == parser.Kind.Function && c_import(s, tree, target) {
-            return Result.Err(at_node(s, tree, head, ProblemKind.CCallUnsafe));
+    if !cx.unsafe_block {
+        if target != NO_NODE {
+            const kind = node_kind(s, tree, target);
+            if header_function_at(&*state, target) || (kind == parser.Kind.Function && c_import(s, tree, target)) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.CCallUnsafe));
+            }
         }
-        if target == head && raw_operation(path) != RawOperation.None && raw_operation(path) != RawOperation.Null {
+        if (tree.file_count() != 0 || (*state).target.platform == Platform.Freestanding) && target == head && raw_operation(path) != RawOperation.None && raw_operation(path) != RawOperation.Null {
             return Result.Err(at_node(s, tree, head, ProblemKind.RawUnsafe));
         }
     }

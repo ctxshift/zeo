@@ -1,0 +1,122 @@
+use core;
+use core.string_builder as strings;
+use resolver;
+use std.process;
+
+fn native_cpp_unit(path: Text) -> bool {
+    const bytes = core.text.bytes(path);
+    return core.bytes.ends_with(bytes, b".cpp") || core.bytes.ends_with(bytes, b".cc") || core.bytes.ends_with(bytes, b".cxx");
+}
+
+fn native_source_language(path: Text) -> Text<'static> {
+    return if native_cpp_unit(path) {
+        "c++20:/EHsc:"
+    } else {
+        ""
+    };
+}
+
+fn native_header_unit<'a>(
+    directory: Text,
+    index: usize,
+    name: &'a mut strings.StringBuilder,
+    path: &mut strings.StringBuilder,
+) -> Result<Option<Text<'a>>, NativeError> {
+    const c_unit = try native_index(&mut *name, "zeo_header_", index, ".c");
+    if native_exists(try native_join::<comptime 3>(&mut *path,[directory, "/", c_unit])) {
+        return Result.Ok(Option.Some(c_unit));
+    }
+    const cpp_unit = try native_index(&mut *name, "zeo_header_", index, ".cpp");
+    if native_exists(try native_join::<comptime 3>(path,[directory, "/", cpp_unit])) {
+        return Result.Ok(Option.Some(cpp_unit));
+    }
+    return Result.Ok(Option.None());
+}
+
+fn native_has_header_units(heap: &HeapAllocator, stage: Text) -> Result<bool, NativeError> {
+    var name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move name);
+    var path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path);
+    return Result.Ok(match try native_header_unit(stage, 0, &mut name, &mut path) {
+        Option.Some(_) => true,
+        Option.None => false,
+    });
+}
+
+fn native_header_units(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    link: &mut process.Command,
+    first: usize,
+    pass: NativePass,
+) -> Result<usize, NativeError> {
+    var name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move name);
+    var path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path);
+    var index: usize = 0;
+    while true {
+        const unit = match try native_header_unit(build.stage, index, &mut name, &mut path) {
+            Option.Some(source) => source,
+            Option.None => break,
+        };
+        try native_unit(heap, build, unit, first + index, &mut *link, pass);
+        index += 1;
+    }
+    return Result.Ok(first + index);
+}
+
+fn posix_header_units(
+    heap: &HeapAllocator,
+    build: PosixBuild,
+    link: &mut process.Command,
+    before: usize,
+) -> Result<usize, NativeError> {
+    var name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move name);
+    var path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path);
+    var index: usize = 0;
+    while true {
+        const unit = match try native_header_unit(build.stage, index, &mut name, &mut path) {
+            Option.Some(source) => source,
+            Option.None => break,
+        };
+        try posix_unit(heap, build, &mut *link, unit, before + index + 1);
+        index += 1;
+    }
+    return Result.Ok(before + index);
+}
+
+fn has_cpp_header_units(heap: &HeapAllocator, stage: Text) -> Result<bool, NativeError> {
+    var name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move name);
+    var path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path);
+    var index: usize = 0;
+    while true {
+        match try native_header_unit(stage, index, &mut name, &mut path) {
+            Option.Some(unit) if native_cpp_unit(unit) => return Result.Ok(true),
+            Option.Some(_) => index += 1,
+            Option.None => break,
+        }
+    }
+    return Result.Ok(false);
+}
+
+fn has_cpp_native_inputs(inputs: &resolver.NativeInputs) -> bool {
+    for index in 0..inputs.count() {
+        if inputs.kind(index) == resolver.NativeKind.Source && native_cpp_unit(inputs.path(index)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn posix_cpp_compiler<'a>(environment: &'a mut Buffer) -> Result<Text<'a>, NativeError> {
+    return Result.Ok(match try process.environment("CXX", environment).map_err(native_process_error) {
+        Option.Some(value) if native_length(value) != 0 => value,
+        _ => "c++",
+    });
+}
