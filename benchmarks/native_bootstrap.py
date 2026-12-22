@@ -875,18 +875,20 @@ def surface_fixture(out, checkout, driver, seed, env):
         "fn main() -> i32 { return 0; }\n",
         encoding="utf-8",
     )
-    for name, source, candidate in (
-        ("laws", "package.toml", proof_workspace / "laws-first/proof"),
-        ("requires", requires.name, proof_workspace / "requires-candidate"),
+    for name, source, candidate, options in (
+        ("laws", "package.toml", proof_workspace / "laws-first/proof", ()),
+        ("contracts", "package.toml", proof_workspace / "contracts-first/proof", ("--contracts", "--total")),
+        ("requires", requires.name, proof_workspace / "requires-candidate", ()),
     ):
         if name == "requires":
             invoke(out, "proof-requires-candidate", [driver, "verify", "export", source, "-o", candidate],
                    cwd=proof_workspace, env=env)
         reference = proof_workspace / f"{name}-seed"
-        invoke(out, f"proof-obligations-{name}-seed", [seed, "verify", "export", source, "-o", reference],
+        invoke(out, f"proof-artifacts-{name}-seed", [seed, "verify", "export", source, *options, "-o", reference],
                cwd=proof_workspace, env=env)
-        require((candidate / "Obligations.lean").read_bytes() == (reference / "Obligations.lean").read_bytes(),
-                f"{name}: generated inline law obligations differ from the seed")
+        for artifact in ("CheckedIR.lean", "Equivalence.lean", "EquivalenceProofs.lean", "Obligations.lean"):
+            require((candidate / artifact).read_bytes() == (reference / artifact).read_bytes(),
+                    f"{name}: {artifact} differs from the seed")
 
 
 def fixture(out, checkout, driver, seed, env, ordinary_path, cc):

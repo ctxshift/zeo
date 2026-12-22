@@ -270,6 +270,13 @@ fn proof_type(out: &mut strings.StringBuilder, program: &ProofProgram, ty: Text)
     return proof_write::<comptime 1>(out, [")"]);
 }
 
+fn proof_qualified_type(out: &mut strings.StringBuilder, program: &ProofProgram, ty: Text) -> Result<void, ProofError> {
+    if equals(ty, "bool") || equals(ty, "void") || equals(ty, "never") { return proof_type(out, program, ty); }
+    const bits = try proof_width(program, ty);
+    const sign = if core.text.bytes(ty)[0] == b'i' { "i" } else { "u" };
+    return proof_write::<comptime 5>(out, ["(Zeo.Word (Zeo.IntType.", sign, " ", bits, "))"]);
+}
+
 fn proof_selector(out: &mut strings.StringBuilder, function: ProofFunction, declaration: Text) -> Result<void, ProofError> {
     try proof_write::<comptime 1>(out, ["{\"declaration\":"]);
     try proof_escape(out, declaration, false);

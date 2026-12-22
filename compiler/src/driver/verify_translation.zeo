@@ -3,9 +3,75 @@ use core.string_builder as strings;
 use core.vector as vectors;
 
 const IR_UNIT: Text = "(.literal .unit)";
-const IR_BRIDGE: Text = "import Model\nimport CheckedIR\n\nset_option autoImplicit false\nopen ZeoCheckedIR\n\nprivate def observe {α : Type} (encode : α → Value) : Zeo.Outcome α → Result\n  | .ok value => .value (encode value)\n  | .failed .integerOverflow => .failed .overflow\n  | .failed .divisionByZero => .failed .zeroDivisor\n  | .failed .invalidShiftCount => .failed .shiftCount\n  | .failed _ => .unexpectedFailure\n\nprivate def observeWord {ty : Zeo.IntType} (width : Width) : Zeo.Outcome (Zeo.Word ty) → Result :=\n  observe (fun word => .integer (width.decode word.bits.toNat))\n\n";
+const IR_BRIDGE: Text = "import Model\nimport CheckedIR\n\nset_option autoImplicit false\nopen ZeoCheckedIR\n\nprivate def observe {α : Type} (encode : α → Value) : Zeo.Outcome α → Result\n  | .ok value => .value (encode value)\n  | .failed .integerOverflow => .failed .overflow\n  | .failed .divisionByZero => .failed .zeroDivisor\n  | .failed .invalidShiftCount => .failed .shiftCount\n  | .failed _ => .unexpectedFailure\n\nprivate def observeWord {ty : Zeo.IntType} (width : Width) :\n    Zeo.Outcome (Zeo.Word ty) → Result :=\n  observe (fun word => .integer (width.decode word.bits.toNat))\n\n";
 
 struct IrFunction { id: usize, index: usize }
+
+struct IrOrdinal {
+    row: usize,
+    body: usize,
+    index: usize,
+}
+
+fn ir_ordinals(program: &ProofProgram, heap: &HeapAllocator, ordinals: &mut vectors.Vec<IrOrdinal>) -> Result<void, ProofError> {
+    const count = vectors.len::<ProofText>(&(*program).inputs);
+    var positions = try vectors.heap::<usize>(heap, count).map_err(proof_alloc);
+    defer vectors.release::<usize>(move positions);
+    for _ in 0..count { try proof_push::<usize>(&mut positions, 0); }
+    const functions = &(*program).functions;
+    const laws = &(*program).laws;
+    for index in 0..vectors.len::<ProofText>(functions) {
+        const row = *vectors.get::<ProofText>(functions, index);
+        *vectors.get_mut::<usize>(&mut positions, try ir_source_index(program, row)) += 1;
+    }
+    for index in 0..vectors.len::<ProofText>(laws) {
+        const row = *vectors.get::<ProofText>(laws, index);
+        const clauses: usize = if (try proof_function_row(program, row)).requires == PROOF_NONE { 1 } else { 2 };
+        *vectors.get_mut::<usize>(&mut positions, try ir_source_index(program, row)) += clauses;
+    }
+    var offset: usize = 0;
+    for index in 0..count {
+        const position = vectors.get_mut::<usize>(&mut positions, index);
+        const members = *position;
+        *position = offset;
+        offset += members;
+    }
+    // Within a source, the checked declaration table places ordinary functions before law predicates.
+    for index in 0..vectors.len::<ProofText>(functions) {
+        const row = *vectors.get::<ProofText>(functions, index);
+        const position = vectors.get_mut::<usize>(&mut positions, try ir_source_index(program, row));
+        const function = try proof_function_row(program, row);
+        try proof_push::<IrOrdinal>(ordinals, IrOrdinal { row: row.offset, body: function.body, index: *position });
+        *position += 1;
+    }
+    for index in 0..vectors.len::<ProofText>(laws) {
+        const row = *vectors.get::<ProofText>(laws, index);
+        const position = vectors.get_mut::<usize>(&mut positions, try ir_source_index(program, row));
+        const law = try proof_function_row(program, row);
+        if law.requires != PROOF_NONE {
+            try proof_push::<IrOrdinal>(ordinals, IrOrdinal { row: row.offset, body: law.requires, index: *position });
+            *position += 1;
+        }
+        try proof_push::<IrOrdinal>(ordinals, IrOrdinal { row: row.offset, body: law.body, index: *position });
+        *position += 1;
+    }
+    return Result.Ok();
+}
+
+fn ir_source_index(program: &ProofProgram, row: ProofText) -> Result<usize, ProofError> {
+    const origin = proof_col(proof_row(program, row), 2);
+    const index: usize = if equals(origin, "-") { 0 } else { proof_id(origin) };
+    if index >= vectors.len::<ProofText>(&(*program).inputs) { return Result.Err(ProofError.MissingCheckedSourceIndex); }
+    return Result.Ok(index);
+}
+
+fn ir_ordinal(ordinals: &vectors.Vec<IrOrdinal>, row: ProofText, body: usize) -> Result<usize, ProofError> {
+    for position in 0..vectors.len::<IrOrdinal>(ordinals) {
+        const entry = *vectors.get::<IrOrdinal>(ordinals, position);
+        if entry.row == row.offset && entry.body == body { return Result.Ok(entry.index); }
+    }
+    return Result.Err(ProofError.MissingCheckedNode);
+}
 
 struct IrInput<'a> {
     program: Option<&'a ProofProgram>,
@@ -47,37 +113,75 @@ fn ir_binary(op: Text) -> Text<'static> {
     return "";
 }
 
-fn ir_node(input: IrInput, out: &mut strings.StringBuilder, count: &mut usize, id: usize) -> Result<void, ProofError> {
-    if id == PROOF_NONE { return proof_write::<comptime 1>(out, [IR_UNIT]); }
-    *count += 1;
+fn ir_count(count: &mut usize, amount: usize) -> Result<void, ProofError> {
+    *count += amount;
     if *count > 192 { return Result.Err(ProofError.CheckedBodyExceedsTheIndependentInterpreterLimit); }
+    return Result.Ok();
+}
+
+fn ir_binding(bindings: &vectors.Vec<usize>, id: usize) -> Result<usize, ProofError> {
+    for index in 0..vectors.len::<usize>(bindings) {
+        if *vectors.get::<usize>(bindings, index) == id { return Result.Ok(index); }
+    }
+    return Result.Err(ProofError.ReadBeforeInitializationInCheckedScalarModel);
+}
+
+fn ir_function_body(input: IrInput, out: &mut strings.StringBuilder, count: &mut usize, bindings: &mut vectors.Vec<usize>, body: usize, law: bool) -> Result<void, ProofError> {
+    if law {
+        // The checked law predicate has a function block and a synthetic return statement.
+        try ir_count(&mut *count, 2);
+        try proof_write::<comptime 1>(out, ["(.block [(.ret "]);
+    }
+    try ir_node(input, out, count, bindings, body);
+    if law { try proof_write::<comptime 3>(out, [")] ", IR_UNIT, ")"]); }
+    return Result.Ok();
+}
+
+fn ir_node(input: IrInput, out: &mut strings.StringBuilder, count: &mut usize, bindings: &mut vectors.Vec<usize>, id: usize) -> Result<void, ProofError> {
+    if id == PROOF_NONE { return proof_write::<comptime 1>(out, [IR_UNIT]); }
+    try ir_count(&mut *count, 1);
     const node = try proof_node((try ir_program(input)), id);
     const op = node.op;
     if equals(op, "integer") { return proof_write::<comptime 3>(out, ["(.literal (.integer (", node.arg(0), ")))"]); }
     if equals(op, "boolean") { return proof_write::<comptime 3>(out, ["(.literal (.boolean ", node.arg(0), "))"]); }
     if equals(op, "void") { return proof_write::<comptime 1>(out, [IR_UNIT]); }
-    if equals(op, "local") { return proof_write::<comptime 3>(out, ["(.read ", node.arg(0), ")"]); }
-    if equals(op, "tail") { return ir_node(input, out, count, node.child(0)); }
+    if equals(op, "local") {
+        try proof_write::<comptime 1>(out, ["(.read "]);
+        try proof_nat(out, try ir_binding(&*bindings, node.child(0)));
+        return proof_write::<comptime 1>(out, [")"]);
+    }
     if equals(op, "declare") {
-        if node.child(1) == PROOF_NONE { return proof_write::<comptime 3>(out, ["(.declare ", node.arg(0), ")"]); }
-        try proof_write::<comptime 3>(out, ["(.store ", node.arg(0), " "]);
-        try ir_node(input, out, count, node.child(1));
+        const index = vectors.len::<usize>(&*bindings);
+        try proof_push::<usize>(&mut *bindings, node.child(0));
+        const initialized = node.child(1) != PROOF_NONE;
+        try proof_write::<comptime 1>(out, [if initialized { "(.store " } else { "(.declare " }]);
+        try proof_nat(out, index);
+        if initialized {
+            try proof_write::<comptime 1>(out, [" "]);
+            try ir_node(input, out, count, &mut *bindings, node.child(1));
+        }
     } else if equals(op, "discard") || equals(op, "evaluate") {
         try proof_write::<comptime 1>(out, ["(.discard "]);
-        try ir_node(input, out, count, node.child(0));
+        try ir_node(input, out, count, &mut *bindings, node.child(0));
     } else if equals(op, "return") && equals(node.arg(1), "-") && equals(node.arg(2), "-") && equals(node.arg(3), "normal") {
         try proof_write::<comptime 1>(out, ["(.ret "]);
-        try ir_node(input, out, count, node.child(0));
+        try ir_node(input, out, count, &mut *bindings, node.child(0));
     } else if equals(op, "block") && equals(node.arg(1), "-") && equals(node.arg(2), "-") {
         try proof_write::<comptime 1>(out, ["(.block ["]);
-        const tail = try ir_array(input, out, count, node.child(0), true);
+        const tail = try ir_array(input, out, count, &mut *bindings, node.child(0), true);
         try proof_write::<comptime 1>(out, ["] "]);
-        try ir_node(input, out, count, tail);
+        try ir_node(input, out, count, &mut *bindings, tail);
     } else if equals(op, "if") {
         try proof_write::<comptime 1>(out, ["(.branch "]);
         for index in 0..3 {
             if index != 0 { try proof_write::<comptime 1>(out, [" "]); }
-            try ir_node(input, out, count, node.child(index));
+            const child = node.child(index);
+            if child == PROOF_NONE && index == 2 {
+                try ir_count(&mut *count, 1);
+                try proof_write::<comptime 3>(out, ["(.block [] ", IR_UNIT, ")"]);
+            } else {
+                try ir_node(input, out, count, &mut *bindings, child);
+            }
         }
     } else if equals(op, "unary") || equals(op, "binary") {
         const unary = equals(op, "unary");
@@ -92,16 +196,18 @@ fn ir_node(input: IrInput, out: &mut strings.StringBuilder, count: &mut usize, i
         try proof_write::<comptime 3>(out, [if unary { "(.unary ." } else { "(.binary ." }, variant, " "]);
         try ir_operand_width(out, (try ir_program(input)), node.child(1));
         try proof_write::<comptime 1>(out, [" "]);
-        try ir_node(input, out, count, node.child(1));
+        try ir_node(input, out, count, &mut *bindings, node.child(1));
         if !unary {
             try proof_write::<comptime 1>(out, [" "]);
-            try ir_node(input, out, count, node.child(2));
+            try ir_node(input, out, count, &mut *bindings, node.child(2));
         }
     } else if equals(op, "assign") || equals(op, "compound-assign") {
         const update = equals(op, "compound-assign");
         const place = try proof_node((try ir_program(input)), node.child(if update { 1 } else { 0 }));
         if !equals(place.op, "local") { return Result.Err(ProofError.AssignmentIsOutsideIndependentCheckedIrCoverage); }
-        try proof_write::<comptime 3>(out, [if update { "(.update " } else { "(.store " }, place.arg(0), " "]);
+        try proof_write::<comptime 1>(out, [if update { "(.update " } else { "(.store " }]);
+        try proof_nat(out, try ir_binding(&*bindings, place.child(0)));
+        try proof_write::<comptime 1>(out, [" "]);
         if update {
             const operator = ir_binary(node.arg(0));
             if equals(operator, "") { return Result.Err(ProofError.OperatorIsOutsideIndependentCheckedIrCoverage); }
@@ -109,13 +215,13 @@ fn ir_node(input: IrInput, out: &mut strings.StringBuilder, count: &mut usize, i
             try ir_operand_width(out, (try ir_program(input)), place.id);
             try proof_write::<comptime 1>(out, [" "]);
         }
-        try ir_node(input, out, count, node.child(if update { 2 } else { 1 }));
+        try ir_node(input, out, count, &mut *bindings, node.child(if update { 2 } else { 1 }));
     } else if equals(op, "call") && equals(node.arg(1), "") {
         const callee = try ir_callee((try ir_accepted(input)), node.child(0));
         try proof_write::<comptime 1>(out, ["(.call "]);
         try proof_nat(out, callee);
         try proof_write::<comptime 1>(out, [" ["]);
-        _ = try ir_array(input, out, count, node.child(2), false);
+        _ = try ir_array(input, out, count, &mut *bindings, node.child(2), false);
         try proof_write::<comptime 1>(out, ["]"]);
     } else {
         return Result.Err(ProofError.OperationIsOutsideIndependentCheckedIrCoverage);
@@ -131,14 +237,15 @@ fn ir_callee(accepted: &vectors.Vec<IrFunction>, id: usize) -> Result<usize, Pro
     return Result.Err(ProofError.CalleeIsOutsideIndependentCheckedIrCoverage);
 }
 
-fn ir_array(input: IrInput, out: &mut strings.StringBuilder, count: &mut usize, start: usize, tail: bool) -> Result<usize, ProofError> {
+fn ir_array(input: IrInput, out: &mut strings.StringBuilder, count: &mut usize, bindings: &mut vectors.Vec<usize>, start: usize, tail: bool) -> Result<usize, ProofError> {
     var id = start;
     var first = true;
     while id != PROOF_NONE {
         const node = try proof_node((try ir_program(input)), id);
-        if tail && node.next == PROOF_NONE && equals(node.op, "tail") { return Result.Ok(id); }
+        if tail && node.next == PROOF_NONE && equals(node.op, "tail") { return Result.Ok(node.child(0)); }
+        if tail && equals(node.op, "block") { try ir_count(&mut *count, 1); }
         if !first { try proof_write::<comptime 1>(out, [", "]); }
-        try ir_node(input, out, count, id);
+        try ir_node(input, out, count, &mut *bindings, id);
         first = false;
         id = try proof_next(try ir_program(input), id);
     }
@@ -150,10 +257,11 @@ fn ir_obligation(heap: &HeapAllocator, program: &ProofProgram, out: &mut strings
     defer strings.release(move inputs);
     var call = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move call);
-    try proof_write::<comptime 1>(out, ["\ndef ZeoEquivalence.f_"]);
+    var signature = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move signature);
+    try proof_write::<comptime 1>(out, ["def ZeoEquivalence.f_"]);
     try proof_nat(out, index);
     try proof_write::<comptime 1>(out, [" : Prop :=\n  "]);
-    try proof_write::<comptime 1>(&mut call, [model_name]);
     var id = function.params;
     var ordinal: usize = 0;
     while id != PROOF_NONE {
@@ -163,6 +271,8 @@ fn ir_obligation(heap: &HeapAllocator, program: &ProofProgram, out: &mut strings
         try proof_nat(out, ordinal);
         try proof_write::<comptime 1>(out, [if boolean { " : Bool)" } else { " : BitVec " }]);
         if !boolean { try proof_write::<comptime 2>(out, [try proof_width(program, parameter.ty), ")"]); }
+        try proof_qualified_type(&mut signature, program, parameter.ty);
+        try proof_write::<comptime 1>(&mut signature, [" → "]);
         if ordinal != 0 { try proof_write::<comptime 1>(&mut inputs, [", "]); }
         if boolean {
             try proof_write::<comptime 1>(&mut inputs, [".boolean x"]);
@@ -179,10 +289,10 @@ fn ir_obligation(heap: &HeapAllocator, program: &ProofProgram, out: &mut strings
         ordinal += 1;
         id = try proof_next(program, id);
     }
-    if ordinal != 0 { try proof_write::<comptime 1>(out, [", "]); }
+    if ordinal != 0 { try proof_write::<comptime 1>(out, [",\n    "]); }
     try proof_write::<comptime 1>(out, ["ZeoCheckedIR.run ZeoIR.program ZeoIR.fuel "]);
     try proof_nat(out, index);
-    try proof_write::<comptime 3>(out, [" [", try proof_view(&inputs), "] =\n    "]);
+    try proof_write::<comptime 3>(out, [" [", try proof_view(&inputs), "] =\n      "]);
     if equals(function.result, "bool") {
         try proof_write::<comptime 1>(out, ["observe Value.boolean"]);
     } else if equals(function.result, "void") {
@@ -191,7 +301,9 @@ fn ir_obligation(heap: &HeapAllocator, program: &ProofProgram, out: &mut strings
         try proof_write::<comptime 1>(out, ["observeWord "]);
         try ir_width(out, program, function.result);
     }
-    return proof_write::<comptime 3>(out, [" (", try proof_view(&call), ")\n"]);
+    try proof_write::<comptime 5>(out, [" ((", model_name, " : ", try proof_view(&signature), "Zeo.Outcome "]);
+    try proof_qualified_type(out, program, function.result);
+    return proof_write::<comptime 3>(out, [")", try proof_view(&call), ")\n\n"]);
 }
 
 

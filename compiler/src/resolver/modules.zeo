@@ -164,9 +164,29 @@ fn select_targets<'a>(
     if vectors.len::<Target>(&*chosen) == 0 || (!named && request.mode == Mode.Test && ordinary != 1 && components) {
         return Result.Err(Error.Target);
     }
+    if request.mode == Mode.Law {
+        order_verification_targets(pool, &mut *chosen);
+    }
     const primary = *vectors.get::<Target>(&*chosen, 0);
     const check_tests = request.mode == Mode.Check && supports_test_checks(pool, primary);
     return Result.Ok(Selection { mode: request.mode, target: request.target, units, inline_laws, check_tests });
+}
+
+fn order_verification_targets(pool: &TextPool, targets: &mut vectors.Vec<Target>) -> void {
+    // Load the build root first and visit the law roots by target name.
+    for index in 1..vectors.len::<Target>(&*targets) {
+        const item = *vectors.get::<Target>(&*targets, index);
+        var position = index;
+        while position != 0 {
+            const previous = *vectors.get::<Target>(&*targets, position - 1);
+            if !previous.law || (item.law && core.text.compare(get(pool, previous.name), get(pool, item.name)) <= 0) {
+                break;
+            }
+            *vectors.get_mut::<Target>(&mut *targets, position) = previous;
+            position -= 1;
+        }
+        *vectors.get_mut::<Target>(&mut *targets, position) = item;
+    }
 }
 
 fn supports_test_checks(pool: &TextPool, target: Target) -> bool {

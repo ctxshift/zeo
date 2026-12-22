@@ -31,7 +31,7 @@ fn proof_translation(exported: &mut ProofExport, artifacts: &mut ProofArtifacts,
     const ir = &mut (*artifacts).ir;
     const equivalence = &mut (*artifacts).equivalence;
     const covered = &mut (*artifacts).coverage;
-    try proof_write::<comptime 1>(ir, ["import Zeo.CheckedIR\n\nopen ZeoCheckedIR\n\ndef ZeoIR.program : Program := ["]);
+    try proof_write::<comptime 1>(ir, ["import Zeo.CheckedIR\n\nset_option autoImplicit false\nopen ZeoCheckedIR\n\ndef ZeoIR.program : Program := [\n"]);
     try proof_write::<comptime 1>(equivalence, [IR_BRIDGE]);
     try proof_write::<comptime 1>(covered, ["{\"covered\":["]);
     var uncovered = try strings.heap(heap, 0).map_err(proof_alloc);
@@ -42,11 +42,24 @@ fn proof_translation(exported: &mut ProofExport, artifacts: &mut ProofArtifacts,
     defer strings.release(move label);
     var accepted = try vectors.heap::<IrFunction>(heap, 0).map_err(proof_alloc);
     defer vectors.release::<IrFunction>(move accepted);
+    var ordinals = try vectors.heap::<IrOrdinal>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<IrOrdinal>(move ordinals);
+    try ir_ordinals(program, heap, &mut ordinals);
+    var lines = try vectors.heap::<Option<ProofText>>(heap, vectors.len::<IrOrdinal>(&ordinals)).map_err(proof_alloc);
+    defer vectors.release::<Option<ProofText>>(move lines);
+    for _ in 0..vectors.len::<IrOrdinal>(&ordinals) { try proof_push::<Option<ProofText>>(&mut lines, Option.None()); }
+    var bodies = try ProofPool.new(heap);
+    defer ProofPool.close(move bodies);
+    var line = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move line);
+    var bindings = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<usize>(move bindings);
     var fuel: usize = 32;
     var emitted: usize = 0;
-    for index in 0..vectors.len::<ProofBody>(&(*model).bodies) {
-        const entry = *vectors.get::<ProofBody>(&(*model).bodies, index);
+    for position in 0..vectors.len::<ProofBody>(&(*model).bodies) {
+        const entry = *vectors.get::<ProofBody>(&(*model).bodies, position);
         const function = try proof_function_row(program, entry.function);
+        const index = try ir_ordinal(&ordinals, function.row, entry.body);
         const bits = try proof_input_bits(program, function.params);
         strings.clear(&mut label);
         if equals(function.kind, "law") {
@@ -60,7 +73,14 @@ fn proof_translation(exported: &mut ProofExport, artifacts: &mut ProofArtifacts,
         var reason = "input domain exceeds eight bits";
         if bits <= 8 {
             const input = IrInput { program: Option.Some(program), accepted: Option.Some(&accepted) };
-            reason = match ir_node(input, &mut code, &mut nodes, entry.body) {
+            vectors.clear::<usize>(&mut bindings);
+            var param = function.params;
+            while param != PROOF_NONE {
+                const parameter = try proof_node(program, param);
+                try proof_push::<usize>(&mut bindings, parameter.child(0));
+                param = parameter.next;
+            }
+            reason = match ir_function_body(input, &mut code, &mut nodes, &mut bindings, entry.body, equals(function.kind, "law")) {
                 Result.Ok => "",
                 Result.Err(problem) => problem.message(),
             };
@@ -76,22 +96,22 @@ fn proof_translation(exported: &mut ProofExport, artifacts: &mut ProofArtifacts,
         }
         fuel += 4 * nodes;
         if !equals(function.kind, "law") { try proof_push::<IrFunction>(&mut accepted, IrFunction { id: function.id, index }); }
-        if emitted != 0 {
-            try proof_write::<comptime 1>(ir, [", "]);
-            try proof_write::<comptime 1>(covered, [","]);
-        }
+        if emitted != 0 { try proof_write::<comptime 1>(covered, [","]); }
         emitted += 1;
-        try proof_write::<comptime 1>(ir, ["("]);
-        try proof_nat(ir, index);
-        try proof_write::<comptime 1>(ir, [", { params := ["]);
+        strings.clear(&mut line);
+        try proof_write::<comptime 1>(&mut line, ["  ("]);
+        try proof_nat(&mut line, index);
+        try proof_write::<comptime 1>(&mut line, [", ⟨["]);
         var param = function.params;
+        var parameter: usize = 0;
         while param != PROOF_NONE {
-            if param != function.params { try proof_write::<comptime 1>(ir, [", "]); }
-            const node = try proof_node(program, param);
-            try proof_write::<comptime 1>(ir, [node.arg(0)]);
+            if parameter != 0 { try proof_write::<comptime 1>(&mut line, [", "]); }
+            try proof_nat(&mut line, parameter);
+            parameter += 1;
             param = try proof_next(program, param);
         }
-        try proof_write::<comptime 3>(ir, ["], body := ", try proof_view(&code), " })"]);
+        try proof_write::<comptime 3>(&mut line, ["], ", try proof_view(&code), "⟩),\n"]);
+        *vectors.get_mut::<Option<ProofText>>(&mut lines, index) = Option.Some(try bodies.put(try proof_view(&line)));
         try ir_obligation(heap, program, equivalence, function, (*model).symbols.get(entry.symbol), index);
         strings.clear(&mut code);
         try proof_nat(&mut code, index);
@@ -107,6 +127,12 @@ fn proof_translation(exported: &mut ProofExport, artifacts: &mut ProofArtifacts,
         try proof_write::<comptime 5>(covered, [",\"proposition\":\"", pool.get(goal.proposition), "\",\"theorem\":\"", pool.get(goal.theorem), "\"}"]);
     }
     try proof_write::<comptime 3>(covered, ["],\"uncovered\":[", try proof_view(&uncovered), "]}"]);
+    for index in 0..vectors.len::<Option<ProofText>>(&lines) {
+        match *vectors.get::<Option<ProofText>>(&lines, index) {
+            Option.Some(entry) => try proof_write::<comptime 1>(ir, [bodies.get(entry)]),
+            Option.None => {},
+        }
+    }
     try proof_write::<comptime 1>(ir, ["]\n\ndef ZeoIR.fuel : Nat := "]);
     try proof_nat(ir, fuel);
     return proof_write::<comptime 1>(ir, ["\n"]);

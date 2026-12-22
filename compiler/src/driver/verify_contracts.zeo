@@ -125,6 +125,7 @@ fn proof_build_contracts(exported: &mut ProofExport, model: &mut ProofModel, pro
         const contract = *vectors.get::<ProofContract>(&(*program).contracts, index);
         _ = try proof_function(program, contract.function);
     }
+    try proof_write::<comptime 1>(&mut (*exported).obligations, ["\n"]);
     var calls = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
     defer vectors.release::<usize>(move calls);
     for pass in 0..3 {
@@ -191,7 +192,7 @@ fn proof_contract_clauses(exported: &mut ProofExport, model: &mut ProofModel, pr
         try proof_write::<comptime 3>(defs, ["\nabbrev ", name, ".post"]);
         try proof_parameter_binders(defs, program, function.params);
         try proof_write::<comptime 1>(defs, [" (result : "]);
-        try proof_type(defs, program, function.result);
+        try proof_qualified_type(defs, program, function.result);
         try proof_write::<comptime 1>(defs, [") : Prop := "]);
         try proof_predicate(defs, program, heap, contract.post, function, contract.result, 0);
         try proof_write::<comptime 1>(defs, ["\n"]);
@@ -234,7 +235,8 @@ fn proof_call_goal(exported: &mut ProofExport, model: &mut ProofModel, program: 
     const tag = try proof_view(&suffix);
     var observer = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move observer);
-    try proof_write::<comptime 3>(&mut observer, [(*model).symbols.get(symbol), "_", tag]);
+    try proof_write::<comptime 2>(&mut observer, [(*model).symbols.get(symbol), ".contractCall"]);
+    try proof_nat(&mut observer, ordinal);
     const name = try proof_view(&observer);
     const callee = try model_function(model, program, heap, site.child(0));
     var term = try strings.heap(heap, 0).map_err(proof_alloc);
@@ -255,12 +257,19 @@ fn proof_contract_record(exported: &mut ProofExport, program: &ProofProgram, hea
     var name = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move name);
     try proof_symbol(&mut name, function, "");
-    try proof_write::<comptime 2>(&mut name, ["_", suffix]);
+    try proof_write::<comptime 1>(&mut name, ["_"]);
+    const width = strings.len(&name);
+    try proof_write::<comptime 1>(&mut name, [suffix]);
     const id = try proof_view(&name);
+    const identity = proof_part(id, 0, width);
+    var dotted = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move dotted);
+    const clause = try proof_name::<comptime 2>(&mut dotted, [".", suffix]);
     const witness = core.bytes.ends_with(core.text.bytes(kind), b"_witness");
-    const goal = try proof_goal(heap, exported, ["contract-", id, ".lean"], ["ZeoProofs.contract_", id, ""], ["ZeoContracts.c_", id, ""], function.params, witness);
+    const goal = try proof_goal(heap, exported, ["contract-", id, ".lean"],
+        ["ZeoContractProofs.c_", identity, clause], ["ZeoContracts.c_", identity, clause], function.params, witness);
     const pool = &(*exported).pool;
-    try proof_write::<comptime 5>(&mut (*exported).obligations, ["\ndef ", pool.get(goal.proposition), " : Prop :=\n  ", term, "\n"]);
+    try proof_write::<comptime 5>(&mut (*exported).obligations, ["def ", pool.get(goal.proposition), " : Prop :=\n  ", term, "\n\n"]);
     const out = &mut (*exported).contracts;
     if strings.len(&*out) != 0 { try proof_write::<comptime 1>(out, [","]); }
     try proof_write::<comptime 1>(out, ["{"]);
