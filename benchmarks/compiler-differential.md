@@ -67,7 +67,7 @@ after the unsuccessful probe build.
   generated Lean files differ across compilers, with each compiler's repeat
   byte-identical.
 
-The subsequent map implementation lets both compilers complete all 52
+At `5eed6f74a3672a11379b8024748a3db80b0f9167`, both compilers complete all 52
 observations and satisfy every corpus oracle on Windows. It copies text keys
 and supports Boolean, word and integer keys through 64 bits, with stored
 values that carry neither borrows nor resource obligations. Owned-string
@@ -79,6 +79,25 @@ Focused Windows controls also exercised package source protection, native
 assets, loose imports, and the installed language server's live diagnostic
 overlays. Host, target, foreign-interface and editor coverage outside this
 corpus follows the [self-hosting matrix](../docs/self-hosting.md#feature-matrix).
+
+## Execute the retained C independently
+
+On Windows x64, run the saved differential's two C outputs through an
+installed MSVC-compatible compiler. Supply the installed candidate's
+`share/zeo/source` directory for the runtime headers. The default replay
+uses both MSVC and clang-cl.
+
+```sh
+mise run toolchain -- python benchmarks/replay_emitted_c.py --differential DIFFERENTIAL --payload-root PAYLOAD --out target/emitted-c
+```
+
+The replay verifies the saved translation-unit and package inventories,
+then compiles each compiler's C with strict floating point. It checks the
+valid package and the locked probe's fold, missing assembler, missing source
+and unknown symbol outcomes. The Windows replay at `5eed6f74` passed eight
+C compilations and 20 executions. The execution report retains compiler
+hashes, input hashes, exit codes, streams and generated files. The original
+strict report retains its four artifact differences.
 
 ## Measure self-build costs
 
