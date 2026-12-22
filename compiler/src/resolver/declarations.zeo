@@ -190,7 +190,7 @@ fn spelling<'a>(text: Text<'a>, span: lexer.Span) -> Text<'a> {
 
 fn selected_declaration(discover: Discovery, kind: parser.Kind) -> bool {
     return match kind {
-        parser.Kind.Test => discover == Discovery.Unit || discover == Discovery.Integration,
+        parser.Kind.Test => discover == Discovery.CheckProduction || discover == Discovery.Check || discover == Discovery.Unit || discover == Discovery.Integration,
         parser.Kind.Law => discover == Discovery.Law,
         _ => true,
     };
@@ -271,6 +271,9 @@ fn collect_declaration(
                 },
             }
         }
+    }
+    if node.kind == parser.Kind.Test && collect.discover == Discovery.CheckProduction {
+        return Result.Ok();
     }
     return collect_references(heap, collect, tree, index, state, pool);
 }
@@ -359,7 +362,7 @@ fn add_declaration(
             continue;
         }
         if kind == parser.Kind.Test {
-            if prior.file == file || discover == Discovery.Integration {
+            if discover != Discovery.Check && discover != Discovery.CheckProduction && (prior.file == file || discover == Discovery.Integration) {
                 return Result.Err(Error.DuplicateTest);
             }
             continue;

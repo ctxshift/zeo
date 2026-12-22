@@ -44,7 +44,7 @@ pub resource struct Program<'a> {
     private graph: Packages,
     private modules: Modules,
     private selected: vectors.Vec<Target>,
-    private build_only: bool,
+    private mode: Mode,
 }
 
 pub struct SourceFile<'a> {
@@ -101,7 +101,12 @@ impl Program {
     }
 
     pub fn closed_entry(self: &Self) -> Option<usize> {
-        if !(*self).build_only || vectors.len::<Target>(&(*self).selected) != 1 {
+        if (*self).mode == Mode.Check || (*self).mode == Mode.CheckProduction {
+            const primary = *vectors.get::<Target>(&(*self).selected, 0);
+            if primary.integration || !same(get(&(*self).pool, primary.kind), "executable") {
+                return Option.None();
+            }
+        } else if (*self).mode != Mode.Build || vectors.len::<Target>(&(*self).selected) != 1 {
             return Option.None();
         }
         return self.entry_module();
@@ -113,16 +118,21 @@ impl Program {
             if !same(get(&(*self).pool, target.kind), "executable") {
                 continue;
             }
-            for index in 0..vectors.len::<Module>(&(*self).modules.modules) {
-                const module = *vectors.get::<Module>(&(*self).modules.modules, index);
-                if module.package == 0 && at_target_root(
-                    &(*self).pool,
-                    target,
-                    get(&(*self).pool, module.name),
-                    get(&(*self).pool, module.physical),
-                ) {
-                    return Option.Some(index);
-                }
+            match self.target_module(target) {
+                Option.Some(module) => return Option.Some(module),
+                Option.None => {},
+            }
+        }
+        return Option.None();
+    }
+
+    fn target_module(self: &Self, target: Target) -> Option<usize> {
+        for index in 0..vectors.len::<Module>(&(*self).modules.modules) {
+            const module = *vectors.get::<Module>(&(*self).modules.modules, index);
+            if module.package == 0 && at_target_root(
+                &(*self).pool, target, get(&(*self).pool, module.name), get(&(*self).pool, module.physical),
+            ) {
+                return Option.Some(index);
             }
         }
         return Option.None();
@@ -274,11 +284,76 @@ fn resolve_graph<'a>(
         graph: move graph,
         modules: move state,
         selected: move selected,
-        build_only: request.mode == Mode.Build,
+        mode: request.mode,
     });
 }
 
 impl Program {
+    pub fn checks_production(self: &Self) -> bool {
+        return (*self).mode == Mode.CheckProduction;
+    }
+
+    pub fn checks_test_sources(self: &Self) -> bool {
+        return (*self).mode == Mode.Check || (*self).mode == Mode.Test;
+    }
+
+    pub fn explicit_integration(self: &Self) -> bool {
+        return vectors.len::<Target>(&(*self).selected) == 1 &&
+            (*vectors.get::<Target>(&(*self).selected, 0)).integration;
+    }
+
+    pub fn target_count(self: &Self) -> usize {
+        return vectors.len::<Target>(&(*self).selected);
+    }
+
+    pub fn test_check_target<'a>(self: &'a Self, index: usize) -> Text<'a> {
+        const target = *vectors.get::<Target>(&(*self).selected, index);
+        return if supports_test_checks(&(*self).pool, target) { get(&(*self).pool, target.name) } else { "" };
+    }
+
+    pub fn integration_name<'a>(self: &'a Self, index: usize) -> Text<'a> {
+        const target = *vectors.get::<Target>(&(*self).selected, index);
+        return if target.integration { get(&(*self).pool, target.name) } else { "" };
+    }
+
+    pub fn integration_module(self: &Self, index: usize, executable: bool) -> Option<usize> {
+        const target = *vectors.get::<Target>(&(*self).selected, index);
+        if !target.integration || (executable && !same(get(&(*self).pool, target.kind), "executable")) {
+            return Option.None();
+        }
+        return self.target_module(target);
+    }
+
+    pub fn is_integration_module(self: &Self, module_index: usize) -> bool {
+        for index in 0..self.target_count() {
+            match self.integration_module(index, false) {
+                Option.Some(module) => {
+                    if module == module_index {
+                        return true;
+                    }
+                },
+                Option.None => {},
+            }
+        }
+        return false;
+    }
+
+    pub fn native_test_target<'a>(self: &'a Self) -> Text<'a> {
+        for index in 0..vectors.len::<Target>(&(*self).selected) {
+            const target = *vectors.get::<Target>(&(*self).selected, index);
+            const kind = get(&(*self).pool, target.kind);
+            if !same(get(&(*self).pool, target.platform), "host") ||
+                (!same(kind, "executable") && !same(kind, "static-library") && !same(kind, "shared-library")) {
+                return "";
+            }
+        }
+        if vectors.len::<Target>(&(*self).selected) == 1 {
+            const target = *vectors.get::<Target>(&(*self).selected, 0);
+            return get(&(*self).pool, target.name);
+        }
+        return "package";
+    }
+
     pub fn native_target<'a>(self: &'a Self) -> Text<'a> {
         if vectors.len::<Target>(&(*self).selected) != 1 {
             return "";

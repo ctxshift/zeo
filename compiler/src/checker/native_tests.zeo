@@ -1,13 +1,60 @@
 use core;
+use core.string_builder as strings;
 use core.vector as vectors;
 use lexer;
 use parser;
+use source;
+
+struct NativeTest {
+    node: usize,
+    target: Option<usize>,
+}
 
 fn emission_tests(input: CheckInput) -> bool {
     return match input.output {
         Option.Some(output) => output.tests,
         Option.None => false,
     };
+}
+
+fn checks_named_tests(input: CheckInput, mode: Mode) -> bool {
+    if mode == Mode.Check {
+        return match input.program {
+            Option.Some(program) => !program.checks_production(),
+            Option.None => true,
+        };
+    }
+    return mode == Mode.Analyze || emission_tests(input);
+}
+
+fn test_selected(input: CheckInput, node: usize) -> bool {
+    const nodes = match input.selected_tests {
+        Option.Some(value) => value,
+        Option.None => return true,
+    };
+    for index in 0..vectors.len::<NativeTest>(nodes) {
+        if (*vectors.get::<NativeTest>(nodes, index)).node == node {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn excluded_test_reference(input: CheckInput, tree: &parser.Tree, reference: usize) -> bool {
+    match input.selected_tests {
+        Option.None => return false,
+        Option.Some(_) => {},
+    }
+    const root = tree.len() - 1;
+    const s = input.text();
+    var node = first_child(s, tree, root);
+    while node != root {
+        if tree.node(node).first <= reference && reference < node {
+            return (node_kind(s, tree, node) == parser.Kind.Test || integration_main(input, tree, node)) && !test_selected(input, node);
+        }
+        node = next_child(s, tree, root, node);
+    }
+    return false;
 }
 
 fn first_test(s: Text, tree: &parser.Tree) -> usize {
@@ -29,14 +76,87 @@ fn test_or_entry_problem(input: CheckInput, tree: &parser.Tree, mode: Mode, stat
     const s = input.text();
     const root = tree.len() - 1;
     if emission_tests(input) {
-        if first_test(s, tree) != root {
-            return Result.Ok(Option.None());
-        }
-        if tree.file_count() == 0 {
-            return Result.Ok(Option.Some(at_node(s, tree, root, ProblemKind.NoNativeTests)));
-        }
+        return test_entry_signatures(input, tree, state);
+    }
+    const eligibility = if mode == Mode.Check {
+        try check_production_integrations(input, tree, state)
+    } else {
+        Option.None()
+    };
+    match eligibility {
+        Option.Some(issue) => return Result.Ok(Option.Some(issue)),
+        Option.None => {},
+    }
+    if mode == Mode.Check && tree.file_count() == 0 && first_test(s, tree) != root &&
+        top_named(s, tree, first_child(s, tree, root), parser.Kind.Function, "main") == root {
+        return Result.Ok(Option.None());
     }
     return entry_problem(s, tree, mode, state);
+}
+
+fn check_production_integrations(
+    input: CheckInput, tree: &parser.Tree, state: &mut State,
+) -> Result<Option<Problem>, Problem> {
+    const program = match input.program {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(Option.None()),
+    };
+    if !program.checks_production() {
+        return Result.Ok(Option.None());
+    }
+    const s = input.text();
+    const root = tree.len() - 1;
+    for index in 0..program.target_count() {
+        const module = match program.integration_module(index, true) {
+            Option.Some(value) => value,
+            Option.None => continue,
+        };
+        const main = package_main(s, tree, module);
+        if main != root {
+            match try entry_signature(s, tree, main, state) {
+                Option.Some(issue) => return Result.Ok(Option.Some(issue)),
+                Option.None => {},
+            }
+        } else if first_test_in_module(s, tree, module) == root {
+            const file = try integration_source(input, Option.Some(index));
+            return Result.Ok(Option.Some(missing_entry(s, tree, file)));
+        }
+    }
+    return Result.Ok(Option.None());
+}
+
+fn first_test_in_module(s: Text, tree: &parser.Tree, module: usize) -> usize {
+    const root = tree.len() - 1;
+    var node = first_test(s, tree);
+    while node != root {
+        if node_kind(s, tree, node) == parser.Kind.Test && in_test_module(tree, node, module) {
+            return node;
+        }
+        node = next_child(s, tree, root, node);
+    }
+    return root;
+}
+
+fn test_entry_signatures(input: CheckInput, tree: &parser.Tree, state: &mut State) -> Result<Option<Problem>, Problem> {
+    const tests = match input.selected_tests {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(checked_invariant()),
+    };
+    for index in 0..vectors.len::<NativeTest>(tests) {
+        const selected = *vectors.get::<NativeTest>(tests, index);
+        const node = selected.node;
+        if node == tree.len() - 1 {
+            const file = try integration_source(input, selected.target);
+            return Result.Ok(Option.Some(missing_entry(input.text(), tree, file)));
+        }
+        if node_kind(input.text(), tree, node) == parser.Kind.Function {
+            match try entry_signature(input.text(), tree, node, state) {
+                Option.Some(issue) => return Result.Ok(Option.Some(issue)),
+                Option.None => {},
+            }
+        }
+    }
+    return Result.Ok(Option.None());
 }
 
 fn check_named_test(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Result<void, Problem> {
@@ -74,39 +194,274 @@ fn check_named_test(s: Text, tree: &parser.Tree, node: usize, state: &mut State)
 }
 
 fn c_test_entry(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &State, heap: &HeapAllocator) -> Result<void, Problem> {
-    const s = input.text();
-    const root = tree.len() - 1;
+    const tests = match input.selected_tests {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(checked_invariant()),
+    };
+    var label = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move label);
     try w.put("#include <stdio.h>\nint main(int argc, char **argv) {\nzeo_process_argc = argc; zeo_process_argv = argv;\n");
     try c_float_environment(w);
     try w.put("int failed = 0;\n");
-    var node = first_test(s, tree);
-    while node != root {
-        if node_kind(s, tree, node) == parser.Kind.Test {
-            const item = try c_find_function(input, tree, state, node, END);
-            try w.put("{ int failed_test = ");
-            try c_symbol(w, input, tree, state, item);
-            try w.put("().tag == 1;\nprintf(\"%s %s\\n\", failed_test ? \"FAILED\" : \"ok\", ");
-            try c_test_label(w, s, tree, node, heap);
-            try w.put(");\nfailed |= failed_test; }\n");
-        }
-        node = next_child(s, tree, root, node);
+    for index in 0..vectors.len::<NativeTest>(tests) {
+        const test = *vectors.get::<NativeTest>(tests, index);
+        const node = test.node;
+        const named = node_kind(input.text(), tree, node) == parser.Kind.Test;
+        const item = try c_find_function(input, tree, state, node, END);
+        try w.put("{ int failed_test = ");
+        try c_symbol(w, input, tree, state, item);
+        try w.put(if named { "().tag == 1;" } else { "() != 0;" });
+        try w.put("\nprintf(\"%s %s\\n\", failed_test ? \"FAILED\" : \"ok\", ");
+        strings.clear(&mut label);
+        try native_test_label(input, tree, test, heap, &mut label);
+        try c_quoted(w, try strings.view(&label).map_err(package_text_storage));
+        try w.put(");\nfailed |= failed_test; }\n");
     }
     return w.put("return failed;\n}\n");
 }
 
-fn c_test_label(w: &mut CWriter, s: Text, tree: &parser.Tree, node: usize, heap: &HeapAllocator) -> Result<void, Problem> {
-    const literal = child_kind(s, tree, node, parser.Kind.Literal);
-    const text = node_text(s, tree, literal);
+fn test_name<'a>(text: Text, data: &'a mut Buffer) -> Result<Text<'a>, Problem> {
     var scanner = lexer.Scanner.new(text);
     const token = match scanner.next() {
         lexer.Item.Token(value) => value,
         _ => return Result.Err(checked_invariant()),
     };
-    var data = try core.mem.allocate_heap(heap, length(text), 0).map_err(storage);
-    defer core.mem.release(move data);
-    const size = match lexer.decode(token, core.text.bytes(text), &mut data) {
+    const size = match lexer.decode(token, core.text.bytes(text), &mut *data) {
         Result.Ok(value) => value,
         Result.Err(_) => return Result.Err(checked_invariant()),
     };
-    return c_quoted(w, try core.text.validate(core.mem.subslice(core.mem.slice(&data), 0, size)).map_err(package_text_storage));
+    return core.text.validate(core.mem.subslice(core.mem.slice(&*data), 0, size)).map_err(package_text_storage);
+}
+
+fn select_native_tests(
+    input: CheckInput, tree: &parser.Tree, heap: &HeapAllocator, output: COutput, selected: &mut vectors.Vec<NativeTest>,
+) -> Result<void, Problem> {
+    var report = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move report);
+    var label = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move label);
+    const s = input.text();
+    const root = tree.len() - 1;
+    var node = first_test(s, tree);
+    while node != root {
+        if node_kind(s, tree, node) == parser.Kind.Test && !integration_source_node(input, tree, node) {
+            try select_native_test(input, tree, heap, output, NativeTest { node, target: Option.None() },
+                &mut label, &mut report, &mut *selected);
+        }
+        node = next_child(s, tree, root, node);
+    }
+    try select_integrations(input, tree, heap, output, &mut label, &mut report, selected);
+    if vectors.len::<NativeTest>(&*selected) == 0 {
+        const kind = if length(output.test_filter) == 0 { ProblemKind.NoNativeTests } else { ProblemKind.NoMatchingTests };
+        return Result.Err(at_node(s, tree, root, kind));
+    }
+    if output.list_tests {
+        try write(&report);
+    }
+    return Result.Ok();
+}
+
+fn select_integrations(
+    input: CheckInput, tree: &parser.Tree, heap: &HeapAllocator, output: COutput,
+    label: &mut strings.StringBuilder, report: &mut strings.StringBuilder, selected: &mut vectors.Vec<NativeTest>,
+) -> Result<void, Problem> {
+    const program = match input.program {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(),
+    };
+    const s = input.text();
+    const root = tree.len() - 1;
+    for index in 0..program.target_count() {
+        const module = match program.integration_module(index, false) {
+            Option.Some(value) => value,
+            Option.None => continue,
+        };
+        const target = Option.Some(index);
+        const main = package_main(s, tree, module);
+        const first = first_test_in_module(s, tree, module);
+        if main != root || first == root {
+            try select_native_test(input, tree, heap, output, NativeTest { node: main, target }, &mut *label, &mut *report, &mut *selected);
+        }
+        var node = first;
+        while node != root {
+            if node_kind(s, tree, node) == parser.Kind.Test && in_test_module(tree, node, module) {
+                try select_native_test(input, tree, heap, output, NativeTest { node, target }, &mut *label, &mut *report, &mut *selected);
+            }
+            node = next_child(s, tree, root, node);
+        }
+    }
+    return Result.Ok();
+}
+
+fn select_native_test(
+    input: CheckInput, tree: &parser.Tree, heap: &HeapAllocator, output: COutput, test: NativeTest,
+    label: &mut strings.StringBuilder, report: &mut strings.StringBuilder, selected: &mut vectors.Vec<NativeTest>,
+) -> Result<void, Problem> {
+    strings.clear(&mut *label);
+    try native_test_label(input, tree, test, heap, &mut *label);
+    const qualified = try strings.view(&*label).map_err(package_text_storage);
+    if test_contains(qualified, output.test_filter) {
+        try push::<NativeTest>(selected, test);
+        if output.list_tests {
+            try list_test(try native_test_location(input, tree, test), qualified, report);
+        }
+    }
+    return Result.Ok();
+}
+
+fn integration_source_node(input: CheckInput, tree: &parser.Tree, node: usize) -> bool {
+    match input.program {
+        Option.Some(program) => match tree.file_of_node(node) {
+            Option.Some(file) => return program.is_integration_module(tree.file_region(file).module),
+            Option.None => {},
+        },
+        Option.None => {},
+    }
+    return false;
+}
+
+fn integration_main(input: CheckInput, tree: &parser.Tree, node: usize) -> bool {
+    const s = input.text();
+    return node_kind(s, tree, node) == parser.Kind.Function &&
+        same(node_text(s, tree, name_node(s, tree, node)), "main") && integration_source_node(input, tree, node);
+}
+
+fn in_test_module(tree: &parser.Tree, node: usize, module: usize) -> bool {
+    return match tree.file_of_node(node) {
+        Option.Some(file) => tree.file_region(file).module == module,
+        Option.None => false,
+    };
+}
+
+fn integration_source(input: CheckInput, target: Option<usize>) -> Result<usize, Problem> {
+    const program = match input.program {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(checked_invariant()),
+    };
+    const index = match target {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(checked_invariant()),
+    };
+    const module = match program.integration_module(index, false) {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(checked_invariant()),
+    };
+    var first: Option<usize> = Option.None();
+    for file in 0..program.source_count() {
+        const source = program.source_file(file);
+        if source.module == module {
+            if same(source.name, "main.zeo") {
+                return Result.Ok(file);
+            }
+            match first {
+                Option.None => first = Option.Some(file),
+                Option.Some(_) => {},
+            }
+        }
+    }
+    return match first {
+        Option.Some(file) => Result.Ok(file),
+        Option.None => Result.Err(checked_invariant()),
+    };
+}
+
+fn native_test_label(
+    input: CheckInput, tree: &parser.Tree, test: NativeTest, heap: &HeapAllocator, label: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    const s = input.text();
+    const named = node_kind(s, tree, test.node) == parser.Kind.Test;
+    match input.program {
+        Option.Some(program) => match test.target {
+            Option.Some(index) => {
+                try add(&mut *label, program.integration_name(index));
+                if named {
+                    try add(&mut *label, "::");
+                }
+            },
+            Option.None => {
+                const index = match tree.file_of_node(test.node) {
+                    Option.Some(value) => value,
+                    Option.None => return Result.Err(checked_invariant()),
+                };
+                const file = program.source_file(index);
+                if length(file.module_name) != 0 {
+                    try test_module_path(&mut *label, file.module_name);
+                    try add(&mut *label, "::");
+                }
+                try add(&mut *label, fragment(file.name, 0, length(file.name) - 4));
+                try add(&mut *label, "::");
+            },
+        },
+        Option.None => {},
+    }
+    if !named {
+        return Result.Ok();
+    }
+    const literal = child_kind(s, tree, test.node, parser.Kind.Literal);
+    const text = node_text(s, tree, literal);
+    var data = try core.mem.allocate_heap(heap, length(text), 0).map_err(storage);
+    defer core.mem.release(move data);
+    return add(label, try test_name(text, &mut data));
+}
+
+fn native_test_location<'a>(input: CheckInput<'a>, tree: &parser.Tree, test: NativeTest) -> Result<source.Location<'a>, Problem> {
+    if test.node == tree.len() - 1 {
+        const index = try integration_source(input, test.target);
+        const program = match input.program {
+            Option.Some(value) => value,
+            Option.None => return Result.Err(checked_invariant()),
+        };
+        const file = program.source_file(index);
+        const view = source.from_text(source.SourceId.new(file.logical_path), file.text);
+        return Result.Ok(source.location(try source.span(view, 0, 0).map_err(test_span_error)));
+    }
+    const s = input.text();
+    const position = if node_kind(s, tree, test.node) == parser.Kind.Test {
+        child_kind(s, tree, test.node, parser.Kind.Literal)
+    } else {
+        name_node(s, tree, test.node)
+    };
+    return Result.Ok(source.location(try input_span(input, tree, tree.node(position).span).map_err(test_span_error)));
+}
+
+fn list_test(location: source.Location, label: Text, report: &mut strings.StringBuilder) -> Result<void, Problem> {
+    try add(&mut *report, label);
+    try add(&mut *report, " (");
+    try add(&mut *report, location.id.path());
+    try add(&mut *report, ":");
+    try number(&mut *report, location.start.line);
+    try add(&mut *report, ":");
+    try number(&mut *report, location.start.column);
+    return add(report, ")\n");
+}
+
+fn test_span_error(_: source.SpanError) -> Problem {
+    return checked_invariant();
+}
+
+fn test_module_path(label: &mut strings.StringBuilder, name: Text) -> Result<void, Problem> {
+    const data = core.text.bytes(name);
+    var start: usize = 0;
+    for index in 0..length(name) {
+        if data[index] == b'.' {
+            try add(&mut *label, fragment(name, start, index));
+            try add(&mut *label, "::");
+            start = index + 1;
+        }
+    }
+    return add(label, fragment(name, start, length(name)));
+}
+
+fn test_contains(value: Text, filter: Text) -> bool {
+    const data = core.text.bytes(value);
+    const needle = core.text.bytes(filter);
+    if length(filter) > length(value) {
+        return false;
+    }
+    for start in 0..(length(value) - length(filter) + 1) {
+        if core.bytes.starts_with(core.mem.subslice(data, start, length(value) - start), needle) {
+            return true;
+        }
+    }
+    return false;
 }

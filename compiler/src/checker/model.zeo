@@ -11,6 +11,7 @@ fn empty_tuple_variant_message() -> Text<'static> {
 pub derive(Eq) enum ProblemKind {
     MissingEntry,
     NoNativeTests,
+    NoMatchingTests,
     LoweringUnsupported,
     LoweringInvariant,
     ContractScope,
@@ -539,6 +540,7 @@ impl ProblemKind {
             ProblemKind.UndeclaredLifetime => "undeclared lifetime parameter",
             ProblemKind.MissingEntry => "missing entry point: fn main() -> i32",
             ProblemKind.NoNativeTests => "no named tests found in the source",
+            ProblemKind.NoMatchingTests => "no tests matched the filter",
             ProblemKind.ArrayIndex => "array index must be an integer",
             ProblemKind.IndexReceiver => "indexing requires an array",
             ProblemKind.ArrayBounds => "array index is out of bounds",

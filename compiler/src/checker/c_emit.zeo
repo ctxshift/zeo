@@ -12,6 +12,8 @@ pub struct COutput<'a> {
     pub locations: bool,
     pub fast_float: bool,
     pub tests: bool,
+    pub test_filter: Text<'a>,
+    pub list_tests: bool,
 }
 
 resource struct CWriter {
@@ -267,7 +269,7 @@ fn emit_checked_c(
 
     try w.put("#include \"zeo_program.h\"\nint zeo_process_argc;\nchar **zeo_process_argv;\n");
     try c_statics(&mut w, input, tree, state, true);
-    if output.tests && first_test(input.text(), tree) != tree.len() - 1 {
+    if output.tests {
         try c_test_entry(&mut w, input, tree, state, heap);
     } else if entry != NO_NODE {
         const item = try c_find_function(input, tree, state, entry, END);

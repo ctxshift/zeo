@@ -798,16 +798,45 @@ runner checks the seed executable against the recorded Windows x64 digest,
 compares C bytes, exercises deliberate mismatch detection, and runs all five
 compiler package tests from a clean unpack using Stage 2. It compares clean and
 warm self-build images and runs the native fixture with normal, extended, empty,
-and missing search paths. The fixture checks damaged and misplaced cache records,
-dependency and library changes, and failed publication. The receipts record
-command lines, exit codes, executable and input hashes, C artifacts, cache
-behavior and the toolchain environment.
+and missing search paths. The fixture checks damaged and misplaced cache
+records, dependency and library changes, preprocessing and link failures,
+and failed replacement of a locked output. It confirms the prior image still runs, releases the lock, and checks
+that the next build publishes the edited image. It moves a package whose C
+source reads `__FILE__` to another checkout path while retaining the object
+cache. The stable units hit the cache and the path-sensitive unit is rebuilt.
+
+The package witnesses compare the driver and pinned seed on named-test
+discovery, successful and failing assertions, filtering, and unresolved calls
+with source locations. The driver lists tests without the C toolchain. One
+harness runs the selected named tests and standalone integration `main`
+functions across hosted targets.
+Targets that share a module keep separate test identities. Listing includes a
+standalone target with a missing entry point, and selecting it for execution
+reports the missing entry before the harness runs.
+Listings, filters, and execution reports use the same qualified labels with
+`::` between segments. Listings use package-relative paths, with unit tests
+first and each standalone entry before its target's named tests. The replay
+compares source locations and labels after normalizing the seed's absolute
+paths to the package root.
+Package checking validates production entries before loading test-only files.
+Each eligible target gets a separate test graph that includes its reachable
+local imports and the sidecars in directories containing named tests.
+Freestanding WebAssembly targets skip their test graphs. Hosted targets
+still check their imports when an imported module also serves a freestanding
+target. Unit-test discovery enforces sidecar pairing when running tests.
+A filtered run checks the shared graph, where a type error in an unselected
+integration `main` can prevent execution. Listing still works in that case.
+The development driver runs named integration tests discovered in sidecars.
+The pinned Rust seed lists those tests but can fail to find them during
+execution. Receipts record invocations, exit codes, hashes, generated C, cache behavior,
+and the toolchain environment.
 
 #### Windows x64 self-build reference
 
-To reproduce the qualified source pair, pass
+To reproduce the historical source pair, use the runner from
+`cd837f258ca994f0299489116dddd28fe5bb3601` with
 `--revision cd837f258ca994f0299489116dddd28fe5bb3601` and
-`--uplift-revision 38776644f4bb221bb0ba8f7ef56f35c95368c68f` to the runner.
+`--uplift-revision 38776644f4bb221bb0ba8f7ef56f35c95368c68f`.
 With the recorded MSVC inputs, the two clean successors and the warm rebuild
 produced identical executables. A third build from a fresh archive using
 the second successor reproduced the executable and all 54 generated files.
@@ -817,13 +846,17 @@ builds within one environment.
 
 #### Remaining build parity
 
-The build driver currently targets hosted Windows x64 executables. Other
-hosts, cross targets, libraries and components, alternate C/linker drivers,
-native compiler flags beyond the selected profiles, and incremental link
-slots remain parity work. Registry build steps, uncontrolled tools, template
-generation caching, multiple-target test runs and test filtering remain
-separate acceptance witnesses. A release snapshot still needs the locked
-dependency build inputs and the per-host release gates below.
+The build driver currently links hosted Windows x64 executables using MSVC.
+Other hosts, cross targets, static and shared library publication, components,
+alternate compiler and linker drivers, arbitrary native flags, and incremental
+link slots remain parity work. Freestanding shared-library export validation
+also remains open. The Windows replay exercises rejection of
+alternate linkers, incremental linking, native defines, and library targets.
+The seed runs an external generator and preserves its last image after a
+generator failure. The development driver rejects external generators and
+supports editable-package `zeo:template` steps. Registry build steps and
+template generation caching remain open. A release snapshot still needs the
+locked dependency build inputs and the per-host release gates below.
 
 The driver comparison checks byte-preserving loads, error categories and
 locations against the Rust seed. It uses four Rust diagnostics as coordinate
@@ -1006,9 +1039,9 @@ failures. `evidence/corpus-comparison.json` compares the observations of both
 stages by exit, normalized streams and output files. For linked native
 outputs it compares their relative file sets and runs the existing program
 oracles. It records each stage's broader oracle failures separately.
-The development driver's unsupported test listing and proof export, diagnostic
-and lowering differences, and its Windows x64 native link interface affect
-full CLI parity. The source-only Std projection also leaves the direct driver
+The indexed version 1 driver's unsupported test listing and proof export,
+diagnostic and lowering differences, and Windows x64 native link interface
+affect full CLI parity. The source-only Std projection also leaves the direct driver
 link without libuv link inputs for the probe's native tests. The CMake snapshot
 recipe builds and links libuv for all three compiler stages. The corpus records
 these parity failures separately from failed qualification witnesses or

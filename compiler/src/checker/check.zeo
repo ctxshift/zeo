@@ -38,7 +38,7 @@ pub fn check(
     output: Option<COutput>,
 ) -> Result<bool, Problem> {
     return check_input(
-        CheckInput { view: input, program: Option.None(), output, analysis: mode == Mode.Analyze },
+        CheckInput { view: input, program: Option.None(), output, analysis: mode == Mode.Analyze, selected_tests: Option.None() },
         tree,
         heap,
         mode,
@@ -50,7 +50,7 @@ pub fn check(
 }
 
 fn check_input(
-    input: CheckInput,
+    original: CheckInput,
     tree: &parser.Tree,
     heap: &HeapAllocator,
     mode: Mode,
@@ -59,6 +59,36 @@ fn check_input(
     limits: Limits,
     inputs: ComptimeInputs,
 ) -> Result<bool, Problem> {
+    var selected = match vectors.heap::<NativeTest>(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            release_inputs(move inputs);
+            return Result.Err(storage(problem));
+        },
+    };
+    defer vectors.release::<NativeTest>(move selected);
+    var input = original;
+    match original.output {
+        Option.Some(output) => {
+            if output.tests {
+                const listed = select_native_tests(original, tree, heap, output, &mut selected);
+                match listed {
+                    Result.Ok => {},
+                    Result.Err(problem) => {
+                        release_inputs(move inputs);
+                        return Result.Err(problem);
+                    },
+                }
+                if output.list_tests {
+                    release_inputs(move inputs);
+                    return Result.Ok(true);
+                }
+                input = CheckInput { view: original.view, program: original.program, output: original.output,
+                    analysis: original.analysis, selected_tests: Option.Some(&selected) };
+            }
+        },
+        Option.None => {},
+    }
     var state = try state(heap, input.program, target, limits, move inputs);
     defer release(move state);
     state.proof = proof_mode(mode);
@@ -79,13 +109,17 @@ fn check_input(
         Option.None()
     } else {
         match input.program {
-            Option.Some(program) => if emission_tests(input) { program.entry_module() } else { program.closed_entry() },
+            Option.Some(program) => if emission_tests(input) || (mode == Mode.Check && program.explicit_integration()) {
+                Option.None()
+            } else {
+                program.closed_entry()
+            },
             Option.None => Option.None(),
         }
     };
     const closed = match entry {
         Option.Some(_) => true,
-        Option.None => false,
+        Option.None => emission_tests(input),
     };
     state.record_evidence = package_inventory || closed;
     const root = tree.len() - 1;
@@ -209,18 +243,25 @@ fn check_input(
         const scope = vectors.len::<Row>(&state.rows);
         const jobs = vectors.len::<Row>(&state.evaluation_jobs);
         const kind = node_kind(s, tree, node);
+        const test = kind == parser.Kind.Test && checks_named_tests(input, mode) && test_selected(input, node);
+        if kind == parser.Kind.Test && !test {
+            node = next_child(s, tree, root, node);
+            continue;
+        }
         const proof_template = proof_mode(mode) && kind == parser.Kind.Function && has_type_parameters(s, tree, node);
         state.lower = (mode == Mode.Checked && tree.file_count() == 0) || (proof_mode(mode) && !proof_template);
         if proof_template {
             remember_lowering_problem(&mut state, at_node(s, tree, node, ProblemKind.LoweringUnsupported));
         }
-        const test = emission_tests(input) && kind == parser.Kind.Test;
+        if test && !emission_tests(input) {
+            state.lower = false;
+        }
         if mode == Mode.Checked && state.lower && !test && kind != parser.Kind.Function && kind != parser.Kind.Constant && kind != parser.Kind.Static && kind != parser.Kind.Struct && kind != parser.Kind.Enum && kind != parser.Kind.Law {
             remember_lowering_problem(&mut state, at_node(s, tree, node, ProblemKind.LoweringUnsupported));
         }
         const checked = if state.record_evidence && kind == parser.Kind.Implementation {
             package_methods(input, tree, node, package_inventory, &mut state, &mut buffer)
-        } else if test || (mode == Mode.Analyze && kind == parser.Kind.Test) {
+        } else if test {
             check_named_test(s, tree, node, &mut state)
         } else if (mode == Mode.Analyze || mode == Mode.Proof) && kind == parser.Kind.Law {
             check_law(s, tree, node, &mut state)
@@ -299,13 +340,12 @@ fn check_input(
     if failures == 0 && closed {
         match first_unsupported {
             Option.None => {
-                match entry {
-                    Option.Some(module) => {
-                        const main = package_main(s, tree, module);
-                        first_unsupported = try check_package_closure(input, tree, main, mode, heap, &mut state, &mut buffer);
-                    },
-                    Option.None => {
-                    },
+                if tree.file_count() != 0 {
+                    const main = match entry {
+                        Option.Some(module) => package_main(s, tree, module),
+                        Option.None => root,
+                    };
+                    first_unsupported = try check_package_closure(input, tree, main, mode, heap, &mut state, &mut buffer);
                 }
             },
             Option.Some(_) => {
@@ -435,7 +475,7 @@ fn report_expansion_bodies(
     }
     const expands = requires_generic_expansion(s, tree);
     if expands {
-        match report_concrete_bodies(input, tree, heap, format, ExpansionWalk.Rewrite, state, message, batch) {
+        match report_concrete_bodies(input, tree, heap, format, mode, ExpansionWalk.Rewrite, state, message, batch) {
             Result.Err(issue) => return report_signature_result(input, tree, heap, format, &*state, message, batch, Result.Err(issue), 0),
             Result.Ok(_) => {
             },
@@ -447,7 +487,7 @@ fn report_expansion_bodies(
         },
     }
     if expands {
-        return report_concrete_bodies(input, tree, heap, format, ExpansionWalk.Check, state, message, batch);
+        return report_concrete_bodies(input, tree, heap, format, mode, ExpansionWalk.Check, state, message, batch);
     }
     return Result.Ok(0);
 }
@@ -475,6 +515,9 @@ fn report_hidden_bindings(
         const caller = tree.file_region(binding.occurrence.file);
         const declared = tree.file_region(binding.declaration.file);
         const call = caller.first_node + binding.occurrence.node;
+        if excluded_test_reference(input, tree, call) {
+            continue;
+        }
         var head = if node_kind(s, tree, call) == parser.Kind.Call {
             ungroup(s, tree, first_child(s, tree, call))
         } else {
@@ -549,33 +592,53 @@ fn entry_problem(
 ) -> Result<Option<Problem>, Problem> {
     const root = tree.len() - 1;
     const main = match (*state).program {
-        Option.Some(program) => match program.entry_module() {
-            Option.Some(module) => package_main(s, tree, module),
-            Option.None => return Result.Ok(Option.None()),
+        Option.Some(program) => {
+            if mode == Mode.Check && (program.checks_test_sources() || program.explicit_integration()) {
+                return Result.Ok(Option.None());
+            }
+            const entry = if program.checks_production() { program.closed_entry() } else { program.entry_module() };
+            const module = match entry {
+                Option.Some(value) => value,
+                Option.None => return Result.Ok(Option.None()),
+            };
+            package_main(s, tree, module)
         },
         Option.None => top_named(s, tree, first_child(s, tree, root), parser.Kind.Function, "main"),
     };
     if main == root || has_type_parameters(s, tree, main) {
         if mode == Mode.Check || mode == Mode.Checked || tree.file_count() != 0 {
-            var issue = at_node(s, tree, root, ProblemKind.MissingEntry);
-            const entry_text = if tree.file_count() == 0 {
-                s
-            } else {
-                fragment(s, 0, tree.file_region(0).byte_end)
-            };
-            issue.span = lexer.Span { start: 0, end: initial_span_end(entry_text) };
-            return Result.Ok(Option.Some(issue));
+            return Result.Ok(Option.Some(missing_entry(s, tree, 0)));
         }
         return Result.Ok(Option.None());
     }
-    const params = child_kind(s, tree, main, parser.Kind.Parameters);
-    const returns = try resolve_annotation(s, tree, main, annotation(s, tree, main), state);
-    const integer = try default_integer(state);
-    if first_child(s, tree, params) != params || returns != integer {
-        return Result.Ok(Option.Some(at_node(s, tree, name_node(s, tree, main), ProblemKind.MainSignature)));
+    match try entry_signature(s, tree, main, state) {
+        Option.Some(issue) => return Result.Ok(Option.Some(issue)),
+        Option.None => {},
     }
     if mode == Mode.Checked {
         (*state).checked.entry = Option.Some(main);
+    }
+    return Result.Ok(Option.None());
+}
+
+fn missing_entry(s: Text, tree: &parser.Tree, file: usize) -> Problem {
+    var issue = at_node(s, tree, tree.len() - 1, ProblemKind.MissingEntry);
+    if tree.file_count() == 0 {
+        issue.span = lexer.Span { start: 0, end: initial_span_end(s) };
+    } else {
+        const region = tree.file_region(file);
+        const width = initial_span_end(fragment(s, region.byte_start, region.byte_end));
+        issue.span = lexer.Span { start: region.byte_start, end: region.byte_start + width };
+    }
+    return issue;
+}
+
+fn entry_signature(s: Text, tree: &parser.Tree, main: usize, state: &mut State) -> Result<Option<Problem>, Problem> {
+    const params = child_kind(s, tree, main, parser.Kind.Parameters);
+    const returns = try resolve_annotation(s, tree, main, annotation(s, tree, main), state);
+    const integer = try default_integer(state);
+    if has_type_parameters(s, tree, main) || first_child(s, tree, params) != params || returns != integer {
+        return Result.Ok(Option.Some(at_node(s, tree, name_node(s, tree, main), ProblemKind.MainSignature)));
     }
     return Result.Ok(Option.None());
 }
@@ -590,6 +653,7 @@ fn report_concrete_bodies(
     tree: &parser.Tree,
     heap: &HeapAllocator,
     format: diagnostic.Format,
+    mode: Mode,
     phase: ExpansionWalk,
     state: &mut State,
     message: &mut strings.StringBuilder,
@@ -603,7 +667,7 @@ fn report_concrete_bodies(
         var node = first_child(s, tree, root);
         while node != root && count < MAX_CHECK_DIAGNOSTICS {
             const kind = node_kind(s, tree, node);
-            const test = emission_tests(input) && kind == parser.Kind.Test;
+            const test = kind == parser.Kind.Test && checks_named_tests(input, mode) && test_selected(input, node);
             if pass == 0 && (test || (kind == parser.Kind.Function && !has_type_parameters(s, tree, node))) {
                 count = try report_expanded_function(
                     input,

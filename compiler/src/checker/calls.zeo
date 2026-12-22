@@ -157,7 +157,8 @@ fn call(
         if arguments != END {
             return Result.Err(at_node(s, tree, head, ProblemKind.GenericCall));
         }
-        if tree.file_count() == 0 && intrinsic_imports_only(s, tree, root) {
+        if node_kind(s, tree, cx.owner) == parser.Kind.Test ||
+            (tree.file_count() == 0 && intrinsic_imports_only(s, tree, root)) {
             return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
         }
     }

@@ -16,11 +16,11 @@ from c_emission_replay import FLAGS, PACKAGE, SEED_REVISION, digest, native_inpu
 FIXTURE = Path("tests/fixtures/native-bootstrap")
 PINNED_SEED_SHA256 = "97839379ac8fbb9f2db1b3175ce7cfb09d7ec904258d56c40f00ac64066b2d40"
 COMPILER_TESTS = {
-    b"ok span locations count scalars and preserve byte offsets",
-    b"ok spans reject invalid ranges and allow empty sources",
-    b"ok syntax stores operator order and parentheses with byte ranges",
-    b"ok parser recovery discards a failed declaration and preserves the next one",
-    b"ok SHA-256 hashes empty and split input",
+    b"ok source::source_test::span locations count scalars and preserve byte offsets",
+    b"ok source::source_test::spans reject invalid ranges and allow empty sources",
+    b"ok parser::cursor_test::syntax stores operator order and parentheses with byte ranges",
+    b"ok parser::cursor_test::parser recovery discards a failed declaration and preserves the next one",
+    b"ok resolver::digest_test::SHA-256 hashes empty and split input",
 }
 
 
@@ -88,7 +88,7 @@ def build(out, label, checkout, driver, env, image_name="zeo-dev.exe"):
     return image
 
 
-def fixture(out, checkout, driver, env, ordinary_path, cc):
+def fixture(out, checkout, driver, seed, env, ordinary_path, cc):
     package = FIXTURE / "package.toml"
     image = checkout / "bin/witness.exe"
     env = {**env, "ZEO_WITNESS_BIAS": "2"}
@@ -100,6 +100,14 @@ def fixture(out, checkout, driver, env, ordinary_path, cc):
         stdout, _ = invoke(out, label, [image], cwd=checkout, env=env)
         return stdout.splitlines()
 
+    def seed_run(label, value):
+        seed_image = image.with_name("seed.exe")
+        seed_env = {**env, "INCLUDE": str(checkout / FIXTURE / "native/include") + os.pathsep + env["INCLUDE"]}
+        invoke(out, label + "-build", [seed, "build", package, "--locked", "-o", seed_image], cwd=checkout, env=seed_env)
+        stdout, _ = invoke(out, label, [seed_image], cwd=checkout, env=env)
+        require(stdout.splitlines() == [str(value).encode()], "Pinned seed and native fixture disagreed")
+
+    seed_run("fixture-controlled-seed", 42)
     action = [package, "--locked", "--runtime-root", checkout, "-o", image, "--explain"]
     cli("fixture-check", "check", package, "--locked")
     cli("fixture-test", "test", package, "--locked")
@@ -164,7 +172,7 @@ def fixture(out, checkout, driver, env, ordinary_path, cc):
     cli("fixture-header-edit", "build", *action)
     require(execute("fixture-header-image") == [b"45"], "Native header edit did not reach the image")
     failed, _ = cli("fixture-failing-test", "test", package, "--locked", status=1)
-    require(b"FAILED the generated answer includes" in failed and b"ok the test process continues" in failed,
+    require(b"FAILED app::main::the generated answer includes" in failed and b"ok app::main::the test process continues" in failed,
             "Named tests did not report the failing assertion and continue")
     dependency = checkout / FIXTURE / "offset/src/value.zeo"
     dependency.write_text("pub fn value() -> i32 { return 5; }\n", encoding="utf-8")
@@ -172,6 +180,7 @@ def fixture(out, checkout, driver, env, ordinary_path, cc):
     template.write_text("40\n", encoding="utf-8")
     cli("fixture-dependency-edit", "build", *action)
     require(execute("fixture-edited-image") == [b"52"], "Dependency or template edit did not reach the image")
+    seed_run("fixture-controlled-edited-seed", 52)
     published = digest(image)
     header.write_text("#error fixture compile failure\n", encoding="utf-8")
     stdout, stderr = cli("fixture-failed-run", "run", *action, status=1)
@@ -187,7 +196,29 @@ def fixture(out, checkout, driver, env, ordinary_path, cc):
         stdout, stderr = invoke(out, label, [driver, "run", *action], cwd=checkout, env=missing_env, status=1)
         require(stdout == b"" and b"could not find the Windows x64 MSVC toolchain on PATH" in stderr
                 and published == digest(image), f"{label} changed or ran the image, or failed without a toolchain diagnostic")
-    save(out / "fixture.sha256.json", {"clean": clean, "edited": published})
+    witness = checkout / FIXTURE / "src/native/witness.c"
+    original = witness.read_bytes()
+    witness.write_bytes(b"int absent_native_symbol(void);\n" +
+                        original.replace(b"return WITNESS_OFFSET;", b"return absent_native_symbol();"))
+    stdout, stderr = cli("fixture-failed-link", "run", *action, status=1)
+    require(stdout == b"" and b"native linker failed" in stderr and digest(image) == published,
+            "A link failure changed or ran the previously published image")
+    witness.write_bytes(original)
+    header.write_text("#define WITNESS_OFFSET 6\n", encoding="utf-8")
+    with image.open("rb"):
+        stdout, stderr = cli("fixture-locked-publication", "run", *action, status=1)
+    require(stdout == b"" and b"could not read, stage or publish" in stderr
+            and digest(image) == published and not list(image.parent.glob(".zeo-build-*")),
+            "Final replacement of a locked image changed it, ran it, or leaked staging")
+    require(execute("fixture-locked-image-preserved") == [b"52"], "Locked output no longer runs")
+    cli("fixture-unlocked-publication", "build", *action)
+    require(execute("fixture-unlocked-image-replaced") == [b"53"] and digest(image) != published,
+            "Publication did not recover after closing the locked image")
+    header.write_text("#define WITNESS_OFFSET 5\n", encoding="utf-8")
+    cli("fixture-restored-publication", "build", *action)
+    require(digest(image) == published, "Restoring the header did not reproduce the previous image")
+    save(out / "fixture.sha256.json", {"clean": clean, "edited": published, "locked": published})
+    relocation_fixture(out, checkout, driver, env)
     library_fixture(out, checkout, driver, env, cc, action, image)
 
 
@@ -247,6 +278,524 @@ def library_fixture(out, checkout, driver, env, cc, action, image):
             "A library edit during verification did not prevent output publication or execution")
     stdout, _ = invoke(out, "library-restored", argv, cwd=checkout, env=env)
     require(stdout.splitlines() == [b"55"], "The next build did not use the library's current bytes")
+
+
+def relocation_fixture(out, checkout, driver, env):
+    package = checkout / FIXTURE
+    image_dir = checkout / "relocation"
+    copies = [image_dir / name for name in ("original", "relocated path")]
+    for root in copies:
+        shutil.copytree(package, root)
+        witness = root / "src/native/witness.c"
+        text = witness.read_text(encoding="utf-8").replace(r'printf("%d\n", value);',
+                                                             r'printf("%d\n%s\n", value, __FILE__);')
+        witness.write_text(text, encoding="utf-8")
+    image = image_dir / "bin/witness.exe"
+    for name, root in zip(("cold", "warm", "relocated"), (copies[0], copies[0], copies[1]), strict=True):
+        args = [driver, "run", root / "package.toml", "--locked", "--runtime-root", checkout, "--explain", "-o", image]
+        stdout, stderr = invoke(out, f"fixture-relocation-{name}", args, cwd=checkout, env=env)
+        lines = stdout.decode().splitlines()
+        require(lines[0] == "52" and Path(lines[1]).resolve().is_relative_to(root),
+                "The linked unit did not expand __FILE__ in its own checkout")
+        misses = stderr.count(b"native compile ")
+        hits = stderr.count(b"native cache hit ")
+        require({"cold": misses > 1 and hits == 0, "warm": misses == 0 and hits > 1,
+                 "relocated": misses == 1 and hits > 0}[name],
+                f"Unexpected native object reuse after {name} build")
+
+
+def test_selection(out, checkout, driver, seed, env):
+    root = checkout / "selection"
+    module = root / "src/app"
+    integration = root / "src/integration"
+    module.mkdir(parents=True)
+    integration.mkdir()
+    manifest = root / "package.toml"
+    manifest.write_text(
+        'manifest-version = 1\n[package]\nname = "selection"\nversion = "0.1.0"\nsource-root = "src"\n'
+        '[targets.app]\nkind = "executable"\nroot-module = "app"\n'
+        '[targets.verify_api]\nkind = "executable"\nroot-module = "integration"\nintegration-test = true\n',
+        encoding="utf-8",
+    )
+    integration.joinpath("main.zeo").write_text('test "api candidate" {}\n', encoding="utf-8")
+    main = module / "main.zeo"
+    loose = root / "loose.zeo"
+    valid = 'fn main() -> i32 { return 0; }\ntest "passes" {}\ntest "assertion fails" { return Result.Err(1); }\n'
+    invalid = valid + 'test "bad call" { unresolved_call(); }\n'
+    for source in (main, loose):
+        source.write_text(valid, encoding="utf-8")
+
+    def cli(compiler, label, *args, status=0, offline=False):
+        return invoke(out, label, [compiler, *args], cwd=root, status=status,
+                      env={**env, "PATH": ""} if offline else env)
+
+    def candidate_test(label, path, *flags, status=0):
+        return cli(driver, label, "test", path, "--runtime-root", checkout, "-o", root / "dev-test.exe",
+                   *flags, status=status)
+
+    for compiler, suffix in ((seed, "seed"), (driver, "dev")):
+        for path in ("loose.zeo", "package.toml"):
+            cli(compiler, f"test-check-{suffix}-{path}", "check", path)
+            run_args = [] if compiler == seed else ["--runtime-root", checkout]
+            cli(compiler, f"test-run-{suffix}-{path}", "run", path, *run_args)
+        listed, _ = cli(compiler, f"test-list-{suffix}", "test", "package.toml", "--list", offline=True)
+        require(b"passes (" in listed and b"assertion fails (" in listed and b"api candidate (" in listed,
+                "Listing omitted unit or integration tests")
+        filtered, _ = cli(compiler, f"test-list-target-{suffix}", "test", "package.toml", "--target", "verify_api",
+                          "--list", offline=True)
+        require(b"verify_api::api candidate" in filtered and b"passes" not in filtered,
+                "Target selection included unrelated named tests")
+
+    output, _ = candidate_test("test-run-all-dev", manifest, status=1)
+    require(set(output.splitlines()) == {b"ok app::main::passes", b"FAILED app::main::assertion fails", b"ok verify_api::api candidate"},
+            "A failure suppressed another selected test")
+    output, _ = cli(seed, "test-run-all-seed", "test", manifest, status=1)
+    require(b"2 passed; 1 failed" in output, "The pinned seed disagreed on test outcomes")
+    loose.write_text('test "file with only a test" {}\n', encoding="utf-8")
+    for compiler, suffix in ((seed, "seed"), (driver, "dev")):
+        cli(compiler, f"test-check-no-main-{suffix}", "check", loose)
+    for source in (main, loose):
+        source.write_text(invalid, encoding="utf-8")
+
+    for compiler, suffix in ((seed, "seed"), (driver, "dev")):
+        for path in ("loose.zeo", "package.toml"):
+            _, stderr = cli(compiler, f"test-invalid-{suffix}-{path}", "check", path,
+                            "--diagnostic-format=json", status=1)
+            diagnoses = json.loads(stderr)["diagnostics"]
+            require(any(d["code"] == "E0201" and d["primary"]["line"] == 4
+                        and d["primary"]["column"] == 19 and "unresolved_call" in d["message"] for d in diagnoses),
+                    "Checking a named body lost the unresolved call location")
+    output, _ = cli(seed, "test-filter-seed", "test", manifest, "--filter", "passes")
+    require(b"1 passed; 0 failed" in output, "Pinned seed filter disagreed on the selected test")
+    for path in (manifest, loose):
+        output, stderr = candidate_test(f"test-invalid-dev-{path.name}-run", path, "--diagnostic-format=json", status=1)
+        require(output == b"" and any(d["code"] == "E0201" and d["primary"]["line"] == 4
+                                      for d in json.loads(stderr)["diagnostics"]),
+                "An unresolved test call did not prevent test execution")
+        output, _ = candidate_test(f"test-filter-dev-{path.name}", path, "--filter", "passes")
+        expected = b"ok app::main::passes" if path == manifest else b"ok passes"
+        require(output.splitlines() == [expected], "The filter checked or ran an unrelated named test")
+        _, stderr = candidate_test(f"test-filter-empty-{path.name}", path, "--filter", "absent", status=1)
+        require(b"no tests matched" in stderr, "Empty filter match lost its diagnostic")
+
+    main.write_text('use app.math as math;\nfn main() -> i32 { return math.answer(); }\ntest "passes" {}\n',
+                    encoding="utf-8")
+    nested = module / "math"
+    nested.mkdir()
+    nested.joinpath("answer.zeo").write_text('pub fn answer() -> i32 { return 0; }\ntest "ok" {}\n', encoding="utf-8")
+    integration_main = integration / "main.zeo"
+    integration_main.write_text('fn main() -> i32 { return 0; }\n', encoding="utf-8")
+    stdout, _ = candidate_test("test-list-standalone-dev", manifest, "--target", "verify_api", "--list")
+    require(stdout.startswith(b"verify_api ("), "Listing omitted the explicitly selected integration main")
+    output, _ = candidate_test("test-run-standalone-dev", manifest, "--target", "verify_api", "--filter", "verify_api")
+    require(output.splitlines() == [b"ok verify_api"], "Standalone integration did not report its result")
+    output, _ = candidate_test("test-run-mixed-standalone-dev", manifest)
+    require(set(output.splitlines()) == {b"ok verify_api", b"ok app::main::passes", b"ok app::math::answer::ok"},
+            "A mixed test run skipped an integration entry or a named test")
+
+    integration_main.write_text('fn main() -> i32 { return 17; }\ntest "api" {}\n', encoding="utf-8")
+    expected_listing = {
+        ("verify_api", "src/integration/main.zeo", 1, 4),
+        ("verify_api::api", "src/integration/main.zeo", 2, 6),
+        ("app::math::answer::ok", "src/app/math/answer.zeo", 2, 6),
+        ("app::main::passes", "src/app/main.zeo", 3, 6),
+    }
+    cases = (
+        ("all", (), expected_listing),
+        ("target", ("--target", "verify_api"), {case for case in expected_listing if case[1] == "src/integration/main.zeo"}),
+        ("integration-filter", ("--filter", "verify_api"), {case for case in expected_listing
+                                                            if case[0].startswith("verify_api")}),
+        ("target-filter", ("--target", "verify_api", "--filter", "::api"),
+         {case for case in expected_listing if case[0] == "verify_api::api"}),
+        ("unit-filter", ("--filter", "passes"), {case for case in expected_listing if case[0].endswith("passes")}),
+        ("nested-filter", ("--filter", "app::math::answer::ok"), {case for case in expected_listing
+                                                                if case[0] == "app::math::answer::ok"}),
+        ("named-only", ("--filter", "verify_api::api"), {case for case in expected_listing
+                                                        if case[0] == "verify_api::api"}),
+    )
+    for label, flags, expected in cases:
+        for compiler, suffix in ((seed, "seed"), (driver, "dev")):
+            listed, _ = cli(compiler, f"test-complete-list-{label}-{suffix}", "test", manifest, "--list",
+                            *flags, offline=True)
+            observed = []
+            for line in listed.decode("utf-8").rstrip("\r\n").splitlines():
+                name, location = line.rsplit(" (", 1)
+                path, row, column = location.removesuffix(")").rsplit(":", 2)
+                source = Path(path)
+                if source.is_absolute():
+                    source = source.relative_to(root)
+                observed.append((name, source.as_posix(), int(row), int(column)))
+            require(len(observed) == len(expected) and set(observed) == expected,
+                    f"Listing lost qualified names, source locations, or selected cases for {label} ({suffix})")
+        reports = {(b"FAILED " if case[0] == "verify_api" else b"ok ") + case[0].encode() for case in expected}
+        status = int(any(case[0] == "verify_api" for case in expected))
+        output, _ = candidate_test(f"test-execution-{label}-dev", manifest, *flags, status=status)
+        require(len(output.splitlines()) == len(expected) and set(output.splitlines()) == reports,
+                f"Test execution skipped or misreported selected entries for {label}")
+
+    integration_main.write_text('fn main() -> i32 { return 7; }\n', encoding="utf-8")
+    output, _ = candidate_test("test-failing-standalone-dev", manifest, "--target", "verify_api", status=1)
+    require(output.splitlines() == [b"FAILED verify_api"], "Standalone nonzero status was not normalized")
+
+    other = root / "src/other"
+    other.mkdir()
+    other.joinpath("main.zeo").write_text('fn main() -> i32 { return 0; }\n', encoding="utf-8")
+    with manifest.open("a", encoding="utf-8") as stream:
+        stream.write('[targets.verify_other]\nkind = "executable"\nroot-module = "other"\nintegration-test = true\n')
+    output, _ = candidate_test("test-multiple-standalone-dev", manifest, "--filter", "verify_", status=1)
+    require(set(output.splitlines()) == {b"FAILED verify_api", b"ok verify_other"},
+            "Multiple standalone entries did not each report a result")
+
+
+    integration_main.write_text('fn helper() -> i32 { return 0; }\n', encoding="utf-8")
+    for name, flags, expected in (
+        ("all", (), {b"verify_api", b"verify_other", b"app::main::passes", b"app::math::answer::ok"}),
+        ("target", ("--target", "verify_api"), {b"verify_api"}),
+        ("filter", ("--filter", "verify_api"), {b"verify_api"}),
+    ):
+        for compiler, suffix in ((seed, "seed"), (driver, "dev")):
+            listed, _ = cli(compiler, f"test-missing-main-list-{name}-{suffix}", "test", manifest, "--list", *flags,
+                            offline=True)
+            require({line.split(b" (", 1)[0] for line in listed.splitlines() if line} == expected,
+                    "Listing lost a standalone target without a main")
+        stdout, stderr = candidate_test(f"test-missing-main-{name}-dev", manifest, *flags,
+                                        "--diagnostic-format=json", status=1)
+        diagnostics = json.loads(stderr)["diagnostics"]
+        require(stdout == b"" and any(row["code"] == "E0001" and "missing entry point" in row["message"]
+                                      and row["primary"]["path"].endswith("src/integration/main.zeo")
+                                      for row in diagnostics),
+                "A selected standalone target with a missing main did not fail at its source")
+    output, _ = candidate_test("test-filter-excludes-missing-main-dev", manifest, "--filter", "passes")
+    require(output.splitlines() == [b"ok app::main::passes"], "A missing entry affected a separate selected test")
+
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace('root-module = "other"', 'root-module = "integration"'),
+                        encoding="utf-8")
+    integration_main.write_text('fn main() -> i32 { return 17; }\ntest "aliased" {}\n', encoding="utf-8")
+    for name, flags, expected in (
+        ("all", (), {b"verify_api", b"verify_other", b"verify_api::aliased", b"verify_other::aliased",
+                     b"app::main::passes", b"app::math::answer::ok"}),
+        ("second", ("--filter", "verify_other"), {b"verify_other", b"verify_other::aliased"}),
+        ("second-named", ("--target", "verify_other", "--filter", "::aliased"), {b"verify_other::aliased"}),
+    ):
+        for compiler, suffix in ((seed, "seed"), (driver, "dev")):
+            listed, _ = cli(compiler, f"test-alias-list-{name}-{suffix}", "test", manifest, "--list", *flags,
+                            offline=True)
+            labels = [line.split(b" (", 1)[0] for line in listed.splitlines() if line]
+            require(len(labels) == len(expected) and set(labels) == expected,
+                    "Targets sharing a module lost separate identities")
+        failing = {b"verify_api", b"verify_other"} & expected
+        output, _ = candidate_test(f"test-alias-execute-{name}-dev", manifest, *flags, status=int(bool(failing)))
+        reports = {(b"FAILED " if label in failing else b"ok ") + label for label in expected}
+        require(len(output.splitlines()) == len(expected) and set(output.splitlines()) == reports,
+                "An aliased target was skipped or reported under a different identity")
+
+
+    manifest.write_text(manifest.read_text(encoding="utf-8").split("[targets.verify_other]", 1)[0], encoding="utf-8")
+    integration_main.write_text('fn helper() -> i32 { return 0; }\n', encoding="utf-8")
+    integration_sidecar = integration / "main_test.zeo"
+    integration_sidecar.write_text('test "paired" {}\n', encoding="utf-8")
+    for compiler, suffix in ((seed, "seed"), (driver, "dev")):
+        listed, _ = cli(compiler, f"test-integration-sidecar-list-{suffix}", "test", manifest, "--list", "--filter",
+                        "verify_api::paired", offline=True)
+        require(listed.startswith(b"verify_api::paired (") and b"main_test.zeo:1:6)" in listed,
+                "Listing omitted the integration sidecar location")
+    output, _ = candidate_test("test-integration-sidecar-pass-dev", manifest, "--filter", "verify_api::paired")
+    require(output.splitlines() == [b"ok verify_api::paired"], "Integration sidecar test was skipped")
+    integration_sidecar.write_text('test "paired" { return Result.Err(1); }\n', encoding="utf-8")
+    output, _ = candidate_test("test-integration-sidecar-fail-dev", manifest, "--filter", "verify_api::paired", status=1)
+    require(output.splitlines() == [b"FAILED verify_api::paired"], "Integration sidecar failure was not reported")
+
+
+def check_test_contexts(out, checkout, driver, seed, env):
+    root = checkout / "test-check-contexts"
+    app = root / "src/app"
+    integration = root / "src/integration"
+    app.mkdir(parents=True)
+    integration.mkdir()
+    manifest = root / "package.toml"
+    package = (
+        'manifest-version = 1\n[package]\nname = "test-contexts"\nversion = "0.1.0"\nsource-root = "src"\n'
+        '[targets.app]\nkind = "executable"\nroot-module = "app"\n'
+    )
+    integration_target = (
+        '[targets.verify_api]\nkind = "executable"\nroot-module = "integration"\nintegration-test = true\n'
+    )
+    manifest.write_text(package + integration_target, encoding="utf-8")
+    main = app / "main.zeo"
+    sidecar = app / "main_test.zeo"
+    integration_main = integration / "main.zeo"
+    production = 'fn main() -> i32 { return 0; }\n'
+    main.write_text(production + 'test "inline helper" { const answer = helper(); }\n', encoding="utf-8")
+    sidecar.write_text('fn helper() -> i32 { return 42; }\n', encoding="utf-8")
+    integration_main.write_text('test "integration only" {}\n', encoding="utf-8")
+
+    def check(compiler, label, *args, status=0):
+        return invoke(out, label, [compiler, "check", manifest, *args], cwd=root, env=env, status=status)
+
+    for compiler, suffix in ((seed, "seed"), (driver, "dev")):
+        check(compiler, f"check-sidecar-helper-{suffix}")
+        check(compiler, f"check-named-integration-{suffix}", "--target", "verify_api")
+    stdout, _ = invoke(out, "test-sidecar-helper-dev",
+                       [driver, "test", manifest, "--filter", "inline helper", "--runtime-root", checkout],
+                       cwd=root, env=env)
+    require(stdout.splitlines() == [b"ok app::main::inline helper"], "Inline test lost its paired helper")
+    main.write_text('fn main() -> i32 { return helper(); }\n', encoding="utf-8")
+    _, stderr = check(driver, "check-production-helper-excluded", status=1)
+    require(b"unknown function 'helper'" in stderr, "Production acquired a test-only helper")
+
+    main.write_text(production + 'test "duplicate" {}\ntest "duplicate" {}\n', encoding="utf-8")
+    for compiler, suffix in ((seed, "seed"), (driver, "dev")):
+        check(compiler, f"check-duplicate-inline-{suffix}")
+    _, stderr = invoke(out, "test-duplicate-inline-dev", [driver, "test", manifest, "--list"], cwd=root, env=env, status=1)
+    require(b"duplicate named test" in stderr, "Test discovery accepted duplicate inline tests")
+
+    main.write_text(production, encoding="utf-8")
+    sidecar.write_text('test "sidecar error" { missing_sidecar(); }\n', encoding="utf-8")
+    for compiler, suffix in ((seed, "seed"), (driver, "dev")):
+        _, stderr = check(compiler, f"check-invalid-sidecar-{suffix}", status=1)
+        require(b"main_test.zeo" in stderr and b"unknown function 'missing_sidecar'" in stderr,
+                "Check skipped the invalid paired sidecar")
+    sidecar.write_text("", encoding="utf-8")
+    integration_main.write_text('test "integration error" { missing_integration(); }\n', encoding="utf-8")
+    for compiler, suffix in ((seed, "seed"), (driver, "dev")):
+        for name, flags in (("default", ()), ("explicit", ("--target", "verify_api"))):
+            _, stderr = check(compiler, f"check-invalid-integration-{name}-{suffix}", *flags, status=1)
+            require(b"unknown function 'missing_integration'" in stderr, "Check skipped an integration test body")
+        check(compiler, f"check-integration-excluded-{suffix}", "--target", "app")
+
+    main.write_text('export C fn value() -> i32 { return 0; }\ntest "excluded" { missing_inline(); }\n',
+                    encoding="utf-8")
+    for width in (32, 64):
+        manifest.write_text(package.replace('"executable"', '"shared-library"') +
+                            f'platform = "wasm{width}-freestanding"\n', encoding="utf-8")
+        for compiler, suffix in ((seed, "seed"), (driver, "dev")):
+            check(compiler, f"check-freestanding-{width}-{suffix}")
+
+
+    manifest.write_text(package + integration_target, encoding="utf-8")
+    main.write_text(production, encoding="utf-8")
+    sidecar.write_text("", encoding="utf-8")
+    app.joinpath("unpaired_test.zeo").write_text('test "unpaired for check" {}\n', encoding="utf-8")
+    integration_main.write_text('test "integration only" {}\n', encoding="utf-8")
+    # Unpaired tests can be checked. The test runner still enforces pairing.
+    for compiler, suffix in ((seed, "seed"), (driver, "dev")):
+        check(compiler, f"check-unpaired-unit-valid-{suffix}", "--target", "app")
+    _, stderr = invoke(out, "test-unpaired-unit-list-dev", [driver, "test", manifest, "--list"], cwd=root, env=env, status=1)
+    require(b"paired" in stderr, "Test discovery changed its pairing restriction")
+    app.joinpath("unpaired_test.zeo").write_text("", encoding="utf-8")
+    sidecar.write_text('fn unused() -> i32 { return missing_helper(); }\n', encoding="utf-8")
+    for compiler, suffix in ((seed, "seed"), (driver, "dev")):
+        check(compiler, f"check-unused-test-helpers-{suffix}", "--target", "app")
+
+    deep = integration / "deep"
+    deep.mkdir()
+    deep.joinpath("file.zeo").write_text('pub fn value() -> i32 { return 0; }\ntest "deep" { missing_deep(); }\n',
+                                       encoding="utf-8")
+    integration_main.write_text('use integration.deep as deep;\nfn main() -> i32 { return deep.value(); }\n',
+                                encoding="utf-8")
+    for compiler, suffix in ((seed, "seed"), (driver, "dev")):
+        for name, flags in (("default", ()), ("explicit", ("--target", "verify_api"))):
+            _, stderr = check(compiler, f"check-invalid-imported-test-{name}-{suffix}", *flags, status=1)
+            require(b"unknown function 'missing_deep'" in stderr and b"file.zeo" in stderr,
+                    "A selected integration skipped a test in its imported module")
+
+    integration_sidecar = integration / "main_test.zeo"
+    integration_sidecar.write_text('test "paired only" {}\n', encoding="utf-8")
+    integration_main.write_text('fn helper() -> i32 { return 1; }\n', encoding="utf-8")
+    for compiler, suffix in ((seed, "seed"), (driver, "dev")):
+        for name, flags in (("default", ()), ("explicit", ("--target", "verify_api"))):
+            _, stderr = check(compiler, f"check-paired-only-{name}-{suffix}", *flags, status=1)
+            require(b"missing entry point" in stderr, "A sidecar test satisfied production entry eligibility")
+    integration_main.write_text('fn main(param: i32) -> i32 { return param; }\ntest "inline" {}\n', encoding="utf-8")
+    for compiler, suffix in ((seed, "seed"), (driver, "dev")):
+        _, stderr = check(compiler, f"check-default-invalid-main-{suffix}", status=1)
+        require(b"entry point must be" in stderr, "Default check ignored an invalid integration main")
+    integration_main.write_text('fn main() -> i32 { return sidecar_helper(); }\n', encoding="utf-8")
+    integration_sidecar.write_text('fn sidecar_helper() -> i32 { return 0; }\n', encoding="utf-8")
+    for compiler, suffix in ((seed, "seed"), (driver, "dev")):
+        _, stderr = check(compiler, f"check-default-integration-production-helper-{suffix}", status=1)
+        require(b"unknown function 'sidecar_helper'" in stderr, "Integration production acquired a test helper")
+
+    main.write_text('export C fn value() -> i32 { return 0; }\ntest "excluded" { missing_inline(); }\n',
+                    encoding="utf-8")
+    manifest.write_text(package.replace('"executable"', '"shared-library"') + 'platform = "wasm32-freestanding"\n'
+                        + integration_target, encoding="utf-8")
+    integration_main.write_text('test "hosted" { missing_hosted(); }\n', encoding="utf-8")
+    for compiler, suffix in ((seed, "seed"), (driver, "dev")):
+        _, stderr = check(compiler, f"check-freestanding-hosted-integration-{suffix}", status=1)
+        require(b"unknown function 'missing_hosted'" in stderr and b"missing_inline" not in stderr,
+                "A freestanding primary target suppressed a hosted integration test")
+
+    main.write_text('export C fn value() -> i32 { return 0; }\n', encoding="utf-8")
+    manifest.write_text(package.replace('"executable"', '"shared-library"') + integration_target, encoding="utf-8")
+    integration_main.write_text('test "hosted named only" {}\n', encoding="utf-8")
+    for compiler, suffix in ((seed, "seed"), (driver, "dev")):
+        check(compiler, f"check-library-with-named-integration-{suffix}")
+
+
+def check_platform_test_contexts(out, checkout, driver, seed, env):
+    root = checkout / "platform-test-contexts"
+    app = root / "src/app"
+    integration = root / "src/integration"
+    shared = root / "src/shared"
+    for directory in (app, integration, shared):
+        directory.mkdir(parents=True)
+    manifest = root / "package.toml"
+    integration_main = integration / "main.zeo"
+    integration_sidecar = integration / "main_test.zeo"
+    shared_main = shared / "value.zeo"
+    shared_sidecar = shared / "value_test.zeo"
+    app_main = app / "main.zeo"
+    app_export = 'export C fn app_value() -> i32 { return 0; }\n'
+    integration_entry = 'fn main() -> i32 { return 0; }\n'
+    shared_value = 'pub fn value() -> i32 { return 0; }\n'
+
+    def configure(primary, api):
+        manifest.write_text(
+            'manifest-version = 1\n[package]\nname = "platform-tests"\nversion = "0.1.0"\nsource-root = "src"\n'
+            f'[targets.app]\nkind = "shared-library"\nroot-module = "app"\nplatform = "{primary}"\n'
+            f'[targets.api]\nkind = "executable"\nroot-module = "integration"\nplatform = "{api}"\n'
+            'integration-test = true\n',
+            encoding="utf-8",
+        )
+
+    def check(label, *flags, diagnostic=None):
+        for compiler, suffix in ((seed, "seed"), (driver, "dev")):
+            _, stderr = invoke(out, f"platform-check-{label}-{suffix}", [compiler, "check", manifest, *flags],
+                               cwd=root, env=env, status=int(diagnostic is not None))
+            if diagnostic is not None:
+                require(diagnostic in stderr, f"{label} ({suffix}) did not report the selected source error")
+
+    for width in (32, 64):
+        freestanding = f"wasm{width}-freestanding"
+        app_main.write_text(app_export, encoding="utf-8")
+        for source in ("inline", "sidecar"):
+            bad_test = 'test "excluded" { missing_freestanding_test(); }\n'
+            integration_main.write_text(integration_entry + (bad_test if source == "inline" else ""), encoding="utf-8")
+            integration_sidecar.write_text(bad_test if source == "sidecar" else "", encoding="utf-8")
+            for primary in ("host", freestanding):
+                configure(primary, freestanding)
+                check(f"{width}-{primary}-api-{source}-default")
+                check(f"{width}-{primary}-api-{source}-explicit", "--target", "api")
+
+        configure(freestanding, freestanding)
+        integration_main.write_text('fn main(arg: i32) -> i32 { return arg; }\n', encoding="utf-8")
+        check(f"{width}-production-main-default", diagnostic=b"entry point must be fn main() -> i32")
+        check(f"{width}-production-main-explicit", "--target", "api", diagnostic=b"entry point must be fn main() -> i32")
+        integration_main.write_text('fn main() -> i32 { return missing_production(); }\n', encoding="utf-8")
+        check(f"{width}-production-body", "--target", "api", diagnostic=b"unknown function 'missing_production'")
+
+        configure(freestanding, "host")
+        integration_sidecar.write_text("", encoding="utf-8")
+        integration_main.write_text('use shared as lib;\nfn main() -> i32 { return lib.value(); }\n', encoding="utf-8")
+        shared_main.write_text(shared_value + 'test "imported" { missing_imported_test(); }\n', encoding="utf-8")
+        shared_sidecar.write_text("", encoding="utf-8")
+        check(f"{width}-host-only-import", diagnostic=b"unknown function 'missing_imported_test'")
+        check(f"{width}-host-explicit-import", "--target", "api", diagnostic=b"unknown function 'missing_imported_test'")
+        check(f"{width}-freestanding-explicit", "--target", "app")
+
+        app_main.write_text('use shared as lib;\nexport C fn app_value() -> i32 { return lib.value(); }\n',
+                            encoding="utf-8")
+        check(f"{width}-same-import", diagnostic=b"unknown function 'missing_imported_test'")
+        check(f"{width}-same-import-freestanding-only", "--target", "app")
+        shared_main.write_text(shared_value, encoding="utf-8")
+        shared_sidecar.write_text('test "imported sidecar" { missing_imported_sidecar(); }\n', encoding="utf-8")
+        check(f"{width}-same-sidecar", diagnostic=b"unknown function 'missing_imported_sidecar'")
+        check(f"{width}-same-sidecar-freestanding-only", "--target", "app")
+
+        app_main.write_text(app_export + 'pub fn value() -> i32 { return 0; }\n'
+                            'test "reachable target" { missing_reachable_target(); }\n', encoding="utf-8")
+        integration_main.write_text('use app as lib;\nfn main() -> i32 { return lib.value(); }\n', encoding="utf-8")
+        check(f"{width}-freestanding-root-reachable", diagnostic=b"unknown function 'missing_reachable_target'")
+        check(f"{width}-freestanding-root-explicit", "--target", "app")
+
+    configure("host", "host")
+    app_main.write_text('use integration as lib;\nexport C fn app_value() -> i32 { return lib.value(); }\n',
+                        encoding="utf-8")
+    integration_main.write_text(integration_entry + shared_value +
+                                'test "reachable integration" { missing_reachable_integration(); }\n', encoding="utf-8")
+    check("host-explicit-imports-integration", "--target", "app", diagnostic=b"unknown function 'missing_reachable_integration'")
+
+
+def native_limits(out, checkout, driver, seed, env, cc):
+    root = checkout / "native-limits"
+    sources = root / "src/app"
+    sources.mkdir(parents=True)
+    manifest = root / "package.toml"
+    image = root / "app.exe"
+    base = (
+        'manifest-version = 1\n[package]\nname = "native-limits"\nversion = "0.1.0"\nsource-root = "src"\n'
+        '[targets.app]\nkind = "executable"\nroot-module = "app"\n'
+    )
+    main = sources / "main.zeo"
+    main.write_text('fn main() -> i32 { return 0; }\n', encoding="utf-8")
+    manifest.write_text(base, encoding="utf-8")
+
+    def cli(compiler, label, *flags, status=0, output=image):
+        args = [compiler, "build", manifest, "-o", output, *flags]
+        if compiler == driver:
+            args += ["--runtime-root", checkout]
+        return invoke(out, label, args, cwd=root, env=env, status=status)
+
+    cli(driver, "limits-hosted-executable")
+    previous = digest(image)
+    _, stderr = cli(driver, "limits-alternate-linker", "--linker", "lld", status=1)
+    require(b"unsupported native build option" in stderr and digest(image) == previous,
+            "Unsupported alternate linker changed the existing executable")
+    slot_image = root / "slot/seed.exe"
+    cli(seed, "limits-link-slot-seed", "--linker", "system", "--incremental-link", output=slot_image)
+    slots = sorted(path.relative_to(root).as_posix() for path in slot_image.parent.rglob("slot-*.pdb"))
+    require(slots, "The pinned seed did not publish a link-slot PDB")
+    save(out / "limits-link-slots.json", slots)
+    _, stderr = cli(driver, "limits-link-slot", "--incremental-link", "--explain", status=1)
+    require(b"unsupported native build option" in stderr and digest(image) == previous,
+            "Unsupported incremental link changed the existing executable")
+    manifest.write_text(base + '\n[c.windows-x64]\ndefines = { WITNESS = "42" }\n', encoding="utf-8")
+    cli(seed, "limits-native-defines-seed", output=root / "defines-seed.exe")
+    _, stderr = cli(driver, "limits-native-defines", status=1)
+    require(b"unsupported native build configuration" in stderr and digest(image) == previous,
+            "An unsupported native define changed the executable")
+    for kind in ("static-library", "shared-library"):
+        manifest.write_text(base.replace('"executable"', f'"{kind}"'), encoding="utf-8")
+        main.write_text('export C fn value() -> i32 { return 0; }\n', encoding="utf-8")
+        suffix = "lib" if kind == "static-library" else "dll"
+        cli(seed, f"limits-{kind}-seed", output=root / f"seed.{suffix}")
+        _, stderr = cli(driver, f"limits-{kind}", status=1)
+        require(b"select one native executable target" in stderr and digest(image) == previous,
+                f"Unsupported {kind} changed the existing executable")
+
+    generator_source = root / "generator.c"
+    generator = root / "generator.exe"
+    generator_source.write_text(
+        '#include <stdio.h>\n'
+        'int main(int argc, char **argv) {\n'
+        '    if (argc != 2) return 2;\n'
+        '    if (argv[1][0] == \'f\') { fputs("generator witness failure\\n", stderr); return 3; }\n'
+        '    FILE *out = fopen("module.zeo", "wb");\n'
+        '    if (!out) return 4;\n'
+        '    fputs("pub fn value() -> i32 { return 42; }\\n", out);\n'
+        '    return fclose(out);\n'
+        '}\n', encoding="utf-8",
+    )
+    invoke(out, "limits-generator-compile", [cc, "/nologo", "/D_CRT_SECURE_NO_WARNINGS",
+                                             f"/Fe:{generator}", generator_source], cwd=root, env=env)
+    main.write_text('use generated;\nfn main() -> i32 { return generated.value(); }\n', encoding="utf-8")
+    build_step = (
+        '\n[build-steps.generate]\ntool = "generator.exe"\ncache = false\nargs = ["succeed"]\n'
+        'outputs = { generated = "module.zeo" }\n'
+    )
+    manifest.write_text(base + build_step, encoding="utf-8")
+    seed_image = root / "external-seed.exe"
+    cli(seed, "limits-external-seed", output=seed_image)
+    invoke(out, "limits-external-seed-output", [seed_image], cwd=root, env=env, status=42)
+    seed_digest = digest(seed_image)
+    manifest.write_text(base + build_step.replace('"succeed"', '"fail"'), encoding="utf-8")
+    _, stderr = cli(seed, "limits-external-seed-failure", output=seed_image, status=1)
+    require(b"generator witness failure" in stderr and digest(seed_image) == seed_digest,
+            "The external generator failure changed the seed's previous image")
+    _, stderr = cli(driver, "limits-external-dev", status=1)
+    require(b"supports the controlled zeo:template" in stderr and digest(image) == previous,
+            "The unsupported external generator changed the development driver's previous image")
 
 
 def compiler_tests(out, archive_path, cache, driver, env):
@@ -334,7 +883,11 @@ def main():
     altered.write_bytes((first / "c/zeo_entry.c").read_bytes())
     witness = out / "witness"
     unpack(candidate_tar, witness, cache)
-    fixture(out, witness, stage2, env, os.environ["PATH"], cc)
+    fixture(out, witness, stage2, seed, env, os.environ["PATH"], cc)
+    test_selection(out, witness, stage2, seed, env)
+    check_test_contexts(out, witness, stage2, seed, env)
+    check_platform_test_contexts(out, witness, stage2, seed, env)
+    native_limits(out, witness, stage2, seed, env, cc)
     locked = checkout / "compiler/.zeo-packages"
     save(out / "bootstrap.json", {
         "candidate_revision": revision,

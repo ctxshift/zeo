@@ -1,5 +1,6 @@
 use core;
 use core.string_builder as strings;
+use core.vector as vectors;
 use diagnostic;
 use lexer;
 use parser;
@@ -11,6 +12,7 @@ struct CheckInput<'a> {
     program: Option<&'a resolver.Program>,
     output: Option<COutput<'a>>,
     analysis: bool,
+    selected_tests: Option<&'a vectors.Vec<NativeTest>>,
 }
 
 impl CheckInput {
@@ -91,7 +93,7 @@ pub fn check_program(
     const view = source.from_text(source.SourceId.new(""), try text);
     const inputs = try comptime_inputs(heap);
     return check_input(
-        CheckInput { view, program: Option.Some(program), output, analysis: mode == Mode.Analyze || mode == Mode.Proof },
+        CheckInput { view, program: Option.Some(program), output, analysis: mode == Mode.Analyze || mode == Mode.Proof, selected_tests: Option.None() },
         &tree,
         heap,
         mode,

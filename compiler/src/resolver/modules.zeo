@@ -85,10 +85,13 @@ struct Selection<'a> {
     target: Text<'a>,
     units: bool,
     inline_laws: bool,
+    check_tests: bool,
 }
 
 derive(Eq) enum Discovery {
     None,
+    CheckProduction,
+    Check,
     Unit,
     Integration,
     Law,
@@ -156,7 +159,14 @@ fn select_targets<'a>(
     if vectors.len::<Target>(&*chosen) == 0 || (!named && request.mode == Mode.Test && ordinary != 1 && components) {
         return Result.Err(Error.Target);
     }
-    return Result.Ok(Selection { mode: request.mode, target: request.target, units, inline_laws });
+    const primary = *vectors.get::<Target>(&*chosen, 0);
+    const check_tests = request.mode == Mode.Check && supports_test_checks(pool, primary);
+    return Result.Ok(Selection { mode: request.mode, target: request.target, units, inline_laws, check_tests });
+}
+
+fn supports_test_checks(pool: &TextPool, target: Target) -> bool {
+    const platform = get(pool, target.platform);
+    return !same(platform, "wasm32-freestanding") && !same(platform, "wasm64-freestanding");
 }
 
 fn resolve_targets(
@@ -169,6 +179,14 @@ fn resolve_targets(
     selected: &mut vectors.Vec<Target>,
 ) -> Result<void, Error> {
     const selection = try select_targets(request, graph, &*pool, &mut *selected);
+    if request.mode == Mode.CheckProduction && length(request.target) == 0 {
+        for index in 0..vectors.len::<Target>(&(*graph).targets) {
+            const target = *vectors.get::<Target>(&(*graph).targets, index);
+            if target.owner == 0 && target.integration {
+                try append::<Target>(&mut *selected, target);
+            }
+        }
+    }
     for index in 0..vectors.len::<Target>(&*selected) {
         const target = *vectors.get::<Target>(&*selected, index);
         try load_module(
@@ -213,7 +231,12 @@ fn discovery(
     if request.law || (selection.mode == Mode.Law && selection.inline_laws) {
         return Discovery.Law;
     }
-    if selection.mode != Mode.Test {
+    // A check graph belongs to one selected target, including every local import.
+    if selection.mode == Mode.Check {
+        return if selection.check_tests { Discovery.Check } else { Discovery.None };
+    }
+    const production = selection.mode == Mode.CheckProduction;
+    if selection.mode != Mode.Test && !production {
         return Discovery.None;
     }
     const module = get(pool, request.name);
@@ -228,11 +251,13 @@ fn discovery(
             continue;
         }
         integration = true;
-        if at_target_root(pool, target, module, physical) && (length(selection.target) == 0 || same(selection.target, get(pool, target.name))) {
-            return Discovery.Integration;
+        if length(selection.target) == 0 || same(selection.target, get(pool, target.name)) {
+            if at_target_root(pool, target, module, physical) {
+                return if production { Discovery.CheckProduction } else { Discovery.Integration };
+            }
         }
     }
-    if !integration && selection.units {
+    if !integration && selection.mode == Mode.Test && selection.units {
         return Discovery.Unit;
     }
     return Discovery.None;
@@ -460,11 +485,12 @@ fn load_directory_sources(
     var names = try vectors.heap::<TextId>(heap, 0).map_err(storage);
     defer vectors.release::<TextId>(move names);
     try list_sources(heap, path, &mut names, pool);
+    const check_sidecars = discover == Discovery.Check && try directory_has_tests(heap, path, &names, &*pool);
     for index in 0..vectors.len::<TextId>(&names) {
         const name = *vectors.get::<TextId>(&names, index);
         const text = get(&*pool, name);
         if ends(text, b"_test.zeo") {
-            if discover != Discovery.Unit && discover != Discovery.Integration {
+            if discover != Discovery.Unit && discover != Discovery.Integration && !check_sidecars {
                 continue;
             }
             if discover == Discovery.Unit {
@@ -492,6 +518,18 @@ fn load_directory_sources(
         );
     }
     return Result.Ok();
+}
+
+fn directory_has_tests(heap: &HeapAllocator, path: Text, names: &vectors.Vec<TextId>, pool: &TextPool) -> Result<bool, Error> {
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    for index in 0..vectors.len::<TextId>(names) {
+        const name = get(pool, *vectors.get::<TextId>(names, index));
+        if !ends(name, b"_law.zeo") && try source_has_test(heap, try build_text::<comptime 3>(&mut scratch, [path, "/", name])) {
+            return Result.Ok(true);
+        }
+    }
+    return Result.Ok(false);
 }
 
 fn has_law(state: &Modules, first_file: usize, after_files: usize) -> bool {

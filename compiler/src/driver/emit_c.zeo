@@ -22,7 +22,7 @@ fn emit_c(
         Result.Ok(value) => value,
         Result.Err(problem) => return error(heap, argument_message(problem), format),
     };
-    var output = checker.COutput { directory, checks: true, locations: true, fast_float: false, tests: false };
+    var output = checker.COutput { directory, checks: true, locations: true, fast_float: false, tests: false, test_filter: "", list_tests: false };
     var first: usize = 4;
     while first < argc {
         const flag = match argument(first, scratch) {

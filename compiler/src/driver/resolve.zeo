@@ -138,6 +138,9 @@ fn package_command(
         Result.Ok(value) => value,
         Result.Err(problem) => return error(heap, argument_message(problem), format),
     };
+    if command == PackageCommand.Check && mode == resolver.Mode.Build {
+        return check_package_targets(heap, format, resolver.Request { manifest, target, cache, mode: resolver.Mode.CheckProduction, lock });
+    }
     const request = resolver.Request { manifest, target, cache, mode, lock };
     if command == PackageCommand.Index {
         return match resolver.index(request, format, heap) {
@@ -182,6 +185,43 @@ fn package_command(
     return match resolver.resolve(request, heap) {
         Result.Ok => Exit.Success,
         Result.Err(problem) => error(heap, problem.message(), format),
+    };
+}
+
+fn check_package_targets(heap: &HeapAllocator, format: diagnostic.Format, request: resolver.Request) -> Exit {
+    const production = match resolver.resolve_program(request, heap) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => return resolution_error(heap, problem, format),
+    };
+    defer resolver.release_program(move production);
+    const validated = check_package_graph(&production, heap, format);
+    if validated.status() != 0 {
+        return validated;
+    }
+    for index in 0..production.target_count() {
+        const target = production.test_check_target(index);
+        if equals(target, "") {
+            continue;
+        }
+        const tests = match resolver.resolve_program(resolver.Request {
+            manifest: request.manifest, target, cache: request.cache, mode: resolver.Mode.Check, lock: request.lock,
+        }, heap) {
+            Result.Ok(value) => move value,
+            Result.Err(problem) => return resolution_error(heap, problem, format),
+        };
+        defer resolver.release_program(move tests);
+        const checked = check_package_graph(&tests, heap, format);
+        if checked.status() != 0 {
+            return checked;
+        }
+    }
+    return Exit.Success;
+}
+
+fn check_package_graph(program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format) -> Exit {
+    return match checker.check_program(program, heap, format, checker.Mode.Check, Option.None()) {
+        Result.Ok(accepted) => if accepted { Exit.Success } else { Exit.Failure },
+        Result.Err(problem) => error(heap, problem.kind.message(), format),
     };
 }
 
