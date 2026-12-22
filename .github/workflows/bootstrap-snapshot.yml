@@ -9,6 +9,9 @@ on:
       self_hosted_linux_arm64:
         type: boolean
         default: false
+      self_hosted_windows:
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -22,6 +25,8 @@ jobs:
       linux_arm64_sha256: ${{ steps.arm64.outputs.linux_arm64_sha256 }}
       windows_arm64_sha256: ${{ steps.arm64.outputs.windows_arm64_sha256 }}
       self_hosted_linux_arm64_sha256: ${{ steps.current_linux_arm64.outputs.sha256 }}
+      self_hosted_windows_x64_sha256: ${{ steps.current_windows.outputs.windows_x64_sha256 }}
+      self_hosted_windows_arm64_sha256: ${{ steps.current_windows.outputs.windows_arm64_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,7 +64,7 @@ jobs:
         run: python -E -B scripts/qualify-bootstrap-snapshot.py prepare --bundles target/host-io --out target/prepared
 
       - name: Export the verifier and shared fixtures
-        if: ${{ !inputs.bootstrap_arm64 }}
+        if: ${{ !inputs.bootstrap_arm64 && !inputs.self_hosted_windows }}
         run: |
           mkdir -p target/replay-kit
           git archive HEAD \
@@ -71,14 +76,14 @@ jobs:
             | tar -xf - -C target/replay-kit
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
-        if: ${{ !inputs.bootstrap_arm64 }}
+        if: ${{ !inputs.bootstrap_arm64 && !inputs.self_hosted_windows }}
         with:
           name: indexed-bootstrap-snapshots
           path: target/prepared/archives/*.tar
           if-no-files-found: error
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
-        if: ${{ !inputs.bootstrap_arm64 }}
+        if: ${{ !inputs.bootstrap_arm64 && !inputs.self_hosted_windows }}
         with:
           name: bootstrap-replay-kit
           path: target/replay-kit/
@@ -147,6 +152,49 @@ jobs:
           path: target/self-hosted-linux-arm64/source.tar
           if-no-files-found: error
 
+      - name: Package the current Windows source distributions
+        id: current_windows
+        if: inputs.self_hosted_windows
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for host in windows-x64 windows-arm64; do
+            snapshots=(target/prepared/archives/zeo-bootstrap-v1-"$host"-*.tar)
+            test "${#snapshots[@]}" -eq 1
+            out="target/self-hosted-windows/$host"
+            python -E -B scripts/package-self-hosted-release.py \
+              --revision "$GITHUB_SHA" --host "$host" --stage0 "${snapshots[0]}" \
+              --cache target/prepared/packages --out "$out"
+            archives=("$out"/zeo-self-hosted-source-"$host"-*.tar)
+            test "${#archives[@]}" -eq 1
+            mv "${archives[0]}" "$out/source.tar"
+            digest=$(sha256sum "$out/source.tar")
+            printf '%s_sha256=%s\n' "${host//-/_}" "${digest%% *}" >> "$GITHUB_OUTPUT"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: inputs.self_hosted_windows
+        with:
+          name: self-hosted-windows-x64-source
+          path: target/self-hosted-windows/windows-x64/source.tar
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: inputs.self_hosted_windows
+        with:
+          name: self-hosted-windows-arm64-source
+          path: target/self-hosted-windows/windows-arm64/source.tar
+          if-no-files-found: error
+
+  qualify-current-windows:
+    if: inputs.self_hosted_windows
+    needs: prepare
+    uses: ./.github/workflows/self-hosted-distribution-windows.yml
+    with:
+      x64_archive_sha256: ${{ needs.prepare.outputs.self_hosted_windows_x64_sha256 }}
+      arm64_archive_sha256: ${{ needs.prepare.outputs.self_hosted_windows_arm64_sha256 }}
+
   qualify-current-linux-arm64:
     if: inputs.bootstrap_arm64 && inputs.self_hosted_linux_arm64
     needs: prepare
@@ -156,7 +204,7 @@ jobs:
       artifact_name: self-hosted-linux-arm64-source
 
   replay:
-    if: ${{ !inputs.bootstrap_arm64 }}
+    if: ${{ !inputs.bootstrap_arm64 && !inputs.self_hosted_windows }}
     name: C snapshot fixed point (${{ matrix.host }})
     needs: prepare
     runs-on: ${{ matrix.runner }}

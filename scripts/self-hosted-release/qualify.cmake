@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.21)
 
+if(ZEO_WINDOWS_HOSTED_AUDIT AND (NOT CMAKE_HOST_WIN32 OR ZEO_SMOKE))
+  message(FATAL_ERROR "Hosted process audit requires Windows and its own receipt mode")
+endif()
+
 foreach(arg ARCHIVE SHA256 HOST REVISION WORK LEAN_ARCHIVE)
   if(NOT DEFINED ZEO_${arg} OR ZEO_${arg} STREQUAL "")
     message(FATAL_ERROR "Set -DZEO_${arg}")
@@ -137,7 +141,9 @@ audit(direct forbidden "${ZEO_WORK}/control/python${exe}" -E true)
 audit(indirect forbidden "${cmake}" -E env "${cmake}" -E env
   "${ZEO_WORK}/control/bundled-fallback${exe}" -E true)
 audit(replay allowed ${replay})
-if(ZEO_SMOKE)
+if(ZEO_WINDOWS_HOSTED_AUDIT)
+  set(result audited)
+elseif(ZEO_SMOKE)
   set(result smoke)
 else()
   set(result qualified)

@@ -14,21 +14,26 @@ on:
         description: Also qualify the current offline source distribution with bootstrap_arm64
         type: boolean
         default: false
+      self_hosted_windows:
+        description: Qualify the current offline source distribution on hosted Windows x64 and Arm64
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   bootstrap-host-io:
-    if: github.event_name == 'workflow_dispatch' && !inputs.bootstrap_arm64 && startsWith(github.ref, 'refs/heads/bootstrap-host-io/')
+    if: github.event_name == 'workflow_dispatch' && !inputs.bootstrap_arm64 && !inputs.self_hosted_windows && startsWith(github.ref, 'refs/heads/bootstrap-host-io/')
     uses: ./.github/workflows/bootstrap-host-io.yml
 
   bootstrap-snapshot:
-    if: github.event_name == 'workflow_dispatch' && (inputs.bootstrap_arm64 || startsWith(github.ref, 'refs/heads/bootstrap-snapshot/'))
+    if: github.event_name == 'workflow_dispatch' && (inputs.bootstrap_arm64 || inputs.self_hosted_windows || startsWith(github.ref, 'refs/heads/bootstrap-snapshot/'))
     uses: ./.github/workflows/bootstrap-snapshot.yml
     with:
       bootstrap_arm64: ${{ inputs.bootstrap_arm64 }}
       self_hosted_linux_arm64: ${{ inputs.bootstrap_arm64 && inputs.self_hosted_linux_arm64 }}
+      self_hosted_windows: ${{ inputs.self_hosted_windows }}
     permissions:
       actions: read
       contents: read
@@ -36,7 +41,7 @@ jobs:
   native:
     if: >-
       github.event_name != 'workflow_dispatch' ||
-      (!inputs.bootstrap_arm64 &&
+      (!inputs.bootstrap_arm64 && !inputs.self_hosted_windows &&
        !startsWith(github.ref, 'refs/heads/bootstrap-host-io/') &&
        !startsWith(github.ref, 'refs/heads/bootstrap-snapshot/'))
     name: Native tests (${{ matrix.host }})

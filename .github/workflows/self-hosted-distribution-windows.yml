@@ -1,0 +1,65 @@
+name: Offline self-hosted source (Windows)
+
+on:
+  workflow_call:
+    inputs:
+      x64_archive_sha256:
+        required: true
+        type: string
+      arm64_archive_sha256:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    name: Current offline source (${{ matrix.host }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 130
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: windows-x64
+            runner: windows-2025
+            archive_sha256: ${{ inputs.x64_archive_sha256 }}
+          - host: windows-arm64
+            runner: windows-11-arm
+            archive_sha256: ${{ inputs.arm64_archive_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: self-hosted-${{ matrix.host }}-source
+          path: ${{ runner.temp }}/zw/input
+
+      - name: Verify the connectivity evidence controls
+        shell: powershell
+        run: ./scripts/self-hosted-release/test-windows-hosted.ps1
+
+      - name: Replay under a network-blocked Windows user
+        shell: powershell
+        env:
+          ZEO_HOST: ${{ matrix.host }}
+          SOURCE_ARCHIVE_SHA256: ${{ matrix.archive_sha256 }}
+        run: |
+          . ./scripts/setup-msvc.ps1
+          ./scripts/self-hosted-release/windows-hosted.ps1 -ZeoHost $env:ZEO_HOST `
+            -ArchiveSha256 $env:SOURCE_ARCHIVE_SHA256 -Revision $env:GITHUB_SHA `
+            -Root (Join-Path $env:RUNNER_TEMP 'zw')
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always()
+        with:
+          name: self-hosted-${{ matrix.host }}-evidence
+          path: |
+            ${{ runner.temp }}/zw/host-evidence/result.txt
+            ${{ runner.temp }}/zw/host-evidence/network-controls.jsonl
+            ${{ runner.temp }}/zw/work/*.log
+            ${{ runner.temp }}/zw/work/replay/evidence/
+          if-no-files-found: warn

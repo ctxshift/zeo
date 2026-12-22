@@ -124,3 +124,38 @@ rollback receipt. Accept an arm only when `result.txt` reports
 `result=qualified` and the full revision matches the parity evidence. The
 host receipts each bind the candidate revision to its own fixed-point
 inventory. The release gate needs all five host receipts.
+
+### Hosted Windows qualification
+
+Dispatch **Native compiler tests** on the candidate revision with
+`self_hosted_windows=true`. Leave `bootstrap_arm64` and
+`self_hosted_linux_arm64` false for a Windows-only run. The indexed
+preparation job packages both Windows archives and passes their digests to
+the `windows-2025` and `windows-11-arm` jobs. Each job verifies its
+source digest and the pinned Lean archive before starting the replay.
+
+The controller keeps the Actions agent connected. It starts the replay as
+a temporary standard user in a Windows job object and installs four
+temporary Windows Filtering Platform rules keyed to that user's SID.
+The rules block IPv4 and IPv6 at outbound connection and inbound
+accept authorization. The connected controller and a descendant of
+the replay user both test the same raw TCP endpoints. The endpoints
+include an external IPv4 address and IPv4 and IPv6 loopback listeners on
+the runner. The user must connect before and after the policy's lifetime
+and receive access denied immediately before and after the replay. The
+controller must retain connectivity throughout those checks. Missing
+evidence, timeouts, and other socket failures fail qualification.
+
+The hosted evidence artifact contains `host-evidence/result.txt`,
+`host-evidence/network-controls.jsonl`, and the worker's audit evidence
+under `work/replay/evidence/`. The controller writes the qualified receipt
+after validating the worker receipt, the process exit, and the network
+controls. It includes digests of the control log and worker receipt. The
+worker receipt alone records an audited run pending network verification.
+
+This hosted boundary covers IP traffic attributed to the replay user. The
+controls exercise TCP over IPv4 and IPv6. The runner's system services and
+Actions agent retain network access, so requests made by a separate
+privileged service on behalf of a process fall outside the identity filter.
+The disconnected guest procedure remains available for Windows qualification
+with no external network interface.
