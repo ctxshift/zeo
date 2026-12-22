@@ -109,6 +109,11 @@ class EmittedReplayTests(unittest.TestCase):
         raw = parse_json((self.root / "rust-info" / "command.json").read_bytes())
         self.assertEqual(raw["command"][0], str(self.root / "rust.exe"))
 
+    def test_malformed_inventory_map_rejected(self):
+        self.report["c_inventory_sha256"] = {"rust": ["invalid"]}
+        with self.assertRaisesRegex(ValueError, "Malformed emitted inventory receipt"):
+            verified_emissions(self.root, self.report)
+
     def test_changed_producer_rejected(self):
         (self.root / "rust.exe").write_bytes(b"other executable")
         with self.assertRaisesRegex(ValueError, "Producer executable identity"):

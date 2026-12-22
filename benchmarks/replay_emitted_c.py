@@ -85,15 +85,19 @@ def verified_emissions(root, strict):
     steps = {step.name: step for step in corpus() if step.name in {f"{case}-emit" for case in PROGRAMS}}
     receipts = {}
     inventories = strict.get("c_inventory_sha256")
-    if not inventories:
+    if not isinstance(inventories, dict) or not inventories:
         raise ValueError("Re-run the strict comparison to record its emitted inventory digests")
     for arm in ARMS:
+        repeat_lane = f"{arm}-repeat"
+        first_hashes = inventories.get(arm)
+        repeat_hashes = inventories.get(repeat_lane)
+        if not (isinstance(first_hashes, dict) and isinstance(repeat_hashes, dict)):
+            raise ValueError(f"Malformed emitted inventory receipt for {arm}")
         producer_path = producer(root, arm, strict["compiler_sha256"][arm])
         for case in PROGRAMS:
             name = f"{case}-emit"
-            repeat_lane = f"{arm}-repeat"
-            first = emission(root, arm, case, producer_path, steps[name], inventories[arm][name])
-            repeat = emission(root, repeat_lane, case, producer_path, steps[name], inventories[repeat_lane][name])
+            first = emission(root, arm, case, producer_path, steps[name], first_hashes.get(name))
+            repeat = emission(root, repeat_lane, case, producer_path, steps[name], repeat_hashes.get(name))
             fields = differences(first[2], repeat[2])
             if fields or strict["comparisons"][f"{arm}-repeat"]["mismatches"].get(name):
                 raise ValueError(f"Repeat emission receipt disagrees for {arm}/{name}")
