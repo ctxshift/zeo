@@ -1,0 +1,5 @@
+law always_true() ensures(true);
+
+fn main() -> i32 {
+    return 0;
+}

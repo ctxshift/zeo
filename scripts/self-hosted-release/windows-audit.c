@@ -86,7 +86,7 @@ static int traced(PROCESS_INFORMATION process, const wchar_t *allow) {
         case LOAD_DLL_DEBUG_EVENT: {
             HANDLE file = event.u.LoadDll.hFile;
             if (!file) break;
-            DWORD length = GetFinalPathNameByHandleW(file, path, PATH_CAPACITY, FILE_NAME_NORMALIZED);
+            DWORD length = GetFinalPathNameByHandleW(file, path, PATH_CAPACITY, FILE_NAME_OPENED);
             CloseHandle(file);
             if (!length || length >= PATH_CAPACITY) break;
             const wchar_t *dll = name(path);

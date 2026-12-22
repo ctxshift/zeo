@@ -102,8 +102,9 @@ It checks the compiler and package lock, exercises resolution, analysis,
 graph, native builds and execution, tests, formatting, linting, and the
 installed language server over stdio. Law export runs before Lean is
 extracted. Proof suggestion and checking use the pinned distribution by
-absolute path. Rollback executes the previous compiler with its own
-matching package closure before restoring the candidate.
+absolute path. The rollback rehearsal restores frozen v1 Stage 0 with its own locked
+package closure before restoring the candidate. The release cutover must
+also rehearse switching back to the Rust distribution.
 
 Retain the entire `replay/evidence` directory, including process audit
 outputs, dependency inventory, per-command output and exit status, and the

@@ -17,7 +17,7 @@ function(prepare_environment root)
   file(CREATE_LINK "${cc}" "${tools}/cc" SYMBOLIC)
   file(CREATE_LINK "${ninja}" "${tools}/ninja" SYMBOLIC)
   get_filename_component(cc_dir "${cc}" DIRECTORY)
-  foreach(name sh uname ar ranlib as ld ld.lld dsymutil xcrun xcode-select
+  foreach(name sh bash uname ar ranlib as ld ld.lld dsymutil xcrun xcode-select
       install_name_tool lipo otool strip codesign sw_vers sysctl)
     unset(path)
     unset(path CACHE)

@@ -42,7 +42,11 @@ impl NativeError {
             NativeError.Link => "native linker failed",
             NativeError.Environment => "unset CL, _CL_, LINK and _LINK_; the native build supplies its own flags",
             NativeError.Compile => "native C compilation failed",
-            NativeError.Toolchain => "could not find the native MSVC toolchain on PATH",
+            NativeError.Toolchain => comptime if core.comptime.is_aarch64() {
+                "could not find the Windows Arm64 MSVC toolchain on PATH"
+            } else {
+                "could not find the Windows x64 MSVC toolchain on PATH"
+            },
             NativeError.Preprocess => "native C preprocessing failed",
             NativeError.ChangedInputs => "native C inputs changed during the build",
             NativeError.Argument(problem) => argument_message(problem),
@@ -297,11 +301,9 @@ fn native_output(
         try native_link(heap, request, stage, runtime, inputs, output, parent);
     } else {
         try native_link_posix(heap, request, stage, runtime, inputs);
+        try posix_publish(heap, image, stage, output, request.mode);
     }
     if request.mode == BuildMode.Build {
-        comptime if !core.comptime.is_windows() {
-            try file.rename(image, output).map_err(native_file_error);
-        }
         return Result.Ok(Exit.Success);
     }
     var child = try process.Command.new(image).map_err(native_process_error);
@@ -313,9 +315,6 @@ fn native_output(
         try child.arg(arg).map_err(native_process_error);
     }
     const status = try native_wait(&child);
-    comptime if !core.comptime.is_windows() {
-        try file.rename(image, output).map_err(native_file_error);
-    }
     return Result.Ok(Exit.Child(status));
 }
 

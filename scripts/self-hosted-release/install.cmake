@@ -142,7 +142,4 @@ file(WRITE "${out}/receipt.txt"
   "fixed_point_sha256=${fixed}\n"
   "stage0_sha256=${stage0_hash}\nstage1_sha256=${stage1_hash}\nstage2_sha256=${stage2_hash}\n")
 file(COPY "${out}/receipt.txt" "${out}/stage2-c.sha256" DESTINATION "${staging}/share/zeo")
-file(RENAME "${staging}" "${prefix}" NO_REPLACE RESULT published)
-if(NOT published STREQUAL "0")
-  message(FATAL_ERROR "Could not publish the installation: ${published}")
-endif()
+step("${out}/stage2/bin/zeo-publish${exe}" "${staging}" "${prefix}")

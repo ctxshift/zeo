@@ -1,4 +1,8 @@
-#ifndef _WIN32
+#if defined(__APPLE__)
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
+#elif !defined(_WIN32)
 #define _XOPEN_SOURCE 700
 #endif
 
@@ -300,6 +304,19 @@ uint32_t zdev_formatter_same_original(uint8_t *path, uintptr_t length,
 #include <time.h>
 extern char **environ;
 #endif
+
+uint32_t zdev_native_stage_link(uint8_t *image, uintptr_t image_len,
+                                uint8_t *publication, uintptr_t publication_len) {
+#ifdef _WIN32
+    wchar_t from[PATH_CAPACITY], to[PATH_CAPACITY];
+    return windows_path(image, image_len, from) &&
+        windows_path(publication, publication_len, to) && CreateHardLinkW(to, from, NULL);
+#else
+    char from[PATH_CAPACITY], to[PATH_CAPACITY];
+    return format_path(image, image_len, from) &&
+        format_path(publication, publication_len, to) && link(from, to) == 0;
+#endif
+}
 
 // Handles are opaque to the driver. The OS releases the lock on process exit.
 uintptr_t zdev_proof_lock(uint8_t *path, uintptr_t length) {

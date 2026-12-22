@@ -383,9 +383,13 @@ impl Program {
     Error> {
         var result = try empty_native_inputs(heap);
         errdefer release_native_inputs(move result);
-        for index in 0..vectors.len::<Package>(&(*self).graph.entries) {
-            const package = *vectors.get::<Package>(&(*self).graph.entries, index);
-            try native_manifest(heap, get(&(*self).pool, package.directory), &mut result);
+        comptime if core.comptime.is_windows() {
+            for index in 0..vectors.len::<Package>(&(*self).graph.entries) {
+                const package = *vectors.get::<Package>(&(*self).graph.entries, index);
+                try native_manifest(heap, get(&(*self).pool, package.directory), &mut result);
+            }
+        } else {
+            try native_link_order(heap, &(*self).graph, &(*self).pool, &mut result);
         }
         return Result.Ok(move result);
     }

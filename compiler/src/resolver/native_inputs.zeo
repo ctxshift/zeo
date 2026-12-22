@@ -2,6 +2,7 @@ use core;
 use core.string_builder as strings;
 use core.vector as vectors;
 use source;
+use std.file;
 
 pub derive(Eq) enum NativeKind { Source, Include, Library }
 
@@ -84,6 +85,8 @@ fn native_manifest(heap: &HeapAllocator, directory: Text, result: &mut NativeInp
     } else {
         "native-assets.linux-x64"
     };
+    var declares_assets = false;
+    var has_host_assets = false;
     for index in 0..vectors.len:: <Field>(&fields) {
         const field = *vectors.get:: <Field>(&fields, index);
         if field.key.len == 0 {
@@ -91,6 +94,10 @@ fn native_manifest(heap: &HeapAllocator, directory: Text, result: &mut NativeInp
         }
         const section = at(input, field.section);
         const key = at(input, field.key);
+        if core.bytes.starts_with(core.text.bytes(section), b"native-assets.") {
+            declares_assets = true;
+            if same(section, native_assets) { has_host_assets = true; }
+        }
         const c_table = same(section, "c") || same(section, platform) || same(section, target);
         if (length(section) == 0 &&(same(key, "common-sources") || same(key, "native-sources"))) ||(c_table && same(key, "sources")) {
             try native_array(directory, at(input, field.value), NativeKind.Source, result, heap);
@@ -101,6 +108,9 @@ fn native_manifest(heap: &HeapAllocator, directory: Text, result: &mut NativeInp
         } else if c_table || same(section, "cpp") {
             return Result.Err(Error.NativeConfiguration);
         }
+    }
+    if declares_assets && !has_host_assets {
+        return Result.Err(Error.NativeAssets);
     }
     return Result.Ok();
 }
@@ -122,6 +132,10 @@ fn native_array(directory: Text, value: Text, kind: NativeKind, result: &mut Nat
             return Result.Err(Error.NativeConfiguration);
         }
         const absolute = try build_text::<comptime 3>(&mut scratch, [directory, "/", entry]);
+        if kind == NativeKind.Library {
+            const metadata = try file.metadata(absolute).map_err(native_asset_error);
+            if metadata.kind != file.EntryKind.File { return Result.Err(Error.NativeAssets); }
+        }
         const path = try put(&mut (*result).pool, absolute);
         try append::<NativeInput>(&mut (*result).inputs, NativeInput { path, kind });
         cursor.lines();
@@ -131,5 +145,51 @@ fn native_array(directory: Text, value: Text, kind: NativeKind, result: &mut Nat
         }
         cursor.lines();
     }
+    return Result.Ok();
+}
+
+fn native_asset_error(_: file.FileError) -> Error {
+    return Error.NativeAssets;
+}
+
+// A POSIX static linker consumes dependent archives before their dependencies.
+fn native_link_order(
+    heap: &HeapAllocator, graph: &Packages, pool: &TextPool, result: &mut NativeInputs,
+) -> Result<void, Error> {
+    const count = vectors.len::<Package>(&(*graph).entries);
+    var incoming = try vectors.heap::<usize>(heap, count).map_err(storage);
+    defer vectors.release::<usize>(move incoming);
+    var ready = try vectors.heap::<usize>(heap, count).map_err(storage);
+    defer vectors.release::<usize>(move ready);
+    for _ in 0..count {
+        try append::<usize>(&mut incoming, 0);
+    }
+    const edges = vectors.len::<Edge>(&(*graph).edges);
+    for index in 0..edges {
+        const edge = *vectors.get::<Edge>(&(*graph).edges, index);
+        *vectors.get_mut::<usize>(&mut incoming, edge.child) += 1;
+    }
+    for package in 0..count {
+        if *vectors.get::<usize>(&incoming, package) == 0 {
+            try append::<usize>(&mut ready, package);
+        }
+    }
+    var head: usize = 0;
+    while head < vectors.len::<usize>(&ready) {
+        const index = *vectors.get::<usize>(&ready, head);
+        const package = *vectors.get::<Package>(&(*graph).entries, index);
+        try native_manifest(heap, get(pool, package.directory), result);
+        for step in 0..edges {
+            const edge = *vectors.get::<Edge>(&(*graph).edges, step);
+            if edge.owner != index { continue; }
+            const remaining = vectors.get_mut::<usize>(&mut incoming, edge.child);
+            *remaining -= 1;
+            if *remaining == 0 {
+                try append::<usize>(&mut ready, edge.child);
+            }
+        }
+        head += 1;
+    }
+    if head != count { return Result.Err(Error.PackageCycle); }
     return Result.Ok();
 }

@@ -1,6 +1,8 @@
 use core;
 use core.string_builder as strings;
-use core.text as texts;
+use core.bytes;
+use core.decimal;
+use core.json;
 use std.console;
 use std.process;
 
@@ -63,34 +65,184 @@ fn send(heap: &HeapAllocator, writer: &mut process.ChildWriter, body: Text) -> R
     return write_all(writer, payload);
 }
 
-fn receive(
-    heap: &HeapAllocator,
-    reader: &mut process.ChildReader,
-    expected: Text,
-) -> Result<void, Text<'static>> {
-    var buffer = try core.mem.allocate_heap(heap, RESPONSE_CAPACITY, 0).map_err(allocation_error);
-    defer core.mem.release(move buffer);
+enum Response { Initialize, Symbols, Shutdown }
+
+fn invalid_json(_: json.ParseError) -> Text<'static> {
+    return "invalid LSP JSON response";
+}
+fn malformed(_: TextError) -> Text<'static> {
+    return "invalid UTF-8 in LSP response";
+}
+
+fn read_exact(reader: &mut process.ChildReader, buffer: &mut Buffer, start: usize, length: usize) -> Result<void, Text<'static>> {
     var offset: usize = 0;
-    while offset < RESPONSE_CAPACITY {
-        const tail = core.mem.subslice_mut(core.mem.slice_mut(&mut buffer), offset, RESPONSE_CAPACITY - offset);
+    while offset < length {
+        const tail = core.mem.subslice_mut(core.mem.slice_mut(buffer), start + offset, length - offset);
         const chunk = try reader.read_some(move tail).map_err(process_error);
         if chunk.eof || chunk.count == 0 {
-            return Result.Err("LSP stream ended before the expected response");
+            return Result.Err("truncated LSP response");
         }
         offset += chunk.count;
-        const data = core.mem.subslice(core.mem.slice(&buffer), 0, offset);
-        match core.text.validate(data) {
-            Result.Ok(view) => match texts.find(view, expected) {
-                Option.Some(_) => {
-                    _ = console.print(view);
-                    return Result.Ok();
-                },
-                Option.None => {},
+    }
+    return Result.Ok();
+}
+
+fn frame_size(reader: &mut process.ChildReader, buffer: &mut Buffer) -> Result<usize, Text<'static>> {
+    const header_limit: usize = 128;
+    const prefix = b"Content-Length: ";
+    const separator = b"\r\n\r\n";
+    for index in 0..header_limit {
+        try read_exact(reader, buffer, index, 1);
+        const header = core.mem.subslice(core.mem.slice(&*buffer), 0, index + 1);
+        if !bytes.ends_with(header, separator) {
+            continue;
+        }
+        const overhead = core.mem.len(prefix) + core.mem.len(separator);
+        if index + 1 <= overhead || !bytes.starts_with(header, prefix) {
+            return Result.Err("invalid LSP frame header");
+        }
+        const digits = core.mem.subslice(header, core.mem.len(prefix), index + 1 - overhead);
+        const size = match decimal.parse_usize_slice(digits) {
+            Result.Ok(value) => value,
+            Result.Err(_) => return Result.Err("invalid LSP frame length"),
+        };
+        if size == 0 || size > RESPONSE_CAPACITY {
+            return Result.Err("LSP frame exceeds probe capacity");
+        }
+        return Result.Ok(size);
+    }
+    return Result.Err("LSP header exceeds probe capacity");
+}
+
+fn field(value: &json.Value, object: usize, name: Text) -> Option<usize> {
+    var child = json.first(value, object);
+    while true {
+        const node = match child {
+            Option.Some(index) => index,
+            Option.None => return Option.None(),
+        };
+        match json.key(value, node) {
+            Result.Ok(key) => match key {
+                Option.Some(text) if core.text.compare(text, name) == 0 => return child,
+                _ => {},
             },
             Result.Err(_) => {},
         }
+        child = json.next(value, node);
     }
-    return Result.Err("LSP probe response exceeds its capacity");
+    return Option.None();
+}
+
+fn required(value: &json.Value, object: usize, name: Text) -> Result<usize, Text<'static>> {
+    return match field(value, object, name) {
+        Option.Some(index) => Result.Ok(index),
+        Option.None => Result.Err("missing LSP response field"),
+    };
+}
+
+fn spelling_is(value: &json.Value, index: usize, expected: Text) -> bool {
+    return match json.spelling(value, index) {
+        Result.Ok(item) => match item {
+            Option.Some(text) => core.text.compare(text, expected) == 0,
+            Option.None => false,
+        },
+        Result.Err(_) => false,
+    };
+}
+
+fn string_is(value: &json.Value, index: usize, expected: Text) -> bool {
+    return match json.kind(value, index) {
+        json.Kind.String => spelling_is(value, index, expected),
+        _ => false,
+    };
+}
+
+fn overlay_symbol(value: &json.Value, result: usize) -> Result<bool, Text<'static>> {
+    match json.kind(value, result) {
+        json.Kind.Array => {},
+        _ => return Result.Err("LSP symbols response is not an array"),
+    }
+    var next = json.first(value, result);
+    while true {
+        const symbol = match next {
+            Option.Some(index) => index,
+            Option.None => return Result.Ok(false),
+        };
+        if string_is(value, try required(value, symbol, "name"), "overlay") {
+            return Result.Ok(true);
+        }
+        next = json.next(value, symbol);
+    }
+    return Result.Ok(false);
+}
+
+fn response(heap: &HeapAllocator, body: Text, expected: Response) -> Result<bool, Text<'static>> {
+    const storage = try json.heap(heap, 0, 0).map_err(allocation_error);
+    const value = try json.parse(body, move storage, json.Limits {
+        max_input_bytes: RESPONSE_CAPACITY,
+        max_depth: 32,
+        max_nodes: 2048,
+        max_text_bytes: RESPONSE_CAPACITY,
+    }).map_err(invalid_json);
+    defer json.release(move value);
+    const root = match json.root(&value) {
+        Option.Some(index) => index,
+        Option.None => return Result.Err("missing LSP response root"),
+    };
+    if !string_is(&value, try required(&value, root, "jsonrpc"), "2.0") {
+        return Result.Err("unexpected LSP protocol version");
+    }
+    const id = match field(&value, root, "id") {
+        Option.Some(index) => index,
+        Option.None => {
+            _ = try required(&value, root, "method");
+            return Result.Ok(false);
+        },
+    };
+    const request_id = match expected {
+        Response.Initialize => "1",
+        Response.Symbols => "2",
+        Response.Shutdown => "3",
+    };
+    match json.kind(&value, id) {
+        json.Kind.Number if spelling_is(&value, id, request_id) => {},
+        _ => return Result.Err("unexpected LSP response ID"),
+    }
+    match field(&value, root, "error") {
+        Option.Some(_) => return Result.Err("LSP returned a JSON-RPC error"),
+        Option.None => {},
+    }
+    const result = try required(&value, root, "result");
+    const matches = match expected {
+        Response.Initialize => {
+            const caps = try required(&value, result, "capabilities");
+            string_is(&value, try required(&value, caps, "positionEncoding"), "utf-16")
+        },
+        Response.Symbols => try overlay_symbol(&value, result),
+        Response.Shutdown => match json.kind(&value, result) {
+            json.Kind.Null => true,
+            _ => false,
+        },
+    };
+    if !matches {
+        return Result.Err("LSP result did not match the requested operation");
+    }
+    return Result.Ok(true);
+}
+
+fn receive(heap: &HeapAllocator, reader: &mut process.ChildReader, expected: Response) -> Result<void, Text<'static>> {
+    var buffer = try core.mem.allocate_heap(heap, RESPONSE_CAPACITY, 0).map_err(allocation_error);
+    defer core.mem.release(move buffer);
+    for _ in 0..32 {
+        const size = try frame_size(reader, &mut buffer);
+        try read_exact(reader, &mut buffer, 0, size);
+        const body = try core.text.validate(core.mem.subslice(core.mem.slice(&buffer), 0, size)).map_err(malformed);
+        _ = console.println(body);
+        if try response(heap, body, expected) {
+            return Result.Ok();
+        }
+    }
+    return Result.Err("LSP emitted too many notifications before responding");
 }
 
 fn exercise(heap: &HeapAllocator, child: &mut process.Child, open: Text, symbols: Text) -> Result<void, Text<'static>> {
@@ -109,13 +261,13 @@ fn exercise(heap: &HeapAllocator, child: &mut process.Child, open: Text, symbols
         _ = process.ChildReader.close(move reader);
     }
     try send(heap, &mut writer, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{}}}");
-    try receive(heap, &mut reader, "\"positionEncoding\":\"utf-16\"");
+    try receive(heap, &mut reader, Response.Initialize);
     try send(heap, &mut writer, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}");
     try send(heap, &mut writer, open);
     try send(heap, &mut writer, symbols);
-    try receive(heap, &mut reader, "\"name\":\"overlay\"");
+    try receive(heap, &mut reader, Response.Symbols);
     try send(heap, &mut writer, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"shutdown\"}");
-    try receive(heap, &mut reader, "\"id\":3,\"result\":null");
+    try receive(heap, &mut reader, Response.Shutdown);
     return send(heap, &mut writer, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
 }
 

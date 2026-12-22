@@ -1,7 +1,22 @@
 {
-  "linux-arm64": "237f8ef43fb40d16681871fb04b2c56f023afc02a5a3877831d35dd493823c23",
-  "linux-x64": "b14f5e5159219dd1a1956c3b806813319f5e94ccd5bdfd56f54520609a5bb5ec",
-  "macos-arm64": "17ee554702c199fc03f37b1c3708245671c93f5d932dcff55a03fa6cdb5e5adf",
-  "windows-arm64": "c2fcf1cba1089e526e184de2a6f6763a6e15596a2991f096dfacd4a6e3ce2cdd",
-  "windows-x64": "c2fcf1cba1089e526e184de2a6f6763a6e15596a2991f096dfacd4a6e3ce2cdd"
+  "linux-arm64": {
+    "sha256": "237f8ef43fb40d16681871fb04b2c56f023afc02a5a3877831d35dd493823c23",
+    "directory": "lean-4.24.0-linux_aarch64"
+  },
+  "linux-x64": {
+    "sha256": "b14f5e5159219dd1a1956c3b806813319f5e94ccd5bdfd56f54520609a5bb5ec",
+    "directory": "lean-4.24.0-linux"
+  },
+  "macos-arm64": {
+    "sha256": "17ee554702c199fc03f37b1c3708245671c93f5d932dcff55a03fa6cdb5e5adf",
+    "directory": "lean-4.24.0-darwin_aarch64"
+  },
+  "windows-arm64": {
+    "sha256": "c2fcf1cba1089e526e184de2a6f6763a6e15596a2991f096dfacd4a6e3ce2cdd",
+    "directory": "lean-4.24.0-windows"
+  },
+  "windows-x64": {
+    "sha256": "c2fcf1cba1089e526e184de2a6f6763a6e15596a2991f096dfacd4a6e3ce2cdd",
+    "directory": "lean-4.24.0-windows"
+  }
 }

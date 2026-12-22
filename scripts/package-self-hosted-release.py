@@ -14,8 +14,7 @@ snapshot = import_module("bootstrap-snapshot")
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 SUPPORT = "scripts/self-hosted-release"
-SOURCE = (*snapshot.SOURCE_PATHS, "verification/lean/tests/paired-laws",
-          "examples/verified-occupancy", "tests/fixtures/compiler-prerequisites/package.toml",
+SOURCE = (*snapshot.SOURCE_PATHS, "examples/verified-occupancy", "tests/fixtures/compiler-prerequisites/package.toml",
           "tests/fixtures/compiler-prerequisites/package.lock")
 BOOTSTRAP = ("docs/bootstrap-snapshot-v1.json", "scripts/bootstrap-release/verify.cmake",
              "scripts/bootstrap-release/toolchain.cmake")
@@ -30,7 +29,7 @@ def bundle(args):
         root.mkdir()
         archive = Path(tmp) / "source.tar"
         subprocess.run(
-            ["git", "archive", f"--output={archive}", revision, SUPPORT, *BOOTSTRAP, *SOURCE],
+            ["git", "-c", "core.autocrlf=false", "archive", f"--output={archive}", revision, SUPPORT, *BOOTSTRAP, *SOURCE],
             cwd=ROOT, check=True,
         )
         with tarfile.open(archive) as source:

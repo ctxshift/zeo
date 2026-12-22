@@ -1,7 +1,17 @@
 use core;
 use core.string_builder as strings;
 use resolver;
+use std.console;
+use std.file;
 use std.process;
+
+struct PosixBuild<'a> {
+    request: BuildRequest<'a>,
+    stage: Text<'a>,
+    runtime: Text<'a>,
+    compiler: Text<'a>,
+    inputs: Option<&'a resolver.NativeInputs>,
+}
 
 fn native_link_posix(
     heap: &HeapAllocator,
@@ -21,16 +31,88 @@ fn native_link_posix(
         },
         Option.None => "cc",
     };
-    var command = try process.Command.new(compiler).map_err(native_process_error);
+    const build = PosixBuild { request, stage, runtime, compiler, inputs };
+    if request.explain {
+        _ = console.eprintln("native POSIX build: compiling without an object cache");
+    }
+    var link = try process.Command.new(compiler).map_err(native_process_error);
+    defer process.Command.close(move link);
+    try link.working_directory(stage).map_err(native_process_error);
+    try posix_units(heap, build, &mut link);
+    if request.fast_float {
+        try link.arg("-ffast-math").map_err(native_process_error);
+    }
+    try link.arg("-pthread").map_err(native_process_error);
+    try link.arg("-lm").map_err(native_process_error);
+    comptime if core.comptime.is_linux() {
+        try link.arg("-ldl").map_err(native_process_error);
+        try link.arg("-lrt").map_err(native_process_error);
+    }
+    try link.arg("-o").map_err(native_process_error);
+    try link.arg("image").map_err(native_process_error);
+    if try native_tool_wait(&link) != 0 {
+        return Result.Err(NativeError.Link);
+    }
+    return Result.Ok();
+}
+
+fn posix_units(heap: &HeapAllocator, build: PosixBuild, link: &mut process.Command) -> Result<void, NativeError> {
+    try posix_unit(heap, build, link, "zeo_entry.c", 0);
+    var name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move name);
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    var index: usize = 0;
+    while true {
+        const source = try native_index(&mut name, "zeo_unit_", index, ".c");
+        const path = try native_join:: <comptime 3>(&mut scratch, [build.stage, "/", source]);
+        if !native_exists(path) {
+            break;
+        }
+        index += 1;
+        try posix_unit(heap, build, &mut *link, source, index);
+    }
+    const assets = match build.inputs {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(),
+    };
+    for asset in 0..assets.count() {
+        if assets.kind(asset) == resolver.NativeKind.Source {
+            index += 1;
+            try posix_unit(heap, build, &mut *link, assets.path(asset), index);
+        }
+    }
+    for asset in 0..assets.count() {
+        if assets.kind(asset) == resolver.NativeKind.Library {
+            try link.arg(assets.path(asset)).map_err(native_process_error);
+        }
+    }
+    return Result.Ok();
+}
+
+fn posix_unit(
+    heap: &HeapAllocator,
+    build: PosixBuild,
+    link: &mut process.Command,
+    source: Text,
+    index: usize,
+) -> Result<void, NativeError> {
+    var command = try process.Command.new(build.compiler).map_err(native_process_error);
     defer process.Command.close(move command);
-    try command.working_directory(stage).map_err(native_process_error);
-    try command.arg("-std=gnu17").map_err(native_process_error);
-    try command.arg(if request.profile == BuildProfile.Debug {
+    try command.working_directory(build.stage).map_err(native_process_error);
+    try command.arg("-std=c11").map_err(native_process_error);
+    try command.arg("-pthread").map_err(native_process_error);
+    comptime if core.comptime.is_linux() {
+        try command.arg("-D_DEFAULT_SOURCE").map_err(native_process_error);
+    } else if core.comptime.is_macos() {
+        try command.arg("-D_DARWIN_C_SOURCE").map_err(native_process_error);
+    }
+    try command.arg(if build.request.profile == BuildProfile.Debug {
         "-O0"
     } else {
         "-O2"
     }).map_err(native_process_error);
-    if request.fast_float {
+    if build.request.fast_float {
         try command.arg("-ffast-math").map_err(native_process_error);
     } else {
         try command.arg("-ffp-contract=off").map_err(native_process_error);
@@ -39,58 +121,61 @@ fn native_link_posix(
     }
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move scratch);
-    try command.arg(try native_join:: <comptime 3>(&mut scratch, ["-I", runtime, "/compiler/src/native"])).map_err(native_process_error);
-    try command.arg(try native_join:: <comptime 3>(&mut scratch, ["-I", runtime, "/src/codegen/runtime"])).map_err(native_process_error);
-    try command.arg("zeo_entry.c").map_err(native_process_error);
-    var name = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move name);
-    var index: usize = 0;
-    while true {
-        const source = try native_index(&mut name, "zeo_unit_", index, ".c");
-        const path = try native_join:: <comptime 3>(&mut scratch, [stage, "/", source]);
-        if !native_exists(path) {
-            break;
-        }
-        try command.arg(source).map_err(native_process_error);
-        index += 1;
-    }
-    match inputs {
-        Option.Some(assets) => try posix_inputs(assets, &mut command, &mut scratch),
+    try command.arg(try native_join:: <comptime 3>(&mut scratch, ["-I", build.runtime, "/compiler/src/native"])).map_err(native_process_error);
+    try command.arg(try native_join:: <comptime 3>(&mut scratch, ["-I", build.runtime, "/src/codegen/runtime"])).map_err(native_process_error);
+    match build.inputs {
+        Option.Some(assets) => try posix_includes(assets, &mut command, &mut scratch),
         Option.None => {},
     }
-    try command.arg("-pthread").map_err(native_process_error);
-    try command.arg("-lm").map_err(native_process_error);
-    comptime if core.comptime.is_linux() {
-        try command.arg("-ldl").map_err(native_process_error);
-        try command.arg("-lrt").map_err(native_process_error);
-    }
+    const object = try native_index(&mut scratch, "object-", index, ".o");
+    try command.arg("-c").map_err(native_process_error);
+    try command.arg(source).map_err(native_process_error);
     try command.arg("-o").map_err(native_process_error);
-    try command.arg("image").map_err(native_process_error);
+    try command.arg(object).map_err(native_process_error);
     if try native_tool_wait(&command) != 0 {
-        return Result.Err(NativeError.Link);
+        return Result.Err(NativeError.Compile);
     }
-    return Result.Ok();
+    return link.arg(object).map_err(native_process_error);
 }
 
-fn posix_inputs(
+fn posix_includes(
     assets: &resolver.NativeInputs,
     command: &mut process.Command,
     scratch: &mut strings.StringBuilder,
 ) -> Result<void, NativeError> {
     for index in 0..assets.count() {
-        match assets.kind(index) {
-            resolver.NativeKind.Source => try command.arg(assets.path(index)).map_err(native_process_error),
-            resolver.NativeKind.Include => {
-                const path = try native_join:: <comptime 2>(&mut *scratch, ["-I", assets.path(index)]);
-                try command.arg(path).map_err(native_process_error);
-            },
-            resolver.NativeKind.Library => {},
-        }
-    }
-    for index in 0..assets.count() {
-        if assets.kind(index) == resolver.NativeKind.Library {
-            try command.arg(assets.path(index)).map_err(native_process_error);
+        if assets.kind(index) == resolver.NativeKind.Include {
+            const path = try native_join:: <comptime 2>(&mut *scratch, ["-I", assets.path(index)]);
+            try command.arg(path).map_err(native_process_error);
         }
     }
     return Result.Ok();
+}
+
+extern C fn zdev_native_stage_link(image: RawPointer, image_len: usize, publication: RawPointer, publication_len: usize) -> u32;
+
+fn posix_publish(
+    heap: &HeapAllocator,
+    image: Text,
+    stage: Text,
+    output: Text,
+    mode: BuildMode,
+) -> Result<void, NativeError> {
+    if mode == BuildMode.Build {
+        return file.rename(image, output).map_err(native_file_error);
+    }
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    const publication = try native_join:: <comptime 2>(&mut scratch, [stage, "/publish"]);
+    const image_bytes = core.text.bytes(image);
+    const publication_bytes = core.text.bytes(publication);
+    var linked: u32 = 0;
+    // SAFETY: Both slices are valid for this synchronous call, which copies the paths.
+    unsafe {
+        linked = zdev_native_stage_link(core.mem.raw_slice(image_bytes), core.mem.len(image_bytes), core.mem.raw_slice(publication_bytes), core.mem.len(publication_bytes));
+    }
+    if linked == 0 {
+        return Result.Err(NativeError.File);
+    }
+    return file.rename(publication, output).map_err(native_file_error);
 }
