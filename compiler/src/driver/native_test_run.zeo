@@ -9,13 +9,20 @@ use std.file;
 
 const TEST_PROCESS_EXITED: i32 = 0;
 const TEST_PROCESS_SIGNALLED: i32 = 1;
+const TEST_TAIL_LIMIT: usize = 64 * 1024;
 
 repr(C) struct NativeTestOutcome {
     code: i64,
     kind: i32,
+    stdout_size: usize,
+    stderr_size: usize,
+    stdout_truncated: i32,
+    stderr_truncated: i32,
 }
 
-extern C fn zdev_run_test_case(command: RawPointer, length: usize) -> NativeTestOutcome;
+extern C fn zdev_run_test_case(
+    command: RawPointer, length: usize, stdout: RawPointer, stderr: RawPointer, limit: usize,
+) -> NativeTestOutcome;
 
 struct NativeTestCase<'a> {
     named: bool,
@@ -28,7 +35,6 @@ struct NativeTestCase<'a> {
 
 struct NativeTestRun<'a> {
     image: Text<'a>,
-    stage: Text<'a>,
     cwd: Text<'a>,
 }
 
@@ -41,7 +47,7 @@ fn run_native_tests(
     const plan = try native_test_output(heap, plan_path);
     defer file.release_contents(move plan);
     const records = try core.text.validate(file.contents_view(&plan)).map_err(native_text);
-    const run = NativeTestRun { image, stage, cwd };
+    const run = NativeTestRun { image, cwd };
     return run_native_plan(heap, run, records, format);
 }
 
@@ -76,46 +82,38 @@ fn run_native_plan(heap: &HeapAllocator, run: NativeTestRun, records: Text, form
 fn native_test_one(
     heap: &HeapAllocator, run: NativeTestRun, item: NativeTestCase, index: usize, report: &mut strings.StringBuilder,
 ) -> Result<bool, NativeError> {
-    var out_path = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move out_path);
-    var err_path = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move err_path);
+    var stdout = try core.mem.allocate_heap(heap, TEST_TAIL_LIMIT, 0).map_err(native_alloc);
+    defer core.mem.release(move stdout);
+    var stderr = try core.mem.allocate_heap(heap, TEST_TAIL_LIMIT, 0).map_err(native_alloc);
+    defer core.mem.release(move stderr);
     var command = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move command);
-    const stdout = try native_capture_path(&mut out_path, run.stage, index, ".stdout");
-    const stderr = try native_capture_path(&mut err_path, run.stage, index, ".stderr");
-    const status = try native_test_execute(&mut command, run.image, run.cwd, stdout, stderr, index);
+    const status = try native_test_execute(&mut command, run, index, &mut stdout, &mut stderr);
     if status.kind == TEST_PROCESS_EXITED && status.code == 0 {
         try console.print("PASS ").map_err(native_test_console_error);
         try console.println(item.label).map_err(native_test_console_error);
         return Result.Ok(true);
     }
-    try native_test_failure(heap, report, item, status, stdout, stderr);
+    const output = core.mem.subslice(core.mem.slice(&stdout), 0, status.stdout_size);
+    const errors = core.mem.subslice(core.mem.slice(&stderr), 0, status.stderr_size);
+    try native_test_failure(report, item, status, output, errors);
     return Result.Ok(false);
 }
 
-fn native_capture_path<'a>(
-    scratch: &'a mut strings.StringBuilder, stage: Text, index: usize, extension: Text,
-) -> Result<Text<'a>, NativeError> {
-    strings.clear(&mut *scratch);
-    try strings.append(&mut *scratch, stage).map_err(native_alloc);
-    try strings.append(&mut *scratch, "/.test-").map_err(native_alloc);
-    try strings.append_usize(&mut *scratch, index).map_err(native_test_format_error);
-    try strings.append(&mut *scratch, extension).map_err(native_alloc);
-    return strings.view(&*scratch).map_err(native_text);
-}
-
 fn native_test_execute(
-    command: &mut strings.StringBuilder, image: Text, cwd: Text, stdout: Text, stderr: Text, index: usize,
+    command: &mut strings.StringBuilder, run: NativeTestRun, index: usize, stdout: &mut Buffer, stderr: &mut Buffer,
 ) -> Result<NativeTestOutcome, NativeError> {
-    _ = try native_join::<comptime 8>(&mut *command, [image, "\0", cwd, "\0", stdout, "\0", stderr, "\0"]);
+    _ = try native_join::<comptime 4>(&mut *command, [run.image, "\0", run.cwd, "\0\0\0"]);
     try strings.append_usize(&mut *command, index).map_err(native_test_format_error);
     try strings.append(&mut *command, "\0").map_err(native_alloc);
     const args = core.text.bytes(try strings.view(&*command).map_err(native_text));
+    const out = core.mem.slice_mut(stdout);
+    const err = core.mem.slice_mut(stderr);
     const outcome: NativeTestOutcome;
-    // SAFETY: The native adapter receives the framed argument buffer only for this execution.
+    // SAFETY: The adapter joins both readers before returning and bounds writes to the supplied slices.
     unsafe {
-        outcome = zdev_run_test_case(core.mem.raw_slice(args), core.mem.len(args));
+        outcome = zdev_run_test_case(core.mem.raw_slice(args), core.mem.len(args),
+            core.mem.raw_slice_mut(&out), core.mem.raw_slice_mut(&err), TEST_TAIL_LIMIT);
     }
     return Result.Ok(outcome);
 }
@@ -155,21 +153,15 @@ fn native_plan_text<'a>(plan: Text<'a>, offset: &mut usize) -> Result<Text<'a>, 
 }
 
 fn native_test_failure(
-    heap: &HeapAllocator, report: &mut strings.StringBuilder, item: NativeTestCase,
-    outcome: NativeTestOutcome, stdout: Text, stderr: Text,
+    report: &mut strings.StringBuilder, item: NativeTestCase,
+    outcome: NativeTestOutcome, output: Slice, errors: Slice,
 ) -> Result<void, NativeError> {
-    var out = try native_test_output(heap, stdout);
-    defer file.release_contents(move out);
-    var err = try native_test_output(heap, stderr);
-    defer file.release_contents(move err);
-    const errors = file.contents_view(&err);
-    strings.clear(&mut *report);
     _ = try native_join::<comptime 3>(&mut *report, ["FAIL ", item.label, ": "]);
     try native_test_reason(&mut *report, item.named, outcome, errors);
     try native_test_site(&mut *report, item);
     try console.println(try strings.view(&*report).map_err(native_text)).map_err(native_test_console_error);
-    try native_report_stream(file.contents_view(&out), "  stdout:");
-    return native_report_stream(errors, "  stderr:");
+    try native_report_stream(output, "  stdout:", outcome.stdout_truncated != 0);
+    return native_report_stream(errors, "  stderr:", outcome.stderr_truncated != 0);
 }
 
 fn native_test_reason(
@@ -222,29 +214,77 @@ fn native_report_contains(data: Slice, phrase: Slice) -> bool {
     return match core.bytes.find(data, phrase) { Option.Some(_) => true, Option.None => false };
 }
 
-fn native_report_stream(data: Slice, heading: Text) -> Result<void, NativeError> {
+fn native_report_stream(data: Slice, heading: Text, truncated: bool) -> Result<void, NativeError> {
     const size = core.mem.len(data);
     if size == 0 {
         return Result.Ok();
     }
     try console.println(heading).map_err(native_test_console_error);
+    if truncated {
+        try console.println("    [earlier output truncated]").map_err(native_test_console_error);
+    }
     var start: usize = 0;
     while start < size {
         var end = start;
         while end < size && data[end] != b'\n' {
             end += 1;
         }
-        const line_end = if end > start && data[end - 1] == b'\r' { end - 1 } else { end };
+        const line_end = if end < size && end > start && data[end - 1] == b'\r' { end - 1 } else { end };
         try console.print("    ").map_err(native_test_console_error);
-        const part = core.mem.subslice(data, start, line_end - start);
-        const outcome = console_native.write(part, 1);
-        if outcome.code != 0 || outcome.written != core.mem.len(part) {
-            return Result.Err(NativeError.Process);
-        }
+        try native_report_utf8(core.mem.subslice(data, start, line_end - start));
         try console.println("").map_err(native_test_console_error);
         start = end + 1;
     }
     return Result.Ok();
+}
+
+fn native_report_utf8(data: Slice) -> Result<void, NativeError> {
+    const size = core.mem.len(data);
+    var first: usize = 0;
+    var offset: usize = 0;
+    while offset < size {
+        const scalar = native_test_scalar(data, offset);
+        if !scalar.1 {
+            try native_report_bytes(core.mem.subslice(data, first, offset - first));
+            try native_report_bytes(b"\xef\xbf\xbd");
+            first = offset + scalar.0;
+        }
+        offset += scalar.0;
+    }
+    return native_report_bytes(core.mem.subslice(data, first, size - first));
+}
+
+fn native_report_bytes(data: Slice) -> Result<void, NativeError> {
+    if core.mem.len(data) != 0 {
+        const outcome = console_native.write(data, 1);
+        if outcome.code != 0 || outcome.written != core.mem.len(data) {
+            return Result.Err(NativeError.Process);
+        }
+    }
+    return Result.Ok();
+}
+
+// Consume the maximal valid prefix of an incomplete sequence before replacing it.
+fn native_test_scalar(data: Slice, offset: usize) -> (usize, bool) {
+    const lead = data[offset];
+    if lead < 0x80 {
+        return (1, true);
+    }
+    const width: usize = if lead >= 0xc2 && lead <= 0xdf { 2 }
+        else if lead >= 0xe0 && lead <= 0xef { 3 }
+        else if lead >= 0xf0 && lead <= 0xf4 { 4 }
+        else { return (1, false); };
+    for index in 1..width {
+        if index >= core.mem.len(data) - offset {
+            return (index, false);
+        }
+        const byte = data[offset + index];
+        if byte < 0x80 || byte > 0xbf || (index == 1 && ((lead == 0xe0 && byte < 0xa0) ||
+            (lead == 0xed && byte > 0x9f) || (lead == 0xf0 && byte < 0x90) || (lead == 0xf4 && byte > 0x8f))) {
+            return (index, false);
+        }
+    }
+    return (width, true);
 }
 
 fn native_test_console_error(_: console.WriteError) -> NativeError { return NativeError.Process; }

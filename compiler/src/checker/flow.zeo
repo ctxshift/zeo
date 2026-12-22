@@ -1789,7 +1789,8 @@ fn flow_call(
         _ => {},
     }
     if map_lookup {
-        if shared_map_lookup && loan != 0 && node_kind(s, tree, ungroup(s, tree, first_argument)) == parser.Kind.Move {
+        // Preserve an exclusive receiver loan through key evaluation, then return a shared reference.
+        if shared_map_lookup && loan != 0 {
             loan = try flow_referent(s, tree, node, NO_NODE, NO_NODE, loan, loan, FlowUse.Shared, evaluation, current.version, flow, &*state);
         }
         return Result.Ok(FlowValue {

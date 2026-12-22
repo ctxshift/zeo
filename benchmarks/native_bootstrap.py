@@ -719,10 +719,22 @@ def map_signature_fixture(out, workspace, driver, seed, env):
     incompatible = {
         "get-mut-shared": "    const receiver = &table;\n    _ = intrinsic.map.get_mut(receiver, 1);\n",
         "get-named-exclusive": "    const receiver = &mut table;\n    _ = intrinsic.map.get(receiver, 1);\n",
+        "get-exclusive-key": "    _ = intrinsic.map.get(&mut table, intrinsic.map.len(&table));\n",
+        "get-reborrow-key": (
+            "    const receiver = &mut table;\n"
+            "    _ = intrinsic.map.get(&mut *receiver, intrinsic.map.len(&*receiver));\n"
+        ),
+        "get-payload-write": (
+            "    match intrinsic.map.get(&mut table, 1) {\n"
+            "        Option.Some(value) => { _ = intrinsic.map.remove(&mut table, 1); return *value; },\n"
+            "        Option.None => {},\n"
+            "    }\n"
+        ),
     }
     for name, body in incompatible.items():
         path = workspace / f"{name}.zeo"
-        path.write_text(prefix + body + "    return 0;\n}\n", encoding="utf-8")
+        types = prefix.replace("map.heap(u32", "map.heap(usize") if name.endswith("-key") else prefix
+        path.write_text(types + body + "    return 0;\n}\n", encoding="utf-8")
         args = ["check", path.name, "--diagnostic-format=json"]
         _, expected = invoke(out, f"map-{name}-seed", [seed, *args], cwd=workspace, env=env, status=1)
         _, actual = invoke(out, f"map-{name}-candidate", [driver, *args], cwd=workspace, env=env, status=1)
@@ -733,6 +745,16 @@ def map_signature_fixture(out, workspace, driver, seed, env):
         invoke(out, f"map-shared-{label}-build", [compiler, "build", "shared_lookup.zeo", "-o", binary],
                cwd=workspace, env=env)
         invoke(out, f"map-shared-{label}-run", [binary], cwd=workspace, env=env, status=42)
+
+    pass_ref = "fn pass(table: &mut HashMap<u32, i32>) -> &mut HashMap<u32, i32> { return move table; }\n"
+    postcall = (workspace / "shared_lookup.zeo").read_text(encoding="utf-8")
+    postcall = postcall.replace("fn main()", pass_ref + "fn main()").replace("get(&mut *receiver, 1)", "get(pass(&mut *receiver), 1)")
+    (workspace / "get-postcall.zeo").write_text(postcall, encoding="utf-8")
+    for label, compiler in (("seed", seed), ("candidate", driver)):
+        binary = workspace / f"postcall-{label}.exe"
+        invoke(out, f"map-postcall-{label}-build", [compiler, "build", "get-postcall.zeo", "-o", binary],
+               cwd=workspace, env=env)
+        invoke(out, f"map-postcall-{label}-run", [binary], cwd=workspace, env=env, status=42)
 
     (workspace / "mutable-reborrow.zeo").write_text(
         prefix + "    const receiver = &mut table;\n    _ = intrinsic.map.get_mut(receiver, 1);\n"
@@ -1320,6 +1342,43 @@ def test_isolation(out, checkout, driver, seed, env):
         output, _ = invoke(out, f"test-root-filter-{label}", [compiler, "test", manifest, "--filter", "demo::root::root"],
                            cwd=root, env=env)
         require(test_reports(output) == [b"PASS demo::root::root"], "Filter lost the root package prefix")
+
+
+    (api / "main.zeo").write_text(
+        "extern C fn noisy_test() -> i32;\nfn main() -> i32 { unsafe { return noisy_test(); } }\n",
+        encoding="utf-8",
+    )
+    (root / "src/stop.c").write_text(
+        "#include <stdio.h>\n"
+        "#ifdef _WIN32\n#include <fcntl.h>\n#include <io.h>\n#endif\n"
+        "static void noise(FILE *stream, int fill) {\n"
+        '    const unsigned char lead[] = {0xe2, 0x82, 0xac};\n'
+        '    const unsigned char ending[] = {0x80, 0xe2, 0x82, 10, 101, 110, 100, 10};\n'
+        '    fputs("discard this prefix!\\n", stream);\n'
+        "    for (int i = 0; i < 68000; ++i) fputc('P', stream);\n"
+        "    fwrite(lead, 1, sizeof(lead), stream);\n"
+        "    for (size_t i = 0; i < 65536 - 2 - sizeof(ending); ++i) fputc(fill, stream);\n"
+        "    fwrite(ending, 1, sizeof(ending), stream);\n"
+        "}\n"
+        "int noisy_test(void) {\n"
+        "#ifdef _WIN32\n_setmode(_fileno(stdout), _O_BINARY); _setmode(_fileno(stderr), _O_BINARY);\n#endif\n"
+        "    noise(stdout, 'X'); noise(stderr, 'Y'); return 17;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    captures = []
+    for label, compiler in (("seed", seed), ("candidate", driver)):
+        output, _ = invoke(out, f"bounded-test-capture-{label}",
+                           [compiler, "test", manifest, "--target", "verify_api"],
+                           cwd=root, env=env, status=1)
+        output = output.replace(b"\r\n", b"\n")
+        excerpt = output.split(b"  stdout:\n", 1)[1]
+        require(output.count(b"[earlier output truncated]") == 2 and b"discard this prefix!" not in output,
+                "Long failed output was not bounded independently by stream")
+        require(excerpt.count("�".encode()) == 8 and excerpt.count(b"    end\n") == 2,
+                "Retained test tails lost their ends or malformed UTF-8 replacement")
+        captures.append(excerpt)
+    require(captures[0] == captures[1], "The emitted test failure tails differ from the seed")
 
 
 def check_test_contexts(out, checkout, driver, seed, env):

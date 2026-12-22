@@ -372,6 +372,7 @@ uint32_t zdev_formatter_same_original(uint8_t *path, uintptr_t length,
 #ifndef _WIN32
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <sys/file.h>
 #include <strings.h>
@@ -583,63 +584,228 @@ static wchar_t *proof_environment(const wchar_t *stage) {
 typedef struct { int64_t code; int32_t kind; } NativeProcessOutcome;
 enum { PROCESS_EXITED, PROCESS_SIGNALLED, PROCESS_TIMEOUT, PROCESS_FAILED };
 
-static NativeProcessOutcome run_redirected(uint8_t *packed, uintptr_t size, uint32_t timeout_ms, uint32_t lean) {
-    char *args[48];
-    if (!proof_args((char *)packed, size, args, 48)) return (NativeProcessOutcome){0, PROCESS_FAILED};
+typedef struct {
+    uint8_t *bytes;
+    uintptr_t limit, size, next;
+    int32_t truncated, failed;
 #ifdef _WIN32
-    wchar_t exe[PATH_CAPACITY], cwd[PATH_CAPACITY], out[PATH_CAPACITY], err[PATH_CAPACITY];
+    HANDLE input;
+#else
+    int input;
+#endif
+} ProcessTail;
+
+static void tail_append(ProcessTail *tail, const uint8_t *bytes, uintptr_t count) {
+    if (count >= tail->limit) {
+        tail->truncated |= count > tail->limit || tail->size != 0;
+        memcpy(tail->bytes, bytes + count - tail->limit, tail->limit);
+        tail->next = 0;
+        tail->size = tail->limit;
+        return;
+    }
+    uintptr_t first = tail->limit - tail->next;
+    if (first > count) first = count;
+    memcpy(tail->bytes + tail->next, bytes, first);
+    memcpy(tail->bytes, bytes + first, count - first);
+    tail->next = (tail->next + count) % tail->limit;
+    if (count > tail->limit - tail->size) {
+        tail->size = tail->limit;
+        tail->truncated = 1;
+    } else {
+        tail->size += count;
+    }
+}
+
+static void tail_reverse(uint8_t *bytes, uintptr_t first, uintptr_t end) {
+    while (first < end && first < --end) {
+        const uint8_t byte = bytes[first];
+        bytes[first++] = bytes[end];
+        bytes[end] = byte;
+    }
+}
+
+static void tail_order(ProcessTail *tail) {
+    if (tail->size != tail->limit || tail->next == 0) return;
+    tail_reverse(tail->bytes, 0, tail->next);
+    tail_reverse(tail->bytes, tail->next, tail->limit);
+    tail_reverse(tail->bytes, 0, tail->limit);
+}
+
+#ifdef _WIN32
+static HANDLE redirect_output(const char *path, SECURITY_ATTRIBUTES *inherit, ProcessTail *tail) {
+    if (!tail) {
+        wchar_t target[PATH_CAPACITY];
+        if (!windows_path((uint8_t *)path, strlen(path), target)) return INVALID_HANDLE_VALUE;
+        return CreateFileW(target, GENERIC_WRITE, 0, inherit, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    }
+    HANDLE read, write;
+    if (!CreatePipe(&read, &write, inherit, 0)) return INVALID_HANDLE_VALUE;
+    if (!SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0)) {
+        CloseHandle(read);
+        CloseHandle(write);
+        return INVALID_HANDLE_VALUE;
+    }
+    tail->input = read;
+    return write;
+}
+
+static DWORD WINAPI drain_tail(LPVOID context) {
+    ProcessTail *tail = context;
+    uint8_t data[8192];
+    DWORD count;
+    while (ReadFile(tail->input, data, sizeof(data), &count, NULL)) {
+        if (count == 0) return 0;
+        tail_append(tail, data, count);
+    }
+    if (GetLastError() != ERROR_BROKEN_PIPE) tail->failed = 1;
+    return 0;
+}
+
+static void close_capture(ProcessTail *capture) {
+    if (!capture) return;
+    for (int index = 0; index < 2; ++index) {
+        if (capture[index].input != INVALID_HANDLE_VALUE) CloseHandle(capture[index].input);
+    }
+}
+
+#else
+
+static int redirect_output(const char *path, ProcessTail *tail) {
+    if (!tail) return open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+    int descriptors[2];
+    if (pipe(descriptors) != 0) return -1;
+    if (fcntl(descriptors[0], F_SETFD, FD_CLOEXEC) == -1 ||
+        fcntl(descriptors[1], F_SETFD, FD_CLOEXEC) == -1) {
+        close(descriptors[0]);
+        close(descriptors[1]);
+        return -1;
+    }
+    tail->input = descriptors[0];
+    return descriptors[1];
+}
+
+static void *drain_tail(void *context) {
+    ProcessTail *tail = context;
+    uint8_t data[8192];
+    for (;;) {
+        const ssize_t count = read(tail->input, data, sizeof(data));
+        if (count > 0) tail_append(tail, data, (uintptr_t)count);
+        else if (count == 0) return NULL;
+        else if (errno != EINTR) {
+            tail->failed = 1;
+            return NULL;
+        }
+    }
+}
+
+static void close_capture(ProcessTail *capture) {
+    if (!capture) return;
+    for (int index = 0; index < 2; ++index) {
+        if (capture[index].input >= 0) close(capture[index].input);
+    }
+}
+
+static NativeProcessOutcome wait_redirected(pid_t child, uint32_t timeout_ms) {
+    struct timespec started, now, delay = {0, 5000000};
+    clock_gettime(CLOCK_MONOTONIC, &started);
+    int status;
+    for (;;) {
+        pid_t done = waitpid(child, &status, timeout_ms == UINT32_MAX ? 0 : WNOHANG);
+        if (done == child) {
+            if (WIFEXITED(status)) return (NativeProcessOutcome){WEXITSTATUS(status), PROCESS_EXITED};
+            if (WIFSIGNALED(status)) return (NativeProcessOutcome){WTERMSIG(status), PROCESS_SIGNALLED};
+            return (NativeProcessOutcome){0, PROCESS_FAILED};
+        }
+        if (done < 0 && errno != EINTR) return (NativeProcessOutcome){0, PROCESS_FAILED};
+        if (timeout_ms == UINT32_MAX) continue;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        int64_t elapsed = (now.tv_sec - started.tv_sec) * INT64_C(1000)
+            + (now.tv_nsec - started.tv_nsec) / 1000000;
+        if (elapsed >= timeout_ms) break;
+        nanosleep(&delay, NULL);
+    }
+    kill(child, SIGKILL);
+    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+    return (NativeProcessOutcome){0, PROCESS_TIMEOUT};
+}
+
+#endif
+
+static NativeProcessOutcome run_redirected(uint8_t *packed, uintptr_t size, uint32_t timeout_ms,
+                                           uint32_t lean, ProcessTail *capture) {
+    char *args[48];
+    const NativeProcessOutcome failed = {0, PROCESS_FAILED};
+    if (!proof_args((char *)packed, size, args, 48)) return failed;
+    NativeProcessOutcome result = failed;
+#ifdef _WIN32
+    wchar_t exe[PATH_CAPACITY], cwd[PATH_CAPACITY];
     if (!windows_path((uint8_t *)args[0], strlen(args[0]), exe) ||
-        !windows_path((uint8_t *)args[1], strlen(args[1]), cwd) ||
-        !windows_path((uint8_t *)args[2], strlen(args[2]), out) ||
-        !windows_path((uint8_t *)args[3], strlen(args[3]), err)) return (NativeProcessOutcome){0, PROCESS_FAILED};
+        !windows_path((uint8_t *)args[1], strlen(args[1]), cwd)) return failed;
     wchar_t command[32768];
     size_t used = 0;
-    if (!proof_quote(command, &used, args[0])) return (NativeProcessOutcome){0, PROCESS_FAILED};
-    for (size_t i = 4; args[i]; ++i) if (!proof_quote(command, &used, args[i])) return (NativeProcessOutcome){0, PROCESS_FAILED};
+    if (!proof_quote(command, &used, args[0])) return failed;
+    for (size_t i = 4; args[i]; ++i) if (!proof_quote(command, &used, args[i])) return failed;
     SECURITY_ATTRIBUTES inherit = {sizeof(inherit), NULL, TRUE};
-    HANDLE stdout_file = CreateFileW(out, GENERIC_WRITE, 0, &inherit, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    HANDLE stderr_file = CreateFileW(err, GENERIC_WRITE, 0, &inherit, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE stdout_pipe = redirect_output(args[2], &inherit, capture ? &capture[0] : NULL);
+    HANDLE stderr_pipe = redirect_output(args[3], &inherit, capture ? &capture[1] : NULL);
     HANDLE stdin_file = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     wchar_t *environment = lean ? proof_environment(cwd) : NULL;
     STARTUPINFOW startup = {0};
     startup.cb = sizeof(startup);
     startup.dwFlags = STARTF_USESTDHANDLES;
     startup.hStdInput = stdin_file;
-    startup.hStdOutput = stdout_file;
-    startup.hStdError = stderr_file;
+    startup.hStdOutput = stdout_pipe;
+    startup.hStdError = stderr_pipe;
     PROCESS_INFORMATION child;
-    BOOL started = stdout_file != INVALID_HANDLE_VALUE && stderr_file != INVALID_HANDLE_VALUE &&
+    BOOL started = stdout_pipe != INVALID_HANDLE_VALUE && stderr_pipe != INVALID_HANDLE_VALUE &&
         stdin_file != INVALID_HANDLE_VALUE && (!lean || environment) &&
         CreateProcessW(exe, command, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
             environment, cwd, &startup, &child);
     free(environment);
     if (stdin_file != INVALID_HANDLE_VALUE) CloseHandle(stdin_file);
-    if (stdout_file != INVALID_HANDLE_VALUE) CloseHandle(stdout_file);
-    if (stderr_file != INVALID_HANDLE_VALUE) CloseHandle(stderr_file);
-    if (!started) return (NativeProcessOutcome){0, PROCESS_FAILED};
+    if (stdout_pipe != INVALID_HANDLE_VALUE) CloseHandle(stdout_pipe);
+    if (stderr_pipe != INVALID_HANDLE_VALUE) CloseHandle(stderr_pipe);
+    if (!started) {
+        close_capture(capture);
+        return failed;
+    }
     CloseHandle(child.hThread);
+    HANDLE readers[2];
+    int reading = 0;
+    if (capture) {
+        for (; reading < 2; ++reading) {
+            readers[reading] = CreateThread(NULL, 0, drain_tail, &capture[reading], 0, NULL);
+            if (!readers[reading]) break;
+        }
+    }
+    const int drain_ready = !capture || reading == 2;
+    if (!drain_ready) TerminateProcess(child.hProcess, 1);
     DWORD waited = WaitForSingleObject(child.hProcess, timeout_ms);
     DWORD code;
-    NativeProcessOutcome result = {0, PROCESS_FAILED};
     if (waited == WAIT_OBJECT_0) {
-        if (GetExitCodeProcess(child.hProcess, &code)) result = (NativeProcessOutcome){(int32_t)code, PROCESS_EXITED};
+        if (drain_ready && GetExitCodeProcess(child.hProcess, &code))
+            result = (NativeProcessOutcome){(int32_t)code, PROCESS_EXITED};
     } else {
         TerminateProcess(child.hProcess, 1);
         WaitForSingleObject(child.hProcess, INFINITE);
         if (waited == WAIT_TIMEOUT) result = (NativeProcessOutcome){0, PROCESS_TIMEOUT};
     }
     CloseHandle(child.hProcess);
-    return result;
+    for (int index = 0; index < reading; ++index) {
+        WaitForSingleObject(readers[index], INFINITE);
+        CloseHandle(readers[index]);
+    }
 #else
     const char *exe = args[0], *cwd = args[1];
-    int out = open(args[2], O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
-    int err = open(args[3], O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+    int out = redirect_output(args[2], capture ? &capture[0] : NULL);
+    int err = redirect_output(args[3], capture ? &capture[1] : NULL);
     int in = open("/dev/null", O_RDONLY | O_CLOEXEC);
     if (out < 0 || err < 0 || in < 0) {
         if (out >= 0) close(out);
         if (err >= 0) close(err);
         if (in >= 0) close(in);
-        return (NativeProcessOutcome){0, PROCESS_FAILED};
+        close_capture(capture);
+        return failed;
     }
     char **environment = environ;
     char *isolated = NULL;
@@ -652,7 +818,8 @@ static NativeProcessOutcome run_redirected(uint8_t *packed, uintptr_t size, uint
             free(environment);
             free(isolated);
             close(in); close(out); close(err);
-            return (NativeProcessOutcome){0, PROCESS_FAILED};
+            close_capture(capture);
+            return failed;
         }
         for (size_t i = 0; i < size; ++i) {
             if (strncasecmp(environ[i], "LEAN", 4) != 0) environment[used++] = environ[i];
@@ -672,39 +839,58 @@ static NativeProcessOutcome run_redirected(uint8_t *packed, uintptr_t size, uint
     if (lean) free(environment);
     free(isolated);
     close(in); close(out); close(err);
-    if (child < 0) return (NativeProcessOutcome){0, PROCESS_FAILED};
-    struct timespec started, now, delay = {0, 5000000};
-    clock_gettime(CLOCK_MONOTONIC, &started);
-    int status;
-    for (;;) {
-        pid_t done = waitpid(child, &status, timeout_ms == UINT32_MAX ? 0 : WNOHANG);
-        if (done == child) {
-            if (WIFEXITED(status)) return (NativeProcessOutcome){WEXITSTATUS(status), PROCESS_EXITED};
-            if (WIFSIGNALED(status)) return (NativeProcessOutcome){WTERMSIG(status), PROCESS_SIGNALLED};
-            return (NativeProcessOutcome){0, PROCESS_FAILED};
-        }
-        if (done < 0 && errno != EINTR) return (NativeProcessOutcome){0, PROCESS_FAILED};
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        int64_t elapsed = (now.tv_sec - started.tv_sec) * INT64_C(1000)
-            + (now.tv_nsec - started.tv_nsec) / 1000000;
-        if (elapsed >= timeout_ms) break;
-        nanosleep(&delay, NULL);
+    if (child < 0) {
+        close_capture(capture);
+        return failed;
     }
-    kill(child, SIGKILL);
-    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
-    return (NativeProcessOutcome){0, PROCESS_TIMEOUT};
+    pthread_t readers[2];
+    int reading = 0;
+    if (capture) {
+        for (; reading < 2; ++reading) {
+            if (pthread_create(&readers[reading], NULL, drain_tail, &capture[reading]) != 0) break;
+        }
+    }
+    const int drain_ready = !capture || reading == 2;
+    if (!drain_ready) kill(child, SIGKILL);
+    result = wait_redirected(child, timeout_ms);
+    if (!drain_ready) result = failed;
+    for (int index = 0; index < reading; ++index) pthread_join(readers[index], NULL);
 #endif
+    close_capture(capture);
+    if (capture) {
+        for (int index = 0; index < 2; ++index) {
+            if (capture[index].failed) result = failed;
+            tail_order(&capture[index]);
+        }
+    }
+    return result;
 }
 
-
 int32_t zdev_proof_run(uint8_t *packed, uintptr_t size, uint32_t timeout_ms, uint32_t lean) {
-    const NativeProcessOutcome outcome = run_redirected(packed, size, timeout_ms, lean);
+    const NativeProcessOutcome outcome = run_redirected(packed, size, timeout_ms, lean, NULL);
     if (outcome.kind == PROCESS_EXITED) return (int32_t)outcome.code;
     return outcome.kind == PROCESS_TIMEOUT ? -2 : -1;
 }
 
-NativeProcessOutcome zdev_run_test_case(uint8_t *packed, uintptr_t size) {
-    return run_redirected(packed, size, UINT32_MAX, 0);
+typedef struct {
+    int64_t code;
+    int32_t kind;
+    uintptr_t stdout_size, stderr_size;
+    int32_t stdout_truncated, stderr_truncated;
+} NativeTestOutcome;
+
+NativeTestOutcome zdev_run_test_case(uint8_t *packed, uintptr_t size,
+                                    uint8_t *stdout_bytes, uint8_t *stderr_bytes, uintptr_t limit) {
+    if (!limit) return (NativeTestOutcome){.kind = PROCESS_FAILED};
+    ProcessTail tails[2] = {{.bytes = stdout_bytes, .limit = limit}, {.bytes = stderr_bytes, .limit = limit}};
+#ifdef _WIN32
+    tails[0].input = tails[1].input = INVALID_HANDLE_VALUE;
+#else
+    tails[0].input = tails[1].input = -1;
+#endif
+    const NativeProcessOutcome outcome = run_redirected(packed, size, UINT32_MAX, 0, tails);
+    return (NativeTestOutcome){outcome.code, outcome.kind, tails[0].size, tails[1].size,
+                               tails[0].truncated, tails[1].truncated};
 }
 
 

@@ -92,12 +92,7 @@ fn hash_map_call(
     };
     const tail = if arity == 3 { try state.intern(Shape.Pair(value, END)) } else { END };
     const keys = if arity >= 2 { try state.intern(Shape.Pair(key, tail)) } else { END };
-    const receiver = if op == BootstrapIntrinsic.MapGet {
-        try state.intern(Shape.Reference(false, map))
-    } else {
-        reference
-    };
-    const parameters = try state.intern(Shape.Pair(receiver, keys));
+    const parameters = try state.intern(Shape.Pair(reference, keys));
     try hash_map_signature(node, head, op, parameters, result, state);
     return Result.Ok(result);
 }
