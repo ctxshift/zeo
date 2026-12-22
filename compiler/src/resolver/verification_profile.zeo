@@ -1,0 +1,165 @@
+use core.vector as vectors;
+
+pub derive(Eq) enum VerificationProfileKind { Debug, Iteration, Shipping }
+
+impl VerificationProfileKind {
+    pub fn name(self: Self) -> Text<'static> {
+        return match self {
+            VerificationProfileKind.Debug => "debug",
+            VerificationProfileKind.Iteration => "iteration",
+            VerificationProfileKind.Shipping => "shipping",
+        };
+    }
+}
+
+pub derive(Eq) enum VerificationFloatMode { Strict, Fast }
+pub derive(Eq) enum VerificationLinker { Auto, System, Lld, Mold }
+pub derive(Eq) enum VerificationLto { Off, Thin, Auto }
+
+impl VerificationFloatMode {
+    pub fn name(self: Self) -> Text<'static> {
+        return match self { VerificationFloatMode.Strict => "strict", VerificationFloatMode.Fast => "fast" };
+    }
+}
+
+impl VerificationLinker {
+    pub fn name(self: Self) -> Text<'static> {
+        return match self {
+            VerificationLinker.Auto => "auto", VerificationLinker.System => "system",
+            VerificationLinker.Lld => "lld", VerificationLinker.Mold => "mold",
+        };
+    }
+}
+
+impl VerificationLto {
+    pub fn name(self: Self) -> Text<'static> {
+        return match self { VerificationLto.Off => "off", VerificationLto.Thin => "thin", VerificationLto.Auto => "auto" };
+    }
+}
+
+pub struct VerificationProfile {
+    pub kind: VerificationProfileKind,
+    pub debug_info: bool,
+    pub optimized: bool,
+    pub runtime_checks: bool,
+    pub incremental_link: bool,
+    pub float_mode: VerificationFloatMode,
+    pub linker: VerificationLinker,
+    pub lto: VerificationLto,
+}
+
+pub fn verification_profile(heap: &HeapAllocator, input: Text, kind: VerificationProfileKind) -> Result<VerificationProfile, Error> {
+    const shipping = kind == VerificationProfileKind.Shipping;
+    const debug = kind == VerificationProfileKind.Debug;
+    var profile = VerificationProfile { kind, debug_info: !shipping, optimized: !debug, runtime_checks: true,
+        incremental_link: false, float_mode: VerificationFloatMode.Strict, linker: VerificationLinker.Auto,
+        lto: if shipping { VerificationLto.Auto } else { VerificationLto.Off } };
+    if same(input, "") { return Result.Ok(profile); }
+    const section = match kind {
+        VerificationProfileKind.Debug => "profiles.debug",
+        VerificationProfileKind.Iteration => "profiles.iteration",
+        VerificationProfileKind.Shipping => "profiles.shipping",
+    };
+    var fields = try vectors.heap::<Field>(heap, 0).map_err(storage);
+    defer vectors.release::<Field>(move fields);
+    try parse_toml(input, &mut fields);
+    var settings = try vectors.heap::<Assignment>(heap, 0).map_err(storage);
+    defer vectors.release::<Assignment>(move settings);
+    try verification_profile_settings(input, &fields, kind.name(), section, &mut settings);
+    for index in 0..vectors.len::<Assignment>(&settings) {
+        const setting = *vectors.get::<Assignment>(&settings, index);
+        const key = at(input, setting.key);
+        const raw = at(input, setting.value);
+        for prior in 0..index {
+            if same(key, at(input, (*vectors.get::<Assignment>(&settings, prior)).key)) { return Result.Err(Error.Manifest); }
+        }
+        if same(key, "debug-info") { profile.debug_info = try verification_profile_bool(raw); }
+        else if same(key, "runtime-checks") { profile.runtime_checks = try verification_profile_bool(raw); }
+        else if same(key, "incremental-link") { profile.incremental_link = try verification_profile_bool(raw); }
+        else {
+            const value = try string_value(raw);
+            if same(key, "float-mode") {
+                profile.float_mode = if same(value, "strict") { VerificationFloatMode.Strict }
+                    else if same(value, "fast") { VerificationFloatMode.Fast }
+                    else { return Result.Err(Error.Manifest); };
+            } else if same(key, "linker") {
+                profile.linker = if same(value, "auto") { VerificationLinker.Auto }
+                    else if same(value, "system") { VerificationLinker.System }
+                    else if same(value, "lld") { VerificationLinker.Lld }
+                    else if same(value, "mold") { VerificationLinker.Mold }
+                    else { return Result.Err(Error.Manifest); };
+            } else if same(key, "lto") {
+                profile.lto = if same(value, "off") { VerificationLto.Off }
+                    else if same(value, "thin") { VerificationLto.Thin }
+                    else if same(value, "auto") { VerificationLto.Auto }
+                    else { return Result.Err(Error.Manifest); };
+            } else if same(key, "optimization") {
+                const expected = if debug { "none" } else if shipping { "maximum" } else { "speed" };
+                if !same(value, expected) { return Result.Err(Error.Manifest); }
+            } else if same(key, "cross-unit-inlining") {
+                if !same(value, if shipping { "allowed" } else { "explicit" }) { return Result.Err(Error.Manifest); }
+            } else { return Result.Err(Error.Manifest); }
+        }
+    }
+    if (debug && profile.lto != VerificationLto.Off) || (!shipping && profile.lto == VerificationLto.Auto) ||
+        (shipping && profile.incremental_link) {
+        return Result.Err(Error.Manifest);
+    }
+    return Result.Ok(profile);
+}
+
+fn verification_profile_settings(input: Text, fields: &vectors.Vec<Field>, name: Text, section: Text, settings: &mut vectors.Vec<Assignment>) -> Result<void, Error> {
+    for index in 0..vectors.len::<Field>(fields) {
+        const field = *vectors.get::<Field>(fields, index);
+        const table = at(input, field.section);
+        if same(table, section) {
+            if field.key.len != 0 { try append::<Assignment>(settings, Assignment { key: field.key, value: field.value }); }
+            else if field.value.len != 0 { return Result.Err(Error.Manifest); }
+            continue;
+        }
+        const suffix = if same(table, "profiles") { name } else if same(table, "") { section } else { continue; };
+        const key = at(input, field.key);
+        if same(table, "") && same(key, "profiles") {
+            try verification_inline_profile(input, field.value, Option.Some(name), settings);
+        } else {
+            try verification_profile_entry(input, Assignment { key: field.key, value: field.value }, suffix, settings);
+        }
+    }
+    return Result.Ok();
+}
+
+fn verification_profile_entry(input: Text, entry: Assignment, profile: Text, settings: &mut vectors.Vec<Assignment>) -> Result<void, Error> {
+    const key = at(input, entry.key);
+    const prefix = length(profile);
+    if same(key, profile) {
+        return verification_inline_profile(input, entry.value, Option.None(), settings);
+    }
+    if starts_with_text(key, profile) && length(key) > prefix && same(fragment(key, prefix, 1), ".") {
+        const child = TextId { start: entry.key.start + prefix + 1, len: entry.key.len - prefix - 1 };
+        try append::<Assignment>(settings, Assignment { key: child, value: entry.value });
+    }
+    return Result.Ok();
+}
+
+fn verification_inline_profile(input: Text, table: TextId, selected: Option<Text>, settings: &mut vectors.Vec<Assignment>) -> Result<void, Error> {
+    var cursor = Toml { input, offset: table.start };
+    try cursor.require(b'{');
+    cursor.spaces();
+    while !cursor.eat(b'}') {
+        const assignment = try cursor.assignment(0);
+        match selected {
+            Option.None => { try append::<Assignment>(settings, assignment); },
+            Option.Some(name) => { try verification_profile_entry(input, assignment, name, settings); },
+        }
+        cursor.spaces();
+        if !cursor.eat(b',') { try cursor.require(b'}'); break; }
+        cursor.spaces();
+    }
+    return Result.Ok();
+}
+
+fn verification_profile_bool(raw: Text) -> Result<bool, Error> {
+    if same(raw, "true") { return Result.Ok(true); }
+    if same(raw, "false") { return Result.Ok(false); }
+    return Result.Err(Error.Manifest);
+}

@@ -52,6 +52,7 @@ fn verify_inputs(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, pa
     const mode = if opts.action == ProofAction.Export { ProofSemanticsMode.Export } else { ProofSemanticsMode.Stage };
     try proof_semantics(heap, paths, &mut semantics, mode, proof_support(opts));
     try proof_base_inputs(heap, pool, opts, paths, &mut inputs, &mut base);
+    const profile = try proof_effective_profile(heap, opts, paths.source, try proof_view(&inputs));
     if opts.laws.size != 0 {
         try proof_read_file(heap, &mut law_data, pool.get(opts.laws), PROOF_LAW_MANIFEST_LIMIT);
         if strings.len(&law_data) == 0 { return Result.Err(ProofError.BadLawManifest); }
@@ -64,10 +65,10 @@ fn verify_inputs(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, pa
     var program = try proof_program(heap, checked_text, paths.input, !equals(paths.paired, ""));
     defer release_proof_program(move program);
 
-    return verify_checked(heap, pool, opts, paths, &program, try proof_view(&inputs), try proof_view(&base), try proof_view(&semantics), try proof_view(&law_data), details, diagnostics);
+    return verify_checked(heap, pool, opts, paths, &program, profile, try proof_view(&inputs), try proof_view(&base), try proof_view(&semantics), try proof_view(&law_data), details, diagnostics);
 }
 
-fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, inputs: Text, base: Text, semantics: Text, laws: Text, details: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder) -> Result<void, ProofError> {
+fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, profile: resolver.VerificationProfile, inputs: Text, base: Text, semantics: Text, laws: Text, details: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder) -> Result<void, ProofError> {
     var sources = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move sources);
     try proof_sources(heap, paths, program, &mut sources);
@@ -87,7 +88,7 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, p
     defer strings.release(move manifest);
     const exe_digest = proof_col(base, 0);
     try proof_write::<comptime 3>(&mut manifest, ["{\"zeo_executable_sha256\":\"", exe_digest, "\","]);
-    try proof_manifest(heap, &mut manifest, opts, paths, program, &model, &exported, &artifacts, inputs, try proof_view(&sources), semantics, base);
+    try proof_manifest(heap, &mut manifest, opts, paths, program, &model, &exported, &artifacts, profile, inputs, try proof_view(&sources), semantics, base);
     const manifest_text = try proof_view(&manifest);
     const hash = resolver.native_text_digest(manifest_text);
     const snapshot = try core.text.validate(core.mem.slice_from_array(&hash)).map_err(proof_utf8);
@@ -294,7 +295,7 @@ fn proof_source_name<'a>(program: &'a ProofProgram, entry: ProofInput<'a>) -> Te
     return if (*program).paired { native_basename(entry.path) } else { entry.logical };
 }
 
-fn proof_manifest(heap: &HeapAllocator, out: &mut strings.StringBuilder, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts, inputs: Text, sources: Text, semantics: Text, base: Text) -> Result<void, ProofError> {
+fn proof_manifest(heap: &HeapAllocator, out: &mut strings.StringBuilder, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts, profile: resolver.VerificationProfile, inputs: Text, sources: Text, semantics: Text, base: Text) -> Result<void, ProofError> {
     try proof_write::<comptime 3>(out, ["\"schema\":\"zeo-lean-export-v2\",\"state\":\"exported\",\"laws\":[", try proof_view(&(*exported).laws), "]"]);
     if opts.contracts {
         try proof_write::<comptime 3>(out, [",\"contracts\":[", try proof_view(&(*exported).contracts), "],\"contract_mode\":"]);
@@ -306,7 +307,7 @@ fn proof_manifest(heap: &HeapAllocator, out: &mut strings.StringBuilder, opts: V
     try proof_manifest_functions(heap, out, program, model);
     try proof_write::<comptime 4>(out, [",\"types\":[],\"sources\":", sources, ",", proof_dependencies(semantics)]);
     try proof_write::<comptime 1>(out, [","]);
-    try proof_configuration(out, program, paths);
+    try proof_configuration(out, program, paths, opts, profile);
     try proof_write::<comptime 1>(out, [",\"project\":"]);
     try proof_project(heap, out, paths, program, inputs);
     if opts.laws.size != 0 {

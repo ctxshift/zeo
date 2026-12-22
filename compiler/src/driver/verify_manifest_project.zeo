@@ -3,6 +3,7 @@ use core;
 use core.json;
 use core.string_builder as strings;
 use core.vector as vectors;
+use resolver;
 
 fn proof_project(
     heap: &HeapAllocator, out: &mut strings.StringBuilder, paths: VerifyLocation, program: &ProofProgram, inputs: Text,
@@ -90,12 +91,30 @@ fn proof_loose_path<'a>(scratch: &'a mut strings.StringBuilder, paths: VerifyLoc
 }
 
 const PROOF_LANGUAGE_VERSION: Text = "0.3.5";
-const PROOF_PROFILE: Text = "iteration";
+fn proof_profile_error(_: resolver.Error) -> ProofError { return ProofError.VerifyProfile; }
+
+fn proof_effective_profile(heap: &HeapAllocator, opts: VerifyOptions, source: Text, snapshot: Text) -> Result<resolver.VerificationProfile, ProofError> {
+    var manifest = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move manifest);
+    if equals(native_basename(source), "package.toml") {
+        try proof_read_file(heap, &mut manifest, source, PROOF_SOURCE_LIMIT);
+        const values = try proof_json(heap, snapshot);
+        defer json.release(move values);
+        const member = try proof_json_field(&values, proof_json_index(json.root(&values)), "manifest");
+        if member == PROOF_NONE { return Result.Err(ProofError.InputChanged); }
+        const digest = resolver.native_text_digest(try proof_view(&manifest));
+        const loaded = try core.text.validate(core.mem.slice_from_array(&digest)).map_err(proof_utf8);
+        if !equals(loaded, try proof_json_text(&values, member, false)) { return Result.Err(ProofError.InputChanged); }
+    }
+    var profile = try resolver.verification_profile(heap, try proof_view(&manifest), opts.profile).map_err(proof_profile_error);
+    if opts.checks_on { profile.runtime_checks = true; }
+    if !profile.runtime_checks { return Result.Err(ProofError.VerifyChecks); }
+    return Result.Ok(profile);
+}
 
 fn proof_configuration(
-    out: &mut strings.StringBuilder, program: &ProofProgram, paths: VerifyLocation,
+    out: &mut strings.StringBuilder, program: &ProofProgram, paths: VerifyLocation, opts: VerifyOptions, profile: resolver.VerificationProfile,
 ) -> Result<void, ProofError> {
-    const profile = "\"effective_profile\":{\"debug_info\":true,\"float_mode\":\"strict\",\"incremental_link\":false,\"linker\":\"auto\",\"lto\":\"off\",\"name\":\"";
     const limits = checker.default_limits();
     const target = checker.host_target();
     const arch = if target.architecture == checker.Architecture.Arm64 { "aarch64" } else { "x86_64" };
@@ -104,8 +123,12 @@ fn proof_configuration(
     const selection = proof_row(program, (*program).target_row);
     const raw_kind = proof_col(selection, 2);
     const kind = if !package { "executable" } else if equals(raw_kind, "law") { "static-library" } else { raw_kind };
-    try proof_write::<comptime 5>(out, [profile, PROOF_PROFILE, "\",\"optimized\":true,\"runtime_checks\":true},\"configuration\":{\"profile\":\"",
-        PROOF_PROFILE, "\",\"runtime_checks\":true,\"settings\":{\"atomic32\":true,\"inputs\":{},\"memory\":"]);
+    const name = profile.kind.name();
+    try proof_write::<comptime 17>(out, ["\"effective_profile\":{\"debug_info\":", if profile.debug_info { "true" } else { "false" },
+        ",\"float_mode\":\"", profile.float_mode.name(), "\",\"incremental_link\":", if profile.incremental_link { "true" } else { "false" },
+        ",\"linker\":\"", profile.linker.name(), "\",\"lto\":\"", profile.lto.name(), "\",\"name\":\"", name, "\",\"optimized\":",
+        if profile.optimized { "true" } else { "false" }, ",\"runtime_checks\":true},\"configuration\":{\"profile\":\"", name,
+        "\",\"runtime_checks\":true,\"settings\":{\"atomic32\":true,\"inputs\":{},\"memory\":"]);
     try proof_nat(out, core.num.assert_exact(usize, limits.memory));
     try proof_write::<comptime 1>(out, [",\"milliseconds\":"]);
     try proof_nat(out, core.num.assert_exact(usize, limits.milliseconds));
@@ -115,9 +138,8 @@ fn proof_configuration(
     try proof_nat(out, core.num.assert_exact(usize, limits.steps));
     try proof_write::<comptime 9>(out, [",\"wit_identity\":null,\"world\":null},\"target\":\"", arch, "-", os,
         "\",\"target_kind\":\"", kind, "\",\"zeo_version\":\"", PROOF_LANGUAGE_VERSION, "\"},\"target_name\":"]);
-    if package {
-        const name = proof_col(selection, 1);
-        try proof_escape(out, name, false);
+    if package && (!equals(raw_kind, "law") || opts.target.size != 0) {
+        try proof_escape(out, proof_col(selection, 1), false);
     } else {
         try proof_write::<comptime 1>(out, ["null"]);
     }

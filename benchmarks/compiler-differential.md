@@ -80,6 +80,15 @@ observations and satisfy every corpus oracle on Windows. The strict
 comparison retains four artifact differences in generated C and
 verification exports.
 
+The canonical LF replay at `adbd406d7ed7d23a61a2dc0f4f17e8b6f520b8b4` completes
+52 observations in each of the four lanes with zero oracle failures and
+identical repeats. The compiled verification exports agree on their Lean
+files and the report and manifest fields, with each producer's identity and
+raw manifest digest checked independently. The strict report still fails on
+the `probe-emit` and `valid-emit` C file inventories. The independent replay
+of these outputs passes 12 compiles and 40 executions across MSVC and
+clang-cl, including both producers' checked debug traps at `trap.zeo:2`.
+
 The development driver copies text keys and supports Boolean, word and
 integer keys through 64 bits. Stored values carry neither borrows nor
 resource obligations. Read-only signatures accept generic and resource

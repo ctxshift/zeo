@@ -428,8 +428,62 @@ def surface(args):
     test("paired-diagnostics", paired_diagnostics)
     test("cache", lambda: require(cli(args, "cache", LAW_PACKAGE, "--package-cache",
                                       args.out / "absent-cache")[0] == 0, "unused cache should be accepted"))
-    test("profile", lambda: require(cli(args, "profile", PAIRED / "input.zeo",
-                                        "--profile", "debug")[0] == 1, "unsupported profile accepted"))
+    def effective_profiles():
+        source = args.out / "profile-source"
+        module = source / "src/laws"
+        module.mkdir(parents=True)
+        (module / "sample.zeo").write_bytes(b"law checked() ensures(true);\n")
+        manifest = source / "package.toml"
+        manifest.write_text(
+            'manifest-version = 1\n[package]\nname = "profile-sample"\nversion = "0.1.0"\n'
+            'source-root = "src"\n[law-targets.sample]\nroot-module = "laws"\n'
+            '[profiles.iteration]\ndebug-info = false\nfloat-mode = "fast"\nlinker = "system"\n'
+            'lto = "thin"\nincremental-link = true\nruntime-checks = false\n', encoding="utf-8",
+        )
+        original = manifest.read_text(encoding="utf-8")
+        base, _ = original.split("[profiles.iteration]", 1)
+        head, body = base.split("[package]", 1)
+        rejected = "runtime-checks = false"
+        for tag, content in (
+            ("table", original),
+            ("inline", f"{base}[profiles]\niteration = {{ {rejected} }}\n"),
+            ("dotted", f"{base}[profiles]\niteration.{rejected}\n"),
+            ("nested-inline", f"{head}profiles = {{ iteration.{rejected} }}\n[package]{body}"),
+        ):
+            manifest.write_text(content, encoding="utf-8")
+            result = cli(args, f"profile-disabled-{tag}", manifest)
+            failed(result, f"manifest-disabled runtime checks ({tag})")
+            require(b"requires runtime checks to be enabled" in result[2]
+                    and not (args.out / f"profile-disabled-{tag}/manifest.json").exists(),
+                    f"{tag} profile allowed an export with disabled runtime checks")
+        manifest.write_text(original, encoding="utf-8")
+        code, report, _ = cli(args, "profile-forced-checks", manifest, "--runtime-checks", "on")
+        require(code == 0, "an explicit runtime checks override did not enable export")
+        inputs = report["inputs"]
+        require(inputs["effective_profile"] == {
+            "name": "iteration", "optimized": True, "runtime_checks": True, "debug_info": False,
+            "float_mode": "fast", "linker": "system", "lto": "thin", "incremental_link": True,
+        }, "manifest profile overrides were lost")
+        require(inputs["target_name"] is None and inputs["configuration"]["target_kind"] == "static-library",
+                "implicit law-only resolution did not preserve the unnamed library target")
+        code, report, _ = cli(args, "profile-debug", manifest, "--profile", "debug", "--target", "sample")
+        require(code == 0, "explicit debug profile failed")
+        inputs = report["inputs"]
+        require(inputs["target_name"] == "sample" and inputs["configuration"]["profile"] == "debug"
+                and inputs["effective_profile"] == {
+                    "name": "debug", "optimized": False, "runtime_checks": True, "debug_info": True,
+                    "float_mode": "strict", "linker": "auto", "lto": "off", "incremental_link": False,
+                }, "explicit profile or law target did not reach the receipt")
+        for tag, message, flags in (
+            ("profile-unknown", b"invalid verification profile", ("--profile", "unknown")),
+            ("profile-explicit-off", b"requires runtime checks to be enabled",
+             ("--profile", "debug", "--runtime-checks", "off")),
+        ):
+            result = cli(args, tag, manifest, *flags)
+            require(result[0] == 1 and message in result[2] and not (args.out / tag / "manifest.json").exists(),
+                    f"{tag}: invalid CLI options produced a verification manifest")
+
+    test("effective-profiles", effective_profiles)
 
     def header(label, separator):
         proofs = args.out / (label + "-proofs")

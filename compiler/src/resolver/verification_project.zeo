@@ -4,6 +4,9 @@ use core.string_builder as strings;
 use core.vector as vectors;
 use source;
 
+const JSON_ESCAPE_BYTES_PER_INPUT_BYTE: usize = 6;
+const JSON_STRING_DELIMITER_BYTES: usize = 2;
+
 struct VerificationPackage {
     id: TextId,
     manifest: TextId,
@@ -19,7 +22,7 @@ pub fn append_verification_project(program: &Program, heap: &HeapAllocator, out:
     if vectors.len::<GeneratedModule>(&(*program).graph.generated) != 0 {
         return Result.Err(Error.BuildStep);
     }
-    var storage_buffer = try core.mem.allocate_heap(heap, 6 * ENTRY_CAPACITY + 2, 0).map_err(storage);
+    var storage_buffer = try core.mem.allocate_heap(heap, JSON_ESCAPE_BYTES_PER_INPUT_BYTE * ENTRY_CAPACITY + JSON_STRING_DELIMITER_BYTES, 0).map_err(storage);
     defer core.mem.release(move storage_buffer);
     var memory = try text_pool(heap);
     defer release_text_pool(move memory);
@@ -69,10 +72,12 @@ fn verification_quote(out: &mut strings.StringBuilder, buffer: &mut Buffer, text
     return strings.append(out, try writer.finish().map_err(verification_json_error)).map_err(storage);
 }
 
-fn verification_path(out: &mut strings.StringBuilder, path: Text, system: bool) -> Result<void, Error> {
+derive(Eq) enum VerificationPath { Absolute, Relative }
+
+fn verification_path(out: &mut strings.StringBuilder, path: Text, kind: VerificationPath) -> Result<void, Error> {
     comptime if core.comptime.is_windows() {
         var start: usize = 0;
-        if system {
+        if kind == VerificationPath.Absolute {
             if core.bytes.starts_with(core.text.bytes(path), b"//") {
                 try verification_write::<comptime 1>(out, ["\\\\?\\UNC\\"]);
                 start = 2;
@@ -172,7 +177,7 @@ fn verification_packages(
         const component = common || (try verification_nonempty_array(field_value(input, &fields, "", 0, "wasi-sources")));
 
         strings.clear(&mut text);
-        try verification_path(&mut text, directory, true);
+        try verification_path(&mut text, directory, VerificationPath.Absolute);
         const system_directory = try put(memory, try strings.view(&text).map_err(text_error));
         strings.clear(&mut text);
         try verification_dependencies(heap, graph, pool, index, quote, &mut text);
@@ -327,8 +332,8 @@ fn verification_snapshot(
         try verification_quote(out, quote, get(&keys, *vectors.get::<TextId>(&names, index)));
         try verification_write::<comptime 1>(out, [",\"directory\":"]);
         strings.clear(&mut work);
-        try verification_path(&mut work, get(pool, module.physical), true);
-        if same(get(pool, module.name), "") { try verification_path(&mut work, "/", false); }
+        try verification_path(&mut work, get(pool, module.physical), VerificationPath.Absolute);
+        if same(get(pool, module.name), "") { try verification_path(&mut work, "/", VerificationPath.Relative); }
         try verification_quote(out, quote, try strings.view(&work).map_err(text_error));
         try verification_write::<comptime 1>(out, [",\"members\":["]);
         var first = true;
@@ -342,12 +347,56 @@ fn verification_snapshot(
                 Option.None => return Result.Err(Error.Read),
             };
             strings.clear(&mut work);
-            try verification_path(&mut work, path, true);
+            try verification_path(&mut work, path, VerificationPath.Absolute);
             try verification_quote(out, quote, try strings.view(&work).map_err(text_error));
         }
         try verification_write::<comptime 1>(out, ["],\"enumerate\":true,\"include_sidecars\":false}"]);
     }
-    return verification_write::<comptime 1>(out, ["],\"missing_modules\":[]}"]);
+    try verification_write::<comptime 1>(out, ["],\"missing_modules\":["]);
+    vectors.clear::<usize>(&mut order);
+    const missing = &(*program).modules.missing_modules;
+    for index in 0..vectors.len::<MissingModule>(missing) {
+        const probe = *vectors.get::<MissingModule>(missing, index);
+        var position = vectors.len::<usize>(&order);
+        try append::<usize>(&mut order, index);
+        while position != 0 {
+            const prior = *vectors.get::<usize>(&order, position - 1);
+            const previous = *vectors.get::<MissingModule>(missing, prior);
+            const by_path = verification_path_order(get(pool, probe.directory), get(pool, previous.directory));
+            if by_path > 0 || (by_path == 0 && (probe.include_sidecars || !previous.include_sidecars)) { break; }
+            *vectors.get_mut::<usize>(&mut order, position) = prior;
+            position -= 1;
+        }
+        *vectors.get_mut::<usize>(&mut order, position) = index;
+    }
+    for position in 0..vectors.len::<usize>(&order) {
+        const probe = *vectors.get::<MissingModule>(missing, *vectors.get::<usize>(&order, position));
+        if position != 0 { try verification_write::<comptime 1>(out, [","]); }
+        try verification_write::<comptime 1>(out, ["{\"directory\":"]);
+        strings.clear(&mut work);
+        try verification_path(&mut work, get(pool, probe.directory), VerificationPath.Absolute);
+        try verification_quote(out, quote, try strings.view(&work).map_err(text_error));
+        try verification_write::<comptime 3>(out, [",\"include_sidecars\":", if probe.include_sidecars { "true" } else { "false" }, "}"]);
+    }
+    return verification_write::<comptime 1>(out, ["]}"]);
+}
+
+fn verification_path_order(left: Text, right: Text) -> i32 {
+    var left_start: usize = 0;
+    var right_start: usize = 0;
+    while left_start < length(left) && right_start < length(right) {
+        const a = fragment(left, left_start, length(left) - left_start);
+        const b = fragment(right, right_start, length(right) - right_start);
+        const end_a = separator(a, b'/');
+        const end_b = separator(b, b'/');
+        const compared = core.text.compare(fragment(a, 0, end_a), fragment(b, 0, end_b));
+        if compared != 0 { return compared; }
+        left_start += end_a;
+        right_start += end_b;
+        if left_start < length(left) { left_start += 1; }
+        if right_start < length(right) { right_start += 1; }
+    }
+    return if left_start < length(left) { 1 } else if right_start < length(right) { -1 } else { 0 };
 }
 
 fn verification_source(
@@ -367,7 +416,7 @@ fn verification_source(
         ",\"wit_generated\":false,\"c_backends\":{\"host\":", if package.host_c { "true" } else { "false" },
         ",\"component\":", if package.component_c { "true" } else { "false" }, "},\"validation_path\":"]);
     strings.clear(work);
-    try verification_path(work, path, true);
+    try verification_path(work, path, VerificationPath.Absolute);
     try verification_quote(out, quote, try strings.view(&*work).map_err(text_error));
     try verification_write::<comptime 1>(out, [",\"line_mapping_path\":"]);
     if package.editable {
@@ -376,16 +425,16 @@ fn verification_source(
         strings.clear(work);
         if below_directory(path, workspace) {
             try verification_write::<comptime 1>(work, ["workspace"]);
-            try verification_path(work, fragment(path, length(workspace), length(path) - length(workspace)), false);
+            try verification_path(work, fragment(path, length(workspace), length(path) - length(workspace)), VerificationPath.Relative);
         } else {
             const directory = get(pool, origin.directory);
             if !below_directory(path, directory) { return Result.Err(Error.Read); }
             const id = get(pool, origin.id);
             const parts = separator(id, b':');
             if parts == length(id) { return Result.Err(Error.Manifest); }
-            try verification_path(work, "packages/", false);
+            try verification_path(work, "packages/", VerificationPath.Relative);
             try verification_write::<comptime 1>(work, [fragment(id, parts + 1, length(id) - parts - 1)]);
-            try verification_path(work, fragment(path, length(directory), length(path) - length(directory)), false);
+            try verification_path(work, fragment(path, length(directory), length(path) - length(directory)), VerificationPath.Relative);
         }
         try verification_quote(out, quote, try strings.view(&*work).map_err(text_error));
     } else {

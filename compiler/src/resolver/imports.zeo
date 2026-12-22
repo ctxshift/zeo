@@ -307,6 +307,7 @@ fn follow_import(
         return Result.Ok(Destination.Module(owner));
     }
     if try builtin_module(graph, heap, &*pool, path, scratch) {
+        try record_missing_module(state, pool, try strings.view(&*scratch).map_err(text_error), true);
         return Result.Ok(Destination.Builtin(path.module));
     }
     const module = try load_module(
@@ -349,7 +350,7 @@ fn namespace_imports(
         if dot == length(path) || library_intrinsic(graph, &*pool, package, fragment(path, dot + 1, length(path) - dot - 1)) {
             continue;
         }
-        const selected = try longest_module(graph, heap, selection, &*pool, reference.path, dot + 1, package, &(*state).overlays, scratch);
+        const selected = try longest_module(graph, heap, selection, pool, reference.path, dot + 1, package, state, scratch);
         match selected {
             Option.None => {
             },
@@ -449,38 +450,49 @@ fn longest_module(
     graph: &Packages,
     heap: &HeapAllocator,
     selection: Selection,
-    pool: &TextPool,
+    pool: &mut TextPool,
     path: TextId,
     start: usize,
     package: usize,
-    overlays: &Overlays,
+    state: &mut Modules,
     scratch: &mut strings.StringBuilder,
 ) -> Result<Option<TextId>, Error> {
-    const text = get(pool, path);
-    const bytes = core.text.bytes(text);
     var end = path.len;
     while end > start {
         end = end - 1;
-        if bytes[end] != b'.' {
+        if core.text.bytes(get(&*pool, path))[end] != b'.' {
             continue;
         }
         const name = TextId { start: path.start + start, len: end - start };
-        if generated_present(graph, pool, package, get(pool, name)) {
+        if generated_present(graph, &*pool, package, get(&*pool, name)) {
             return Result.Ok(Option.Some(name));
         }
-        const directory = try module_directory(graph, pool, package, get(pool, name), scratch);
+        const directory = try module_directory(graph, &*pool, package, get(&*pool, name), scratch);
         const request = ModuleRequest { package, name, law: false, depth: 0 };
-        const mode = discovery(graph, pool, selection, request, "");
+        const mode = discovery(graph, &*pool, selection, request, "");
         const sources = if mode == Discovery.Unit || mode == Discovery.Integration {
             mode
         } else {
             Discovery.None
         };
-        if overlay_module_present(overlays, directory, sources) || try module_present(heap, directory, sources) {
+        if overlay_module_present(&(*state).overlays, directory, sources) || try module_present(heap, directory, sources) {
             return Result.Ok(Option.Some(name));
         }
+        try record_missing_module(state, pool, directory, sources != Discovery.None);
     }
     return Result.Ok(Option.None());
+}
+
+fn record_missing_module(state: &mut Modules, pool: &mut TextPool, directory: Text, include_sidecars: bool) -> Result<void, Error> {
+    const modules = &mut (*state).missing_modules;
+    for index in 0..vectors.len::<MissingModule>(&*modules) {
+        const probe = *vectors.get::<MissingModule>(&*modules, index);
+        if probe.include_sidecars == include_sidecars && same(get(&*pool, probe.directory), directory) {
+            return Result.Ok();
+        }
+    }
+    const stored = try put(pool, directory);
+    return append::<MissingModule>(modules, MissingModule { directory: stored, include_sidecars });
 }
 
 fn has_import(state: &Modules, pool: &TextPool, file: usize, alias: TextId) -> bool {

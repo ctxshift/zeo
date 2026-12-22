@@ -883,6 +883,19 @@ def surface_fixture(out, checkout, driver, seed, env):
     for name in ("package.toml", "package.lock"):
         shutil.copyfile(checkout / "tests/fixtures/compiler-prerequisites" / name, locked / name)
     (module / "main.zeo").write_bytes(b"law proof() ensures(true);\nfn main() -> i32 { return 0; }\n")
+    missing_builtin = locked / "src/driver/main.zeo"
+    namespace = proof_workspace / "namespace"
+    namespace.mkdir()
+    namespace_manifest = namespace / "package.toml"
+    write_emission_manifest(namespace_manifest)
+    namespace_manifest.write_text(namespace_manifest.read_text(encoding="utf-8").replace(
+        'source-root = "src"', 'source-root = "src"\nnamespace = "own"'), encoding="utf-8")
+    (namespace / "src/app").mkdir(parents=True)
+    (namespace / "src/lib.zeo").write_bytes(
+        b"pub enum Value { Yes }\npub fn yes() -> bool { return true; }\n")
+    (namespace / "src/app/main.zeo").write_bytes(
+        b"use own;\nfn enum_value() -> own.Value { return own.Value.Yes; }\n"
+        b"law proof() ensures(own.yes());\nfn main() -> i32 { return 0; }\n")
     for name, source, candidate, options in (
         ("laws", "package.toml", proof_workspace / "laws-first/proof", ()),
         ("contracts", "package.toml", proof_workspace / "contracts-first/proof", ("--contracts", "--total")),
@@ -891,7 +904,12 @@ def surface_fixture(out, checkout, driver, seed, env):
         ("loose-import", imported.name, proof_workspace / "loose-import-candidate", ()),
         ("locked-project", locked / "package.toml", proof_workspace / "locked-project-candidate",
          ("--locked", "--package-cache", checkout / "compiler/.zeo-packages")),
+        ("root-namespace", namespace / "package.toml", proof_workspace / "root-namespace-candidate", ()),
+        ("missing-builtin", locked / "package.toml", proof_workspace / "missing-builtin-candidate",
+         ("--locked", "--package-cache", checkout / "compiler/.zeo-packages")),
     ):
+        if name == "missing-builtin":
+            missing_builtin.write_bytes(b"use core.mem;\nlaw proof() ensures(true);\nfn main() -> i32 { return 0; }\n")
         if not candidate.exists():
             invoke(out, f"proof-{name}-candidate", [driver, "verify", "export", source, *options, "-o", candidate],
                    cwd=proof_workspace, env=env)

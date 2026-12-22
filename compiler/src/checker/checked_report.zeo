@@ -222,10 +222,8 @@ fn write_proof_inputs(input: CheckInput, heap: &HeapAllocator, buffer: &mut stri
         try add(buffer, "\t");
         try add(buffer, file.package_id);
         try add(buffer, ":");
-        if core.mem.len(core.text.bytes(file.module_name)) != 0 {
-            try add(buffer, file.module_name);
-            try add(buffer, "/");
-        }
+        try add(buffer, file.module_name);
+        try add(buffer, "/");
         try add(buffer, file.name);
         try add(buffer, "\n");
     }

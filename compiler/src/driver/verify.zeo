@@ -29,6 +29,8 @@ struct VerifyOptions {
     target: ProofText,
     packages: ProofText,
     lean: ProofText,
+    profile: resolver.VerificationProfileKind,
+    checks_on: bool,
     contracts: bool,
     total: bool,
     locked: bool,
@@ -64,7 +66,7 @@ fn verify_options(heap: &HeapAllocator, args: Arguments) -> Result<void, ProofEr
         var help = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
         defer core.mem.release(move help);
         if equals(try args.read(2, &mut help).map_err(proof_argument), "--help") {
-            _ = console.println("zeo verify export|check|suggest INPUT -o OUT\n  --laws FILE | --contracts [--total]\n  --proofs DIR (check only) --lean FILE (check or suggest)\n  --target NAME --locked --package-cache DIR --runtime-checks on");
+            _ = console.println("zeo verify export|check|suggest INPUT -o OUT\n  --laws FILE | --contracts [--total]\n  --proofs DIR (check only) --lean FILE (check or suggest)\n  --target NAME --profile NAME --locked --package-cache DIR --runtime-checks on");
             return Result.Ok();
         }
     }
@@ -87,7 +89,7 @@ fn parse_verify_options(heap: &HeapAllocator, args: Arguments, pool: &mut ProofP
     const input = try pool.put(try args.read(3, &mut value).map_err(proof_argument));
     var options = VerifyOptions {
         action, json_diagnostics: proof_json_diagnostics(args.format), input, output: empty, laws: empty, proofs: empty, target: empty, packages: empty,
-        lean: empty, contracts: false, total: false, locked: false,
+        lean: empty, profile: resolver.VerificationProfileKind.Iteration, checks_on: false, contracts: false, total: false, locked: false,
     };
     var index: usize = 4;
     while index < args.count {
@@ -102,6 +104,14 @@ fn parse_verify_options(heap: &HeapAllocator, args: Arguments, pool: &mut ProofP
         index += 1;
         if equals(flag, "--runtime-checks") {
             if !equals(raw, "on") { return Result.Err(ProofError.VerifyChecks); }
+            options.checks_on = true;
+            continue;
+        }
+        if equals(flag, "--profile") {
+            options.profile = if equals(raw, "debug") { resolver.VerificationProfileKind.Debug }
+                else if equals(raw, "iteration") { resolver.VerificationProfileKind.Iteration }
+                else if equals(raw, "shipping") { resolver.VerificationProfileKind.Shipping }
+                else { return Result.Err(ProofError.VerifyProfile); };
             continue;
         }
         const stored = try pool.put(raw);

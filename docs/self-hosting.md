@@ -1382,8 +1382,10 @@ under the documented semantics and trust assumptions.
 
 The compiled verifier records typed function signatures, source spans, resolved
 project and source snapshot digests, and the exact proof artifacts in the
-export manifest. The pinned differential compares that manifest and the
-export report and independently verifies each producer and raw manifest
+export manifest. The receipt includes the effective `debug`, `iteration` or
+`shipping` profile and its manifest overrides. Verification requires runtime
+checks. Use `--runtime-checks on` when the profile disables them. The pinned
+differential compares that manifest and the export report and independently verifies each producer and raw manifest
 digest. Package lockfiles and the Lean semantic modules are revalidated
 before publication. Both self-hosted verification paths use the same output
 lock as the Rust verifier. The Python adapter also locks an existing legacy

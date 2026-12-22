@@ -23,6 +23,11 @@ struct Source {
     identity: Option<FileIdentity>,
 }
 
+struct MissingModule {
+    directory: TextId,
+    include_sidecars: bool,
+}
+
 resource struct Modules<'a> {
     overlays: Overlays<'a>,
     diagnostics: Option<diagnostic.Format>,
@@ -35,6 +40,7 @@ resource struct Modules<'a> {
     imports: vectors.Vec<Import>,
     references: vectors.Vec<Reference>,
     bindings: vectors.Vec<Binding>,
+    missing_modules: vectors.Vec<MissingModule>,
 }
 
 fn modules<'a>(heap: &'a HeapAllocator, diagnostics: Option<diagnostic.Format>, source_overlays: Option<&Overlays>) -> Result<Modules<'a>, Error> {
@@ -57,6 +63,8 @@ fn modules<'a>(heap: &'a HeapAllocator, diagnostics: Option<diagnostic.Format>, 
     var references = try vectors.heap::<Reference>(heap, 0).map_err(storage);
     errdefer vectors.release::<Reference>(move references);
     const bindings = try vectors.heap::<Binding>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Binding>(move bindings);
+    const missing_modules = try vectors.heap::<MissingModule>(heap, 0).map_err(storage);
     return Result.Ok(Modules {
         diagnostics,
         overlays: move overlays,
@@ -69,6 +77,7 @@ fn modules<'a>(heap: &'a HeapAllocator, diagnostics: Option<diagnostic.Format>, 
         imports: move imports,
         references: move references,
         bindings: move bindings,
+        missing_modules: move missing_modules,
     });
 }
 
@@ -83,6 +92,7 @@ fn release_modules(state: Modules) -> void {
     vectors.release::<Import>(move state.imports);
     vectors.release::<Reference>(move state.references);
     vectors.release::<Binding>(move state.bindings);
+    vectors.release::<MissingModule>(move state.missing_modules);
 }
 
 struct Selection<'a> {
