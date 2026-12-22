@@ -5,7 +5,7 @@ description: >-
   cache/output publication protocol using TLA+ / TLC. Use whenever changing
   native object caching, dependency closure revalidation, incremental slot PDB
   handling, or atomic output publication in src/workspace/cache/native/,
-  crates/zeo-build/src/artifact.rs, or incremental-slot wiring in
+  tools/zeo-build/src/artifact.rs, or incremental-slot wiring in
   src/workspace/toolchain.rs.
 ---
 
@@ -20,7 +20,7 @@ This skill checks ordering and crash-interleaving properties of Zeo's native bui
 Run this check whenever a change touches any file in the coverage table below. First check whether covered files changed after the sync commit:
 
 ```sh
-git diff c21ac3d -- src/workspace/cache/native/ crates/zeo-build/src/artifact.rs src/workspace/toolchain.rs
+git diff c21ac3d -- src/workspace/cache/native/ tools/zeo-build/src/artifact.rs src/workspace/toolchain.rs
 ```
 
 | Repo file | Covered functions / logic | Model representation |
@@ -29,7 +29,7 @@ git diff c21ac3d -- src/workspace/cache/native/ crates/zeo-build/src/artifact.rs
 | `src/workspace/cache/native/link.rs` | `link_artifacts` (incremental slot staging, `/PDBALTPATH` target `links/slot-<slot_key>.pdb`, `standalone_pdb`) | `LinkSlot` |
 | `src/workspace/toolchain.rs` | `uses_incremental_slot`, `/PDBALTPATH` link argument wiring | `LinkSlot` + `PublishSlotPdbOk` |
 | `src/workspace/cache/native/publish.rs` | `publish_artifacts` (`BeforeFinalValidation` unified snapshot check across captured + reused closures, `install_cached`, `StandalonePdb` preparation), `install_cached`, `publish_image` (output-first publication, PDB/sidecar publish, `rollback_published` on failure) | `FinalValidatePass`, `FinalValidateFail`, `InstallObjRename`, `CrashBeforeSidecar`, `WriteSidecar`, `PublishOutputOk`, `PublishOutputFail`, `PublishSlotPdbOk`, `PublishSlotPdbFailRollback` |
-| `crates/zeo-build/src/artifact.rs` | `publish_with_permissions` (write temp file, `sync_all` for outputs, rename onto destination) | `WriteSidecar`, `PublishOutputOk`, `PublishOutputFail`, `PublishSlotPdbOk`, `PublishSlotPdbFailRollback` |
+| `tools/zeo-build/src/artifact.rs` | `publish_with_permissions` (write temp file, `sync_all` for outputs, rename onto destination) | `WriteSidecar`, `PublishOutputOk`, `PublishOutputFail`, `PublishSlotPdbOk`, `PublishSlotPdbFailRollback` |
 
 ## Properties checked
 

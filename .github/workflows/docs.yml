@@ -6,14 +6,10 @@ on:
     paths:
       - 'site/**'
       - 'src/**'
-      - 'crates/**'
+      - 'tools/zeo-build/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
-      - 'scripts/build-playground.py'
-      - 'scripts/test-playground.mjs'
-      - 'scripts/site-worker.mjs'
-      - 'scripts/test-site-worker.mjs'
       - 'docs/**'
       - 'examples/**/*.zeo'
       - 'scripts/build-site-reference.py'
@@ -49,12 +45,6 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/docs-python"
           "$RUNNER_TEMP/docs-python/bin/pip" install 'Markdown==3.8.2'
           "$RUNNER_TEMP/docs-python/bin/python" scripts/build-site-reference.py
-      - name: Build and test the playground compiler
-        run: |
-          rustup target add wasm32-unknown-unknown
-          python3 scripts/build-playground.py
-          node --test scripts/test-playground.mjs
-          node --test scripts/test-site-worker.mjs
       - name: Prepare Wrangler
         run: npm install --prefix "$RUNNER_TEMP/docs-deploy" --no-audit --no-fund wrangler@4.107.0
       - name: Deploy static assets and bind zeolang.com
@@ -65,9 +55,9 @@ jobs:
           : "${CLOUDFLARE_ACCOUNT_ID:?Set the repository variable CLOUDFLARE_ACCOUNT_ID}"
           : "${CLOUDFLARE_API_TOKEN:?Set the repository secret CLOUDFLARE_API_TOKEN}"
           "$RUNNER_TEMP/docs-deploy/node_modules/.bin/wrangler" deploy --config wrangler.jsonc
-      - name: Verify public docs and playground compiler
+      - name: Verify public docs
         run: |
-          for path in index.html reference/async.html playground.html playground-assets/compiler_bg.wasm; do
+          for path in index.html reference/async.html; do
             url="https://zeolang.com/${path#index.html}?revision=$GITHUB_SHA"
             for attempt in {1..12}; do
               if curl --fail --silent --show-error --location --max-time 15 "$url" -o "$RUNNER_TEMP/live-page" &&
@@ -75,15 +65,4 @@ jobs:
               if [[ "$attempt" == 12 ]]; then echo "Live page differs: $url"; exit 1; fi
               sleep 5
             done
-          done
-          for attempt in {1..12}; do
-            if curl --fail --silent --show-error --dump-header "$RUNNER_TEMP/pg-headers" -o /dev/null "https://zeolang.com/playground?revision=$GITHUB_SHA" &&
-               tr -d '\r' < "$RUNNER_TEMP/pg-headers" | grep -qiE '^cross-origin-opener-policy:[[:space:]]*same-origin$' &&
-               tr -d '\r' < "$RUNNER_TEMP/pg-headers" | grep -qiE '^cross-origin-embedder-policy:[[:space:]]*require-corp$'; then break; fi
-            if [[ "$attempt" == 12 ]]; then
-              echo "Missing COOP/COEP headers on https://zeolang.com/playground"
-              cat "$RUNNER_TEMP/pg-headers" || true
-              exit 1
-            fi
-            sleep 5
           done

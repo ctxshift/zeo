@@ -24,7 +24,7 @@ Previously, incremental native host builds had two avoidable bottlenecks at pack
    - Compile misses through `Toolchain::compile_native_many` with `allow_empty = true` (permitting standalone headerless `.c` files) so MSVC `/sourceDependencies` and GCC/Clang depfiles produce validated `DependencyClosure` records (`files`, local `absent` shadow probes, and `-E`/`/P` preprocessor witnesses when dynamic). Validate closures in batch before reuse and before publishing cached records (`native-objects/{key}.{obj,o}` and `{key}.json`), and report `native_source_objects_compiled` / `native_source_objects_reused` metrics.
 
 2. **Streaming direct link-input validation in `zeo_build::link_input`**:
-   - Add `zeo_build::link_input::{ValidatedLinkInput, validate_and_hash}` in `crates/zeo-build` to inspect object/archive magic bytes and compute the content SHA-256 hash using a 64 KiB streaming buffer while opening the input in read-shared mode (`FILE_SHARE_READ` on Windows, falling back if a caller holds an incompatible share lock).
+   - Add `zeo_build::link_input::{ValidatedLinkInput, validate_and_hash}` in `tools/zeo-build` to inspect object/archive magic bytes and compute the content SHA-256 hash using a 64 KiB streaming buffer while opening the input in read-shared mode (`FILE_SHARE_READ` on Windows, falling back if a caller holds an incompatible share lock).
    - Pass original user/package paths directly to the native linker while holding any acquired read locks across linking; gate pre-publication re-verification on `newly_linked` images and skip re-hashing inputs outside the compiler cache root when a read-shared lock prevented concurrent modification.
 
 ## Consequences

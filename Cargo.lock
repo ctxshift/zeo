@@ -1271,14 +1271,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeo-playground"
-version = "0.1.0"
-dependencies = [
- "wasm-bindgen",
- "zeo",
-]
-
-[[package]]
 name = "zerofrom"
 version = "0.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"

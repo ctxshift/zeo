@@ -1,26 +1,15 @@
 {
   "name": "zeo-docs",
-  "main": "scripts/site-worker.mjs",
   "compatibility_date": "2026-12-06",
   "workers_dev": false,
   "routes": [
-    { "pattern": "zeolang.com", "custom_domain": true }
+    {
+      "pattern": "zeolang.com",
+      "custom_domain": true
+    }
   ],
   "assets": {
     "directory": "./site",
-    "binding": "ASSETS",
-    "not_found_handling": "none",
-    "run_worker_first": [
-      "/playground",
-      "/playground.html",
-      "/playground/vm",
-      "/playground/vm/*"
-    ]
-  },
-  "r2_buckets": [
-    {
-      "binding": "PLAYGROUND_VM",
-      "bucket_name": "zeo-playground-vm"
-    }
-  ]
+    "not_found_handling": "none"
+  }
 }

@@ -121,16 +121,6 @@ impl Literals {
     }
 }
 
-pub(crate) fn emit_playground(program: &Program) -> Result<Vec<u8>, String> {
-    const MEMORY_LIMIT_PAGES: u64 = 512; // 32 MiB
-    encode(
-        LoweredProgram::lower(program, Arch::Wasm32, true, OutputKind::Module)?,
-        false,
-        None,
-        Some(MEMORY_LIMIT_PAGES),
-    )
-}
-
 #[cfg(feature = "host")]
 pub(crate) struct LinkedObject {
     pub bytes: Vec<u8>,
@@ -179,13 +169,13 @@ impl<'a> LoweredProgram<'a> {
 
     #[cfg(feature = "host")]
     pub(crate) fn emit_module(self) -> Result<Vec<u8>, String> {
-        encode(self, false, None, None)
+        encode(self, false, None)
     }
 
     #[cfg(feature = "host")]
     pub(crate) fn emit_object(self, table64: bool) -> Result<LinkedObject, String> {
         let mut options = zeo_build::LinkOptions::default();
-        let bytes = encode(self, table64, Some(&mut options), None)?;
+        let bytes = encode(self, table64, Some(&mut options))?;
         Ok(LinkedObject { bytes, options })
     }
 
@@ -275,7 +265,6 @@ fn encode(
     lowered: LoweredProgram<'_>,
     table64: bool,
     mut options: Option<&mut zeo_build::LinkOptions>,
-    maximum_memory_pages: Option<u64>,
 ) -> Result<Vec<u8>, String> {
     let LoweredProgram {
         program,
@@ -344,9 +333,6 @@ fn encode(
             },
         );
         if f.boundary == Some(Boundary::Import) {
-            if maximum_memory_pages.is_some() {
-                return Err("playground programs cannot import host functions".into());
-            }
             imports.import("env", &f.symbol, EntityType::Function(sig));
             if let Some(options) = &mut options {
                 options.host_imports.push(f.symbol.clone());
@@ -628,17 +614,11 @@ fn encode(
 
     let memory = MemoryType {
         minimum: u64::from(memory_end).div_ceil(65536),
-        maximum: maximum_memory_pages,
+        maximum: None,
         memory64: arch == Arch::Wasm64,
         shared: false,
         page_size_log2: None,
     };
-    if memory
-        .maximum
-        .is_some_and(|maximum| memory.minimum > maximum)
-    {
-        return Err("program exceeds the playground linear memory limit".into());
-    }
     let initialized = [
         (
             ".rodata.zeo_literals",

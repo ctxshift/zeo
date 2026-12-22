@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/zeo-build", "crates/zeo-playground"]
-default-members = [".", "crates/zeo-build"]
+members = ["tools/zeo-build"]
+default-members = [".", "tools/zeo-build"]
 resolver = "3"
 
 [package]
@@ -37,7 +37,7 @@ host = [
 ]
 
 [dependencies]
-zeo-build = { path = "crates/zeo-build", default-features = false }
+zeo-build = { path = "tools/zeo-build", default-features = false }
 crossbeam-channel = { version = "=0.5.15", optional = true }
 lsp-server = { version = "=0.10.0", optional = true }
 num-bigint = "0.5.1"
@@ -59,13 +59,6 @@ shlex = { version = "2.0.1", optional = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 web-time = "=1.1.0"
-
-[profile.playground]
-inherits = "release"
-opt-level = "s"
-lto = "fat"
-codegen-units = 1
-strip = "debuginfo"
 
 [profile.dev.package."*"]
 opt-level = 2

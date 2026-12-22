@@ -12,11 +12,11 @@ Previously, native object reuse was gated exclusively to Windows `cl.exe`, and `
 
 - Linux, macOS, and Windows Clang/GCC builds compiled every generated C unit serially in a single loop and recompiled every unit on every build, even when only one private `.zeo` function changed.
 - `[cpp].sources` and `cpp import` adapter compilations compiled dirty C++ translation units serially in the CLI driver.
-- Toolchain discovery, search-root inspection, depfile resolution, and bounded worker execution lived ad hoc inside compiler internals rather than in `crates/zeo-build`.
+- Toolchain discovery, search-root inspection, depfile resolution, and bounded worker execution lived ad hoc inside compiler internals rather than in `tools/zeo-build`.
 
 ## Decision
 
-1. **Reusable primitives in `crates/zeo-build`**:
+1. **Reusable primitives in `tools/zeo-build`**:
    - Add `zeo_build::parallel::{worker_count, try_map}` to execute bounded worker pools (capped at 8 workers, deterministic result ordering, lowest-index fail-fast errors, and panic propagation) across independent native compilation and probing steps.
    - Add `zeo_build::native::{DriverKind, DriverProbe, detect_driver_kind, parse_include_search_dirs, probe_depfile_driver, resolve_depfile_paths}` to identify supported compilers (`clang`, `clang-cl`, `gcc`) from `--version` output, locate auxiliary tools (`cc1`, `as` for GCC), extract ordered `#include <...>` search roots via `-E -Wp,-v` / `/clang:-Wp,-v`, and normalize Make depfiles emitted with `-MT zeo -MF`. Unknown compiler wrappers conservatively fail driver detection (`Ok(None)`) and run with native reuse disabled.
 

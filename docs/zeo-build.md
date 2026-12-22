@@ -4,7 +4,7 @@ Extract the reusable parts of Zeo's C and WebAssembly build pipelines into
 `zeo-build`. Zeo would depend on this package for its default C backend and
 its direct Wasm backend. Another language could depend on `zeo-build` alone,
 bring its own frontend and runtime, and use the same build tasks and tools.
-The first implementation is the local Rust crate [zeo-build](../crates/zeo-build).
+The first implementation is the local Rust crate [zeo-build](../tools/zeo-build).
 Zeo's mixed direct-Wasm backend delegates C/C++ compilation, incremental object
 reuse and module linking to it, while native host builds also consume
 `zeo_build::parallel` (bounded worker pools), `zeo_build::native`
@@ -27,7 +27,7 @@ uses this fingerprint to detect changes in include resolution and separately
 hashes the contents of the headers Clang selected. Use a fresh cache if
 external include search paths change.
 
-The [independent frontend](../crates/zeo-build/tests/independent_frontend.rs)
+The [independent frontend](../tools/zeo-build/tests/independent_frontend.rs)
 compiles a single checksum expression and emits a data relocation for its byte
 literal. It links a C++ checksum through the C ABI and executes the result.
 To run the integration test, set `WASM_CLANG` to the absolute SDK Clang path
