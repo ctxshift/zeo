@@ -1,0 +1,653 @@
+use checker;
+use core;
+use core.buffer as buffers;
+use core.json;
+use core.string_builder as strings;
+use core.vector as vectors;
+use lexer;
+use resolver;
+use std.console;
+use std.process;
+
+const VERSION: Text = "0.3.5";
+const CAPABILITIES: Text = "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"documentSymbolProvider\":true,\"definitionProvider\":true,\"documentFormattingProvider\":true,\"semanticTokensProvider\":{\"full\":true,\"legend\":{\"tokenTypes\":[\"keyword\",\"string\",\"number\",\"variable\"],\"tokenModifiers\":[]}}},\"serverInfo\":{\"name\":\"zeo-lsp\",\"version\":\"0.3.5\"}}";
+
+derive(Eq) enum Method { Symbols, Definition, Format, Tokens }
+derive(Eq) enum Status { Ready, Stale, Cancelled }
+derive(Eq) enum Phase { Starting, Running, ShuttingDown, Shutdown }
+derive(Eq) enum Input { Available, Waiting, Closed }
+
+struct Job {
+    id: lexer.Span,
+    doc: usize,
+    method: Method,
+    offset: usize,
+    status: Status,
+}
+
+resource struct Server {
+    phase: Phase,
+    documents: vectors.Vec<Document>,
+    documents_text: strings.StringBuilder,
+    jobs: vectors.Vec<Job>,
+    ids: strings.StringBuilder,
+    next_job: usize,
+    settings: strings.StringBuilder,
+    target: lexer.Span,
+    cache: lexer.Span,
+    manifest_relative_cache: bool,
+    manifest: lexer.Span,
+    shutdown_id: lexer.Span,
+    check_target: checker.Target,
+    mode: resolver.Mode,
+}
+
+fn server(heap: &HeapAllocator) -> Result<Server, Failure> {
+    const documents = try vectors.heap::<Document>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Document>(move documents);
+    const documents_text = try strings.heap(heap, 0).map_err(storage);
+    errdefer strings.release(move documents_text);
+    const jobs = try vectors.heap::<Job>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Job>(move jobs);
+    const ids = try strings.heap(heap, 0).map_err(storage);
+    errdefer strings.release(move ids);
+    const settings = try strings.heap(heap, 0).map_err(storage);
+    const empty = lexer.Span { start: 0, end: 0 };
+    return Result.Ok(Server {
+        phase: Phase.Starting, documents: move documents, documents_text: move documents_text,
+        jobs: move jobs, ids: move ids, next_job: 0,
+        settings: move settings, target: empty, cache: empty, manifest_relative_cache: false, manifest: empty, shutdown_id: empty,
+        check_target: checker.host_target(), mode: resolver.Mode.Build,
+    });
+}
+
+fn release_server(state: Server) -> void {
+    vectors.release::<Document>(move state.documents);
+    strings.release(move state.documents_text);
+    vectors.release::<Job>(move state.jobs);
+    strings.release(move state.ids);
+    strings.release(move state.settings);
+}
+
+pub fn run(heap: &HeapAllocator, count: usize, first: usize) -> i32 {
+    match serve(heap, count, first) {
+        Result.Ok(status) => return status,
+        Result.Err(_) => {
+            _ = console.eprintln("zeo-lsp: invalid arguments or server I/O failure");
+            return 1;
+        },
+    }
+}
+
+pub fn build_info() -> i32 {
+    return match console.println("manifest parser: compiled Zeo") {
+        Result.Ok => 0,
+        Result.Err(_) => 1,
+    };
+}
+
+fn serve(heap: &HeapAllocator, count: usize, first: usize) -> Result<i32, Failure> {
+    var state = try server(heap);
+    defer release_server(move state);
+    var arg_data = try core.mem.allocate_heap(heap, 4096, 0).map_err(storage);
+    defer core.mem.release(move arg_data);
+    var value_data = try core.mem.allocate_heap(heap, 4096, 0).map_err(storage);
+    defer core.mem.release(move value_data);
+    var arg = first;
+    while arg < count {
+        const flag = try argument(arg, &mut arg_data);
+        if equal(flag, "--version") && count == first + 1 {
+            _ = console.print("zeo-lsp ");
+            _ = console.println(VERSION);
+            return Result.Ok(0);
+        }
+        if equal(flag, "--build-info") && count == first + 1 {
+            return Result.Ok(build_info());
+        }
+        const value = try argument(arg + 1, &mut value_data);
+        if equal(flag, "--mode") {
+            state.mode = if equal(value, "law") { resolver.Mode.Law }
+                else if equal(value, "test") { resolver.Mode.Test }
+                else if equal(value, "build") { resolver.Mode.Build }
+                else { return Result.Err(Failure.Invalid); };
+        } else if equal(flag, "--target") {
+            state.target = try store_text(&mut state.settings, value);
+        } else if equal(flag, "--package-cache") {
+            state.cache = try store_text(&mut state.settings, value);
+        } else {
+            return Result.Err(Failure.Invalid);
+        }
+        arg += 2;
+    }
+    return event_loop(heap, &mut state);
+}
+
+fn argument<'a>(index: usize, data: &'a mut Buffer) -> Result<Text<'a>, Failure> {
+    match process.argument(index, data) {
+        Result.Ok(item) => match item {
+            Option.Some(text) => return Result.Ok(text),
+            Option.None => {},
+        },
+        Result.Err(_) => {},
+    }
+    return Result.Err(Failure.Invalid);
+}
+
+fn event_loop(heap: &HeapAllocator, state: &mut Server) -> Result<i32, Failure> {
+    while true {
+        if (*state).phase == Phase.ShuttingDown {
+            try finish_shutdown(heap, state);
+            continue;
+        }
+        const pending = (*state).next_job < vectors.len::<Job>(&(*state).jobs);
+        const diagnostic = next_diagnostic(&*state);
+        const wait = !pending && !has_diagnostic(diagnostic);
+        if try receive(heap, state, wait) == Input.Closed {
+            return Result.Ok(if (*state).phase == Phase.Shutdown { 0 } else { 1 });
+        }
+        if try drain(heap, state) == Input.Closed {
+            return Result.Ok(if (*state).phase == Phase.Shutdown { 0 } else { 1 });
+        }
+        if (*state).phase == Phase.ShuttingDown { continue; }
+        if (*state).phase == Phase.Running {
+            try refresh_projects(heap, state);
+        }
+        if (*state).next_job < vectors.len::<Job>(&(*state).jobs) {
+            if try complete_job(heap, state) == Input.Closed {
+                return Result.Ok(if (*state).phase == Phase.Shutdown { 0 } else { 1 });
+            }
+        } else {
+            match next_diagnostic(&*state) {
+                Option.Some(index) => {
+                    if try complete_diagnostic(heap, state, index) == Input.Closed {
+                        return Result.Ok(if (*state).phase == Phase.Shutdown { 0 } else { 1 });
+                    }
+                },
+                Option.None => {},
+            }
+        }
+        try compact_documents(heap, state);
+    }
+    return Result.Ok(1);
+}
+
+fn drain(heap: &HeapAllocator, state: &mut Server) -> Result<Input, Failure> {
+    // Limit a burst so queued analysis gets a turn under a busy client.
+    for index in 0..512 {
+        if (*state).phase == Phase.ShuttingDown { break; }
+        const status = try receive(heap, state, false);
+        if status != Input.Available { return Result.Ok(status); }
+    }
+    return Result.Ok(Input.Available);
+}
+
+fn receive(heap: &HeapAllocator, state: &mut Server, wait: bool) -> Result<Input, Failure> {
+    const length_code: i32;
+    // SAFETY: The protocol loop is the only owner of the native input queue.
+    unsafe { length_code = zdev_lsp_next(if wait { 1 } else { 0 }); }
+    if length_code == 0 { return Result.Ok(Input.Waiting); }
+    if length_code < 0 {
+        if length_code == -2 { try rpc_error(heap, "null", -32700, "Invalid message frame"); }
+        return Result.Ok(Input.Closed);
+    }
+    const size = core.num.value_or(core.num.exact(usize, length_code - 1), 0);
+    var data = try core.mem.allocate_heap(heap, size, 0).map_err(storage);
+    defer core.mem.release(move data);
+    {
+        const bytes = core.mem.slice_mut(&mut data);
+        // SAFETY: The adapter copies exactly size bytes from the current frame.
+        unsafe { zdev_lsp_take(core.mem.raw_slice_mut(&bytes)); }
+    }
+    const message = match core.text.validate(core.mem.slice(&data)) {
+        Result.Ok(text) => parse_json(heap, text),
+        Result.Err(_) => Result.Err(Failure.Invalid),
+    };
+    const value = match move message {
+        Result.Ok(item) => move item,
+        Result.Err(_) => {
+            try rpc_error(heap, "null", -32700, "Parse error");
+            return Result.Ok(Input.Available);
+        },
+    };
+    defer json.release(move value);
+    return dispatch(heap, state, &value);
+}
+
+fn dispatch(heap: &HeapAllocator, state: &mut Server, value: &json.Value) -> Result<Input, Failure> {
+    const root = match json.root(value) {
+        Option.Some(node) => node,
+        Option.None => return Result.Err(Failure.Invalid),
+    };
+    const method = optional_string(value, root, "method");
+    const version = optional_string(value, root, "jsonrpc");
+    var id_buffer = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move id_buffer);
+    const request = match field(value, root, "id") {
+        Option.Some(node) => {
+            match write_id(value, node, &mut id_buffer) {
+                Result.Ok => {},
+                Result.Err(_) => {
+                    try rpc_error(heap, "null", -32600, "Invalid request id");
+                    return Result.Ok(Input.Available);
+                },
+            }
+            true
+        },
+        Option.None => false,
+    };
+    const id = try strings.view(&id_buffer).map_err(invalid);
+    if !equal(version, "2.0") || length(method) == 0 {
+        try rpc_error(heap, "null", -32600, "Invalid request");
+    } else if equal(method, "exit") && !request {
+        return Result.Ok(Input.Closed);
+    } else if (*state).phase == Phase.Starting && !equal(method, "initialize") {
+        if request { try rpc_error(heap, id, -32002, "Server not initialized"); }
+    } else if (*state).phase == Phase.Shutdown || (equal(method, "initialize") && (*state).phase == Phase.Running) {
+        if request { try rpc_error(heap, id, -32600, "Invalid request for server state"); }
+    } else if request && try pending_id(&*state, id) {
+        try rpc_error(heap, "null", -32600, "Duplicate pending request id");
+    } else {
+        match handle(heap, state, value, root, Envelope { method, id, request }) {
+            Result.Ok => {},
+            Result.Err(problem) => match problem {
+                Failure.Invalid => {
+                    if request { try rpc_error(heap, id, -32602, "Invalid params"); }
+                },
+                _ => return Result.Err(problem),
+            },
+        }
+    }
+    return Result.Ok(Input.Available);
+}
+
+struct Envelope<'a> {
+    method: Text<'a>,
+    id: Text<'a>,
+    request: bool,
+}
+
+fn handle(heap: &HeapAllocator, state: &mut Server, value: &json.Value, root: usize, rpc: Envelope) -> Result<void, Failure> {
+    const method = rpc.method;
+    if rpc.request && core.bytes.starts_with(core.text.bytes(method), b"$/") {
+        return rpc_error(heap, rpc.id, -32601, "Unknown method");
+    }
+    const params = match field(value, root, "params") {
+        Option.Some(node) => match json.kind(value, node) {
+            json.Kind.Object => node,
+            json.Kind.Null => root,
+            _ => return Result.Err(Failure.Invalid),
+        },
+        Option.None => root,
+    };
+    if rpc.request && equal(method, "shutdown") {
+        (*state).shutdown_id = try store_text(&mut (*state).settings, rpc.id);
+        (*state).phase = Phase.ShuttingDown;
+        return Result.Ok();
+    }
+    if rpc.request && equal(method, "initialize") {
+        try initialize_options(heap, state, value, params);
+        (*state).phase = Phase.Running;
+        return reply(heap, rpc.id, "result", CAPABILITIES);
+    }
+    if !rpc.request && equal(method, "$/cancelRequest") {
+        return cancel(heap, state, value, params);
+    }
+    if !rpc.request && equal(method, "workspace/didChangeWatchedFiles") {
+        try refresh_projects(heap, state);
+        for index in 0..vectors.len::<Document>(&(*state).documents) {
+            (*vectors.get_mut::<Document>(&mut (*state).documents, index)).dirty = true;
+        }
+        for index in (*state).next_job..vectors.len::<Job>(&(*state).jobs) {
+            const job = *vectors.get::<Job>(&(*state).jobs, index);
+            if job.method == Method.Definition && job.status == Status.Ready {
+                (*vectors.get_mut::<Job>(&mut (*state).jobs, index)).status = Status.Stale;
+            }
+        }
+        return Result.Ok();
+    }
+    if !rpc.request {
+        if equal(method, "textDocument/didOpen") || equal(method, "textDocument/didChange") || equal(method, "textDocument/didClose") {
+            return edit_document(heap, state, value, params, method);
+        }
+        return Result.Ok();
+    }
+    const operation = if equal(method, "textDocument/documentSymbol") { Method.Symbols }
+        else if equal(method, "textDocument/definition") { Method.Definition }
+        else if equal(method, "textDocument/formatting") { Method.Format }
+        else if equal(method, "textDocument/semanticTokens/full") { Method.Tokens }
+        else { return rpc_error(heap, rpc.id, -32601, "Unknown method"); };
+    const uri = try string_field(value, try required(value, params, "textDocument"), "uri");
+    const point = if operation == Method.Definition {
+        try position(value, try required(value, params, "position"))
+    } else {
+        Position { line: 0, column: 0 }
+    };
+    const index = match try locate(heap, &*state, uri) {
+        Option.Some(index) => index,
+        Option.None => return reply(heap, rpc.id, "result", "null"),
+    };
+    const doc = *vectors.get::<Document>(&(*state).documents, index);
+    const byte = if operation == Method.Definition {
+        try offset(try stored(&(*state).documents_text, doc.content), point)
+    } else {
+        0
+    };
+    const job = Job { id: try store_text(&mut (*state).ids, rpc.id), doc: index, method: operation, offset: byte, status: Status.Ready };
+    return vectors.push::<Job>(&mut (*state).jobs, job).map_err(job_storage);
+}
+
+fn job_storage(_: Job) -> Failure { return Failure.Storage; }
+
+fn nullable_string<'a>(input: &'a json.Value, object: usize, name: Text) -> Result<Text<'a>, Failure> {
+    const node = match field(input, object, name) {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(""),
+    };
+    return match json.kind(input, node) {
+        json.Kind.Null => Result.Ok(""),
+        json.Kind.String => spelling(input, node),
+        _ => Result.Err(Failure.Invalid),
+    };
+}
+
+fn workspace_uri<'a>(input: &'a json.Value, params: usize) -> Result<Text<'a>, Failure> {
+    const uri = try nullable_string(input, params, "rootUri");
+    if length(uri) != 0 { return Result.Ok(uri); }
+    const folders = match field(input, params, "workspaceFolders") {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(""),
+    };
+    match json.kind(input, folders) {
+        json.Kind.Null => return Result.Ok(""),
+        json.Kind.Array => {},
+        _ => return Result.Err(Failure.Invalid),
+    }
+    const folder = match json.first(input, folders) {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(""),
+    };
+    match json.next(input, folder) {
+        Option.Some(_) => return Result.Ok(""),
+        Option.None => return string_field(input, folder, "uri"),
+    }
+}
+
+fn pointer_width(input: &json.Value, options: usize, default_width: u32) -> Result<u32, Failure> {
+    const node = match field(input, options, "pointerBits") {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(default_width),
+    };
+    const width = try integer(input, node);
+    if width != 16 && width != 32 && width != 64 {
+        return Result.Err(Failure.Invalid);
+    }
+    return Result.Ok(core.num.value_or(core.num.exact(u32, width), default_width));
+}
+
+fn initialize_options(heap: &HeapAllocator, state: &mut Server, input: &json.Value, params: usize) -> Result<void, Failure> {
+    const uri = try workspace_uri(input, params);
+    const file_workspace = core.bytes.starts_with(core.text.bytes(uri), b"file:");
+    var root = try buffers.heap(heap, 0).map_err(storage);
+    defer buffers.release(move root);
+    if file_workspace {
+        try uri_path(uri, &mut root);
+    }
+    const directory = try core.text.validate(buffers.view(&root)).map_err(invalid);
+    const options = match field(input, params, "initializationOptions") {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(),
+    };
+    match json.kind(input, options) {
+        json.Kind.Null => return Result.Ok(),
+        json.Kind.Object => {},
+        _ => return Result.Err(Failure.Invalid),
+    }
+    const target = try nullable_string(input, options, "target");
+    const cache = try nullable_string(input, options, "packageCache");
+    const manifest = try nullable_string(input, options, "manifest");
+    const width = try pointer_width(input, options, (*state).check_target.bits);
+    var path = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move path);
+    if length(manifest) != 0 {
+        if length(uri) != 0 && !file_workspace && !fully_qualified_path(manifest) {
+            return Result.Err(Failure.Invalid);
+        }
+        try join_path(&mut path, directory, manifest);
+    }
+
+    // Publish the settings together only after validation and storage succeed.
+    const target_span = if length(target) != 0 {
+        try store_text(&mut (*state).settings, target)
+    } else { (*state).target };
+    const cache_span = if length(cache) != 0 {
+        try store_text(&mut (*state).settings, cache)
+    } else { (*state).cache };
+    const manifest_span = if length(manifest) != 0 {
+        try store_text(&mut (*state).settings, try strings.view(&path).map_err(invalid))
+    } else { (*state).manifest };
+    (*state).target = target_span;
+    (*state).cache = cache_span;
+    (*state).manifest = manifest_span;
+    (*state).manifest_relative_cache = length(cache) != 0 || (*state).manifest_relative_cache;
+    (*state).check_target.bits = width;
+    return Result.Ok();
+}
+
+fn pending_id(state: &Server, id: Text) -> Result<bool, Failure> {
+    for index in (*state).next_job..vectors.len::<Job>(&(*state).jobs) {
+        const job = *vectors.get::<Job>(&(*state).jobs, index);
+        if equal(try stored(&(*state).ids, job.id), id) { return Result.Ok(true); }
+    }
+    return Result.Ok(false);
+}
+
+fn cancel(heap: &HeapAllocator, state: &mut Server, value: &json.Value, params: usize) -> Result<void, Failure> {
+    const id = try required(value, params, "id");
+    var output = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move output);
+    try write_id(value, id, &mut output);
+    const target = try strings.view(&output).map_err(invalid);
+    for index in (*state).next_job..vectors.len::<Job>(&(*state).jobs) {
+        const job = *vectors.get::<Job>(&(*state).jobs, index);
+        if equal(try stored(&(*state).ids, job.id), target) {
+            (*vectors.get_mut::<Job>(&mut (*state).jobs, index)).status = Status.Cancelled;
+        }
+    }
+    return Result.Ok();
+}
+
+fn edit_document(heap: &HeapAllocator, state: &mut Server, input: &json.Value, params: usize, method: Text) -> Result<void, Failure> {
+    const item = try required(input, params, "textDocument");
+    const uri = try string_field(input, item, "uri");
+    const index = match try locate(heap, &*state, uri) {
+        Option.Some(index) => index,
+        Option.None => {
+            if !equal(method, "textDocument/didOpen") { return Result.Ok(); }
+            const index = try open_document(heap, state, uri, try string_field(input, item, "text"), try integer(input, try required(input, item, "version")));
+            return invalidate_document(state, index);
+        },
+    };
+    const previous = *vectors.get::<Document>(&(*state).documents, index);
+    var doc = previous;
+    if equal(method, "textDocument/didClose") {
+        doc.open = false;
+        try publish(heap, try stored(&(*state).documents_text, doc.uri), Option.None(), "[]");
+    } else {
+        const version = try integer(input, try required(input, item, "version"));
+        if version <= previous.version { return Result.Ok(); }
+        if equal(method, "textDocument/didOpen") {
+            doc.content = try store_text(&mut (*state).documents_text, try string_field(input, item, "text"));
+        } else {
+            doc.content = try edit_text(heap, state, doc, input, try required(input, params, "contentChanges"));
+        }
+        doc.version = version;
+    }
+    *vectors.get_mut::<Document>(&mut (*state).documents, index) = doc;
+    return invalidate_document(state, index);
+}
+
+fn same_group(state: &Server, a: usize, b: usize) -> Result<bool, Failure> {
+    if a == b { return Result.Ok(true); }
+    const first = *vectors.get::<Document>(&(*state).documents, a);
+    const second = *vectors.get::<Document>(&(*state).documents, b);
+    const root = try stored(&(*state).documents_text, first.manifest);
+    return Result.Ok(length(root) != 0 && resolver.same_source_path(root, try stored(&(*state).documents_text, second.manifest)));
+}
+
+fn invalidate_document(state: &mut Server, changed: usize) -> Result<void, Failure> {
+    for index in 0..vectors.len::<Document>(&(*state).documents) {
+        const other = *vectors.get::<Document>(&(*state).documents, index);
+        if other.open && try same_group(&*state, index, changed) {
+            (*vectors.get_mut::<Document>(&mut (*state).documents, index)).dirty = true;
+        }
+    }
+    for index in (*state).next_job..vectors.len::<Job>(&(*state).jobs) {
+        const job = *vectors.get::<Job>(&(*state).jobs, index);
+        if job.status == Status.Ready && (job.doc == changed || (job.method == Method.Definition && try same_group(&*state, job.doc, changed))) {
+            (*vectors.get_mut::<Job>(&mut (*state).jobs, index)).status = Status.Stale;
+        }
+    }
+    return Result.Ok();
+}
+
+fn complete_job(heap: &HeapAllocator, state: &mut Server) -> Result<Input, Failure> {
+    const index = (*state).next_job;
+    const job = *vectors.get::<Job>(&(*state).jobs, index);
+    var output = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move output);
+    var ready = false;
+    if job.status == Status.Ready {
+        match source_request(heap, &*state, job, &mut output) {
+            Result.Ok => ready = true,
+            Result.Err(_) => {},
+        }
+    }
+    const status = try drain(heap, state);
+    if status == Input.Closed { return Result.Ok(status); }
+    const id = try stored(&(*state).ids, job.id);
+    const current = *vectors.get::<Job>(&(*state).jobs, index);
+    if current.status == Status.Cancelled || (*state).phase == Phase.ShuttingDown {
+        try rpc_error(heap, id, -32800, "Request cancelled");
+    } else if current.status == Status.Stale {
+        try rpc_error(heap, id, -32801, "Content modified");
+    } else if ready {
+        try reply(heap, id, "result", try strings.view(&output).map_err(invalid));
+    } else {
+        try rpc_error(heap, id, -32603, "Source analysis failed");
+    }
+    (*state).next_job += 1;
+    if (*state).next_job == vectors.len::<Job>(&(*state).jobs) {
+        (*state).next_job = 0;
+        vectors.clear::<Job>(&mut (*state).jobs);
+        strings.clear(&mut (*state).ids);
+    }
+    return Result.Ok(status);
+}
+
+fn finish_shutdown(heap: &HeapAllocator, state: &mut Server) -> Result<void, Failure> {
+    for index in (*state).next_job..vectors.len::<Job>(&(*state).jobs) {
+        const job = *vectors.get::<Job>(&(*state).jobs, index);
+        try rpc_error(heap, try stored(&(*state).ids, job.id), -32800, "Request cancelled");
+    }
+    (*state).next_job = 0;
+    vectors.clear::<Job>(&mut (*state).jobs);
+    strings.clear(&mut (*state).ids);
+    const id = try stored(&(*state).settings, (*state).shutdown_id);
+    try reply(heap, id, "result", "null");
+    (*state).phase = Phase.Shutdown;
+    return Result.Ok();
+}
+
+fn has_diagnostic(index: Option<usize>) -> bool {
+    return match index {
+        Option.Some(_) => true,
+        Option.None => false,
+    };
+}
+
+fn next_diagnostic(state: &Server) -> Option<usize> {
+    if (*state).phase == Phase.Running {
+        for index in 0..vectors.len::<Document>(&(*state).documents) {
+            const doc = *vectors.get::<Document>(&(*state).documents, index);
+            if doc.open && doc.dirty { return Option.Some(index); }
+        }
+    }
+    return Option.None();
+}
+
+fn complete_diagnostic(heap: &HeapAllocator, state: &mut Server, index: usize) -> Result<Input, Failure> {
+    (*vectors.get_mut::<Document>(&mut (*state).documents, index)).dirty = false;
+    var output = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move output);
+    var log = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move log);
+    match diagnostic_result(heap, &*state, index, &mut output, &mut log) {
+        Result.Ok => {},
+        Result.Err(_) => {
+            strings.clear(&mut output);
+            try append(&mut output, "[]");
+        },
+    }
+    const status = try drain(heap, state);
+    if status == Input.Closed || (*state).phase != Phase.Running { return Result.Ok(status); }
+    const doc = *vectors.get::<Document>(&(*state).documents, index);
+    if doc.open && !doc.dirty {
+        const uri = try stored(&(*state).documents_text, doc.uri);
+        const diagnostics = try strings.view(&output).map_err(invalid);
+        if strings.len(&log) != 0 { try log_message(heap, try strings.view(&log).map_err(invalid)); }
+        try publish(heap, uri, Option.Some(doc.version), diagnostics);
+    }
+    return Result.Ok(status);
+}
+
+fn publish(heap: &HeapAllocator, uri: Text, version: Option<i64>, diagnostics: Text) -> Result<void, Failure> {
+    var output = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move output);
+    try append(&mut output, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":");
+    try quote(&mut output, uri);
+    match version {
+        Option.Some(value) => {
+            try append(&mut output, ",\"version\":");
+            try strings.append_i64(&mut output, value).map_err(format_error);
+        },
+        Option.None => {},
+    }
+    try append(&mut output, ",\"diagnostics\":");
+    try append(&mut output, diagnostics);
+    try append(&mut output, "}}");
+    return frame(try strings.view(&output).map_err(invalid));
+}
+
+fn log_message(heap: &HeapAllocator, text: Text) -> Result<void, Failure> {
+    var output = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move output);
+    try append(&mut output, "{\"jsonrpc\":\"2.0\",\"method\":\"window/logMessage\",\"params\":{\"type\":1,\"message\":");
+    try quote(&mut output, text);
+    try append(&mut output, "}}");
+    return frame(try strings.view(&output).map_err(invalid));
+}
+
+fn compact_documents(heap: &HeapAllocator, state: &mut Server) -> Result<void, Failure> {
+    const count = vectors.len::<Document>(&(*state).documents);
+    var live: usize = 0;
+    for index in 0..count {
+        const doc = *vectors.get::<Document>(&(*state).documents, index);
+        if doc.open { live += doc.uri.end - doc.uri.start + doc.path.end - doc.path.start +
+            doc.manifest.end - doc.manifest.start + doc.content.end - doc.content.start; }
+    }
+    if strings.len(&(*state).documents_text) <= live * 2 + 65536 { return Result.Ok(); }
+    var fresh = try strings.heap(heap, live).map_err(storage);
+    defer strings.release(move fresh);
+    for index in 0..count {
+        var doc = *vectors.get::<Document>(&(*state).documents, index);
+        if doc.open {
+            doc.uri = try store_text(&mut fresh, try stored(&(*state).documents_text, doc.uri));
+            doc.path = try store_text(&mut fresh, try stored(&(*state).documents_text, doc.path));
+            doc.manifest = try store_text(&mut fresh, try stored(&(*state).documents_text, doc.manifest));
+            doc.content = try store_text(&mut fresh, try stored(&(*state).documents_text, doc.content));
+            *vectors.get_mut::<Document>(&mut (*state).documents, index) = doc;
+        }
+    }
+    strings.clear(&mut (*state).documents_text);
+    return append(&mut (*state).documents_text, try strings.view(&fresh).map_err(invalid));
+}

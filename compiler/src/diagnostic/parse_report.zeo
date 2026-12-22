@@ -1,0 +1,80 @@
+use core;
+use core.string_builder as builder;
+use lexer;
+use parser;
+use source;
+
+pub fn append_parse_problems(
+    heap: &HeapAllocator,
+    input: source.View,
+    tree: &parser.Tree,
+    format: Format,
+    scratch: &mut builder.StringBuilder,
+    batch: &mut builder.StringBuilder,
+    first: usize,
+) -> Result<void, RenderError> {
+    for index in 0..tree.problem_count() {
+        const problem = tree.problem(index);
+        const message = try syntax_message(input, problem, &mut *scratch);
+        const end = if problem.span.end == problem.span.start {
+            diagnostic_token_end(input.text(), problem.span.start)
+        } else {
+            problem.span.end
+        };
+        const position = match source.span(input, problem.span.start, end) {
+            Result.Ok(span) => source.location(span),
+            Result.Err(_) => return Result.Err(RenderError.Buffer),
+        };
+        const bytes = core.text.bytes(input.text());
+        const insert = core.text.compare(message, "expected ';'") == 0 && problem.span.start < core.mem.len(bytes) && bytes[problem.span.start] == b'}';
+        match check_report(
+            heap,
+            input,
+            CheckError {
+                location: position,
+                code: "E0001",
+                message,
+                secondary: Option.None(),
+                note: "",
+                limit_reached: false,
+                suggestion: if insert {
+                    Suggestion.Insert
+                } else {
+                    Suggestion.None
+                },
+                replacement: ";",
+                hint: "Insert the required ';' before this closing brace.",
+            },
+            format,
+            &mut *batch,
+            first + index,
+        ) {
+            Result.Ok => {
+            },
+            Result.Err(_) => return Result.Err(RenderError.Output),
+        }
+    }
+    return Result.Ok();
+}
+
+fn diagnostic_token_end(text: Text, start: usize) -> usize {
+    var scanner = lexer.Scanner.new(text);
+    while true {
+        match scanner.next() {
+            lexer.Item.Token(token) => {
+                if token.span.start == start {
+                    return token.span.end;
+                }
+                if token.kind == lexer.Kind.Eof || token.span.start > start {
+                    return start;
+                }
+            },
+            lexer.Item.Error(problem) => {
+                if problem.span.start >= start {
+                    return start;
+                }
+            },
+        }
+    }
+    return start;
+}

@@ -15,7 +15,25 @@ const JSON_FIXED_CAPACITY: usize = 512;
 // Escaping one control byte as \u00xx takes six bytes.
 const JSON_ESCAPE_EXPANSION: usize = 6;
 
-pub enum Format { Human, Json }
+pub enum Format { Human, Json, Captured(RawPointer) }
+
+extern C fn zdev_diagnostic_capture_append(capture: RawPointer, data: RawPointer, size: usize) -> u32;
+
+fn emit_json(text: Text, format: Format) -> Result<void, RenderError> {
+    match format {
+        Format.Captured(capture) => {
+            const bytes = core.text.bytes(text);
+            // SAFETY: The caller owns the live capture and the adapter copies the slice.
+            unsafe {
+                if zdev_diagnostic_capture_append(capture, core.mem.raw_slice(bytes), core.mem.len(bytes)) != 1 {
+                    return Result.Err(RenderError.Buffer);
+                }
+            }
+            return Result.Ok();
+        },
+        _ => return console.eprintln(text).map_err(output_error),
+    }
+}
 
 enum Origin<'a> {
     None,
@@ -63,7 +81,7 @@ pub enum RenderError { Buffer, Output }
 pub fn report(heap: &HeapAllocator, error: Error, format: Format) -> void {
     const result = match format {
         Format.Human => human(heap, error),
-        Format.Json => structured(heap, error),
+        _ => structured(heap, error, format),
     };
     match result {
         Result.Ok => {
@@ -115,7 +133,7 @@ fn append_message(output: &mut builder.StringBuilder, error: Error) -> Result<vo
     return builder.append(output, error.message).map_err(allocation_error);
 }
 
-fn structured(heap: &HeapAllocator, error: Error) -> Result<void, RenderError> {
+fn structured(heap: &HeapAllocator, error: Error, format: Format) -> Result<void, RenderError> {
     var message = try builder.heap(heap, INITIAL_TEXT_CAPACITY).map_err(allocation_error);
     defer builder.release(move message);
     try append_message(&mut message, error);
@@ -136,7 +154,7 @@ fn structured(heap: &HeapAllocator, error: Error) -> Result<void, RenderError> {
     try writer.end().map_err(json_error);
     try writer.end().map_err(json_error);
     const output = try writer.finish().map_err(json_error);
-    return console.eprintln(output).map_err(output_error);
+    return emit_json(output, format);
 }
 
 fn primary_path_len(error: Error) -> usize {
@@ -156,7 +174,7 @@ pub fn append_report(
 ) -> Result<void, RenderError> {
     match format {
         Format.Human => return human(heap, error),
-        Format.Json => {},
+        _ => {},
     }
     var message = try builder.heap(heap, INITIAL_TEXT_CAPACITY).map_err(allocation_error);
     defer builder.release(move message);
@@ -284,7 +302,7 @@ pub fn check_report(
                 origin: Origin.Span(error.location),
             },
         ),
-        Format.Json => {
+        _ => {
         },
     }
     const text = input.text();
@@ -316,11 +334,11 @@ pub fn finish_check_report(
 ) -> Result<void, RenderError> {
     match format {
         Format.Human => return Result.Ok(),
-        Format.Json => {
+        _ => {
         },
     }
     try builder.append(batch, "]}").map_err(allocation_error);
-    return console.eprintln(try builder.view(&*batch).map_err(text_error)).map_err(output_error);
+    return emit_json(try builder.view(&*batch).map_err(text_error), format);
 }
 
 fn write_check_error(

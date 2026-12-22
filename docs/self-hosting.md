@@ -1135,27 +1135,43 @@ Default lint checks every build target and its applicable tests before reporting
 whitespace warnings. `--target` selects one target. Graph uses the same resolver
 index as editor services.
 
-The optional stdio server and verification harness under
-[tools/self-hosted](../tools/self-hosted/) require Python 3.12 or newer.
-The stdio server takes versioned full or incremental document changes, uses UTF-16
-positions with LF, CRLF and CR line endings, and checks open files against
-a temporary package snapshot. Edits invalidate pending results for affected
-requests and superseded diagnostics are discarded. Requests support cancellation.
-Workspace errors without a source location go to the server log. There are
-stdio handlers for document symbols, visible package definition sites,
-semantic highlighting and formatting.
+The compiled driver also provides a stdio language server. Install a copy of
+the compiled binary under the name `zeo-lsp` (`zeo-lsp.exe` on Windows), or run
+`zeo-dev lsp`. The server uses the same compiler frontend and formatter as the
+CLI. Versioned full and incremental changes use UTF-16 columns with LF, CRLF
+and CR line endings. File analysis reads open buffers from memory and closed
+siblings from disk. Superseded results are discarded, and cancelled requests
+receive the JSON-RPC cancellation response.
 
-Run from the repository root and replace `ZEO_DEV` with the path of the
-self-built compiler. Supply an unused output directory for the evidence if
-retaining an earlier run. The stdio host accepts `--target` and
-`--package-cache` when the workspace needs explicit selections.
+The candidate supports document symbols, visible package definition sites,
+semantic highlighting and formatting. Workspace errors without a source
+location go to the server log. Relative manifest paths resolve from the editor
+workspace root, including when the client supplies a single workspace folder
+in place of a root URI. Virtual workspaces support loose and untitled analysis
+and can select a manifest by its fully qualified filesystem path. On Windows,
+this means a drive with a root separator or a UNC path with a server and share.
+A relative package cache path resolves from the manifest directory.
+`zeo.pointerBits` applies to native diagnostics. Select `zeo.target` explicitly
+when a package has multiple executable targets. The default release and editor
+package retain the Rust language server during cutover qualification,
+including features such as hover, completion, references, rename and quick fixes.
+
+Run from the repository root and replace `ZEO_DEV` and `ZEO_LSP` with paths to
+the compiled driver and installed language server. The optional Python verifier
+drives the installed executable with a restricted PATH. Omitting
+`--native-server` runs the Python reference server.
 
 ```sh
 ZEO_DEV fmt --check examples/verified-parity/package.toml
 ZEO_DEV lint examples/verified-parity/package.toml --mode law
-python -B tools/self-hosted/lsp.py --frontend ZEO_DEV --mode law
-python -B tools/self-hosted/verify.py --frontend ZEO_DEV --out target/source-tools --examples
+ZEO_LSP --mode law
+python -B tools/self-hosted/verify.py --frontend ZEO_DEV --native-server ZEO_LSP --out target/native-source-tools --examples
 ```
+
+In `editors/vscode`, run `npm run package -- --native-server ZEO_LSP` with an
+absolute server path. This creates a separate `dist/zeo-native-PLATFORM.vsix`.
+Run `npm run test:smoke -- --native` to install and test it in a disposable
+editor profile.
 
 The verifier exercises formatter idempotence, inline and paired laws,
 package definition sites, same-basename files, incomplete syntax, diagnostic

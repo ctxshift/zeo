@@ -105,6 +105,7 @@ export async function activate(context: vscode.ExtensionContext) {
               provideReferences:(document,position,options,token,next) => owns(document) ? next(document,position,options,token) : null,
               provideRenameEdits:(document,position,name,token,next) => owns(document) ? next(document,position,name,token) : null,
               prepareRename:(document,position,token,next) => owns(document) ? next(document,position,token) : null,
+              provideDocumentFormattingEdits:(document,options,token,next) => owns(document) ? next(document,options,token) : null,
               provideDocumentSymbols:(document,token,next) => owns(document) ? next(document,token) : null,
               provideDocumentSemanticTokens:(document,token,next) => owns(document) ? next(document,token) : null,
               provideCodeActions:(document,range,context,token,next) => owns(document) ? next(document,range,context,token) : null,

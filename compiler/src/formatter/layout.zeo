@@ -19,6 +19,18 @@ struct LayoutToken {
     closes: bool,
 }
 
+pub fn write_verified(input: Text, tree: &parser.Tree, heap: &HeapAllocator, output: &mut strings.StringBuilder) -> Result<void, Error> {
+    try write(input, tree, heap, output);
+    const candidate = match strings.view(&*output) {
+        Result.Ok(text) => text,
+        Result.Err(_) => return Result.Err(Error.Storage),
+    };
+    if !preserves_tokens(input, candidate) {
+        return Result.Err(Error.Tokens);
+    }
+    return Result.Ok();
+}
+
 pub fn write(input: Text, tree: &parser.Tree, heap: &HeapAllocator, output: &mut strings.StringBuilder) -> Result<void, Error> {
     var tokens = try vectors.heap::<LayoutToken>(heap, 0).map_err(storage);
     defer vectors.release::<LayoutToken>(move tokens);

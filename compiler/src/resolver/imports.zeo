@@ -331,7 +331,7 @@ fn namespace_imports(
         if dot == length(path) || library_intrinsic(graph, &*pool, package, fragment(path, dot + 1, length(path) - dot - 1)) {
             continue;
         }
-        const selected = try longest_module(graph, heap, selection, &*pool, reference.path, dot + 1, package, scratch);
+        const selected = try longest_module(graph, heap, selection, &*pool, reference.path, dot + 1, package, &(*state).overlays, scratch);
         match selected {
             Option.None => {
             },
@@ -435,6 +435,7 @@ fn longest_module(
     path: TextId,
     start: usize,
     package: usize,
+    overlays: &Overlays,
     scratch: &mut strings.StringBuilder,
 ) -> Result<Option<TextId>, Error> {
     const text = get(pool, path);
@@ -457,7 +458,7 @@ fn longest_module(
         } else {
             Discovery.None
         };
-        if try module_present(heap, directory, sources) {
+        if overlay_module_present(overlays, directory, sources) || try module_present(heap, directory, sources) {
             return Result.Ok(Option.Some(name));
         }
     }

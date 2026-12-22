@@ -1,0 +1,437 @@
+use core;
+use core.buffer as buffers;
+use core.json;
+use core.string_builder as strings;
+use core.vector as vectors;
+use lexer;
+use resolver;
+use std.file;
+
+struct Position { line: usize, column: usize }
+
+struct Cursor {
+    byte: usize,
+    position: Position,
+}
+
+fn start_cursor() -> Cursor {
+    return Cursor { byte: 0, position: Position { line: 0, column: 0 } };
+}
+
+fn scalar_cursor(text: Text, cursor: Cursor) -> Result<Cursor, Failure> {
+    const bytes = core.text.bytes(text);
+    const byte = bytes[cursor.byte];
+    var next = cursor;
+    if byte == b'\r' || byte == b'\n' {
+        next.byte += 1;
+        if byte == b'\r' && next.byte < length(text) && bytes[next.byte] == b'\n' {
+            next.byte += 1;
+        }
+        next.position.line += 1;
+        next.position.column = 0;
+    } else {
+        const scalar = match core.text.next_scalar(text, cursor.byte) {
+            Result.Ok(value) => value,
+            Result.Err(_) => return Result.Err(Failure.Invalid),
+        };
+        match scalar {
+            Option.Some(value) => {
+                next.byte = value.next_byte;
+                next.position.column += if value.value > 65535 { 2 } else { 1 };
+            },
+            Option.None => return Result.Err(Failure.Invalid),
+        }
+    }
+    return Result.Ok(next);
+}
+
+fn position_at(text: Text, cursor: Cursor, end: usize) -> Result<Cursor, Failure> {
+    var next = cursor;
+    while next.byte < end {
+        if next.byte >= length(text) {
+            return Result.Err(Failure.Invalid);
+        }
+        next = try scalar_cursor(text, next);
+    }
+    return Result.Ok(next);
+}
+
+fn position(value: &json.Value, node: usize) -> Result<Position, Failure> {
+    return Result.Ok(Position { line: try unsigned(value, node, "line"), column: try unsigned(value, node, "character") });
+}
+
+fn offset(text: Text, point: Position) -> Result<usize, Failure> {
+    var cursor = start_cursor();
+    const bytes = core.text.bytes(text);
+    while cursor.position.line < point.line && cursor.byte < length(text) {
+        cursor = try scalar_cursor(text, cursor);
+    }
+    if cursor.position.line != point.line { return Result.Err(Failure.Invalid); }
+    while cursor.position.column < point.column && cursor.byte < length(text) &&
+        bytes[cursor.byte] != b'\r' && bytes[cursor.byte] != b'\n' {
+        cursor = try scalar_cursor(text, cursor);
+    }
+    if cursor.position.column > point.column {
+        return Result.Err(Failure.Invalid);
+    }
+    // LSP positions past the end of a line are clamped to its end.
+    return Result.Ok(cursor.byte);
+}
+
+fn write_position(output: &mut strings.StringBuilder, point: Position) -> Result<void, Failure> {
+    try append(output, "{\"line\":");
+    try number(output, point.line);
+    try append(output, ",\"character\":");
+    try number(output, point.column);
+    return append(output, "}");
+}
+
+fn write_range(output: &mut strings.StringBuilder, text: Text, range: lexer.Span) -> Result<void, Failure> {
+    const first = try position_at(text, start_cursor(), range.start);
+    const last = try position_at(text, first, range.end);
+    return write_position_range(output, first.position, last.position);
+}
+
+fn write_position_range(output: &mut strings.StringBuilder, first: Position, last: Position) -> Result<void, Failure> {
+    try append(output, "{\"start\":");
+    try write_position(output, first);
+    try append(output, ",\"end\":");
+    try write_position(output, last);
+    return append(output, "}");
+}
+
+fn digit(byte: u8) -> Result<u8, Failure> {
+    if byte >= b'0' && byte <= b'9' { return Result.Ok(byte - b'0'); }
+    if byte >= b'A' && byte <= b'F' { return Result.Ok(byte - b'A' + 10); }
+    if byte >= b'a' && byte <= b'f' { return Result.Ok(byte - b'a' + 10); }
+    return Result.Err(Failure.Invalid);
+}
+
+fn uri_path(uri: Text, buffer: &mut buffers.ByteBuffer) -> Result<void, Failure> {
+    const bytes = core.text.bytes(uri);
+    if core.bytes.starts_with(bytes, b"untitled:") {
+        return buffers.append(buffer, bytes).map_err(storage);
+    }
+    if !core.bytes.starts_with(bytes, b"file://") || length(uri) < 8 {
+        return Result.Err(Failure.Invalid);
+    }
+    var index: usize = 7;
+    if core.bytes.starts_with(core.mem.subslice(bytes, index, length(uri) - index), b"localhost/") {
+        index += 9;
+    }
+    if bytes[index] != b'/' {
+        comptime if core.comptime.is_windows() {
+            try buffers.append(buffer, b"//").map_err(storage);
+        } else {
+            return Result.Err(Failure.Invalid);
+        }
+    }
+    comptime if core.comptime.is_windows() {
+        if index + 2 < length(uri) && bytes[index] == b'/' &&
+            (bytes[index + 2] == b':' || (index + 4 < length(uri) &&
+            bytes[index + 2] == b'%' && bytes[index + 3] == b'3' &&
+            (bytes[index + 4] == b'A' || bytes[index + 4] == b'a'))) {
+            index += 1;
+        }
+    }
+    while index < length(uri) {
+        var byte = bytes[index];
+        if byte == b'%' {
+            if index + 2 >= length(uri) { return Result.Err(Failure.Invalid); }
+            byte = ((try digit(bytes[index + 1])) << 4) | try digit(bytes[index + 2]);
+            index += 2;
+        } else if byte == b'?' || byte == b'#' {
+            return Result.Err(Failure.Invalid);
+        }
+        if byte == 0 || byte == b'\\' { return Result.Err(Failure.Invalid); }
+        try buffers.push(buffer, byte).map_err(storage);
+        index += 1;
+    }
+    return Result.Ok();
+}
+
+fn write_file_uri(output: &mut strings.StringBuilder, path: Text) -> Result<void, Failure> {
+    const bytes = core.text.bytes(path);
+    try append(output, "\"file://");
+    comptime if core.comptime.is_windows() {
+        if core.bytes.starts_with(bytes, b"//") {
+            return write_uri_path(output, path, 2);
+        }
+        try append(output, "/");
+    }
+    return write_uri_path(output, path, 0);
+}
+
+fn write_uri_path(output: &mut strings.StringBuilder, path: Text, start: usize) -> Result<void, Failure> {
+    const bytes = core.text.bytes(path);
+    for index in start..length(path) {
+        const byte = bytes[index];
+        if (byte >= b'a' && byte <= b'z') || (byte >= b'A' && byte <= b'Z') ||
+            (byte >= b'0' && byte <= b'9') || byte == b'/' || byte == b':' ||
+            byte == b'-' || byte == b'_' || byte == b'.' || byte == b'~' {
+            try append(output, try part(path, index, index + 1));
+        } else {
+            try append(output, "%");
+            try append_hex(output, byte);
+        }
+    }
+    return append(output, "\"");
+}
+
+fn absolute_path(path: Text) -> bool {
+    const bytes = core.text.bytes(path);
+    if core.mem.len(bytes) == 0 { return false; }
+    if bytes[0] == b'/' { return true; }
+    comptime if core.comptime.is_windows() {
+        return bytes[0] == b'\\' || (core.mem.len(bytes) > 2 && bytes[1] == b':');
+    } else {
+        return false;
+    }
+}
+
+// A virtual workspace cannot supply a Windows drive or share for a rooted path.
+fn fully_qualified_path(path: Text) -> bool {
+    comptime if core.comptime.is_windows() {
+        const bytes = core.text.bytes(path);
+        const size = core.mem.len(bytes);
+        if size < 2 || !path_separator(bytes[0]) || !path_separator(bytes[1]) {
+            return windows_drive_root(bytes);
+        }
+        if size >= 4 && bytes[2] == b'?' && path_separator(bytes[3]) {
+            const tail = core.mem.subslice(bytes, 4, size - 4);
+            if size >= 8 && core.ascii.equal_ignore_ascii_case(core.mem.subslice(bytes, 4, 3), b"UNC") &&
+                path_separator(bytes[7]) {
+                return windows_unc_root(core.mem.subslice(bytes, 8, size - 8));
+            }
+            return windows_drive_root(tail);
+        }
+        return windows_unc_root(core.mem.subslice(bytes, 2, size - 2));
+    } else {
+        return absolute_path(path);
+    }
+}
+
+fn windows_drive_root(bytes: Slice) -> bool {
+    return core.mem.len(bytes) >= 3 && core.ascii.is_alpha(bytes[0]) &&
+        bytes[1] == b':' && path_separator(bytes[2]);
+}
+
+fn windows_unc_root(bytes: Slice) -> bool {
+    const size = core.mem.len(bytes);
+    const server_end = path_component_end(bytes, 0);
+    if server_end == size || !windows_unc_name(core.mem.subslice(bytes, 0, server_end)) {
+        return false;
+    }
+    const share_start = server_end + 1;
+    const share_end = path_component_end(bytes, share_start);
+    return windows_unc_name(core.mem.subslice(bytes, share_start, share_end - share_start));
+}
+
+fn path_component_end(bytes: Slice, start: usize) -> usize {
+    var end = start;
+    while end < core.mem.len(bytes) && !path_separator(bytes[end]) {
+        end += 1;
+    }
+    return end;
+}
+
+fn windows_unc_name(bytes: Slice) -> bool {
+    if core.mem.len(bytes) == 0 || core.bytes.equal(bytes, b".") || core.bytes.equal(bytes, b"..") {
+        return false;
+    }
+    for index in 0..core.mem.len(bytes) {
+        const byte = bytes[index];
+        if core.ascii.is_control(byte) || byte == b'?' || byte == b'*' || byte == b':' ||
+            byte == b'"' || byte == b'<' || byte == b'>' || byte == b'|' {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn path_separator(byte: u8) -> bool {
+    comptime if core.comptime.is_windows() {
+        return byte == b'/' || byte == b'\\';
+    } else {
+        return byte == b'/';
+    }
+}
+
+fn parent_path(path: Text) -> Result<Text, Failure> {
+    const bytes = core.text.bytes(path);
+    var end = length(path);
+    while end != 0 {
+        end -= 1;
+        if path_separator(bytes[end]) {
+            return part(path, 0, end + 1);
+        }
+    }
+    return Result.Ok("");
+}
+
+fn join_path(output: &mut strings.StringBuilder, base: Text, path: Text) -> Result<void, Failure> {
+    if length(base) != 0 && !absolute_path(path) {
+        try append(output, base);
+        if !path_separator(core.text.bytes(base)[length(base) - 1]) { try append(output, "/"); }
+    }
+    return append(output, path);
+}
+
+fn project_manifest(state: &Server, path: Text, output: &mut strings.StringBuilder) -> Result<void, Failure> {
+    strings.clear(output);
+    if core.bytes.starts_with(core.text.bytes(path), b"untitled:") {
+        return Result.Ok();
+    }
+    const explicit = try stored(&(*state).settings, (*state).manifest);
+    if length(explicit) != 0 {
+        return append(output, explicit);
+    }
+    return manifest_path(path, output);
+}
+
+fn refresh_projects(heap: &HeapAllocator, state: &mut Server) -> Result<void, Failure> {
+    var manifest = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move manifest);
+    var changed = false;
+    for index in 0..vectors.len::<Document>(&(*state).documents) {
+        var doc = *vectors.get::<Document>(&(*state).documents, index);
+        if !doc.open { continue; }
+        try project_manifest(&*state, try stored(&(*state).documents_text, doc.path), &mut manifest);
+        const resolved = try strings.view(&manifest).map_err(invalid);
+        if !resolver.same_source_path(resolved, try stored(&(*state).documents_text, doc.manifest)) {
+            doc.manifest = try store_text(&mut (*state).documents_text, resolved);
+            *vectors.get_mut::<Document>(&mut (*state).documents, index) = doc;
+            changed = true;
+        }
+    }
+    if changed {
+        // The old and new packages can each contain open siblings.
+        for index in 0..vectors.len::<Document>(&(*state).documents) {
+            (*vectors.get_mut::<Document>(&mut (*state).documents, index)).dirty = true;
+        }
+    }
+    return Result.Ok();
+}
+
+fn manifest_path(path: Text, output: &mut strings.StringBuilder) -> Result<void, Failure> {
+    if core.bytes.starts_with(core.text.bytes(path), b"untitled:") {
+        return Result.Ok();
+    }
+    var end = length(path);
+    const bytes = core.text.bytes(path);
+    while end != 0 {
+        end -= 1;
+        if bytes[end] != b'/' { continue; }
+        strings.clear(output);
+        try append(output, try part(path, 0, end + 1));
+        try append(output, "package.toml");
+        match file.metadata(try strings.view(&*output).map_err(invalid)) {
+            Result.Ok(meta) if meta.kind == file.EntryKind.File => return Result.Ok(),
+            _ => {},
+        }
+    }
+    strings.clear(output);
+    return Result.Ok();
+}
+
+struct Document {
+    uri: lexer.Span,
+    path: lexer.Span,
+    manifest: lexer.Span,
+    content: lexer.Span,
+    version: i64,
+    open: bool,
+    dirty: bool,
+}
+
+fn store_text(pool: &mut strings.StringBuilder, text: Text) -> Result<lexer.Span, Failure> {
+    const start = strings.len(&*pool);
+    try append(pool, text);
+    return Result.Ok(lexer.Span { start, end: strings.len(&*pool) });
+}
+
+fn stored<'a>(pool: &'a strings.StringBuilder, span: lexer.Span) -> Result<Text<'a>, Failure> {
+    return part(try strings.view(pool).map_err(invalid), span.start, span.end);
+}
+
+fn locate(heap: &HeapAllocator, state: &Server, uri: Text) -> Result<Option<usize>, Failure> {
+    var decoded = try buffers.heap(heap, length(uri)).map_err(storage);
+    defer buffers.release(move decoded);
+    try uri_path(uri, &mut decoded);
+    const path = try core.text.validate(buffers.view(&decoded)).map_err(invalid);
+    const untitled = core.bytes.starts_with(core.text.bytes(uri), b"untitled:");
+    for index in 0..vectors.len::<Document>(&(*state).documents) {
+        const doc = *vectors.get::<Document>(&(*state).documents, index);
+        if !doc.open { continue; }
+        const opened = try stored(&(*state).documents_text, doc.path);
+        if (untitled && equal(opened, path)) || (!untitled && resolver.same_source_path(opened, path)) {
+            return Result.Ok(Option.Some(index));
+        }
+    }
+    return Result.Ok(Option.None());
+}
+
+fn open_document(heap: &HeapAllocator, state: &mut Server, uri: Text, text: Text, version: i64) -> Result<usize, Failure> {
+    var decoded = try buffers.heap(heap, length(uri)).map_err(storage);
+    defer buffers.release(move decoded);
+    try uri_path(uri, &mut decoded);
+    const path = try core.text.validate(buffers.view(&decoded)).map_err(invalid);
+    var manifest = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move manifest);
+    try project_manifest(&*state, path, &mut manifest);
+    const document = Document {
+        uri: try store_text(&mut (*state).documents_text, uri),
+        path: try store_text(&mut (*state).documents_text, path),
+        manifest: try store_text(&mut (*state).documents_text, try strings.view(&manifest).map_err(invalid)),
+        content: try store_text(&mut (*state).documents_text, text),
+        version, open: true, dirty: true,
+    };
+    for index in 0..vectors.len::<Document>(&(*state).documents) {
+        if !(*vectors.get::<Document>(&(*state).documents, index)).open {
+            *vectors.get_mut::<Document>(&mut (*state).documents, index) = document;
+            return Result.Ok(index);
+        }
+    }
+    const index = vectors.len::<Document>(&(*state).documents);
+    try vectors.push::<Document>(&mut (*state).documents, document).map_err(document_storage);
+    return Result.Ok(index);
+}
+
+fn edit_text(heap: &HeapAllocator, state: &mut Server, doc: Document, input: &json.Value, changes: usize) -> Result<lexer.Span, Failure> {
+    match json.kind(input, changes) {
+        json.Kind.Array => {},
+        _ => return Result.Err(Failure.Invalid),
+    }
+    var current = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move current);
+    var next = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move next);
+    try append(&mut current, try stored(&(*state).documents_text, doc.content));
+    var cursor = json.first(input, changes);
+    while true {
+        const item = match cursor {
+            Option.Some(node) => node,
+            Option.None => break,
+        };
+        const update = try string_field(input, item, "text");
+        strings.clear(&mut next);
+        match field(input, item, "range") {
+            Option.Some(range) => {
+                const text = try strings.view(&current).map_err(invalid);
+                const start = try offset(text, try position(input, try required(input, range, "start")));
+                const end = try offset(text, try position(input, try required(input, range, "end")));
+                if end < start { return Result.Err(Failure.Invalid); }
+                try append(&mut next, try part(text, 0, start));
+                try append(&mut next, update);
+                try append(&mut next, try part(text, end, length(text)));
+            },
+            Option.None => try append(&mut next, update),
+        }
+        strings.clear(&mut current);
+        try append(&mut current, try strings.view(&next).map_err(invalid));
+        cursor = json.next(input, item);
+    }
+    return store_text(&mut (*state).documents_text, try strings.view(&current).map_err(invalid));
+}
+
+fn document_storage(_: Document) -> Failure { return Failure.Storage; }

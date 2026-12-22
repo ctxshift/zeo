@@ -1,0 +1,158 @@
+use core;
+use core.vector as vectors;
+
+struct Overlay {
+    path: TextId,
+    text: TextId,
+}
+
+pub resource struct Overlays<'a> {
+    texts: TextPool,
+    files: vectors.Vec<Overlay>,
+}
+
+pub fn overlays<'a>(heap: &'a HeapAllocator) -> Result<Overlays<'a>, Error> {
+    const texts = try text_pool(heap);
+    errdefer release_text_pool(move texts);
+    const files = try vectors.heap::<Overlay>(heap, 0).map_err(storage);
+    return Result.Ok(Overlays { texts: move texts, files: move files });
+}
+
+pub fn release_overlays(overlays: Overlays) -> void {
+    vectors.release::<Overlay>(move overlays.files);
+    release_text_pool(move overlays.texts);
+}
+
+pub fn overlay_add(overlays: &mut Overlays, path: Text, text: Text) -> Result<void, Error> {
+    const path_id = try put(&mut (*overlays).texts, path);
+    const text_id = try put(&mut (*overlays).texts, text);
+    return append::<Overlay>(&mut (*overlays).files, Overlay { path: path_id, text: text_id });
+}
+
+pub fn same_source_path(left: Text, right: Text) -> bool {
+    comptime if core.comptime.is_windows() {
+        if length(left) != length(right) {
+            return false;
+        }
+        const a = core.text.bytes(left);
+        const b = core.text.bytes(right);
+        for index in 0..length(left) {
+            if ascii_lower(a[index]) != ascii_lower(b[index]) {
+                return false;
+            }
+        }
+        return true;
+    } else {
+        return same(left, right);
+    }
+}
+
+fn overlay_text<'a>(overlays: Option<&'a Overlays>, path: Text) -> Option<Text<'a>> {
+    const files = match overlays {
+        Option.Some(value) => value,
+        Option.None => return Option.None(),
+    };
+    for index in 0..vectors.len::<Overlay>(&(*files).files) {
+        const entry = *vectors.get::<Overlay>(&(*files).files, index);
+        if same_source_path(get(&(*files).texts, entry.path), path) {
+            return Option.Some(get(&(*files).texts, entry.text));
+        }
+    }
+    return Option.None();
+}
+
+fn clone_overlays<'a>(heap: &'a HeapAllocator, source: Option<&Overlays>) -> Result<Overlays<'a>, Error> {
+    var copy = try overlays(heap);
+    errdefer release_overlays(move copy);
+    const files = match source {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(move copy),
+    };
+    for index in 0..vectors.len::<Overlay>(&(*files).files) {
+        const entry = *vectors.get::<Overlay>(&(*files).files, index);
+        try overlay_add(&mut copy, get(&(*files).texts, entry.path), get(&(*files).texts, entry.text));
+    }
+    return Result.Ok(move copy);
+}
+
+fn add_overlay_names(
+    overlays: Option<&Overlays>,
+    directory: Text,
+    names: &mut vectors.Vec<TextId>,
+    pool: &mut TextPool,
+) -> Result<void, Error> {
+    const files = match overlays {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(),
+    };
+    for index in 0..vectors.len::<Overlay>(&(*files).files) {
+        const entry = *vectors.get::<Overlay>(&(*files).files, index);
+        const path = get(&(*files).texts, entry.path);
+        const name = match overlay_name(path, directory) {
+            Option.Some(value) => value,
+            Option.None => continue,
+        };
+        if !ends(name, b".zeo") || contains_source_name(&*names, &*pool, name) {
+            continue;
+        }
+        const id = try put(pool, name);
+        try insert_name(names, &*pool, id);
+    }
+    return Result.Ok();
+}
+
+fn overlay_relative<'a>(path: Text<'a>, directory: Text) -> Option<Text<'a>> {
+    const end = if ends(directory, b"/") { length(directory) - 1 } else { length(directory) };
+    if length(path) <= end + 1 || core.text.bytes(path)[end] != b'/' ||
+        !same_source_path(fragment(path, 0, end), fragment(directory, 0, end)) {
+        return Option.None();
+    }
+    return Option.Some(fragment(path, end + 1, length(path) - end - 1));
+}
+
+fn overlay_name<'a>(path: Text<'a>, directory: Text) -> Option<Text<'a>> {
+    match overlay_relative(path, directory) {
+        Option.Some(name) if filename_start(name) == 0 => return Option.Some(name),
+        _ => return Option.None(),
+    }
+}
+
+fn overlay_module_present(overlays: &Overlays, directory: Text, mode: Discovery) -> bool {
+    for index in 0..vectors.len::<Overlay>(&(*overlays).files) {
+        const entry = *vectors.get::<Overlay>(&(*overlays).files, index);
+        const name = match overlay_name(get(&(*overlays).texts, entry.path), directory) {
+            Option.Some(value) => value,
+            Option.None => continue,
+        };
+        if overlay_source(name, mode) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A namespace can contain modules without containing an immediate source file.
+fn overlay_namespace_present(overlays: &Overlays, directory: Text, mode: Discovery) -> bool {
+    for index in 0..vectors.len::<Overlay>(&(*overlays).files) {
+        const entry = *vectors.get::<Overlay>(&(*overlays).files, index);
+        match overlay_relative(get(&(*overlays).texts, entry.path), directory) {
+            Option.Some(path) if overlay_source(path, mode) => return true,
+            _ => {},
+        }
+    }
+    return false;
+}
+
+fn overlay_source(path: Text, mode: Discovery) -> bool {
+    return ends(path, b".zeo") && (mode == Discovery.Law || !ends(path, b"_law.zeo")) &&
+        (mode != Discovery.None || !ends(path, b"_test.zeo"));
+}
+
+fn contains_source_name(names: &vectors.Vec<TextId>, pool: &TextPool, name: Text) -> bool {
+    for index in 0..vectors.len::<TextId>(names) {
+        if same_source_path(get(pool, *vectors.get::<TextId>(names, index)), name) {
+            return true;
+        }
+    }
+    return false;
+}

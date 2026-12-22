@@ -3,6 +3,7 @@ use core;
 use core.bytes;
 use core.decimal;
 use diagnostic;
+use lsp;
 use resolver;
 use source;
 use std.console;
@@ -220,6 +221,12 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         Result.Ok(value) => value,
         Result.Err(problem) => return error(heap, argument_message(problem), diagnostic.Format.Human),
     };
+    if count == 2 && equals(command, "--build-info") {
+        return Exit.Child(lsp.build_info());
+    }
+    if equals(command, "lsp") {
+        return Exit.Child(lsp.run(heap, count, 2));
+    }
     const arguments = match command_arguments(heap, count, command, &mut scratch) {
         Result.Ok(value) => value,
         Result.Err(message) => return error(heap, message, diagnostic.Format.Human),
@@ -390,5 +397,24 @@ fn main() -> i32 {
         Result.Ok(value) => value,
         Result.Err(_) => return error(&heap, "could not read process arguments", diagnostic.Format.Human).status(),
     };
+    var name = match core.mem.allocate_heap(&heap, ARGUMENT_CAPACITY, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return 1,
+    };
+    defer core.mem.release(move name);
+    const executable = match argument(0, &mut name) {
+        Result.Ok(value) => core.text.bytes(value),
+        Result.Err(_) => b"",
+    };
+    var base: usize = 0;
+    for index in 0..core.mem.len(executable) {
+        if executable[index] == b'/' || executable[index] == b'\\' {
+            base = index + 1;
+        }
+    }
+    const filename = core.mem.subslice(executable, base, core.mem.len(executable) - base);
+    if bytes.equal(filename, b"zeo-lsp") || bytes.equal(filename, b"zeo-lsp.exe") {
+        return lsp.run(&heap, count, 1);
+    }
     return run(&heap, count).status();
 }

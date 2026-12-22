@@ -1,0 +1,16 @@
+use lexer;
+
+pub fn direct_name(tree: &Tree, index: usize) -> Option<lexer.Span> {
+    var child = index;
+    var found: Option<lexer.Span> = Option.None();
+    const declaration = tree.node(index);
+    const start = declaration.first;
+    while child > start {
+        const node = tree.node(child - 1);
+        if node.kind == Kind.Name || (declaration.kind == Kind.Test && node.kind == Kind.Literal) {
+            found = Option.Some(node.span);
+        }
+        child = node.first;
+    }
+    return found;
+}

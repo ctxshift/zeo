@@ -21,6 +21,79 @@ exports.run = async function () {
     console.log('Untrusted workspace kept native analysis disabled.');
     return;
   }
+  if (process.env.ZEO_SMOKE_NATIVE && process.env.ZEO_SMOKE_MULTI) {
+    const path = require('node:path');
+    for (const [name, diagnostic] of [['small', true], ['large', false]]) {
+      const uri = vscode.Uri.file(path.join(process.env.ZEO_SMOKE_MULTI,name,'main.zeo'));
+      const document = await vscode.workspace.openTextDocument(uri);
+      const editor = await vscode.window.showTextDocument(document);
+      await eventually(async () => {
+        const symbols = await vscode.commands.executeCommand('vscode.executeDocumentSymbolProvider',uri);
+        return symbols?.length === 1 && symbols[0].name === 'main';
+      }, 'the owning native server supplies the document symbols');
+      if (diagnostic) {
+        await eventually(() => vscode.languages.getDiagnostics(uri).some(issue => issue.message.includes('usize')),
+          '16-bit target reports overflow');
+      } else {
+        await eventually(() => vscode.languages.getDiagnostics(uri).some(issue => issue.source === 'zeo'),
+          '64-bit target analyzes the open overlay');
+        const at = document.positionAt(document.getText().indexOf('true'));
+        assert.ok(await editor.edit(edit => edit.replace(new vscode.Range(at, at.translate(0,4)), '0')));
+        await eventually(() => vscode.languages.getDiagnostics(uri).length === 0,'64-bit target accepts 65536');
+      }
+    }
+    assert.equal(extension.exports.status().filter(status=>status.state==='running').length,3);
+    console.log('Native multi-root target settings and feature ownership passed.');
+    return;
+  }
+  if (process.env.ZEO_SMOKE_NATIVE) {
+    const path = require('node:path');
+    const fs = require('node:fs/promises');
+    const root = process.env.ZEO_SMOKE_NATIVE;
+    const main = path.join(root,'src','app','main.zeo');
+    const sibling = path.join(root,'src','app','answer.zeo');
+    const document = await vscode.workspace.openTextDocument(vscode.Uri.file(main));
+    const editor = await vscode.window.showTextDocument(document);
+    const original = document.getText();
+    const position = new vscode.Position(0, original.indexOf('answer()'));
+    await eventually(async () => {
+      const result = await vscode.commands.executeCommand('vscode.executeDefinitionProvider', document.uri, position);
+      return result?.length === 1 && result[0].uri.toString() === vscode.Uri.file(sibling).toString();
+    }, 'installed native server resolves the closed sibling');
+    const symbols = await vscode.commands.executeCommand('vscode.executeDocumentSymbolProvider', document.uri);
+    assert.ok(symbols.some(symbol => symbol.name === 'main'), 'native document symbols');
+    const tokens = await vscode.commands.executeCommand('vscode.provideDocumentSemanticTokens', document.uri);
+    assert.ok(tokens.data.length > 0, 'native semantic tokens');
+    const formatting = await vscode.commands.executeCommand('vscode.executeFormatDocumentProvider', document.uri, {insertSpaces:true,tabSize:4});
+    assert.ok(formatting.length > 0,'native formatter edits');
+    let formatted = original;
+    for (const edit of [...formatting].sort((a,b) => b.range.start.compareTo(a.range.start))) {
+      formatted = formatted.slice(0,document.offsetAt(edit.range.start)) + edit.newText + formatted.slice(document.offsetAt(edit.range.end));
+    }
+    assert.ok(formatted.includes('    return answer();'),'native formatter indents the return');
+    const word = new vscode.Range(position, position.translate(0, 'answer'.length));
+    assert.ok(await editor.edit(edit => edit.replace(word, 'broken')));
+    await eventually(() => vscode.languages.getDiagnostics(document.uri).some(issue => issue.source === 'zeo'), 'native invalid overlay diagnostic');
+    const issue = vscode.languages.getDiagnostics(document.uri)[0];
+    assert.equal(issue.range.start.character, position.character);
+    assert.ok(await editor.edit(edit => edit.replace(new vscode.Range(position, position.translate(0, 'broken'.length)), 'answer')));
+    await eventually(() => vscode.languages.getDiagnostics(document.uri).length === 0, 'native diagnostic recovery');
+    if (process.env.ZEO_SMOKE_NESTED) {
+      const whole = new vscode.Range(0,0,document.lineCount,0);
+      assert.ok(await editor.edit(edit => edit.replace(whole, 'fn main()->i32 { const value: usize = 65536; return 0; }')));
+      await eventually(() => vscode.languages.getDiagnostics(document.uri).some(issue => issue.message.includes('usize')),
+        'nested package applies 16-bit pointer width');
+      assert.ok(await editor.edit(edit => edit.replace(new vscode.Range(0,0,document.lineCount,0),original)));
+      await eventually(() => vscode.languages.getDiagnostics(document.uri).length === 0,'nested diagnostics recover');
+    }
+    assert.equal(await fs.readFile(main,'utf8'),original,'editor overlay leaves on-disk source intact');
+    await vscode.commands.executeCommand('zeo.restartServer');
+    assert.ok(extension.exports.status().some(status => status.state === 'running'), 'native server restarts');
+    await vscode.workspace.getConfiguration('zeo').update('server.enabled',false,vscode.ConfigurationTarget.Global);
+    await eventually(() => extension.exports.status().every(status => status.state !== 'running'), 'native server stops');
+    console.log('Packaged native diagnostics, UTF-16, navigation, symbols, highlighting, formatting and lifecycle passed.');
+    return;
+  }
   if (process.env.ZEO_SMOKE_NESTED) {
     const path = require('node:path');
     const fs = require('node:fs/promises');

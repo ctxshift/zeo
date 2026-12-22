@@ -1,0 +1,187 @@
+use core;
+use core.decimal;
+use core.json;
+use core.string_builder as strings;
+
+extern C fn zdev_lsp_next(wait: u32) -> i32;
+extern C fn zdev_lsp_take(output: RawPointer) -> void;
+extern C fn zdev_lsp_send(data: RawPointer, size: usize) -> u32;
+
+enum Failure { Storage, Invalid, Output }
+
+fn storage(_: AllocError) -> Failure { return Failure.Storage; }
+fn invalid(_: TextError) -> Failure { return Failure.Invalid; }
+fn format_error(_: core.fmt.FormatError) -> Failure { return Failure.Storage; }
+fn length(value: Text) -> usize { return core.mem.len(core.text.bytes(value)); }
+fn equal(left: Text, right: Text) -> bool { return core.text.compare(left, right) == 0; }
+
+fn part<'a>(text: Text<'a>, start: usize, end: usize) -> Result<Text<'a>, Failure> {
+    if end < start || end > length(text) { return Result.Err(Failure.Invalid); }
+    return core.text.validate(core.mem.subslice(core.text.bytes(text), start, end - start)).map_err(invalid);
+}
+
+fn append(output: &mut strings.StringBuilder, value: Text) -> Result<void, Failure> {
+    return strings.append(output, value).map_err(storage);
+}
+
+fn number(output: &mut strings.StringBuilder, value: usize) -> Result<void, Failure> {
+    return strings.append_usize(output, value).map_err(format_error);
+}
+
+const HEX: Text = "0123456789ABCDEF";
+
+fn quote(output: &mut strings.StringBuilder, value: Text) -> Result<void, Failure> {
+    try append(output, "\"");
+    var start: usize = 0;
+    const bytes = core.text.bytes(value);
+    for index in 0..core.mem.len(bytes) {
+        const byte = bytes[index];
+        if byte == b'"' || byte == b'\\' || byte < 32 {
+            try append(output, try part(value, start, index));
+            if byte < 32 {
+                try append(output, "\\u00");
+                try append_hex(output, byte);
+            } else {
+                try append(output, "\\");
+                try append(output, try part(value, index, index + 1));
+            }
+            start = index + 1;
+        }
+    }
+    try append(output, try part(value, start, length(value)));
+    return append(output, "\"");
+}
+
+fn append_hex(output: &mut strings.StringBuilder, byte: u8) -> Result<void, Failure> {
+    const high: usize = core.num.value_or(core.num.exact(usize, byte >> 4), 0);
+    const low: usize = core.num.value_or(core.num.exact(usize, byte & 15), 0);
+    try append(output, try part(HEX, high, high + 1));
+    return append(output, try part(HEX, low, low + 1));
+}
+
+fn field(value: &json.Value, object: usize, name: Text) -> Option<usize> {
+    var child = json.first(value, object);
+    while true {
+        const node = match child {
+            Option.Some(index) => index,
+            Option.None => return Option.None(),
+        };
+        const key = match json.key(value, node) {
+            Result.Ok(item) => item,
+            Result.Err(_) => Option.None(),
+        };
+        match key {
+            Option.Some(text) if equal(text, name) => return child,
+            _ => {},
+        }
+        child = json.next(value, node);
+    }
+    return Option.None();
+}
+
+fn required(value: &json.Value, object: usize, name: Text) -> Result<usize, Failure> {
+    return match field(value, object, name) {
+        Option.Some(node) => Result.Ok(node),
+        Option.None => Result.Err(Failure.Invalid),
+    };
+}
+
+fn spelling<'a>(value: &'a json.Value, index: usize) -> Result<Text<'a>, Failure> {
+    const item = try json.spelling(value, index).map_err(invalid);
+    return match item {
+        Option.Some(text) => Result.Ok(text),
+        Option.None => Result.Err(Failure.Invalid),
+    };
+}
+
+fn string_field<'a>(value: &'a json.Value, object: usize, name: Text) -> Result<Text<'a>, Failure> {
+    const index = try required(value, object, name);
+    match json.kind(value, index) {
+        json.Kind.String => return spelling(value, index),
+        _ => return Result.Err(Failure.Invalid),
+    }
+}
+
+fn optional_string<'a>(value: &'a json.Value, object: usize, name: Text) -> Text<'a> {
+    return match string_field(value, object, name) {
+        Result.Ok(text) => text,
+        Result.Err(_) => "",
+    };
+}
+
+fn integer(value: &json.Value, index: usize) -> Result<i64, Failure> {
+    match json.kind(value, index) {
+        json.Kind.Number => {},
+        _ => return Result.Err(Failure.Invalid),
+    }
+    return match decimal.parse_i64(try spelling(value, index)) {
+        Result.Ok(value) => Result.Ok(value),
+        Result.Err(_) => Result.Err(Failure.Invalid),
+    };
+}
+
+fn unsigned(value: &json.Value, object: usize, key: Text) -> Result<usize, Failure> {
+    const node = try required(value, object, key);
+    match json.kind(value, node) {
+        json.Kind.Number => {},
+        _ => return Result.Err(Failure.Invalid),
+    }
+    return match decimal.parse_usize(try spelling(value, node)) {
+        Result.Ok(count) => Result.Ok(count),
+        Result.Err(_) => Result.Err(Failure.Invalid),
+    };
+}
+
+fn parse_json<'a>(heap: &'a HeapAllocator, text: Text) -> Result<json.Value<'a>, Failure> {
+    const data = try json.heap(heap, 0, 0).map_err(storage);
+    return match json.parse(text, move data, json.Limits {
+        max_input_bytes: 16777216, max_depth: 64, max_nodes: 1048576, max_text_bytes: 16777216,
+    }) {
+        Result.Ok(value) => Result.Ok(move value),
+        Result.Err(_) => Result.Err(Failure.Invalid),
+    };
+}
+
+fn frame(output: Text) -> Result<void, Failure> {
+    const bytes = core.text.bytes(output);
+    // SAFETY: The adapter reads exactly this slice before returning.
+    unsafe {
+        if zdev_lsp_send(core.mem.raw_slice(bytes), core.mem.len(bytes)) != 1 {
+            return Result.Err(Failure.Output);
+        }
+    }
+    return Result.Ok();
+}
+
+fn reply(heap: &HeapAllocator, id: Text, key: Text, body: Text) -> Result<void, Failure> {
+    var output = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move output);
+    try append(&mut output, "{\"jsonrpc\":\"2.0\",\"id\":");
+    try append(&mut output, id);
+    try append(&mut output, ",");
+    try quote(&mut output, key);
+    try append(&mut output, ":");
+    try append(&mut output, body);
+    try append(&mut output, "}");
+    return frame(try strings.view(&output).map_err(invalid));
+}
+
+fn rpc_error(heap: &HeapAllocator, id: Text, code: i32, message: Text) -> Result<void, Failure> {
+    var output = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move output);
+    try append(&mut output, "{\"code\":");
+    try strings.append_i32(&mut output, code).map_err(format_error);
+    try append(&mut output, ",\"message\":");
+    try quote(&mut output, message);
+    try append(&mut output, "}");
+    return reply(heap, id, "error", try strings.view(&output).map_err(invalid));
+}
+
+fn write_id(value: &json.Value, index: usize, output: &mut strings.StringBuilder) -> Result<void, Failure> {
+    match json.kind(value, index) {
+        json.Kind.Null => return append(output, "null"),
+        json.Kind.String => return quote(output, try spelling(value, index)),
+        json.Kind.Number => return strings.append_i64(output, try integer(value, index)).map_err(format_error),
+        _ => return Result.Err(Failure.Invalid),
+    }
+}

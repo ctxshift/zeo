@@ -89,7 +89,17 @@ fn load_source(
     defer strings.release(move scratch);
     const path = try build_text::<comptime 3>(&mut scratch,[directory, "/", get(&*pool, name)]);
     var physical: Option<FileIdentity> = Option.None();
-    if mode == Mode.Law {
+    var overlay_buffer = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move overlay_buffer);
+    const overlay = overlay_text(Option.Some(&(*state).overlays), path);
+    const replaced = match overlay {
+        Option.Some(text) => {
+            try strings.append(&mut overlay_buffer, text).map_err(storage);
+            true
+        },
+        Option.None => false,
+    };
+    if mode == Mode.Law && (is_regular_file(path) || !replaced) {
         const identity = try source_identity(path);
         for index in 0..vectors.len::<Source>(&(*state).files) {
             const previous = *vectors.get::<Source>(&(*state).files, index);
@@ -104,6 +114,12 @@ fn load_source(
             }
         }
         physical = Option.Some(identity);
+    }
+    // Retain the original physical path for diagnostics and editor navigation.
+    if replaced {
+        const text = try strings.view(&overlay_buffer).map_err(text_error);
+        const physical_path = try put(pool, path);
+        return collect_source(heap, text, discover, request, module, name, Option.Some(physical_path), physical, state, pool);
     }
     var buffer = match source.load(path, heap) {
         Result.Ok(value) => move value,
@@ -251,7 +267,7 @@ fn collect_declaration(
                 pool,
             );
         } else {
-            const name = direct_name(tree, index);
+            const name = parser.direct_name(tree, index);
             const form = declaration_form(collect.input, tree, index);
             const members = try collect_members(collect.input, tree, index, form, &mut (*state).members, pool);
             match name {
@@ -307,20 +323,6 @@ fn next_token(scanner: &mut lexer.Scanner) -> lexer.Token {
         lexer.Item.Token(token) => token,
         lexer.Item.Error(problem) => lexer.Token { kind: lexer.Kind.Eof, span: problem.span },
     };
-}
-
-fn direct_name(tree: &parser.Tree, index: usize) -> Option<lexer.Span> {
-    var child = index;
-    var found: Option<lexer.Span> = Option.None();
-    const start = tree.node(index).first;
-    while child > start {
-        const node = tree.node(child - 1);
-        if node.kind == parser.Kind.Name {
-            found = Option.Some(node.span);
-        }
-        child = node.first;
-    }
-    return found;
 }
 
 fn declaration_space(kind: parser.Kind) -> Text<'static> {
@@ -763,7 +765,7 @@ fn generic_binding(
             parser.Kind.ValueParameter
         };
         if parameter.kind == expected {
-            match direct_name(tree, index) {
+            match parser.direct_name(tree, index) {
                 Option.Some(span) => {
                     if same(spelling(input, span), name) {
                         return true;
@@ -804,7 +806,7 @@ fn binding(input: Text, tree: &parser.Tree, index: usize, name: Text) -> bool {
         }
     }
     if node.kind == parser.Kind.Local || node.kind == parser.Kind.Parameter || node.kind == parser.Kind.Pattern {
-        return match direct_name(tree, index) {
+        return match parser.direct_name(tree, index) {
             Option.Some(span) => same(spelling(input, span), name),
             Option.None => false,
         };

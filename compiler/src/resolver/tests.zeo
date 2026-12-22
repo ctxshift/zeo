@@ -46,6 +46,7 @@ fn discover_units(
     var names = try vectors.heap::<TextId>(heap, 0).map_err(storage);
     defer vectors.release::<TextId>(move names);
     try list_sources(heap, path, &mut names, pool);
+    try add_overlay_names(Option.Some(&(*state).overlays), path, &mut names, pool);
     var tested = false;
     for index in 0..vectors.len::<TextId>(&names) {
         const filename = get(&*pool, *vectors.get::<TextId>(&names, index));
@@ -55,7 +56,7 @@ fn discover_units(
         if ends(filename, b"_test.zeo") {
             try require_pair(filename, &names, &*pool);
         }
-        if try source_has_test(heap, try build_text::<comptime 3>(&mut joined,[path, "/", filename])) {
+        if try source_has_test(heap, try build_text::<comptime 3>(&mut joined,[path, "/", filename]), Option.Some(&(*state).overlays)) {
             tested = true;
         }
     }
@@ -115,7 +116,11 @@ fn discover_directories(
     return Result.Ok();
 }
 
-fn source_has_test(heap: &HeapAllocator, path: Text) -> Result<bool, Error> {
+fn source_has_test(heap: &HeapAllocator, path: Text, overlays: Option<&Overlays>) -> Result<bool, Error> {
+    match overlay_text(overlays, path) {
+        Option.Some(text) => return text_has_test(heap, text),
+        Option.None => {},
+    }
     var buffer = match source.load(path, heap) {
         Result.Ok(data) => move data,
         Result.Err(_) => return Result.Err(Error.Read),
@@ -125,6 +130,10 @@ fn source_has_test(heap: &HeapAllocator, path: Text) -> Result<bool, Error> {
         Result.Ok(view) => view.text(),
         Result.Err(_) => return Result.Err(Error.Syntax),
     };
+    return text_has_test(heap, input);
+}
+
+fn text_has_test(heap: &HeapAllocator, input: Text) -> Result<bool, Error> {
     var tree = match parser.parse(input, heap) {
         Result.Ok(value) => move value,
         Result.Err(_) => return Result.Err(Error.Storage),

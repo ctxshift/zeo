@@ -410,7 +410,7 @@ fn plan_format_edit(heap: &HeapAllocator, path: FormatPath, reports: &mut Format
     if problems != 0 {
         var row = try strings.heap(heap, 0).map_err(format_storage);
         defer strings.release(move row);
-        try append_parse_problems(heap, input, &tree, (*reports).format, &mut row, &mut (*reports).batch, (*reports).count).map_err(format_lex_output);
+        try diagnostic.append_parse_problems(heap, input, &tree, (*reports).format, &mut row, &mut (*reports).batch, (*reports).count).map_err(format_report_error);
         (*reports).count += problems;
     }
     try check_format_literals(heap, input, &mut *reports);
@@ -419,13 +419,10 @@ fn plan_format_edit(heap: &HeapAllocator, path: FormatPath, reports: &mut Format
     }
     var candidate = try strings.heap(heap, 0).map_err(format_storage);
     defer strings.release(move candidate);
-    try formatter.write(before, &tree, heap, &mut candidate).map_err(format_layout_error);
+    try formatter.write_verified(before, &tree, heap, &mut candidate).map_err(format_layout_error);
     const after = try strings.view(&candidate).map_err(format_text_error);
     if equals(before, after) {
         return Result.Ok();
-    }
-    if !formatter.preserves_tokens(before, after) {
-        return Result.Err(FormatError.Tokens);
     }
     const edit = FormatEdit {
         path: try add_plan_text(&mut (*plan).text, path.display),
@@ -503,7 +500,6 @@ fn format_text_error(_: TextError) -> FormatError { return FormatError.InvalidTe
 fn format_manifest_error(_: resolver.Error) -> FormatError { return FormatError.Manifest; }
 fn format_parse_error(_: parser.Error) -> FormatError { return FormatError.Storage; }
 fn format_report_error(_: diagnostic.RenderError) -> FormatError { return FormatError.Output; }
-fn format_lex_output(_: LexOutputError) -> FormatError { return FormatError.Output; }
 fn format_output_error(_: console.WriteError) -> FormatError { return FormatError.Output; }
 
 fn format_load_error(problem: source.LoadError) -> FormatError {

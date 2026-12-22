@@ -56,6 +56,17 @@ pub fn check_program(
     mode: Mode,
     output: Option<COutput>,
 ) -> Result<bool, Problem> {
+    return check_program_for_target(program, heap, format, mode, output, host_target());
+}
+
+pub fn check_program_for_target(
+    program: &resolver.Program,
+    heap: &HeapAllocator,
+    format: diagnostic.Format,
+    mode: Mode,
+    output: Option<COutput>,
+    target: Target,
+) -> Result<bool, Problem> {
     var input = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move input);
     var tree = try parser.empty(heap, program.source_count()).map_err(package_syntax_storage);
@@ -98,7 +109,7 @@ pub fn check_program(
         heap,
         mode,
         format,
-        host_target(),
+        target,
         default_limits(),
         move inputs,
     );
