@@ -48,6 +48,50 @@ The command exits nonzero on either an oracle failure or a required comparison d
 mise exec -- python -m unittest discover -s benchmarks -p test_compiler_differential.py -v
 ```
 
+## Measure self-build costs
+
+Use the installed candidate for the revision being measured. Supply the Rust
+seed from the reconstruction above and the hydrated package cache used by the
+differential. Run from the repository root on the native build host with Python 3.12 or later.
+
+```sh
+mise run toolchain -- python benchmarks/self_build_cost.py --driver CANDIDATE --revision COMMIT --seed SEED --package-cache PACKAGES --out target/self-build-cost --notes "Describe background load, disk and power conditions"
+```
+
+The runner archives the compiler source and lock, copies the package inputs,
+and invokes separate compiler processes with the iteration profile, strict
+floating point and runtime checks on. The clean build starts with an empty
+Zeo cache. The warm build reuses that cache and publishes a fresh image at the
+same path. The runner verifies both images and the input inventory. On Windows
+it also verifies that every clean native compile becomes a warm object hit.
+
+Wall time covers the compiler process through image publication. Peak working
+set measures the compiler process. It excludes child C compiler and linker
+memory. Toolchain setup, archiving, package copying and executable verification
+are outside the timed builds. The report records image sizes and digests,
+cache size, host and native toolchain information, and a separate Rust seed
+attempt on the same compiler source. A seed rejection leaves the comparison
+without a Rust self-build sample. The two candidate samples describe one clean
+and one warm invocation for the recorded host and revision.
+
+### Exploratory Windows x64 results
+
+The compiler at `d757e556f1c0a45f5b553e1e4a6532ecbbc7b59b` rebuilt from its
+own archived sources with MSVC 19.52.37029. The host had an Intel Core
+i7-11700K, NTFS and the Balanced power plan. A WSL smoke build overlapped
+the start of the measurement, so the times are exploratory.
+
+| Build | Wall time | Compiler peak working set | Executable bytes | Native compiles | Object hits |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Clean | 232.64 s | 159,027,200 B | 2,401,280 | 97 | 0 |
+| Warm | 147.02 s | 159,223,808 B | 2,401,280 | 0 | 97 |
+
+Both builds produced the same SHA-256 as the installed compiler,
+`907c04f738e6fcbe4e3c3e2b97568657eade7eddd22020f3645882a38237e757`.
+The cache contained 6,678,527 bytes. The pinned Rust seed rejected the same
+archived sources at its 256-specialization limit and produced no executable.
+The pair needs a repeat on the parity candidate under controlled load.
+
 ## Compare the development lexer
 
 Build `zeo-dev` with the pinned seed and the committed package lock. For a
