@@ -74,7 +74,7 @@ fn initialize_project(heap: &HeapAllocator, arguments: Arguments) -> Result<void
                 return Result.Err(InitError.Arguments);
             }
             index += 1;
-            const option = try arguments.read(index, &mut arg_data).map_err(init_arg);
+            const option = try arguments.read(index, &mut path_data).map_err(init_arg);
             if equals(option, "wasi-command") {
                 template = InitTemplate.WasiCommand;
             } else if equals(option, "wasi-http-command") {
