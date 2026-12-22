@@ -124,6 +124,14 @@ audit profile, including console controls for archives that declare them.
 Run the checker from a repository with the candidate Git commit and its
 fixture blobs available locally.
 
+Keep `offline/install.stdout` with the CMake configure command, compiler
+identification, and detected compiler path for each stage. Those stages
+must agree on the resolved compiler and Ninja. Linux command receipts must
+select the execution and process events used by the audit. Retain Linux
+`replay.exec.txt` and Windows `replay.stderr` through the build so each
+shows the inventoried compiler and Ninja executing. macOS retains the
+Seatbelt policy and the per-stage configuration evidence.
+
 Create `index.json` from the trusted archive identities and the collected
 qualification receipts. The top-level fields are `format` (integer `1`),
 `revision` (full Git SHA), and `hosts` (object keyed by the five host names).

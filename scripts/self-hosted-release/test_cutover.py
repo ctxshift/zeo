@@ -16,7 +16,7 @@ from unittest.mock import patch
 from cutover_evidence import (HOSTS, LSP_EXIT, LSP_INITIALIZE, LSP_INITIALIZED, RUST_TAG, SOURCE, STAGES,
                               lsp_shutdown, pinned_rust_name, sha)
 from cutover_image import check_native_image
-from cutover_offline import expected_witnesses
+from cutover_offline import LINUX_AUDIT_EVENTS, expected_witnesses
 
 
 def load_script(name):
@@ -231,7 +231,8 @@ class CutoverTest(unittest.TestCase):
         root = path_type("C:/scratch/replay" if suffix else "/scratch/replay")
         tools_root = path_type("C:/native" if suffix else "/usr/bin")
         cmake = tools_root / f"cmake{suffix}"
-        compiler = tools_root / ("cl.exe" if suffix else "gcc")
+        compiler = tools_root / {"Windows": "cl.exe", "Darwin": "cc", "Linux": "gcc"}[system]
+        compiler_id = {"Windows": "MSVC 19.44.1.0", "Darwin": "AppleClang 21.0.0", "Linux": "GNU 11.4.0"}[system]
         ninja = tools_root / f"ninja{suffix}"
 
         def log(name, argv, cwd=root):
@@ -245,7 +246,8 @@ class CutoverTest(unittest.TestCase):
                 prefix = ["/usr/bin/sandbox-exec", "-f", root / "evidence/offline.sb"]
             else:
                 prefix = ["/usr/bin/unshare", "--net", "--", "/usr/bin/strace", "--seccomp-bpf",
-                          "-f", "-e", "trace=execve", "-o", root / f"evidence/{name}.trace", "--"]
+                          "-f", "-q", "-s", "4096", "-e", "trace=" + ",".join(sorted(LINUX_AUDIT_EVENTS)),
+                          "-o", root / f"evidence/{name}.trace", "--"]
             log(name, [*prefix, *argv])
 
         audit("replay", [cmake, f"-DZEO_ARCHIVE={root / 'source.tar'}", f"-DZEO_SHA256={result['archive_sha256']}",
@@ -257,6 +259,8 @@ class CutoverTest(unittest.TestCase):
         log("lean-version", [root / "proof-tool" / host / "bin" / f"lean{suffix}", "--version"], root / "workspace")
         write(offline / "install.stdout", "".join(
             f"-- {cmake};-S;source;-B;{stage};-DCMAKE_C_COMPILER:FILEPATH={compiler};-DCMAKE_MAKE_PROGRAM:FILEPATH={ninja}\n"
+            f"-- The C compiler identification is {compiler_id}\n"
+            f"-- Check for working C compiler: {compiler} - skipped\n"
             for stage in ("stage0", "stage1", "stage2")
         ).encode())
         for name, witness in expected_witnesses(root, suffix).items():
@@ -278,8 +282,11 @@ class CutoverTest(unittest.TestCase):
                     f"sandbox-exec: execvp() of '{witness}' failed: Operation not permitted" if denied else ""
                 )
                 write(offline / f"{name}.stderr", stderr.encode())
-        write(offline / "replay.exec.txt", f"{cmake}\n".encode())
-        write(offline / "replay.stderr", f"audit exec 1 {cmake}".encode() if suffix else b"")
+        observed = [cmake, compiler, ninja]
+        write(offline / "replay.exec.txt", "".join(f"{tool}\n" for tool in observed).encode())
+        write(offline / "replay.stderr", "".join(
+            f"audit exec {pid} {tool}\n" for pid, tool in enumerate(observed, 1)
+        ).encode() if suffix else b"")
         write(offline / "offline.sb", b"(deny process-exec)\n(deny network*)\n")
         self.offline_language_witnesses(offline, root, suffix, log)
         for name in gate.OFFLINE_COMMANDS:
@@ -609,6 +616,69 @@ class CutoverTest(unittest.TestCase):
             result, dict(gate.read_fields(result), network_controls_sha256=digest),
         )
         self.assert_hold(host, "offline")
+
+    def test_compiler_bindings_reject_tool_and_family_substitution(self):
+        host = "linux-x64"
+        root = self.root / host
+        row = self.hosts[host]
+        log = root / "offline/install.stdout"
+        baseline = log.read_bytes()
+        setting = b"-DCMAKE_C_COMPILER:FILEPATH=/usr/bin/gcc"
+        write(log, baseline.replace(setting, b"-DCMAKE_C_COMPILER:FILEPATH=/usr/bin/cc", 1))
+        gate.check_offline(root, row, host, REVISION, row["archive_sha256"])
+        for impostor in (b"/usr/bin/ninja", b"/usr/bin/clang", b"/elsewhere/gcc"):
+            with self.subTest(impostor=impostor):
+                write(log, baseline.replace(setting, b"-DCMAKE_C_COMPILER:FILEPATH=" + impostor))
+                with self.assertRaisesRegex(ValueError, "configured C compiler does not match"):
+                    gate.check_offline(root, row, host, REVISION, row["archive_sha256"])
+        write(log, baseline.replace(b"-- The C compiler identification is GNU 11.4.0\n",
+                                    b"-- The C compiler identification is GNU 12.0.0\n", 1))
+        with self.assertRaisesRegex(ValueError, "resolved native toolchain must agree"):
+            gate.check_offline(root, row, host, REVISION, row["archive_sha256"])
+
+    def test_fixed_cc_requires_the_detected_compiler_family(self):
+        host = "linux-x64"
+        root = self.root / host
+        row = self.hosts[host]
+        report = root / "fixed-point.json"
+        fixed = gate.read_json(report)
+        for name in ("cc", "gcc", "/usr/bin/gcc", "/usr/bin/cc", "clang", "/usr/bin/clang", "ninja", "/elsewhere/gcc"):
+            with self.subTest(cc=name):
+                fixed["host_environment"]["native"]["CC"] = name
+                row["fixed_point_sha256"] = document(report, fixed)
+                if name in {"cc", "gcc", "/usr/bin/gcc", "/usr/bin/cc"}:
+                    gate.check_fixed(root, row, host, REVISION, row["archive_sha256"])
+                else:
+                    with self.assertRaisesRegex(ValueError, "fixed-point CC differs"):
+                        gate.check_fixed(root, row, host, REVISION, row["archive_sha256"])
+
+    def test_replay_requires_compiler_and_ninja_witnesses(self):
+        for host, name in (("linux-x64", "replay.exec.txt"), ("windows-arm64", "replay.stderr")):
+            root = self.root / host
+            row = self.hosts[host]
+            witness = root / "offline" / name
+            cmake, compiler, ninja = witness.read_bytes().splitlines(keepends=True)
+            for truncated, missing in (
+                (cmake, "C compiler"), (cmake + ninja, "C compiler"), (cmake + compiler, "Ninja"),
+            ):
+                with self.subTest(host=host, missing=missing):
+                    write(witness, truncated)
+                    with self.assertRaisesRegex(ValueError, f"replay did not execute .*{missing}"):
+                        gate.check_offline(root, row, host, REVISION, row["archive_sha256"])
+
+    def test_linux_trace_requires_exec_events(self):
+        host = "linux-x64"
+        root = self.root / host
+        row = self.hosts[host]
+        receipt = root / "offline/replay.command.txt"
+        original = receipt.read_text(encoding="utf-8")
+        for syscall in ("execve", "execveat"):
+            with self.subTest(syscall=syscall):
+                trace = "trace=" + ",".join(sorted(LINUX_AUDIT_EVENTS - {syscall}))
+                changed = original.replace("trace=" + ",".join(sorted(LINUX_AUDIT_EVENTS)), trace)
+                write(receipt, changed.encode())
+                with self.assertRaisesRegex(ValueError, "Linux audit trace is missing required execution"):
+                    gate.check_offline(root, row, host, REVISION, row["archive_sha256"])
 
     def test_audit_witnesses_cannot_be_swapped(self):
         for host, dest, source in (

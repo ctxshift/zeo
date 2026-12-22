@@ -25,7 +25,9 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "benchmarks"))
 from compiler_differential import MATRIX, corpus, file_inventory_sha256, report_bytes
 from cutover_image import check_native_image
-from cutover_offline import check_audit_paths, check_graph_and_lsp, native_path
+from cutover_offline import (
+    check_audit_paths, check_graph_and_lsp, check_observed_build_tools, compiler_matches, native_path,
+)
 
 OFFLINE_COMMANDS = """
     install check resolve analyze graph build executable run test lint fmt fmt-check lsp lsp-build
@@ -225,7 +227,7 @@ def check_native_tools(offline, approved, host):
     return tools
 
 
-def check_native_environment(tools, host, native):
+def check_native_environment(offline, tools, host, native):
     if host.startswith("windows-"):
         sdk_version = native["WindowsSDKVersion"].rstrip("\\/")
         arch = host.rsplit("-", 1)[1]
@@ -240,8 +242,9 @@ def check_native_environment(tools, host, native):
                 and sdk.parent.parent / "usr/bin/clang" in tools, "fixed-point macOS SDK differs from tool inventory")
     if "CC" in native:
         compiler = native_path(host, native["CC"])
-        require(compiler in tools if compiler.is_absolute() else any(tool.name == compiler.name for tool in tools),
-                "fixed-point CC differs from recorded native tools")
+        build = check_observed_build_tools(offline, host, tools)
+        require(compiler_matches(compiler, build, host, tools),
+                "fixed-point CC differs from the installer resolved C compiler")
 
 
 def check_offline(directory, approved, host, revision, archive_sha):
@@ -319,7 +322,8 @@ def check_fixed(directory, approved, host, revision, archive_sha):
             and all(isinstance(value, str) and value.strip() for value in native.values())
             and re.fullmatch(r"\d+\.\d+\.\d+(?:[a-z0-9]+)?", environment.get("python", "")),
             "fixed-point native toolchain declaration missing or malformed")
-    check_native_environment(check_native_tools(directory / "offline", approved, host), host, native)
+    offline = directory / "offline"
+    check_native_environment(offline, check_native_tools(offline, approved, host), host, native)
     stages = fixed["stages"]
     require(set(stages) == {"stage1", "stage2"}, "fixed-point stage missing")
     for name, stage in stages.items():

@@ -1,10 +1,23 @@
 """Validate retained audited commands and their observable witnesses."""
 
 import re
-from pathlib import PurePosixPath, PureWindowsPath
+from dataclasses import dataclass
+from pathlib import PurePath, PurePosixPath, PureWindowsPath
 from urllib.parse import unquote, urlsplit
 
 from cutover_evidence import lsp_reply, parse_json, require
+
+LINUX_AUDIT_EVENTS = {"execve", "execveat", "clone", "clone3", "fork", "vfork", "openat"}
+NATIVE_STAGES = {"stage0", "stage1", "stage2"}
+
+
+@dataclass(frozen=True)
+class BuildTools:
+    cmake: PurePath
+    compiler: PurePath
+    ninja: PurePath
+    compiler_id: str
+    compiler_version: str
 
 
 def native_path(host, value):
@@ -59,9 +72,13 @@ def audit_argv(offline, name, host, root, network):
             and path(trace[-1]) == root / f"evidence/{name}.trace",
             f"{name}: wrong Linux audit command or trace path")
     trace_command = trace[trace.index("--") + 1:]
-    require(path(trace_command[0]).name == "strace" and
-            "--seccomp-bpf" in trace_command and "-f" in trace_command and "-e" in trace_command,
-            f"{name}: missing process audit tracer")
+    require(len(trace_command) == 10 and path(trace_command[0]).name == "strace"
+            and trace_command[1:7] == ["--seccomp-bpf", "-f", "-q", "-s", "4096", "-e"]
+            and trace_command[-2] == "-o", f"{name}: missing process audit tracer")
+    selection = trace_command[7].split("=", 1)
+    require(len(selection) == 2 and selection[0] == "trace"
+            and LINUX_AUDIT_EVENTS <= set(selection[1].split(",")),
+            f"{name}: Linux audit trace is missing required execution or process events")
     return args[last_separator + 1:]
 
 
@@ -102,8 +119,9 @@ def check_audit_paths(offline, host, result, lean_directory, tools):
         denied = name not in {"run-image", "test-image"}
         check_process_witness(offline, host, name, witness, denied, cmake)
     check_process_witness(offline, host, "replay", cmake, False, cmake)
-    check_replay_tools(offline, host, root, tools)
-    check_observed_build_tools(offline, host, cmake, tools)
+    build = check_observed_build_tools(offline, host, tools)
+    require(build.cmake == cmake, "offline installer CMake differs from replay")
+    check_replay_tools(offline, host, root, tools, build)
     cwd, executable = command_lines(offline, "executable")
     require(path(cwd) == root / "workspace" and len(executable) == 1
             and path(executable[0]) == root / "workspace" / f"offline-probe{suffix}",
@@ -149,16 +167,21 @@ def check_process_witness(offline, host, name, expected, denied, cmake):
             require(not stderr.strip(), f"{name}: unexpected seatbelt output from allowed command")
 
 
-def check_replay_tools(offline, host, root, tools):
+def check_replay_tools(offline, host, root, tools, build):
     if host == "macos-arm64":
         return  # Seatbelt receipts retain the allow policy and the CMake tool paths.
     windows = host.startswith("windows-")
     trace = offline / ("replay.stderr" if windows else "replay.exec.txt")
     contents = trace.read_text(encoding="utf-8", errors="replace")
     observed = re.findall(r"^audit exec \d+ (.+)$", contents, re.MULTILINE) if windows else contents.splitlines()
-    for entry in observed:
-        path = native_path(host, entry)
-        if path in tools or path.is_relative_to(root):
+    observed = {native_path(host, entry) for entry in observed}
+    require(all(path.is_absolute() and ".." not in path.parts for path in observed),
+            "replay recorded an invalid executable path")
+    require(any(path in tools and compiler_matches(path, build, host, tools) for path in observed),
+            "replay did not execute the resolved C compiler")
+    require(build.ninja in observed, "replay did not execute the configured Ninja")
+    for path in observed:
+        if path in tools or path.is_relative_to(root) or compiler_matches(path, build, host, tools):
             continue
         # strace retains the argv path, while the inventory records real paths.
         shell_alias = path == PurePosixPath("/bin/sh") and any(
@@ -168,26 +191,78 @@ def check_replay_tools(offline, host, root, tools):
         require(not windows and (shell_alias or linker_alias), f"replay executed {path.name} outside recorded tools")
 
 
-def check_observed_build_tools(offline, host, cmake, tools):
+def compiler_name_matches(name, host, compiler_id, version):
+    major = re.escape(version.partition(".")[0])
+    if host.startswith("windows-"):
+        return (compiler_id, name.lower()) in {("MSVC", "cl.exe"), ("Clang", "clang-cl.exe")}
+    if host == "macos-arm64":
+        return compiler_id in {"AppleClang", "Clang"} and name in {"cc", "gcc", "clang"}
+    architecture = "x86_64" if host == "linux-x64" else "aarch64"
+    family = {"GNU": "gcc", "Clang": "clang"}.get(compiler_id)
+    return family is not None and (
+        name == "cc" or re.fullmatch(rf"(?:{architecture}-linux-gnu-)?{family}(?:-{major})?", name)
+    )
+
+
+def compiler_matches(requested, build, host, tools):
+    if host.startswith("windows-") and not requested.suffix:
+        requested = requested.with_suffix(".exe")
+    if not compiler_name_matches(requested.name, host, build.compiler_id, build.compiler_version):
+        return False
+    if not requested.is_absolute():
+        if len(requested.parts) != 1:
+            return False
+        requested = build.compiler.with_name(requested.name)
+    if requested in tools:
+        return tools[requested] == tools[build.compiler]
+    # On Linux CMake and the fixed-point environment can name a driver using
+    # its local cc/gcc/clang alias. Bind it to the resolved driver in that bin directory.
+    return host.startswith("linux-") and requested.parent == build.compiler.parent
+
+
+def check_observed_build_tools(offline, host, tools):
     path = lambda value: native_path(host, value)
     _, install = command_lines(offline, "install")
-    require(path(install[0]) == cmake, "offline installer CMake differs from replay")
+    cmake = path(install[0])
+    require(cmake in tools and cmake.name.lower() in {"cmake", "cmake.exe"}, "offline installer CMake is not inventoried")
     configurations = {}
+    active = None
     for line in (offline / "install.stdout").read_text(encoding="utf-8", errors="replace").splitlines():
-        if not line.startswith("-- ") or ";-DCMAKE_C_COMPILER:FILEPATH=" not in line:
-            continue
-        argv = line[3:].split(";")
-        stage = argv[argv.index("-B") + 1]
-        require(stage not in configurations and path(argv[0]) == cmake, "unexpected native configuration command")
-        compiler, ninja = [
-            [path(argument.removeprefix(flag)) for argument in argv if argument.startswith(flag)]
-            for flag in ("-DCMAKE_C_COMPILER:FILEPATH=", "-DCMAKE_MAKE_PROGRAM:FILEPATH=")
-        ]
-        require(len(compiler) == len(ninja) == 1 and compiler[0] in tools and ninja[0] in tools
-                and ninja[0].name.lower() in {"ninja", "ninja.exe"}, f"{stage}: configured tools differ from native inventory")
-        configurations[stage] = (compiler[0], ninja[0])
-    require(set(configurations) == {"stage0", "stage1", "stage2"} and len(set(configurations.values())) == 1,
-            "native toolchain bindings must agree across all three stages")
+        if line.startswith("-- ") and ";-DCMAKE_C_COMPILER:FILEPATH=" in line:
+            argv = line[3:].split(";")
+            stage = argv[argv.index("-B") + 1]
+            require(stage in NATIVE_STAGES and stage not in configurations and path(argv[0]) == cmake,
+                    "unexpected native configuration command")
+            compiler, ninja = [
+                [path(argument.removeprefix(flag)) for argument in argv if argument.startswith(flag)]
+                for flag in ("-DCMAKE_C_COMPILER:FILEPATH=", "-DCMAKE_MAKE_PROGRAM:FILEPATH=")
+            ]
+            require(len(compiler) == len(ninja) == 1 and compiler[0].is_absolute() and ninja[0] in tools
+                    and ninja[0].name.lower() in {"ninja", "ninja.exe"},
+                    f"{stage}: configured tools differ from native inventory")
+            active = configurations[stage] = (compiler[0], ninja[0], [], [])
+        elif active is not None:
+            if line.startswith("-- The C compiler identification is "):
+                active[2].append(line.removeprefix("-- The C compiler identification is ").split())
+            if line.startswith("-- Check for working C compiler: "):
+                active[3].append(path(line.removeprefix("-- Check for working C compiler: ").split(" - ", 1)[0]))
+
+    require(configurations.keys() == NATIVE_STAGES, "native build settings missing for one or more stages")
+    builds = []
+    for stage, (configured, ninja, identities, compilers) in configurations.items():
+        require(len(compilers) == len(identities) == 1 and len(identities[0]) == 2,
+                f"{stage}: missing CMake compiler identification or resolved path")
+        compiler_id, version = identities[0]
+        compiler = compilers[0]
+        require(compiler in tools and compiler_name_matches(compiler.name, host, compiler_id, version)
+                and re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", version),
+                f"{stage}: detected C compiler differs from native inventory or compiler family")
+        build = BuildTools(cmake, compiler, ninja, compiler_id, version)
+        require(compiler_matches(configured, build, host, tools),
+                f"{stage}: configured C compiler does not match the detected compiler")
+        builds.append(build)
+    require(len(set(builds)) == 1, "resolved native toolchain must agree across all three stages")
+    return builds[0]
 
 
 def check_graph_and_lsp(offline, host, root, version):
