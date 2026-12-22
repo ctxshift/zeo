@@ -91,8 +91,11 @@ uses both MSVC and clang-cl.
 mise run toolchain -- python benchmarks/replay_emitted_c.py --differential DIFFERENTIAL --payload-root PAYLOAD --out target/emitted-c
 ```
 
-The replay verifies the saved translation-unit and package inventories,
-then compiles each compiler's C with strict floating point. It checks the
+The replay checks each producer executable, its original and repeated emission
+receipts, and the saved translation-unit and package inventories against the
+strict report. Keep both producers available at their recorded paths. The
+replay clears ambient `CL` and `_CL_` switches before compiling the C with strict
+floating point. It checks the
 valid package and the locked probe's fold, missing assembler, missing source
 and unknown symbol outcomes. The Windows replay at `5eed6f74` passed eight
 C compilations and 20 executions. The execution report retains compiler

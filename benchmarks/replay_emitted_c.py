@@ -9,7 +9,7 @@ import shutil
 import tomllib
 from pathlib import Path
 
-from compiler_differential import capture, differences, inventory, parse_json, program, save
+from compiler_differential import capture, corpus, differences, inventory, observe, parse_json, program, save_report
 
 
 ARMS = ("rust", "candidate")
@@ -43,6 +43,66 @@ def present_artifact(root, arm, case):
     if not units or observed != expected:
         raise ValueError(f"Missing or changed C files for {arm} {case}")
     return artifact, units, observed
+
+
+def producer(root, arm, expected):
+    receipt = parse_json((root / f"{arm}-info" / "command.json").read_bytes())
+    command = receipt["command"]
+    if len(command) != 2 or command[1] != "--build-info" or receipt["exit"] != 0:
+        raise ValueError(f"Missing producer identity receipt for {arm}")
+    binary = Path(command[0])
+    if not binary.is_absolute() or sha256(binary) != expected:
+        raise ValueError(f"Producer executable identity changed for {arm}")
+    return command[0]
+
+
+def emission(root, lane, case, producer_path, step):
+    name = step.name
+    artifact, units, files = present_artifact(root, lane, case)
+    receipt = root / lane / "evidence" / name
+    command = parse_json((receipt / "command.json").read_bytes())
+    args = list(step.args)
+    args[2:2] = ("-o", f"../outputs/{name}/unit.c")
+    args.extend(("--cache-dir", f"../cache/{name}"))
+    workspace = Path(command["cwd"])
+    if (command["command"] != [producer_path, *args] or command["exit"] != 0
+            or workspace.name != step.fixture or workspace.parent.name != "active"):
+        raise ValueError(f"Producer invocation does not match the strict receipt for {lane}/{name}")
+    stderr = (receipt / "stderr").read_bytes()
+    stdout = (receipt / "stdout").read_bytes()
+    active = workspace.parent
+    paths = [(workspace, f"<fixture:{case}>"), (active / "packages", "<packages>"),
+             (active / "outputs", "<outputs>")]
+    observed = observe(command, stdout, stderr, files, paths, step.stream)
+    return artifact, units, observed
+
+
+def verified_emissions(root, strict):
+    steps = {step.name: step for step in corpus() if step.name in {f"{case}-emit" for case in PROGRAMS}}
+    receipts = {}
+    for arm in ARMS:
+        producer_path = producer(root, arm, strict["compiler_sha256"][arm])
+        for case in PROGRAMS:
+            name = f"{case}-emit"
+            first = emission(root, arm, case, producer_path, steps[name])
+            repeat = emission(root, f"{arm}-repeat", case, producer_path, steps[name])
+            fields = differences(first[2], repeat[2])
+            if fields or strict["comparisons"][f"{arm}-repeat"]["mismatches"].get(name):
+                raise ValueError(f"Repeat emission receipt disagrees for {arm}/{name}")
+            receipts[arm, case] = first
+    comparison = strict["comparisons"]["candidate"]
+    layouts = set(comparison["c_layout_differences"])
+    for case in PROGRAMS:
+        name = f"{case}-emit"
+        fields = differences(receipts["rust", case][2], receipts["candidate", case][2])
+        if fields != comparison["mismatches"].get(name, []) or ("files" in fields) != (name in layouts):
+            raise ValueError(f"Retained {name} lanes disagree with the strict comparison")
+    return receipts
+
+
+def compile_environment():
+    # cl and clang-cl accept environment switches before and after the explicit arguments.
+    return {name: value for name, value in os.environ.items() if name.upper() not in {"CL", "_CL_"}}
 
 
 def package_assets(root, expected):
@@ -83,6 +143,7 @@ def execute_replay(root, payload, output, compilers, timeout):
     strict = parse_json(strict_path.read_bytes())
     if strict.get("mode") != "candidate-comparison" or strict.get("strict_c") is not True:
         raise ValueError("Expected a saved strict candidate comparison")
+    emissions = verified_emissions(root, strict)
     headers = checkout_headers(payload)
     tools = [executable(name) for name in compilers]
     if len(set(tools)) != len(tools):
@@ -99,13 +160,15 @@ def execute_replay(root, payload, output, compilers, timeout):
         "failures": [],
     }
     reference = {}
+    build_env = compile_environment()
     for number, cc in enumerate(tools):
         record = {"cc": str(cc), "sha256": sha256(cc), "images": []}
         report["runs"].append(record)
         for arm in ARMS:
             assets = package_assets(root / arm / "packages", strict["package_inputs"])
             for case, names in PROGRAMS.items():
-                artifact, units, files = present_artifact(root, arm, case)
+                artifact, units, observation = emissions[arm, case]
+                files = observation.files
                 working = output / f"{number}-{arm}-{case}"
                 working.mkdir()
                 binary = working / "app.exe"
@@ -113,7 +176,7 @@ def execute_replay(root, payload, output, compilers, timeout):
                         f"/Fe{binary}", *(f"/I{path}" for path in headers), *units]
                 if case == "probe":
                     args.extend(assets)
-                compilation, _, _ = capture(args, working, working / "compile", timeout)
+                compilation, _, _ = capture(args, working, working / "compile", timeout, env=build_env)
                 image = {"arm": arm, "case": case, "emitted_files": files, "results": {}}
                 record["images"].append(image)
                 if compilation["exit"] != 0 or not binary.is_file():
@@ -134,7 +197,7 @@ def execute_replay(root, payload, output, compilers, timeout):
                 if inventory(artifact) != files:
                     report["failures"].append(f"{cc.name} {arm} {case}: emitted input files changed")
     report["passed"] = not report["failures"]
-    save(output / "report.json", report)
+    save_report(output / "report.json", report)
     return report["passed"]
 
 
