@@ -87,7 +87,7 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, p
     defer strings.release(move manifest);
     const exe_digest = proof_col(base, 0);
     try proof_write::<comptime 3>(&mut manifest, ["{\"zeo_executable_sha256\":\"", exe_digest, "\","]);
-    try proof_manifest(heap, &mut manifest, pool, opts, program, &model, &exported, &artifacts, inputs, try proof_view(&sources), semantics);
+    try proof_manifest(heap, &mut manifest, opts, paths, program, &model, &exported, &artifacts, inputs, try proof_view(&sources), semantics, base);
     const manifest_text = try proof_view(&manifest);
     const hash = resolver.native_text_digest(manifest_text);
     const snapshot = try core.text.validate(core.mem.slice_from_array(&hash)).map_err(proof_utf8);
@@ -166,11 +166,15 @@ fn proof_revalidate(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions,
 }
 
 fn proof_report_inputs(out: &mut strings.StringBuilder, action: ProofAction, state: Text, snapshot: Text, manifest: Text, semantics: Text) -> Result<void, ProofError> {
-    // The first member records the raw pin digest. The second records the resolved dependencies.
-    const dependencies = proof_part(semantics, proof_find(semantics, b',', 0) + 1, proof_len(semantics));
+    const dependencies = proof_dependencies(semantics);
     return proof_write::<comptime 12>(out, ["{\"schema\":\"", PROOF_REPORT_SCHEMA,
         "\",\"command\":\"", proof_action_name(action), "\",\"state\":\"", state, "\",\"inputs\":", manifest,
         ",\"manifest_sha256\":\"", snapshot, "\",", dependencies]);
+}
+
+fn proof_dependencies(semantics: Text) -> Text {
+    // The first member records the raw pin digest. The second records the resolved dependencies.
+    return proof_part(semantics, proof_find(semantics, b',', 0) + 1, proof_len(semantics));
 }
 
 fn proof_semantics(heap: &HeapAllocator, paths: VerifyLocation, out: &mut strings.StringBuilder, mode: ProofSemanticsMode, support: ProofSupport) -> Result<void, ProofError> {
@@ -290,8 +294,8 @@ fn proof_source_name<'a>(program: &'a ProofProgram, entry: ProofInput<'a>) -> Te
     return if (*program).paired { native_basename(entry.path) } else { entry.logical };
 }
 
-fn proof_manifest(heap: &HeapAllocator, out: &mut strings.StringBuilder, pool: &ProofPool, opts: VerifyOptions, program: &ProofProgram, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts, inputs: Text, sources: Text, semantics: Text) -> Result<void, ProofError> {
-    try proof_write::<comptime 3>(out, ["\"schema\":1,\"frontend\":\"zeo-dev checked-proof\",\"laws\":[", try proof_view(&(*exported).laws), "]"]);
+fn proof_manifest(heap: &HeapAllocator, out: &mut strings.StringBuilder, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts, inputs: Text, sources: Text, semantics: Text, base: Text) -> Result<void, ProofError> {
+    try proof_write::<comptime 3>(out, ["\"schema\":\"zeo-lean-export-v2\",\"state\":\"exported\",\"laws\":[", try proof_view(&(*exported).laws), "]"]);
     if opts.contracts {
         try proof_write::<comptime 3>(out, [",\"contracts\":[", try proof_view(&(*exported).contracts), "],\"contract_mode\":"]);
         try proof_escape(out, if opts.total { "total" } else { "conditional" }, false);
@@ -300,18 +304,19 @@ fn proof_manifest(heap: &HeapAllocator, out: &mut strings.StringBuilder, pool: &
     try proof_write_roots(out, exported);
     try proof_write::<comptime 1>(out, [",\"functions\":"]);
     try proof_manifest_functions(heap, out, program, model);
-    try proof_write::<comptime 3>(out, [",\"types\":[],\"sources\":", sources, ",\"configuration\":{\"runtime_checks\":true,\"pointer_bits\":"]);
-    try proof_nat(out, (*program).bits);
-    try proof_write::<comptime 1>(out, [",\"target\":"]);
-    if opts.target.size == 0 { try proof_write::<comptime 1>(out, ["null"]); }
-    else { try proof_escape(out, pool.get(opts.target), false); }
-    try proof_write::<comptime 7>(out, [",\"locked\":", if opts.locked { "true" } else { "false" }, "},", semantics, ",\"inputs\":", inputs, ",\"artifacts\":{"]);
-    try write_proof_artifact_hashes(out, model, exported, artifacts);
-    try proof_write::<comptime 1>(out, ["},"]);
+    try proof_write::<comptime 4>(out, [",\"types\":[],\"sources\":", sources, ",", proof_dependencies(semantics)]);
+    try proof_write::<comptime 1>(out, [","]);
+    try proof_configuration(out, program, paths);
+    try proof_write::<comptime 1>(out, [",\"project\":"]);
+    try proof_project(heap, out, paths, program, inputs);
+    if opts.laws.size != 0 {
+        try proof_write::<comptime 3>(out, [",\"laws_sha256\":\"", proof_col(base, 2), "\""]);
+    }
+    try proof_write::<comptime 1>(out, [","]);
     try proof_named_hash(out, "model_sha256", try proof_view(&(*model).definitions));
     try proof_write::<comptime 1>(out, [","]);
     try proof_named_hash(out, "obligations_sha256", try proof_view(&(*exported).obligations));
     try proof_write::<comptime 1>(out, [",\"translation_validation\":"]);
     try proof_translation_manifest(out, artifacts);
-    return proof_write::<comptime 1>(out, [",\"c_translation_validation\":{\"covered\":[],\"state\":\"not_requested\"},\"backend_preservation\":{\"covered\":[],\"state\":\"not_requested\"}}\n"]);
+    return proof_write::<comptime 1>(out, ["}\n"]);
 }

@@ -39,6 +39,7 @@ struct VerifyLocation<'a> {
     output: Text<'a>,
     exe: Text<'a>,
     source: Text<'a>,
+    identity: Text<'a>,
     input: Text<'a>,
     paired: Text<'a>,
     semantics: Text<'a>,
@@ -313,6 +314,12 @@ fn verify_attempt(heap: &HeapAllocator, pool: &ProofPool, options: VerifyOptions
     defer strings.release(move semantics_path);
     const requested = pool.get(options.input);
     const source = try proof_real(requested, &mut source_path);
+    var lexical = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move lexical);
+    const identity = match native_debug_site(requested, &mut lexical) {
+        Option.Some(path) => path,
+        Option.None => return Result.Err(ProofError.File),
+    };
     const manifest = equals(native_basename(source), "package.toml");
     const loose = proof_has_suffix(source, ".zeo");
     if !manifest && !loose { return Result.Err(ProofError.VerifyUsage); }
@@ -323,7 +330,7 @@ fn verify_attempt(heap: &HeapAllocator, pool: &ProofPool, options: VerifyOptions
     const input = if equals(pair, "") { source } else { try proof_paired_manifest(heap, stage, source, pair, &mut input_path) };
     const exe = try process.current_exe(&mut image).map_err(proof_process_error);
     const semantics = try proof_semantics_root(heap, exe, &mut semantics_path);
-    const paths = VerifyLocation { source, input, stage, output, exe, paired: pair, semantics };
+    const paths = VerifyLocation { source, identity, input, stage, output, exe, paired: pair, semantics };
     return verify_inputs(heap, pool, options, paths, details, diagnostics);
 }
 

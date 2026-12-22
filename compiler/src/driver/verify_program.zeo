@@ -50,6 +50,8 @@ resource struct ProofProgram<'a> {
     contracts: vectors.Vec<ProofContract>,
     bits: usize,
     incomplete: bool,
+    target_row: ProofText,
+    project_row: ProofText,
     data: ProofPool,
     checked: ProofText,
     input: ProofText,
@@ -117,7 +119,7 @@ fn proof_program<'a>(heap: &'a HeapAllocator, checked: Text, path: Text, paired:
     };
     var program = ProofProgram {
         inputs: move inputs, functions: move functions, laws: move laws, slots: move slots, nodes: move nodes,
-        contracts: move contracts, bits: 0, incomplete: false, data: move data,
+        contracts: move contracts, bits: 0, incomplete: false, target_row: empty_proof_text(), project_row: empty_proof_text(), data: move data,
         checked: empty_proof_text(), input: empty_proof_text(), paired,
     };
     match store_proof_program(&mut program, checked, path) {
@@ -191,6 +193,8 @@ fn read_proof_row(program: &mut ProofProgram, row: Text, entry: ProofText) -> Re
     }
     if equals(tag, "checked-program") && equals(proof_col(row, 1), "7") { (*program).bits = proof_id(proof_col(row, 2)); }
     if equals(tag, "incomplete") { (*program).incomplete = true; }
+    if equals(tag, "proof-target") { (*program).target_row = entry; }
+    if equals(tag, "proof-project") { (*program).project_row = entry; }
     if equals(tag, "contract") {
         return proof_push::<ProofContract>(&mut (*program).contracts, ProofContract {
             function: id, pre: proof_id(proof_col(row, 2)), post: proof_id(proof_col(row, 3)), result: proof_id(proof_col(row, 4)),

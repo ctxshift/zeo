@@ -41,10 +41,10 @@ pub fn index(
 }
 
 pub resource struct Program<'a> {
-    private pool: TextPool,
-    private graph: Packages,
-    private modules: Modules<'a>,
-    private selected: vectors.Vec<Target>,
+    pool: TextPool,
+    graph: Packages,
+    modules: Modules<'a>,
+    selected: vectors.Vec<Target>,
     private mode: Mode,
 }
 

@@ -1,0 +1,125 @@
+use checker;
+use core;
+use core.json;
+use core.string_builder as strings;
+use core.vector as vectors;
+
+fn proof_project(
+    heap: &HeapAllocator, out: &mut strings.StringBuilder, paths: VerifyLocation, program: &ProofProgram, inputs: Text,
+) -> Result<void, ProofError> {
+    if equals(native_basename(paths.source), "package.toml") {
+        const row = proof_row(program, (*program).project_row);
+        const project = proof_col(row, 1);
+        if equals(project, "") { return Result.Err(ProofError.UnsupportedCheckedproofTargetOrMissingProofInputs); }
+        try proof_write::<comptime 1>(out, [proof_part(project, 0, proof_len(project) - 1)]);
+        const values = try proof_json(heap, inputs);
+        defer json.release(move values);
+        const lock = try proof_json_field(&values, proof_json_index(json.root(&values)), "package_lock");
+        if lock == PROOF_NONE { return Result.Err(ProofError.InputChanged); }
+        try proof_write::<comptime 1>(out, [",\"lock_sha256\":"]);
+        match json.kind(&values, lock) {
+            json.Kind.Null => { try proof_write::<comptime 1>(out, ["null"]); },
+            _ => { try proof_escape(out, try proof_json_text(&values, lock, false), false); },
+        }
+        return proof_write::<comptime 1>(out, ["}"]);
+    }
+    return proof_loose_project(heap, out, paths, program);
+}
+
+fn proof_loose_project(heap: &HeapAllocator, out: &mut strings.StringBuilder, paths: VerifyLocation, program: &ProofProgram) -> Result<void, ProofError> {
+    var snapshot = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move snapshot);
+    try proof_write::<comptime 1>(&mut snapshot, ["{\"kind\":\"source\",\"path\":"]);
+    try proof_escape(&mut snapshot, paths.identity, false);
+    try proof_write::<comptime 1>(&mut snapshot, ["}"]);
+    try proof_write::<comptime 1>(out, ["{"]);
+    try proof_named_hash(out, "resolution_sha256", try proof_view(&snapshot));
+
+    strings.clear(&mut snapshot);
+    var path = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move path);
+    const count = vectors.len::<ProofText>(&(*program).inputs);
+    try proof_write::<comptime 1>(&mut snapshot, ["{\"entry\":\"\",\"sources\":["]);
+    for index in 0..count {
+        const entry = try proof_input(program, index);
+        const logical = proof_source_name(program, entry);
+        if index != 0 { try proof_write::<comptime 1>(&mut snapshot, [","]); }
+        try proof_write::<comptime 1>(&mut snapshot, ["{\"editable\":true,\"wit_generated\":false,\"c_backends\":{\"host\":false,\"component\":false},\"validation_path\":"]);
+        try proof_escape(&mut snapshot, try proof_loose_path(&mut path, paths, logical), false);
+        try proof_write::<comptime 1>(&mut snapshot, [",\"line_mapping_path\":null,\"logical\":"]);
+        try proof_escape(&mut snapshot, try proof_name::<comptime 2>(&mut path, ["/", logical]), false);
+        try proof_write::<comptime 5>(&mut snapshot, [",\"module\":\"\",\"digest\":\"", entry.digest,
+           "\",\"imports\":", try proof_source_imports(program, index), "}"]);
+    }
+    try proof_write::<comptime 1>(&mut snapshot, ["],\"modules\":{\"\":["]);
+    for index in 0..count {
+        if index != 0 { try proof_write::<comptime 1>(&mut snapshot, [","]); }
+        try proof_nat(&mut snapshot, index);
+    }
+    try proof_write::<comptime 1>(&mut snapshot, ["]},\"proofs\":[{\"module\":\"\",\"directory\":"]);
+    try proof_escape(&mut snapshot, proof_parent(paths.identity), false);
+    try proof_write::<comptime 1>(&mut snapshot, [",\"members\":["]);
+    for index in 0..count {
+        if index != 0 { try proof_write::<comptime 1>(&mut snapshot, [","]); }
+        const entry = try proof_input(program, index);
+        try proof_escape(&mut snapshot, try proof_loose_path(&mut path, paths, proof_source_name(program, entry)), false);
+    }
+    try proof_write::<comptime 1>(&mut snapshot, ["],\"enumerate\":false,\"include_sidecars\":false}],\"missing_modules\":[]}"]);
+    try proof_write::<comptime 1>(out, [","]);
+    try proof_named_hash(out, "source_snapshot_sha256", try proof_view(&snapshot));
+    return proof_write::<comptime 1>(out, [",\"root_package\":null,\"lock_sha256\":null,\"packages\":{}}"]);
+}
+
+fn proof_source_imports(program: &ProofProgram, index: usize) -> Result<Text, ProofError> {
+    const checked = (*program).data.get((*program).checked);
+    var start: usize = 0;
+    while start < proof_len(checked) {
+        const end = proof_find(checked, b'\n', start);
+        const row = proof_part(checked, start, end);
+        if equals(proof_col(row, 0), "proof-imports") && proof_id(proof_col(row, 1)) == index {
+            return Result.Ok(proof_col(row, 2));
+        }
+        start = end + 1;
+    }
+    return Result.Err(ProofError.MissingCheckedSourceIndex);
+}
+
+fn proof_loose_path<'a>(scratch: &'a mut strings.StringBuilder, paths: VerifyLocation<'a>, name: Text) -> Result<Text<'a>, ProofError> {
+    if equals(name, native_basename(paths.source)) { return Result.Ok(paths.identity); }
+    return proof_name::<comptime 2>(scratch, [proof_parent(paths.identity), name]);
+}
+
+const PROOF_LANGUAGE_VERSION: Text = "0.3.5";
+const PROOF_PROFILE: Text = "iteration";
+
+fn proof_configuration(
+    out: &mut strings.StringBuilder, program: &ProofProgram, paths: VerifyLocation,
+) -> Result<void, ProofError> {
+    const profile = "\"effective_profile\":{\"debug_info\":true,\"float_mode\":\"strict\",\"incremental_link\":false,\"linker\":\"auto\",\"lto\":\"off\",\"name\":\"";
+    const limits = checker.default_limits();
+    const target = checker.host_target();
+    const arch = if target.architecture == checker.Architecture.Arm64 { "aarch64" } else { "x86_64" };
+    const os = if target.platform == checker.Platform.Windows { "windows" } else if target.platform == checker.Platform.Macos { "macos" } else { "linux" };
+    const package = equals(native_basename(paths.source), "package.toml");
+    const selection = proof_row(program, (*program).target_row);
+    const raw_kind = proof_col(selection, 2);
+    const kind = if package && !equals(raw_kind, "law") { raw_kind } else { "executable" };
+    try proof_write::<comptime 5>(out, [profile, PROOF_PROFILE, "\",\"optimized\":true,\"runtime_checks\":true},\"configuration\":{\"profile\":\"",
+        PROOF_PROFILE, "\",\"runtime_checks\":true,\"settings\":{\"atomic32\":true,\"inputs\":{},\"memory\":"]);
+    try proof_nat(out, core.num.assert_exact(usize, limits.memory));
+    try proof_write::<comptime 1>(out, [",\"milliseconds\":"]);
+    try proof_nat(out, core.num.assert_exact(usize, limits.milliseconds));
+    try proof_write::<comptime 1>(out, [",\"native_target\":null,\"platform\":\"host\",\"pointer_bits\":"]);
+    try proof_nat(out, (*program).bits);
+    try proof_write::<comptime 1>(out, [",\"single_threaded\":false,\"steps\":"]);
+    try proof_nat(out, core.num.assert_exact(usize, limits.steps));
+    try proof_write::<comptime 9>(out, [",\"wit_identity\":null,\"world\":null},\"target\":\"", arch, "-", os,
+        "\",\"target_kind\":\"", kind, "\",\"zeo_version\":\"", PROOF_LANGUAGE_VERSION, "\"},\"target_name\":"]);
+    if package {
+        const name = proof_col(selection, 1);
+        try proof_escape(out, name, false);
+    } else {
+        try proof_write::<comptime 1>(out, ["null"]);
+    }
+    return proof_write::<comptime 1>(out, [",\"comptime_input_sha256\":{}"]);
+}

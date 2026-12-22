@@ -6,7 +6,11 @@ use resolver;
 
 fn write_proof_program(input: CheckInput, tree: &parser.Tree, state: &State, heap: &HeapAllocator, buffer: &mut strings.StringBuilder) -> Result<void, Problem> {
     try add(buffer, "proof-program\t2\n");
-    try write_proof_inputs(input, buffer);
+    try write_proof_inputs(input, heap, buffer);
+    match input.program {
+        Option.None => { try write_loose_proof_imports(input.text(), tree, heap, buffer); },
+        Option.Some(_) => {},
+    }
     try write_proof_slots(input.text(), tree, state, heap, buffer);
     match (*state).lowering_problem {
         Option.Some(issue) => {
@@ -156,7 +160,50 @@ fn proof_reference(buffer: &mut strings.StringBuilder, value: usize) -> Result<v
     return if value == NO_NODE { add(buffer, "\t-") } else { checked_column(buffer, value) };
 }
 
-fn write_proof_inputs(input: CheckInput, buffer: &mut strings.StringBuilder) -> Result<void, Problem> {
+fn write_loose_proof_imports(text: Text, tree: &parser.Tree, heap: &HeapAllocator, out: &mut strings.StringBuilder) -> Result<void, Problem> {
+    var imports = try vectors.heap::<LooseImport>(heap, 0).map_err(storage);
+    defer vectors.release::<LooseImport>(move imports);
+    var name = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move name);
+    try collect_loose_imports(text, tree, &mut name, &mut imports);
+    for index in 1..vectors.len::<LooseImport>(&imports) {
+        const entry = *vectors.get::<LooseImport>(&imports, index);
+        const alias = fragment(text, entry.alias.start, entry.alias.end);
+        var position = index;
+        while position != 0 {
+            const before = *vectors.get::<LooseImport>(&imports, position - 1);
+            if core.text.compare(alias, fragment(text, before.alias.start, before.alias.end)) >= 0 { break; }
+            *vectors.get_mut::<LooseImport>(&mut imports, position) = before;
+            position -= 1;
+        }
+        *vectors.get_mut::<LooseImport>(&mut imports, position) = entry;
+    }
+    try add(out, "proof-imports\t0\t{");
+    var first = true;
+    for index in 0..vectors.len::<LooseImport>(&imports) {
+        const entry = *vectors.get::<LooseImport>(&imports, index);
+        if entry.kind != parser.Kind.Import { continue; }
+        strings.clear(&mut name);
+        _ = try resolver.append_import_spelling(fragment(text, entry.name.start, entry.name.end), &mut name).map_err(loose_import_error);
+        const module = try strings.view(&name).map_err(package_text_storage);
+        if !first { try add(out, ","); }
+        first = false;
+        try add(out, "\"");
+        try add(out, fragment(text, entry.alias.start, entry.alias.end));
+        try add(out, "\":\"builtin:");
+        if core.bytes.starts_with(core.text.bytes(module), b"intrinsic.") {
+            try add(out, fragment(module, 10, core.mem.len(core.text.bytes(module))));
+        } else {
+            try add(out, module);
+        }
+        try add(out, "\"");
+    }
+    return add(out, "}\n");
+}
+
+fn proof_project_error(_: resolver.Error) -> Problem { return checked_invariant(); }
+
+fn write_proof_inputs(input: CheckInput, heap: &HeapAllocator, buffer: &mut strings.StringBuilder) -> Result<void, Problem> {
     const program = match input.program {
         Option.Some(value) => value,
         Option.None => {
@@ -164,6 +211,7 @@ fn write_proof_inputs(input: CheckInput, buffer: &mut strings.StringBuilder) -> 
             return add(buffer, "\t\n");
         },
     };
+    try resolver.append_verification_project(program, heap, buffer).map_err(proof_project_error);
     for index in 0..program.source_count() {
         const file = program.source_file(index);
         const path = match file.physical_path {

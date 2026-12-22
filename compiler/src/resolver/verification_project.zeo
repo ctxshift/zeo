@@ -1,0 +1,448 @@
+use core;
+use core.json_writer as json;
+use core.string_builder as strings;
+use core.vector as vectors;
+use source;
+
+struct VerificationPackage {
+    id: TextId,
+    manifest: TextId,
+    directory: TextId,
+    dependencies: TextId,
+    payload: TextId,
+    host_c: bool,
+    component_c: bool,
+    editable: bool,
+}
+
+pub fn append_verification_project(program: &Program, heap: &HeapAllocator, out: &mut strings.StringBuilder) -> Result<void, Error> {
+    if vectors.len::<GeneratedModule>(&(*program).graph.generated) != 0 {
+        return Result.Err(Error.BuildStep);
+    }
+    var storage_buffer = try core.mem.allocate_heap(heap, 6 * ENTRY_CAPACITY + 2, 0).map_err(storage);
+    defer core.mem.release(move storage_buffer);
+    var memory = try text_pool(heap);
+    defer release_text_pool(move memory);
+    var packages = try vectors.heap::<VerificationPackage>(heap, 0).map_err(storage);
+    defer vectors.release::<VerificationPackage>(move packages);
+    try verification_packages(program, heap, &mut memory, &mut packages, &mut storage_buffer);
+
+    var identity = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move identity);
+    try verification_resolution(program, heap, &memory, &packages, &mut storage_buffer, &mut identity);
+    const resolution = native_text_digest(try strings.view(&identity).map_err(text_error));
+    strings.clear(&mut identity);
+    try verification_snapshot(program, heap, &packages, &mut storage_buffer, &mut identity, out);
+    const snapshot = native_text_digest(try strings.view(&identity).map_err(text_error));
+
+    const pool = &(*program).pool;
+    const primary = *vectors.get::<Target>(&(*program).selected, 0);
+    const package = *vectors.get::<Package>(&(*program).graph.entries, primary.owner);
+    try verification_write::<comptime 5>(out, ["proof-target\t", get(pool, primary.name), "\t", get(pool, primary.kind), "\n"]);
+    try verification_write::<comptime 5>(out, ["proof-project\t{\"resolution_sha256\":\"", try digest_hex(&resolution),
+        "\",\"source_snapshot_sha256\":\"", try digest_hex(&snapshot), "\",\"root_package\":"]);
+    try verification_quote(out, &mut storage_buffer, get(pool, package.id));
+    try verification_write::<comptime 1>(out, [",\"packages\":{"]);
+    var order = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    defer vectors.release::<usize>(move order);
+    try verification_order(&memory, &packages, &mut order);
+    for position in 0..vectors.len::<usize>(&order) {
+        const item = *vectors.get::<VerificationPackage>(&packages, *vectors.get::<usize>(&order, position));
+        if position != 0 { try verification_write::<comptime 1>(out, [","]); }
+        try verification_quote(out, &mut storage_buffer, get(&memory, item.id));
+        try verification_write::<comptime 7>(out, [":{\"manifest_sha256\":\"", get(&memory, item.manifest),
+            "\",\"dependencies\":", get(&memory, item.dependencies), ",\"locked_payload\":", get(&memory, item.payload), "}"]);
+    }
+    return verification_write::<comptime 1>(out, ["}}\n"]);
+}
+
+fn verification_write<comptime N: usize>(out: &mut strings.StringBuilder, parts: [Text; N]) -> Result<void, Error> {
+    for index in 0..N { try strings.append(out, parts[index]).map_err(storage); }
+    return Result.Ok();
+}
+
+fn verification_json_error(_: json.Error) -> Error { return Error.Manifest; }
+
+fn verification_quote(out: &mut strings.StringBuilder, buffer: &mut Buffer, text: Text) -> Result<void, Error> {
+    var writer = json.buffer(core.mem.slice_mut(buffer));
+    try writer.write_string(text).map_err(verification_json_error);
+    return strings.append(out, try writer.finish().map_err(verification_json_error)).map_err(storage);
+}
+
+fn verification_path(out: &mut strings.StringBuilder, path: Text, system: bool) -> Result<void, Error> {
+    comptime if core.comptime.is_windows() {
+        var start: usize = 0;
+        if system {
+            if core.bytes.starts_with(core.text.bytes(path), b"//") {
+                try verification_write::<comptime 1>(out, ["\\\\?\\UNC\\"]);
+                start = 2;
+            } else {
+                try verification_write::<comptime 1>(out, ["\\\\?\\"]);
+            }
+        }
+        const bytes = core.text.bytes(path);
+        for index in start..length(path) {
+            if bytes[index] == b'/' {
+                try verification_write::<comptime 2>(out, [fragment(path, start, index - start), "\\"]);
+                start = index + 1;
+            }
+        }
+        return verification_write::<comptime 1>(out, [fragment(path, start, length(path) - start)]);
+    } else {
+        return verification_write::<comptime 1>(out, [path]);
+    }
+}
+
+fn verification_key<'a>(out: &'a mut strings.StringBuilder, pool: &TextPool, program: &Program, index: usize) -> Result<Text<'a>, Error> {
+    const module = *vectors.get::<Module>(&(*program).modules.modules, index);
+    const package = *vectors.get::<Package>(&(*program).graph.entries, module.package);
+    return build_text::<comptime 3>(out, [get(pool, package.id), ":", get(pool, module.name)]);
+}
+
+fn verification_order(pool: &TextPool, packages: &vectors.Vec<VerificationPackage>, order: &mut vectors.Vec<usize>) -> Result<void, Error> {
+    for index in 0..vectors.len::<VerificationPackage>(packages) {
+        const item = *vectors.get::<VerificationPackage>(packages, index);
+        var slot = vectors.len::<usize>(&*order);
+        try append::<usize>(order, index);
+        while slot != 0 {
+            const prior = *vectors.get::<usize>(&*order, slot - 1);
+            if core.text.compare(get(pool, item.id), get(pool, (*vectors.get::<VerificationPackage>(packages, prior)).id)) >= 0 { break; }
+            *vectors.get_mut::<usize>(order, slot) = prior;
+            slot -= 1;
+        }
+        *vectors.get_mut::<usize>(order, slot) = index;
+    }
+    return Result.Ok();
+}
+
+fn verification_resolution(
+    program: &Program, heap: &HeapAllocator, memory: &TextPool, packages: &vectors.Vec<VerificationPackage>,
+    quote: &mut Buffer, out: &mut strings.StringBuilder,
+) -> Result<void, Error> {
+    const pool = &(*program).pool;
+    const target = *vectors.get::<Target>(&(*program).selected, 0);
+    const root = *vectors.get::<Package>(&(*program).graph.entries, target.owner);
+    try verification_write::<comptime 1>(out, ["{\"kind\":\"target\",\"root\":"]);
+    try verification_quote(out, quote, get(pool, root.id));
+    try verification_write::<comptime 1>(out, [",\"module\":"]);
+    try verification_quote(out, quote, get(pool, target.root));
+    try verification_write::<comptime 1>(out, [",\"include_sidecars\":false,\"packages\":["]);
+    var order = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    defer vectors.release::<usize>(move order);
+    try verification_order(memory, packages, &mut order);
+    for index in 0..vectors.len::<usize>(&order) {
+        const item = *vectors.get::<VerificationPackage>(packages, *vectors.get::<usize>(&order, index));
+        if index != 0 { try verification_write::<comptime 1>(out, [","]); }
+        try verification_write::<comptime 1>(out, ["{\"id\":"]);
+        try verification_quote(out, quote, get(memory, item.id));
+        try verification_write::<comptime 3>(out, [",\"manifest\":\"", get(memory, item.manifest), "\",\"directory\":"]);
+        try verification_quote(out, quote, get(memory, item.directory));
+        try verification_write::<comptime 5>(out, [",\"dependencies\":", get(memory, item.dependencies),
+            ",\"payload\":", get(memory, item.payload), ",\"generated\":{}}"]);
+    }
+    return verification_write::<comptime 1>(out, ["]}"]);
+}
+
+fn verification_packages(
+    program: &Program, heap: &HeapAllocator, memory: &mut TextPool, packages: &mut vectors.Vec<VerificationPackage>,
+    quote: &mut Buffer,
+) -> Result<void, Error> {
+    const pool = &(*program).pool;
+    const graph = &(*program).graph;
+    var text = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move text);
+    for index in 0..vectors.len::<Package>(&(*graph).entries) {
+        const package = *vectors.get::<Package>(&(*graph).entries, index);
+        const directory = get(pool, package.directory);
+        const path = try build_text::<comptime 2>(&mut text, [directory, "/package.toml"]);
+        const buffer = try source.load(path, heap).map_err(native_source_error);
+        defer source.release(move buffer);
+        const input = (try source.view(&buffer, source.SourceId.new(path)).map_err(native_source_error)).text();
+        const manifest = native_text_digest(input);
+        const digest = try put(memory, try digest_hex(&manifest));
+        const id = try put(memory, get(pool, package.id));
+
+        var fields = try vectors.heap::<Field>(heap, 0).map_err(storage);
+        defer vectors.release::<Field>(move fields);
+        try parse_toml(input, &mut fields);
+        const common = try verification_nonempty_array(field_value(input, &fields, "", 0, "common-sources"));
+        const host = common || (try verification_nonempty_array(field_value(input, &fields, "", 0, "native-sources")))
+            || (try verification_nonempty_array(field_value(input, &fields, "c", 0, "sources")))
+            || (try verification_nonempty_array(field_value(input, &fields, verification_host_c_section(), 0, "sources")));
+        const component = common || (try verification_nonempty_array(field_value(input, &fields, "", 0, "wasi-sources")));
+
+        strings.clear(&mut text);
+        try verification_path(&mut text, directory, true);
+        const system_directory = try put(memory, try strings.view(&text).map_err(text_error));
+        strings.clear(&mut text);
+        try verification_dependencies(heap, graph, pool, index, quote, &mut text);
+        const dependencies = try put(memory, try strings.view(&text).map_err(text_error));
+
+        strings.clear(&mut text);
+        if package.editable {
+            try verification_write::<comptime 1>(&mut text, ["null"]);
+        } else {
+            try verification_payload(heap, directory, get(pool, package.source_root), quote, &mut text);
+        }
+        const payload = try put(memory, try strings.view(&text).map_err(text_error));
+        try append::<VerificationPackage>(packages, VerificationPackage {
+            id, manifest: digest, directory: system_directory, dependencies, payload,
+            host_c: host, component_c: component, editable: package.editable,
+        });
+    }
+    return Result.Ok();
+}
+
+fn verification_host_c_section() -> Text<'static> {
+    return comptime if core.comptime.is_windows() {
+        comptime if core.comptime.is_aarch64() { "c.windows-arm64" } else { "c.windows-x64" }
+    } else if core.comptime.is_macos() {
+        comptime if core.comptime.is_aarch64() { "c.macos-arm64" } else { "c.macos-x64" }
+    } else {
+        comptime if core.comptime.is_aarch64() { "c.linux-arm64" } else { "c.linux-x64" }
+    };
+}
+
+fn verification_nonempty_array(data: Text) -> Result<bool, Error> {
+    if same(data, "") { return Result.Ok(false); }
+    var cursor = Toml { input: data, offset: 0 };
+    try cursor.require(b'[');
+    cursor.lines();
+    return Result.Ok(!cursor.eat(b']'));
+}
+
+fn verification_dependencies(
+    heap: &HeapAllocator, graph: &Packages, pool: &TextPool, owner: usize, quote: &mut Buffer, out: &mut strings.StringBuilder,
+) -> Result<void, Error> {
+    var order = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    defer vectors.release::<usize>(move order);
+    for index in 0..vectors.len::<Edge>(&(*graph).edges) {
+        const edge = *vectors.get::<Edge>(&(*graph).edges, index);
+        if edge.owner != owner { continue; }
+        var position = vectors.len::<usize>(&order);
+        try append::<usize>(&mut order, index);
+        const name = get(pool, edge.alias);
+        while position != 0 {
+            const prior = *vectors.get::<usize>(&order, position - 1);
+            const before = *vectors.get::<Edge>(&(*graph).edges, prior);
+            if core.text.compare(name, get(pool, before.alias)) >= 0 { break; }
+            *vectors.get_mut::<usize>(&mut order, position) = prior;
+            position -= 1;
+        }
+        *vectors.get_mut::<usize>(&mut order, position) = index;
+    }
+    try verification_write::<comptime 1>(out, ["{"]);
+    for position in 0..vectors.len::<usize>(&order) {
+        if position != 0 { try verification_write::<comptime 1>(out, [","]); }
+        const edge = *vectors.get::<Edge>(&(*graph).edges, *vectors.get::<usize>(&order, position));
+        const target = *vectors.get::<Package>(&(*graph).entries, edge.child);
+        try verification_quote(out, quote, get(pool, edge.alias));
+        try verification_write::<comptime 1>(out, [":"]);
+        try verification_quote(out, quote, get(pool, target.id));
+    }
+    return verification_write::<comptime 1>(out, ["}"]);
+}
+
+fn verification_payload(
+    heap: &HeapAllocator, directory: Text, source_root: Text, quote: &mut Buffer, out: &mut strings.StringBuilder,
+) -> Result<void, Error> {
+    var pool = try text_pool(heap);
+    defer release_text_pool(move pool);
+    var files = try vectors.heap::<PayloadFile>(heap, 0).map_err(storage);
+    defer vectors.release::<PayloadFile>(move files);
+    try collect_payload(heap, directory, source_root, &mut files, &mut pool);
+    try verification_write::<comptime 1>(out, ["{"]);
+    for index in 0..vectors.len::<PayloadFile>(&files) {
+        if index != 0 { try verification_write::<comptime 1>(out, [","]); }
+        const entry = *vectors.get::<PayloadFile>(&files, index);
+        try verification_quote(out, quote, get(&pool, entry.path));
+        try verification_write::<comptime 1>(out, [":"]);
+        try verification_quote(out, quote, get(&pool, entry.sum));
+    }
+    return verification_write::<comptime 1>(out, ["}"]);
+}
+
+fn verification_snapshot(
+    program: &Program, heap: &HeapAllocator, packages: &vectors.Vec<VerificationPackage>,
+    quote: &mut Buffer, out: &mut strings.StringBuilder, rows: &mut strings.StringBuilder,
+) -> Result<void, Error> {
+    const pool = &(*program).pool;
+    const target = *vectors.get::<Target>(&(*program).selected, 0);
+    const package = *vectors.get::<Package>(&(*program).graph.entries, target.owner);
+    var work = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move work);
+    const entry = try build_text::<comptime 3>(&mut work, [get(pool, package.id), ":", get(pool, target.root)]);
+    try verification_write::<comptime 1>(out, ["{\"entry\":"]);
+    try verification_quote(out, quote, entry);
+
+    var keys = try text_pool(heap);
+    defer release_text_pool(move keys);
+    var names = try vectors.heap::<TextId>(heap, 0).map_err(storage);
+    defer vectors.release::<TextId>(move names);
+    var order = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    defer vectors.release::<usize>(move order);
+    const modules = &(*program).modules.modules;
+    for index in 0..vectors.len::<Module>(modules) {
+        const key = try verification_key(&mut work, pool, program, index);
+        const stored = try put(&mut keys, key);
+        try append::<TextId>(&mut names, stored);
+        var position = vectors.len::<usize>(&order);
+        try append::<usize>(&mut order, index);
+        while position != 0 {
+            const prior = *vectors.get::<usize>(&order, position - 1);
+            if core.text.compare(key, get(&keys, *vectors.get::<TextId>(&names, prior))) >= 0 { break; }
+            *vectors.get_mut::<usize>(&mut order, position) = prior;
+            position -= 1;
+        }
+        *vectors.get_mut::<usize>(&mut order, position) = index;
+    }
+
+    try verification_write::<comptime 1>(out, [",\"sources\":["]);
+    for index in 0..program.source_count() {
+        if index != 0 { try verification_write::<comptime 1>(out, [","]); }
+        try verification_source(program, heap, packages, &keys, &names, index, quote, &mut work, out, rows);
+    }
+
+    try verification_write::<comptime 1>(out, ["],\"modules\":{"]);
+    for position in 0..vectors.len::<usize>(&order) {
+        if position != 0 { try verification_write::<comptime 1>(out, [","]); }
+        const index = *vectors.get::<usize>(&order, position);
+        try verification_quote(out, quote, get(&keys, *vectors.get::<TextId>(&names, index)));
+        try verification_write::<comptime 1>(out, [":["]);
+        var first = true;
+        for file in 0..program.source_count() {
+            if (*vectors.get::<Source>(&(*program).modules.files, file)).module != index { continue; }
+            if !first { try verification_write::<comptime 1>(out, [","]); }
+            first = false;
+            try strings.append_usize(out, file).map_err(binding_format_error);
+        }
+        try verification_write::<comptime 1>(out, ["]"]);
+    }
+
+    try verification_write::<comptime 1>(out, ["},\"proofs\":["]);
+    for index in 0..vectors.len::<Module>(modules) {
+        if index != 0 { try verification_write::<comptime 1>(out, [","]); }
+        const module = *vectors.get::<Module>(modules, index);
+        try verification_write::<comptime 1>(out, ["{\"module\":"]);
+        try verification_quote(out, quote, get(&keys, *vectors.get::<TextId>(&names, index)));
+        try verification_write::<comptime 1>(out, [",\"directory\":"]);
+        strings.clear(&mut work);
+        try verification_path(&mut work, get(pool, module.physical), true);
+        if same(get(pool, module.name), "") { try verification_path(&mut work, "/", false); }
+        try verification_quote(out, quote, try strings.view(&work).map_err(text_error));
+        try verification_write::<comptime 1>(out, [",\"members\":["]);
+        var first = true;
+        for file in 0..program.source_count() {
+            const member = program.source_file(file);
+            if member.module != index { continue; }
+            if !first { try verification_write::<comptime 1>(out, [","]); }
+            first = false;
+            const path = match member.physical_path {
+                Option.Some(value) => value,
+                Option.None => return Result.Err(Error.Read),
+            };
+            strings.clear(&mut work);
+            try verification_path(&mut work, path, true);
+            try verification_quote(out, quote, try strings.view(&work).map_err(text_error));
+        }
+        try verification_write::<comptime 1>(out, ["],\"enumerate\":true,\"include_sidecars\":false}"]);
+    }
+    return verification_write::<comptime 1>(out, ["],\"missing_modules\":[]}"]);
+}
+
+fn verification_source(
+    program: &Program, heap: &HeapAllocator, packages: &vectors.Vec<VerificationPackage>, keys: &TextPool,
+    names: &vectors.Vec<TextId>, index: usize, quote: &mut Buffer, work: &mut strings.StringBuilder,
+    out: &mut strings.StringBuilder, rows: &mut strings.StringBuilder,
+) -> Result<void, Error> {
+    const file = program.source_file(index);
+    const pool = &(*program).pool;
+    const module = *vectors.get::<Module>(&(*program).modules.modules, file.module);
+    const package = *vectors.get::<VerificationPackage>(packages, module.package);
+    const path = match file.physical_path {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(Error.Read),
+    };
+    try verification_write::<comptime 7>(out, ["{\"editable\":", if package.editable { "true" } else { "false" },
+        ",\"wit_generated\":false,\"c_backends\":{\"host\":", if package.host_c { "true" } else { "false" },
+        ",\"component\":", if package.component_c { "true" } else { "false" }, "},\"validation_path\":"]);
+    strings.clear(work);
+    try verification_path(work, path, true);
+    try verification_quote(out, quote, try strings.view(&*work).map_err(text_error));
+    try verification_write::<comptime 1>(out, [",\"line_mapping_path\":"]);
+    if package.editable {
+        const origin = *vectors.get::<Package>(&(*program).graph.entries, module.package);
+        const workspace = get(pool, (*vectors.get::<Package>(&(*program).graph.entries, 0)).directory);
+        strings.clear(work);
+        if below_directory(path, workspace) {
+            try verification_write::<comptime 1>(work, ["workspace"]);
+            try verification_path(work, fragment(path, length(workspace), length(path) - length(workspace)), false);
+        } else {
+            const directory = get(pool, origin.directory);
+            if !below_directory(path, directory) { return Result.Err(Error.Read); }
+            const id = get(pool, origin.id);
+            const parts = separator(id, b':');
+            if parts == length(id) { return Result.Err(Error.Manifest); }
+            try verification_path(work, "packages/", false);
+            try verification_write::<comptime 1>(work, [fragment(id, parts + 1, length(id) - parts - 1)]);
+            try verification_path(work, fragment(path, length(directory), length(path) - length(directory)), false);
+        }
+        try verification_quote(out, quote, try strings.view(&*work).map_err(text_error));
+    } else {
+        try verification_write::<comptime 1>(out, ["null"]);
+    }
+    const key = get(keys, *vectors.get::<TextId>(names, file.module));
+    const logical = try build_text::<comptime 3>(work, [key, "/", file.name]);
+    try verification_write::<comptime 1>(out, [",\"logical\":"]);
+    try verification_quote(out, quote, logical);
+    try verification_write::<comptime 1>(out, [",\"module\":"]);
+    try verification_quote(out, quote, key);
+    const hash = native_text_digest(file.text);
+    try verification_write::<comptime 3>(out, [",\"digest\":\"", try digest_hex(&hash), "\",\"imports\":"]);
+    const begin = strings.len(&*out);
+    try verification_imports(program, heap, keys, names, index, quote, work, out);
+    const snapshot = try strings.view(&*out).map_err(text_error);
+    try verification_write::<comptime 1>(rows, ["proof-imports\t"]);
+    try strings.append_usize(rows, index).map_err(binding_format_error);
+    try verification_write::<comptime 3>(rows, ["\t", fragment(snapshot, begin, length(snapshot) - begin), "\n"]);
+    return verification_write::<comptime 1>(out, ["}"]);
+}
+
+fn verification_imports(
+    program: &Program, heap: &HeapAllocator, keys: &TextPool, names: &vectors.Vec<TextId>,
+    index: usize, quote: &mut Buffer, work: &mut strings.StringBuilder, out: &mut strings.StringBuilder,
+) -> Result<void, Error> {
+    const imports = &(*program).modules.imports;
+    const pool = &(*program).pool;
+    var order = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    defer vectors.release::<usize>(move order);
+    for ordinal in 0..vectors.len::<Import>(imports) {
+        const entry = *vectors.get::<Import>(imports, ordinal);
+        if entry.file != index { continue; }
+        const alias = get(pool, entry.alias);
+        var position = vectors.len::<usize>(&order);
+        try append::<usize>(&mut order, ordinal);
+        while position != 0 {
+            const before = *vectors.get::<usize>(&order, position - 1);
+            const prior = *vectors.get::<Import>(imports, before);
+            if core.text.compare(alias, get(pool, prior.alias)) >= 0 { break; }
+            *vectors.get_mut::<usize>(&mut order, position) = before;
+            position -= 1;
+        }
+        *vectors.get_mut::<usize>(&mut order, position) = ordinal;
+    }
+    try verification_write::<comptime 1>(out, ["{"]);
+    for position in 0..vectors.len::<usize>(&order) {
+        const item = *vectors.get::<Import>(imports, *vectors.get::<usize>(&order, position));
+        if position != 0 { try verification_write::<comptime 1>(out, [","]); }
+        try verification_quote(out, quote, get(pool, item.alias));
+        try verification_write::<comptime 1>(out, [":"]);
+        const destination = match item.destination {
+            Destination.Module(module) => get(keys, *vectors.get::<TextId>(names, module)),
+            Destination.Builtin(builtin) => try build_text::<comptime 2>(work, ["builtin:", get(pool, builtin)]),
+            Destination.Pending => return Result.Err(Error.MissingModule),
+        };
+        try verification_quote(out, quote, destination);
+    }
+    return verification_write::<comptime 1>(out, ["}"]);
+}

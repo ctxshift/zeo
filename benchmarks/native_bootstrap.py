@@ -863,7 +863,7 @@ def surface_fixture(out, checkout, driver, seed, env):
             proof = output / "proof"
             report = json.loads((proof / "report.json").read_bytes())
             require((proof / ".zeo-verify.lock").is_file()
-                    and report["inputs"]["artifacts"]["EquivalenceProofs.lean"] == digest(proof / "EquivalenceProofs.lean"),
+                    and report["inputs"]["translation_validation"]["artifact_sha256"]["EquivalenceProofs.lean"] == digest(proof / "EquivalenceProofs.lean"),
                     "Proof export lost the shared lock or recorded different translation theorem bytes")
             receipts.append(files)
         require(receipts[0] == receipts[1], "An identical proof export changed its bytes")
@@ -894,13 +894,14 @@ def surface_fixture(out, checkout, driver, seed, env):
         reference_report = json.loads((reference / "report.json").read_bytes())
         require(candidate_report["dependencies"] == reference_report["dependencies"],
                 f"{name}: candidate and seed require the same byte-for-byte Lean semantic payload")
-        for field in ("functions", "types", "sources", "roots", "laws", "contracts",
-                      "translation_validation", "model_sha256", "obligations_sha256"):
-            require(candidate_report["inputs"].get(field) == reference_report["inputs"].get(field),
-                    f"{name}: {field} differs from the seed")
-        for report in (candidate_report, reference_report):
-            del report["inputs"], report["manifest_sha256"]
-        require(candidate_report == reference_report, f"{name}: verification export report fields differ")
+        for directory, report, binary in ((candidate, candidate_report, driver), (reference, reference_report, seed)):
+            manifest = directory / "manifest.json"
+            require(report["inputs"] == json.loads(manifest.read_bytes())
+                    and report["inputs"]["zeo_executable_sha256"] == digest(binary)
+                    and report["manifest_sha256"] == digest(manifest),
+                    f"{name}: verification export is missing its exact producer provenance")
+            del report["inputs"]["zeo_executable_sha256"], report["manifest_sha256"]
+        require(candidate_report == reference_report, f"{name}: verification export report or manifest differs from the seed")
 
     proof_order_controls(out, proof_workspace, driver, seed, env)
     proof_model_controls(out, proof_workspace, driver, seed, env)

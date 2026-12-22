@@ -36,16 +36,9 @@ fn verify_payload(
     defer release_text_pool(move pool);
     var files = try vectors.heap::<PayloadFile>(heap, 0).map_err(storage);
     defer vectors.release::<PayloadFile>(move files);
-    var bytes = try core.mem.allocate_heap(heap, PAYLOAD_READ_CAPACITY, 0).map_err(storage);
-    defer core.mem.release(move bytes);
-    try payload_entry(heap, directory, "package.toml", 0, &mut bytes, &mut files, &mut pool);
-    try payload_entry(heap, directory, source_root, 0, &mut bytes, &mut files, &mut pool);
+    try collect_payload(heap, directory, source_root, &mut files, &mut pool);
     var scratch = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move scratch);
-    const wit_path = try build_text::<comptime 2>(&mut scratch,[directory, "/wit"]);
-    if is_directory(wit_path) {
-        try payload_entry(heap, directory, "wit", 0, &mut bytes, &mut files, &mut pool);
-    }
     var digest = Digest.new();
     digest.text("{\"schema\":\"zeo-package-integrity-v1\",\"value\":{");
     for index in 0..vectors.len::<PayloadFile>(&files) {
@@ -63,6 +56,20 @@ fn verify_payload(
     if !same(hash, expected) {
         return Result.Err(Error.Integrity);
     }
+    return Result.Ok();
+}
+
+fn collect_payload(
+    heap: &HeapAllocator, directory: Text, source_root: Text, files: &mut vectors.Vec<PayloadFile>, pool: &mut TextPool,
+) -> Result<void, Error> {
+    var bytes = try core.mem.allocate_heap(heap, PAYLOAD_READ_CAPACITY, 0).map_err(storage);
+    defer core.mem.release(move bytes);
+    try payload_entry(heap, directory, "package.toml", 0, &mut bytes, files, pool);
+    try payload_entry(heap, directory, source_root, 0, &mut bytes, files, pool);
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    const wit_path = try build_text::<comptime 2>(&mut scratch, [directory, "/wit"]);
+    if is_directory(wit_path) { try payload_entry(heap, directory, "wit", 0, &mut bytes, files, pool); }
     return Result.Ok();
 }
 
