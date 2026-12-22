@@ -46,6 +46,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - run: node scripts/dev.ts test scripts
       - run: python3 -B -m unittest discover -s scripts/self-hosted-release -p test_cutover.py
 
   native:
@@ -154,12 +158,12 @@ jobs:
       - name: Qualify the compiler workload (Unix)
         if: runner.os != 'Windows'
         shell: bash
-        run: python3 scripts/verify-compiler-prerequisites.py --zeo target/debug/zeo --out target/compiler-prerequisites
+        run: node scripts/dev.ts verify compiler-prerequisites --zeo target/debug/zeo --out target/compiler-prerequisites
 
       - name: Qualify the compiler workload (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: .\scripts\with-msvc.ps1 python scripts/verify-compiler-prerequisites.py --zeo target/debug/zeo.exe --out target/compiler-prerequisites
+        run: node scripts/dev.ts verify compiler-prerequisites --zeo target/debug/zeo.exe --out target/compiler-prerequisites
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         if: ${{ !cancelled() }}
@@ -177,39 +181,13 @@ jobs:
         run: |
           target/debug/zeo setup wasm
           target/debug/zeo doctor wasm
-          python=python3
-          if [[ "${{ runner.os }}" == "Windows" ]]; then python=python; fi
-          "$python" -c 'import json, os; from pathlib import Path; receipt = Path(os.environ["ZEO_WASM_TOOLCHAIN_DIR"]) / "selection.json"; print("WASM_CLANG=" + json.loads(receipt.read_text(encoding="utf-8"))["sdk"]["path"])' >> "$GITHUB_ENV"
+          node scripts/dev.ts verify wasm-clang >> "$GITHUB_ENV"
 
       - name: Validate explicit WASI Preview 3.1 setup (Linux and Windows Arm64)
         if: matrix.host == 'linux-arm64' || matrix.host == 'windows-arm64'
         shell: bash
         run: |
-          python=python3
-          if [[ "${{ runner.os }}" == "Windows" ]]; then python=python; fi
-          "$python" - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          import subprocess
-
-          managed = Path(os.environ["ZEO_WASM_TOOLCHAIN_DIR"])
-          receipt = json.loads((managed / "selection.json").read_text(encoding="utf-8"))
-          os.environ["ZEO_WASM_TOOLCHAIN_DIR"] = str(managed.with_name("zeo-wasi-explicit"))
-          zeo = "target/debug/zeo.exe" if os.name == "nt" else "target/debug/zeo"
-          sdk = Path(receipt["sdk"]["path"]).parent.parent
-          subprocess.run([
-              zeo, "setup", "wasm", "--sdk-dir", str(sdk),
-              "--runtime", receipt["runtime"]["path"],
-              "--validator", receipt["validator"]["path"],
-              "--bindgen", receipt["bindgen"]["path"],
-          ], check=True)
-          subprocess.run([zeo, "doctor", "wasm"], check=True)
-          subprocess.run([
-              "cargo", "test", "--locked", "--test", "integration",
-              "wasi_cli::wasi_031_command_builds_with_patched_startup",
-          ], check=True)
-          PY
+          node scripts/dev.ts verify wasi-explicit
 
       - name: Run compiler, interop, and runtime suites (Unix)
         if: runner.os != 'Windows'
@@ -219,7 +197,7 @@ jobs:
       - name: Run compiler, interop, and runtime suites (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: .\scripts\with-msvc.ps1 cargo test --locked
+        run: node scripts/dev.ts toolchain cargo test --locked
 
       - name: Verify strict floating point with Clang (Linux Arm64)
         if: matrix.host == 'linux-arm64'

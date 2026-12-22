@@ -4,9 +4,11 @@ Zeo is a systems programming language with checked references, explicit resource
 
 Visit [zeolang.com](https://zeolang.com) to browse the feature guide, getting-started instructions, and core values. The site's static source files live in `site/`.
 
-To refresh the site after editing a guide or example, install the editor's
-locked dependencies with `npm ci --prefix editors/vscode`, then run
-`mise run dev -- site build` with Node, uv and Cargo on PATH.
+To refresh the site after editing a guide or example, install the locked dependencies
+with `npm ci --prefix editors/vscode --ignore-scripts` and
+`npm ci --prefix scripts/site --ignore-scripts`. Run
+`mise run dev -- site build` with Cargo on PATH. See the
+[repository commands](scripts/README.md) for other automation.
 Mark Zeo examples with a `zeo` Markdown fence or a `language-zeo` class on
 the HTML code block. The generator uses the editor grammar and the local
 `zeo-lsp` to embed highlighted code in the static pages.

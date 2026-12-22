@@ -1,3 +1,4 @@
+import type { IGrammar } from '../../editors/vscode/node_modules/vscode-textmate';
 import { zeoTokenStyle } from "../../site/zeo-token-style.mjs";
 // Build-time renderer. Read [language, source] pairs and return HTML fragments.
 import { spawn } from 'node:child_process';
@@ -5,7 +6,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { json } from 'node:stream/consumers';
+
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -17,24 +18,24 @@ await onig.loadWASM(await readFile(require.resolve('vscode-oniguruma/release/oni
 const grammarPath = require.resolve('./syntaxes/zeo.tmLanguage.json');
 const grammars = new Map();
 for (const name of ['toml', 'shellscript', 'nushell', 'powershell']) {
-  const { default: definitions } = await import(pathToFileURL(require.resolve('@shikijs/langs/' + name)));
+  const { default: definitions } = await import(pathToFileURL(require.resolve('@shikijs/langs/' + name)).href);
   for (const definition of definitions) grammars.set(definition.scopeName, definition);
 }
 grammars.set('source.zeo', tm.parseRawGrammar(await readFile(grammarPath, 'utf8'), grammarPath));
 const registry = new tm.Registry({
   onigLib: Promise.resolve(onig),
-  loadGrammar: async scope => grammars.get(scope) ?? null,
+  loadGrammar: async (scope: string) => grammars.get(scope) ?? null,
 });
-const scopes = { zeo: 'source.zeo', toml: 'source.toml', bash: 'source.shell', sh: 'source.shell',
+const scopes: Record<string, string> = { zeo: 'source.zeo', toml: 'source.toml', bash: 'source.shell', sh: 'source.shell',
   shell: 'source.shell', powershell: 'source.powershell', nu: 'source.nushell' };
 
-const shellAndTomlPalette = [
+const shellAndTomlPalette: [RegExp, string][] = [
   [/comment/, 'comment'], [/^string/, 'string'], [/^constant/, 'constant'],
   [/function|command.name/, 'function'], [/table|section|namespace/, 'namespace'],
   [/variable|property|key\.|^support.type/, 'property'], [/^keyword|^storage/, 'keyword'],
 ];
 
-function render(grammar, source, data, legend, zeo) {
+function render(grammar: IGrammar, source: string, data: number[], legend: string[], zeo: boolean) {
   const semantic = new Map();
   let row = 0, column = 0;
   for (let i = 0; i < data.length; i += 5) {
@@ -50,7 +51,7 @@ function render(grammar, source, data, legend, zeo) {
     const symbols = semantic.get(index) ?? [];
     const lexical = result.tokens.map(token => [
       token.startIndex, Math.min(line.length, token.endIndex),
-      zeo ? zeoTokenStyle(token.scopes.at(-1))
+      zeo ? zeoTokenStyle(token.scopes.at(-1) ?? "")
         : shellAndTomlPalette.find(([pattern]) => token.scopes.some(scope => pattern.test(scope)))?.[1],
     ]);
     const ranges = [...symbols, ...lexical];
@@ -64,48 +65,49 @@ function render(grammar, source, data, legend, zeo) {
   }).join('\n');
 }
 
-const blocks = await json(process.stdin);
-const directory = await mkdtemp(join(tmpdir(), 'zeo-docs-'));
-const uri = pathToFileURL(join(directory, 'snippet.zeo')).href;
-const server = spawn('cargo', ['run', '--quiet', '--locked', '--bin', 'zeo-lsp'], {
-  stdio: ['pipe', 'pipe', 'inherit'],
-});
-const connection = rpc.createMessageConnection(new rpc.StreamMessageReader(server.stdout), new rpc.StreamMessageWriter(server.stdin));
-connection.listen();
-try {
-  const { capabilities } = await connection.sendRequest('initialize', { processId: process.pid, rootUri: null, capabilities: {} });
-  await connection.sendNotification('initialized', {});
-  const output = [];
-  let version = 0;
-  for (const [language, text] of blocks) {
-    const grammar = await registry.loadGrammar(scopes[language]);
-    if (language !== 'zeo') {
-      output.push(render(grammar, text, [], [], false));
-      continue;
-    }
-    const doc = { uri, version: ++version };
-    if (version === 1) {
-      await connection.sendNotification('textDocument/didOpen', { textDocument: { ...doc, languageId: 'zeo', text } });
-    } else {
-      await connection.sendNotification('textDocument/didChange', { textDocument: doc, contentChanges: [{ text }] });
-    }
-    const deadline = Date.now() + 45000;
-    while (true) {
-      try {
-        const tokens = await connection.sendRequest('textDocument/semanticTokens/full', { textDocument: { uri } });
-        output.push(render(grammar, text, tokens.data, capabilities.semanticTokensProvider.legend.tokenTypes, true));
-        break;
-      } catch (error) {
-        if (error.code !== -32801 || Date.now() >= deadline) throw error;
-        await delay(35);
+export async function highlight(blocks: [string, string][]) {
+  const directory = await mkdtemp(join(tmpdir(), 'zeo-docs-'));
+  const uri = pathToFileURL(join(directory, 'snippet.zeo')).href;
+  const server = spawn('cargo', ['run', '--quiet', '--locked', '--bin', 'zeo-lsp'], {
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const connection = rpc.createMessageConnection(new rpc.StreamMessageReader(server.stdout), new rpc.StreamMessageWriter(server.stdin));
+  connection.listen();
+  try {
+    const { capabilities } = await connection.sendRequest('initialize', { processId: process.pid, rootUri: null, capabilities: {} });
+    await connection.sendNotification('initialized', {});
+    const output: string[] = [];
+    let version = 0;
+    for (const [language, text] of blocks) {
+      const grammar = await registry.loadGrammar(scopes[language]);
+      if (language !== 'zeo') {
+        output.push(render(grammar, text, [], [], false));
+        continue;
+      }
+      const doc = { uri, version: ++version };
+      if (version === 1) {
+        await connection.sendNotification('textDocument/didOpen', { textDocument: { ...doc, languageId: 'zeo', text } });
+      } else {
+        await connection.sendNotification('textDocument/didChange', { textDocument: doc, contentChanges: [{ text }] });
+      }
+      const deadline = Date.now() + 45000;
+      while (true) {
+        try {
+          const tokens = await connection.sendRequest('textDocument/semanticTokens/full', { textDocument: { uri } });
+          output.push(render(grammar, text, tokens.data, capabilities.semanticTokensProvider.legend.tokenTypes, true));
+          break;
+        } catch (error) {
+          if (!(error instanceof Error && 'code' in error) || error.code !== -32801 || Date.now() >= deadline) throw error;
+          await delay(35);
+        }
       }
     }
+    await connection.sendRequest('shutdown');
+    await connection.sendNotification('exit');
+    return output;
+  } finally {
+    connection.dispose();
+    server.stdin.end();
+    await rm(directory, { recursive: true, force: true });
   }
-  await connection.sendRequest('shutdown');
-  await connection.sendNotification('exit');
-  process.stdout.write(JSON.stringify(output));
-} finally {
-  connection.dispose();
-  server.stdin.end();
-  await rm(directory, { recursive: true, force: true });
 }

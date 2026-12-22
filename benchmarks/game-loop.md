@@ -64,11 +64,11 @@ passed on both Windows (`cl`) and WSL2 Linux ext4 (`cc`).
 On Windows (from repository root via `mise run toolchain`):
 
 ```powershell
-mise run toolchain -- python scripts/benchmarks/run_benchmark.py --game-loop --compiler target/release/zeoc.exe --output build/game-loop-win --notes "local verification"
+mise run bench -- --game-loop --output build/game-loop-win --notes "local verification"
 ```
 
 On Linux:
 
 ```bash
-python3 scripts/benchmarks/run_benchmark.py --game-loop --compiler target/release/zeoc --output /tmp/game-loop-linux --notes "local verification"
+mise run bench -- --game-loop --output /tmp/game-loop-linux --notes "local verification"
 ```

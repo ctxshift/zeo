@@ -174,10 +174,10 @@ function mergeToolchainEnv(toolchainEnv, extraPairs = []) {
 
 function captureToolchainEnv() {
   if (process.platform === "win32") {
-    const script = path.join(REPO_ROOT, "scripts", "compiler-env.ps1");
+    const script = path.join(REPO_ROOT, "scripts", "dev.ts");
     const res = spawnSync(
-      "powershell",
-      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script],
+      process.execPath,
+      [script, "env"],
       { cwd: REPO_ROOT, encoding: "utf8" },
     );
     if (res.status !== 0) {
@@ -186,7 +186,7 @@ function captureToolchainEnv() {
     try {
       return JSON.parse(res.stdout.trim());
     } catch (err) {
-      fail(`invalid JSON from compiler-env.ps1: ${err.message}`);
+      fail(`invalid JSON from dev env: ${err.message}`);
     }
   }
   return { CC: process.env.CC ?? null };

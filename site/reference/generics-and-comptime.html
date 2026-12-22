@@ -37,8 +37,16 @@ the C target agrees; this option alone does not configure a cross C toolchain.</
 <ul>
 <li><code>std.comptime.is_host()</code>, <code>std.comptime.is_wasm()</code>, <code>std.comptime.is_wasi()</code>, <code>std.comptime.is_freestanding()</code></li>
 <li><code>std.comptime.is_windows()</code>, <code>std.comptime.is_unix()</code>, <code>std.comptime.is_linux()</code>, <code>std.comptime.is_macos()</code></li>
+<li><code>std.comptime.is_x86_64()</code>, <code>std.comptime.is_aarch64()</code></li>
 <li><code>std.comptime.single_threaded()</code>, <code>std.comptime.has_atomics()</code></li>
 </ul>
+<p>The OS and architecture queries use the same compilation target. Native
+compilation defaults to the OS and architecture Zeo was built for. WebAssembly
+targets and architectures other than x86-64 or AArch64 return <code>false</code> from both
+architecture predicates. <code>is_host()</code> identifies the native backend, including
+when checking or emitting C for another native target. See the
+<a href="cli-and-packages.html#native-targets">native target options</a> for cross-target
+checking and emission.</p>
 <h3 id="conditional-compilation-comptime-if">Conditional compilation (<code>comptime if</code>)</h3>
 <p><code>comptime if &lt;condition&gt; { ... }</code> (with optional <code>else</code>, <code>else if</code>, or <code>else comptime if</code>,
 in both statement and expression positions) evaluates its condition at compile time
@@ -48,6 +56,19 @@ typechecked, target-checked, borrow-checked, and lowered to C; untaken branches 
 safely reference target-specific APIs (such as <code>std.fs</code> or <code>std.net</code> guarded by
 <code>std.comptime.is_host()</code>) without failing compilation on WASM or other targets. Top-level
 <code>const</code> declarations also accept <code>comptime if</code> expressions and <code>std.comptime.*()</code> queries.</p>
+<p>In a package that declares <code>std</code>, select a Linux x86-64 emitter and fall back to
+the interpreter on other targets. The compiler resolves both predicates from
+the target without a comptime input file.</p>
+<pre><code class="language-zeo"><span class="tok-keyword">use</span> <span class="tok-namespace">std</span>;
+
+<span class="tok-keyword">fn</span> <span class="tok-function">execute</span>(input: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">i32</span> {
+    <span class="tok-keyword">comptime</span> <span class="tok-keyword">if</span> <span class="tok-namespace">std</span>.<span class="tok-namespace">comptime</span>.<span class="tok-function">is_linux</span>() &amp;&amp; <span class="tok-namespace">std</span>.<span class="tok-namespace">comptime</span>.<span class="tok-function">is_x86_64</span>() {
+        <span class="tok-keyword">return</span> <span class="tok-function">execute_with_x86_64_emitter</span>(input);
+    } <span class="tok-keyword">else</span> {
+        <span class="tok-keyword">return</span> <span class="tok-function">interpret</span>(input);
+    }
+}
+</code></pre>
 <p>Declare an integer or boolean input file with <code>--comptime-input NAME=FILE</code>, then
 read its value with <code>std.comptime.input.NAME()</code>. Each file is limited to 4096 bytes.
 The compiler snapshots declared file contents before checking; contents, target
@@ -57,7 +78,7 @@ environment, and native-tool access are unavailable to evaluated code.</p>
 <ul>
 <li><code>--comptime-steps N</code>: statement/expression steps (default 100000).</li>
 <li><code>--comptime-memory N</code>: conservative cumulative allocation charge in bytes
-  (default 16777216; each evaluator step charges 1024 bytes, without refunds).</li>
+(default 16777216; each evaluator step charges 1024 bytes, without refunds).</li>
 <li><code>--comptime-ms N</code>: wall-clock time (default 1000 milliseconds).</li>
 <li>Calls have an additional fixed depth limit of 128.</li>
 </ul>
@@ -220,4 +241,5 @@ For zero, both zero-count operations return the operand's width in bits.</p>
 <p><code>byte_swap(x)</code> reverses the bytes of the operand. <code>rotate_left(x, shift)</code>
 and <code>rotate_right(x, shift)</code> take a <code>u32</code> shift modulo the operand's width.
 All three return the operand's type. The width of <code>usize</code> follows the target.</p>
+
 </article></main><footer><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

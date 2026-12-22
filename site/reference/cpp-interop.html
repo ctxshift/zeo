@@ -77,10 +77,10 @@ namespace demo { inline int answer() noexcept { return 42; } }
 C++ declaration with each referenced name. An unused declaration in the header
 does not create a binding. Use an explicit selection block for ambiguous names,
 concrete templates, or renamed declarations, for example
-<code>cpp import math from "math.hpp" { demo::answer as answer; }</code>.</p>
+<code>cpp import math from &quot;math.hpp&quot; { demo::answer as answer; }</code>.</p>
 <p>Run <code>zeo build</code> or <code>zeo run</code> from the package directory. If implementation
 code is in a <code>.cpp</code>, <code>.cc</code>, or <code>.cxx</code> file, add it to <code>[cpp].sources</code> using a
-path under <code>source-root</code>, for example <code>sources = ["src/native/math.cpp"]</code>.
+path under <code>source-root</code>, for example <code>sources = [&quot;src/native/math.cpp&quot;]</code>.
 <code>include-dirs</code> are ordered package-relative paths; a quoted header is searched
 beside the Zeo file first. Add native libraries through the ordinary package
 link settings when the implementation comes from an external library.</p>
@@ -178,8 +178,7 @@ Distribute runtime libraries separately and keep the upstream license and
 binary provenance with vendored assets.</p>
 <p>Selected names are fully qualified, and a concrete template specialization
 such as <code>demo::Box&lt;int&gt;</code> may be selected. A class template can mix type and
-non-type arguments. For a header that declares <code>template&lt;class T, int N, bool
-Enabled&gt; struct Buffer</code>, select <code>demo::Buffer&lt;int, -4, true&gt; as Buffer;</code> or use
+non-type arguments. For a header that declares <code>template&lt;class T, int N, bool Enabled&gt; struct Buffer</code>, select <code>demo::Buffer&lt;int, -4, true&gt; as Buffer;</code> or use
 the same specialization in a member block. Signed integer literals, booleans,
 and qualified C++ constants such as <code>demo::Mode::Ready</code> use C++ spelling.
 Clang checks argument kinds, conversions, and defaults and instantiates the
@@ -187,7 +186,7 @@ matching class. To use a more complex constant expression, define a C++ alias
 for the specialization in the header and import that alias.</p>
 <p>A class imported as <code>Box</code> exposes an
 opaque owner <code>Box</code>, direct constructor/destructor/method calls (<code>Box(...)</code>, <code>destroy(move box)</code>, and <code>box.METHOD(...)</code>), as well as <code>Box_new</code>, <code>Box_release</code>, and <code>Box_METHOD</code>. Public scalar fields can be selected alongside the owner:
-<code>cpp import native from "box.hpp" { demo::Box as Box; demo::Box::value; }</code>.
+<code>cpp import native from &quot;box.hpp&quot; { demo::Box as Box; demo::Box::value; }</code>.
 This exposes <code>Box_value(&amp;owner)</code> and <code>Box_set_value(&amp;mut owner, value)</code>;
 <code>const</code> fields have only a getter. These raw operations require <code>unsafe</code> and
 keep C++ layout behind the generated adapter. Private fields, bitfields,
@@ -461,12 +460,12 @@ inline and spill longer values to the heap. Pass the owner's pointer with
 using it. Use <code>Result.map_err</code> to translate
 foreign or text-conversion errors into the wrapper's public error type.</p>
 <p>You can select enum members and <code>constexpr</code> values. For example,
-<code>cpp import native from "constants.hpp" { demo::Mode::Ready as ready; demo::limit; }</code>
+<code>cpp import native from &quot;constants.hpp&quot; { demo::Mode::Ready as ready; demo::limit; }</code>
 exposes <code>native.ready</code> and <code>native.limit</code> as typed Zeo constants. Constant
 imports must be usable in a C++ compile-time expression; ordinary runtime
 <code>const</code> variables are rejected. Only selected declarations enter the module.
 Object-like macros must be requested with <code>macro</code>, for example
-<code>cpp import native from "flags.hpp" { macro FEATURE_LEVEL as level; }</code>.
+<code>cpp import native from &quot;flags.hpp&quot; { macro FEATURE_LEVEL as level; }</code>.
 Supported values are compile-time integers, booleans, finite floats, and UTF-8
 string literals. Function-like and nonconstant macros fail at the selection.
 Zeo evaluates selected macros for the active host and <code>[cpp].defines</code>; changing
@@ -484,17 +483,18 @@ imported call opens its declaration in the header.</p>
 <h2 id="examples">Examples</h2>
 <ul>
 <li>Dear ImGui imports the upstream core and null backend headers directly.
-  It selects overloads and omitted defaults, binds value records and class
-  members, and uses <code>[cpp].sources</code> for upstream implementations and the
-  Win32/DirectX 11 host. <span>Dear ImGui C++ binding — <code>examples/cpp-imgui/README.md</code></span></li>
+It selects overloads and omitted defaults, binds value records and class
+members, and uses <code>[cpp].sources</code> for upstream implementations and the
+Win32/DirectX 11 host. <span>Dear ImGui C++ binding — <code>examples/cpp-imgui/README.md</code></span></li>
 <li>PCG uses a header-only C++17 facade. It imports concrete templates,
-  overloaded constructors and call operators, a statistics record by value,
-  string views, scalar fields, and mapped exceptions with captured messages.
-  <span>Direct PCG import — <code>examples/cpp-direct/README.md</code></span></li>
+overloaded constructors and call operators, a statistics record by value,
+string views, scalar fields, and mapped exceptions with captured messages.
+<span>Direct PCG import — <code>examples/cpp-direct/README.md</code></span></li>
 <li>nlohmann/json uses a header-only C++17 facade over the upstream header.
-  It passes <code>Text</code> to <code>std::string_view</code> parameters, inspects returned views
-  while the document is alive, and writes strings into caller-owned buffers.
-  Its mapped JSON exceptions expose captured messages through a detailed
-  parse result. <span>nlohmann/json C++ binding — <code>examples/cpp-nlohmann-json/README.md</code></span></li>
+It passes <code>Text</code> to <code>std::string_view</code> parameters, inspects returned views
+while the document is alive, and writes strings into caller-owned buffers.
+Its mapped JSON exceptions expose captured messages through a detailed
+parse result. <span>nlohmann/json C++ binding — <code>examples/cpp-nlohmann-json/README.md</code></span></li>
 </ul>
+
 </article></main><footer><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

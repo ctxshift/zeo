@@ -63,7 +63,7 @@ Persist the imported declaration interface, contracts, specialization requests, 
 
 On Linux x64 or WSL, install the nightly Rust `rust-src` component once with
 `rustup +nightly component add rust-src`, then run
-`bash scripts/test-tsan-cpp-import.sh` from this repository. It instruments the
+`node scripts/dev.ts test tsan` from this repository. It instruments the
 Rust importer concurrency fixture with ThreadSanitizer and uses a separate
 temporary Cargo target directory. Set `LIBCLANG_PATH` when libclang is not in
 `/usr/lib/llvm-14/lib`. TSan detects races in exercised, instrumented code; it

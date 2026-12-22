@@ -48,7 +48,7 @@ hashes, source hashes, commands, counters, phase timings, RSS samples, and
 per-run results are in [Windows raw data](reports/cpp-interop-20260927-windows.json)
 and [WSL raw data](reports/cpp-interop-20260927-wsl.json).
 
-The separate WSL `scripts/test-tsan-cpp-import.sh` gate instruments Rust code
+The separate WSL `node scripts/dev.ts test tsan` gate instruments Rust code
 while concurrent imports and cache reuse run. It passes, including the
 multi-process package object cache fixture. It cannot prove absence of all
 races or inspect uninstrumented libclang internals.

@@ -1,33 +1,74 @@
-import { configureNativeTools, run, suffix } from "./cli/runtime.ts";
+import { globSync } from "node:fs";
+import { wasi } from "./cli/wasi.ts";
+import { configureNativeTools, root, run, suffix } from "./cli/runtime.ts";
 import { clean } from "./cli/build.ts";
-import { packageCommand, runFile, verify } from "./cli/examples.ts";
+import { environment, linux, toolchain, tsan } from "./cli/toolchain.ts";
+import { manageSkills } from "./cli/skills.ts";
+
+// Load only the requested workflow. Bootstrap bundles and ordinary builds don't
+// need the site renderer or its dependencies installed.
+const commands = new Map([
+    ["verify typhon-wasm", "./cli/typhon.ts"],
+    ...["compiler-driver", "compiler-prerequisites", "compiler-prerequisite-workload", "hosted-init", "native-cross", "wasi-http-init"]
+        .map(name => ["verify " + name, "./verify/" + name + ".ts"] as const),
+    ["bench history", "./benchmarks/benchmark_history.ts"],
+    ["examples vendor", "./examples/fetch_vendor.ts"],
+]);
 
 const help = [
-    "mise run dev -- site build",
-    "mise run dev -- bench run|acceptance|history [OPTIONS]",
-    "mise run dev -- examples verify [--loose|--packages]",
-    "mise run dev -- examples run FILE [--profile debug|iteration|shipping]",
-    "mise run dev -- build clean [--dry-run]",
-    "node ../../scripts/dev.ts examples package ACTION [--target NAME]",
+    "Usage: mise run dev -- COMMAND [OPTIONS]",
+    "  toolchain COMMAND [ARGS...]",
+    "  env",
+    "  verify wasm-clang|wasi-explicit",
+    "  test scripts|linux|tsan",
+    "  skills sync|check [--dest PATH]",
+    "  site build",
+    "  bench run|acceptance|build-equivalence|optimizer [OPTIONS]",
+    "  examples verify [--loose|--packages]",
+    "  examples run FILE [--profile debug|iteration|shipping]",
+    "  examples package ACTION [--target NAME]",
+    "  build clean [--dry-run]",
+    ...Array.from(commands.keys(), name => "  " + name),
 ].join("\n");
 
-function main([group, command, ...args]: string[]) {
-    if (!group || group === "--help") return console.log(help);
+async function main([group, command, ...args]: string[]) {
+    if (!group || group === "--help" || group === "-h") return console.log(help);
+    if (group === "toolchain") return toolchain(command ? [command, ...args] : []);
+    if (group === "env" && !command) return environment();
+    if (group === "test" && command === "scripts" && !args.length) {
+        // Site tests use the editor grammars and run in the documentation job.
+        const tests = globSync(["scripts/*/test_*.ts", "scripts/*/*.test.ts"], {
+            cwd: root, exclude: ["scripts/site/**"],
+        }).sort();
+        if (!tests.length) throw Error("No repository command tests found");
+        return run(process.execPath, ["--test", ...tests]);
+    }
+    if (group === "test" && command === "linux") return linux(args);
+    if (group === "test" && command === "tsan" && !args.length) return tsan();
+    if (group === "skills" && (command === "sync" || command === "check")) return manageSkills(command, args);
     if (group === "build" && command === "clean" &&
         (!args.length || (args.length === 1 && args[0] === "--dry-run"))) return clean(args.length === 1);
     if (group === "site" && command === "build" && !args.length) {
-        return run("uv", ["run", "scripts/site/build-site-reference.py"]);
+        return (await import("./site/build.ts")).build();
     }
-    if (group === "bench") {
-        if (command === "history") return run("python", ["scripts/benchmarks/benchmark_history.py", ...args]);
-        if (command === "run" || command === "acceptance") {
-            configureNativeTools();
-            run("python", ["scripts/benchmarks/run_benchmark.py", ...(command === "acceptance" ? ["--acceptance"] : []),
-                "--compiler", "target/release/zeo" + suffix, ...args]);
-            return;
-        }
+    if (group === "verify" && !args.length && ["wasm-clang", "wasi-explicit"].includes(command)) return wasi(command);
+    const module = commands.get(group + " " + command);
+    if (module) {
+        const { main } = await import(module);
+        if (group === "examples") return main(args, process.cwd());
+        if (group === "verify" && command !== "typhon-wasm" && !args.includes("--help")) configureNativeTools();
+        return main(args);
+    }
+    if (group === "bench" && ["run", "acceptance", "build-equivalence", "optimizer"].includes(command)) {
+        configureNativeTools();
+        const compiler = (process.env.CARGO_TARGET_DIR || "target") + "/release/zeo" + suffix;
+        if (command === "optimizer") return run("uv", ["run", "benchmarks/optimizer_quality.py", "--compiler", compiler, ...args]);
+        if (command === "build-equivalence") return run("python", ["benchmarks/build_equivalence.py", "run", "--compiler", compiler, ...args]);
+        return (await import("./benchmarks/run_benchmark.ts")).main([
+            ...(command === "acceptance" ? ["--acceptance"] : []), "--compiler", compiler, ...args]);
     }
     if (group === "examples") {
+        const { packageCommand, runFile, verify } = await import("./cli/examples.ts");
         if (command === "verify" && (!args.length || (args.length === 1 && ["--loose", "--packages"].includes(args[0])))) return verify(args[0]);
         if (command === "package" && args.length) return packageCommand(args);
         if (command === "run" && (args.length === 1 || (args.length === 3 && args[1] === "--profile"))) {
@@ -38,7 +79,8 @@ function main([group, command, ...args]: string[]) {
 }
 
 try {
-    main(process.argv.slice(2));
+    const status = await main(process.argv.slice(2));
+    if (typeof status === "number") process.exitCode = status;
 } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;

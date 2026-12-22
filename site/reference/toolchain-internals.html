@@ -212,7 +212,7 @@ on both Wasm32 and Wasm64. Unsupported reachable operations fail before output
 publication.</p>
 <p>Add <code>--emit-object</code> to produce a relocatable <code>.o</code> for an external Wasm linker.
 Object emission runs without a WASI SDK, Clang or <code>wasm-ld</code>, and requires a
-target without native sources, native assets or explicit link inputs. Link
+build that selects no native sources, native assets or explicit link inputs. Link
 Wasm64 objects using <code>wasm-ld</code> 18 with <code>-mwasm64</code>. These objects use a 32-bit
 indirect function table. Mixed builds select the table width used by the
 configured SDK.</p>
@@ -223,8 +223,8 @@ target's C layout, including alignment for the element stored after each slot’
 occupancy flag.</p>
 <h3 id="incremental-builds-with-c-and-c-dependencies">Incremental builds with C and C++ dependencies</h3>
 <p>Declare target files in the manifest, for example
-<code>wasi-sources = ["src/shim.c", "src/algorithm.cpp"]</code>. Expose C++ entry points
-with <code>extern "C"</code> and declare matching scalar signatures in Zeo. With the Wasm
+<code>wasi-sources = [&quot;src/shim.c&quot;, &quot;src/algorithm.cpp&quot;]</code>. Expose C++ entry points
+with <code>extern &quot;C&quot;</code> and declare matching scalar signatures in Zeo. With the Wasm
 SDK selected by <code>zeo setup wasm</code>, build the manifest target:</p>
 <pre><code class="language-sh"><span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">-</span><span class="tok-string">-target</span> <span class="tok-string">wasm32</span> <span class="tok-string">-</span><span class="tok-string">-backend</span> <span class="tok-string">direct-wasm</span> <span class="tok-string">-</span><span class="tok-string">-explain</span>
 </code></pre>
@@ -267,7 +267,7 @@ SDK configured, and Node on the path, run these commands from the Zeo root.
 Use the Zeo executable built from the checkout under test for both builds.</p>
 <pre><code class="language-sh"><span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">../typhon-zeo/package.toml</span> <span class="tok-string">-</span><span class="tok-string">-locked</span> <span class="tok-string">-</span><span class="tok-string">-target</span> <span class="tok-string">wasm32</span> <span class="tok-string">-</span><span class="tok-string">-profile</span> <span class="tok-string">shipping</span> <span class="tok-string">-</span><span class="tok-string">-backend</span> <span class="tok-string">c</span> <span class="tok-string">-</span><span class="tok-string">o</span> <span class="tok-string">build/typhon-c.wasm</span>
 <span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">../typhon-zeo/package.toml</span> <span class="tok-string">-</span><span class="tok-string">-locked</span> <span class="tok-string">-</span><span class="tok-string">-target</span> <span class="tok-string">wasm32</span> <span class="tok-string">-</span><span class="tok-string">-profile</span> <span class="tok-string">shipping</span> <span class="tok-string">-</span><span class="tok-string">-backend</span> <span class="tok-string">direct-wasm</span> <span class="tok-string">-</span><span class="tok-string">o</span> <span class="tok-string">build/typhon-direct.wasm</span>
-<span class="tok-function">node</span> <span class="tok-string">scripts/check-typhon-wasm.mjs</span> <span class="tok-string">build/typhon-c.wasm</span> <span class="tok-string">build/typhon-direct.wasm</span>
+<span class="tok-function">node</span> <span class="tok-string">scripts/dev.ts</span> <span class="tok-string">verify</span> <span class="tok-string">typhon-wasm</span> <span class="tok-string">build/typhon-c.wasm</span> <span class="tok-string">build/typhon-direct.wasm</span>
 </code></pre>
 <p>The check compares the Typhon exports and host imports and calls the public term, scheduler,
 messaging, trust and garbage collection functions. The collector must update a
@@ -321,39 +321,39 @@ for the scalar fixture, the return call to the host.</p>
 <tr>
 <th>Fixture</th>
 <th>Backend</th>
-<th style="text-align: right;">Clean build</th>
-<th style="text-align: right;">Module bytes</th>
-<th style="text-align: right;">Time per call</th>
+<th style="text-align:right">Clean build</th>
+<th style="text-align:right">Module bytes</th>
+<th style="text-align:right">Time per call</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>Scalar host import</td>
 <td>C via WASI SDK</td>
-<td style="text-align: right;">306.44 ms</td>
-<td style="text-align: right;">376</td>
-<td style="text-align: right;">6.82 ns</td>
+<td style="text-align:right">306.44 ms</td>
+<td style="text-align:right">376</td>
+<td style="text-align:right">6.82 ns</td>
 </tr>
 <tr>
 <td>Scalar host import</td>
 <td>Direct</td>
-<td style="text-align: right;">40.69 ms</td>
-<td style="text-align: right;">80</td>
-<td style="text-align: right;">6.52 ns</td>
+<td style="text-align:right">40.69 ms</td>
+<td style="text-align:right">80</td>
+<td style="text-align:right">6.52 ns</td>
 </tr>
 <tr>
 <td>Borrowed byte scan</td>
 <td>C via WASI SDK</td>
-<td style="text-align: right;">310.97 ms</td>
-<td style="text-align: right;">476</td>
-<td style="text-align: right;">4.80 ns</td>
+<td style="text-align:right">310.97 ms</td>
+<td style="text-align:right">476</td>
+<td style="text-align:right">4.80 ns</td>
 </tr>
 <tr>
 <td>Borrowed byte scan</td>
 <td>Direct</td>
-<td style="text-align: right;">39.50 ms</td>
-<td style="text-align: right;">320</td>
-<td style="text-align: right;">5.48 ns</td>
+<td style="text-align:right">39.50 ms</td>
+<td style="text-align:right">320</td>
+<td style="text-align:right">5.48 ns</td>
 </tr>
 </tbody>
 </table>
@@ -361,4 +361,5 @@ for the scalar fixture, the return call to the host.</p>
 They measure primarily fixed build costs. A broader backend decision would
 need a representative multi-module program with realistic memory traffic
 and independently checked arithmetic behavior.</p>
+
 </article></main><footer><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

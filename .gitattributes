@@ -1,3 +1,3 @@
-scripts/*.sh text eol=lf
+scripts/**/*.ts text eol=lf
 compiler/** text eol=lf
 tests/fixtures/compiler-prerequisites/** text eol=lf

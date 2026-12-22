@@ -37,8 +37,7 @@ borrows end. Neither operation inserts resource destructors.</p>
 Growth fills new bytes; shrinkage changes the visible length. A capacity failure
 leaves the buffer and its contents unchanged. A fixed allocator remains exclusive
 to that buffer, so its resize never moves storage. Live slices prevent resize.</p>
-<p>Hosted programs can opt into <code>std.mem.heap()</code> and <code>std.mem.allocate_heap(&amp;heap, length,
-fill)</code>. The latter returns <code>Result&lt;Buffer, AllocError&gt;</code>; the
+<p>Hosted programs can opt into <code>std.mem.heap()</code> and <code>std.mem.allocate_heap(&amp;heap, length, fill)</code>. The latter returns <code>Result&lt;Buffer, AllocError&gt;</code>; the
 <code>std.mem.allocate_heap_or_panic</code> variant chooses panic on failure. One heap
 capability supports multiple live buffers. <code>std.mem.resize</code> may move a heap buffer,
 so its slices must end first. <code>std.mem.release</code> frees its allocation; <code>std.mem.end</code>
@@ -106,8 +105,7 @@ retention and aliasing contract.</p>
 <p><code>unsafe intrinsic.mem.slice_from_raw(lease, data, len)</code> constructs a
 read-only <code>Slice&lt;'a, T&gt;</code> (<code>Slice&lt;'a&gt;</code> when <code>data</code> is <code>RawPointer</code>, or
 <code>Slice&lt;'a, T&gt;</code> when <code>data</code> is <code>RawPtr&lt;T&gt;</code>) whose lifetime comes from the shared
-<code>Lease&lt;'a&gt;</code>. Similarly, <code>unsafe intrinsic.mem.slice_mut_from_raw(lease_mut,
-data, len)</code> constructs an exclusive <code>SliceMut&lt;'a, T&gt;</code> tied to a <code>LeaseMut&lt;'a&gt;</code>.
+<code>Lease&lt;'a&gt;</code>. Similarly, <code>unsafe intrinsic.mem.slice_mut_from_raw(lease_mut, data, len)</code> constructs an exclusive <code>SliceMut&lt;'a, T&gt;</code> tied to a <code>LeaseMut&lt;'a&gt;</code>.
 <code>unsafe intrinsic.mem.borrow_slice_raw(data, len)</code> and
 <code>unsafe intrinsic.mem.borrow_slice_raw_mut(data, len)</code> construct frame-pinned
 <code>Slice&lt;T&gt;</code> and <code>SliceMut&lt;T&gt;</code> views for synchronous foreign buffers without an
@@ -125,17 +123,17 @@ or address-space wraparound traps at construction.</p>
 borrow checking active on the resulting references:</p>
 <ul>
 <li><code>unsafe intrinsic.mem.ref_from_raw(lease, pointer)</code> returns <code>&amp;'a T</code> tied to a
-  shared <code>Lease&lt;'a&gt;</code>, and <code>unsafe intrinsic.mem.mut_from_raw(lease_mut, pointer)</code>
-  returns <code>&amp;'a mut T</code> tied to an exclusive <code>LeaseMut&lt;'a&gt;</code>. Both preserve
-  conservative opaque owner origin tracking so projecting fields from the
-  returned reference still prevents aliasing the leased owner.</li>
+shared <code>Lease&lt;'a&gt;</code>, and <code>unsafe intrinsic.mem.mut_from_raw(lease_mut, pointer)</code>
+returns <code>&amp;'a mut T</code> tied to an exclusive <code>LeaseMut&lt;'a&gt;</code>. Both preserve
+conservative opaque owner origin tracking so projecting fields from the
+returned reference still prevents aliasing the leased owner.</li>
 <li><code>unsafe intrinsic.mem.borrow_raw(pointer)</code> and
-  <code>unsafe intrinsic.mem.borrow_raw_mut(pointer)</code> return <code>&amp;T</code> and <code>&amp;mut T</code>
-  pinned to the current function frame (for example at an <code>export C fn</code> boundary
-  where the foreign caller guarantees pointee validity and non-aliasing for the
-  duration of the call). Frame-pinned references can be passed down to checked
-  helpers and reborrowed, but cannot be returned or stored into a caller-supplied
-  lifetime parameter.</li>
+<code>unsafe intrinsic.mem.borrow_raw_mut(pointer)</code> return <code>&amp;T</code> and <code>&amp;mut T</code>
+pinned to the current function frame (for example at an <code>export C fn</code> boundary
+where the foreign caller guarantees pointee validity and non-aliasing for the
+duration of the call). Frame-pinned references can be passed down to checked
+helpers and reborrowed, but cannot be returned or stored into a caller-supplied
+lifetime parameter.</li>
 </ul>
 <p>All four reference promotions require the pointee storage to remain live,
 initialized, and free of conflicting aliases for the borrow's lifetime; with
@@ -258,4 +256,5 @@ and freestanding targets. They use borrowed storage and allocate no memory.</p>
 <p>Long substring searches use the Two-Way algorithm with linear worst-case
 time and constant auxiliary space. All offsets count bytes from the beginning
 of the supplied slice.</p>
+
 </article></main><footer><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

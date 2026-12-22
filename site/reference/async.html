@@ -88,8 +88,7 @@ The source must remain alive and cannot be replaced while a token is in use.
 Copying a source creates independent signal storage; copying a token shares its
 existing source. The built-in request operation is an audited interior mutation
 through a shared source reference. Other writes still require exclusive access.</p>
-<p><code>intrinsic.cancel.check(token)</code> is the cancellation point. It returns <code>Result&lt;void,
-Cancelled&gt;</code>: <code>Result.Ok</code> or <code>Result.Err(Cancelled.Requested)</code>. A task can propagate
+<p><code>intrinsic.cancel.check(token)</code> is the cancellation point. It returns <code>Result&lt;void, Cancelled&gt;</code>: <code>Result.Ok</code> or <code>Result.Err(Cancelled.Requested)</code>. A task can propagate
 it with <code>try</code> or handle it to perform explicit asynchronous shutdown. Checking does
 not itself suspend. <code>await intrinsic.task.suspend()</code> and ordinary awaits do not check a token
 implicitly. Long CPU loops must check explicitly. A request made before the first
@@ -155,4 +154,5 @@ caller-owned frame layouts require explicit indirection and are rejected. Async
 interface methods and async C boundaries are not yet
 supported. <a href="async_frames.html">The executable example</a> moves a task
 before start and keeps a reference to a frame local across a nested await.</p>
+
 </article></main><footer><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

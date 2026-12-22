@@ -45,7 +45,7 @@ run = "node scripts/install.mjs"
 [tasks.test]
 description = "Run Rust and end-to-end tests with the native toolchain configured"
 run = "cargo test --locked"
-run_windows = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 cargo test --locked"
+run_windows = "node scripts/dev.ts toolchain cargo test --locked"
 
 [tasks."test:verify"]
 description = "Exercise verification CLI and failure handling without Lean"
@@ -58,7 +58,7 @@ run = "mise run test -- --test verify_cli -- --ignored"
 [tasks."test:linux"]
 description = "Run Rust and end-to-end tests in Linux (WSL2 Ubuntu from Windows)"
 run = "cargo test --locked"
-run_windows = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-linux-wsl.ps1"
+run_windows = "node scripts/dev.ts test linux"
 
 [tasks."build:release"]
 description = "Build the release Zeo compiler"
@@ -68,8 +68,8 @@ run = "cargo build --release --locked"
 description = "Fetch the published std and exercise a fresh hosted project"
 depends = ["build:release"]
 env.CARGO_TARGET_DIR = "{{ env.CARGO_TARGET_DIR | default(value='target') }}"
-run = 'python scripts/verify-hosted-init.py --zeo "$CARGO_TARGET_DIR/release/zeo"'
-run_windows = 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 python scripts/verify-hosted-init.py --zeo "%CARGO_TARGET_DIR%/release/zeo.exe"'
+run = 'node scripts/dev.ts verify hosted-init --zeo "$CARGO_TARGET_DIR/release/zeo"'
+run_windows = 'node scripts/dev.ts verify hosted-init --zeo "%CARGO_TARGET_DIR%/release/zeo.exe"'
 
 [tasks.bench]
 description = "Run compilation benchmarks with the native toolchain configured"
@@ -88,20 +88,17 @@ run = "node scripts/dev.ts bench history"
 [tasks."bench:build-equivalence"]
 description = "Measure matched Zeo, Rust and Go build graphs on Windows"
 depends = ["build:release"]
-run = "python benchmarks/build_equivalence.py run --compiler target/release/zeo"
-run_windows = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 python benchmarks/build_equivalence.py run --compiler target/release/zeo.exe"
+run = "node scripts/dev.ts bench build-equivalence"
 
 [tasks."bench:optimizer"]
 description = "Compare Clang, direct Wasm and Binaryen on a checked kernel"
 depends = ["build:release"]
 env.CARGO_TARGET_DIR = "{{ env.CARGO_TARGET_DIR | default(value='target') }}"
-run = 'uv run benchmarks/optimizer_quality.py --compiler "$CARGO_TARGET_DIR/release/zeo"'
-run_windows = 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 uv run benchmarks/optimizer_quality.py --compiler "%CARGO_TARGET_DIR%/release/zeo.exe"'
+run = "node scripts/dev.ts bench optimizer"
 
 [tasks.toolchain]
 description = "Run a command with the native C toolchain configured"
-run = "sh scripts/with-toolchain.sh"
-run_windows = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1"
+run = "node scripts/dev.ts toolchain"
 
 [tasks.dev]
 description = "Run the repository development CLI"
@@ -119,13 +116,12 @@ run = "node scripts/dev.ts examples verify"
 description = "Export the compiler environment as JSON for Nushell"
 quiet = true
 raw = true
-run = "printf '{}\\n'"
-run_windows = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/compiler-env.ps1"
+run = "node scripts/dev.ts env"
 
 [tasks."skills:sync"]
 description = "Sync Zeo language skills from .agents/skills to ~/.agents/skills"
-run = "python scripts/sync_skills.py"
+run = "node scripts/dev.ts skills sync"
 
 [tasks."skills:check"]
 description = "Verify ~/.agents/skills Zeo skills match .agents/skills"
-run = "python scripts/sync_skills.py --check"
+run = "node scripts/dev.ts skills check"

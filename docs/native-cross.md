@@ -45,7 +45,7 @@ Run from the repository root with Zig available and the compiled driver built
 from the sources under test.
 
 ```text
-mise run toolchain -- python scripts/verify-native-cross.py --seed SEED --candidate DRIVER --runtime-root . --out target/native-cross-replay
+node scripts/dev.ts verify native-cross --seed SEED --candidate DRIVER --runtime-root . --out target/native-cross-replay
 ```
 
 Select `--library-fixture manifest` to exercise the package entry points for

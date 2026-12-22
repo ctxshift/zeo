@@ -82,11 +82,11 @@ using only local cells emit no atomic runtime. No OS, scheduler, or heap is adde
 <p>The C backend additionally rejects a target without its required native support:</p>
 <ul>
 <li>MSVC x86/x64/ARM64 uses aligned 32-bit <code>long</code> storage and fenced Interlocked
-  intrinsics. Load uses compare-exchange without changing the value; store uses
-  exchange. <a href="https://learn.microsoft.com/en-us/cpp/intrinsics/interlockedcompareexchange-intrinsic-functions?view=msvc-170">Microsoft intrinsic contracts</a></li>
+intrinsics. Load uses compare-exchange without changing the value; store uses
+exchange. <a href="https://learn.microsoft.com/en-us/cpp/intrinsics/interlockedcompareexchange-intrinsic-functions?view=msvc-170">Microsoft intrinsic contracts</a></li>
 <li>GCC/Clang uses unsigned 32-bit storage with <code>__ATOMIC_SEQ_CST</code> operations and a
-  compile-time <code>__atomic_always_lock_free</code> assertion. Signed results preserve the
-  bits with <code>memcpy</code>. <a href="https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html">GCC atomic contracts</a></li>
+compile-time <code>__atomic_always_lock_free</code> assertion. Signed results preserve the
+bits with <code>memcpy</code>. <a href="https://gcc.gnu.org/onlinedocs/gcc/_005f_005fatomic-Builtins.html">GCC atomic contracts</a></li>
 </ul>
 <p>There is no runtime mutex, global lock table, <code>libatomic</code> fallback, or emulation
 claim for unsupported microcontrollers. Ordinary creation/movement is legal only
@@ -97,4 +97,5 @@ immutable C objects mutable. Foreign code remains responsible for its unsafe
 contracts and cannot use plain loads or stores concurrently with these atomics.</p>
 <p><a href="atomics.html">The example</a> shares an atomic counter locally and copies
 its loaded integer into a local cell. Actual worker execution is a separate API.</p>
+
 </article></main><footer><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

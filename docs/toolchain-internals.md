@@ -239,7 +239,7 @@ Use the Zeo executable built from the checkout under test for both builds.
 ```sh
 zeo build ../typhon-zeo/package.toml --locked --target wasm32 --profile shipping --backend c -o build/typhon-c.wasm
 zeo build ../typhon-zeo/package.toml --locked --target wasm32 --profile shipping --backend direct-wasm -o build/typhon-direct.wasm
-node scripts/check-typhon-wasm.mjs build/typhon-c.wasm build/typhon-direct.wasm
+node scripts/dev.ts verify typhon-wasm build/typhon-c.wasm build/typhon-direct.wasm
 ```
 
 The check compares the Typhon exports and host imports and calls the public term, scheduler,

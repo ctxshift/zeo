@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { crc32, deflateRawSync, gzipSync } from "node:zlib";
 
 const script = fileURLToPath(new URL("./fetch_vendor.ts", import.meta.url));
-const files = { "upstream/file.c": "original\n", "upstream/subdir/file.h": "header\n" };
+const files: Files = { "upstream/file.c": "original\n", "upstream/subdir/file.h": "header\n" };
 type Files = Record<string, string>;
 
 function contentHash(entries: Files): string {

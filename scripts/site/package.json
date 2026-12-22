@@ -1,0 +1,11 @@
+{
+  "dependencies": {
+    "entities": "6.0.1",
+    "markdown-it": "14.1.1"
+  },
+  "type": "module",
+  "private": true,
+  "devDependencies": {
+    "@types/markdown-it": "14.2.0"
+  }
+}

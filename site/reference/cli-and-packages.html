@@ -55,8 +55,7 @@ callers must check the compiler's exit status before running it. Neither command
 can overwrite its source file. CLI and compilation failures return status <code>1</code> and
 diagnostics on stderr; source diagnostics use <code>path:line:column: error: message</code>.</p>
 <p>The default build backend emits C. To use the experimental core Wasm emitter on
-a <code>wasm32-freestanding</code> or <code>wasm64-freestanding</code> target, pass <code>--backend
-direct-wasm</code> (add <code>--emit-object</code> to emit a relocatable Wasm <code>.o</code> object). See
+a <code>wasm32-freestanding</code> or <code>wasm64-freestanding</code> target, pass <code>--backend direct-wasm</code> (add <code>--emit-object</code> to emit a relocatable Wasm <code>.o</code> object). See
 the <a href="toolchain-internals.html#experimental-direct-wasm-backend">supported subset and runnable example</a>.</p>
 <h2 id="command-overview">Command overview</h2>
 <table>
@@ -70,7 +69,7 @@ the <a href="toolchain-internals.html#experimental-direct-wasm-backend">supporte
 <tbody>
 <tr>
 <td><code>zeo init [DIRECTORY]</code></td>
-<td>Scaffold a default executable project or WASI component (<code>--template wasi-command\|wasi-http-command</code>)</td>
+<td>Scaffold a default executable project or WASI component (<code>--template wasi-command|wasi-http-command</code>)</td>
 <td>â€”</td>
 </tr>
 <tr>
@@ -82,6 +81,11 @@ the <a href="toolchain-internals.html#experimental-direct-wasm-backend">supporte
 <td><code>zeo lint</code> / <code>zeo fmt</code></td>
 <td>Run lint checks or format <code>.zeo</code> source files</td>
 <td>â€”</td>
+</tr>
+<tr>
+<td><code>zeo verify export</code> / <code>zeo verify check</code> / <code>zeo verify suggest</code></td>
+<td>Export source laws, check proofs, or <span>generate Lean proof candidates — <code>docs/source-verification.md</code></span></td>
+<td><code>iteration</code></td>
 </tr>
 <tr>
 <td><code>zeo test</code></td>
@@ -139,35 +143,157 @@ GCC or Clang. The native template pins <code>zeo-std</code> 0.2.8 for its Linux 
 libuv archive. On Apple Silicon macOS, install the Xcode Command Line Tools to
 provide Apple Clang; the native template pins <code>zeo-std</code> 0.2.7 for its macOS
 arm64 libuv archive. Fetch dependencies with <code>zeo fetch</code>. Windows and Linux x64
-continue to use the published 0.2.6 pin. These arm64 workflows cover native
-executables; the strict floating-point backend remains limited to x86-64 and Wasm.</p>
+continue to use the published 0.2.6 pin. Native arm64 builds on these Linux and
+macOS toolchains use <a href="language-tour.html#floating-point-arithmetic">strict floating-point semantics</a>
+by default.</p>
+<p>On Windows Arm64, install the Arm64 MSVC C++ toolset and Windows SDK. The
+compiler configures the native tools from an ordinary PowerShell session.</p>
 <ul>
 <li><code>zeo check package.toml</code> typechecks every manifest target without a C compiler
-  or an executable output (<code>--target NAME</code> checks one target).</li>
+or an executable output (<code>--target NAME</code> checks one target).
+Add <a href="#inspect-module-and-call-boundaries"><code>--emit-graph=json</code></a> to inspect its
+checked source from CI.</li>
 <li><code>zeo lint package.toml</code> adds warnings for trailing whitespace (<code>W0001</code>) and
-  indentation tabs (<code>W0002</code>); <code>--deny-warnings</code> makes warnings fail CI. Both
-  <code>check</code> and <code>lint</code> accept <code>--diagnostic-format=json</code>. Packages with
-  <span>host build steps — <code>docs/host-build-steps.md</code></span> still require a full build because
-  their generated source must first be produced.</li>
+indentation tabs (<code>W0002</code>); <code>--deny-warnings</code> makes warnings fail CI. Both
+<code>check</code> and <code>lint</code> accept <code>--diagnostic-format=json</code>. Packages with
+<span>host build steps — <code>docs/host-build-steps.md</code></span> still require a full build because
+their generated source must first be produced.</li>
 <li><code>zeo fmt</code> formats the current package (<code>zeo fmt --check</code> is a read-only CI
-  gate). It applies the <span>Zeo formatting style — <code>docs/formatting-style.md</code></span>, including
-  four-space indentation, block layout, and multiline lists, while preserving
-  tokens (except safe trailing commas), comments, and literal text. Pass a source
-  file or directory to format only that path; symlinks are not followed.</li>
+gate). It applies the <span>Zeo formatting style — <code>docs/formatting-style.md</code></span>, including
+four-space indentation, block layout, and multiline lists, while preserving
+tokens (except safe trailing commas), comments, and literal text. Pass a source
+file or directory to format only that path; symlinks are not followed.</li>
 <li><code>zeo test package.toml --list</code> shows discovered test cases; <code>--target NAME</code>
-  selects a target, <code>--filter TEXT</code> selects matching case names, and <code>--profile
-  iteration</code> selects optimized builds. Test executables and their cache live
-  under <code>build/tests/</code>. A compile failure never runs an older test executable.
-  See the <span>test layout guide — <code>docs/testing.md</code></span> and <span>test visibility model — <code>docs/testing-model.md</code></span>.</li>
+selects a target, <code>--filter TEXT</code> selects matching case names, and <code>--profile iteration</code> selects optimized builds. Test executables and their cache live
+under <code>build/tests/</code>. A compile failure never runs an older test executable.
+See the <span>test layout guide — <code>docs/testing.md</code></span> and <span>test visibility model — <code>docs/testing-model.md</code></span>.</li>
 <li><code>zeo build</code> in a package directory selects its sole ordinary target (or sole
-  executable alongside libraries), defaults to the <code>iteration</code> profile, and
-  writes <code>build/TARGET</code> (or <code>.exe</code> on Windows, <code>.wasm</code> for components).</li>
+executable alongside libraries), defaults to the <code>iteration</code> profile, and
+writes <code>build/TARGET</code> (or <code>.exe</code> on Windows, <code>.wasm</code> for components).</li>
 <li><code>zeo run</code> uses the same defaults and launches the executable (<code>--</code> forwards
-  remaining arguments to the program and returns its exit status).</li>
+remaining arguments to the program and returns its exit status).</li>
 <li><code>zeo build --explain</code> reports checking, generated C, object compilation/reuse,
-  and linking/reuse with artifact paths and input reasons. <code>--cache-dir DIR</code>
-  moves the persistent <code>.zeo-cache</code> directory without moving the executable.</li>
+and linking/reuse with artifact paths and input reasons. <code>--cache-dir DIR</code>
+moves the persistent <code>.zeo-cache</code> directory without moving the executable.</li>
 </ul>
+<h2 id="inspect-module-and-call-boundaries">Inspect module and call boundaries</h2>
+<p><code>zeo check package.toml --target app --emit-graph=json</code> writes one JSON document
+to stdout after all selected targets pass their usual checks. Omit <code>--target</code>
+to inspect all manifest targets, omit the input to use the current directory's
+<code>package.toml</code>, or pass a standalone source file or directory. Normal check
+options still apply, including <code>--locked</code> and target platform options. On failure,
+stdout is empty and diagnostics go to stderr. <code>--diagnostic-format=json</code> controls
+the format of those diagnostics independently.</p>
+<p>Graph inspection uses the same source loader, parser and semantic checker as
+<code>check</code>. It emits no generated C, objects or executable and requires no native
+code compilation. C and C++ header imports still require the normal header
+inspection tooling. Host build steps have the same limitations as ordinary
+<code>check</code>.</p>
+<p>Version 1 has a top-level <code>schema_version</code> integer and a <code>targets</code> array, ordered
+by target name. Each target is a separate graph with these fields.</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Contents</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>name</code>, <code>entry</code></td>
+<td>The manifest target name (null for standalone input) and the entry module ID.</td>
+</tr>
+<tr>
+<td><code>modules</code></td>
+<td><code>id</code>, dotted module <code>path</code>, and sorted <code>files</code>. Use the opaque ID to join rows within a target. Package identities distinguish equally named modules in different packages. The standalone root has an empty path. Compiler and generated binding modules can have an empty file list.</td>
+</tr>
+<tr>
+<td><code>imports</code></td>
+<td>Importing <code>module</code>, <code>kind</code> (<code>zeo</code>, <code>c</code>, or <code>cpp</code>), written module path or decoded header <code>path</code>, effective <code>alias</code>, resolved module ID <code>target</code>, and <code>span</code>. The span covers the path and alias, including their intervening text. The loader can also contribute a namespace-qualified module edge at the first use of that path.</td>
+</tr>
+<tr>
+<td><code>symbols</code></td>
+<td>Source declaration <code>module</code>, <code>name</code>, <code>kind</code>, and name <code>span</code>. Kinds include functions, methods, records, enums, interfaces, tests, schemas, constants, statics, associated types and associated constants. <code>boundary</code> is <code>import</code> for <code>extern C</code>, <code>export</code> for <code>export C</code>, and null otherwise. <code>link_name</code> is the C symbol name for a C boundary and null otherwise.</td>
+</tr>
+<tr>
+<td><code>calls</code></td>
+<td>Calling <code>module</code>, containing declaration name span <code>caller</code>, written <code>callee</code>, call <code>span</code>, <code>target</code> and <code>candidates</code>. Simple dotted callee names omit whitespace, comments and generic arguments. Grouped and computed callees use source text before the argument list. A call span includes the full callee, including any leading grouping, and ends after the closing parenthesis.</td>
+</tr>
+</tbody>
+</table>
+<p>A span is <code>{file, line, column, end_line, end_column}</code>. Both endpoints use
+one-based lines and UTF-8 byte columns, with an exclusive end. A tab counts as
+one byte. Files are relative to the manifest directory or standalone source
+directory when their resolved paths are inside it. External dependencies use
+absolute paths. Windows paths use forward slashes and omit verbatim path
+prefixes. Modules are sorted by ID and each source row array is sorted by file
+and start/end position. Repeating a check on the same inputs produces the same
+rows. The graph uses the source read by the current check, including after edits
+that only move text.</p>
+<p>A uniquely resolved direct call has a <code>target</code> with <code>module</code>, <code>name</code>, <code>span</code>,
+<code>boundary</code> and <code>link_name</code>. These identify the original declaration through imports,
+aliases, method selection and generic specialization. Calls into synthetic
+bindings can name the target and boundary with a null declaration span.
+If different checked instantiations select multiple declarations for the same
+site, <code>target</code> is null and <code>candidates</code> contains those destinations. When the
+checker yields no source declaration, <code>target</code> is null and <code>candidates</code> is empty.
+Examples include indirect callback or dynamic dispatch, intrinsics, constructors,
+uninstantiated templates, and unselected compile-time branches. The graph inventories source call
+expressions, so it also includes calls that are folded at compile time. It does
+not model runtime reachability, implicit calls introduced by lowering, or every
+possible target of an indirect call.</p>
+<p>For example, run this Python script from a package root. It confines foreign
+declarations and header imports to <code>host.adapter</code>, keeps <code>domain.*</code> from
+importing the adapter, and requires direct calls to the C function <code>spawn_raw</code>
+to go through the adapter's <code>spawn_sanitized</code> wrapper. Set <code>adapter_file</code> to a
+source file in the root package's trusted adapter. Its path identifies the
+adapter even when a dependency uses the same dotted module path.</p>
+<pre><code class="language-python">import json
+import subprocess
+import sys
+
+graph = json.loads(subprocess.check_output([&quot;zeo&quot;, &quot;check&quot;, &quot;--emit-graph=json&quot;]))
+if graph[&quot;schema_version&quot;] != 1:
+    sys.exit(&quot;unsupported Zeo inspection schema&quot;)
+
+adapter_file = &quot;src/host/adapter/source.zeo&quot;
+failed = False
+for target in graph[&quot;targets&quot;]:
+    modules = {module[&quot;id&quot;]: module[&quot;path&quot;] for module in target[&quot;modules&quot;]}
+    adapters = [module[&quot;id&quot;] for module in target[&quot;modules&quot;] if adapter_file in module[&quot;files&quot;]]
+    if len(adapters) &gt; 1:
+        sys.exit(f'{target[&quot;name&quot;]}: ambiguous adapter source {adapter_file}')
+    adapter_id = next(iter(adapters), None)
+    wrappers = [
+        symbol[&quot;span&quot;] for symbol in target[&quot;symbols&quot;]
+        if symbol[&quot;module&quot;] == adapter_id
+        and symbol[&quot;kind&quot;] == &quot;function&quot; and symbol[&quot;name&quot;] == &quot;spawn_sanitized&quot;
+    ]
+    violations = []
+    for edge in target[&quot;imports&quot;]:
+        owner = edge[&quot;module&quot;]
+        if edge[&quot;kind&quot;] in {&quot;c&quot;, &quot;cpp&quot;} and owner != adapter_id:
+            violations.append((edge, &quot;foreign header import outside host.adapter&quot;))
+        if (
+            adapter_id is not None
+            and edge[&quot;target&quot;] == adapter_id
+            and modules[owner].startswith(&quot;domain.&quot;)
+        ):
+            violations.append((edge, &quot;domain module depends on host.adapter&quot;))
+    for symbol in target[&quot;symbols&quot;]:
+        if symbol[&quot;boundary&quot;] and symbol[&quot;module&quot;] != adapter_id:
+            violations.append((symbol, &quot;C declaration outside host.adapter&quot;))
+    for call in target[&quot;calls&quot;]:
+        destinations = [call[&quot;target&quot;]] if call[&quot;target&quot;] else call[&quot;candidates&quot;]
+        if any(dest[&quot;boundary&quot;] == &quot;import&quot; and dest[&quot;link_name&quot;] == &quot;spawn_raw&quot;
+               for dest in destinations) and call[&quot;caller&quot;] not in wrappers:
+            violations.append((call, &quot;call spawn_sanitized instead of spawn_raw&quot;))
+    for row, message in violations:
+        span = row[&quot;span&quot;]
+        print(f'{span[&quot;file&quot;]}:{span[&quot;line&quot;]}:{span[&quot;column&quot;]}: {message}', file=sys.stderr)
+        failed = True
+sys.exit(int(failed))
+</code></pre>
 <h2 id="directory-modules">Directory modules</h2>
 <p><code>zeo build path/to/app -o program.exe</code> builds a directory module. All <code>.zeo</code>
 files directly in a module directory are members; subdirectories define other
@@ -220,10 +346,18 @@ successful checks and parallel compilation of dirty units. Validates object cach
 across fresh compiler invocations using static C include-closure proofs on MSVC, static
 local plus <code>-M</code>/<code>-MD -MF</code> depfile closures on GCC/Clang/<code>clang-cl</code>, and automatic
 <code>/P</code> or <code>-E</code> preprocessor transcripts when a unit uses dynamic preprocessor constructs;
-both validation passes check full content digests rather than timestamps. MSVC <code>cl.exe</code>
-also validates and reuses linked executables/libraries when linker closure capture
-succeeds, whereas GCC/Clang/<code>clang-cl</code> reuse compiled C objects and conservatively
-relink final images. See <span>toolchain validation measurements — <code>benchmarks/toolchain-validation.md</code></span>
+both validation passes check content digests. On Apple Silicon, Zeo validates the
+toolchain probe in each build directory. Builds from different checkouts can share
+artifacts when the resolved tools, SDK, environment, and search paths match.
+Cached-object validation shares header digests within the build and checks a
+file's identity, modification time, and change time before reusing its digest.
+A fresh process reads the header contents again.</p>
+<p>MSVC <code>cl.exe</code> and supported Apple Clang builds using Apple's system linker can reuse
+linked executables and shared libraries. Apple linker reuse requires a complete
+<code>-dependency_info</code> report, matching contents for the libraries it opened, and
+continued absence of the paths where its searches failed. The next identical build
+reports <code>link: reused</code> and <code>links: 0</code> with <code>--explain --timings</code>. Other linker
+modes and incomplete reports conservatively relink. See <span>toolchain validation measurements — <code>benchmarks/toolchain-validation.md</code></span>
 and <span>ADR-0038 — <code>docs/adr/0038-parallel-depfile-native-object-caching.md</code></span> for measured latency
 and corpus details. After publishing new frontend or native artifacts, cached
 entries outside active session locks and <code>observed/</code> state are automatically
@@ -238,8 +372,7 @@ unchanged callers remain reusable. Lifetime names do not enter native type keys.
 <code>--explain</code> reports specialization compilation and reuse separately.
 Source-oriented <code>emit-c</code> output still groups functions by source file.</p>
 <h2 id="targets-profiles-and-runtime-checks">Targets, profiles, and runtime checks</h2>
-<p>Build a manifest with <code>zeo build package.toml -o build/app.exe --target app
---profile iteration --explain</code>. Imports resolve from the package's source root;
+<p>Build a manifest with <code>zeo build package.toml -o build/app.exe --target app --profile iteration --explain</code>. Imports resolve from the package's source root;
 the selected target identifies the module containing <code>main</code>. A sole target is
 selected automatically. The manifest supports:</p>
 <pre><code class="language-toml"><span class="tok-property">manifest-version</span> = <span class="tok-constant">1</span>
@@ -256,6 +389,9 @@ selected automatically. The manifest supports:</p>
 <span class="tok-property">cross-unit-inlining</span> = <span class="tok-string">"</span><span class="tok-string">explicit</span><span class="tok-string">"</span>
 <span class="tok-property">lto</span> = <span class="tok-string">"</span><span class="tok-string">off</span><span class="tok-string">"</span>
 </code></pre>
+<p>Declare verification-only suites under
+<span><code>[law-targets.NAME]</code> — <code>docs/source-verification.md</code></span>.
+These suites use their own root modules and are selected by <code>zeo verify</code>.</p>
 <table>
 <thead>
 <tr>
@@ -276,7 +412,7 @@ selected automatically. The manifest supports:</p>
 <td><code>iteration</code> (default for <code>build</code>/<code>run</code>/<code>serve</code>)</td>
 <td><code>/O2</code> or <code>-O2</code></td>
 <td>On</td>
-<td>Separate units, LTO off (supports <code>lto = "thin"</code>)</td>
+<td>Separate units, LTO off (supports <code>lto = &quot;thin&quot;</code>)</td>
 </tr>
 <tr>
 <td><code>shipping</code></td>
@@ -287,10 +423,10 @@ selected automatically. The manifest supports:</p>
 </tbody>
 </table>
 <p>Profile sections are optional and default to this table. Each supports
-<code>debug-info</code>, <code>float-mode</code> (<code>"strict"</code> or <code>"fast"</code>), <code>linker</code> (<code>"auto"</code>,
-<code>"system"</code>, <code>"lld"</code>, or <code>"mold"</code>), and (for <code>debug</code> / <code>iteration</code>)
-<code>incremental-link</code>. <code>iteration</code> also supports <code>lto = "thin"</code>, and <code>shipping</code>
-supports <code>lto = "off"</code>, <code>"thin"</code>, or <code>"auto"</code>.
+<code>debug-info</code>, <code>float-mode</code> (<code>&quot;strict&quot;</code> or <code>&quot;fast&quot;</code>), <code>linker</code> (<code>&quot;auto&quot;</code>,
+<code>&quot;system&quot;</code>, <code>&quot;lld&quot;</code>, or <code>&quot;mold&quot;</code>), and (for <code>debug</code> / <code>iteration</code>)
+<code>incremental-link</code>. <code>iteration</code> also supports <code>lto = &quot;thin&quot;</code>, and <code>shipping</code>
+supports <code>lto = &quot;off&quot;</code>, <code>&quot;thin&quot;</code>, or <code>&quot;auto&quot;</code>.
 CLI builds accept <code>--float-mode</code>, <code>--linker</code>, <code>--lto</code>, and <code>--incremental-link</code>;
 changing only <code>linker</code> or <code>incremental-link</code> reuses previously compiled objects,
 while changing <code>float-mode</code> invalidates affected native artifacts cleanly.
@@ -328,15 +464,135 @@ The option does not change floating-point accuracy, error returns, or cleanup.
 This option does not by itself provide microcontroller or freestanding target
 support. <code>--explain</code> reports the effective setting; changing it invalidates
 native output, and generated C preserves it for independent compilation.</p>
-<p>Current source diagnostics retain original locations; generated C has
-function-level <code>#line</code> mappings. Full statement-level debugger stepping is not
-yet implemented. MSVC debug builds keep integrity-checked PDBs in the cache,
-with their absolute paths embedded in the executable; retain the cache for
-debugging. GCC embeds debug information in the executable.</p>
+<p>Source diagnostics retain original locations. Generated C uses function-level
+<code>#line</code> mappings, including for inlined functions. Editable sources within the
+root package directory keep their workspace-relative paths under <code>workspace/</code>.
+For an editable dependency outside that directory, Zeo uses <code>packages/&lt;digest&gt;/</code>
+followed by the package-relative path. The digest is the part after
+<code>@editable:</code> in the dependency's ID in <code>package.lock</code>.</p>
+<p>Identical checkouts can reuse generated C and objects compiled from that C
+with a shared <code>--cache-dir</code> and <code>--package-cache</code>, including when they use
+<code>c import</code>. The <code>C</code> and <code>objects</code> counts in the <code>--explain</code> summary cover
+those units. Handwritten C files listed in <code>common-sources</code>, <code>native-sources</code>,
+or <code>[c].sources</code> use a separate cache. Zeo can reuse editable C objects across
+checkouts when a static dependency proof establishes that compilation is
+independent of physical paths. It checks the source, headers, and include
+search results in the current checkout before reuse. Path-sensitive code such
+as <code>__FILE__</code>, closures that require preprocessor replay, and LTO builds keep
+their physical-path cache identities. Use <code>--timings</code> to see the handwritten
+C counters <code>native_source_objects_reused</code> and <code>native_source_objects_compiled</code>.</p>
+<p>Supported Apple Clang builds using the system linker can also reuse editable C
+with debug information. Zeo maps each editable package's C debug paths under
+<code>/__zeo/c/&lt;digest&gt;/</code>, where <code>&lt;digest&gt;</code> is the part after <code>@editable:</code> in that
+package's ID in <code>package.lock</code>. Map this directory to the checkout containing
+the package's manifest when debugging. For one package in LLDB, use
+<code>settings set target.source-map /__zeo/c/&lt;digest&gt; /path/to/package</code>.
+Retain the build cache so LLDB can load the object files referenced by the
+linked image. If an object needs to be recreated, Zeo relinks when its
+timestamp no longer matches the cached debug map. Other toolchains keep
+physical-path cache identities when emitting handwritten C debug information.</p>
+<p>On macOS, cached native builds with debug information and LTO off retain the
+generated Zeo object files used by the executable's debug map. Keep the cache
+and use <code>breakpoint set --file main.zeo --line 3</code> in LLDB. To display
+source from an editable root package, map the <code>workspace/</code> directory under
+the cache's <code>generated/</code> directory to the directory containing
+<code>package.toml</code>. For example, if you built with <code>-o build/dbg_bin</code>, the
+default cache is beside that executable. In LLDB, run
+<code>settings set target.source-map /path/to/package/build/.zeo-cache/generated/workspace /path/to/package</code>.
+Iteration optimizes the code and may inline calls or remove breakpoint
+locations. Use file and line breakpoints for Zeo functions, whose compiled
+symbols use generated names. On macOS, <code>--no-cache</code> discards the temporary
+objects, and cache eviction can remove debug objects used by older builds.</p>
+<p>In native debug builds, a panic from a source-level runtime check prints the
+Zeo file and line of the failing operation after the panic message. This
+includes integer arithmetic, asserted conversions, array and slice checks,
+asserted allocation, and null callback calls. These panics exit with
+status 101 in debug, iteration, and shipping. Iteration and shipping print
+the panic message alone. Runtime failures without a source location print
+their existing diagnostics in every profile.</p>
+<p>MSVC records these editable source paths under the build cache's <code>generated/</code>
+directory in the PDB. Map its <code>workspace/</code> subdirectory to the directory
+containing the root <code>package.toml</code>. For each external editable dependency,
+map <code>generated/packages/&lt;digest&gt;/</code> to that package's directory. In a
+<a href="https://code.visualstudio.com/docs/cpp/launch-json-reference#_sourcefilemap">VS Code Windows C++ debug configuration</a>,
+use this entry when the root package is open and the cache is at <code>C:\build\zeo-cache</code>.</p>
+<pre><code class="language-json">&quot;sourceFileMap&quot;: {
+    &quot;C:\\build\\zeo-cache\\generated\\workspace&quot;: &quot;${workspaceFolder}&quot;
+}
+</code></pre>
+<p>MSVC debug builds keep integrity-checked PDBs at the absolute cache paths
+embedded in the executable. Retain the cache for debugging. GCC embeds debug
+information in the executable. Full statement-level debugger stepping is not
+yet implemented.</p>
 <p><code>--explain</code> identifies source membership/content, compiler, generated C,
 toolchain, and profile changes separately. Changed inputs cause checking or
 native work; an unchanged downstream C artifact can still preserve object reuse.
 Profile changes affect object/link fingerprints without changing type checking.</p>
+<h3 id="native-targets">Native targets</h3>
+<p>The default native target uses the OS and architecture Zeo was built for.
+Use <code>--native-target ARCH-OS</code> with <code>zeo check</code> or <code>zeo emit-c</code> to resolve
+compile-time predicates for a different native target. For example, both of
+these commands select 64-bit pointers and Linux, with AArch64 as the architecture.</p>
+<pre><code class="language-sh"><span class="tok-function">zeo</span> <span class="tok-string">check</span> <span class="tok-string">package.toml</span> <span class="tok-string">-</span><span class="tok-string">-target</span> <span class="tok-string">app</span> <span class="tok-string">-</span><span class="tok-string">-native-target</span> <span class="tok-string">aarch64-linux</span>
+<span class="tok-function">zeo</span> <span class="tok-string">emit-c</span> <span class="tok-string">package.toml</span> <span class="tok-string">-</span><span class="tok-string">o</span> <span class="tok-string">build/app-c</span> <span class="tok-string">-</span><span class="tok-string">-target</span> <span class="tok-string">app</span> <span class="tok-string">-</span><span class="tok-string">-native-target</span> <span class="tok-string">aarch64-linux</span>
+</code></pre>
+<p><code>--target NAME</code> selects the named manifest entry. The native target syntax
+accepts <code>linux</code>, <code>windows</code>, or <code>macos</code> for the OS and lowercase architecture
+names such as <code>x86_64</code>, <code>aarch64</code>, and <code>riscv64</code>. The first two select
+64-bit pointers and offer 32-bit atomics unless disabled. For other
+architectures both architecture predicates are false, pointer width defaults
+to Zeo's host width, and atomics default to off. Use <code>--target-pointer-bits</code>
+and <code>--target-atomics</code> to describe those targets as needed. WebAssembly targets
+use <code>--platform</code> or the selected manifest entry's platform.</p>
+<p><code>zeo build</code> uses the host toolchain by default. For a cross build, install Zig
+and set <code>CC=&quot;zig cc&quot;</code>. Zeo passes the selected target to Zig for generated C,
+package C and linking. The supported targets are <code>x86_64-linux</code> and
+<code>aarch64-linux</code> (GNU libc), and <code>aarch64-macos</code> (Mach-O with Zig's macOS
+SDK support). Zig 0.15.2 is a tested toolchain for this matrix. An explicit
+native tuple that matches the host keeps the driver's host configuration
+and SDK selection. On Apple Silicon, when Zig's linker cannot resolve
+symbols using the automatically selected SDK, Zeo can retry linking with
+Zig's bundled macOS libraries at the minimum version recorded by the link
+inputs. The default driver configuration honors <code>MACOSX_DEPLOYMENT_TARGET</code>
+when the inputs support that version. If the native compiler produced
+objects that require a newer macOS release, the build reports the conflict
+before publishing an executable. An explicit SDK or fixed compiler flags
+keep the supplied link configuration.</p>
+<pre><code class="language-sh"><span class="tok-property">CC</span><span class="tok-keyword">=</span><span class="tok-string">"</span><span class="tok-string">zig cc</span><span class="tok-string">"</span> <span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">package.toml</span> <span class="tok-string">-</span><span class="tok-string">-target</span> <span class="tok-string">app</span> <span class="tok-string">-</span><span class="tok-string">-native-target</span> <span class="tok-string">x86_64-linux</span> <span class="tok-string">-</span><span class="tok-string">o</span> <span class="tok-string">build/app-linux-x64</span>
+<span class="tok-property">CC</span><span class="tok-keyword">=</span><span class="tok-string">"</span><span class="tok-string">zig cc</span><span class="tok-string">"</span> <span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">package.toml</span> <span class="tok-string">-</span><span class="tok-string">-target</span> <span class="tok-string">app</span> <span class="tok-string">-</span><span class="tok-string">-native-target</span> <span class="tok-string">aarch64-linux</span> <span class="tok-string">-</span><span class="tok-string">o</span> <span class="tok-string">build/app-linux-arm64</span>
+<span class="tok-property">CC</span><span class="tok-keyword">=</span><span class="tok-string">"</span><span class="tok-string">zig cc</span><span class="tok-string">"</span> <span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">package.toml</span> <span class="tok-string">-</span><span class="tok-string">-target</span> <span class="tok-string">app</span> <span class="tok-string">-</span><span class="tok-string">-native-target</span> <span class="tok-string">aarch64-macos</span> <span class="tok-string">-</span><span class="tok-string">o</span> <span class="tok-string">build/app-macos-arm64</span>
+</code></pre>
+<p>In PowerShell, set <code>$env:CC = 'zig cc'</code> before running the build commands.
+Zeo first tries the entire <code>CC</code> value as an executable path. For a driver with
+arguments, use whitespace to separate arguments and quote paths containing
+spaces, as in <code>&quot;/path with spaces/zig&quot; cc</code>. On Windows, use double quotes for
+paths containing spaces. An unquoted path such as <code>C:\Tools\zig.exe cc</code> keeps
+its backslashes. Zeo passes these arguments directly to the executable.
+Shell expansion, pipelines, and redirection are unavailable.</p>
+<p>Cross builds select the matching <code>[c.&lt;target&gt;]</code> and <code>[native-assets.&lt;target&gt;]</code>
+entries throughout the package graph. Supply target-compatible relocatable
+objects or regular static archives for package assets and <code>--link-input</code>.
+Use macOS objects for Mach-O link inputs, including archive members.
+Use explicit C ABI declarations (<code>extern C</code>) to call handwritten C. Cross
+builds reject package C++ sources and C and C++ header imports. Header imports
+require host libclang, so the same restriction applies to <code>check</code> and <code>emit-c</code>.
+Use the Zig driver's default linker with <code>--linker auto</code> or <code>--linker system</code>.
+Incremental linking is unavailable for cross builds. Zig's Mach-O linker
+uses ordinary optimized objects for shipping builds with <code>--lto auto</code>.</p>
+<p>Cross builds store cache data under <code>targets/ARCH-OS</code> inside the normal
+<code>.zeo-cache</code> or the supplied <code>--cache-dir</code>. Zig builds reuse checked source
+and generated C where valid. They recompile and relink because Zeo lacks a
+validated Zig compiler and linker dependency closure. <code>zeo run</code> accepts only
+the host native target. Copy a cross-built executable to the corresponding
+OS and CPU to run it. Set its executable bit on Unix if it was built on
+Windows. For other cross targets, use <code>emit-c</code> with a matching toolchain.</p>
+<p>Native builds and C emitted with <code>--native-target</code> check x86-64, AArch64,
+and ARM64EC as distinct compiler targets. On <code>arm64ec-windows</code> both
+architecture predicates are false. Generated C also checks Linux, Windows,
+or macOS against the C compiler's target.
+The native target participates in the checked cache identity, so switching
+architecture rechecks the selected branches even when the OS and pointer
+width stay the same.</p>
 <h2 id="locked-source-packages-and-native-inputs">Locked source packages and native inputs</h2>
 <p>Manifest dependencies use file-local import aliases:</p>
 <pre><code class="language-toml"><span class="tok-namespace">[</span><span class="tok-namespace">dependencies</span><span class="tok-namespace">]</span>
@@ -348,12 +604,18 @@ Profile changes affect object/link fingerprints without changing type checking.<
 <code>support.testing.expect(...)</code> resolves the public <code>expect</code> function in its
 <code>testing</code> module. If the dependency has <code>.zeo</code> files directly in its source
 root, the same import also exposes their public declarations as
-<code>support.answer()</code>. <code>use codec_v1.read as reader;</code> imports only the <code>read</code>
-submodule. The leading dependency alias selects the package and takes
+<code>support.answer()</code>. A qualified reference can discover an existing submodule.
+Unresolved references are diagnosed during checking. Use an explicit import
+such as <code>use codec_v1.read as reader;</code> to require the <code>read</code> submodule.
+In a value expression, a visible local binding or static at the start of a
+dotted path takes precedence over a package constant. Use a distinct import
+alias to access the constant. The package alias remains available in type
+positions.
+The leading dependency alias selects the package and takes
 precedence over a same-named local module. Only declared dependencies are
 available, and imported declarations must be public. Package imports are
 explicit in each source file; hosted <code>std</code> is not imported automatically.
-Packages may declare <code>namespace = "core"</code> under <code>[package]</code> to import their
+Packages may declare <code>namespace = &quot;core&quot;</code> under <code>[package]</code> to import their
 own public modules with <code>use core;</code>. This lets Core tests call
 <code>core.testing.expect(...)</code> without depending on hosted <code>std</code>. Hosted packages
 can likewise expose their own namespace, such as <code>use std;</code> and
@@ -366,6 +628,10 @@ For a portable library, declare <code>zeo-core</code> directly to use its module
 <p>Run <code>zeo fetch</code> and import the modules you need, for example
 <code>use core.ascii as ascii;</code> for <code>ascii.is_digit(...)</code>. Both first-party packages expose compiler
 operations such as <code>core.mem.len(...)</code> and <code>std.mem.len(...)</code>.</p>
+<p>Formatting uses package modules. With a dependency version that provides
+<code>fmt</code>, call its functions through the package root (for example,
+<code>core.fmt.write_text</code>) or import the module explicitly with
+<code>use core.fmt as fmt;</code>. The former <code>intrinsic.fmt</code> family has been removed.</p>
 <p>Standalone programs and compiler fixtures can access primitives directly with
 <code>use intrinsic;</code> and <code>intrinsic.mem.len(...)</code>. A family can also be imported
 with <code>use intrinsic.mem as mem;</code>. If an older standalone file used <code>use std;</code>
@@ -376,7 +642,7 @@ calls with <code>intrinsic.</code>. For library APIs such as <code>std.console.p
 <code>STORE/REGISTRY/PACKAGE/VERSION/package.toml</code>, with the manifest's source root
 beside it. Each dependency package has a <code>package.toml</code>; library packages may
 omit targets. Source names and versions must match their requested coordinates.
-Packages can declare <code>minimum-compiler-version = "0.2.0"</code> under <code>[package]</code>.
+Packages can declare <code>minimum-compiler-version = &quot;0.2.0&quot;</code> under <code>[package]</code>.
 Zeo checks this version floor before loading package source, so the compiler
 and library can release independently. The version floor cannot distinguish two
 development builds with the same package version. An unknown manifest field may
@@ -420,9 +686,11 @@ before loading imports.</p>
 <span class="tok-property">wasi-sources</span> = [<span class="tok-string">"</span><span class="tok-string">src/native/wasi-shim.c</span><span class="tok-string">"</span>]
 </code></pre>
 <p>Zeo compiles <code>common-sources</code> for either target with its selected C toolchain.
-It adds <code>native-sources</code> for hosts or <code>wasi-sources</code> for Wasm targets.
-<code>[c].sources</code> also selects host C files and supports package include directories,
-macro definitions, a C language standard, and host-specific settings.
+It adds <code>native-sources</code> for native targets or <code>wasi-sources</code> for Wasm targets.
+<code>[c].sources</code> also selects native C files and supports package include directories,
+macro definitions, and a C language standard. Use <code>[c.windows-x64]</code>,
+<code>[c.windows-arm64]</code>, <code>[c.linux-x64]</code>, <code>[c.linux-arm64]</code>, or <code>[c.macos-arm64]</code> to add sources and
+include directories or override macros for that native target.
 See <a href="c-interop.html#build-a-c-backed-package">Build a C-backed package</a>.
 <code>common-sources</code> and <code>native-sources</code> continue to use Zeo's strict C11 settings.
 <code>wasi-sources</code> also accepts C++20 files with a <code>.cc</code>, <code>.cpp</code>, or <code>.cxx</code> extension.
@@ -441,9 +709,10 @@ unchanged package inputs reuse compiled objects and their link. Other
 toolchains recompile the C sources on each build.</p>
 <h3 id="native-dependencies-on-freestanding-wasm">Native dependencies on freestanding Wasm</h3>
 <p>A freestanding module can declare <code>zeo-std</code> or <code>zeo-core</code> to use primitives
-such as <code>std.num.wrapping_add</code>. When the application has no C inputs or
-foreign imports, using only those primitives leaves the standard libraries'
-native sources out of the build.</p>
+such as <code>std.num.wrapping_add</code> or pure Zeo functions. With no other native
+requirements, Zeo includes the standard libraries' C sources only when the
+built artifact can reach a foreign call or reference. Zeo resolves <code>comptime if</code>
+branches and generic specializations before selecting those sources.</p>
 <p>If the application supplies its own C shim, Zeo normally includes the native
 sources of its dependencies too. A C file can call another package's C
 functions without declaring them in Zeo. For a self-contained shim, set
@@ -455,13 +724,13 @@ functions without declaring them in Zeo. For a self-contained shim, set
 <span class="tok-property">native-dependencies</span> = []
 </code></pre>
 <p>If the shim calls C from a dependency, list its manifest alias, for example
-<code>native-dependencies = ["codec"]</code>. Zeo includes that package's native inputs
+<code>native-dependencies = [&quot;codec&quot;]</code>. Zeo includes that package's native inputs
 and their transitive dependencies. The application's own sources and packages
-needed by loaded dependency-side C declarations are included independently of
-this list. The setting also applies to <code>wasm64-freestanding</code>.</p>
+that own reachable C imports are included independently of this list. The
+setting also applies to <code>wasm64-freestanding</code>.</p>
 <h3 id="prebuilt-host-assets">Prebuilt host assets</h3>
 <p>Prebuilt objects or static libraries can instead be selected for each supported
-host. Place the files under the package source root and declare their link
+native target. Place the files under the package source root and declare their link
 inputs in dependency order:</p>
 <pre><code class="language-toml"><span class="tok-namespace">[</span><span class="tok-namespace">native-assets</span>.<span class="tok-namespace">windows-x64</span><span class="tok-namespace">]</span>
 <span class="tok-property">link-inputs</span> = [<span class="tok-string">"</span><span class="tok-string">src/native/windows/shim.lib</span><span class="tok-string">"</span>]
@@ -473,11 +742,11 @@ inputs in dependency order:</p>
 <span class="tok-property">link-inputs</span> = [<span class="tok-string">"</span><span class="tok-string">src/native/macos-arm64/libshim.a</span><span class="tok-string">"</span>]
 </code></pre>
 <p>The selected inputs propagate through dependencies into ordinary <code>build</code>, <code>run</code>,
-and <code>test</code> commands. Published package locks cover their exact bytes; missing
-host entries and changed assets fail before linking. The source archive can
+and <code>test</code> commands. Published package locks cover their exact bytes. Missing
+target entries and changed assets fail before linking. The source archive can
 include the recipes used to produce these assets.
-Use <code>.obj</code> or <code>.lib</code> for Windows x64 and <code>.o</code> or <code>.a</code> for Linux x64, Linux
-arm64, and macOS arm64. Apple Clang produces thin Mach-O relocatable objects for
+Use <code>.obj</code> or <code>.lib</code> for Windows x64 and Arm64 and <code>.o</code> or <code>.a</code> for Linux x64,
+Linux arm64, and macOS arm64. Apple Clang produces thin Mach-O relocatable objects for
 <code>macos-arm64</code> link inputs.</p>
 <p>Logical identities include the published source/name/version or the editable
 package's name and relative source relationship. Content hashes remain separate:
@@ -518,4 +787,5 @@ functions and source files retain deterministic declaration order. Lexing stops
 at its first error per file. These bounds suppress errors caused by guessed types
 or invalid earlier bindings. Errors are never cached; snippets and explanations
 are constructed from the current source snapshot when an error occurs.</p>
+
 </article></main><footer><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

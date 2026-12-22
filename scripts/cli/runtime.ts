@@ -26,11 +26,9 @@ export function configureNativeTools() {
     const llvm = join(process.env.ProgramFiles!, "LLVM/bin");
     if ((!process.env.LIBCLANG_PATH || process.env.LIBCLANG_PATH.toLowerCase().includes("esp-clang"))
         && existsSync(join(llvm, "libclang.dll"))) process.env.LIBCLANG_PATH = llvm;
-    if (!process.env.VSCMD_ARG_TGT_ARCH) {
-        const setup = spawnSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-            ". ./scripts/setup-msvc.ps1; if (!$?) { exit 1 }; [Console]::OutputEncoding = [Text.Encoding]::UTF8; [Environment]::GetEnvironmentVariables() | ConvertTo-Json -Compress"],
-            {cwd: root, encoding: "utf8"});
-        if (setup.status !== 0) throw setup.error ?? Error(setup.stderr);
-        Object.assign(process.env, JSON.parse(setup.stdout));
-    }
+    const setup = spawnSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+        ". ./scripts/setup-msvc.ps1; if (!$?) { exit 1 }; [Console]::OutputEncoding = [Text.Encoding]::UTF8; [Environment]::GetEnvironmentVariables() | ConvertTo-Json -Compress"],
+        {cwd: root, encoding: "utf8"});
+    if (setup.status !== 0) throw setup.error ?? Error(setup.stderr);
+    Object.assign(process.env, JSON.parse(setup.stdout));
 }

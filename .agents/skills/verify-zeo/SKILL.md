@@ -16,7 +16,7 @@ Drive the real `zeo` compiler CLI, compiled native binaries, and `zeo-lsp` langu
 
 ## Launch
 
-Run one command from the repository root to build release binaries (`zeo` and `zeo-lsp`), capture the native C toolchain environment (`scripts/compiler-env.ps1` on Windows MSVC, `CC` on Unix), create isolated directories, and seed offline fixtures (`rectangle.zeo`, `incorrect_type.zeo`, and `test_layout/`):
+Run one command from the repository root to build release binaries (`zeo` and `zeo-lsp`), capture the native C toolchain environment (`node scripts/dev.ts env` on Windows MSVC, `CC` on Unix), create isolated directories, and seed offline fixtures (`rectangle.zeo`, `incorrect_type.zeo`, and `test_layout/`):
 
 ```sh
 node .agents/skills/verify-zeo/scripts/control-zeo.mjs launch --run <run-id>

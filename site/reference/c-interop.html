@@ -123,14 +123,16 @@ package-relative <code>.c</code> path under <code>source-root</code>. The native
 libclang both use <code>include-dirs</code> in manifest order and apply <code>defines</code> as
 macro replacements. Define names must be C identifiers and values must be
 single-line strings. An empty string defines a macro with an empty replacement.</p>
-<p><code>language-standard</code> defaults to <code>"c11"</code> and also accepts <code>"c99"</code> and <code>"c17"</code>.
+<p><code>language-standard</code> defaults to <code>&quot;c11&quot;</code> and also accepts <code>&quot;c99&quot;</code> and <code>&quot;c17&quot;</code>.
 GCC and Clang compile these sources with the selected standard and without
 <code>-pedantic-errors</code>. MSVC uses <code>/TC</code> with <code>/std:c11</code> for C99 and C11 or
 <code>/std:c17</code> for C17.</p>
-<p>Use <code>[c.windows-x64]</code> or <code>[c.linux-x64]</code> for host-specific <code>include-dirs</code>,
-<code>defines</code>, and <code>sources</code>. For the active host, Zeo appends directories and
-sources after the base lists, skips repeated include directories, and gives
-host defines precedence over the base definitions. Source entries must be
+<p>Use <code>[c.windows-x64]</code>, <code>[c.windows-arm64]</code>, <code>[c.linux-x64]</code>,
+<code>[c.linux-arm64]</code>, or <code>[c.macos-arm64]</code>
+for host-specific <code>include-dirs</code>, <code>defines</code>, and <code>sources</code>. For the active host,
+Zeo appends directories and sources after the base lists, skips repeated
+include directories, and gives host defines precedence over the base definitions.
+Source entries must be
 unique across the base list, the active host list, <code>common-sources</code>, and
 <code>native-sources</code>. For example, a library that needs POSIX declarations on Linux
 can add this table:</p>
@@ -301,8 +303,10 @@ on the CLI or through a manifest target:</p>
 <span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">api.zeo</span> <span class="tok-string">-</span><span class="tok-string">o</span> <span class="tok-string">api.dll</span> <span class="tok-string">-</span><span class="tok-string">-kind</span> <span class="tok-string">shared-library</span>
 <span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">app.zeo</span> <span class="tok-string">-</span><span class="tok-string">o</span> <span class="tok-string">app.exe</span> <span class="tok-string">-</span><span class="tok-string">-link-input</span> <span class="tok-string">api.lib</span>
 </code></pre>
-<p>These filenames suit Windows; use <code>.a</code>, <code>.so</code>, and an executable filename on
-Linux. A Windows shared build publishes both the DLL and a sibling <code>.lib</code> import
+<p>Use <code>.a</code> and <code>.so</code> on Linux or <code>.a</code> and <code>.dylib</code> on macOS. Zeo gives macOS
+shared libraries an <code>@loader_path</code> install name. When linking a native consumer
+against one, place the library beside the consumer for it to load at runtime.
+A Windows shared build publishes both the DLL and a sibling <code>.lib</code> import
 library. Keep the DLL beside its consumer or in an explicitly configured loader
 location. Its basename is part of the link cache key because the import library
 records that name. Debug information remains in the build cache.</p>
@@ -345,7 +349,7 @@ observes one specialization artifact per build, rebuilds each library, and runs
 C and Zeo consumers. This does not promise one physical specialization, native
 symbol identity, or shared generic state across separately linked images.</p>
 <h2 id="c-wrappers">C++ wrappers</h2>
-<p>Compile wrappers with a C++ compiler and expose <code>extern "C"</code> functions using the
+<p>Compile wrappers with a C++ compiler and expose <code>extern &quot;C&quot;</code> functions using the
 same reviewed C values. Catch exceptions inside the wrapper and translate them
 to a fully initialized status/value record. Zeo can then expose the result as
 <code>Result&lt;T, E&gt;</code>. <code>noexcept</code> alone is not translation: the wrapper must catch and
@@ -357,4 +361,5 @@ through the Zeo result wrapper; the executable exits with 42. The final C++
 linker supplies the C++ runtime. Zeo also supports selected direct C++ header
 imports and package-owned C++ sources; see the <a href="cpp-interop.html">C++ interop guide</a>.
 Neither route lets C++ exceptions unwind through Zeo.</p>
+
 </article></main><footer><a class="brand" href="../index.html"><img src="../zeo-mark.svg" width="32" height="32" alt="">Zeo</a><a href="../features.html">Language features</a></footer></body></html>

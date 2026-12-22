@@ -13,6 +13,8 @@ on:
       - 'docs/**'
       - 'examples/**/*.zeo'
       - 'scripts/site/**'
+      - 'scripts/dev.ts'
+      - 'scripts/cli/**'
       - 'editors/vscode/syntaxes/**'
       - 'editors/vscode/package*.json'
       - 'wrangler.jsonc'
@@ -41,9 +43,9 @@ jobs:
       - name: Generate highlighted documentation
         run: |
           npm ci --prefix editors/vscode --ignore-scripts
-          python3 -m venv "$RUNNER_TEMP/docs-python"
-          "$RUNNER_TEMP/docs-python/bin/pip" install 'Markdown==3.8.2'
-          "$RUNNER_TEMP/docs-python/bin/python" scripts/site/build-site-reference.py
+          npm ci --prefix scripts/site --ignore-scripts
+          node scripts/dev.ts site build
+          node --test scripts/site/build.test.ts
       - name: Prepare Wrangler
         run: npm install --prefix "$RUNNER_TEMP/docs-deploy" --no-audit --no-fund wrangler@4.107.0
       - name: Deploy static assets and bind zeolang.com

@@ -16,3 +16,4 @@ __pycache__/
 /benchmarks/reports/.history-*.tmp
 /benchmarks/reports/[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*.json
 /site/playground-assets/
+/scripts/site/node_modules/

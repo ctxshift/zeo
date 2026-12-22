@@ -2,7 +2,21 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-function exercise(file) {
+type Typhon = {
+    memory: WebAssembly.Memory;
+    typhon_make_small_int(value: bigint): number;
+    typhon_as_small_int(word: number): bigint;
+    typhon_word_bytes(): number;
+    typhon_sched_init(base: number): void;
+    typhon_sched_proc_result(base: number, pid: number): number;
+    typhon_sched_spawn(base: number, heap: number, size: number): number;
+    typhon_sched_send(base: number, pid: number, word: number): number;
+    typhon_gc_collect(descriptor: number, to: number, size: number, roots: number, count: number): number;
+    typhon_dist_trust_trusted(): number;
+    typhon_dist_trust_restricted(): number;
+};
+
+function exercise(file: string) {
     const module = new WebAssembly.Module(readFileSync(file));
     assert.deepEqual(WebAssembly.Module.imports(module), [
         { module: "env", name: "typhon_host_monotonic_ns", kind: "function" },
@@ -13,7 +27,7 @@ function exercise(file) {
         .map(({ name, kind }) => [name, kind])
         .sort(([a], [b]) => a.localeCompare(b));
     const clock = { typhon_host_monotonic_ns: () => 123456789n };
-    const api = new WebAssembly.Instance(module, { env: clock }).exports;
+    const api = new WebAssembly.Instance(module, { env: clock }).exports as Typhon;
     const base = api.memory.grow(32) * 65536;
     const heap = base + 1024 * 1024;
     const values = [-123n, 0n, 42n];
@@ -64,7 +78,9 @@ function exercise(file) {
     };
 }
 
-const [reference, direct] = process.argv.slice(2);
-if (!reference || !direct) throw new Error("expected C-built and direct-built Typhon wasm32 modules");
-assert.deepEqual(exercise(direct), exercise(reference));
-console.log("Typhon wasm32 term, scheduler, messaging and collection exports passed");
+export function main(args: string[]) {
+    const [reference, direct] = args;
+    if (!reference || !direct) throw new Error("expected C-built and direct-built Typhon wasm32 modules");
+    assert.deepEqual(exercise(direct), exercise(reference));
+    console.log("Typhon wasm32 term, scheduler, messaging and collection exports passed");
+}
