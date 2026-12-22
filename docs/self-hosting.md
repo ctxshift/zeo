@@ -985,7 +985,18 @@ x64 and Arm64, Linux x64 and Arm64, and macOS Arm64.
 gh workflow run native-ci.yml --ref bootstrap-snapshot/CANDIDATE
 ```
 
-The preparation job downloads the earlier host I/O artifacts and the pinned
+To qualify the Python-free release kit on the two hosted native Arm64 runners,
+set the `bootstrap_arm64` dispatch input. The workflow uses the same indexed
+archive preparation and runs build, install, smoke and input-rejection checks
+on Linux Arm64 and Windows Arm64. Linux runs the consumer commands in a network
+namespace. Windows limits executable lookup to native build tools and system
+utilities. The qualification logs and build receipts are uploaded as artifacts.
+
+```sh
+gh workflow run native-ci.yml --ref CANDIDATE --field bootstrap_arm64=true
+```
+
+For fixed-point replay, the preparation job downloads the earlier host I/O artifacts and the pinned
 Std/Core release payloads. It verifies the published package archive digests
 before extraction and reproduces each snapshot against both digests in the
 [index](bootstrap-snapshot-v1.json). It uploads the snapshot archives and a

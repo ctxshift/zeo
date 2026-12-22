@@ -88,10 +88,20 @@ endif()
 set(bootstrap -P "${ZEO_KIT}/bootstrap.cmake")
 reject("Use separate build and installation directories"
   "-DZEO_OUT=${ZEO_OUT}/merged/" "-DZEO_PREFIX=${ZEO_OUT}/merged" ${bootstrap})
-if(CMAKE_HOST_WIN32)
-  reject("Use separate build and installation directories"
-    "-DZEO_OUT=${ZEO_OUT}/merged" "-DZEO_PREFIX=${ZEO_OUT}/MERGED" ${bootstrap})
-endif()
+reject("Use separate build and installation directories"
+  "-DZEO_OUT=${ZEO_OUT}/merged" "-DZEO_PREFIX=${ZEO_OUT}/MERGED" ${bootstrap})
+set(mutated_entry -P "${mutated}/bootstrap.cmake")
+foreach(alias "${mutated}" "${ZEO_OUT}/KIT-CONTROL")
+  reject("Use a build directory outside the release kit"
+    "-DZEO_OUT=${alias}/build/" "-DZEO_PREFIX=${build}" ${mutated_entry})
+  reject("Use an installation directory outside the release kit"
+    "-DZEO_OUT=${build}" "-DZEO_PREFIX=${alias}/install/" ${mutated_entry})
+endforeach()
+reject("Altered required input: snapshot archive"
+  "-DZEO_OUT=${ZEO_OUT}/kit-control-build/" "-DZEO_PREFIX=${ZEO_OUT}/kit-control-install/"
+  "-DZEO_ARCHIVE=${ZEO_OUT}/bad.tar" ${mutated_entry})
+execute_process(COMMAND ${launcher} ${verify} COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND ${launcher} "-DZEO_VERIFY=${snapshot}" ${mutated_entry} COMMAND_ERROR_IS_FATAL ANY)
 file(MAKE_DIRECTORY "${ZEO_OUT}/existing")
 file(WRITE "${ZEO_OUT}/existing/marker" "preserved")
 reject("Expected a new directory" "-DZEO_OUT=${ZEO_OUT}/existing/" ${bootstrap})

@@ -16,7 +16,8 @@ native compiler executable. The launcher resolves the compiler and Ninja
 once and passes those paths to both CMake configurations. Native subprocesses
 use a reduced tool path, the platform SDK environment and a private temporary
 directory. Use fresh build and installation paths outside the release kit,
-with existing parent directories.
+with existing parent directories. Choose separate names that differ by more
+than letter case.
 
 ## Build and install
 
