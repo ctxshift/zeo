@@ -24,12 +24,18 @@ jobs:
         include:
           - host: windows-x64
             runner: windows-2025
+            arch: x64
             archive_sha256: ${{ inputs.x64_archive_sha256 }}
           - host: windows-arm64
             runner: windows-11-arm
+            arch: arm64
             archive_sha256: ${{ inputs.arm64_archive_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
         with:
           persist-credentials: false
 
@@ -72,6 +78,24 @@ jobs:
             -ArchiveSha256 $env:SOURCE_ARCHIVE_SHA256 -Revision $env:GITHUB_SHA `
             -Root (Join-Path $env:RUNNER_TEMP 'zw')
 
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.14'
+          architecture: ${{ matrix.arch }}
+
+      - name: Qualify the current release fixed point
+        shell: powershell
+        env:
+          ZEO_HOST: ${{ matrix.host }}
+          SOURCE_ARCHIVE_SHA256: ${{ matrix.archive_sha256 }}
+        run: |
+          $env:VSCMD_SKIP_SENDTELEMETRY = '1'
+          . ./scripts/setup-msvc.ps1
+          python -B scripts/self-hosted-release/qualify-fixed-point.py `
+            --replay "$env:RUNNER_TEMP/zw/work/replay" --output "$env:RUNNER_TEMP/zw/fixed-point" `
+            --host $env:ZEO_HOST --revision $env:GITHUB_SHA --archive-sha256 $env:SOURCE_ARCHIVE_SHA256
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         if: always()
         with:
@@ -82,4 +106,5 @@ jobs:
             ${{ runner.temp }}/zw/host-evidence/lean-download.stderr
             ${{ runner.temp }}/zw/work/*.log
             ${{ runner.temp }}/zw/work/replay/evidence/
+            ${{ runner.temp }}/zw/fixed-point/evidence/
           if-no-files-found: warn

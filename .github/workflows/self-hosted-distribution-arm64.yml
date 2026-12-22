@@ -71,9 +71,25 @@ jobs:
             "-DZEO_REVISION=$GITHUB_SHA" -DZEO_HOST=linux-arm64 \
             -DZEO_WORK=replay -DZEO_LEAN_ARCHIVE=lean.tar.zst -P kit/release/qualify.cmake
 
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Qualify the current release fixed point
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPLAY_ROOT="$RUNNER_TEMP/zeo-offline-arm64"
+          sudo unshare --net -- runuser -u "$(id -un)" -- env PATH=/usr/bin:/bin \
+            /usr/bin/python3 -B scripts/self-hosted-release/qualify-fixed-point.py \
+            --replay "$REPLAY_ROOT/replay" --output "$REPLAY_ROOT/fixed-point" \
+            --host linux-arm64 --revision "$GITHUB_SHA" --archive-sha256 "$SOURCE_ARCHIVE_SHA256"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         if: always()
         with:
           name: self-hosted-linux-arm64-evidence
-          path: ${{ runner.temp }}/zeo-offline-arm64/replay/evidence/
+          path: |
+            ${{ runner.temp }}/zeo-offline-arm64/replay/evidence/
+            ${{ runner.temp }}/zeo-offline-arm64/fixed-point/evidence/
           if-no-files-found: warn
