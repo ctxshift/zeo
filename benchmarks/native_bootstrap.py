@@ -875,13 +875,25 @@ def surface_fixture(out, checkout, driver, seed, env):
         "fn main() -> i32 { return 0; }\n",
         encoding="utf-8",
     )
+    imported = proof_workspace / "imported.zeo"
+    imported.write_bytes(b"use intrinsic.mem as memory;\nlaw proof() ensures(true);\nfn main() -> i32 { return 0; }\n")
+    locked = proof_workspace / "locked"
+    module = locked / "src/driver"
+    module.mkdir(parents=True)
+    for name in ("package.toml", "package.lock"):
+        shutil.copyfile(checkout / "tests/fixtures/compiler-prerequisites" / name, locked / name)
+    (module / "main.zeo").write_bytes(b"law proof() ensures(true);\nfn main() -> i32 { return 0; }\n")
     for name, source, candidate, options in (
         ("laws", "package.toml", proof_workspace / "laws-first/proof", ()),
         ("contracts", "package.toml", proof_workspace / "contracts-first/proof", ("--contracts", "--total")),
         ("requires", requires.name, proof_workspace / "requires-candidate", ()),
+        ("named-law", "package.toml", proof_workspace / "named-law-candidate", ("--target", "roundtrip")),
+        ("loose-import", imported.name, proof_workspace / "loose-import-candidate", ()),
+        ("locked-project", locked / "package.toml", proof_workspace / "locked-project-candidate",
+         ("--locked", "--package-cache", checkout / "compiler/.zeo-packages")),
     ):
-        if name == "requires":
-            invoke(out, "proof-requires-candidate", [driver, "verify", "export", source, "-o", candidate],
+        if not candidate.exists():
+            invoke(out, f"proof-{name}-candidate", [driver, "verify", "export", source, *options, "-o", candidate],
                    cwd=proof_workspace, env=env)
         reference = proof_workspace / f"{name}-seed"
         invoke(out, f"proof-artifacts-{name}-seed", [seed, "verify", "export", source, *options, "-o", reference],

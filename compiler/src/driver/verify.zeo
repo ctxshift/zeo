@@ -150,15 +150,25 @@ fn verify_paths(heap: &HeapAllocator, options_pool: &ProofPool, options: VerifyO
             defer strings.release(move failure);
             try proof_write::<comptime 5>(&mut failure, ["{\"schema\":\"", PROOF_REPORT_SCHEMA,
                 "\",\"command\":\"", proof_action_name(options.action), "\",\"state\":\"failed\",\"used_axioms\":null,\"failure\":"]);
-            if strings.len(&diagnostics) == 0 {
-                const err = diagnostic.plain(if equals(message, "") { problem.message() } else { message });
-                try diagnostic.append_report(heap, err, diagnostic.Format.Json, &mut diagnostics, 0).map_err(proof_failure_render);
+            const frontend = problem == ProofError.Frontend && proof_has_diagnostics(heap, message);
+            const located = strings.len(&diagnostics) != 0;
+            if frontend {
+                const document = proof_trim(message);
+                try proof_write::<comptime 1>(&mut diagnostics, [proof_part(document, 0, proof_len(document) - 1)]);
+            } else {
+                if !located || (problem == ProofError.LeanFailure && !equals(message, "")) {
+                    const err = diagnostic.plain(if equals(message, "") { problem.message() } else { message });
+                    try diagnostic.append_report(heap, err, diagnostic.Format.Json, &mut diagnostics, if located { 1 } else { 0 }).map_err(proof_failure_render);
+                }
+                try proof_write::<comptime 1>(&mut diagnostics, ["]"]);
             }
-            try proof_write::<comptime 2>(&mut failure, [try proof_view(&diagnostics), "],\"message\":"]);
+            try proof_write::<comptime 1>(&mut diagnostics, ["}"]);
+            const document = try proof_view(&diagnostics);
+            try proof_write::<comptime 2>(&mut failure, [proof_part(document, 0, proof_len(document) - 1), ",\"message\":"]);
             try proof_escape(&mut failure, if equals(message, "") { problem.message() } else { message }, false);
             try proof_write::<comptime 1>(&mut failure, ["}}\n"]);
             try proof_publish(heap, stage, output, "report.json", try proof_view(&failure));
-            if options.json_diagnostics && problem == ProofError.Frontend && proof_forward_diagnostic(heap, message) {
+            if (frontend || located) && proof_forward_diagnostic(heap, document, options.json_diagnostics) {
                 return Result.Err(ProofError.Reported);
             }
             if !equals(message, "") && !options.json_diagnostics { _ = console.eprintln(message); }
@@ -206,15 +216,39 @@ fn proof_restore_diagnostic_path(heap: &HeapAllocator, details: &mut strings.Str
 
 fn proof_diagnostic_encoding(_: diagnostic_json.Error) -> ProofError { return ProofError.VerificationStorageLimitExceeded; }
 
-fn proof_forward_diagnostic(heap: &HeapAllocator, message: Text) -> bool {
+fn proof_has_diagnostics(heap: &HeapAllocator, message: Text) -> bool {
     match proof_json(heap, message) {
         Result.Ok(value) => {
-            json.release(move value);
-            _ = console.eprintln(proof_trim(message));
-            return true;
+            defer json.release(move value);
+            return match proof_diagnostic_list(&value) {
+                Result.Ok(index) => index != PROOF_NONE,
+                Result.Err(_) => false,
+            };
         },
         Result.Err(_) => { return false; },
     }
+}
+
+fn proof_diagnostic_list(value: &json.Value) -> Result<usize, ProofError> {
+    const root = proof_json_index(json.root(value));
+    if root == PROOF_NONE { return Result.Ok(PROOF_NONE); }
+    const list = try proof_json_field(value, root, "diagnostics");
+    if list == PROOF_NONE { return Result.Ok(PROOF_NONE); }
+    return match json.kind(value, list) {
+        json.Kind.Array => Result.Ok(list),
+        _ => Result.Ok(PROOF_NONE),
+    };
+}
+
+fn proof_forward_diagnostic(heap: &HeapAllocator, message: Text, structured: bool) -> bool {
+    if structured {
+        _ = console.eprintln(message);
+        return true;
+    }
+    return match proof_human_diagnostics(heap, message) {
+        Result.Ok => true,
+        Result.Err(_) => false,
+    };
 }
 
 fn ignore_proof_cleanup(heap: &HeapAllocator, stage: Text) -> void { _ = proof_cleanup(heap, stage); }
@@ -345,9 +379,7 @@ fn verify_frontend(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, 
     const stderr_path = try proof_path(&mut err_path, paths.stage, ".stderr");
     const dir = proof_parent(paths.input);
     try proof_write::<comptime 12>(&mut command, [paths.exe, "\0", dir, "\0", stdout_path, "\0", stderr_path, "\0", "checked-proof", "\0", paths.input, "\0"]);
-    if opts.json_diagnostics {
-        try proof_write::<comptime 1>(&mut command, ["--diagnostic-format=json\0"]);
-    }
+    try proof_write::<comptime 1>(&mut command, ["--diagnostic-format=json\0"]);
     const isolate = opts.contracts || opts.laws.size != 0;
     if equals(native_basename(paths.input), "package.toml") {
         try proof_write::<comptime 2>(&mut command, ["--mode\0", if isolate { "build\0" } else { "law\0" }]);
@@ -358,7 +390,10 @@ fn verify_frontend(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, 
             defer core.mem.release(move storage);
             const requested = pool.get(opts.packages);
             comptime if core.comptime.is_windows() {
-                const cache = try formatter_disk_path(requested, &mut storage).map_err(proof_format_error);
+                const cache = match native_debug_site(requested, &mut storage) {
+                    Option.Some(path) => path,
+                    Option.None => return Result.Err(ProofError.File),
+                };
                 try proof_write::<comptime 3>(&mut command, ["--package-cache\0", cache, "\0"]);
             } else {
                 const cwd = try process.current_directory(&mut storage).map_err(proof_process_error);
@@ -374,7 +409,7 @@ fn verify_frontend(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, 
     }
     const code = try proof_process_run(heap, try proof_view(&command), stdout_path, stderr_path, PROOF_TOOL_TIMEOUT_MS, false, output, details);
     if code != 0 {
-        if opts.json_diagnostics && !equals(paths.paired, "") {
+        if !equals(paths.paired, "") {
             try proof_restore_diagnostic_path(heap, details, paths.stage, paths.source);
             try proof_restore_diagnostic_path(heap, details, paths.stage, paths.paired);
         }

@@ -79,8 +79,18 @@ class Program:
             elif kind == "contract":
                 if len(fields) not in (4, 6):
                     raise VerificationError("invalid checked contract row")
-                # The two optional offsets identify the source clauses in the compiled exporter.
-                self.contracts[fields[0]] = tuple(fields[1:4])
+                declaration, pre, post, result = fields[:4]
+                if (not re.fullmatch(r"[0-9]+", declaration)
+                        or any(not re.fullmatch(r"[0-9]+|-", value) for value in (pre, post, result))
+                        or (pre, post) == ("-", "-") or (post != "-" and result == "-")):
+                    raise VerificationError("invalid checked contract row")
+                # The current layout carries the checked clause keyword offsets.
+                if len(fields) == 6 and any(
+                    not re.fullmatch(r"[0-9]+", offset) if clause != "-" else offset != "-"
+                    for clause, offset in zip((pre, post), fields[4:])
+                ):
+                    raise VerificationError("invalid checked contract offsets")
+                self.contracts[declaration] = (pre, post, result)
             elif kind in {"function", "law", "node"}:
                 index, file, start, end, *values = fields
                 source = self.sources[file]

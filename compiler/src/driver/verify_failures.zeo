@@ -5,6 +5,7 @@ use core.vector as vectors;
 use diagnostic;
 use resolver;
 use source;
+use std.console;
 
 fn proof_checked_terms(
     heap: &HeapAllocator, tool: &LeanTool, paths: VerifyLocation, program: &ProofProgram, exported: &ProofExport,
@@ -19,6 +20,7 @@ fn proof_checked_terms(
         Result.Err(problem) => {
             if scoped && problem == ProofError.LeanFailure {
                 try proof_lean_diagnostics(heap, paths, program, exported, terms, try proof_view(&output), diagnostics);
+                try proof_readable_lean_detail(heap, detail);
             }
             return Result.Err(problem);
         },
@@ -52,7 +54,7 @@ fn proof_lean_diagnostics(
         const goal = *vectors.get::<ProofGoal>(&(*exported).goals, ordinal);
         match goal.site {
             Option.Some(site) => {
-                if try proof_report_goal(heap, paths, program, &(*exported).pool, site, out, index) { index += 1; }
+                if try proof_report_goal(heap, paths, program, &(*exported).pool, site, (*exported).pool.get(site.message), out, index) { index += 1; }
             },
             Option.None => {},
         }
@@ -112,7 +114,7 @@ fn proof_lean_prefix(line: Text, prefix: Text, name: Text, suffix: Text) -> bool
 
 fn proof_report_goal(
     heap: &HeapAllocator, paths: VerifyLocation, program: &ProofProgram, pool: &ProofPool,
-    site: ProofGoalSite, out: &mut strings.StringBuilder, index: usize,
+    site: ProofGoalSite, message: Text, out: &mut strings.StringBuilder, index: usize,
 ) -> Result<bool, ProofError> {
     const origin = pool.get(site.origin);
     for ordinal in 0..vectors.len::<ProofText>(&(*program).inputs) {
@@ -128,7 +130,7 @@ fn proof_report_goal(
         }
         const input = source.from_text(source.SourceId.new(origin), text);
         const span = try source.span(input, site.offset, site.offset).map_err(proof_failure_span);
-        const failure = diagnostic.at_span(span, "E0001", pool.get(site.message));
+        const failure = diagnostic.at_span(span, "E0001", message);
         try diagnostic.append_report(heap, failure, diagnostic.Format.Json, out, index).map_err(proof_failure_render);
         return Result.Ok(true);
     }
@@ -137,3 +139,74 @@ fn proof_report_goal(
 
 fn proof_failure_span(_: source.SpanError) -> ProofError { return ProofError.MissingCheckedNode; }
 fn proof_failure_render(_: diagnostic.RenderError) -> ProofError { return ProofError.VerificationStorageLimitExceeded; }
+
+fn proof_readable_lean_detail(heap: &HeapAllocator, detail: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    var rendered = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move rendered);
+    const original = try proof_view(&*detail);
+    var start: usize = 0;
+    while start < proof_len(original) {
+        const end = proof_find(original, b'\n', start);
+        const line = proof_part(original, start, end);
+        if !(try proof_render_lean_line(heap, &mut rendered, line)) {
+            try proof_write::<comptime 2>(&mut rendered, [line, "\n"]);
+        }
+        start = end + 1;
+    }
+    strings.clear(detail);
+    return proof_write::<comptime 1>(detail, [proof_trim(try proof_view(&rendered))]);
+}
+
+fn proof_render_lean_line(heap: &HeapAllocator, out: &mut strings.StringBuilder, line: Text) -> Result<bool, ProofError> {
+    const value = match proof_json(heap, line) {
+        Result.Ok(record) => move record,
+        Result.Err(_) => return Result.Ok(false),
+    };
+    defer json.release(move value);
+    const root = proof_json_index(json.root(&value));
+    if root == PROOF_NONE { return Result.Ok(false); }
+    const file = try proof_json_member_text(&value, root, "fileName");
+    const severity = try proof_json_member_text(&value, root, "severity");
+    const message = try proof_json_member_text(&value, root, "data");
+    const pos = try proof_json_field(&value, root, "pos");
+    if equals(file, "") || pos == PROOF_NONE || equals(severity, "") || equals(message, "") { return Result.Ok(false); }
+    const row = try proof_json_member_text(&value, pos, "line");
+    const column = try proof_json_member_text(&value, pos, "column");
+    try proof_write::<comptime 9>(out, [file, ":", row, ":", column, ": ", severity, ": ", message]);
+    try proof_write::<comptime 1>(out, ["\n"]);
+    return Result.Ok(true);
+}
+
+fn proof_json_member_text<'a>(value: &'a json.Value, parent: usize, key: Text) -> Result<Text<'a>, ProofError> {
+    const field = try proof_json_field(value, parent, key);
+    return if field == PROOF_NONE { Result.Ok("") } else { proof_json_text(value, field, false) };
+}
+
+fn proof_human_diagnostics(heap: &HeapAllocator, message: Text) -> Result<void, ProofError> {
+    const value = try proof_json(heap, message);
+    defer json.release(move value);
+    const list = try proof_diagnostic_list(&value);
+    if list == PROOF_NONE { return Result.Err(ProofError.Frontend); }
+    var out = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move out);
+    var child = proof_json_index(json.first(&value, list));
+    while child != PROOF_NONE {
+        strings.clear(&mut out);
+        const primary = try proof_json_field(&value, child, "primary");
+        if primary != PROOF_NONE {
+            const path = try proof_json_member_text(&value, primary, "path");
+            if !equals(path, "") {
+                const line = try proof_json_member_text(&value, primary, "line");
+                const column = try proof_json_member_text(&value, primary, "column");
+                try proof_write::<comptime 6>(&mut out, [path, ":", line, ":", column, ": "]);
+            }
+        }
+        const severity = try proof_json_member_text(&value, child, "severity");
+        const text = try proof_json_member_text(&value, child, "message");
+        const code = try proof_json_member_text(&value, child, "code");
+        try proof_write::<comptime 6>(&mut out, [severity, ": ", text, " [", code, "]"]);
+        _ = console.eprintln(try proof_view(&out));
+        child = proof_json_index(json.next(&value, child));
+    }
+    return Result.Ok();
+}

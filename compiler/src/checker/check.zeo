@@ -285,6 +285,8 @@ fn check_input(
             check_law(s, tree, node, &mut state)
         } else if kind == parser.Kind.Law {
             Result.Ok()
+        } else if state.proof && tree.file_count() == 0 && kind == parser.Kind.Import {
+            check_loose_proof_import(s, tree, node, heap, &mut state)
         } else {
             declaration(s, tree, node, &mut state)
         };

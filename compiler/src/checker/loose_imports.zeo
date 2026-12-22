@@ -166,6 +166,17 @@ fn has_c_output(input: CheckInput) -> bool {
     };
 }
 
+fn check_loose_proof_import(s: Text, tree: &parser.Tree, node: usize, heap: &HeapAllocator, state: &mut State) -> Result<void, Problem> {
+    var clean = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move clean);
+    const value = node_text(s, tree, first_child(s, tree, node));
+    _ = try resolver.append_import_spelling(value, &mut clean).map_err(loose_import_error);
+    const name = try strings.view(&clean).map_err(package_text_storage);
+    // The earlier loose import pass has already checked the intrinsic namespace.
+    if core.bytes.starts_with(core.text.bytes(name), b"intrinsic.") { return Result.Ok(); }
+    return declaration(s, tree, node, state);
+}
+
 fn builtin_import_family(name: Text) -> bool {
     const count: usize = 27;
     const namespaces: [Text; count] = ["mem", "num", "arena", "region", "storage", "map", "text", "atomic", "cell",

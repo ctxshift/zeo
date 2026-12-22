@@ -103,7 +103,7 @@ fn proof_configuration(
     const package = equals(native_basename(paths.source), "package.toml");
     const selection = proof_row(program, (*program).target_row);
     const raw_kind = proof_col(selection, 2);
-    const kind = if package && !equals(raw_kind, "law") { raw_kind } else { "executable" };
+    const kind = if !package { "executable" } else if equals(raw_kind, "law") { "static-library" } else { raw_kind };
     try proof_write::<comptime 5>(out, [profile, PROOF_PROFILE, "\",\"optimized\":true,\"runtime_checks\":true},\"configuration\":{\"profile\":\"",
         PROOF_PROFILE, "\",\"runtime_checks\":true,\"settings\":{\"atomic32\":true,\"inputs\":{},\"memory\":"]);
     try proof_nat(out, core.num.assert_exact(usize, limits.memory));

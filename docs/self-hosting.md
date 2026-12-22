@@ -1380,17 +1380,19 @@ certificates remain Rust-side workflows, and their corresponding self-hosted
 coverage is empty. The generated model proves selected program obligations
 under the documented semantics and trust assumptions.
 
-The self-hosted export uses its own checked node indices, source spans,
-artifact digests and private Lean import directory. The Lean and Python host
-adapters still handle process execution, proof files, audit collection and
-evidence publication. Both use the same output lock as the Rust verifier.
-The Python adapter also locks an existing legacy lock file. The adapter checks the pinned Lean version and bundled
-library root and records and revalidates the live distribution's file hashes.
-The manifest binds package lockfile presence and contents and the semantic
-modules used by the adapter. Use the same export and check host to replay generated
-candidates. Remaining proof parity includes aggregates, matches, loans,
-sequences, loop and recursion certificates, numeric intrinsics, the full
-suggestion search, and Rust diagnostic and report schema compatibility. Contract
+The compiled verifier records typed function signatures, source spans, resolved
+project and source snapshot digests, and the exact proof artifacts in the
+export manifest. The pinned differential compares that manifest and the
+export report and independently verifies each producer and raw manifest
+digest. Package lockfiles and the Lean semantic modules are revalidated
+before publication. Both self-hosted verification paths use the same output
+lock as the Rust verifier. The Python adapter also locks an existing legacy
+lock file. Each verifier checks the pinned Lean version and bundled library
+root and records the live distribution's file hashes. Use the same export
+and check host to replay generated candidates. Remaining proof parity
+includes aggregates, matches, loans, sequences, loop and recursion
+certificates, numeric intrinsics, the full suggestion search, and complete
+check and suggestion report compatibility. Contract
 verification stops when checked lowering cannot enumerate the callers in the
 selected sources. This path does not qualify the compiler implementation.
 

@@ -11,7 +11,7 @@ import sys
 import time
 
 from proof_contracts import checked_contracts
-from proof_model import Model, Program
+from proof_model import Model, Program, VerificationError
 from zeo_verify import attempt, attempt_lock
 
 
@@ -26,13 +26,13 @@ def require(condition, message):
         raise AssertionError(message)
 
 
-def cli(args, tag, source, *options, action="export", environment=None, edit=None):
+def cli(args, tag, source, *options, action="export", environment=None, edit=None, lean=None):
     output = args.out / tag
     command = [
         str(args.frontend), "verify", action, str(source), *map(str, options), "-o", str(output),
     ]
     if action != "export":
-        command.extend(["--lean", str(args.lean)])
+        command.extend(["--lean", str(args.lean if lean is None else lean)])
     started = time.monotonic()
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           env=environment or args.env, cwd=ROOT) as child:
@@ -84,6 +84,18 @@ def python_contract_rows(args):
     require(outcomes[0] == outcomes[1], "the two checked contract row layouts changed Python proof generation")
     require({item["kind"] for item in outcomes[0][0]} ==
             {"requires_witness", "total_correctness", "caller_precondition"}, "missing Python contract goal")
+    row = contracts[0]
+    fields = row.split("\t")
+    for malformed in (
+        [*fields[:2], "invalid", *fields[3:5]],
+        [*fields[:5], "invalid", fields[6]],
+        [*fields[:5], "-", fields[6]],
+    ):
+        try:
+            Program(report.replace(row, "\t".join(malformed)), source)
+        except VerificationError:
+            continue
+        raise AssertionError(f"Python verifier accepted a malformed {len(malformed) - 1}-field contract row")
 
 
 def source_proof_failures(args):
@@ -132,7 +144,71 @@ def source_proof_failures(args):
                 f"{tag}: proof failure points to the wrong source location: {error}")
         if tag == "unmet-call":
             require(error["message"].endswith(":encode/flag.zeo#next_code'"), f"{tag}: missing resolved callee")
+        require(f"{primary['path']}:{line}:{column}:".encode() in result[2] and error["message"].encode() in result[2]
+                and b'{"fileName":' not in result[2] and b"Lean rejected verification input [E9000]" not in result[2],
+                f"{tag}: human output did not render the mapped proof failure")
+        require(".lean:3:16:" in result[1]["failure"]["message"], f"{tag}: Lean proof coordinates were lost")
         require(not (args.out / tag / "Proofs.lean").exists(), f"{tag}: rejected proof was published")
+        structured = cli(args, f"{tag}-json", manifest, *flags, "--proofs", terms,
+                         "--diagnostic-format=json", action="check")
+        failed(structured, f"{tag}-json")
+        require(json.loads(structured[2])["diagnostics"] == structured[1]["failure"]["diagnostics"],
+                f"{tag}: JSON CLI output omitted the mapped proof failure")
+
+
+def missing_and_empty_contract_terms(args):
+    fixture = ROOT / "verification/lean/tests/native-contracts"
+    for label, suffix, empty, site in (
+        ("contract-missing", "call0.lean", False, (25, 16)),
+        ("contract-empty", "706f736974697665_requires.lean", True, (19, 32)),
+    ):
+        directory = args.out / f"{label}-proofs"
+        directory.mkdir()
+        omitted = []
+        for source in sorted((fixture / "proofs").glob("*.lean")):
+            target = directory / source.name
+            if source.name.endswith(suffix):
+                omitted.append(source.name)
+                if empty:
+                    target.write_bytes(b"")
+            else:
+                shutil.copyfile(source, target)
+        require(len(omitted) == 1, f"{label}: proof fixture changed")
+        result = cli(args, label, fixture / "input.zeo", "--contracts", "--proofs", directory,
+                     action="check", lean=directory / "missing-lean")
+        failed(result, label)
+        primary = result[1]["failure"]["diagnostics"][0]["primary"]
+        line, column = site
+        require(primary["path"] == "input.zeo" and (primary["line"], primary["column"]) == site
+                and f"input.zeo:{line}:{column}:".encode() in result[2]
+                and omitted[0].encode() in result[2],
+                f"{label}: proof input error did not point to its checked source")
+
+
+def witness_diagnostic(args):
+    root = args.out / "witness-diagnostic-input"
+    root.mkdir()
+    source = root / "input.zeo"
+    data = b"law empty() requires(false) ensures(true);\nfn main() -> i32 { return 0; }\n"
+    source.write_bytes(data)
+    code, export, _ = cli(args, "witness-diagnostic-export", source)
+    require(code == 0, "witness fixture did not export")
+    term = export["inputs"]["laws"][0]["id"]
+    (root / f"law-{term}.lean").write_text("by exact True.intro\n", encoding="utf-8")
+    (root / f"law-{term}.witness.lean").write_text("by decide\n", encoding="utf-8")
+    result = cli(args, "witness-diagnostic", source, "--proofs", root, "--diagnostic-format=json", action="check")
+    failed(result, "witness-diagnostic")
+    errors = [row for row in json.loads(result[2])["diagnostics"] if row["primary"]]
+    require(len(errors) == 1 and errors[0]["primary"]["byte_start"] == data.index(b"requires")
+            and errors[0]["message"] == 'law "empty": unresolved input witness',
+            f"invalid law witness did not point to requires: {errors}")
+    (root / f"law-{term}.witness.lean").write_text("by sorry\n", encoding="utf-8")
+    rejected = cli(args, "witness-generated-position", source, "--proofs", root, action="check")
+    failed(rejected, "witness-generated-position")
+    message = rejected[1]["failure"]["message"]
+    require("Proofs.lean:" in message and "verification terms cannot use sorry" in message
+            and b"input.zeo:1:13:" in rejected[2],
+            f"generated proof diagnostic lost Lean or Zeo location: {message}")
 
 
 def lock_contention(args):
@@ -340,7 +416,10 @@ def surface(args):
             law.write_text(f"law paired() ensures({contract});\n", encoding="utf-8")
             result = cli(args, tag, source, "--diagnostic-format=json")
             failed(result, tag)
-            diagnostic = json.loads(result[2])["diagnostics"][0]
+            diagnostics = json.loads(result[2])["diagnostics"]
+            require(result[1]["failure"]["diagnostics"] == diagnostics,
+                    f"{tag}: failure report did not preserve the frontend diagnostic array")
+            diagnostic = diagnostics[0]
             require("unknown function" in diagnostic["message"]
                     and Path(diagnostic["primary"]["path"]) == original
                     and b".zeo-build-" not in result[2],
@@ -457,6 +536,8 @@ def surface(args):
     test("order", order)
     test("python-contract-rows", lambda: python_contract_rows(args))
     test("source-proof-failures", lambda: source_proof_failures(args))
+    test("missing-and-empty-contract-terms", lambda: missing_and_empty_contract_terms(args))
+    test("witness-diagnostic", lambda: witness_diagnostic(args))
     require(not failures, "\n".join(failures))
 
 

@@ -27,7 +27,7 @@ fn proof_with_lean(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, 
     var proofs = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move proofs);
     if opts.action == ProofAction.Check {
-        try proof_read_terms(heap, pool.get(opts.proofs), exported, snapshot, run, &mut proofs, detail);
+        try proof_read_terms(heap, pool.get(opts.proofs), paths, program, exported, snapshot, run, &mut proofs, detail, diagnostics);
     } else {
         try proof_candidate_snapshot(heap, paths, &mut (*run).previous);
     }
@@ -57,7 +57,10 @@ fn proof_with_lean(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, 
     return proof_write::<comptime 1>(report, ["}"]);
 }
 
-fn proof_read_terms(heap: &HeapAllocator, directory: Text, exported: &ProofExport, snapshot: Text, run: &mut ProofRun, out: &mut strings.StringBuilder, detail: &mut strings.StringBuilder) -> Result<void, ProofError> {
+fn proof_read_terms(
+    heap: &HeapAllocator, directory: Text, paths: VerifyLocation, program: &ProofProgram, exported: &ProofExport,
+    snapshot: Text, run: &mut ProofRun, out: &mut strings.StringBuilder, detail: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder,
+) -> Result<void, ProofError> {
     try proof_theorem_header(out, ProofModuleMode.Obligations);
     var path = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move path);
@@ -71,14 +74,40 @@ fn proof_read_terms(heap: &HeapAllocator, directory: Text, exported: &ProofExpor
         match proof_read_file(heap, &mut storage, full, PROOF_STREAM_LIMIT) {
             Result.Ok => {},
             Result.Err(problem) => {
-                try proof_write::<comptime 3>(detail, [problem.message(), ": ", name]);
+                try proof_write::<comptime 4>(detail, ["cannot read proof ", name, ": ", problem.message()]);
+                try proof_input_diagnostic(heap, paths, program, &(*exported).pool, entry, try proof_view(&*detail), diagnostics);
                 return Result.Err(problem);
             },
         }
         const data = try proof_view(&storage);
         try proof_candidate_header(data, snapshot);
-        try proof_theorem(out, &(*exported).pool, entry, data);
+        match proof_theorem(out, &(*exported).pool, entry, data) {
+            Result.Ok => {},
+            Result.Err(problem) => {
+                if problem == ProofError.EmptyProofTerm {
+                    try proof_write::<comptime 4>(detail, ["proof ", name, ": ", problem.message()]);
+                    try proof_input_diagnostic(heap, paths, program, &(*exported).pool, entry, try proof_view(&*detail), diagnostics);
+                }
+                return Result.Err(problem);
+            },
+        }
         try proof_receipt(run, name, data);
+    }
+    return Result.Ok();
+}
+
+fn proof_input_diagnostic(
+    heap: &HeapAllocator, paths: VerifyLocation, program: &ProofProgram, pool: &ProofPool,
+    goal: ProofGoal, detail: Text, diagnostics: &mut strings.StringBuilder,
+) -> Result<void, ProofError> {
+    match goal.site {
+        Option.Some(site) => {
+            var message = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move message);
+            try proof_write::<comptime 3>(&mut message, [pool.get(site.message), ": ", detail]);
+            _ = try proof_report_goal(heap, paths, program, pool, site, try proof_view(&message), diagnostics, 0);
+        },
+        Option.None => {},
     }
     return Result.Ok();
 }
