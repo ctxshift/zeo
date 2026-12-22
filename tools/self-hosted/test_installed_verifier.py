@@ -185,6 +185,61 @@ def missing_and_empty_contract_terms(args):
                 f"{label}: proof input error did not point to its checked source")
 
 
+def external_proof_term_diagnostics(args):
+    fixture = ROOT / "examples/verified-occupancy"
+    source = fixture / "src/app/occupancy.zeo"
+    for blank in (False, True):
+        name = "external-empty" if blank else "external-missing"
+        directory = args.out / f"{name}-proofs"
+        directory.mkdir()
+        if blank:
+            (directory / "law-arrival.lean").write_bytes(b" \r\n")
+        message = 'law "arrival": ' + ("empty proof law-arrival.lean" if blank else "cannot read proof law-arrival.lean")
+        for format in ("human", "json"):
+            label = f"{name}-{format}"
+            flags = ("--diagnostic-format=json",) if format == "json" else ()
+            result = cli(args, label, source, "--laws", fixture / "laws.toml", "--proofs", directory, *flags,
+                         action="check", lean=directory / "missing-lean")
+            failed(result, label)
+            rows = result[1]["failure"]["diagnostics"]
+            require(len(rows) == 1 and rows[0]["primary"] is None and rows[0]["message"].startswith(message),
+                    f"{label}: report lost the complete external proof error")
+            if format == "json":
+                require(json.loads(result[2])["diagnostics"] == rows, f"{label}: CLI/report diagnostic mismatch")
+            else:
+                require(result[2].splitlines() == [f'error: {rows[0]["message"]} [{rows[0]["code"]}]'.encode()],
+                        f"{label}: unlocated diagnostic printed more than once")
+
+
+def external_suggestion_continuation(args):
+    fixture = args.out / "conditional-then-total-source"
+    fixture.mkdir()
+    source = fixture / "input.zeo"
+    laws = fixture / "laws.toml"
+    source.write_bytes(b"fn bump(x: i8) -> i8 { return x + 1; }\nfn main() -> i32 { return 0; }\n"
+                       b"fn route(x: i8, up: bool) -> i8 { if up { return x + 1; } return x - 1; }\n")
+    laws.write_bytes(b'schema = 1\n[[law]]\nid = "bump"\nsource = "input.zeo"\nfunction = "bump"\n'
+                     b'parameters = [{name = "x", type = "i8"}]\nresult = "i8"\nmode = "conditional"\n'
+                     b'requires = "True"\nensures = "toInt result = toInt x + 1"\n'
+                     b'[[law]]\nid = "route"\nsource = "input.zeo"\nfunction = "route"\n'
+                     b'parameters = [{name = "x", type = "i8"}, {name = "up", type = "bool"}]\n'
+                     b'result = "i8"\nmode = "total"\nrequires = "if up then toInt x < 127 else -128 < toInt x"\n'
+                     b'ensures = "toInt result = (if up then toInt x + 1 else toInt x - 1)"\n')
+    tag = "conditional-then-total"
+    code, report, _ = cli(args, tag, source, "--laws", laws, action="suggest")
+    require(code == 0 and report.get("state") == "suggested" and report.get("used_axioms") is None,
+            "an exhausted conditional suggestion interrupted the audit")
+    require(report["unresolved_theorems"] == ["ZeoProofs.law_bump.property"],
+            "the exhausted property was published or later obligations were skipped")
+    require(set(report["candidate_theorem_axioms"]) == {
+        "ZeoProofs.law_bump.hasInput", "ZeoProofs.law_route.property", "ZeoProofs.law_route.hasInput",
+    }, "published candidates were not audited individually")
+    directory = args.out / tag / "candidates"
+    published = {path.name: sha256(path.read_bytes()).hexdigest() for path in directory.iterdir()}
+    require(set(published) == {"law-bump.witness.lean", "law-route.lean", "law-route.witness.lean"}
+            and published == report["candidates"], "candidate inventory differed from the audited receipt")
+
+
 def witness_diagnostic(args):
     root = args.out / "witness-diagnostic-input"
     root.mkdir()
@@ -591,6 +646,8 @@ def surface(args):
     test("python-contract-rows", lambda: python_contract_rows(args))
     test("source-proof-failures", lambda: source_proof_failures(args))
     test("missing-and-empty-contract-terms", lambda: missing_and_empty_contract_terms(args))
+    test("external-proof-term-diagnostics", lambda: external_proof_term_diagnostics(args))
+    test("external-suggestion-continuation", lambda: external_suggestion_continuation(args))
     test("witness-diagnostic", lambda: witness_diagnostic(args))
     require(not failures, "\n".join(failures))
 

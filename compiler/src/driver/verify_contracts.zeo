@@ -292,7 +292,7 @@ fn proof_contract_record(exported: &mut ProofExport, program: &ProofProgram, hea
     const location = try proof_contract_site(heap, exported, function, kind, offset, target);
     const goal = try proof_goal(heap, exported, ["contract-", id, ".lean"],
         ["ZeoContractProofs.c_", identity, clause], ["ZeoContracts.c_", identity, clause],
-        function.params, witness, Option.Some(location));
+        function.params, witness, ProofGoalOrigin.Source(location));
     const pool = &(*exported).pool;
     try proof_write::<comptime 5>(&mut (*exported).obligations, ["def ", pool.get(goal.proposition), " : Prop :=\n  ", term, "\n\n"]);
     const out = &mut (*exported).contracts;

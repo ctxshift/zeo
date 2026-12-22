@@ -205,7 +205,13 @@ fn proof_candidate_digest<'a>(data: &'a json.Value, root: usize, name: Text) -> 
     return Result.Err(ProofError.CandidateUnowned);
 }
 
-fn proof_candidate_term(out: &mut strings.StringBuilder, program: &ProofProgram, goal: ProofGoal, trial: usize, external: bool, contracts: bool) -> Result<bool, ProofError> {
+fn proof_candidate_term(out: &mut strings.StringBuilder, program: &ProofProgram, pool: &ProofPool, goal: ProofGoal, trial: usize, contracts: bool) -> Result<bool, ProofError> {
+    match goal.origin {
+        ProofGoalOrigin.ExternalLaw(law) => {
+            if goal.witness || trial == 3 { return proof_external_candidate(out, program, pool.get(law.id), law.mode, goal, trial); }
+        },
+        _ => {},
+    }
     if !goal.witness {
         if trial == 0 { try proof_write::<comptime 1>(out, ["by rfl"]); }
         else if trial == 1 { try proof_write::<comptime 1>(out, ["by decide"]); }
@@ -237,9 +243,7 @@ fn proof_candidate_term(out: &mut strings.StringBuilder, program: &ProofProgram,
         try proof_write::<comptime 1>(out, [if trial == 0 { "True.intro" } else { "by decide" }]);
     } else {
         if trial != 0 { return Result.Ok(false); }
-        const start = try proof_node(program, goal.params);
-        const tuple = external && start.next != PROOF_NONE;
-        try proof_write::<comptime 1>(out, [if tuple { "⟨⟨" } else { "⟨" }]);
+        try proof_write::<comptime 1>(out, ["⟨"]);
         var cursor = goal.params;
         while cursor != PROOF_NONE {
             if cursor != goal.params { try proof_write::<comptime 1>(out, [", "]); }
@@ -252,7 +256,7 @@ fn proof_candidate_term(out: &mut strings.StringBuilder, program: &ProofProgram,
             }
             cursor = try proof_next(program, cursor);
         }
-        try proof_write::<comptime 1>(out, [if tuple { "⟩, by decide⟩" } else { ", by decide⟩" }]);
+        try proof_write::<comptime 1>(out, [", by decide⟩"]);
     }
     return Result.Ok(true);
 }

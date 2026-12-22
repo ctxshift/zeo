@@ -161,14 +161,14 @@ fn verify_paths(heap: &HeapAllocator, options_pool: &ProofPool, options: VerifyO
             try proof_write::<comptime 5>(&mut failure, ["{\"schema\":\"", PROOF_REPORT_SCHEMA,
                 "\",\"command\":\"", proof_action_name(options.action), "\",\"state\":\"failed\",\"used_axioms\":null,\"failure\":"]);
             const frontend = problem == ProofError.Frontend && proof_has_diagnostics(heap, message);
-            const located = strings.len(&diagnostics) != 0;
+            const has_rows = strings.len(&diagnostics) != 0;
             if frontend {
                 const document = proof_trim(message);
                 try proof_write::<comptime 1>(&mut diagnostics, [proof_part(document, 0, proof_len(document) - 1)]);
             } else {
-                if !located || (problem == ProofError.LeanFailure && !equals(message, "")) {
+                if !has_rows || (problem == ProofError.LeanFailure && !equals(message, "")) {
                     const err = diagnostic.plain(if equals(message, "") { problem.message() } else { message });
-                    try diagnostic.append_report(heap, err, diagnostic.Format.Json, &mut diagnostics, if located { 1 } else { 0 }).map_err(proof_failure_render);
+                    try diagnostic.append_report(heap, err, diagnostic.Format.Json, &mut diagnostics, if has_rows { 1 } else { 0 }).map_err(proof_failure_render);
                 }
                 try proof_write::<comptime 1>(&mut diagnostics, ["]"]);
             }
@@ -178,10 +178,7 @@ fn verify_paths(heap: &HeapAllocator, options_pool: &ProofPool, options: VerifyO
             try proof_escape(&mut failure, if equals(message, "") { problem.message() } else { message }, false);
             try proof_write::<comptime 1>(&mut failure, ["}}\n"]);
             try proof_publish(heap, stage, output, "report.json", try proof_view(&failure));
-            if (frontend || located) && proof_forward_diagnostic(heap, document, options.json_diagnostics) {
-                return Result.Err(ProofError.Reported);
-            }
-            if !equals(message, "") && !options.json_diagnostics { _ = console.eprintln(message); }
+            if proof_forward_diagnostic(heap, document, options.json_diagnostics) { return Result.Err(ProofError.Reported); }
             return Result.Err(problem);
         },
     }

@@ -9,13 +9,21 @@ struct ProofGoalSite {
     message: ProofText,
 }
 
+derive(Eq) enum ProofLawMode { Total, Conditional }
+
+struct ExternalProofLaw { id: ProofText, mode: ProofLawMode }
+
+enum ProofGoalOrigin { Source(ProofGoalSite), ExternalLaw(ExternalProofLaw), Translation }
+
+struct ProofLawOrigins { property: ProofGoalOrigin, witness: ProofGoalOrigin }
+
 struct ProofGoal {
     file: ProofText,
     theorem: ProofText,
     proposition: ProofText,
     params: usize,
     witness: bool,
-    site: Option<ProofGoalSite>,
+    origin: ProofGoalOrigin,
 }
 
 struct ProofRoot { source: ProofText, declaration: ProofText }
@@ -76,7 +84,7 @@ fn proof_name<'a, comptime N: usize>(out: &'a mut strings.StringBuilder, parts: 
     return proof_view(&*out);
 }
 
-fn proof_goal(heap: &HeapAllocator, exported: &mut ProofExport, file_parts: [Text; 3], theorem_parts: [Text; 3], prop_parts: [Text; 3], params: usize, witness: bool, site: Option<ProofGoalSite>) -> Result<ProofGoal, ProofError> {
+fn proof_goal(heap: &HeapAllocator, exported: &mut ProofExport, file_parts: [Text; 3], theorem_parts: [Text; 3], prop_parts: [Text; 3], params: usize, witness: bool, origin: ProofGoalOrigin) -> Result<ProofGoal, ProofError> {
     var text = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move text);
     const pool = &mut (*exported).pool;
@@ -87,7 +95,7 @@ fn proof_goal(heap: &HeapAllocator, exported: &mut ProofExport, file_parts: [Tex
         const previous = *vectors.get::<ProofGoal>(&(*exported).goals, index);
         if equals(pool.get(file), pool.get(previous.file)) { return Result.Err(ProofError.DuplicateObligation); }
     }
-    const goal = ProofGoal { file, theorem, proposition, params, witness, site };
+    const goal = ProofGoal { file, theorem, proposition, params, witness, origin };
     try proof_push::<ProofGoal>(&mut (*exported).goals, goal);
     return Result.Ok(goal);
 }
@@ -233,9 +241,7 @@ fn proof_arguments(out: &mut strings.StringBuilder, program: &ProofProgram, firs
 }
 
 fn proof_law_record(heap: &HeapAllocator, exported: &mut ProofExport, function: ProofFunction, id: Text, mode: Text, spans: Option<InlineLawSpans>) -> Result<void, ProofError> {
-    var property_site: Option<ProofGoalSite> = Option.None();
-    var witness_site: Option<ProofGoalSite> = Option.None();
-    match spans {
+    const origins = match spans {
         Option.Some(locations) => {
             const pre = match locations.requires {
                 Option.Some(site) => site.start,
@@ -247,19 +253,24 @@ fn proof_law_record(heap: &HeapAllocator, exported: &mut ProofExport, function: 
             try proof_write::<comptime 1>(&mut message, ["law "]);
             try proof_escape(&mut message, function.name, false);
             try proof_write::<comptime 1>(&mut message, [": unresolved law property"]);
-            property_site = Option.Some(try proof_goal_site(exported, function.source, property_offset, try proof_view(&message)));
+            const property = try proof_goal_site(exported, function.source, property_offset, try proof_view(&message));
             strings.clear(&mut message);
             try proof_write::<comptime 1>(&mut message, ["law "]);
             try proof_escape(&mut message, function.name, false);
             try proof_write::<comptime 1>(&mut message, [": unresolved input witness"]);
-            witness_site = Option.Some(try proof_goal_site(exported, function.source, pre, try proof_view(&message)));
+            const witness = try proof_goal_site(exported, function.source, pre, try proof_view(&message));
+            ProofLawOrigins { property: ProofGoalOrigin.Source(property), witness: ProofGoalOrigin.Source(witness) }
         },
-        Option.None => {},
-    }
+        Option.None => {
+            const law = ExternalProofLaw { id: try (*exported).pool.put(id),
+                mode: if equals(mode, "total") { ProofLawMode.Total } else { ProofLawMode.Conditional } };
+            ProofLawOrigins { property: ProofGoalOrigin.ExternalLaw(law), witness: ProofGoalOrigin.ExternalLaw(law) }
+        },
+    };
     const property = try proof_goal(heap, exported, ["law-", id, ".lean"], ["ZeoProofs.law_", id, ".property"],
-        ["ZeoLaws.law_", id, ".property"], function.params, false, property_site);
+        ["ZeoLaws.law_", id, ".property"], function.params, false, origins.property);
     const witness = try proof_goal(heap, exported, ["law-", id, ".witness.lean"], ["ZeoProofs.law_", id, ".hasInput"],
-        ["ZeoLaws.law_", id, ".hasInput"], function.params, true, witness_site);
+        ["ZeoLaws.law_", id, ".hasInput"], function.params, true, origins.witness);
     const out = &mut (*exported).laws;
     if strings.len(&*out) != 0 { try proof_write::<comptime 1>(out, [","]); }
     const pool = &(*exported).pool;

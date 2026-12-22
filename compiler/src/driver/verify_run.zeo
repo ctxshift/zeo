@@ -74,8 +74,7 @@ fn proof_read_terms(
         match proof_read_file(heap, &mut storage, full, PROOF_STREAM_LIMIT) {
             Result.Ok => {},
             Result.Err(problem) => {
-                try proof_write::<comptime 4>(detail, ["cannot read proof ", name, ": ", problem.message()]);
-                try proof_input_diagnostic(heap, paths, program, &(*exported).pool, entry, try proof_view(&*detail), diagnostics);
+                try proof_input_diagnostic(heap, paths, program, &(*exported).pool, entry, problem, detail, diagnostics);
                 return Result.Err(problem);
             },
         }
@@ -85,8 +84,7 @@ fn proof_read_terms(
             Result.Ok => {},
             Result.Err(problem) => {
                 if problem == ProofError.EmptyProofTerm {
-                    try proof_write::<comptime 4>(detail, ["proof ", name, ": ", problem.message()]);
-                    try proof_input_diagnostic(heap, paths, program, &(*exported).pool, entry, try proof_view(&*detail), diagnostics);
+                    try proof_input_diagnostic(heap, paths, program, &(*exported).pool, entry, problem, detail, diagnostics);
                 }
                 return Result.Err(problem);
             },
@@ -98,16 +96,30 @@ fn proof_read_terms(
 
 fn proof_input_diagnostic(
     heap: &HeapAllocator, paths: VerifyLocation, program: &ProofProgram, pool: &ProofPool,
-    goal: ProofGoal, detail: Text, diagnostics: &mut strings.StringBuilder,
+    goal: ProofGoal, problem: ProofError, detail: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder,
 ) -> Result<void, ProofError> {
-    match goal.site {
-        Option.Some(site) => {
+    match goal.origin {
+        ProofGoalOrigin.ExternalLaw(law) => {
+            try proof_write::<comptime 1>(detail, ["law "]);
+            try proof_escape(detail, pool.get(law.id), false);
+            try proof_write::<comptime 1>(detail, [": "]);
+        },
+        _ => {},
+    }
+    const name = pool.get(goal.file);
+    if problem == ProofError.EmptyProofTerm {
+        try proof_write::<comptime 2>(detail, ["empty proof ", name]);
+    } else {
+        try proof_write::<comptime 4>(detail, ["cannot read proof ", name, ": ", problem.message()]);
+    }
+    match goal.origin {
+        ProofGoalOrigin.Source(site) => {
             var message = try strings.heap(heap, 0).map_err(proof_alloc);
             defer strings.release(move message);
-            try proof_write::<comptime 3>(&mut message, [pool.get(site.message), ": ", detail]);
+            try proof_write::<comptime 3>(&mut message, [pool.get(site.message), ": ", try proof_view(&*detail)]);
             _ = try proof_report_goal(heap, paths, program, pool, site, try proof_view(&message), diagnostics, 0);
         },
-        Option.None => {},
+        _ => {},
     }
     return Result.Ok();
 }
@@ -147,7 +159,7 @@ fn proof_suggest(heap: &HeapAllocator, opts: VerifyOptions, paths: VerifyLocatio
         var accepted = false;
         for trial in 0..4 {
             strings.clear(&mut term);
-            if !(try proof_candidate_term(&mut term, program, goal, trial, opts.laws.size != 0, opts.contracts)) { break; }
+            if !(try proof_candidate_term(&mut term, program, &(*exported).pool, goal, trial, opts.contracts)) { break; }
             strings.clear(&mut proof);
             try proof_theorem_header(&mut proof, ProofModuleMode.Obligations);
             try proof_theorem(&mut proof, &(*exported).pool, goal, try proof_view(&term));

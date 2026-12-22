@@ -1362,8 +1362,9 @@ canonicalizes only those identifiers before comparing the units.
 
 The host compiles isolated proof
 terms and checks theorem identity, type, module and axioms. Suggestions are
-bounded and may cover only some obligations. They carry a digest of the
-export they were checked against. Reusing a suggestion directory requires
+bounded and may cover only some obligations. The compiled verifier tries later
+obligations after an unsuccessful scalar law search and audits each candidate
+it publishes. Candidates carry a digest of the export they were checked against. Reusing a suggestion directory requires
 the files to match the verifier's recorded ownership and content hashes.
 Save hand-edited proof terms in a separate proof directory.
 

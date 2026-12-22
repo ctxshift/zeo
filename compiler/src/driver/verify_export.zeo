@@ -145,7 +145,7 @@ fn proof_translation_goal(heap: &HeapAllocator, pool: &mut ProofPool, number: Te
     const file = try pool.put(try proof_name::<comptime 3>(&mut text, ["translation-", number, ".lean"]));
     const theorem = try pool.put(try proof_name::<comptime 2>(&mut text, ["ZeoEquivalenceProofs.f_", number]));
     const proposition = try pool.put(try proof_name::<comptime 2>(&mut text, ["ZeoEquivalence.f_", number]));
-    return Result.Ok(ProofGoal { file, theorem, proposition, params: PROOF_NONE, witness: false, site: Option.None() });
+    return Result.Ok(ProofGoal { file, theorem, proposition, params: PROOF_NONE, witness: false, origin: ProofGoalOrigin.Translation });
 }
 
 fn proof_input_bits(program: &ProofProgram, params: usize) -> Result<usize, ProofError> {

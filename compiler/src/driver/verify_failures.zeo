@@ -52,11 +52,11 @@ fn proof_lean_diagnostics(
     for ordinal in 0..count {
         if !*vectors.get::<bool>(&matched, ordinal) { continue; }
         const goal = *vectors.get::<ProofGoal>(&(*exported).goals, ordinal);
-        match goal.site {
-            Option.Some(site) => {
+        match goal.origin {
+            ProofGoalOrigin.Source(site) => {
                 if try proof_report_goal(heap, paths, program, &(*exported).pool, site, (*exported).pool.get(site.message), out, index) { index += 1; }
             },
-            Option.None => {},
+            _ => {},
         }
     }
     return Result.Ok();
