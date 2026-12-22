@@ -863,7 +863,7 @@ def surface_fixture(out, checkout, driver, seed, env):
             proof = output / "proof"
             report = json.loads((proof / "report.json").read_bytes())
             require((proof / ".zeo-verify.lock").is_file()
-                    and report["artifacts"]["EquivalenceProofs.lean"] == digest(proof / "EquivalenceProofs.lean"),
+                    and report["inputs"]["artifacts"]["EquivalenceProofs.lean"] == digest(proof / "EquivalenceProofs.lean"),
                     "Proof export lost the shared lock or recorded different translation theorem bytes")
             receipts.append(files)
         require(receipts[0] == receipts[1], "An identical proof export changed its bytes")
@@ -889,6 +889,11 @@ def surface_fixture(out, checkout, driver, seed, env):
         for artifact in ("CheckedIR.lean", "Equivalence.lean", "EquivalenceProofs.lean", "Obligations.lean"):
             require((candidate / artifact).read_bytes() == (reference / artifact).read_bytes(),
                     f"{name}: {artifact} differs from the seed")
+        candidate_report = json.loads((candidate / "report.json").read_bytes())
+        reference_report = json.loads((reference / "report.json").read_bytes())
+        for report in (candidate_report, reference_report):
+            del report["inputs"], report["manifest_sha256"]
+        require(candidate_report == reference_report, f"{name}: verification export report fields differ")
 
 
 def fixture(out, checkout, driver, seed, env, ordinary_path, cc):

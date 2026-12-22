@@ -31,7 +31,7 @@ fn proof_with_lean(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, 
     } else {
         try proof_candidate_snapshot(heap, paths, &mut (*run).previous);
     }
-    try lean_init(heap, &mut (*run).tool, paths, pool.get(opts.lean), report, detail);
+    try lean_init(heap, &mut (*run).tool, paths, pool.get(opts.lean), opts.contracts, report, detail);
     try lean_compile(heap, &(*run).tool, paths.stage, "Model", try proof_view(&(*model).definitions), stages, ProofStageKind.Input, &mut out, detail);
     try lean_compile(heap, &(*run).tool, paths.stage, "Obligations", try proof_view(&(*exported).obligations), stages, ProofStageKind.Input, &mut out, detail);
     if opts.action == ProofAction.Suggest {
