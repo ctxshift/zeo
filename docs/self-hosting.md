@@ -141,7 +141,7 @@ hydration requires GitHub access for the Std/Core release assets and tag refs.
 
 ```sh
 mise exec -- cargo build --release --locked --bin zeo
-mise run toolchain -- python3 scripts/verify-compiler-prerequisites.py --zeo target/release/zeo --out target/compiler-prerequisites
+node scripts/dev.ts verify compiler-prerequisites --zeo target/release/zeo --out target/compiler-prerequisites
 ```
 
 On Windows, use the native MSVC tools for the host architecture.
@@ -149,7 +149,7 @@ On Windows, use the native MSVC tools for the host architecture.
 ```powershell
 mise exec -- cargo build --release --locked --bin zeo
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-mise run toolchain -- python scripts/verify-compiler-prerequisites.py --zeo target/release/zeo.exe --out target/compiler-prerequisites
+node scripts/dev.ts verify compiler-prerequisites --zeo target/release/zeo.exe --out target/compiler-prerequisites
 ```
 
 The runner confirms the release tag commits and archive digests, fetches into
@@ -429,7 +429,7 @@ target/seed-cargo/release/zeo fmt compiler --check
 target/seed-cargo/release/zeo check compiler/package.toml --target zeo-dev --locked
 mise run toolchain -- target/seed-cargo/release/zeo test compiler/package.toml --target zeo-dev --locked
 mise run toolchain -- target/seed-cargo/release/zeo build compiler/package.toml --target zeo-dev --locked --profile iteration --runtime-checks on --linker system -o target/zeo-dev
-python scripts/verify-compiler-driver.py --seed target/seed-cargo/release/zeo --driver target/zeo-dev --out target/driver-proof
+node scripts/dev.ts verify compiler-driver --seed target/seed-cargo/release/zeo --driver target/zeo-dev --out target/driver-proof
 ```
 
 Select a development stage using the first argument to `zeo-dev`.
