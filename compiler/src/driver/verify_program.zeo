@@ -43,6 +43,7 @@ resource struct ProofProgram<'a> {
     inputs: vectors.Vec<ProofText>,
     functions: vectors.Vec<ProofText>,
     laws: vectors.Vec<ProofText>,
+    slots: vectors.Vec<ProofText>,
     nodes: vectors.Vec<ProofText>,
     contracts: vectors.Vec<ProofContract>,
     bits: usize,
@@ -100,8 +101,20 @@ fn proof_program<'a>(heap: &'a HeapAllocator, checked: Text, path: Text, paired:
             return Result.Err(problem);
         },
     };
+    const slots = match vectors.heap::<ProofText>(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            vectors.release::<ProofText>(move inputs);
+            vectors.release::<ProofText>(move functions);
+            vectors.release::<ProofText>(move laws);
+            vectors.release::<ProofText>(move nodes);
+            vectors.release::<ProofContract>(move contracts);
+            ProofPool.close(move data);
+            return Result.Err(problem);
+        },
+    };
     var program = ProofProgram {
-        inputs: move inputs, functions: move functions, laws: move laws, nodes: move nodes,
+        inputs: move inputs, functions: move functions, laws: move laws, slots: move slots, nodes: move nodes,
         contracts: move contracts, bits: 0, incomplete: false, data: move data,
         checked: empty_proof_text(), input: empty_proof_text(), paired,
     };
@@ -121,6 +134,7 @@ fn release_proof_program(program: ProofProgram) -> void {
     vectors.release::<ProofText>(move program.inputs);
     vectors.release::<ProofText>(move program.functions);
     vectors.release::<ProofText>(move program.laws);
+    vectors.release::<ProofText>(move program.slots);
     vectors.release::<ProofText>(move program.nodes);
     vectors.release::<ProofContract>(move program.contracts);
     ProofPool.close(move program.data);
@@ -184,6 +198,7 @@ fn read_proof_row(program: &mut ProofProgram, row: Text, entry: ProofText) -> Re
         return proof_push::<ProofText>(&mut (*program).functions, entry);
     }
     if equals(tag, "law") { return proof_push::<ProofText>(&mut (*program).laws, entry); }
+    if equals(tag, "proof-slot") { return proof_push::<ProofText>(&mut (*program).slots, entry); }
     if equals(tag, "node") {
         if id != vectors.len::<ProofText>(&(*program).nodes) { return Result.Err(ProofError.UnexpectedCheckedNodeIndex); }
         return proof_push::<ProofText>(&mut (*program).nodes, entry);

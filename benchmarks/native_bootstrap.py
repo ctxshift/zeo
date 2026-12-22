@@ -895,6 +895,61 @@ def surface_fixture(out, checkout, driver, seed, env):
             del report["inputs"], report["manifest_sha256"]
         require(candidate_report == reference_report, f"{name}: verification export report fields differ")
 
+    proof_order_controls(out, proof_workspace, driver, seed, env)
+
+
+def proof_order_controls(out, workspace, driver, seed, env):
+    cases = {
+        "method-slots": (
+            "struct Holder { value: bool, }\n"
+            "impl Holder { fn read(self: Self) -> bool { return self.value; } }\n"
+            "fn answer() -> i32 { return 42; }\n"
+            "fn main() -> i32 { return answer(); }\n"
+            "law computes_answer() ensures(main() == 42);\n",
+            (),
+        ),
+        "specialization-slots": (
+            "fn identity<T>(value: T) -> T { return move value; }\n"
+            "fn main() -> i32 {\n"
+            "    const number = identity::<i32>(1);\n"
+            "    if identity::<bool>(true) { return identity::<i32>(number); }\n"
+            "    return 0;\n"
+            "}\n"
+            "fn invert(value: bool) -> bool { return !value; }\n"
+            "law checks(value: bool) ensures(invert(value) == !value);\n",
+            (),
+        ),
+        "nested-bindings": (
+            "fn f(x: bool) -> bool {\n"
+            "    var y = if x { const z = !x; z } else { const a = !x; a };\n"
+            "    if x { y = !y; }\n"
+            "    return y;\n"
+            "}\n"
+            "law returns_true(x: bool) ensures(f(x));\n"
+            "fn main() -> i32 { return 0; }\n",
+            (),
+        ),
+        "contract-order": (
+            "fn zed(x: bool) -> bool requires(x) { return x; }\n"
+            "fn alpha(x: bool) -> bool requires(x) { return x; }\n"
+            "fn middle(x: bool) -> bool requires(x) { return alpha(x); }\n"
+            "fn caller(x: bool) -> bool requires(x) { return zed(middle(x)); }\n"
+            "fn main() -> i32 { return 0; }\n",
+            ("--contracts", "--total"),
+        ),
+    }
+    for label, (text, flags) in cases.items():
+        input_file = workspace / f"{label}.zeo"
+        input_file.write_text(text, encoding="utf-8")
+        expected = workspace / f"{label}-seed"
+        observed = workspace / f"{label}-candidate"
+        for lane, compiler, directory in (("seed", seed, expected), ("candidate", driver, observed)):
+            invoke(out, f"proof-{label}-{lane}", [compiler, "verify", "export", input_file, *flags, "-o", directory],
+                   cwd=workspace, env=env)
+        for artifact in ("CheckedIR.lean", "Equivalence.lean", "EquivalenceProofs.lean", "Obligations.lean"):
+            require((observed / artifact).read_bytes() == (expected / artifact).read_bytes(),
+                    f"{label}: {artifact} differs from the seed")
+
 
 def fixture(out, checkout, driver, seed, env, ordinary_path, cc):
     package = FIXTURE / "package.toml"

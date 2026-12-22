@@ -4,9 +4,10 @@ use core.vector as vectors;
 use parser;
 use resolver;
 
-fn write_proof_program(input: CheckInput, tree: &parser.Tree, state: &State, buffer: &mut strings.StringBuilder) -> Result<void, Problem> {
+fn write_proof_program(input: CheckInput, tree: &parser.Tree, state: &State, heap: &HeapAllocator, buffer: &mut strings.StringBuilder) -> Result<void, Problem> {
     try add(buffer, "proof-program\t2\n");
     try write_proof_inputs(input, buffer);
+    try write_proof_slots(input.text(), tree, state, heap, buffer);
     match (*state).lowering_problem {
         Option.Some(issue) => {
             try add(buffer, "incomplete");
@@ -32,6 +33,104 @@ fn write_proof_program(input: CheckInput, tree: &parser.Tree, state: &State, buf
         try add(buffer, "\n");
     }
     return write_checked_program(input, tree, state, buffer);
+}
+
+struct ProofSpecialization {
+    declaration: usize,
+    arguments: usize,
+}
+
+fn write_proof_slots(s: Text, tree: &parser.Tree, state: &State, heap: &HeapAllocator, buffer: &mut strings.StringBuilder) -> Result<void, Problem> {
+    var seen = try vectors.heap::<ProofSpecialization>(heap, 0).map_err(storage);
+    defer vectors.release::<ProofSpecialization>(move seen);
+    const root = tree.len() - 1;
+    var start = first_child(s, tree, root);
+    while start != root {
+        const file = proof_slot_file(tree, start);
+        var end = next_child(s, tree, root, start);
+        while end != root && proof_slot_file(tree, end) == file {
+            end = next_child(s, tree, root, end);
+        }
+        var declaration = start;
+        while declaration != end {
+            if node_kind(s, tree, declaration) == parser.Kind.Function && !has_type_parameters(s, tree, declaration) {
+                try write_proof_specializations(tree, state, declaration, &mut seen, buffer);
+                try write_proof_slot(tree, declaration, "function", buffer);
+            }
+            declaration = next_child(s, tree, root, declaration);
+        }
+        declaration = start;
+        while declaration != end {
+            if node_kind(s, tree, declaration) == parser.Kind.Law {
+                try write_proof_specializations(tree, state, declaration, &mut seen, buffer);
+                if child_kind(s, tree, declaration, parser.Kind.Requires) != declaration {
+                    try write_proof_slot(tree, declaration, "requires", buffer);
+                }
+                try write_proof_slot(tree, declaration, "ensures", buffer);
+            }
+            declaration = next_child(s, tree, root, declaration);
+        }
+        start = end;
+    }
+    // The reference program installs concrete implementation methods after the ordinary declarations and laws.
+    var implementation = first_child(s, tree, root);
+    while implementation != root {
+        if node_kind(s, tree, implementation) == parser.Kind.Implementation && !has_type_parameters(s, tree, implementation) {
+            try write_proof_specializations(tree, state, implementation, &mut seen, buffer);
+            var member = first_child(s, tree, implementation);
+            while member != implementation {
+                if node_kind(s, tree, member) == parser.Kind.Function && !has_type_parameters(s, tree, member) {
+                    try write_proof_slot(tree, member, "function", buffer);
+                }
+                member = next_child(s, tree, implementation, member);
+            }
+        }
+        implementation = next_child(s, tree, root, implementation);
+    }
+    return Result.Ok();
+}
+
+fn proof_slot_file(tree: &parser.Tree, declaration: usize) -> usize {
+    return match tree.file_of_byte(tree.node(declaration).span.start) {
+        Option.Some(value) => value,
+        Option.None => NO_NODE,
+    };
+}
+
+fn write_proof_slot(tree: &parser.Tree, declaration: usize, kind: Text, out: &mut strings.StringBuilder) -> Result<void, Problem> {
+    try add(out, "proof-slot\t");
+    try add(out, kind);
+    try checked_column(out, declaration);
+    const file = proof_slot_file(tree, declaration);
+    if file == NO_NODE { try add(out, "\t-"); }
+    else { try checked_column(out, file); }
+    return add(out, "\n");
+}
+
+fn write_proof_specializations(
+    tree: &parser.Tree, state: &State, owner: usize, seen: &mut vectors.Vec<ProofSpecialization>,
+    out: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    for index in 0..vectors.len::<Row>(&(*state).evidence) {
+        match try package_evidence(state, index) {
+            PackageEvidence.Call(caller, _, kind, _, callee, arguments) if caller == owner && kind == RowKind.Instantiation => {
+                if !proof_specialization_seen(&*seen, callee, arguments) {
+                    try push::<ProofSpecialization>(seen, ProofSpecialization { declaration: callee, arguments });
+                    try write_proof_slot(tree, callee, "specialization", out);
+                }
+            },
+            _ => {},
+        }
+    }
+    return Result.Ok();
+}
+
+fn proof_specialization_seen(seen: &vectors.Vec<ProofSpecialization>, declaration: usize, arguments: usize) -> bool {
+    for index in 0..vectors.len::<ProofSpecialization>(seen) {
+        const item = *vectors.get::<ProofSpecialization>(seen, index);
+        if item.declaration == declaration && item.arguments == arguments { return true; }
+    }
+    return false;
 }
 
 fn proof_reference(buffer: &mut strings.StringBuilder, value: usize) -> Result<void, Problem> {

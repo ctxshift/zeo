@@ -660,6 +660,10 @@ fn function_call(
     if (*state).record_evidence && arguments != END {
         try state.row(RowKind.Instantiation, node, function, arguments);
     }
+    if (*state).proof && (*state).proof_owner != NO_NODE && arguments != END {
+        try push_flow_entry(&mut (*state).evidence, FlowEntry.Evidence(
+            PackageEvidence.Call((*state).proof_owner, END, RowKind.Instantiation, node, function, arguments)));
+    }
     var parameter_types = END;
     var boundary = params;
     while boundary > tree.node(params).first {

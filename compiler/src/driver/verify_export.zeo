@@ -59,11 +59,11 @@ fn proof_translation(exported: &mut ProofExport, artifacts: &mut ProofArtifacts,
     for position in 0..vectors.len::<ProofBody>(&(*model).bodies) {
         const entry = *vectors.get::<ProofBody>(&(*model).bodies, position);
         const function = try proof_function_row(program, entry.function);
-        const index = try ir_ordinal(&ordinals, function.row, entry.body);
+        const index = try ir_ordinal(&ordinals, function, entry.body);
         const bits = try proof_input_bits(program, function.params);
         strings.clear(&mut label);
         if equals(function.kind, "law") {
-            try proof_write::<comptime 2>(&mut label, [if function.body == entry.body { "$law_ensures_" } else { "$law_requires_" }, function.name]);
+            try proof_write::<comptime 2>(&mut label, [inline_clause_prefix(if function.body == entry.body { InlineClause.Ensures } else { InlineClause.Requires }), function.name]);
         } else {
             try proof_write::<comptime 1>(&mut label, [function.name]);
         }
@@ -72,7 +72,7 @@ fn proof_translation(exported: &mut ProofExport, artifacts: &mut ProofArtifacts,
         strings.clear(&mut code);
         var reason = "input domain exceeds eight bits";
         if bits <= 8 {
-            const input = IrInput { program: Option.Some(program), accepted: Option.Some(&accepted) };
+            const input = IrInput { program: Option.Some(program), accepted: Option.Some(&accepted), heap: Option.Some(heap) };
             vectors.clear::<usize>(&mut bindings);
             var param = function.params;
             while param != PROOF_NONE {

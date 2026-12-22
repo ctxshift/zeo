@@ -128,22 +128,40 @@ fn proof_build_contracts(exported: &mut ProofExport, model: &mut ProofModel, pro
     try proof_write::<comptime 1>(&mut (*exported).obligations, ["\n"]);
     var calls = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
     defer vectors.release::<usize>(move calls);
-    for pass in 0..3 {
-        for index in 0..vectors.len::<ProofText>(&(*program).functions) {
-            const function = try proof_function_row(program, *vectors.get::<ProofText>(&(*program).functions, index));
-            const contract = proof_contract(program, function.id);
-            if function.body == PROOF_NONE && contract.function == PROOF_NONE { continue; }
-            try proof_calls(program, function, &mut calls);
-            if contract.function == PROOF_NONE && vectors.len::<usize>(&calls) == 0 { continue; }
-            const symbol = try model_function(model, program, heap, function.id);
-            if pass == 1 {
-                try proof_contract_clauses(exported, model, program, heap, function, contract, symbol, total);
-            } else if pass == 2 {
-                for ordinal in 0..vectors.len::<usize>(&calls) {
-                    const site = try proof_node(program, *vectors.get::<usize>(&calls, ordinal));
-                    try proof_call_goal(exported, model, program, heap, function, symbol, site, ordinal);
-                }
-            }
+    var roots = try vectors.heap::<ProofText>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<ProofText>(move roots);
+    for index in 0..vectors.len::<ProofText>(&(*program).functions) {
+        const row = *vectors.get::<ProofText>(&(*program).functions, index);
+        const function = try proof_function_row(program, row);
+        const contract = proof_contract(program, function.id);
+        try proof_calls(program, function, &mut calls);
+        if contract.function == PROOF_NONE && vectors.len::<usize>(&calls) == 0 { continue; }
+        var position = vectors.len::<ProofText>(&roots);
+        try proof_push::<ProofText>(&mut roots, row);
+        while position != 0 {
+            const previous = *vectors.get::<ProofText>(&roots, position - 1);
+            const before = try proof_function_row(program, previous);
+            const source_order = core.text.compare(function.source, before.source);
+            if source_order > 0 || (source_order == 0 && core.text.compare(function.name, before.name) >= 0) { break; }
+            *vectors.get_mut::<ProofText>(&mut roots, position) = previous;
+            position -= 1;
+        }
+        *vectors.get_mut::<ProofText>(&mut roots, position) = row;
+    }
+    for index in 0..vectors.len::<ProofText>(&roots) {
+        const function = try proof_function_row(program, *vectors.get::<ProofText>(&roots, index));
+        _ = try model_function(model, program, heap, function.id);
+    }
+    for index in 0..vectors.len::<ProofBody>(&(*model).bodies) {
+        const entry = *vectors.get::<ProofBody>(&(*model).bodies, index);
+        const function = try proof_function_row(program, entry.function);
+        const contract = proof_contract(program, function.id);
+        try proof_calls(program, function, &mut calls);
+        if contract.function == PROOF_NONE && vectors.len::<usize>(&calls) == 0 { continue; }
+        try proof_contract_clauses(exported, model, program, heap, function, contract, entry.symbol, total);
+        for ordinal in 0..vectors.len::<usize>(&calls) {
+            const site = try proof_node(program, *vectors.get::<usize>(&calls, ordinal));
+            try proof_call_goal(exported, model, program, heap, function, entry.symbol, site, ordinal);
         }
     }
     return Result.Ok();

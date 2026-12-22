@@ -7,9 +7,11 @@ const IR_BRIDGE: Text = "import Model\nimport CheckedIR\n\nset_option autoImplic
 
 struct IrFunction { id: usize, index: usize }
 
+derive(Eq) enum IrSlot { Function, Requires, Ensures, Specialization }
+
 struct IrOrdinal {
-    row: usize,
-    body: usize,
+    declaration: usize,
+    slot: IrSlot,
     index: usize,
 }
 
@@ -18,16 +20,10 @@ fn ir_ordinals(program: &ProofProgram, heap: &HeapAllocator, ordinals: &mut vect
     var positions = try vectors.heap::<usize>(heap, count).map_err(proof_alloc);
     defer vectors.release::<usize>(move positions);
     for _ in 0..count { try proof_push::<usize>(&mut positions, 0); }
-    const functions = &(*program).functions;
-    const laws = &(*program).laws;
-    for index in 0..vectors.len::<ProofText>(functions) {
-        const row = *vectors.get::<ProofText>(functions, index);
+    const slots = &(*program).slots;
+    for index in 0..vectors.len::<ProofText>(slots) {
+        const row = proof_row(program, *vectors.get::<ProofText>(slots, index));
         *vectors.get_mut::<usize>(&mut positions, try ir_source_index(program, row)) += 1;
-    }
-    for index in 0..vectors.len::<ProofText>(laws) {
-        const row = *vectors.get::<ProofText>(laws, index);
-        const clauses: usize = if (try proof_function_row(program, row)).requires == PROOF_NONE { 1 } else { 2 };
-        *vectors.get_mut::<usize>(&mut positions, try ir_source_index(program, row)) += clauses;
     }
     var offset: usize = 0;
     for index in 0..count {
@@ -36,39 +32,35 @@ fn ir_ordinals(program: &ProofProgram, heap: &HeapAllocator, ordinals: &mut vect
         *position = offset;
         offset += members;
     }
-    // Within a source, the checked declaration table places ordinary functions before law predicates.
-    for index in 0..vectors.len::<ProofText>(functions) {
-        const row = *vectors.get::<ProofText>(functions, index);
+    for index in 0..vectors.len::<ProofText>(slots) {
+        const row = proof_row(program, *vectors.get::<ProofText>(slots, index));
         const position = vectors.get_mut::<usize>(&mut positions, try ir_source_index(program, row));
-        const function = try proof_function_row(program, row);
-        try proof_push::<IrOrdinal>(ordinals, IrOrdinal { row: row.offset, body: function.body, index: *position });
-        *position += 1;
-    }
-    for index in 0..vectors.len::<ProofText>(laws) {
-        const row = *vectors.get::<ProofText>(laws, index);
-        const position = vectors.get_mut::<usize>(&mut positions, try ir_source_index(program, row));
-        const law = try proof_function_row(program, row);
-        if law.requires != PROOF_NONE {
-            try proof_push::<IrOrdinal>(ordinals, IrOrdinal { row: row.offset, body: law.requires, index: *position });
-            *position += 1;
-        }
-        try proof_push::<IrOrdinal>(ordinals, IrOrdinal { row: row.offset, body: law.body, index: *position });
+        const label = proof_col(row, 1);
+        const slot = if equals(label, "function") { IrSlot.Function }
+        else if equals(label, "requires") { IrSlot.Requires }
+        else if equals(label, "ensures") { IrSlot.Ensures }
+        else if equals(label, "specialization") { IrSlot.Specialization }
+        else { return Result.Err(ProofError.ExpectedCheckedproofReportVersion2); };
+        try proof_push::<IrOrdinal>(ordinals, IrOrdinal { declaration: proof_id(proof_col(row, 2)), slot, index: *position });
         *position += 1;
     }
     return Result.Ok();
 }
 
-fn ir_source_index(program: &ProofProgram, row: ProofText) -> Result<usize, ProofError> {
-    const origin = proof_col(proof_row(program, row), 2);
+fn ir_source_index(program: &ProofProgram, row: Text) -> Result<usize, ProofError> {
+    const origin = proof_col(row, 3);
     const index: usize = if equals(origin, "-") { 0 } else { proof_id(origin) };
     if index >= vectors.len::<ProofText>(&(*program).inputs) { return Result.Err(ProofError.MissingCheckedSourceIndex); }
     return Result.Ok(index);
 }
 
-fn ir_ordinal(ordinals: &vectors.Vec<IrOrdinal>, row: ProofText, body: usize) -> Result<usize, ProofError> {
+fn ir_ordinal(ordinals: &vectors.Vec<IrOrdinal>, function: ProofFunction, body: usize) -> Result<usize, ProofError> {
+    const slot = if !equals(function.kind, "law") { IrSlot.Function }
+    else if function.body == body { IrSlot.Ensures }
+    else { IrSlot.Requires };
     for position in 0..vectors.len::<IrOrdinal>(ordinals) {
         const entry = *vectors.get::<IrOrdinal>(ordinals, position);
-        if entry.row == row.offset && entry.body == body { return Result.Ok(entry.index); }
+        if entry.declaration == function.id && entry.slot == slot { return Result.Ok(entry.index); }
     }
     return Result.Err(ProofError.MissingCheckedNode);
 }
@@ -76,6 +68,7 @@ fn ir_ordinal(ordinals: &vectors.Vec<IrOrdinal>, row: ProofText, body: usize) ->
 struct IrInput<'a> {
     program: Option<&'a ProofProgram>,
     accepted: Option<&'a vectors.Vec<IrFunction>>,
+    heap: Option<&'a HeapAllocator>,
 }
 
 fn ir_width(out: &mut strings.StringBuilder, program: &ProofProgram, ty: Text) -> Result<void, ProofError> {
@@ -151,16 +144,22 @@ fn ir_node(input: IrInput, out: &mut strings.StringBuilder, count: &mut usize, b
         return proof_write::<comptime 1>(out, [")"]);
     }
     if equals(op, "declare") {
+        const initialized = node.child(1) != PROOF_NONE;
+        const heap = match input.heap {
+            Option.Some(value) => value,
+            Option.None => return Result.Err(ProofError.VerificationStorageLimitExceeded),
+        };
+        var initial = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move initial);
+        if initialized { try ir_node(input, &mut initial, count, &mut *bindings, node.child(1)); }
         const index = vectors.len::<usize>(&*bindings);
         try proof_push::<usize>(&mut *bindings, node.child(0));
-        const initialized = node.child(1) != PROOF_NONE;
         try proof_write::<comptime 1>(out, [if initialized { "(.store " } else { "(.declare " }]);
         try proof_nat(out, index);
-        if initialized {
-            try proof_write::<comptime 1>(out, [" "]);
-            try ir_node(input, out, count, &mut *bindings, node.child(1));
-        }
-    } else if equals(op, "discard") || equals(op, "evaluate") {
+        if initialized { try proof_write::<comptime 2>(out, [" ", try proof_view(&initial)]); }
+    } else if equals(op, "evaluate") {
+        return ir_node(input, out, count, &mut *bindings, node.child(0));
+    } else if equals(op, "discard") {
         try proof_write::<comptime 1>(out, ["(.discard "]);
         try ir_node(input, out, count, &mut *bindings, node.child(0));
     } else if equals(op, "return") && equals(node.arg(1), "-") && equals(node.arg(2), "-") && equals(node.arg(3), "normal") {

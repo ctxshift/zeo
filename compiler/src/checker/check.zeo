@@ -256,6 +256,7 @@ fn check_input(
             continue;
         }
         const proof_template = proof_mode(mode) && kind == parser.Kind.Function && has_type_parameters(s, tree, node);
+        if state.proof { state.proof_owner = if proof_template { NO_NODE } else { node }; }
         state.lower = (mode == Mode.Checked && tree.file_count() == 0) || (proof_mode(mode) && !proof_template);
         if proof_template {
             remember_lowering_problem(&mut state, at_node(s, tree, node, ProblemKind.LoweringUnsupported));
@@ -378,6 +379,7 @@ fn check_input(
         try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
         return Result.Ok(false);
     }
+    state.proof_owner = NO_NODE;
     match run_comptime_jobs(s, tree, mode == Mode.Checked, &mut state) {
         Result.Ok => {
         },
@@ -388,7 +390,7 @@ fn check_input(
         },
     }
     if proof_mode(mode) {
-        try write_proof_program(input, tree, &state, &mut buffer);
+        try write_proof_program(input, tree, &state, heap, &mut buffer);
         try write(&buffer);
         return Result.Ok(true);
     }
