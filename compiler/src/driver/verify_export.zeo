@@ -3,7 +3,7 @@ use core.string_builder as strings;
 use core.vector as vectors;
 
 resource struct ProofArtifacts {
-    checked: strings.StringBuilder,
+    proofs: strings.StringBuilder,
     ir: strings.StringBuilder,
     equivalence: strings.StringBuilder,
     coverage: strings.StringBuilder,
@@ -11,7 +11,7 @@ resource struct ProofArtifacts {
 }
 
 fn release_proof_artifacts(value: ProofArtifacts) -> void {
-    strings.release(move value.checked);
+    strings.release(move value.proofs);
     strings.release(move value.ir);
     strings.release(move value.equivalence);
     strings.release(move value.coverage);
@@ -27,7 +27,7 @@ fn release_proof_export(value: ProofExport) -> void {
 }
 
 fn proof_translation(exported: &mut ProofExport, artifacts: &mut ProofArtifacts, model: &ProofModel, program: &ProofProgram, heap: &HeapAllocator) -> Result<void, ProofError> {
-    try proof_tsv(program, &mut (*artifacts).checked);
+    try proof_theorem_header(&mut (*artifacts).proofs, ProofModuleMode.Translation);
     const ir = &mut (*artifacts).ir;
     const equivalence = &mut (*artifacts).equivalence;
     const covered = &mut (*artifacts).coverage;
@@ -99,6 +99,7 @@ fn proof_translation(exported: &mut ProofExport, artifacts: &mut ProofArtifacts,
         const goal = try proof_translation_goal(heap, &mut (*exported).pool, number);
         try proof_push::<ProofGoal>(&mut (*artifacts).translation, goal);
         const pool = &(*exported).pool;
+        try proof_translation_theorem(&mut (*artifacts).proofs, pool, goal);
         try proof_write::<comptime 1>(covered, ["{\"function\":"]);
         try proof_selector(covered, function, name);
         try proof_write::<comptime 1>(covered, [",\"input_bits\":"]);
@@ -134,9 +135,9 @@ fn proof_input_bits(program: &ProofProgram, params: usize) -> Result<usize, Proo
 fn write_proof_artifact_hashes(out: &mut strings.StringBuilder, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts) -> Result<void, ProofError> {
     try proof_named_hash(out, "CheckedIR.lean", try proof_view(&(*artifacts).ir));
     try proof_write::<comptime 1>(out, [","]);
-    try proof_named_hash(out, "CheckedProof.tsv", try proof_view(&(*artifacts).checked));
-    try proof_write::<comptime 1>(out, [","]);
     try proof_named_hash(out, "Equivalence.lean", try proof_view(&(*artifacts).equivalence));
+    try proof_write::<comptime 1>(out, [","]);
+    try proof_named_hash(out, "EquivalenceProofs.lean", try proof_view(&(*artifacts).proofs));
     try proof_write::<comptime 1>(out, [","]);
     try proof_named_hash(out, "Model.lean", try proof_view(&(*model).definitions));
     try proof_write::<comptime 1>(out, [","]);
@@ -145,15 +146,15 @@ fn write_proof_artifact_hashes(out: &mut strings.StringBuilder, model: &ProofMod
 
 fn publish_proof_artifacts(heap: &HeapAllocator, stage: Text, output: Text, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts) -> Result<void, ProofError> {
     try proof_publish(heap, stage, output, "CheckedIR.lean", try proof_view(&(*artifacts).ir));
-    try proof_publish(heap, stage, output, "CheckedProof.tsv", try proof_view(&(*artifacts).checked));
     try proof_publish(heap, stage, output, "Equivalence.lean", try proof_view(&(*artifacts).equivalence));
+    try proof_publish(heap, stage, output, "EquivalenceProofs.lean", try proof_view(&(*artifacts).proofs));
     try proof_publish(heap, stage, output, "Model.lean", try proof_view(&(*model).definitions));
     return proof_publish(heap, stage, output, "Obligations.lean", try proof_view(&(*exported).obligations));
 }
 
 
 fn new_proof_artifacts(heap: &HeapAllocator) -> Result<ProofArtifacts, ProofError> {
-    const checked = match strings.heap(heap, 0).map_err(proof_alloc) {
+    const proofs = match strings.heap(heap, 0).map_err(proof_alloc) {
         Result.Ok(value) => move value,
         Result.Err(problem) => {
             return Result.Err(problem);
@@ -162,14 +163,14 @@ fn new_proof_artifacts(heap: &HeapAllocator) -> Result<ProofArtifacts, ProofErro
     const ir = match strings.heap(heap, 0).map_err(proof_alloc) {
         Result.Ok(value) => move value,
         Result.Err(problem) => {
-            strings.release(move checked);
+            strings.release(move proofs);
             return Result.Err(problem);
         },
     };
     const equivalence = match strings.heap(heap, 0).map_err(proof_alloc) {
         Result.Ok(value) => move value,
         Result.Err(problem) => {
-            strings.release(move checked);
+            strings.release(move proofs);
             strings.release(move ir);
             return Result.Err(problem);
         },
@@ -177,7 +178,7 @@ fn new_proof_artifacts(heap: &HeapAllocator) -> Result<ProofArtifacts, ProofErro
     const coverage = match strings.heap(heap, 0).map_err(proof_alloc) {
         Result.Ok(value) => move value,
         Result.Err(problem) => {
-            strings.release(move checked);
+            strings.release(move proofs);
             strings.release(move ir);
             strings.release(move equivalence);
             return Result.Err(problem);
@@ -186,14 +187,14 @@ fn new_proof_artifacts(heap: &HeapAllocator) -> Result<ProofArtifacts, ProofErro
     const translation = match vectors.heap::<ProofGoal>(heap, 0).map_err(proof_alloc) {
         Result.Ok(value) => move value,
         Result.Err(problem) => {
-            strings.release(move checked);
+            strings.release(move proofs);
             strings.release(move ir);
             strings.release(move equivalence);
             strings.release(move coverage);
             return Result.Err(problem);
         },
     };
-    return Result.Ok(ProofArtifacts { checked: move checked, ir: move ir, equivalence: move equivalence, coverage: move coverage, translation: move translation });
+    return Result.Ok(ProofArtifacts { proofs: move proofs, ir: move ir, equivalence: move equivalence, coverage: move coverage, translation: move translation });
 }
 
 fn new_proof_export(heap: &HeapAllocator) -> Result<ProofExport, ProofError> {

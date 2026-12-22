@@ -278,26 +278,6 @@ fn proof_selector(out: &mut strings.StringBuilder, function: ProofFunction, decl
     return proof_write::<comptime 1>(out, ["}"]);
 }
 
-fn proof_tsv(program: &ProofProgram, out: &mut strings.StringBuilder) -> Result<void, ProofError> {
-    const checked = (*program).data.get((*program).checked);
-    var start = proof_find(checked, b'\n', 0) + 1;
-    while start < proof_len(checked) {
-        const end = proof_find(checked, b'\n', start);
-        const row = proof_part(checked, start, end);
-        const tag = proof_col(row, 0);
-        if equals(tag, "proof-input") {
-            try proof_write::<comptime 6>(out, [tag, "\t", proof_col(row, 1), "\t", proof_col(row, 2), "\n"]);
-        } else if equals(tag, "source") {
-            try proof_write::<comptime 6>(out, [tag, "\t", proof_col(row, 1), "\t", try proof_origin(program, proof_col(row, 1)), "\n"]);
-        } else if !equals(row, "") {
-            try proof_write::<comptime 2>(out, [row, "\n"]);
-        }
-        start = end + 1;
-    }
-    return Result.Ok();
-}
-
-
 fn proof_next(program: &ProofProgram, index: usize) -> Result<usize, ProofError> {
     const node = try proof_node(program, index);
     return Result.Ok(node.next);

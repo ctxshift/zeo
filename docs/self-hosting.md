@@ -1337,7 +1337,8 @@ Save hand-edited proof terms in a separate proof directory.
 
 Source-law and contract audits appear in `theorem_axioms`. The separate
 `translation_theorem_axioms` field records kernel-checked comparisons of
-scalar definitions with the independent `Zeo.CheckedIR` interpreter. Its
+scalar definitions with the independent `Zeo.CheckedIR` interpreter. The
+exported `EquivalenceProofs.lean` is the source audited during check. Its
 coverage is limited to loop-free definitions with at most eight input bits,
 192 serialized nodes per body and covered callees. The manifest records the
 excluded definitions. Native compilation and execution exercise the emitted C

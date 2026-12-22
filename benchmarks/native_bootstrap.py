@@ -860,8 +860,33 @@ def surface_fixture(out, checkout, driver, seed, env):
                     "Export did not identify its unchecked report")
             files = inventory(output)
             proof_payload(output, files, executable)
+            proof = output / "proof"
+            report = json.loads((proof / "report.json").read_bytes())
+            require((proof / ".zeo-verify.lock").is_file()
+                    and report["artifacts"]["EquivalenceProofs.lean"] == digest(proof / "EquivalenceProofs.lean"),
+                    "Proof export lost the shared lock or recorded different translation theorem bytes")
             receipts.append(files)
         require(receipts[0] == receipts[1], "An identical proof export changed its bytes")
+
+    requires = proof_workspace / "requires.zeo"
+    requires.write_text(
+        "law implication(value: bool) requires(value) ensures(value);\n"
+        "law closed() requires(true) ensures(true);\n"
+        "fn main() -> i32 { return 0; }\n",
+        encoding="utf-8",
+    )
+    for name, source, candidate in (
+        ("laws", "package.toml", proof_workspace / "laws-first/proof"),
+        ("requires", requires.name, proof_workspace / "requires-candidate"),
+    ):
+        if name == "requires":
+            invoke(out, "proof-requires-candidate", [driver, "verify", "export", source, "-o", candidate],
+                   cwd=proof_workspace, env=env)
+        reference = proof_workspace / f"{name}-seed"
+        invoke(out, f"proof-obligations-{name}-seed", [seed, "verify", "export", source, "-o", reference],
+               cwd=proof_workspace, env=env)
+        require((candidate / "Obligations.lean").read_bytes() == (reference / "Obligations.lean").read_bytes(),
+                f"{name}: generated inline law obligations differ from the seed")
 
 
 def fixture(out, checkout, driver, seed, env, ordinary_path, cc):

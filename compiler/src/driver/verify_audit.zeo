@@ -51,15 +51,17 @@ fn proof_theorem_header(out: &mut strings.StringBuilder, mode: ProofModuleMode) 
     return proof_write::<comptime 1>(out, [header]);
 }
 
-fn proof_theorem(out: &mut strings.StringBuilder, pool: &ProofPool, goal: ProofGoal, term: Text, mode: ProofModuleMode) -> Result<void, ProofError> {
+fn proof_theorem(out: &mut strings.StringBuilder, pool: &ProofPool, goal: ProofGoal, term: Text) -> Result<void, ProofError> {
     const proposition = pool.get(goal.proposition);
     try proof_write::<comptime 5>(out, ["theorem ", pool.get(goal.theorem), " : _root_.", proposition, " :=\n  "]);
-    if mode == ProofModuleMode.Translation {
-        try proof_write::<comptime 3>(out, ["by unfold ", proposition, "; decide +kernel"]);
-    } else {
-        try proof_isolated(out, pool.get(goal.file), term);
-    }
+    try proof_isolated(out, pool.get(goal.file), term);
     return proof_write::<comptime 1>(out, ["\n\n"]);
+}
+
+fn proof_translation_theorem(out: &mut strings.StringBuilder, pool: &ProofPool, goal: ProofGoal) -> Result<void, ProofError> {
+    const proposition = pool.get(goal.proposition);
+    return proof_write::<comptime 7>(out, ["theorem ", pool.get(goal.theorem), " : ", proposition,
+        " := by unfold ", proposition, "; decide +kernel\n"]);
 }
 
 fn proof_audit_run(heap: &HeapAllocator, tool: &LeanTool, paths: VerifyLocation, pool: &ProofPool, goals: &vectors.Vec<ProofGoal>, first: usize, end: usize, audit_mode: ProofAuditMode, source: Text, stages: &mut ProofStages, rows: &mut strings.StringBuilder, used: &mut u8, detail: &mut strings.StringBuilder) -> Result<bool, ProofError> {
@@ -70,7 +72,9 @@ fn proof_audit_run(heap: &HeapAllocator, tool: &LeanTool, paths: VerifyLocation,
     const mode = if audit_mode == ProofAuditMode.Translation { ProofModuleMode.Translation } else { ProofModuleMode.Obligations };
     const role = if audit_mode == ProofAuditMode.Suggest { ProofStageKind.Input } else { ProofStageKind.Module };
     const module = if mode == ProofModuleMode.Translation { "EquivalenceProofs" } else { "Proofs" };
-    match lean_compile(heap, tool, paths.stage, module, source, stages, role, &mut output, detail) {
+    // The translation proof source is already published and hashed with the generated artifacts.
+    const source_role = if mode == ProofModuleMode.Translation { ProofStageKind.Input } else { role };
+    match lean_compile(heap, tool, paths.stage, module, source, stages, source_role, &mut output, detail) {
         Result.Ok => {},
         Result.Err(problem) if audit_mode == ProofAuditMode.Suggest && problem == ProofError.LeanFailure => { strings.clear(detail); return Result.Ok(false); },
         Result.Err(problem) => { return Result.Err(problem); },

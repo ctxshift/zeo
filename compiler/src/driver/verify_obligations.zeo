@@ -31,6 +31,7 @@ fn proof_build_goals(exported: &mut ProofExport, model: &mut ProofModel, program
     if !equals(laws, "") {
         return proof_external_laws(exported, model, program, heap, laws);
     }
+    try proof_write::<comptime 1>(&mut (*exported).obligations, ["\n"]);
     var order = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
     defer vectors.release::<usize>(move order);
     for index in 0..vectors.len::<ProofText>(&(*program).laws) {
@@ -77,6 +78,15 @@ fn proof_goal(heap: &HeapAllocator, exported: &mut ProofExport, file_parts: [Tex
     return Result.Ok(goal);
 }
 
+fn proof_law_symbol(out: &mut strings.StringBuilder, law: ProofFunction, clause: Text) -> Result<void, ProofError> {
+    try proof_write::<comptime 1>(out, ["ZeoGenerated.fn_"]);
+    try proof_hex(out, law.source);
+    try proof_write::<comptime 1>(out, ["_"]);
+    try proof_hex(out, clause);
+    try proof_hex(out, law.name);
+    return proof_write::<comptime 1>(out, ["_"]);
+}
+
 fn proof_inline_law(exported: &mut ProofExport, model: &mut ProofModel, program: &ProofProgram, law: ProofFunction, heap: &HeapAllocator) -> Result<void, ProofError> {
     var scratch = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move scratch);
@@ -84,13 +94,13 @@ fn proof_inline_law(exported: &mut ProofExport, model: &mut ProofModel, program:
     const hash = resolver.native_text_digest(try proof_view(&scratch));
     const identity = try core.text.validate(core.mem.slice_from_array(&hash)).map_err(proof_utf8);
     strings.clear(&mut scratch);
-    try proof_symbol(&mut scratch, law, "zeo_ensures_");
+    try proof_law_symbol(&mut scratch, law, "$law_ensures_");
     _ = try model_add(model, program, heap, law, try proof_view(&scratch), law.body, PROOF_NONE, "");
     const out = &mut (*exported).obligations;
-    try proof_write::<comptime 5>(out, ["\nabbrev ZeoLaws.law_", identity, ".ensures := ", try proof_view(&scratch), "\n"]);
+    try proof_write::<comptime 5>(out, ["abbrev ZeoLaws.law_", identity, ".ensures := ", try proof_view(&scratch), "\n"]);
     if law.requires != PROOF_NONE {
         strings.clear(&mut scratch);
-        try proof_symbol(&mut scratch, law, "zeo_requires_");
+        try proof_law_symbol(&mut scratch, law, "$law_requires_");
         _ = try model_add(model, program, heap, law, try proof_view(&scratch), law.requires, PROOF_NONE, "");
         try proof_write::<comptime 5>(out, ["abbrev ZeoLaws.law_", identity, ".requires := ", try proof_view(&scratch), "\n"]);
     }
@@ -103,21 +113,21 @@ fn proof_inline_property(out: &mut strings.StringBuilder, program: &ProofProgram
     try proof_write::<comptime 3>(out, ["def ZeoLaws.law_", id, ".property : Prop :=\n  "]);
     try proof_binders(out, program, law.params, "∀");
     if pre {
-        try proof_write::<comptime 3>(out, ["(match ZeoLaws.law_", id, ".requires"]);
+        try proof_write::<comptime 3>(out, ["match ZeoLaws.law_", id, ".requires"]);
         try proof_arguments(out, program, law.params, " arg");
         try proof_write::<comptime 1>(out, [" with\n  | .ok false => True\n  | .ok true => "]);
     }
     try proof_write::<comptime 3>(out, ["ZeoLaws.law_", id, ".ensures"]);
     try proof_arguments(out, program, law.params, " arg");
-    try proof_write::<comptime 1>(out, [if pre { " = .ok true\n  | .failed _ => False)\n" } else { " = .ok true\n" }]);
+    try proof_write::<comptime 1>(out, [if pre { " = .ok true\n  | .failed _ => False\n\n" } else { " = .ok true\n\n" }]);
     try proof_write::<comptime 3>(out, ["def ZeoLaws.law_", id, ".hasInput : Prop :=\n  "]);
     try proof_binders(out, program, law.params, "∃");
     if pre {
         try proof_write::<comptime 3>(out, ["ZeoLaws.law_", id, ".requires"]);
         try proof_arguments(out, program, law.params, " arg");
-        return proof_write::<comptime 1>(out, [" = .ok true\n"]);
+        return proof_write::<comptime 1>(out, [" = .ok true\n\n"]);
     }
-    return proof_write::<comptime 1>(out, ["True\n"]);
+    return proof_write::<comptime 1>(out, ["True\n\n"]);
 }
 
 fn proof_binders(out: &mut strings.StringBuilder, program: &ProofProgram, first: usize, quantifier: Text) -> Result<void, ProofError> {

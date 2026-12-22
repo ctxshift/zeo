@@ -47,15 +47,9 @@ fn proof_with_lean(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, 
     if count != 0 {
         try lean_compile(heap, &(*run).tool, paths.stage, "CheckedIR", try proof_view(&(*artifacts).ir), stages, ProofStageKind.Input, &mut out, detail);
         try lean_compile(heap, &(*run).tool, paths.stage, "Equivalence", try proof_view(&(*artifacts).equivalence), stages, ProofStageKind.Input, &mut out, detail);
-        strings.clear(&mut proofs);
-        try proof_theorem_header(&mut proofs, ProofModuleMode.Translation);
-        for index in 0..count {
-            const entry = *vectors.get::<ProofGoal>(&(*artifacts).translation, index);
-            try proof_theorem(&mut proofs, &(*exported).pool, entry, "", ProofModuleMode.Translation);
-        }
         var translation_axioms: u8 = 0;
         _ = try proof_audit_run(heap, &(*run).tool, paths, &(*exported).pool, &(*artifacts).translation,
-            0, count, ProofAuditMode.Translation, try proof_view(&proofs), stages, &mut rows, &mut translation_axioms, detail);
+            0, count, ProofAuditMode.Translation, try proof_view(&(*artifacts).proofs), stages, &mut rows, &mut translation_axioms, detail);
     }
     try proof_write::<comptime 3>(report, [",\"translation_theorem_axioms\":{", try proof_view(&rows), "},\"proofs\":{"]);
     try proof_receipts(report, &*run);
@@ -82,7 +76,7 @@ fn proof_read_terms(heap: &HeapAllocator, directory: Text, exported: &ProofExpor
         }
         const data = try proof_view(&storage);
         try proof_candidate_header(data, snapshot);
-        try proof_theorem(out, &(*exported).pool, entry, data, ProofModuleMode.Obligations);
+        try proof_theorem(out, &(*exported).pool, entry, data);
         try proof_receipt(run, name, data);
     }
     return Result.Ok();
@@ -126,7 +120,7 @@ fn proof_suggest(heap: &HeapAllocator, opts: VerifyOptions, paths: VerifyLocatio
             if !(try proof_candidate_term(&mut term, program, goal, trial, opts.laws.size != 0, opts.contracts)) { break; }
             strings.clear(&mut proof);
             try proof_theorem_header(&mut proof, ProofModuleMode.Obligations);
-            try proof_theorem(&mut proof, &(*exported).pool, goal, try proof_view(&term), ProofModuleMode.Obligations);
+            try proof_theorem(&mut proof, &(*exported).pool, goal, try proof_view(&term));
             accepted = try proof_audit_run(heap, &(*run).tool, paths, &(*exported).pool, &(*exported).goals,
                 index, index + 1, ProofAuditMode.Suggest, try proof_view(&proof), stages, &mut rows, &mut used, detail);
             if !accepted { continue; }

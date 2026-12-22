@@ -121,7 +121,7 @@ fn verify_paths(heap: &HeapAllocator, options_pool: &ProofPool, options: VerifyO
     const output = try proof_real(requested, &mut storage);
     var path = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move path);
-    const lock = try proof_lock(try proof_path(&mut path, output, ".zeo-proof.lock"));
+    const lock = try proof_lock(try proof_path(&mut path, output, ".zeo-verify.lock"));
     defer proof_unlock(move lock);
     var private_path = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move private_path);
