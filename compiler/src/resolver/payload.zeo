@@ -12,11 +12,11 @@ struct PayloadFile {
 // Reuse the same buffer for all files in one verification pass.
 const PAYLOAD_READ_CAPACITY: usize = 32 * 1024;
 
-pub fn native_file_digest(path: Text, bytes: &mut Buffer) -> Result<[u8; 64], Error> {
+pub fn native_file_digest(path: Text, bytes: &mut Buffer) -> Result<[u8; SHA256_HEX], Error> {
     return file_digest(path, bytes);
 }
 
-pub fn native_text_digest(text: Text) -> [u8; 64] {
+pub fn native_text_digest(text: Text) -> [u8; SHA256_HEX] {
     var digest = Digest.new();
     digest.text(text);
     return digest.finish();
@@ -30,9 +30,10 @@ fn verify_payload(
     heap: &HeapAllocator,
     directory: Text,
     source_root: Text,
+    manifest: Text,
     expected: Text,
 ) -> Result<void, Error> {
-    const hex = try payload_digest(heap, directory, source_root);
+    const hex = try payload_digest(heap, directory, source_root, manifest);
     const prefix = length("sha256:");
     if length(expected) != prefix + SHA256_HEX ||
         !core.bytes.starts_with(core.text.bytes(expected), b"sha256:") ||
@@ -42,14 +43,14 @@ fn verify_payload(
     return Result.Ok();
 }
 
-fn payload_digest(heap: &HeapAllocator, directory: Text, source_root: Text) -> Result<[u8; 64], Error> {
+fn payload_digest(heap: &HeapAllocator, directory: Text, source_root: Text, manifest: Text) -> Result<[u8; SHA256_HEX], Error> {
     var pool = try text_pool(heap);
     defer release_text_pool(move pool);
     var files = try vectors.heap::<PayloadFile>(heap, 0).map_err(storage);
     defer vectors.release::<PayloadFile>(move files);
     try collect_payload(heap, directory, source_root, &mut files, &mut pool);
-    var scratch = try strings.heap(heap, 0).map_err(storage);
-    defer strings.release(move scratch);
+    const parsed_hash = native_text_digest(manifest);
+    const parsed_sum = try digest_hex(&parsed_hash);
     var digest = Digest.new();
     digest.text("{\"schema\":\"zeo-package-integrity-v1\",\"value\":{");
     for index in 0..vectors.len::<PayloadFile>(&files) {
@@ -57,9 +58,14 @@ fn payload_digest(heap: &HeapAllocator, directory: Text, source_root: Text) -> R
         if index != 0 {
             digest.text(",");
         }
-        json_string(&mut digest, get(&pool, entry.path));
+        const path = get(&pool, entry.path);
+        const sum = get(&pool, entry.sum);
+        if same(path, "package.toml") && !same(sum, parsed_sum) {
+            return Result.Err(Error.Integrity);
+        }
+        json_string(&mut digest, path);
         digest.text(":");
-        json_string(&mut digest, get(&pool, entry.sum));
+        json_string(&mut digest, sum);
     }
     digest.text("}}");
     return Result.Ok(digest.finish());
@@ -70,13 +76,42 @@ fn collect_payload(
 ) -> Result<void, Error> {
     var bytes = try core.mem.allocate_heap(heap, PAYLOAD_READ_CAPACITY, 0).map_err(storage);
     defer core.mem.release(move bytes);
-    try payload_entry(heap, directory, "package.toml", 0, &mut bytes, files, pool);
-    try payload_entry(heap, directory, source_root, 0, &mut bytes, files, pool);
-    var scratch = try strings.heap(heap, 0).map_err(storage);
-    defer strings.release(move scratch);
-    const wit_path = try build_text::<comptime 2>(&mut scratch, [directory, "/wit"]);
-    if is_directory(wit_path) { try payload_entry(heap, directory, "wit", 0, &mut bytes, files, pool); }
+    var normalized = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move normalized);
+    const relative_root = try payload_source_root(source_root, &mut normalized);
+    if length(relative_root) != 0 {
+        try payload_entry(heap, directory, "package.toml", 0, &mut bytes, files, pool);
+    }
+    try payload_entry(heap, directory, relative_root, 0, &mut bytes, files, pool);
+    if length(relative_root) != 0 && !same(relative_root, "wit") {
+        var scratch = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move scratch);
+        const wit_path = try build_text::<comptime 2>(&mut scratch, [directory, "/wit"]);
+        match file.metadata(wit_path) {
+            Result.Ok(_) => try payload_entry(heap, directory, "wit", 0, &mut bytes, files, pool),
+            Result.Err(_) => {},
+        }
+    }
     return Result.Ok();
+}
+
+fn payload_source_root<'a>(root: Text, builder: &'a mut strings.StringBuilder) -> Result<Text<'a>, Error> {
+    const bytes = core.text.bytes(root);
+    var start: usize = 0;
+    for end in 0..length(root) + 1 {
+        if end != length(root) && bytes[end] != b'/' && !(core.comptime.is_windows() && bytes[end] == b'\\') {
+            continue;
+        }
+        const part = fragment(root, start, end - start);
+        if length(part) != 0 && !same(part, ".") {
+            if strings.len(&*builder) != 0 {
+                try strings.append(&mut *builder, "/").map_err(storage);
+            }
+            try strings.append(&mut *builder, part).map_err(storage);
+        }
+        start = end + 1;
+    }
+    return strings.view(&*builder).map_err(text_error);
 }
 
 fn payload_entry(
@@ -142,7 +177,11 @@ fn payload_directory(
         if same(name, ".") || same(name, "..") {
             continue;
         }
-        const child = try build_text::<comptime 3>(&mut joined,[relative, "/", name]);
+        const child = if length(relative) == 0 {
+            name
+        } else {
+            try build_text::<comptime 3>(&mut joined, [relative, "/", name])
+        };
         try payload_entry(heap, root, child, depth + 1, &mut *bytes, &mut *files, &mut *pool);
     }
     return Result.Ok();
@@ -153,21 +192,30 @@ fn add_payload(
     pool: &TextPool,
     entry: PayloadFile,
 ) -> Result<void, Error> {
-    try append::<PayloadFile>(files, entry);
-    var index = vectors.len::<PayloadFile>(&*files) - 1;
+    const size = vectors.len::<PayloadFile>(&*files);
+    var index = size;
     while index != 0 {
         const prior = *vectors.get::<PayloadFile>(&*files, index - 1);
         const order = core.text.compare(get(pool, entry.path), get(pool, prior.path));
         if order == 0 {
-            return Result.Err(Error.Integrity);
+            if !same(get(pool, entry.sum), get(pool, prior.sum)) {
+                return Result.Err(Error.Integrity);
+            }
+            return Result.Ok();
         }
         if order > 0 {
             break;
         }
-        *vectors.get_mut::<PayloadFile>(&mut *files, index) = prior;
-        index = index - 1;
+        index -= 1;
     }
-    *vectors.get_mut::<PayloadFile>(files, index) = entry;
+    try append::<PayloadFile>(files, entry);
+    var slot = size;
+    while slot > index {
+        const prior = *vectors.get::<PayloadFile>(&*files, slot - 1);
+        *vectors.get_mut::<PayloadFile>(&mut *files, slot) = prior;
+        slot -= 1;
+    }
+    *vectors.get_mut::<PayloadFile>(&mut *files, index) = entry;
     return Result.Ok();
 }
 

@@ -264,7 +264,10 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         return env_command(heap, arguments);
     }
     if equals(command, "lock") {
-        return lock_command(heap, arguments);
+        return lock_command(heap, arguments, resolver.LockOperation.Refresh);
+    }
+    if equals(command, "fetch") {
+        return lock_command(heap, arguments, resolver.LockOperation.Fetch);
     }
     if equals(command, "doctor") {
         return wasi_doctor_command(heap, arguments, format);

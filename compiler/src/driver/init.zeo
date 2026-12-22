@@ -2,6 +2,7 @@ use std.console;
 use std.process;
 use core;
 use core.ascii;
+use core.bytes;
 use core.string_builder as strings;
 use std.file;
 
@@ -81,6 +82,8 @@ fn initialize_project(heap: &HeapAllocator, arguments: Arguments) -> Result<void
             } else {
                 return Result.Err(InitError.Arguments);
             }
+        } else if bytes.starts_with(core.text.bytes(value), b"-") {
+            return Result.Err(InitError.Arguments);
         } else {
             match path_index {
                 Option.Some(_) => return Result.Err(InitError.Arguments),

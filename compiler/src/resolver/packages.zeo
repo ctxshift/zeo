@@ -1,4 +1,6 @@
+use build_identity;
 use core;
+use core.decimal;
 use core.string_builder as strings;
 use core.vector as vectors;
 use source;
@@ -495,6 +497,7 @@ fn resolve_package_entry(
     }
     const name = try manifest_string(input, &fields, "package", "name");
     const version = try manifest_string(input, &fields, "package", "version");
+    try validate_compiler_version(try optional_string(field_value(input, &fields, "package", 0, "minimum-compiler-version")));
     const source_root = try manifest_string(input, &fields, "package", "source-root");
     if !relative_source_root(source_root) {
         return Result.Err(Error.Manifest);
@@ -520,6 +523,9 @@ fn resolve_package_entry(
         _ => if length(saved_origin) == 0 { "path" } else { saved_origin },
     };
     const editable = same(origin, "path");
+    if !editable {
+        try validate_published_dependencies(input, &fields);
+    }
     const location = if editable {
         try relative_directory(inputs.workspace, directory, &mut location_data)
     } else {
@@ -541,10 +547,10 @@ fn resolve_package_entry(
                 if !same(dep.name, name) || !same(dep.version, version) {
                     return Result.Err(Error.Manifest);
                 }
-                const hash = try payload_digest(heap, directory, source_root);
+                const hash = try payload_digest(heap, directory, source_root, input);
                 integrity = try build_text::<comptime 2>(&mut integrity_data, ["sha256:", try digest_hex(&hash)]);
             },
-            _ => try verify_payload(heap, directory, source_root, try lock_read(inputs.lock, lock_fields, entry, "content-hash")),
+            _ => try verify_payload(heap, directory, source_root, input, try lock_read(inputs.lock, lock_fields, entry, "content-hash")),
         }
         try package_id(&mut identity, name, fragment(origin, prefix, length(origin) - prefix), version)
     };
@@ -728,4 +734,61 @@ fn relative_source_root(value: Text) -> bool {
         }
     }
     return true;
+}
+
+fn validate_published_dependencies(input: Text, fields: &vectors.Vec<Field>) -> Result<void, Error> {
+    for index in 0..vectors.len::<Field>(fields) {
+        const field = *vectors.get::<Field>(fields, index);
+        if field.key.len != 0 && same(at(input, field.section), "dependencies") {
+            const dep = try dependency(at(input, field.value));
+            if length(dep.path) != 0 {
+                return Result.Err(Error.PublishedEditableDependency);
+            }
+        }
+    }
+    return Result.Ok();
+}
+
+fn invalid_version(_: decimal.ParseError) -> Error {
+    return Error.Manifest;
+}
+
+fn version_parts(value: Text) -> Result<[u64; 3], Error> {
+    var parts: [u64; 3] = [0, 0, 0];
+    var start: usize = 0;
+    var part: usize = 0;
+    const data = core.text.bytes(value);
+    for end in 0..length(value) + 1 {
+        if end != length(value) && data[end] != b'.' {
+            if data[end] < b'0' || data[end] > b'9' { return Result.Err(Error.Manifest); }
+            continue;
+        }
+        if part == 3 || end == start || (end - start > 1 && data[start] == b'0') {
+            return Result.Err(Error.Manifest);
+        }
+        parts[part] = try decimal.parse_u64(fragment(value, start, end - start)).map_err(invalid_version);
+        part += 1;
+        start = end + 1;
+    }
+    if part != 3 {
+        return Result.Err(Error.Manifest);
+    }
+    return Result.Ok(parts);
+}
+
+fn validate_compiler_version(required: Text) -> Result<void, Error> {
+    if length(required) == 0 {
+        return Result.Ok();
+    }
+    const minimum = try version_parts(required);
+    const actual = try version_parts(build_identity.VERSION);
+    for part in 0..3 {
+        if actual[part] < minimum[part] {
+            return Result.Err(Error.CompilerVersion);
+        }
+        if actual[part] > minimum[part] {
+            return Result.Ok();
+        }
+    }
+    return Result.Ok();
 }

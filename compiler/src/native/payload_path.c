@@ -163,10 +163,7 @@ uintptr_t zdev_canonical_directory(uint8_t *path, uintptr_t length,
     }
 #ifdef _WIN32
     wchar_t name[PATH_CAPACITY];
-    int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
-                                    (const char *)path, (int)length, name, PATH_CAPACITY - 1);
-    if (units <= 0) return 0;
-    name[units] = L'\0';
+    if (!windows_path(path, length, name)) return 0;
     HANDLE directory = CreateFileW(name, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                    NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
     if (directory == INVALID_HANDLE_VALUE) return 0;

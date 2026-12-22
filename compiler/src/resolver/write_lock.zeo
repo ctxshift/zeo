@@ -1,10 +1,13 @@
 use core;
 use core.string_builder as strings;
 use core.vector as vectors;
+use source;
+
+pub derive(Eq) enum LockOperation { Refresh, Fetch }
 
 struct LockOrder { index: usize, key: TextId }
 
-pub fn render_package_lock(heap: &HeapAllocator, manifest: Text, cache: Text, output: &mut strings.StringBuilder) -> Result<void, Error> {
+pub fn render_package_lock(heap: &HeapAllocator, manifest: Text, cache: Text, operation: LockOperation, output: &mut strings.StringBuilder) -> Result<void, Error> {
     var normalized = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move normalized);
     const path = try portable_path(manifest, &mut normalized);
@@ -39,7 +42,47 @@ pub fn render_package_lock(heap: &HeapAllocator, manifest: Text, cache: Text, ou
     var pool = try text_pool(heap);
     defer release_text_pool(move pool);
     const root = try resolve_package_entry(inputs, &empty_fields, heap, workspace, PackageSelection.Root(basename), 0, &mut graph, &mut pool);
+    if operation == LockOperation.Fetch {
+        const previous = try build_text::<comptime 2>(&mut normalized, [workspace, "/package.lock"]);
+        try preserve_published_hashes(heap, previous, &graph, &pool);
+    }
     return render_lock(heap, output, &graph, &pool, root);
+}
+
+fn preserve_published_hashes(heap: &HeapAllocator, path: Text, graph: &Packages, pool: &TextPool) -> Result<void, Error> {
+    const buffer = match source.load(path, heap) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => match problem { source.LoadError.Missing => return Result.Ok(), _ => return Result.Err(Error.Lock), },
+        };
+    defer source.release(move buffer);
+    const input = match source.view(&buffer, source.SourceId.new(path)) {
+        Result.Ok(value) => value.text(),
+        Result.Err(_) => return Result.Err(Error.Lock),
+    };
+    var fields = try vectors.heap::<Field>(heap, 0).map_err(storage);
+    defer vectors.release::<Field>(move fields);
+    try parse_toml(input, &mut fields);
+    try validate_lock(input, &fields);
+    if !same(field_value(input, &fields, "", 0, "lock-version"), "1") {
+        return Result.Err(Error.Lock);
+    }
+    const root = try manifest_string(input, &fields, "", "root");
+    try lock_lookup(input, &fields, root);
+    for index in 0..vectors.len::<Field>(&fields) {
+        const field = *vectors.get::<Field>(&fields, index);
+        if !same(at(input, field.section), "packages") || !same(at(input, field.key), "id") {
+            continue;
+        }
+        const id = try string_value(at(input, field.value));
+        for package_index in 0..vectors.len::<Package>(&(*graph).entries) {
+            const package = *vectors.get::<Package>(&(*graph).entries, package_index);
+            if !package.editable && same(get(pool, package.id), id) &&
+                !same(get(pool, package.integrity), try lock_read(input, &fields, field.instance, "content-hash")) {
+                return Result.Err(Error.Integrity);
+            }
+        }
+    }
+    return Result.Ok();
 }
 
 fn render_lock(heap: &HeapAllocator, output: &mut strings.StringBuilder, graph: &Packages, pool: &TextPool, root: usize) -> Result<void, Error> {
