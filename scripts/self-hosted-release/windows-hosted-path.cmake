@@ -3,13 +3,19 @@ function(check_windows_hosted_path path)
     if(directory STREQUAL "" OR NOT IS_ABSOLUTE "${directory}")
       message(FATAL_ERROR "Hosted Windows PATH requires absolute native tool directories")
     endif()
-    file(GLOB entries LIST_DIRECTORIES FALSE
-      "${directory}/py*" "${directory}/lua*" "${directory}/rust*"
-      "${directory}/cargo*" "${directory}/zeo*" "${directory}/vctip*")
+    file(GLOB entries LIST_DIRECTORIES FALSE "${directory}/*")
     foreach(entry IN LISTS entries)
       get_filename_component(name "${entry}" NAME)
       string(TOLOWER "${name}" name)
-      if(name MATCHES "^(pyw?|pythonw?[0-9.]*[tw]*(_d)?|pypyw?[0-9.]*w?|lua(c|jit)?(-?[0-9][0-9.]*)?|cargo(-[a-z0-9-]+)?|rust[a-z0-9-]*|zeo(-[a-z0-9-]+)?|vctip)([.](exe|com|cmd|bat|ps1))?$")
+      set(tool "${name}")
+      if(name MATCHES "[.](exe|com|cmd|bat|ps1)$")
+        string(REGEX REPLACE "[.][^.]*$" "" tool "${name}")
+      elseif(name MATCHES "[.]")
+        continue()
+      endif()
+
+      # Match tool families independently of release, architecture, or debug suffixes.
+      if(tool MATCHES "^((python|pypy|lua|rust)|(cargo|clippy|zeo)($|[-_.0-9])|(pyw?|pymanager|rls|vctip)$)")
         message(FATAL_ERROR "Unexpected tool on hosted Windows PATH: ${entry}")
       endif()
     endforeach()

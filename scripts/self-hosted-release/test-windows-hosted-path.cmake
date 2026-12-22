@@ -11,12 +11,17 @@ endif()
 cmake_path(ABSOLUTE_PATH ZEO_TEST_WORK NORMALIZE)
 
 file(MAKE_DIRECTORY "${ZEO_TEST_WORK}/native")
-file(TOUCH "${ZEO_TEST_WORK}/native/ninja.exe")
+foreach(name ar.exe cl.exe cmake.exe cvtres.exe link.exe lib.exe mspdbsrv.exe
+    mt.exe ninja.exe rc.exe lua54.dll python313.dll rustc.pdb vctip.exe.config)
+  file(TOUCH "${ZEO_TEST_WORK}/native/${name}")
+endforeach()
 check_windows_hosted_path("${ZEO_TEST_WORK}/native")
+
 foreach(name python.exe Python3.12.EXE python3.13t.exe python_d.exe pythonw_d.exe
-    pythonw3.12.exe pythonw3.12_d.exe pypy3w.exe py.cmd pyw.exe lua5.4.exe lua-5.4.exe
-    luac54.exe luajit.exe luajit-2.1.exe rustc.exe rustdoc.exe cargo.bat zeo.exe zeo-dev.exe
-    zeo-publish.exe vctip.exe)
+    pythonw3.12.exe pythonw3.12_d.exe python3.14-arm64.exe pymanager.exe pypy3w.exe
+    py.cmd pyw.exe lua5.4.exe lua.5.4.exe lua-5.4.exe luac54.exe luajit.exe
+    luajit-2.1.exe luajit-2.1.0-beta3.exe rustc.exe rustdoc.exe rust-analyzer.exe
+    cargo.bat clippy-driver.exe rls.exe zeo.exe zeo-dev.exe zeo-publish.exe vctip.exe)
   set(directory "${ZEO_TEST_WORK}/${name}-adjacent")
   file(MAKE_DIRECTORY "${directory}")
   file(TOUCH "${directory}/ninja.exe" "${directory}/${name}")
