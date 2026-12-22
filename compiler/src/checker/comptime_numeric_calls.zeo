@@ -24,9 +24,15 @@ fn numeric_operation(path: Text) -> Option<NumericOperation> {
         IntegerOp.Subtract
     } else if same(name, "mul") {
         IntegerOp.Multiply
-    } else if mode == OverflowMode.Wrap && same(name, "div") {
+    } else if same(name, "div") {
         IntegerOp.Divide
-    } else if mode == OverflowMode.Wrap && same(name, "shl") {
+    } else if same(name, "neg") {
+        IntegerOp.Negate
+    } else if same(name, "rem") {
+        IntegerOp.Remainder
+    } else if same(name, "shr") {
+        IntegerOp.RightShift
+    } else if same(name, "shl") {
         IntegerOp.LeftShift
     } else {
         return Option.None();
@@ -37,6 +43,10 @@ fn numeric_operation(path: Text) -> Option<NumericOperation> {
 fn numeric_arguments(s: Text, tree: &parser.Tree, node: usize) -> (usize, usize) {
     const first = next_child(s, tree, node, first_child(s, tree, node));
     return (first, next_child(s, tree, node, first));
+}
+
+fn numeric_shift(op: IntegerOp) -> bool {
+    return op == IntegerOp.LeftShift || op == IntegerOp.RightShift;
 }
 
 fn numeric_hint(
@@ -52,7 +62,7 @@ fn numeric_hint(
     if left != END {
         return left;
     }
-    const right = if op.operation == IntegerOp.LeftShift { END } else { binary_hint(s, tree, second, state) };
+    const right = if numeric_shift(op.operation) || op.operation == IntegerOp.Negate { END } else { binary_hint(s, tree, second, state) };
     if right != END {
         return right;
     }
@@ -77,7 +87,8 @@ fn check_numeric_operation(
     const arguments = numeric_arguments(s, tree, node);
     const first = arguments.0;
     const second = arguments.1;
-    if first == node || second == node || next_child(s, tree, node, second) != node {
+    const unary = op.operation == IntegerOp.Negate;
+    if first == node || (unary && second != node) || (!unary && (second == node || next_child(s, tree, node, second) != node)) {
         return Result.Err(at_anchor(s, tree, node, ProblemKind.Call));
     }
     const hint = numeric_hint(s, tree, first, second, expected, op, state);
@@ -85,12 +96,12 @@ fn check_numeric_operation(
     if !is_integer(&*state, ty) {
         return Result.Err(at_anchor(s, tree, first, ProblemKind.ComptimeIntegerOperand));
     }
-    if op.operation == IntegerOp.LeftShift {
+    if numeric_shift(op.operation) {
         const right = try infer(s, tree, cx, second, END, state);
         if !is_integer(&*state, right) {
             return Result.Err(at_anchor(s, tree, second, ProblemKind.ComptimeIntegerOperand));
         }
-    } else {
+    } else if !unary {
         try expression(s, tree, cx, second, ty, state);
     }
     return if op.mode == OverflowMode.Checked {
@@ -111,7 +122,8 @@ fn fold_numeric_operation(
     const arguments = numeric_arguments(s, tree, node);
     const first = arguments.0;
     const second = arguments.1;
-    if first == node || second == node || next_child(s, tree, node, second) != node {
+    const unary = op.operation == IntegerOp.Negate;
+    if first == node || (unary && second != node) || (!unary && (second == node || next_child(s, tree, node, second) != node)) {
         return Result.Err(at_anchor(s, tree, node, ProblemKind.Call));
     }
     const left = try fold_expression(
@@ -122,7 +134,9 @@ fn fold_numeric_operation(
         FoldMode.Scalar,
         state,
     );
-    const right = try fold_expression(s, tree, second, if op.operation == IntegerOp.LeftShift { END } else { left.ty }, FoldMode.Scalar, state);
+    const right = if unary { left } else {
+        try fold_expression(s, tree, second, if numeric_shift(op.operation) { END } else { left.ty }, FoldMode.Scalar, state)
+    };
     const a = match left.data {
         FoldData.Integer(value) => value,
         _ => return Result.Err(at_anchor(s, tree, first, ProblemKind.ComptimeIntegerOperand)),
@@ -137,6 +151,15 @@ fn fold_numeric_operation(
     }
     if op.mode == OverflowMode.Wrap {
         const raw = match op.operation {
+            IntegerOp.Negate => core.num.wrapping_sub(0, integer_bits(a)),
+            IntegerOp.RightShift => return match fold_arithmetic(&*state, ty, op.operation, a, b) {
+                Result.Ok(value) => Result.Ok(integer_fold(ty, value)),
+                Result.Err(issue) => Result.Err(at_anchor(s, tree, node, issue)),
+            },
+            IntegerOp.Remainder => return match fold_arithmetic(&*state, ty, op.operation, a, b) {
+                Result.Ok(value) => Result.Ok(integer_fold(ty, value)),
+                Result.Err(issue) => Result.Err(at_anchor(s, tree, node, issue)),
+            },
             IntegerOp.Add => core.num.wrapping_add(integer_bits(a), integer_bits(b)),
             IntegerOp.Subtract => core.num.wrapping_sub(integer_bits(a), integer_bits(b)),
             IntegerOp.Multiply => core.num.wrapping_mul(integer_bits(a), integer_bits(b)),
@@ -160,8 +183,12 @@ fn fold_numeric_operation(
     }
     match fold_arithmetic(&*state, ty, op.operation, a, b) {
         Result.Ok(value) => return Result.Ok(integer_fold(ty, value)),
-        Result.Err(_) => {
+        Result.Err(issue) => {
+            if issue != ProblemKind.ComptimeOverflow { return Result.Err(at_anchor(s, tree, node, issue)); }
             const negative = match op.operation {
+                IntegerOp.Negate => !a.negative,
+                IntegerOp.Divide => a.negative != b.negative,
+                IntegerOp.LeftShift => a.negative,
                 IntegerOp.Add => a.negative,
                 IntegerOp.Subtract => compare_integers(a, b) < 0,
                 IntegerOp.Multiply => a.negative != b.negative,

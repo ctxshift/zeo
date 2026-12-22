@@ -318,6 +318,39 @@ fn c_numeric(
     match op {
         RuntimeNumeric.FromBits => return c_float_bit_cast(w, input, tree, state, node, left),
         RuntimeNumeric.ToBits => return c_float_bit_cast(w, input, tree, state, node, left),
+        RuntimeNumeric.Classify(predicate) => {
+            const bits = match state.shape(ty) {
+                Shape.Float(width) => core.num.assert_exact(usize, width),
+                _ => return Result.Err(checked_invariant()),
+            };
+            const code: usize = match predicate {
+                FloatPredicate.IsNan => 0,
+                FloatPredicate.IsInf => 1,
+                FloatPredicate.SignBit => 2,
+            };
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zeo_f@_classify(@, zv@);\n", bits, code, left, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        RuntimeNumeric.Fma => {
+            const bits = match state.shape(ty) {
+                Shape.Float(width) => core.num.assert_exact(usize, width),
+                _ => return Result.Err(checked_invariant()),
+            };
+            const second = c_next(input, tree, state, first);
+            const factor = match try c_operand(w, input, tree, state, second) {
+                Option.Some(value) => value,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
+            const third = c_next(input, tree, state, second);
+            const addend = match try c_operand(w, input, tree, state, third) {
+                Option.Some(value) => value,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zeo_f@_fma(zv@, zv@, zv@);\n", bits, left, factor, addend);
+            return Result.Ok(CExpression.Value(result));
+        },
         RuntimeNumeric.IsOk => {
             const result = try c_temp(w, input, tree, state, node.ty);
             try w.ids(" = zv@.tag == 1;\n", left, 0, 0, 0);
@@ -333,10 +366,13 @@ fn c_numeric(
             return Result.Ok(CExpression.Value(result));
         },
         RuntimeNumeric.Arithmetic(arithmetic) => {
-            const second = c_next(input, tree, state, first);
-            const right = match try c_operand(w, input, tree, state, second) {
-                Option.Some(temporary) => temporary,
-                Option.None => return Result.Ok(CExpression.Diverges),
+            const unary = arithmetic.operation == IntegerOp.Negate;
+            const second = if unary { first } else { c_next(input, tree, state, first) };
+            const right = if unary { left } else {
+                match try c_operand(w, input, tree, state, second) {
+                    Option.Some(temporary) => temporary,
+                    Option.None => return Result.Ok(CExpression.Diverges),
+                }
             };
             const integer = try c_integer(input, tree, state, ty);
             const rhs = try c_integer(input, tree, state, (try c_node(input, tree, state, second)).ty);
@@ -346,6 +382,9 @@ fn c_numeric(
                 IntegerOp.Multiply => CheckedOperator.Multiply,
                 IntegerOp.Divide => CheckedOperator.Divide,
                 IntegerOp.LeftShift => CheckedOperator.ShiftLeft,
+                IntegerOp.RightShift => CheckedOperator.ShiftRight,
+                IntegerOp.Remainder => CheckedOperator.Remainder,
+                IntegerOp.Negate => CheckedOperator.Negate,
                 _ => return Result.Err(checked_invariant()),
             });
             const mode: usize = match arithmetic.mode {
@@ -391,8 +430,8 @@ fn c_numeric(
                 try w.put("; }\n");
                 return Result.Ok(CExpression.Value(result));
             }
-            if arithmetic.operation == IntegerOp.Divide || arithmetic.operation == IntegerOp.LeftShift {
-                try w.ids("zdev_number_check(zc@.error, ", number, 0, 0, 0);
+            if arithmetic.operation == IntegerOp.Divide || arithmetic.operation == IntegerOp.Remainder || numeric_shift(arithmetic.operation) {
+                try w.ids("zeo_require_number((zeo_number){0, zc@.error}, ", number, 0, 0, 0);
                 try c_site(w, input, tree, state, node);
                 try w.put(");\n");
             }

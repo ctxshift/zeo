@@ -166,7 +166,7 @@ fn c_header_function(
         try c_header_prototype(w, headers, binding, result_alias);
         try w.put(": 1, default: 0), \"C header signature changed\");\n");
     }
-    try c_signature(w, input, tree, state, item);
+    try c_signature(CSignature.Definition, w, input, tree, state, item);
     try w.put(" {\n");
     if binding.result != VOID {
         try w.put("return (");

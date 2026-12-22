@@ -323,10 +323,13 @@ fn c_place(
                 Option.Some(temporary) => temporary,
                 Option.None => return Result.Ok(Option.None()),
             };
-            const word = try c_index_guard(w, input, tree, state, at);
-            try w.ids("zv@, @, \"array index out of bounds\", ", subscript, size, 0, 0);
-            try c_site(w, input, tree, state, item);
-            try w.put(");\n");
+            const word = try c_index_word(input, tree, state, at);
+            if c_index_checks(input) {
+                try w.put(if length(word) == 0 { "zdev_bound(" } else { "zdev_bound_wide(" });
+                try w.ids("zv@, @, \"array index out of bounds\", ", subscript, size, 0, 0);
+                try c_site(w, input, tree, state, item);
+                try w.put(");\n");
+            }
             try w.ids("uint8_t *zp@ = zp@ + zv@", result, ptr, subscript, 0);
             try w.put(word);
             try w.put(" * sizeof(");
@@ -342,16 +345,19 @@ fn c_place(
                 Option.Some(temporary) => temporary,
                 Option.None => return Result.Ok(Option.None()),
             };
-            const word = try c_index_guard(w, input, tree, state, at);
-            try w.ids(
-                "zv@, zv@.length, \"slice index out of bounds\", ",
-                subscript,
-                slice,
-                0,
-                0,
-            );
-            try c_site(w, input, tree, state, item);
-            try w.put(");\n");
+            const word = try c_index_word(input, tree, state, at);
+            if c_index_checks(input) {
+                try w.put(if length(word) == 0 { "zdev_bound(" } else { "zdev_bound_wide(" });
+                try w.ids(
+                    "zv@, zv@.length, \"slice index out of bounds\", ",
+                    subscript,
+                    slice,
+                    0,
+                    0,
+                );
+                try c_site(w, input, tree, state, item);
+                try w.put(");\n");
+            }
             try w.ids(
                 "uint8_t *zp@ = (uint8_t *)(void *)zv@.data + zv@",
                 result,
@@ -374,8 +380,14 @@ fn c_place(
 }
 
 // The guard consumes the full index before the address uses its low word.
-fn c_index_guard(
-    w: &mut CWriter,
+fn c_index_checks(input: CheckInput) -> bool {
+    return match input.output {
+        Option.Some(output) => output.checks,
+        Option.None => true,
+    };
+}
+
+fn c_index_word(
     input: CheckInput,
     tree: &parser.Tree,
     state: &State,
@@ -384,10 +396,8 @@ fn c_index_guard(
     const ty = (try c_node(input, tree, state, index)).ty;
     const integer = try c_integer(input, tree, state, ty);
     if integer.width > 64 {
-        try w.put("zdev_bound_wide(");
         return Result.Ok(".lo");
     }
-    try w.put("zdev_bound(");
     return Result.Ok("");
 }
 

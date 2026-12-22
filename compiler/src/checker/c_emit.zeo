@@ -140,12 +140,15 @@ fn c_symbol(
         return w.ids("zdev_header_@", item.declaration, 0, 0, 0);
     }
     return match item.body {
-        CheckedBody.Zeo(_) => w.ids("zf@_@", item.declaration, item.arguments, 0, 0),
+        CheckedBody.Zeo(_) => w.ids("zeo_fn_@_@", item.declaration, item.arguments, 0, 0),
         _ => w.put(node_text(input.text(), tree, name_node(input.text(), tree, item.declaration))),
     };
 }
 
+derive(Eq) enum CSignature { Prototype, Definition }
+
 fn c_signature(
+    form: CSignature,
     w: &mut CWriter,
     input: CheckInput,
     tree: &parser.Tree,
@@ -156,6 +159,7 @@ fn c_signature(
     try w.put(" ");
     try c_symbol(w, input, tree, state, item);
     try w.put("(");
+    var ordinal: usize = 0;
     var param = c_optional(item.parameters.first);
     if param == NO_NODE {
         try w.put("void");
@@ -167,7 +171,12 @@ fn c_signature(
             _ => return Result.Err(checked_invariant()),
         };
         try c_type(w, input, tree, state, node.ty);
-        try w.ids(" zl@", id, 0, 0, 0);
+        if form == CSignature.Prototype {
+            try w.ids(" zeo_v@", ordinal, 0, 0, 0);
+        } else {
+            try w.ids(" zl@", id, 0, 0, 0);
+        }
+        ordinal += 1;
         param = c_next(input, tree, state, param);
         if param != NO_NODE {
             try w.put(", ");
@@ -277,7 +286,7 @@ fn emit_checked_c(
     );
     if wasm || output.native_target || (*state).target.bits == host_target().bits || c_needs_pointer_width(state) {
         try w.ids(
-            "_Static_assert(sizeof(uintptr_t) * CHAR_BIT == @, \"Zeo target pointer width mismatch\");\n",
+            "_Static_assert(sizeof(uintptr_t) * CHAR_BIT == @, \"unsupported C target index width: selected Zeo and C target must agree\");\n",
             core.num.assert_exact(usize, (*state).target.bits),
             0,
             0,
@@ -301,7 +310,7 @@ fn emit_checked_c(
                 _ => {},
             }
         }
-        try c_signature(&mut w, input, tree, state, item);
+        try c_signature(CSignature.Prototype, &mut w, input, tree, state, item);
         try w.put(";\n");
     }
     try c_statics(&mut w, input, tree, state, false);
@@ -330,6 +339,9 @@ fn emit_checked_c(
         try c_wasm_entry(&mut w, input, tree, state, entry);
     } else if !wasm && output.artifact == CArtifact.Executable && entry != NO_NODE {
         const item = try c_find_function(input, tree, state, entry, END);
+        if !split {
+            try w.put("#line 1 \"<zeo-generated>\"\n");
+        }
         try w.put("int main(int argc, char **argv) {\nzeo_process_argc = argc; zeo_process_argv = argv;\n");
         try c_float_environment(&mut w);
         if item.result != VOID {
@@ -357,7 +369,10 @@ fn emit_checked_c(
             w.next = 0;
             const named_test = node_kind(input.text(), tree, item.declaration) == parser.Kind.Test;
             w.test_sites = output.tests && named_test;
-            try c_signature(&mut w, input, tree, state, item);
+            if !split {
+                try c_function_location(&mut w, input, tree, item);
+            }
+            try c_signature(CSignature.Definition, &mut w, input, tree, state, item);
             try w.put(" {\n");
             match item.body {
                 CheckedBody.CExport(_) => try c_float_environment(&mut w),
@@ -395,6 +410,32 @@ fn c_loose_entry(input: CheckInput, tree: &parser.Tree, state: &State, item: Che
         node_text(input.text(), tree, name_node(input.text(), tree, item.declaration)),
         "main",
     );
+}
+
+fn c_function_location(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, item: CheckedFunction) -> Result<void, Problem> {
+    const span = match input_span(input, tree, tree.node(item.declaration).span) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(checked_invariant()),
+    };
+    const location = source.location(span);
+    try w.ids("#line @ \"", location.start.line, 0, 0, 0);
+    const path = location.id.path();
+    const data = core.text.bytes(path);
+    var start: usize = 0;
+    for i in 0..core.mem.len(data) {
+        if data[i] == b'\\' || data[i] == b'"' || data[i] < 32 {
+            try w.put(fragment(path, start, i));
+            if data[i] < 32 {
+                try c_byte(w, core.num.assert_exact(usize, data[i]));
+            } else {
+                try w.put("\\");
+                try w.put(fragment(path, i, i + 1));
+            }
+            start = i + 1;
+        }
+    }
+    try w.put(fragment(path, start, core.mem.len(data)));
+    return w.put("\"\n");
 }
 
 fn c_quoted(w: &mut CWriter, text: Text) -> Result<void, Problem> {

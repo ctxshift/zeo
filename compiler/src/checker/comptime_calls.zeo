@@ -339,6 +339,32 @@ fn comptime_call_type(
     if same(op, "num.is_ok") || same(op, "num.value_or") {
         return checked_numeric_consumer(s, tree, cx, node, head, expected, same(op, "num.value_or"), state);
     }
+    if same(op, "num.fma") || same(op, "num.signbit") || same(op, "num.is_nan") || same(op, "num.is_inf") {
+        const first = next_child(s, tree, node, first_child(s, tree, node));
+        const fused = same(op, "num.fma");
+        const arity: usize = if fused { 3 } else { 1 };
+        if child_count(s, tree, node, first) != arity {
+            return Result.Err(at_node(s, tree, head, ProblemKind.Call));
+        }
+        const hint = if fused { expected } else { END };
+        const ty = try expression(s, tree, cx, first, hint, state);
+        match state.shape(ty) {
+            Shape.Float(_) => {},
+            _ => return Result.Err(at_node(s, tree, first, ProblemKind.FloatBitsType)),
+        }
+        if fused {
+            const second = next_child(s, tree, node, first);
+            try expression(s, tree, cx, second, ty, state);
+            try expression(s, tree, cx, next_child(s, tree, node, second), ty, state);
+            try typed_builtin_call(node, head, ty, FlowEntry.CheckedNumeric(RuntimeNumeric.Fma), state);
+            return Result.Ok(ty);
+        }
+        const predicate = if same(op, "num.is_nan") { FloatPredicate.IsNan } else if same(op, "num.is_inf") {
+            FloatPredicate.IsInf
+        } else { FloatPredicate.SignBit };
+        try typed_builtin_call(node, head, BOOL, FlowEntry.CheckedNumeric(RuntimeNumeric.Classify(predicate)), state);
+        return Result.Ok(BOOL);
+    }
     if same(op, "num.to_bits") {
         const first = next_child(s, tree, node, first_child(s, tree, node));
         if first == node || next_child(s, tree, node, first) != node {

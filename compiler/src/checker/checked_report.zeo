@@ -680,6 +680,12 @@ fn write_checked_operation(
             match operation {
                 RuntimeNumeric.FromBits => try add(buffer, "from_bits"),
                 RuntimeNumeric.ToBits => try add(buffer, "to_bits"),
+                RuntimeNumeric.Fma => try add(buffer, "fma"),
+                RuntimeNumeric.Classify(predicate) => try add(buffer, match predicate {
+                    FloatPredicate.IsNan => "is_nan",
+                    FloatPredicate.IsInf => "is_inf",
+                    FloatPredicate.SignBit => "signbit",
+                }),
                 RuntimeNumeric.IsOk => try add(buffer, "is_ok"),
                 RuntimeNumeric.ValueOr => try add(buffer, "value_or"),
                 RuntimeNumeric.Arithmetic(arithmetic) => {
@@ -697,6 +703,11 @@ fn write_checked_operation(
                             IntegerOp.Add => "add",
                             IntegerOp.Subtract => "sub",
                             IntegerOp.Multiply => "mul",
+                            IntegerOp.Negate => "neg",
+                            IntegerOp.Divide => "div",
+                            IntegerOp.Remainder => "rem",
+                            IntegerOp.LeftShift => "shl",
+                            IntegerOp.RightShift => "shr",
                             _ => return Result.Err(checked_invariant()),
                         },
                     );

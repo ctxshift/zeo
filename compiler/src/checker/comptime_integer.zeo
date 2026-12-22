@@ -123,6 +123,7 @@ fn fold_arithmetic(
     const a = left.magnitude;
     const b = right.magnitude;
     const value = match op {
+        IntegerOp.Negate => Option.Some(folded_integer(a, !left.negative)),
         IntegerOp.Add => add_integers(left, right),
         IntegerOp.Subtract => add_integers(left, folded_integer(b, !right.negative)),
         IntegerOp.Multiply => match core.num.checked_mul(a, b) {

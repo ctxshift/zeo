@@ -150,6 +150,8 @@ fn lower_call(
                 const argument = match operation {
                     RuntimeNumeric.FromBits => next_child(s, tree, node, first),
                     RuntimeNumeric.ToBits => first,
+                    RuntimeNumeric.Classify(_) => first,
+                    RuntimeNumeric.Fma => first,
                     RuntimeNumeric.IsOk => first,
                     RuntimeNumeric.ValueOr => first,
                     RuntimeNumeric.Arithmetic(_) => first,
