@@ -10,6 +10,8 @@ import subprocess
 import sys
 import time
 
+from proof_contracts import checked_contracts
+from proof_model import Model, Program
 from zeo_verify import attempt, attempt_lock
 
 
@@ -65,6 +67,72 @@ def failed(result, label):
             and not any(report.get(key) for key in ("theorem_axioms", "translation_theorem_axioms",
                                                     "candidate_theorem_axioms")),
             f"{label}: expected failed report without audit")
+
+
+def python_contract_rows(args):
+    source = ROOT / "examples/verified-parity/package.toml"
+    result = subprocess.run([str(args.frontend), "checked-proof", str(source), "--mode", "build"],
+                            cwd=ROOT, env=args.env, capture_output=True, timeout=30)
+    require(result.returncode == 0, f"contract report failed: {result.stderr!r}")
+    report = result.stdout.decode()
+    rows = report.split("\n")
+    contracts = [row for row in rows if row.startswith("contract\t")]
+    require(contracts and all(len(row.split("\t")) == 7 for row in contracts), "missing contract clause offsets")
+    previous = "\n".join(row.rsplit("\t", 2)[0] if row.startswith("contract\t") else row for row in rows)
+    programs = [Program(checked, source) for checked in (report, previous)]
+    outcomes = [checked_contracts(program, Model(program), True) for program in programs]
+    require(outcomes[0] == outcomes[1], "the two checked contract row layouts changed Python proof generation")
+    require({item["kind"] for item in outcomes[0][0]} ==
+            {"requires_witness", "total_correctness", "caller_precondition"}, "missing Python contract goal")
+
+
+def source_proof_failures(args):
+    example = ROOT / "examples/verified-parity"
+    cases = (
+        ("false-law", "laws/roundtrip/check.zeo", b"== value", b"!= value", b"ensures(",
+         ("--target", "roundtrip"), 'law "flag_round_trip": unresolved law property'),
+        ("unmet-call", "encode/flag.zeo", b"next_code(bit(value))", b"next_code(2)", b"next_code(2)",
+         ("--contracts", "--total"), "unresolved caller precondition for 'flag' calling '"),
+    )
+    for tag, local_source, before, after, token, flags, expected in cases:
+        package = args.out / f"{tag}-package"
+        shutil.copytree(example / "src", package / "src")
+        manifest = package / "package.toml"
+        shutil.copyfile(example / "package.toml", manifest)
+        source = package / "src" / local_source
+        contents = source.read_bytes()
+        require(contents.count(before) == 1, f"{tag}: fixture changed")
+        contents = contents.replace(before, after)
+        source.write_bytes(contents)
+        code, export, _ = cli(args, f"{tag}-export", manifest, *flags)
+        require(code == 0, f"{tag}: fixture did not export")
+        terms = package / "proofs"
+        terms.mkdir()
+        for law in export["inputs"]["laws"]:
+            for suffix in (".lean", ".witness.lean"):
+                proof = law["selector"]["declaration"] + suffix
+                shutil.copyfile(example / "proofs" / proof, terms / f"law-{law['id']}{suffix}")
+        for contract in export["inputs"].get("contracts", []):
+            proof = f"{contract['selector']['declaration']}.{contract['kind']}.lean"
+            shutil.copyfile(example / "proofs" / proof, terms / contract["proof"])
+        result = cli(args, tag, manifest, *flags, "--proofs", terms, action="check")
+        failed(result, tag)
+        errors = [row for row in result[1]["failure"]["diagnostics"] if row["primary"]]
+        require(len(errors) == 1, f"{tag}: expected one source diagnostic, got {errors}")
+        error = errors[0]
+        position = contents.index(token)
+        prefix = contents[:position].decode()
+        line, column = prefix.count("\n") + 1, len(prefix.rsplit("\n", 1)[-1]) + 1
+        path = Path(local_source)
+        logical = ".".join(path.parent.parts) + "/" + path.name
+        primary = error["primary"]
+        require(error["message"].startswith(expected) and primary["path"].startswith("verified-parity@editable:")
+                and primary["path"].rsplit(":", 1)[-1] == logical
+                and (primary["byte_start"], primary["line"], primary["column"]) == (position, line, column),
+                f"{tag}: proof failure points to the wrong source location: {error}")
+        if tag == "unmet-call":
+            require(error["message"].endswith(":encode/flag.zeo#next_code'"), f"{tag}: missing resolved callee")
+        require(not (args.out / tag / "Proofs.lean").exists(), f"{tag}: rejected proof was published")
 
 
 def lock_contention(args):
@@ -387,6 +455,8 @@ def surface(args):
                 and len(report["translation_theorem_axioms"]) == 3, "Lean rejected the short-circuit model")
 
     test("order", order)
+    test("python-contract-rows", lambda: python_contract_rows(args))
+    test("source-proof-failures", lambda: source_proof_failures(args))
     require(not failures, "\n".join(failures))
 
 

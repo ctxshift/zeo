@@ -1,0 +1,139 @@
+use core;
+use core.json;
+use core.string_builder as strings;
+use core.vector as vectors;
+use diagnostic;
+use resolver;
+use source;
+
+fn proof_checked_terms(
+    heap: &HeapAllocator, tool: &LeanTool, paths: VerifyLocation, program: &ProofProgram, exported: &ProofExport,
+    terms: Text, stages: &mut ProofStages, detail: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder,
+) -> Result<void, ProofError> {
+    var output = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move output);
+    const scoped = vectors.len::<ProofText>(&(*program).laws) != 0 || vectors.len::<ProofContract>(&(*program).contracts) != 0;
+    const format = if scoped { LeanMessageFormat.Json } else { LeanMessageFormat.Text };
+    match lean_compile_formatted(heap, tool, paths.stage, "Proofs", terms, stages, ProofStageKind.Module, &mut output, detail, format) {
+        Result.Ok => { return Result.Ok(); },
+        Result.Err(problem) => {
+            if scoped && problem == ProofError.LeanFailure {
+                try proof_lean_diagnostics(heap, paths, program, exported, terms, try proof_view(&output), diagnostics);
+            }
+            return Result.Err(problem);
+        },
+    }
+}
+
+fn proof_lean_diagnostics(
+    heap: &HeapAllocator, paths: VerifyLocation, program: &ProofProgram, exported: &ProofExport,
+    generated: Text, messages: Text, out: &mut strings.StringBuilder,
+) -> Result<void, ProofError> {
+    const count = vectors.len::<ProofGoal>(&(*exported).goals);
+    var matched = try vectors.heap::<bool>(heap, count).map_err(proof_alloc);
+    defer vectors.release::<bool>(move matched);
+    for _ in 0..count { try proof_push::<bool>(&mut matched, false); }
+    var start: usize = 0;
+    while start < proof_len(messages) {
+        const end = proof_find(messages, b'\n', start);
+        const row = proof_trim(proof_part(messages, start, end));
+        match proof_json(heap, row) {
+            Result.Ok(value) => {
+                defer json.release(move value);
+                try proof_match_lean_error(&value, generated, exported, &mut matched);
+            },
+            Result.Err(_) => {},
+        }
+        start = end + 1;
+    }
+    var index: usize = 0;
+    for ordinal in 0..count {
+        if !*vectors.get::<bool>(&matched, ordinal) { continue; }
+        const goal = *vectors.get::<ProofGoal>(&(*exported).goals, ordinal);
+        match goal.site {
+            Option.Some(site) => {
+                if try proof_report_goal(heap, paths, program, &(*exported).pool, site, out, index) { index += 1; }
+            },
+            Option.None => {},
+        }
+    }
+    return Result.Ok();
+}
+
+fn proof_match_lean_error(
+    value: &json.Value, generated: Text, exported: &ProofExport, matched: &mut vectors.Vec<bool>,
+) -> Result<void, ProofError> {
+    const root = proof_json_index(json.root(value));
+    if root == PROOF_NONE { return Result.Ok(); }
+    const severity = try proof_json_field(value, root, "severity");
+    const file = try proof_json_field(value, root, "fileName");
+    if severity == PROOF_NONE || file == PROOF_NONE || !equals(try proof_json_text(value, severity, false), "error") {
+        return Result.Ok();
+    }
+    const filename = try proof_json_text(value, file, false);
+    const position = try proof_json_field(value, root, "pos");
+    const number = if position == PROOF_NONE { PROOF_NONE } else { try proof_json_field(value, position, "line") };
+    const line = if equals(filename, "Proofs.lean") && number != PROOF_NONE {
+        proof_lean_line(generated, proof_id(try proof_json_text(value, number, false)))
+    } else { "" };
+    const pool = &(*exported).pool;
+    for index in 0..vectors.len::<ProofGoal>(&(*exported).goals) {
+        const goal = *vectors.get::<ProofGoal>(&(*exported).goals, index);
+        const label = pool.get(goal.file);
+        if equals(filename, label) || proof_lean_prefix(line, "theorem ", pool.get(goal.theorem), " ") ||
+            proof_lean_prefix(line, "  zeo_law_term% \"", label, "\" ") {
+            *vectors.get_mut::<bool>(matched, index) = true;
+        }
+    }
+    return Result.Ok();
+}
+
+fn proof_lean_line(data: Text, number: usize) -> Text {
+    if number == 0 || number == PROOF_NONE { return ""; }
+    var line: usize = 1;
+    var start: usize = 0;
+    while start < proof_len(data) {
+        const end = proof_find(data, b'\n', start);
+        if number == line { return proof_part(data, start, end); }
+        start = end + 1;
+        line += 1;
+    }
+    return "";
+}
+
+fn proof_lean_prefix(line: Text, prefix: Text, name: Text, suffix: Text) -> bool {
+    const length = proof_len(prefix) + proof_len(name) + proof_len(suffix);
+    if proof_len(line) < length { return false; }
+    const boundary = proof_len(prefix) + proof_len(name);
+    return equals(proof_part(line, 0, proof_len(prefix)), prefix) &&
+        equals(proof_part(line, proof_len(prefix), boundary), name) &&
+        equals(proof_part(line, boundary, length), suffix);
+}
+
+fn proof_report_goal(
+    heap: &HeapAllocator, paths: VerifyLocation, program: &ProofProgram, pool: &ProofPool,
+    site: ProofGoalSite, out: &mut strings.StringBuilder, index: usize,
+) -> Result<bool, ProofError> {
+    const origin = pool.get(site.origin);
+    for ordinal in 0..vectors.len::<ProofText>(&(*program).inputs) {
+        const entry = try proof_input(program, ordinal);
+        if !equals(origin, proof_source_name(program, entry)) { continue; }
+        var storage = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move storage);
+        try proof_read_file(heap, &mut storage, proof_disk_source(paths, entry, origin), PROOF_SOURCE_LIMIT);
+        const text = try proof_view(&storage);
+        const digest = resolver.native_text_digest(text);
+        if !equals(try core.text.validate(core.mem.slice_from_array(&digest)).map_err(proof_utf8), entry.digest) {
+            return Result.Err(ProofError.InputChanged);
+        }
+        const input = source.from_text(source.SourceId.new(origin), text);
+        const span = try source.span(input, site.offset, site.offset).map_err(proof_failure_span);
+        const failure = diagnostic.at_span(span, "E0001", pool.get(site.message));
+        try diagnostic.append_report(heap, failure, diagnostic.Format.Json, out, index).map_err(proof_failure_render);
+        return Result.Ok(true);
+    }
+    return Result.Ok(false);
+}
+
+fn proof_failure_span(_: source.SpanError) -> ProofError { return ProofError.MissingCheckedNode; }
+fn proof_failure_render(_: diagnostic.RenderError) -> ProofError { return ProofError.VerificationStorageLimitExceeded; }

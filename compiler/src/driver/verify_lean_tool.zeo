@@ -147,7 +147,16 @@ fn lean_command<comptime N: usize>(heap: &HeapAllocator, tool: &LeanTool, stage:
     return Result.Ok();
 }
 
+derive(Eq) enum LeanMessageFormat { Text, Json }
+
 fn lean_compile(heap: &HeapAllocator, tool: &LeanTool, stage: Text, name: Text, data: Text, stages: &mut ProofStages, kind: ProofStageKind, out: &mut strings.StringBuilder, detail: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    return lean_compile_formatted(heap, tool, stage, name, data, stages, kind, out, detail, LeanMessageFormat.Text);
+}
+
+fn lean_compile_formatted(
+    heap: &HeapAllocator, tool: &LeanTool, stage: Text, name: Text, data: Text, stages: &mut ProofStages,
+    kind: ProofStageKind, out: &mut strings.StringBuilder, detail: &mut strings.StringBuilder, format: LeanMessageFormat,
+) -> Result<void, ProofError> {
     var source_name = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move source_name);
     var output_name = try strings.heap(heap, 0).map_err(proof_alloc);
@@ -155,6 +164,9 @@ fn lean_compile(heap: &HeapAllocator, tool: &LeanTool, stage: Text, name: Text, 
     const file = try proof_name::<comptime 2>(&mut source_name, [name, ".lean"]);
     try proof_stage_write(heap, stage, stages, kind, file, data);
     const output = try proof_name::<comptime 2>(&mut output_name, [name, ".olean"]);
+    if format == LeanMessageFormat.Json {
+        return lean_command::<comptime 4>(heap, tool, stage, ["--json", "-o", output, file], out, detail);
+    }
     return lean_command::<comptime 3>(heap, tool, stage, ["-o", output, file], out, detail);
 }
 

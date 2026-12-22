@@ -19,7 +19,7 @@ fn release_proof_run(run: ProofRun) -> void {
     strings.release(move run.previous);
 }
 
-fn proof_with_lean(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts, snapshot: Text, stages: &mut ProofStages, run: &mut ProofRun, report: &mut strings.StringBuilder, detail: &mut strings.StringBuilder) -> Result<void, ProofError> {
+fn proof_with_lean(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts, snapshot: Text, stages: &mut ProofStages, run: &mut ProofRun, report: &mut strings.StringBuilder, detail: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder) -> Result<void, ProofError> {
     var out = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move out);
     var rows = try strings.heap(heap, 0).map_err(proof_alloc);
@@ -37,21 +37,22 @@ fn proof_with_lean(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, 
     if opts.action == ProofAction.Suggest {
         return proof_suggest(heap, opts, paths, program, exported, snapshot, stages, run, report, detail);
     }
+    try proof_checked_terms(heap, &(*run).tool, paths, program, exported, try proof_view(&proofs), stages, detail, diagnostics);
     var used: u8 = 0;
     _ = try proof_audit_run(heap, &(*run).tool, paths, &(*exported).pool, &(*exported).goals, 0,
-        vectors.len::<ProofGoal>(&(*exported).goals), ProofAuditMode.Check, try proof_view(&proofs), stages, &mut rows, &mut used, detail);
-    try proof_write::<comptime 3>(report, [",\"theorem_axioms\":{", try proof_view(&rows), "},\"used_axioms\":"]);
-    try proof_ax_list(report, used);
+        vectors.len::<ProofGoal>(&(*exported).goals), ProofAuditMode.Check, "", stages, &mut rows, &mut used, detail);
+    try proof_write::<comptime 3>(report, [",\"theorem_axioms\":{", try proof_view(&rows), "}"]);
     strings.clear(&mut rows);
     const count = vectors.len::<ProofGoal>(&(*artifacts).translation);
     if count != 0 {
         try lean_compile(heap, &(*run).tool, paths.stage, "CheckedIR", try proof_view(&(*artifacts).ir), stages, ProofStageKind.Input, &mut out, detail);
         try lean_compile(heap, &(*run).tool, paths.stage, "Equivalence", try proof_view(&(*artifacts).equivalence), stages, ProofStageKind.Input, &mut out, detail);
-        var translation_axioms: u8 = 0;
         _ = try proof_audit_run(heap, &(*run).tool, paths, &(*exported).pool, &(*artifacts).translation,
-            0, count, ProofAuditMode.Translation, try proof_view(&(*artifacts).proofs), stages, &mut rows, &mut translation_axioms, detail);
+            0, count, ProofAuditMode.Translation, try proof_view(&(*artifacts).proofs), stages, &mut rows, &mut used, detail);
     }
-    try proof_write::<comptime 3>(report, [",\"translation_theorem_axioms\":{", try proof_view(&rows), "},\"proofs\":{"]);
+    try proof_write::<comptime 3>(report, [",\"translation_theorem_axioms\":{", try proof_view(&rows), "},\"used_axioms\":"]);
+    try proof_ax_list(report, used);
+    try proof_write::<comptime 1>(report, [",\"proofs\":{"]);
     try proof_receipts(report, &*run);
     return proof_write::<comptime 1>(report, ["}"]);
 }

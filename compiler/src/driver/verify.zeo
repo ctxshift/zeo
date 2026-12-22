@@ -11,6 +11,14 @@ use std.process;
 
 derive(Eq) enum ProofAction { Export, Check, Suggest }
 
+fn proof_action_name(action: ProofAction) -> Text<'static> {
+    return match action {
+        ProofAction.Export => "export",
+        ProofAction.Check => "check",
+        ProofAction.Suggest => "suggest",
+    };
+}
+
 struct VerifyOptions {
     action: ProofAction,
     json_diagnostics: bool,
@@ -131,13 +139,21 @@ fn verify_paths(heap: &HeapAllocator, options_pool: &ProofPool, options: VerifyO
     try proof_publish(heap, stage, output, "report.json", "{\"state\":\"in_progress\",\"used_axioms\":null}\n");
     var details = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move details);
-    match verify_attempt(heap, options_pool, options, stage, output, &mut details) {
+    var diagnostics = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move diagnostics);
+    match verify_attempt(heap, options_pool, options, stage, output, &mut details, &mut diagnostics) {
         Result.Ok => { return Result.Ok(); },
         Result.Err(problem) => {
             const message = try proof_view(&details);
             var failure = try strings.heap(heap, 0).map_err(proof_alloc);
             defer strings.release(move failure);
-            try proof_write::<comptime 1>(&mut failure, ["{\"state\":\"failed\",\"used_axioms\":null,\"failure\":{\"message\":"]);
+            try proof_write::<comptime 5>(&mut failure, ["{\"schema\":\"", PROOF_REPORT_SCHEMA,
+                "\",\"command\":\"", proof_action_name(options.action), "\",\"state\":\"failed\",\"used_axioms\":null,\"failure\":"]);
+            if strings.len(&diagnostics) == 0 {
+                const err = diagnostic.plain(if equals(message, "") { problem.message() } else { message });
+                try diagnostic.append_report(heap, err, diagnostic.Format.Json, &mut diagnostics, 0).map_err(proof_failure_render);
+            }
+            try proof_write::<comptime 2>(&mut failure, [try proof_view(&diagnostics), "],\"message\":"]);
             try proof_escape(&mut failure, if equals(message, "") { problem.message() } else { message }, false);
             try proof_write::<comptime 1>(&mut failure, ["}}\n"]);
             try proof_publish(heap, stage, output, "report.json", try proof_view(&failure));
@@ -284,7 +300,7 @@ fn proof_semantics_root<'a>(heap: &HeapAllocator, exe: Text, out: &'a mut string
     }
 }
 
-fn verify_attempt(heap: &HeapAllocator, pool: &ProofPool, options: VerifyOptions, stage: Text, output: Text, details: &mut strings.StringBuilder) -> Result<void, ProofError> {
+fn verify_attempt(heap: &HeapAllocator, pool: &ProofPool, options: VerifyOptions, stage: Text, output: Text, details: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder) -> Result<void, ProofError> {
     var source_path = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
     defer core.mem.release(move source_path);
     var image = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
@@ -308,7 +324,7 @@ fn verify_attempt(heap: &HeapAllocator, pool: &ProofPool, options: VerifyOptions
     const exe = try process.current_exe(&mut image).map_err(proof_process_error);
     const semantics = try proof_semantics_root(heap, exe, &mut semantics_path);
     const paths = VerifyLocation { source, input, stage, output, exe, paired: pair, semantics };
-    return verify_inputs(heap, pool, options, paths, details);
+    return verify_inputs(heap, pool, options, paths, details, diagnostics);
 }
 
 fn verify_frontend(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, output: &mut strings.StringBuilder, details: &mut strings.StringBuilder) -> Result<void, ProofError> {

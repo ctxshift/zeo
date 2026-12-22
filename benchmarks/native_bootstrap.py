@@ -925,6 +925,11 @@ def proof_model_controls(out, workspace, driver, seed, env):
             "law chooses_one() ensures(choose() == 1);\n"
             "fn main() -> i32 { return 0; }\n"
         ),
+        "machine-word": (
+            "fn identity(value: usize) -> usize { return value; }\n"
+            "law word() ensures(identity(1) == 1);\n"
+            "fn main() -> i32 { return 0; }\n"
+        ),
         "closed-observer": (
             "fn enabled() -> bool requires(true) { return true; }\n"
             "fn caller() -> bool { return enabled(); }\n"
@@ -935,6 +940,7 @@ def proof_model_controls(out, workspace, driver, seed, env):
         source = workspace / f"{label}.zeo"
         source.write_text(text, encoding="utf-8")
         models = []
+        signatures = []
         options = ("--contracts", "--total") if label == "closed-observer" else ()
         for lane, compiler in (("seed", seed), ("candidate", driver)):
             dest = workspace / f"{label}-{lane}"
@@ -944,7 +950,9 @@ def proof_model_controls(out, workspace, driver, seed, env):
             manifest = json.loads((dest / "manifest.json").read_bytes())
             require(manifest["model_sha256"] == digest(model), f"{label} {lane}: model digest differs from the output")
             models.append(model.read_bytes())
+            signatures.append(manifest["functions"])
         require(models[0] == models[1], f"{label}: Model.lean differs from the seed")
+        require(signatures[0] == signatures[1], f"{label}: typed function receipts differ from the seed")
 
 
 def proof_order_controls(out, workspace, driver, seed, env):

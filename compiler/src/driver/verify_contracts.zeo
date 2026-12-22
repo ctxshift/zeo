@@ -286,25 +286,48 @@ fn proof_contract_record(exported: &mut ProofExport, program: &ProofProgram, hea
     defer strings.release(move dotted);
     const clause = try proof_name::<comptime 2>(&mut dotted, [".", suffix]);
     const witness = core.bytes.ends_with(core.text.bytes(kind), b"_witness");
+    if offset == PROOF_NONE { return Result.Err(ProofError.MissingCheckedNode); }
+    const target: Option<ProofFunction> = if site == PROOF_NONE { Option.None() }
+        else { Option.Some(try proof_function(program, (try proof_node(program, site)).child(0))) };
+    const location = try proof_contract_site(heap, exported, function, kind, offset, target);
     const goal = try proof_goal(heap, exported, ["contract-", id, ".lean"],
-        ["ZeoContractProofs.c_", identity, clause], ["ZeoContracts.c_", identity, clause], function.params, witness);
+        ["ZeoContractProofs.c_", identity, clause], ["ZeoContracts.c_", identity, clause],
+        function.params, witness, Option.Some(location));
     const pool = &(*exported).pool;
     try proof_write::<comptime 5>(&mut (*exported).obligations, ["def ", pool.get(goal.proposition), " : Prop :=\n  ", term, "\n\n"]);
     const out = &mut (*exported).contracts;
     if strings.len(&*out) != 0 { try proof_write::<comptime 1>(out, [","]); }
     try proof_write::<comptime 1>(out, ["{"]);
-    if site != PROOF_NONE {
-        const node = try proof_node(program, site);
-        const callee = try proof_function(program, node.child(0));
-        try proof_write::<comptime 1>(out, ["\"callee\":"]);
-        try proof_selector(out, callee, callee.name);
-        try proof_write::<comptime 1>(out, [","]);
+    match target {
+        Option.Some(callee) => {
+            try proof_write::<comptime 1>(out, ["\"callee\":"]);
+            try proof_selector(out, callee, callee.name);
+            try proof_write::<comptime 1>(out, [","]);
+        },
+        Option.None => {},
     }
     try proof_write::<comptime 7>(out, ["\"kind\":\"", kind, "\",\"proof\":\"", pool.get(goal.file),
         "\",\"proposition\":\"", pool.get(goal.proposition), "\",\"selector\":"]);
     try proof_selector(out, function, function.name);
-    if offset == PROOF_NONE { return Result.Err(ProofError.MissingCheckedNode); }
     try proof_write::<comptime 1>(out, [",\"span\":"]);
     try proof_span_json(out, function.source, offset, offset);
     return proof_write::<comptime 3>(out, [",\"theorem\":\"", pool.get(goal.theorem), "\"}"]);
+}
+
+fn proof_contract_site(
+    heap: &HeapAllocator, exported: &mut ProofExport, function: ProofFunction, kind: Text, offset: usize, target: Option<ProofFunction>,
+) -> Result<ProofGoalSite, ProofError> {
+    const label = if equals(kind, "requires_witness") { "requires must admit an input" }
+        else if equals(kind, "success_witness") { "ensures must admit a successful execution" }
+        else if equals(kind, "postcondition") { "ensures on successful returns" }
+        else if equals(kind, "total_correctness") { "successful execution satisfying ensures" }
+        else { "caller precondition" };
+    var text = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move text);
+    try proof_write::<comptime 5>(&mut text, ["unresolved ", label, " for '", function.name, "'"]);
+    match target {
+        Option.Some(callee) => { try proof_write::<comptime 5>(&mut text, [" calling '", callee.source, "#", callee.name, "'"]); },
+        Option.None => {},
+    }
+    return proof_goal_site(exported, function.source, offset, try proof_view(&text));
 }

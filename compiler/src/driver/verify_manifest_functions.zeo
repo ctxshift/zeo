@@ -71,12 +71,7 @@ fn proof_span_json(out: &mut strings.StringBuilder, origin: Text, start: usize, 
 
 fn proof_type_json(out: &mut strings.StringBuilder, scratch: &mut strings.StringBuilder, program: &ProofProgram, ty: Text) -> Result<void, ProofError> {
     try proof_write::<comptime 1>(out, ["{\"zeo\":"]);
-    if equals(ty, "usize") {
-        const word = try proof_name::<comptime 2>(scratch, ["u", try proof_width(program, ty)]);
-        try proof_escape(out, word, false);
-    } else {
-        try proof_escape(out, ty, false);
-    }
+    try proof_escape(out, ty, false);
     try proof_write::<comptime 1>(out, [",\"lean\":"]);
     strings.clear(scratch);
     try proof_qualified_type(scratch, program, ty);

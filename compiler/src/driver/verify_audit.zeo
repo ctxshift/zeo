@@ -74,10 +74,12 @@ fn proof_audit_run(heap: &HeapAllocator, tool: &LeanTool, paths: VerifyLocation,
     const module = if mode == ProofModuleMode.Translation { "EquivalenceProofs" } else { "Proofs" };
     // The translation proof source is already published and hashed with the generated artifacts.
     const source_role = if mode == ProofModuleMode.Translation { ProofStageKind.Input } else { role };
-    match lean_compile(heap, tool, paths.stage, module, source, stages, source_role, &mut output, detail) {
-        Result.Ok => {},
-        Result.Err(problem) if audit_mode == ProofAuditMode.Suggest && problem == ProofError.LeanFailure => { strings.clear(detail); return Result.Ok(false); },
-        Result.Err(problem) => { return Result.Err(problem); },
+    if audit_mode != ProofAuditMode.Check {
+        match lean_compile(heap, tool, paths.stage, module, source, stages, source_role, &mut output, detail) {
+            Result.Ok => {},
+            Result.Err(problem) if audit_mode == ProofAuditMode.Suggest && problem == ProofError.LeanFailure => { strings.clear(detail); return Result.Ok(false); },
+            Result.Err(problem) => { return Result.Err(problem); },
+        }
     }
     try proof_audit_source(&mut audit, pool, goals, first, end, mode);
     const audit_name = if mode == ProofModuleMode.Translation { "EquivalenceAudit" } else { "Audit" };

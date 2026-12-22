@@ -77,7 +77,10 @@ class Program:
             elif kind == "incomplete":
                 self.incomplete = True
             elif kind == "contract":
-                self.contracts[fields[0]] = tuple(fields[1:])
+                if len(fields) not in (4, 6):
+                    raise VerificationError("invalid checked contract row")
+                # The two optional offsets identify the source clauses in the compiled exporter.
+                self.contracts[fields[0]] = tuple(fields[1:4])
             elif kind in {"function", "law", "node"}:
                 index, file, start, end, *values = fields
                 source = self.sources[file]

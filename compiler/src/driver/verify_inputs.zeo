@@ -38,7 +38,7 @@ fn proof_semantic_name(index: usize) -> Text<'static> {
     };
 }
 
-fn verify_inputs(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, details: &mut strings.StringBuilder) -> Result<void, ProofError> {
+fn verify_inputs(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, details: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder) -> Result<void, ProofError> {
     var inputs = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move inputs);
     var semantics = try strings.heap(heap, 0).map_err(proof_alloc);
@@ -64,10 +64,10 @@ fn verify_inputs(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, pa
     var program = try proof_program(heap, checked_text, paths.input, !equals(paths.paired, ""));
     defer release_proof_program(move program);
 
-    return verify_checked(heap, pool, opts, paths, &program, try proof_view(&inputs), try proof_view(&base), try proof_view(&semantics), try proof_view(&law_data), details);
+    return verify_checked(heap, pool, opts, paths, &program, try proof_view(&inputs), try proof_view(&base), try proof_view(&semantics), try proof_view(&law_data), details, diagnostics);
 }
 
-fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, inputs: Text, base: Text, semantics: Text, laws: Text, details: &mut strings.StringBuilder) -> Result<void, ProofError> {
+fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, inputs: Text, base: Text, semantics: Text, laws: Text, details: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder) -> Result<void, ProofError> {
     var sources = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move sources);
     try proof_sources(heap, paths, program, &mut sources);
@@ -94,18 +94,18 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, p
     var report = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move report);
     const state = if opts.action == ProofAction.Export { "exported" } else if opts.action == ProofAction.Check { "verified" } else { "suggested" };
+    try proof_report_inputs(&mut report, opts.action, state, snapshot, manifest_text, semantics);
     if opts.action == ProofAction.Export {
-        try proof_export_report(&mut report, snapshot, manifest_text, semantics);
+        try proof_write::<comptime 1>(&mut report, [",\"lean\":null,\"used_axioms\":null"]);
     } else {
-        try proof_write::<comptime 5>(&mut report, ["{\"state\":\"", state, "\",\"manifest_sha256\":\"", snapshot, "\",\"zeo_executable_sha256\":\""]);
-        try proof_write::<comptime 3>(&mut report, [exe_digest, "\",\"inputs\":", manifest_text]);
+        try proof_write::<comptime 3>(&mut report, [",\"zeo_executable_sha256\":\"", exe_digest, "\""]);
     }
     var stages = try new_proof_stages(heap);
     defer release_proof_stages(move stages);
     var run = try new_proof_run(heap);
     defer release_proof_run(move run);
     if opts.action != ProofAction.Export {
-        try proof_with_lean(heap, pool, opts, paths, program, &model, &exported, &artifacts, snapshot, &mut stages, &mut run, &mut report, details);
+        try proof_with_lean(heap, pool, opts, paths, program, &model, &exported, &artifacts, snapshot, &mut stages, &mut run, &mut report, details, diagnostics);
         try proof_write::<comptime 1>(&mut report, [",\"artifacts\":{"]);
         try write_proof_artifact_hashes(&mut report, &model, &exported, &artifacts);
         if opts.action == ProofAction.Check { try proof_stage_hashes(&mut report, &stages); }
@@ -124,7 +124,9 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, p
     try publish_proof_artifacts(heap, paths.stage, paths.output, &model, &exported, &artifacts);
     if opts.action != ProofAction.Export { try proof_publish_run(heap, opts, paths, &run, &stages); }
     try proof_publish(heap, paths.stage, paths.output, "manifest.json", manifest_text);
-    try proof_write::<comptime 1>(&mut report, ["}\n"]);
+    try proof_write::<comptime 1>(&mut report, [",\"permitted_axioms\":"]);
+    try proof_ax_list(&mut report, PROOF_CLASSICAL_CHOICE | PROOF_QUOT_SOUND | PROOF_PROPEXT);
+    try proof_write::<comptime 3>(&mut report, [",\"trusted_boundaries\":", PROOF_TRUST, ",\"failure\":null}\n"]);
     try proof_publish(heap, paths.stage, paths.output, "report.json", try proof_view(&report));
     if opts.action == ProofAction.Export {
         _ = console.print("exported (unchecked): ");
@@ -163,15 +165,12 @@ fn proof_revalidate(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions,
     return Result.Ok();
 }
 
-fn proof_export_report(out: &mut strings.StringBuilder, snapshot: Text, manifest: Text, semantics: Text) -> Result<void, ProofError> {
+fn proof_report_inputs(out: &mut strings.StringBuilder, action: ProofAction, state: Text, snapshot: Text, manifest: Text, semantics: Text) -> Result<void, ProofError> {
     // The first member records the raw pin digest. The second records the resolved dependencies.
     const dependencies = proof_part(semantics, proof_find(semantics, b',', 0) + 1, proof_len(semantics));
-    try proof_write::<comptime 8>(out, ["{\"schema\":\"", PROOF_REPORT_SCHEMA,
-        "\",\"command\":\"export\",\"state\":\"exported\",\"inputs\":", manifest,
+    return proof_write::<comptime 12>(out, ["{\"schema\":\"", PROOF_REPORT_SCHEMA,
+        "\",\"command\":\"", proof_action_name(action), "\",\"state\":\"", state, "\",\"inputs\":", manifest,
         ",\"manifest_sha256\":\"", snapshot, "\",", dependencies]);
-    try proof_write::<comptime 1>(out, [",\"lean\":null,\"permitted_axioms\":"]);
-    try proof_ax_list(out, PROOF_CLASSICAL_CHOICE | PROOF_QUOT_SOUND | PROOF_PROPEXT);
-    return proof_write::<comptime 3>(out, [",\"used_axioms\":null,\"trusted_boundaries\":", PROOF_TRUST, ",\"failure\":null"]);
 }
 
 fn proof_semantics(heap: &HeapAllocator, paths: VerifyLocation, out: &mut strings.StringBuilder, mode: ProofSemanticsMode, support: ProofSupport) -> Result<void, ProofError> {
@@ -269,8 +268,7 @@ fn proof_sources(heap: &HeapAllocator, paths: VerifyLocation, program: &ProofPro
     for index in 0..count {
         const entry = try proof_input(program, *vectors.get::<usize>(&order, index));
         const name = proof_source_name(program, entry);
-        const disk = if equals(entry.path, "") || (!equals(paths.paired, "") && equals(name, native_basename(paths.source))) { paths.source }
-            else if !equals(paths.paired, "") { paths.paired } else { entry.path };
+        const disk = proof_disk_source(paths, entry, name);
         strings.clear(&mut scratch);
         try proof_file_hash(heap, disk, false, &mut scratch);
         if !equals(try proof_view(&scratch), entry.digest) { return Result.Err(ProofError.InputChanged); }
@@ -280,6 +278,11 @@ fn proof_sources(heap: &HeapAllocator, paths: VerifyLocation, program: &ProofPro
         try proof_write::<comptime 1>(out, ["}"]);
     }
     return proof_write::<comptime 1>(out, ["]"]);
+}
+
+fn proof_disk_source<'a>(paths: VerifyLocation<'a>, entry: ProofInput<'a>, name: Text) -> Text<'a> {
+    if equals(entry.path, "") || (!equals(paths.paired, "") && equals(name, native_basename(paths.source))) { return paths.source; }
+    return if !equals(paths.paired, "") { paths.paired } else { entry.path };
 }
 
 fn proof_source_name<'a>(program: &'a ProofProgram, entry: ProofInput<'a>) -> Text<'a> {
