@@ -57,7 +57,7 @@ function(audit label expected)
   elseif(CMAKE_HOST_APPLE)
     set(operation "${sandbox}" -f "${profile}")
   else()
-    set(operation "${namespace}" ${namespace_args} -- "${trace}" -f -q -s 4096
+    set(operation "${namespace}" ${namespace_args} -- "${trace}" --seccomp-bpf -f -q -s 4096
       -e trace=execve,execveat,clone,clone3,fork,vfork,openat -o "${log}.trace" --)
   endif()
   list(JOIN operation "\n" command)
