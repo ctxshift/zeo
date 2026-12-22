@@ -1591,9 +1591,6 @@ fn flow_call(
             return flow_error_mapping(s, tree, head, mapping, cx, version, flow, state);
         }
     }
-    if same(path, "std.ownership.assume_released") && !cx.unsafe_block {
-        return Result.Err(at_anchor(s, tree, node, ProblemKind.FlowReleaseUnsafe));
-    }
     const resolved = flow_call_row(node, RowKind.Call, &*state);
     const target = resolved.target;
     if target == head && (same(path, "intrinsic.ffi.callback") || same(path, "intrinsic.ffi.callback_null")) {
@@ -1602,6 +1599,17 @@ fn flow_call(
     const intrinsic = match resolved.flow {
         Option.Some(entry) => match entry {
             FlowEntry.CheckedIntrinsic(operation) => Option.Some(operation),
+            FlowEntry.CheckedOwnership(operation) => {
+                match operation {
+                    OwnershipOperation.AssumeReleased => {
+                        if !cx.unsafe_block {
+                            return Result.Err(at_anchor(s, tree, node, ProblemKind.FlowReleaseUnsafe));
+                        }
+                    },
+                    OwnershipOperation.Leak => {}
+                }
+                Option.None()
+            }
             _ => Option.None(),
         },
         _ => Option.None(),

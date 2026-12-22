@@ -847,7 +847,7 @@ fn resolve_named_type(
     if same(name, "HeapAllocator") {
         return state.intern(Shape.MemoryOwner(MemoryOwner.HeapAllocator));
     }
-    if tree.file_count() != 0 && same(name, "FixedAllocator") {
+    if same(name, "FixedAllocator") {
         return state.intern(Shape.MemoryOwner(MemoryOwner.FixedAllocator));
     }
     if same(name, "Buffer") {

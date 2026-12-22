@@ -54,12 +54,29 @@ fn bootstrap_call(
         return Result.Ok(END);
     }
     const prefix = fragment(written, 0, dot);
-    const path = fragment(written, dot + 1, length(written));
+    const tail = fragment(written, dot + 1, length(written));
+    if local_type(s, tree, place_root(s, tree, head), &*state) != END { return Result.Ok(END); }
+    const module = match imported_module(s, tree, head, prefix) {
+        Option.Some(value) => value,
+        Option.None if intrinsic_family(prefix) => return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall)),
+        Option.None => return Result.Ok(END),
+    };
+    const path: Text = if same(module, "intrinsic.text") {
+        if !same(tail, "len") { return Result.Ok(END); }
+        "text.len"
+    } else if same(module, "intrinsic.mem") {
+        if !same(tail, "fixed") { return Result.Ok(END); }
+        "mem.fixed"
+    } else {
+        tail
+    };
+    const family: Text = if same(module, "intrinsic.mem") || same(module, "intrinsic.text") { "intrinsic" } else { module };
+    const memory_or_text = tree.file_count() != 0 || same(family, "intrinsic");
     const op = if same(path, "text.bytes") {
         BootstrapIntrinsic.Bytes
     } else if same(path, "text.validate") {
         BootstrapIntrinsic.ValidateText
-    } else if tree.file_count() != 0 && same(path, "text.len") {
+    } else if memory_or_text && same(path, "text.len") {
         BootstrapIntrinsic.TextLength
     } else if same(path, "mem.len") {
         BootstrapIntrinsic.Length
@@ -89,11 +106,11 @@ fn bootstrap_call(
         BootstrapIntrinsic.RegionReset
     } else if same(path, "region.end") {
         BootstrapIntrinsic.RegionEnd
-    } else if tree.file_count() != 0 && same(path, "mem.fixed") {
+    } else if memory_or_text && same(path, "mem.fixed") {
         BootstrapIntrinsic.Fixed
-    } else if tree.file_count() != 0 && same(path, "mem.allocate") {
+    } else if memory_or_text && same(path, "mem.allocate") {
         BootstrapIntrinsic.FixedAllocate
-    } else if tree.file_count() != 0 && same(path, "mem.allocate_or_panic") {
+    } else if memory_or_text && same(path, "mem.allocate_or_panic") {
         BootstrapIntrinsic.FixedAllocateOrPanic
     } else if same(path, "mem.allocate_heap") {
         BootstrapIntrinsic.HeapAllocate
@@ -109,25 +126,20 @@ fn bootstrap_call(
         BootstrapIntrinsic.BufferSlice
     } else if same(path, "mem.slice_mut") {
         BootstrapIntrinsic.MutableBufferSlice
-    } else if tree.file_count() != 0 && same(path, "mem.slice_from_array") {
+    } else if memory_or_text && same(path, "mem.slice_from_array") {
         BootstrapIntrinsic.ArraySlice
-    } else if tree.file_count() != 0 && same(path, "mem.slice_mut_from_array") {
+    } else if memory_or_text && same(path, "mem.slice_mut_from_array") {
         BootstrapIntrinsic.MutableArraySlice
-    } else if tree.file_count() != 0 && same(path, "mem.slice_as_const") {
+    } else if memory_or_text && same(path, "mem.slice_as_const") {
         BootstrapIntrinsic.SharedSliceView
-    } else if tree.file_count() != 0 && same(path, "mem.slice_as_mut") {
+    } else if memory_or_text && same(path, "mem.slice_as_mut") {
         BootstrapIntrinsic.MutableSliceView
-    } else if tree.file_count() != 0 && same(path, "mem.fill") {
+    } else if memory_or_text && same(path, "mem.fill") {
         BootstrapIntrinsic.Fill
     } else if same(path, "mem.copy") {
         BootstrapIntrinsic.Copy
     } else {
         return Result.Ok(END);
-    };
-    const family = match imported_module(s, tree, head, prefix) {
-        Option.Some(value) => value,
-        Option.None if intrinsic_family(prefix) => return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall)),
-        Option.None => return Result.Ok(END),
     };
     if !same(family, "intrinsic") && !same(family, "core") && !(tree.file_count() != 0 && same(family, "std")) {
         return Result.Ok(END);

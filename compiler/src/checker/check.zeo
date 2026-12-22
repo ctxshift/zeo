@@ -1344,7 +1344,8 @@ fn declaration(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> R
         parser.Kind.CppImport => Result.Ok(),
         parser.Kind.Import => {
             const path = node_text(s, tree, first_child(s, tree, node));
-            if tree.file_count() != 0 || same(path, "core") || same(path, "std") || same(path, "intrinsic") || same(path, "comptime") {
+            if tree.file_count() != 0 || same(path, "core") || same(path, "std") || same(path, "intrinsic") || same(path, "comptime")
+                || same(path, "intrinsic.ownership") || same(path, "intrinsic.text") || same(path, "intrinsic.mem") {
                 return Result.Ok();
             }
             Result.Err(at_node(s, tree, node, ProblemKind.Unsupported))

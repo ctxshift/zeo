@@ -296,3 +296,87 @@ fn rejects_lost_copied_reserved_and_moved_resources() {
         );
     }
 }
+
+#[test]
+fn loose_intrinsics_respect_bindings_and_resource_flow() {
+    let workspace = Workspace::new("loose-intrinsics");
+    let source = workspace.0.join("main.zeo");
+    let check = |program: &str, valid: bool| {
+        std::fs::write(&source, program).unwrap();
+        let output = common::zeo_bin()
+            .arg("check")
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(!valid)),
+            "{program}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let release = r"
+use intrinsic;
+resource struct R { x: i32 }
+fn close(v: R) -> void { unsafe { intrinsic.ownership.assume_released(move v); } }
+fn main() -> i32 { close(R { x: 1 }); return 42; }
+";
+    check(release, true);
+    check(&release.replace("use intrinsic;", ""), false);
+    check(
+        &release.replace("unsafe", "const intrinsic = 5; unsafe"),
+        false,
+    );
+    check(&release.replace("unsafe", ""), false);
+    check(
+        &release.replace("move v);", "move v); intrinsic.ownership.leak(move v);"),
+        false,
+    );
+    for (import, name) in [
+        ("intrinsic as i", "i.ownership"),
+        ("intrinsic.ownership", "ownership"),
+        ("intrinsic.ownership as own", "own"),
+    ] {
+        let code = release
+            .replace("intrinsic.ownership.", &format!("{name}."))
+            .replace("use intrinsic;", &format!("use {import};"));
+        check(&code, true);
+        check(&code.replace("unsafe", ""), false);
+    }
+    let fixed = r#"
+use intrinsic;
+fn main() -> i32 {
+    var storage: [u8; 64] = [0; 64];
+    var alloc = intrinsic.mem.fixed(&mut storage);
+    intrinsic.ownership.leak(move alloc);
+    return if intrinsic.text.len("hi") == 2 { 42 } else { 1 };
+}
+"#;
+    check(fixed, true);
+    let aliases = fixed
+        .replace("intrinsic.mem.", "storage_api.")
+        .replace("intrinsic.text.", "strings.")
+        .replace(
+            "use intrinsic;",
+            "use intrinsic; use intrinsic.mem as storage_api; use intrinsic.text as strings;",
+        );
+    check(&aliases, true);
+    let image = workspace
+        .0
+        .join(format!("example{}", std::env::consts::EXE_SUFFIX));
+    let build = common::zeo_bin()
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(&image)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(Command::new(image).status().unwrap().code(), Some(42));
+    check(&fixed.replace("&mut storage", "42"), false);
+    check(&fixed.replace("\"hi\"", "42"), false);
+}
