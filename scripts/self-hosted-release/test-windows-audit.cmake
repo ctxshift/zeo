@@ -15,6 +15,14 @@ function(check_mixed_windows_tree rounds)
   execute_process(COMMAND "${controls}/reconcile.exe" WORKING_DIRECTORY "${controls}"
     OUTPUT_FILE "${evidence}/reconcile.stdout" ERROR_FILE "${evidence}/reconcile.stderr"
     TIMEOUT 30 COMMAND_ERROR_IS_FATAL ANY)
+  file(STRINGS "${evidence}/reconcile.stderr" reaped REGEX "^audit reaped idle MSVC PDB server [0-9]+$")
+  list(LENGTH reaped reaped_count)
+  string(REGEX REPLACE "^audit reaped idle MSVC PDB server " "" server_pid "${reaped}")
+  file(STRINGS "${evidence}/reconcile.stderr" reconciled
+    REGEX "^audit reconciled terminated debuggee ${server_pid} [(]PDB server[)]$")
+  if(NOT reaped_count EQUAL 1 OR NOT reconciled)
+    message(FATAL_ERROR "Missing cleanup evidence for the reconciled PDB server. See ${evidence}/reconcile.stderr")
+  endif()
 
   foreach(round RANGE 1 "${rounds}")
     foreach(policy ordinary allow console forbid)

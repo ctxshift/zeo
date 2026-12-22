@@ -177,11 +177,17 @@ static int observe_exit(ProcessTree *tree, DWORD pid, DWORD exit_code) {
         return 1;
     }
     entry->exit_reported = TRUE;
-    if (pid == tree->root) {
+    if (pid == tree->root && !tree->root_exited) {
         tree->root_exited = TRUE;
         tree->result = (int)exit_code;
     }
     return 1;
+}
+
+static void log_reaped_pdb_server(const Debuggee *entry) {
+    if (entry->stopping) {
+        fwprintf(stderr, L"audit reaped idle MSVC PDB server %lu\n", entry->pid);
+    }
 }
 
 static int reap_reported_exits(ProcessTree *tree) {
@@ -192,9 +198,7 @@ static int reap_reported_exits(ProcessTree *tree) {
             DWORD wait = WaitForSingleObject(entry->process, 0);
             if (wait == WAIT_FAILED) return 0;
             if (wait == WAIT_OBJECT_0) {
-                if (entry->stopping) {
-                    fwprintf(stderr, L"audit reaped idle MSVC PDB server %lu\n", entry->pid);
-                }
+                log_reaped_pdb_server(entry);
                 CloseHandle(entry->process);
                 *entry = tree->processes[--tree->count];
                 continue;
@@ -214,6 +218,7 @@ static int reconcile_job_exits(ProcessTree *tree) {
         if (wait == WAIT_OBJECT_0) {
             /* Keep the signaled handle to pin the PID for any late notification. */
             entry->reconciled = TRUE;
+            log_reaped_pdb_server(entry);
             fwprintf(stderr, L"audit reconciled terminated debuggee %lu (%ls)\n",
                 entry->pid, process_kind(entry->kind));
         }
@@ -287,6 +292,38 @@ static int stop_pdb_servers(HANDLE job, ProcessTree *tree) {
     return 1;
 }
 
+static int check_drain(ProcessTree *tree, HANDLE job, BOOL quiet, ULONGLONG now,
+                       ULONGLONG *helper_deadline) {
+    if (!tree->root_exited) return 0;
+    if (!reap_reported_exits(tree)) return -1;
+    BOOL helpers_only = only_helpers(tree);
+    if (!helpers_only) *helper_deadline = 0;
+    if (!quiet && (*helper_deadline || !helpers_only)) return 0;
+
+    int accounted = accounted_job(job, tree, FALSE, quiet);
+    if (accounted < 0) return -1;
+    if (!accounted || !only_helpers(tree)) return 0;
+
+    /* A stream of helper events must not keep extending shutdown. */
+    if (!*helper_deadline) *helper_deadline = now + HELPER_DRAIN_TIMEOUT_MS;
+    if (!quiet) return 0;
+    if (no_pending_debuggees(tree)) return 1;
+
+    /* Only stop servers after a quiet poll and an accounted job snapshot. */
+    if (!stop_pdb_servers(job, tree)) {
+        DWORD error = GetLastError();
+        accounted_job(job, tree, TRUE, FALSE);
+        SetLastError(error);
+        return -1;
+    }
+    return 0;
+}
+
+static ULONGLONG audit_deadline(ULONGLONG last_event, ULONGLONG helper_deadline) {
+    ULONGLONG idle_deadline = last_event + DEBUG_IDLE_TIMEOUT_MS;
+    return helper_deadline && helper_deadline < idle_deadline ? helper_deadline : idle_deadline;
+}
+
 static int trace_timeout(HANDLE job, ProcessTree *tree) {
     size_t pending = 0;
     for (size_t i = 0; i < tree->count; ++i) {
@@ -319,35 +356,13 @@ static int trace_events(ProcessTree *tree, HANDLE job, const wchar_t *allow) {
     }
     wcscat_s(system_console, MAX_PATH, console_name);
     ULONGLONG last_event = GetTickCount64();
-    ULONGLONG drain_started = 0;
+    ULONGLONG helper_deadline = 0;
     BOOL quiet = FALSE;
     for (;;) {
-        BOOL drained = FALSE;
-        if (tree->root_exited && quiet) {
-            if (!reap_reported_exits(tree)) return win_error(L"wait for reported exit");
-            int accounted = accounted_job(job, tree, FALSE, TRUE);
-            if (accounted < 0) return win_error(L"reconcile job state");
-            if (accounted && only_helpers(tree)) {
-                drained = no_pending_debuggees(tree);
-                /* Reap idle servers through debug events. Their console hosts must
-                   leave on their own, and any new child is still subject to policy. */
-                if (!drained && !stop_pdb_servers(job, tree)) {
-                    DWORD error = GetLastError();
-                    accounted_job(job, tree, TRUE, FALSE);
-                    SetLastError(error);
-                    return win_error(L"stop idle PDB server");
-                }
-                if (!drained && !drain_started) drain_started = GetTickCount64();
-            } else {
-                drain_started = 0;
-            }
-        }
-
+        int drained = check_drain(tree, job, quiet, GetTickCount64(), &helper_deadline);
+        if (drained < 0) return win_error(L"check debuggee drain");
         ULONGLONG now = GetTickCount64();
-        ULONGLONG deadline = last_event + DEBUG_IDLE_TIMEOUT_MS;
-        if (drain_started && drain_started + HELPER_DRAIN_TIMEOUT_MS < deadline) {
-            deadline = drain_started + HELPER_DRAIN_TIMEOUT_MS;
-        }
+        ULONGLONG deadline = audit_deadline(last_event, helper_deadline);
         if (!drained && now >= deadline) return trace_timeout(job, tree);
         DWORD wait = drained ? 0 : (DWORD)(deadline - now);
         /* Job membership can update after the final exit event is continued. */
@@ -383,7 +398,10 @@ static int trace_events(ProcessTree *tree, HANDLE job, const wchar_t *allow) {
                 return FORBIDDEN;
             }
             ProcessKind kind = AUDITED_PROCESS;
-            if (event.dwProcessId != tree->root) {
+            Debuggee *known = debuggee_for(tree, event.dwProcessId);
+            if (known) {
+                kind = known->kind;
+            } else if (event.dwProcessId != tree->root || tree->root_exited) {
                 if (_wcsicmp(name(path), L"mspdbsrv.exe") == 0) kind = AUDITED_PDB_SERVER;
                 else if (_wcsicmp(without_device_prefix(path), system_console) == 0) {
                     kind = AUDITED_SYSTEM_CONSOLE;
@@ -392,7 +410,6 @@ static int trace_events(ProcessTree *tree, HANDLE job, const wchar_t *allow) {
             if (!record_debuggee(tree, event.dwProcessId, kind, event.u.CreateProcessInfo.hProcess)) {
                 return win_error(L"record debuggee");
             }
-            if (kind == AUDITED_PROCESS) drain_started = 0;
             break;
         }
         case LOAD_DLL_DEBUG_EVENT: {
