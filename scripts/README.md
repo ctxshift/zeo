@@ -25,6 +25,24 @@ Windows inspector also uses uv to run its terminal test. The GUI target is
 checked without opening a window. The verification examples exercise native
 execution here. Their Lean proofs have separate qualification procedures.
 
+## Command groups
+
+Use `node scripts/dev.ts GROUP COMMAND --help` to see the inputs for a
+particular verifier or packager. Run from the checkout root unless a command
+specifies a package directory.
+
+| Group | Commands |
+| --- | --- |
+| `verify` | `compiler-driver`, `compiler-prerequisites`, `compiler-prerequisite-workload`, `hosted-init`, `native-cross`, `wasi-http-init`, `typhon-wasm` |
+| `bootstrap` | `host-io` stages and verifies inputs, `snapshot` builds or checks a snapshot, `qualify` prepares and replays one, and `package` assembles the bootstrap kit. |
+| `release` | `archive` packages published binaries, `package` assembles the self-hosted source distribution, and `version` prints the package version. |
+| `release` checks | `qualify-fixed-point`, `rehearse-rollback`, `check-cutover` |
+| `bench` | `run`, `acceptance`, `history`, `optimizer`, `build-equivalence` |
+
+The benchmark commands still run the measurement programs under
+[benchmarks](../benchmarks/README.md), which have their own Python dependencies.
+The CLI owns argument handling, process setup and history recording.
+
 ## Adding a command
 
 Keep argument dispatch in [dev.ts](dev.ts). Put operations in a module under
@@ -36,7 +54,10 @@ failures. Keep mise aliases thin. Use the same commands in CI and local developm
 
 Install the renderer dependencies with `npm ci --prefix scripts/site --ignore-scripts`
 and `npm ci --prefix editors/vscode --ignore-scripts` before running the site build.
-Other command groups load independently. The audited offline installer runs
+For bootstrap, release commands and the repository test suite, run
+`npm ci --prefix scripts/bootstrap --ignore-scripts`. Other groups load independently.
+
+The audited offline installer runs
 before Node or Zeo is available. Keep its CMake build definitions, native
 audit tools and Windows environment and account setup independent of this CLI.
 Run maintainer-side release checks after the audited replay.

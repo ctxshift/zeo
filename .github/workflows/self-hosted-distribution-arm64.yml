@@ -75,13 +75,17 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '25.6.1'
+      - run: npm ci --prefix scripts/bootstrap --ignore-scripts
       - name: Qualify the current release fixed point
         shell: bash
         run: |
           set -euo pipefail
           REPLAY_ROOT="$RUNNER_TEMP/zeo-offline-arm64"
           sudo unshare --net -- runuser -u "$(id -un)" -- env PATH=/usr/bin:/bin \
-            /usr/bin/python3 -B scripts/self-hosted-release/qualify-fixed-point.py \
+            "$(command -v node)" scripts/dev.ts release qualify-fixed-point \
             --replay "$REPLAY_ROOT/replay" --output "$REPLAY_ROOT/fixed-point" \
             --host linux-arm64 --revision "$GITHUB_SHA" --archive-sha256 "$SOURCE_ARCHIVE_SHA256"
 
@@ -93,9 +97,9 @@ jobs:
           asset=zeo-v0.3.5-linux-arm64.tar.gz
           curl --fail --location --proto '=https' --proto-redir '=https' --retry 2 --retry-max-time 120 --max-time 60 \
             --output "$REPLAY_ROOT/$asset" "https://github.com/ctxshift/zeo/releases/download/v0.3.5/$asset"
-          version=$(/usr/bin/python3 -B -c "import tomllib; print(tomllib.load(open('Cargo.toml', 'rb'))['package']['version'])")
+          version=$(node scripts/dev.ts release version)
           sudo unshare --net -- runuser -u "$(id -un)" -- env PATH=/usr/bin:/bin \
-            /usr/bin/python3 -B scripts/self-hosted-release/rehearse-rollback.py \
+            "$(command -v node)" scripts/dev.ts release rehearse-rollback \
             --install "$REPLAY_ROOT/replay/active" --output "$REPLAY_ROOT/rollback" --rust-archive "$REPLAY_ROOT/$asset" \
             --host linux-arm64 --revision "$GITHUB_SHA" --archive-sha256 "$SOURCE_ARCHIVE_SHA256" \
             --lsp-version "$version"

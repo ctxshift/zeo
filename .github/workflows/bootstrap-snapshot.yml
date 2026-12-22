@@ -70,7 +70,8 @@ jobs:
           mkdir -p target/replay-kit
           git archive HEAD \
             docs/bootstrap-snapshot-v1.json \
-            scripts/bootstrap scripts/setup-msvc.ps1 scripts/with-msvc.ps1 \
+            scripts/bootstrap scripts/setup-msvc.ps1 scripts/dev.ts \
+            scripts/cli/{build,runtime,skills,toolchain,wasi}.ts \
             tests/fixtures/test_layout tests/fixtures/compiler-prerequisites examples/verified-parity \
             | tar -xf - -C target/replay-kit
 
@@ -255,9 +256,9 @@ jobs:
           shopt -s nullglob
           archives=(archives/zeo-bootstrap-v1-"$BOOTSTRAP_HOST"-*.tar)
           test "${#archives[@]}" -eq 1
-          args=(node replay-kit/scripts/bootstrap/qualify-bootstrap-snapshot.ts replay --bootstrap-only --archive "${archives[0]}" --out zb)
+          args=(node replay-kit/scripts/dev.ts bootstrap qualify replay --bootstrap-only --archive "${archives[0]}" --out zb)
           if [[ "$RUNNER_OS" == Windows ]]; then
-            pwsh -NoProfile -ExecutionPolicy Bypass -File replay-kit/scripts/with-msvc.ps1 "${args[@]}"
+            "${args[@]}"
           elif [[ "$RUNNER_OS" == Linux ]]; then
             sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env "PATH=$PATH" "${args[@]}"
           else

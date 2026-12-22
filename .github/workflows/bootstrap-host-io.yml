@@ -76,11 +76,7 @@ jobs:
             --uv-source target/bootstrap-downloads/libuv.tar.gz
             --out target/h0
           )
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/with-msvc.ps1 node "${args[@]}"
-          else
-            node "${args[@]}"
-          fi
+          node "${args[@]}"
 
       - name: Export the native Windows toolchain
         if: runner.os == 'Windows'
@@ -117,7 +113,7 @@ jobs:
           cd "$replay"
           tar -xf bundle.tar
           cp -R "$workspace/scripts/bootstrap/node_modules" "$replay/node_modules"
-          node "$workspace/scripts/bootstrap/bootstrap-host-io.ts" verify --bundle bundle --manifest-sha256 "$sha" | tee preflight.txt
+          node "$workspace/scripts/dev.ts" bootstrap host-io verify --bundle bundle --manifest-sha256 "$sha" | tee preflight.txt
           node bundle/source/scripts/bootstrap/bootstrap-host-io.ts build --bundle bundle --manifest-sha256 "$sha" --out out --jobs 4
           node --input-type=module -e '
             import { readFileSync } from "node:fs";

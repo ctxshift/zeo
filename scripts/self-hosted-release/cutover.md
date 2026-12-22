@@ -42,10 +42,8 @@ against every gate below before changing the default.
 
 Only the C toolchain, SDK and the distribution's documented build tools
 belong in the audited bootstrap and install. The compiled tools ship
-without a bundled or required Python or Lua interpreter. Use Python 3.10
-or newer for these maintainer-side rehearsal and aggregation commands
-after the audited work. The setup for fixed-point qualification has its
-own Python requirement.
+without a bundled or required Python or Lua interpreter. Use the [repository Node environment](../README.md#installation-boundary) for the maintainer-side rehearsal, fixed-point
+qualification and aggregation commands after the audited work.
 
 ## Rehearse rollback on a native host
 
@@ -70,7 +68,7 @@ Supply the audited source archive digest and the installed candidate's
 expected LSP version. Keep the rehearsal on a native filesystem.
 
 ```sh
-mise run toolchain -- python -B scripts/self-hosted-release/rehearse-rollback.py --host HOST --revision REVISION --archive-sha256 SOURCE_SHA256 --install REPLAY/active --rust-archive PATH_TO_PUBLISHED_ARCHIVE --lsp-version VERSION --output target/rollback-rehearsal
+node scripts/dev.ts release rehearse-rollback --host HOST --revision REVISION --archive-sha256 SOURCE_SHA256 --install REPLAY/active --rust-archive PATH_TO_PUBLISHED_ARCHIVE --lsp-version VERSION --output target/rollback-rehearsal
 ```
 
 The command verifies the installed receipt and binary digests, then copies
@@ -201,7 +199,7 @@ and independent parity review checksum through their trusted channels
 before using them.
 
 ```sh
-python -B scripts/self-hosted-release/check-cutover.py --evidence EVIDENCE --revision REVISION --index-sha256 INDEX_SHA256 --parity-review-sha256 INDEPENDENT_REVIEW_SHA256 --report target/cutover-report.json
+node scripts/dev.ts release check-cutover --evidence EVIDENCE --revision REVISION --index-sha256 INDEX_SHA256 --parity-review-sha256 INDEPENDENT_REVIEW_SHA256 --report target/cutover-report.json
 ```
 
 The command checks all indexed hosts and writes a machine-readable report

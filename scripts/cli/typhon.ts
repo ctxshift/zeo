@@ -79,6 +79,9 @@ function exercise(file: string) {
 }
 
 export function main(args: string[]) {
+    if (args.length === 1 && args[0] === "--help") {
+        return console.log("Usage: verify typhon-wasm C_BUILT.wasm DIRECT_BUILT.wasm");
+    }
     const [reference, direct] = args;
     if (!reference || !direct) throw new Error("expected C-built and direct-built Typhon wasm32 modules");
     assert.deepEqual(exercise(direct), exercise(reference));

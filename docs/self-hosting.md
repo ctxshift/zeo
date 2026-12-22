@@ -201,7 +201,7 @@ MSVC tools and Windows SDK. On Linux and macOS, use a native
 ```powershell
 New-Item -ItemType Directory -Force target/bootstrap-downloads
 curl.exe -fL -o target/bootstrap-downloads/libuv.tar.gz https://codeload.github.com/libuv/libuv/tar.gz/1cfa32ff59c076ffb6ed735bbc8c18361558661f
-mise run toolchain -- node scripts/dev.ts bootstrap host-io stage --seed $seedExe --uv-source target/bootstrap-downloads/libuv.tar.gz --out target/h0
+node scripts/dev.ts bootstrap host-io stage --seed $seedExe --uv-source target/bootstrap-downloads/libuv.tar.gz --out target/h0
 ```
 
 The bundle carries the replay scripts, emitted C, runtime and dependency
@@ -1102,18 +1102,19 @@ a hydrated cache that the packer will verify against the published lock.
 node scripts/dev.ts bootstrap qualify prepare --bundles BUNDLES --out target/prepared
 ```
 
-Transfer the matching archive and the replay kit to the consumer. Run from
-the kit or the project root with the system C toolchain, Node, CMake and
-Ninja available. On Windows use the native MSVC developer shell or prefix the
-command with `mise run toolchain --` when developing from the checkout. Use a
-new short output path for each run.
+Transfer the matching archive and replay kit to the consumer. Before
+disconnecting, run `npm ci --prefix scripts/bootstrap --ignore-scripts` from
+the kit or the checkout root. Keep that directory intact for offline use.
+The kit includes the CLI and its bootstrap modules. Use Node 25.6.1, the
+system C toolchain, CMake and Ninja. The CLI prepares MSVC on Windows.
+Choose a new, short output path for each run.
 
 ```sh
 node scripts/dev.ts bootstrap qualify replay --bootstrap-only --archive ARCHIVE.tar --out replay
 ```
 
 The replay checks the archive digest before unpacking and verifies the manifest
-and every required file before running an archived script. A missing header,
+and every required file. The replay kit runs its own TypeScript builder\nagainst the verified snapshot inputs. A missing header,
 native source or locked package file is reported by its relative path. Stage 0
 builds the indexed C. Stage 0 emits the C used to link Stage 1 and Stage 1
 emits the C used to link Stage 2. Stage 2 emits C once more to measure the

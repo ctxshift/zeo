@@ -18,6 +18,8 @@ const commands = new Map([
     ["bootstrap package", "./bootstrap/package-bootstrap-release.ts"],
     ["release package", "./bootstrap/package-self-hosted-release.ts"],
     ["release archive", "./bootstrap/release_archive.ts"],
+    ...["check-cutover", "qualify-fixed-point", "rehearse-rollback"]
+        .map(name => ["release " + name, "./release/" + name + ".ts"] as const),
     ["bench history", "./benchmarks/benchmark_history.ts"],
     ["examples vendor", "./examples/fetch_vendor.ts"],
 ]);
@@ -69,6 +71,9 @@ async function main([group, command, ...args]: string[]) {
         const { main } = await import(module);
         if (group === "examples") return main(args, process.cwd());
         const native = (group === "verify" && command !== "typhon-wasm") ||
+            (group === "bootstrap" && command === "host-io" && args[0] === "stage") ||
+            (group === "bootstrap" && command === "qualify" && args[0] === "replay") ||
+            (group === "release" && ["qualify-fixed-point", "rehearse-rollback"].includes(command)) ||
             (group === "release" && command === "archive" && args[0] === "verify");
         if (native && !args.includes("--help")) configureNativeTools();
         return main(args);

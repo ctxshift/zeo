@@ -1,5 +1,6 @@
+import { corpus, FIXTURE_IGNORES, FIXTURE_SOURCES, GENERATED_FIXTURE_CONTENTS, type Artifact, type Stream } from "./corpus-plan.ts";
 import { cpSync, existsSync, lstatSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { parseTree, type Node, type ParseError } from "jsonc-parser";
 import {
     bytes, capture, digest, EXE, isFile, mkdir, normalized, parents, require, ROOT, same, save, sha,
@@ -10,8 +11,6 @@ import { folded, foldSource, probeEnvironment } from "./workload.ts";
 type Files = Record<string, { bytes: number; sha256: string } | null>;
 export type Fixtures = Record<string, Files>;
 type Locations = [string, string][];
-type Artifact = "c" | "native" | "proof";
-type Stream = "compiler" | "diagnostic" | "test-list" | "verification-export" | "trap" | "program";
 interface Diagnostics {
     diagnostics: { code?: string; severity?: string; primary?: { byte_start?: number; byte_end?: number }; related?: unknown[] }[];
 }
@@ -72,42 +71,23 @@ export function inventory(root: string, exclude?: string, directories = false) {
 }
 
 function copyFixture(source: string, destination: string) {
-    const ignored = new Set(["build", ".zeo-cache", ".zeo-packages", "__pycache__"]);
     cpSync(source, destination, { recursive: true, verbatimSymlinks: true,
-        filter: path => path === source || !ignored.has(path.split(/[\\/]/).at(-1)!) });
+        filter: path => path === source || !FIXTURE_IGNORES.has(path.split(/[\\/]/).at(-1)!) });
     return inventory(destination);
 }
 
-const MANIFEST = "package.toml";
 const EXECUTABLE = "app" + EXE;
-const CHECKED = ["--runtime-checks", "on", "--float-mode", "strict"];
-const NATIVE = [...CHECKED, "--linker", "system"];
-const LOCKED = ["--locked", "--package-cache", "../packages"];
-const REJECTIONS = {
-    missing_module: "E0204", integer_width: "E0001", incomplete_match: "E0302", recursive_value: "E0001",
-    borrowed_node: "E0302", missing_cleanup: "E0302", live_region: "E0302",
-};
 
 export function prepareFixtures(directory: string) {
     mkdir(directory);
-    const sources = { valid: "tests/fixtures/test_layout", verification: "examples/verified-parity",
-        probe: "tests/fixtures/compiler-prerequisites" };
-    for (const [name, path] of Object.entries(sources)) copyFixture(join(ROOT, path), join(directory, name));
-    const invalid = join(directory, "invalid");
-    parents(join(invalid, "src/app"));
-    write(join(invalid, MANIFEST), `manifest-version = 1
-[package]
-name = "invalid"
-version = "0.1.0"
-source-root = "src"
-[targets.app]
-kind = "executable"
-root-module = "app"
-`);
-    write(join(invalid, "src/app/main.zeo"), '// caf\u00e9\r\nfn main() -> i32 { return "\u00e9"; }\r\n');
-    mkdir(join(directory, "runtime"));
-    write(join(directory, "runtime/trap.zeo"), "fn divide(x: i32) -> i32 {\n    return 42 / x;\n}\n"
-        + "fn main() -> i32 {\n    return 84 / divide(0);\n}\n");
+    for (const [name, path] of Object.entries(FIXTURE_SOURCES)) copyFixture(join(ROOT, path), join(directory, name));
+    for (const [name, files] of Object.entries(GENERATED_FIXTURE_CONTENTS)) {
+        for (const [path, content] of Object.entries(files)) {
+            const target = join(directory, name, path);
+            parents(dirname(target));
+            write(target, content);
+        }
+    }
     return Object.fromEntries(readdirSync(directory).sort().map(name => [name, inventory(join(directory, name))]));
 }
 
@@ -213,48 +193,6 @@ function proofPayload(output: string, files: Files, compilerSha256: string) {
     return { ...files, [manifestName]: sortedJson(manifest), [reportName]: sortedJson(report) };
 }
 
-interface Step {
-    name: string;
-    fixture: string;
-    args: string[];
-    exit?: number;
-    stream?: Stream;
-    artifact?: Artifact;
-    expected?: string;
-}
-
-function* steps(): Iterable<Step> {
-    yield { name: "valid-check", fixture: "valid", args: ["check", MANIFEST, "--target", "app"] };
-    yield { name: "valid-tests", fixture: "valid", args: ["test", MANIFEST, "--list"], stream: "test-list" };
-    yield { name: "valid-emit", fixture: "valid", args: ["emit-c", MANIFEST, "--target", "app", ...CHECKED], artifact: "c" };
-    for (const profile of ["debug", "iteration", "shipping"]) {
-        yield { name: "valid-" + profile, fixture: "valid", args: ["build", MANIFEST, "--target", "app", "--profile", profile, ...NATIVE],
-            artifact: "native" };
-        yield { name: "trap-" + profile, fixture: "runtime", args: ["build", "trap.zeo", "--profile", profile, ...NATIVE], artifact: "native" };
-    }
-    yield { name: "valid-unchecked", fixture: "valid", args: ["build", MANIFEST, "--target", "app", "--profile", "iteration",
-        "--runtime-checks", "off", "--float-mode", "strict", "--linker", "system"], artifact: "native" };
-    for (const name of ["check", "emit-c", "build"]) {
-        const artifact = name === "emit-c" ? "c" : name === "build" ? "native" : undefined;
-        yield { name: "invalid-" + name, fixture: "invalid", args: [name, MANIFEST, "--diagnostic-format=json"],
-            exit: 1, stream: "diagnostic", artifact, expected: "E0301" };
-        for (const [test, code] of Object.entries(REJECTIONS)) {
-            yield { name: `${test}-${name}`, fixture: "probe", args: [name, `reject/${test}.zeo`, "--diagnostic-format=json"],
-                exit: 1, stream: "diagnostic", artifact, expected: code };
-        }
-    }
-    for (const [name, options] of [["laws", []], ["contracts", ["--contracts", "--total"]]] as const) {
-        yield { name: "verify-" + name, fixture: "verification", args: ["verify", "export", MANIFEST, ...options],
-            stream: "verification-export", artifact: "proof" };
-    }
-    yield { name: "verify-tests", fixture: "verification", args: ["test", MANIFEST], expected: "3 passed; 0 failed" };
-    yield { name: "probe-check", fixture: "probe", args: ["check", MANIFEST, "--target", "probe", ...LOCKED] };
-    yield { name: "probe-tests", fixture: "probe", args: ["test", MANIFEST, ...LOCKED], expected: "1 passed; 0 failed" };
-    yield { name: "probe-emit", fixture: "probe", args: ["emit-c", MANIFEST, "--target", "probe", ...LOCKED, ...CHECKED], artifact: "c" };
-    yield { name: "probe-build", fixture: "probe", args: ["build", MANIFEST, "--target", "probe", ...LOCKED,
-        "--profile", "iteration", ...NATIVE], artifact: "native" };
-}
-
 function program(binary: string, cwd: string, receipt: string, timeout: number, locations: Locations,
     name: string, probe: boolean, trap: boolean, profile: string, env: Env) {
     parents(cwd);
@@ -317,7 +255,7 @@ export function runCorpus(compiler: string, directory: string, fixtures: string,
     const results: Observations = {};
     const failures: string[] = [];
     const kinds: Kinds = {};
-    for (const step of steps()) {
+    for (const step of corpus()) {
         let workspace = join(directory, step.fixture);
         const isTest = step.args[0] === "test";
         let stepPaths = paths;

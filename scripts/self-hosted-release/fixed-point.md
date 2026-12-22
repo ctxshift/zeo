@@ -15,14 +15,14 @@ macOS set the SDK for the native linker with
 same native C compiler as the distribution replay.
 
 ```sh
-python3 -B scripts/self-hosted-release/qualify-fixed-point.py \
+node scripts/dev.ts release qualify-fixed-point \
   --replay replay --output fixed-point --host HOST \
   --revision REVISION --archive-sha256 SHA256
 ```
 
-Use `python` on Windows. Supply Python 3.11 or newer on the maintainer
+Use the [repository Node environment](../README.md#installation-boundary) on the maintainer
 side. The installed compiler and the audited install and replay have their
-own requirements and run before this Python evidence step.
+own requirements and run before this evidence step.
 
 The qualifier checks the declared revision and archive digest against the
 installer receipt and identifies the actual producer executables by SHA-256.
