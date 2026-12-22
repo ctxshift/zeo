@@ -626,7 +626,7 @@ class CutoverTest(unittest.TestCase):
         setting = b"-DCMAKE_C_COMPILER:FILEPATH=/usr/bin/gcc"
         write(log, baseline.replace(setting, b"-DCMAKE_C_COMPILER:FILEPATH=/usr/bin/cc", 1))
         gate.check_offline(root, row, host, REVISION, row["archive_sha256"])
-        for impostor in (b"/usr/bin/ninja", b"/usr/bin/clang", b"/elsewhere/gcc"):
+        for impostor in (b"/usr/bin/ninja", b"/usr/bin/clang", b"/usr/bin/gcc-11", b"/elsewhere/gcc"):
             with self.subTest(impostor=impostor):
                 write(log, baseline.replace(setting, b"-DCMAKE_C_COMPILER:FILEPATH=" + impostor))
                 with self.assertRaisesRegex(ValueError, "configured C compiler does not match"):
@@ -652,6 +652,35 @@ class CutoverTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "fixed-point CC differs"):
                         gate.check_fixed(root, row, host, REVISION, row["archive_sha256"])
 
+    def test_only_bare_cc_can_select_a_family_without_an_inventoried_alias(self):
+        host = "linux-x64"
+        root = self.root / host
+        row = self.hosts[host]
+        tools = root / "offline/native-tools.sha256"
+        entries = [line for line in tools.read_bytes().splitlines() if not line.endswith(b"  /usr/bin/cc")]
+        row["native_tools_sha256"] = write(tools, b"\n".join(entries) + b"\n")
+        report = root / "fixed-point.json"
+        fixed = gate.read_json(report)
+        fixed["host_environment"]["native"]["CC"] = "cc"
+        row["fixed_point_sha256"] = document(report, fixed)
+        gate.check_fixed(root, row, host, REVISION, row["archive_sha256"])
+        fixed["host_environment"]["native"]["CC"] = "/usr/bin/cc"
+        row["fixed_point_sha256"] = document(report, fixed)
+        with self.assertRaisesRegex(ValueError, "fixed-point CC differs"):
+            gate.check_fixed(root, row, host, REVISION, row["archive_sha256"])
+
+    def test_replay_rejects_uninventoried_compiler_executions(self):
+        host = "linux-x64"
+        root = self.root / host
+        row = self.hosts[host]
+        trace = root / "offline/replay.exec.txt"
+        original = trace.read_bytes()
+        for executable in (b"/usr/bin/gcc-11", b"/scratch/replay/native-bin/cc"):
+            with self.subTest(executable=executable):
+                write(trace, original + executable + b"\n")
+                with self.assertRaisesRegex(ValueError, "outside recorded tools"):
+                    gate.check_offline(root, row, host, REVISION, row["archive_sha256"])
+
     def test_replay_requires_compiler_and_ninja_witnesses(self):
         for host, name in (("linux-x64", "replay.exec.txt"), ("windows-arm64", "replay.stderr")):
             root = self.root / host
@@ -672,12 +701,13 @@ class CutoverTest(unittest.TestCase):
         row = self.hosts[host]
         receipt = root / "offline/replay.command.txt"
         original = receipt.read_text(encoding="utf-8")
-        for syscall in ("execve", "execveat"):
-            with self.subTest(syscall=syscall):
-                trace = "trace=" + ",".join(sorted(LINUX_AUDIT_EVENTS - {syscall}))
-                changed = original.replace("trace=" + ",".join(sorted(LINUX_AUDIT_EVENTS)), trace)
+        positive = ",".join(sorted(LINUX_AUDIT_EVENTS))
+        for selection in (",".join(sorted(LINUX_AUDIT_EVENTS - {"execve"})),
+                          ",".join(sorted(LINUX_AUDIT_EVENTS - {"execveat"})), "!read," + positive):
+            with self.subTest(selection=selection):
+                changed = original.replace("trace=" + positive, "trace=" + selection)
                 write(receipt, changed.encode())
-                with self.assertRaisesRegex(ValueError, "Linux audit trace is missing required execution"):
+                with self.assertRaisesRegex(ValueError, "Linux audit trace must positively select"):
                     gate.check_offline(root, row, host, REVISION, row["archive_sha256"])
 
     def test_audit_witnesses_cannot_be_swapped(self):

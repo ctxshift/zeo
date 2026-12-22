@@ -75,10 +75,11 @@ def audit_argv(offline, name, host, root, network):
     require(len(trace_command) == 10 and path(trace_command[0]).name == "strace"
             and trace_command[1:7] == ["--seccomp-bpf", "-f", "-q", "-s", "4096", "-e"]
             and trace_command[-2] == "-o", f"{name}: missing process audit tracer")
-    selection = trace_command[7].split("=", 1)
-    require(len(selection) == 2 and selection[0] == "trace"
-            and LINUX_AUDIT_EVENTS <= set(selection[1].split(",")),
-            f"{name}: Linux audit trace is missing required execution or process events")
+    selector, _, value = trace_command[7].partition("=")
+    events = set(value.split(","))
+    require(selector == "trace" and LINUX_AUDIT_EVENTS <= events
+            and all(re.fullmatch(r"[a-z_][a-z0-9_]*", event) for event in events),
+            f"{name}: Linux audit trace must positively select the required execution and process events")
     return args[last_separator + 1:]
 
 
@@ -177,11 +178,15 @@ def check_replay_tools(offline, host, root, tools, build):
     observed = {native_path(host, entry) for entry in observed}
     require(all(path.is_absolute() and ".." not in path.parts for path in observed),
             "replay recorded an invalid executable path")
-    require(any(path in tools and compiler_matches(path, build, host, tools) for path in observed),
+    require(any(compiler_matches(path, build, host, tools) for path in observed),
             "replay did not execute the resolved C compiler")
     require(build.ninja in observed, "replay did not execute the configured Ninja")
     for path in observed:
-        if path in tools or path.is_relative_to(root) or compiler_matches(path, build, host, tools):
+        if path in tools:
+            continue
+        driver = re.fullmatch(r"(?:(?:[a-z0-9_]+-linux-gnu-)?(?:cc|gcc|clang)(?:-[0-9]+)?|cl|clang-cl)(?:\.exe)?",
+                              path.name.lower())
+        if not driver and path.is_relative_to(root):
             continue
         # strace retains the argv path, while the inventory records real paths.
         shell_alias = path == PurePosixPath("/bin/sh") and any(
@@ -204,20 +209,25 @@ def compiler_name_matches(name, host, compiler_id, version):
     )
 
 
-def compiler_matches(requested, build, host, tools):
-    if host.startswith("windows-") and not requested.suffix:
-        requested = requested.with_suffix(".exe")
-    if not compiler_name_matches(requested.name, host, build.compiler_id, build.compiler_version):
+def compiler_matches(path, build, host, tools):
+    return (path in tools and tools[path] == tools[build.compiler]
+            and compiler_name_matches(path.name, host, build.compiler_id, build.compiler_version))
+
+
+def compiler_setting_matches(setting, build, host, tools):
+    if setting.is_absolute():
+        return compiler_matches(setting, build, host, tools)
+    if len(setting.parts) != 1:
         return False
-    if not requested.is_absolute():
-        if len(requested.parts) != 1:
-            return False
-        requested = build.compiler.with_name(requested.name)
-    if requested in tools:
-        return tools[requested] == tools[build.compiler]
-    # On Linux CMake and the fixed-point environment can name a driver using
-    # its local cc/gcc/clang alias. Bind it to the resolved driver in that bin directory.
-    return host.startswith("linux-") and requested.parent == build.compiler.parent
+    if host.startswith("windows-") and not setting.suffix:
+        setting = setting.with_suffix(".exe")
+    sibling = build.compiler.with_name(setting.name)
+    if sibling in tools:
+        return compiler_matches(sibling, build, host, tools)
+    # A bare Linux CC names a compiler family. It does not identify a path that was executed.
+    return host.startswith("linux-") and (
+        setting.name == "cc" or setting.name == {"GNU": "gcc", "Clang": "clang"}.get(build.compiler_id)
+    )
 
 
 def check_observed_build_tools(offline, host, tools):

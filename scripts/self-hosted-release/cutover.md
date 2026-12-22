@@ -126,7 +126,11 @@ fixture blobs available locally.
 
 Keep `offline/install.stdout` with the CMake configure command, compiler
 identification, and detected compiler path for each stage. Those stages
-must agree on the resolved compiler and Ninja. Linux command receipts must
+must agree on the resolved compiler and Ninja. Record the configured and
+executed compiler paths in the native tool inventory. If the configured
+path is an alias, its inventoried digest must match the resolved compiler.
+A bare Linux `CC` such as `cc` or `gcc` describes the compiler choice
+in the fixed-point environment. Linux command receipts must positively
 select the execution and process events used by the audit. Retain Linux
 `replay.exec.txt` and Windows `replay.stderr` through the build so each
 shows the inventoried compiler and Ninja executing. macOS retains the

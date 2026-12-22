@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT / "benchmarks"))
 from compiler_differential import MATRIX, corpus, file_inventory_sha256, report_bytes
 from cutover_image import check_native_image
 from cutover_offline import (
-    check_audit_paths, check_graph_and_lsp, check_observed_build_tools, compiler_matches, native_path,
+    check_audit_paths, check_graph_and_lsp, check_observed_build_tools, compiler_setting_matches, native_path,
 )
 
 OFFLINE_COMMANDS = """
@@ -243,7 +243,7 @@ def check_native_environment(offline, tools, host, native):
     if "CC" in native:
         compiler = native_path(host, native["CC"])
         build = check_observed_build_tools(offline, host, tools)
-        require(compiler_matches(compiler, build, host, tools),
+        require(compiler_setting_matches(compiler, build, host, tools),
                 "fixed-point CC differs from the installer resolved C compiler")
 
 
