@@ -630,7 +630,7 @@ impl ProblemKind {
             ProblemKind.CCallUnsafe => "foreign calls require an unsafe block and a reviewed C safety contract",
             ProblemKind.HeaderLibrary => "header imports require libclang. Install LLVM/Clang or set LIBCLANG_PATH",
             ProblemKind.HeaderRead => "could not read or parse foreign header",
-            ProblemKind.HeaderMissing => "selected foreign declaration was not found",
+            ProblemKind.HeaderMissing => "selected foreign declaration was not found or is unsupported",
             ProblemKind.HeaderOverload => "selected C++ declaration is overloaded; specify a parameter signature",
             ProblemKind.HeaderType => "selected declaration has an unsupported foreign binding",
             ProblemKind.HeaderThrowing => "potentially throwing C++ functions require an exception boundary",

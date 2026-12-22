@@ -44,7 +44,7 @@ pub fn write(input: Text, tree: &parser.Tree, heap: &HeapAllocator, output: &mut
     defer core.mem.release(move operators);
     var boundaries = try core.mem.allocate_heap(heap, size, 0).map_err(storage);
     defer core.mem.release(move boundaries);
-    mark_syntax(tree, &mut blocks, &mut operators, &mut boundaries);
+    mark_syntax(data, tree, &mut blocks, &mut operators, &mut boundaries);
     try collect(input, core.mem.slice(&blocks), &mut tokens, &mut stack);
     const count = vectors.len::<LayoutToken>(&tokens);
     const newline = if contains(data, b"\r\n") { "\r\n" } else { "\n" };
@@ -55,7 +55,7 @@ pub fn write(input: Text, tree: &parser.Tree, heap: &HeapAllocator, output: &mut
         return append_trailing_comment(output, data, newline);
     }
     const first = *vectors.get::<LayoutToken>(&tokens, 0);
-    try append_range(output, data, 0, first.token.span.start);
+    try comment_gap(output, core.mem.subslice(data, 0, first.token.span.start), 0);
     try append_range(output, data, first.token.span.start, first.token.span.end);
     var depth: usize = if first.opens { 1 } else { 0 };
     if first.delimiter != Delimiter.None {
@@ -75,21 +75,22 @@ pub fn write(input: Text, tree: &parser.Tree, heap: &HeapAllocator, output: &mut
         const gap = core.mem.subslice(data, before.token.span.end, current.token.span.start - before.token.span.end);
         const continuation = continuation_at(&tokens, &stack, core.mem.slice(&blocks));
         if !whitespace(gap) {
-            try append_bytes(output, gap);
+            try comment_gap(output, gap, depth);
         } else if !(bytes.equal(previous, b"{") && bytes.equal(spelling, b"}")) {
             const declaration = core.mem.slice(&boundaries)[current.token.span.start] != 0;
             const after_statement = bytes.equal(previous, b";") && continuation != Continuation.Inline && continuation != Continuation.List;
-            const after_item = bytes.equal(previous, b",") && (continuation == Continuation.List || continuation == Continuation.Block);
+            const after_item = bytes.equal(previous, b",") && (continuation == Continuation.List || continuation == Continuation.Block) &&
+                core.mem.slice(&operators)[before.token.span.start] != CPP_TOKEN;
             const after_block = before.closes && bytes.equal(previous, b"}") && !joins_block(spelling);
             if declaration || before.opens || current.closes || after_statement || after_item || after_block {
                 try strings.append(output, newline).map_err(storage);
-                if has_blank_line(gap) {
+                if has_blank_line(gap) || (declaration && bytes.equal(spelling, b"test") && bytes.equal(previous, b";")) {
                     try strings.append(output, newline).map_err(storage);
                 }
                 for _ in 0..depth {
                     try strings.append(output, INDENT).map_err(storage);
                 }
-            } else if inline_space(previous, spelling, core.mem.len(gap), core.mem.slice(&operators), before.token.span.start, current.token.span.start) {
+            } else if inline_space(data, previous, spelling, core.mem.len(gap), core.mem.slice(&operators), before.token.span.start, current.token.span.start) {
                 try strings.append(output, " ").map_err(storage);
             }
         }
@@ -109,6 +110,21 @@ pub fn write(input: Text, tree: &parser.Tree, heap: &HeapAllocator, output: &mut
     return strings.append(output, newline).map_err(storage);
 }
 
+// Leave comment bodies alone. Normalize the whitespace before the following token.
+fn comment_gap(output: &mut strings.StringBuilder, gap: Slice, depth: usize) -> Result<void, Error> {
+    const size = core.mem.len(gap);
+    var end = size;
+    while end != 0 && (gap[end - 1] == b' ' || gap[end - 1] == b'\t') { end -= 1; }
+    if end == 0 || gap[end - 1] != b'\n' { return append_bytes(output, gap); }
+    const newline = if end > 1 && gap[end - 2] == b'\r' { end - 2 } else { end - 1 };
+    var last = newline;
+    while last != 0 && (gap[last - 1] == b' ' || gap[last - 1] == b'\t') { last -= 1; }
+    try append_range(output, gap, 0, last);
+    try append_range(output, gap, newline, end);
+    for _ in 0..depth { try strings.append(output, INDENT).map_err(storage); }
+    return Result.Ok();
+}
+
 fn append_trailing_comment(output: &mut strings.StringBuilder, suffix: Slice, newline: Text) -> Result<void, Error> {
     if bytes.ends_with(suffix, b"\n") {
         return append_bytes(output, suffix);
@@ -121,7 +137,9 @@ fn append_trailing_comment(output: &mut strings.StringBuilder, suffix: Slice, ne
     return strings.append(output, newline).map_err(storage);
 }
 
-fn mark_syntax(tree: &parser.Tree, blocks: &mut Buffer, operators: &mut Buffer, boundaries: &mut Buffer) -> void {
+const CPP_TOKEN: u8 = 2;
+
+fn mark_syntax(data: Slice, tree: &parser.Tree, blocks: &mut Buffer, operators: &mut Buffer, boundaries: &mut Buffer) -> void {
     const count = tree.len();
     if count == 0 {
         return;
@@ -134,6 +152,14 @@ fn mark_syntax(tree: &parser.Tree, blocks: &mut Buffer, operators: &mut Buffer, 
         const node = tree.node(index);
         if node.span.start >= size {
             continue;
+        }
+        if node.kind == parser.Kind.CppImport {
+            var pos = node.span.start;
+            while pos < node.span.end && pos < size {
+                operator_flags[pos] = CPP_TOKEN;
+                if data[pos] == b'{' { block_flags[pos] = 1; }
+                pos += 1;
+            }
         }
         if node.kind == parser.Kind.Block {
             block_flags[node.span.start] = 1;
@@ -233,7 +259,19 @@ fn joins_block(spelling: Slice) -> bool {
     return bytes.equal(spelling, b"else") || bytes.equal(spelling, b",") || bytes.equal(spelling, b";") || bytes.equal(spelling, b")") || bytes.equal(spelling, b"]") || bytes.equal(spelling, b".");
 }
 
-fn inline_space(before: Slice, current: Slice, gap: usize, operators: Slice, before_start: usize, start: usize) -> bool {
+fn inline_space(data: Slice, before: Slice, current: Slice, gap: usize, operators: Slice, before_start: usize, start: usize) -> bool {
+    if bytes.equal(before, b"::") || bytes.equal(current, b"::") ||
+        (bytes.equal(before, b":") && before_start != 0 && (data[before_start - 1] == b':' || operators[before_start] == CPP_TOKEN)) {
+        return false;
+    }
+    if operators[start] == CPP_TOKEN && operators[before_start] == CPP_TOKEN {
+        if bytes.equal(current, b"(") || bytes.equal(current, b"[") || bytes.equal(current, b"*") ||
+            bytes.equal(current, b"&") || bytes.equal(current, b"<") || bytes.equal(current, b">") ||
+            bytes.equal(before, b"(") || bytes.equal(before, b"<") || bytes.equal(before, b"-") || bytes.equal(before, b"+") {
+            return false;
+        }
+        if bytes.equal(current, b"const") || bytes.equal(current, b"as") { return true; }
+    }
     if bytes.equal(current, b";") || bytes.equal(current, b",") || bytes.equal(current, b")") || bytes.equal(current, b"]") || bytes.equal(current, b".") || bytes.equal(current, b":") {
         return false;
     }
@@ -243,7 +281,7 @@ fn inline_space(before: Slice, current: Slice, gap: usize, operators: Slice, bef
     if bytes.equal(current, b"(") {
         return bytes.equal(before, b"if") || bytes.equal(before, b"while") || bytes.equal(before, b"match") || bytes.equal(before, b"return") || bytes.equal(before, b"=") || bytes.equal(before, b"=>");
     }
-    return gap != 0 || operators[before_start] != 0 || operators[start] != 0 ||
+    return gap != 0 || operators[before_start] == 1 || operators[start] == 1 ||
         bytes.equal(current, b"{") || bytes.equal(before, b",") || bytes.equal(before, b":") ||
         bytes.equal(before, b"=") || bytes.equal(current, b"=") || bytes.equal(before, b"->") ||
         bytes.equal(current, b"->") || bytes.equal(current, b"requires") ||

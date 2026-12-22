@@ -2743,6 +2743,10 @@ fn describe(
         ProblemKind.ExpansionDuplicateStatic => duplicate_function_message(s, issue, message),
         ProblemKind.MissingInherentMethod => quoted(s, issue.subject, "no visible inherent method '", "' for type", message),
         ProblemKind.MissingReceiverMethod => quoted(s, issue.subject, "no visible method '", "' for this receiver", message),
+        ProblemKind.HeaderRead => {
+            try add(message, "could not read or parse foreign header ");
+            add(message, fragment(s, issue.span.start, issue.span.end))
+        },
         ProblemKind.UnknownCall => {
             try add(message, "unknown function '");
             try add(message, fragment(s, issue.span.start, issue.span.end));
