@@ -23,6 +23,11 @@ additional objects or regular archives with repeatable `--link-input`.
 Static-library builds accept object inputs. Cross builds require C sources and
 explicit foreign declarations for interop. Run and test use the host tuple.
 A matching native tuple keeps Zig's host target and SDK selection.
+On a macOS Arm64 host, leave `MACOSX_DEPLOYMENT_TARGET` unset to let
+the driver account for the minimum macOS version required by the link
+inputs. If you set it explicitly, a version below that minimum fails
+without replacing the previous output. Check the resulting minimum with
+`xcrun vtool -show-build <executable>`.
 
 Zeo checks link inputs and the staged image before replacing the requested
 output. Zig dependency records protect the C translation units and all headers
