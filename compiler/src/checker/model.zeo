@@ -753,6 +753,7 @@ derive(Eq) enum MemoryOwner {
     FixedAllocator,
     Buffer,
     VectorStorage(usize),
+    HashMap(usize, usize),
     Arena,
     Region,
 }
@@ -766,6 +767,7 @@ impl MemoryOwner {
             MemoryOwner.Arena => "Arena",
             MemoryOwner.Region => "Region",
             MemoryOwner.VectorStorage(_) => "VectorStorage",
+            MemoryOwner.HashMap(_, _) => "HashMap",
         };
     }
 }
@@ -961,6 +963,15 @@ derive(Eq) enum BootstrapIntrinsic {
     RegionAllocate,
     RegionReset,
     RegionEnd,
+    MapHeap,
+    MapInsert,
+    MapGet,
+    MapGetMut,
+    MapContains,
+    MapRemove,
+    MapLength,
+    MapCapacity,
+    MapEnd,
     Fixed,
     FixedAllocate,
     FixedAllocateOrPanic,

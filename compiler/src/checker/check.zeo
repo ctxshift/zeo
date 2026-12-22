@@ -2384,6 +2384,13 @@ fn render_type(
         Shape.MemoryOwner(kind) => {
             try add(buffer, kind.name());
             return match kind {
+                MemoryOwner.HashMap(key, value) => {
+                    try add(buffer, "<");
+                    try render_type(s, tree, state, key, form, buffer);
+                    try add(buffer, ", ");
+                    try render_type(s, tree, state, value, form, buffer);
+                    add(buffer, ">")
+                },
                 MemoryOwner.VectorStorage(element) => {
                     try add(buffer, "<");
                     try render_type(s, tree, state, element, form, buffer);

@@ -122,7 +122,8 @@ fn lower_call(
     match call.flow {
         Option.Some(entry) => match entry {
             FlowEntry.CheckedIntrinsic(operation) => {
-                const operands = try lower_operands(s, tree, node, first, cx, parameters, state);
+                const argument = hash_map_operands(s, tree, node, first, operation);
+                const operands = try lower_operands(s, tree, node, argument, cx, parameters, state);
                 return checked_add(
                     state,
                     CheckedOperation.Intrinsic(operation, operands),

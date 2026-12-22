@@ -1,0 +1,171 @@
+use parser;
+
+fn hash_map_call(
+    s: Text, tree: &parser.Tree, cx: Context, node: usize, head: usize, expected: usize, state: &mut State,
+) -> Result<usize, Problem> {
+    const written = node_text(s, tree, head);
+    const dot = path_dot(written);
+    if dot == length(written) {
+        return Result.Ok(END);
+    }
+    const path = fragment(written, dot + 1, length(written));
+    const op = if same(path, "map.heap") { BootstrapIntrinsic.MapHeap }
+        else if same(path, "map.insert") { BootstrapIntrinsic.MapInsert }
+        else if same(path, "map.get") { BootstrapIntrinsic.MapGet }
+        else if same(path, "map.get_mut") { BootstrapIntrinsic.MapGetMut }
+        else if same(path, "map.contains") { BootstrapIntrinsic.MapContains }
+        else if same(path, "map.remove") { BootstrapIntrinsic.MapRemove }
+        else if same(path, "map.len") { BootstrapIntrinsic.MapLength }
+        else if same(path, "map.capacity") { BootstrapIntrinsic.MapCapacity }
+        else if same(path, "map.end") { BootstrapIntrinsic.MapEnd }
+        else { return Result.Ok(END); };
+    const family = match imported_module(s, tree, head, fragment(written, 0, dot)) {
+        Option.Some(module) => module,
+        Option.None => return Result.Ok(END),
+    };
+    if !same(family, "core") && !same(family, "intrinsic") {
+        return Result.Ok(END);
+    }
+    const first = next_child(s, tree, node, first_child(s, tree, node));
+    const count = child_count(s, tree, node, first);
+    if op == BootstrapIntrinsic.MapHeap {
+        return hash_map_heap(s, tree, cx, node, head, first, count, expected, state);
+    }
+    const arity: usize = match op {
+        BootstrapIntrinsic.MapLength => 1,
+        BootstrapIntrinsic.MapCapacity => 1,
+        BootstrapIntrinsic.MapEnd => 1,
+        BootstrapIntrinsic.MapInsert => 3,
+        _ => 2,
+    };
+    if count != arity {
+        return Result.Err(at_node(s, tree, head, ProblemKind.Call));
+    }
+    const reference = try expression(s, tree, cx, first, END, state);
+    const mutable = op == BootstrapIntrinsic.MapInsert || op == BootstrapIntrinsic.MapGetMut || op == BootstrapIntrinsic.MapRemove;
+    const map = match state.shape(reference) {
+        Shape.Reference(exclusive, value) if op != BootstrapIntrinsic.MapEnd && (!mutable || exclusive) => value,
+        Shape.MemoryOwner(_) if op == BootstrapIntrinsic.MapEnd => reference,
+        _ => return Result.Err(at_node(s, tree, first, ProblemKind.Call)),
+    };
+    const types = hash_map_types(&*state, map);
+    const key = types.0;
+    const value = types.1;
+    if key == END {
+        return Result.Err(at_node(s, tree, first, ProblemKind.Call));
+    }
+    const second = next_child(s, tree, node, first);
+    if arity > 1 {
+        try expression(s, tree, cx, second, key, state);
+    }
+    if arity == 3 {
+        try expression(s, tree, cx, next_child(s, tree, node, second), value, state);
+    }
+    const result = match op {
+        BootstrapIntrinsic.MapEnd => VOID,
+        BootstrapIntrinsic.MapContains => BOOL,
+        BootstrapIntrinsic.MapLength => try state.intern(Shape.Word(false)),
+        BootstrapIntrinsic.MapCapacity => try state.intern(Shape.Word(false)),
+        BootstrapIntrinsic.MapRemove => try state.intern(Shape.Optional(value)),
+        BootstrapIntrinsic.MapInsert => {
+            const old = try state.intern(Shape.Optional(value));
+            const error = try state.intern(Shape.AllocError);
+            try state.intern(Shape.Result(old, error))
+        },
+        BootstrapIntrinsic.MapGet => {
+            const borrow = try state.intern(Shape.Reference(false, value));
+            try state.intern(Shape.Optional(borrow))
+        },
+        BootstrapIntrinsic.MapGetMut => {
+            const borrow = try state.intern(Shape.Reference(true, value));
+            try state.intern(Shape.Optional(borrow))
+        },
+        _ => return Result.Err(checked_invariant()),
+    };
+    const tail = if arity == 3 { try state.intern(Shape.Pair(value, END)) } else { END };
+    const keys = if arity >= 2 { try state.intern(Shape.Pair(key, tail)) } else { END };
+    const parameters = try state.intern(Shape.Pair(reference, keys));
+    try hash_map_signature(node, head, op, parameters, result, state);
+    return Result.Ok(result);
+}
+
+fn hash_map_heap(
+    s: Text, tree: &parser.Tree, cx: Context, node: usize, head: usize,
+    first: usize, count: usize, expected: usize, state: &mut State,
+) -> Result<usize, Problem> {
+    var allocator = first;
+    var key: usize;
+    var value: usize;
+    if count == 4 {
+        const second = next_child(s, tree, node, first);
+        if node_kind(s, tree, first) != parser.Kind.Name || node_kind(s, tree, second) != parser.Kind.Name {
+            return Result.Err(at_node(s, tree, head, ProblemKind.Call));
+        }
+        key = try named_type(s, tree, cx.owner, first, node_text(s, tree, first), state);
+        value = try named_type(s, tree, cx.owner, second, node_text(s, tree, second), state);
+        allocator = next_child(s, tree, node, second);
+    } else if count == 2 {
+        const types = match state.shape(expected) {
+            Shape.Result(map, _) => hash_map_types(&*state, map),
+            _ => (END, END),
+        };
+        key = types.0;
+        value = types.1;
+    } else {
+        return Result.Err(at_node(s, tree, head, ProblemKind.Call));
+    }
+    try validate_hash_map(s, tree, head, key, value, state);
+    const heap = try state.intern(Shape.MemoryOwner(MemoryOwner.HeapAllocator));
+    const reference = try state.intern(Shape.Reference(false, heap));
+    const word = try state.intern(Shape.Word(false));
+    try expression(s, tree, cx, allocator, reference, state);
+    try expression(s, tree, cx, next_child(s, tree, node, allocator), word, state);
+    const storage = try state.intern(Shape.MemoryOwner(MemoryOwner.HashMap(key, value)));
+    const error = try state.intern(Shape.AllocError);
+    const result = try state.intern(Shape.Result(storage, error));
+    const tail = try state.intern(Shape.Pair(word, END));
+    const parameters = try state.intern(Shape.Pair(reference, tail));
+    try hash_map_signature(node, head, BootstrapIntrinsic.MapHeap, parameters, result, state);
+    return Result.Ok(result);
+}
+
+fn hash_map_signature(
+    node: usize, head: usize, op: BootstrapIntrinsic, parameters: usize, result: usize, state: &mut State,
+) -> Result<void, Problem> {
+    const signature = try state.intern(Shape.Function(parameters, result));
+    try typed_builtin_call(node, head, result, FlowEntry.CheckedIntrinsic(op), state);
+    return state.row(RowKind.Signature, node, head, signature);
+}
+
+fn hash_map_types(state: &State, ty: usize) -> (usize, usize) {
+    return match (*state).shape(ty) {
+        Shape.MemoryOwner(owner) => match owner {
+            MemoryOwner.HashMap(key, value) => (key, value),
+            _ => (END, END),
+        },
+        _ => (END, END),
+    };
+}
+
+fn validate_hash_map(
+    s: Text, tree: &parser.Tree, site: usize, key: usize, value: usize, state: &mut State,
+) -> Result<void, Problem> {
+    const supported_key = match state.shape(key) {
+        Shape.Text => true,
+        Shape.Bool => true,
+        Shape.Word(_) => true,
+        Shape.Integer(_, bits) => bits <= 64,
+        _ => false,
+    };
+    if !supported_key || value == END || try derive_payload_owns(s, tree, tree.len() - 1, value, state) {
+        return Result.Err(at_node(s, tree, site, ProblemKind.Unsupported));
+    }
+    return validate_owner_element(s, tree, site, value, state);
+}
+
+fn hash_map_operands(s: Text, tree: &parser.Tree, node: usize, first: usize, op: BootstrapIntrinsic) -> usize {
+    if op == BootstrapIntrinsic.MapHeap && child_count(s, tree, node, first) == 4 {
+        return next_child(s, tree, node, next_child(s, tree, node, first));
+    }
+    return first;
+}

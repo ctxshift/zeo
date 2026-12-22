@@ -1,0 +1,61 @@
+use parser;
+
+fn c_hash_map(
+    w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &State,
+    node: CheckedNode, op: BootstrapIntrinsic, args: CheckedSequence, first: usize,
+) -> Result<CExpression, Problem> {
+    if op == BootstrapIntrinsic.MapEnd {
+        try w.ids("zdev_map_end(zv@);\n", first, 0, 0, 0);
+        return Result.Ok(CExpression.Void);
+    }
+    const result = try c_zero(w, input, tree, state, node.ty);
+    const second = first + 1;
+    match op {
+        BootstrapIntrinsic.MapHeap => {
+            try w.ids("zv@.tag = !zdev_map_init(&zv@.payload.v0.f0, zv@);\n", result, result, second, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.MapLength => {
+            try w.ids("zv@ = zv@->length;\n", result, first, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.MapCapacity => {
+            try w.ids("zv@ = zv@->capacity;\n", result, first, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        _ => {},
+    }
+    const key_node = try c_node(input, tree, state, c_next(input, tree, state, c_optional(args.first)));
+    const key = w.fresh();
+    match (*state).shape(key_node.ty) {
+        Shape.Text => try w.ids("zeo_slice zv@ = zv@;\n", key, second, 0, 0),
+        Shape.Bool => {
+            const byte = w.fresh();
+            try w.ids("uint8_t zv@ = zv@ ? 1 : 0; zeo_slice zv@ = {&zv@, 1};\n", byte, second, key, byte);
+        },
+        _ => try w.ids("zeo_slice zv@ = {(const uint8_t *)&zv@, sizeof(zv@)};\n", key, second, second, 0),
+    }
+    match op {
+        BootstrapIntrinsic.MapGet => try c_hash_map_get(w, result, first, key),
+        BootstrapIntrinsic.MapGetMut => try c_hash_map_get(w, result, first, key),
+        BootstrapIntrinsic.MapContains => try w.ids("zv@ = zdev_map_get(zv@, zv@) != NULL;\n", result, first, key, 0),
+        BootstrapIntrinsic.MapInsert => {
+            const outcome = w.fresh();
+            const third = second + 1;
+            try w.ids("int zv@ = zdev_map_insert(zv@, zv@, &zv@,", outcome, first, key, third);
+            try w.ids(" sizeof(zv@), &zv@.payload.v0.f0.payload.v1.f0);\n", third, result, 0, 0);
+            try w.ids("if (zv@ < 0) zv@.tag = 1; else zv@.payload.v0.f0.tag = zv@;\n", outcome, result, result, outcome);
+        },
+        BootstrapIntrinsic.MapRemove => {
+            try w.ids("zv@.tag = zdev_map_remove(zv@, zv@, &zv@.payload.v1.f0,", result, first, key, result);
+            try w.ids(" sizeof(zv@.payload.v1.f0));\n", result, 0, 0, 0);
+        },
+        _ => return Result.Err(checked_invariant()),
+    }
+    return Result.Ok(CExpression.Value(result));
+}
+
+fn c_hash_map_get(w: &mut CWriter, result: usize, first: usize, key: usize) -> Result<void, Problem> {
+    try w.ids("zv@.payload.v1.f0 = zdev_map_get(zv@, zv@);\n", result, first, key, 0);
+    return w.ids("zv@.tag = zv@.payload.v1.f0 != NULL;\n", result, result, 0, 0);
+}

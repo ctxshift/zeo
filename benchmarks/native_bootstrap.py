@@ -529,6 +529,168 @@ def arena_fixture(out, driver, seed, env):
         require(json.loads(actual) == json.loads(expected), "Live region reset lost its borrow diagnostic")
         require(output.read_bytes() == marker, "Rejected region reset replaced the previous output")
 
+    variants = {}
+    variants["pairArena"] = (
+        "use intrinsic;\n"
+        "fn f<'a>(x: (Arena, Slice<'a>)) -> void { intrinsic.arena.end(move x.0); }\n"
+        "fn main() -> i32 {return 0;}"
+    )
+    variants["unhandled"] = (
+        "use intrinsic;\n"
+        "fn work() -> Result<i32, AllocError> {\n"
+        "    var backing: [u8; 4] = [0; 4];\n"
+        "    var arena = intrinsic.arena.init(&mut backing);\n"
+        "    defer intrinsic.arena.end(move arena);\n"
+        "    var session = intrinsic.arena.begin(&mut arena);\n"
+        "    return Result.Err(AllocError.OutOfMemory);\n"
+        "}\n"
+        "fn main() -> i32 { return 0; }"
+    )
+    variants["early_alias"] = (
+        "use intrinsic;\n"
+        "fn work() -> Result<i32, AllocError> {\n"
+        "    var backing: [u8; 4] = [0; 4];\n"
+        "    var arena = intrinsic.arena.init(&mut backing);\n"
+        "    defer intrinsic.arena.end(move arena);\n"
+        "    var session = intrinsic.arena.begin(&mut arena);\n"
+        "    defer intrinsic.region.end(move session);\n"
+        "    const handle = &session;\n"
+        "    const bytes = try intrinsic.region.allocate(&session, 2, 0);\n"
+        "    const pointer = &mut bytes[0];\n"
+        "    const other = try intrinsic.region.allocate(handle, 2, 0);\n"
+        "    const value = *pointer;\n"
+        "    return Result.Ok(0);\n"
+        "}\n"
+        "fn main() -> i32 { return 0; }\n"
+    )
+    variants["late_alias"] = (
+        "use intrinsic;\n"
+        "fn work() -> Result<i32, AllocError> {\n"
+        "    var backing: [u8; 4] = [0; 4];\n"
+        "    var arena = intrinsic.arena.init(&mut backing);\n"
+        "    defer intrinsic.arena.end(move arena);\n"
+        "    var session = intrinsic.arena.begin(&mut arena);\n"
+        "    defer intrinsic.region.end(move session);\n"
+        "    const bytes = try intrinsic.region.allocate(&session, 2, 0);\n"
+        "    const handle = &session;\n"
+        "    bytes[0] = 1;\n"
+        "    const other = try intrinsic.region.allocate(handle, 2, 0);\n"
+        "    const value = bytes[0];\n"
+        "    return Result.Ok(0);\n"
+        "}\n"
+        "fn main() -> i32 { return 0; }\n"
+    )
+    for name, body in variants.items():
+        (workspace / f"{name}.zeo").write_text(body, encoding="utf-8")
+        status = int(name in ("pairArena", "unhandled"))
+        args = ["check", f"{name}.zeo", "--diagnostic-format=json"]
+        _, expected = invoke(out, f"arena-{name}-seed", [seed, *args], cwd=workspace, env=env, status=status)
+        _, actual = invoke(out, f"arena-{name}-candidate", [driver, *args], cwd=workspace, env=env, status=status)
+        if status != 0:
+            require(json.loads(actual) == json.loads(expected), f"Arena check changed the {name} diagnostic")
+
+
+def map_fixture(out, driver, seed, env):
+    workspace = out / "maps"
+    workspace.mkdir()
+    (workspace / "operations.zeo").write_text(
+        "use intrinsic;\n"
+        "fn main() -> i32 {\n"
+        "    var heap = intrinsic.mem.heap();\n"
+        "    defer intrinsic.mem.end(move heap);\n"
+        "    const created: Result<HashMap<Text, i32>, AllocError> = intrinsic.map.heap(&heap, 0);\n"
+        "    var table = match move created {\n"
+        "        Result.Ok(value) => move value,\n"
+        "        Result.Err(_) => return 1,\n"
+        "    };\n"
+        "    defer intrinsic.map.end(move table);\n"
+        "    var bytes: [u8; 2] = [b'a', b'b'];\n"
+        "    const key = match intrinsic.text.validate(&bytes) {\n"
+        "        Result.Ok(value) => value,\n"
+        "        Result.Err(_) => return 2,\n"
+        "    };\n"
+        "    match intrinsic.map.insert(&mut table, key, 10) {\n"
+        "        Result.Ok(previous) => {\n"
+        "            match previous { Option.Some(_) => return 3, Option.None => {}, }\n"
+        "        },\n"
+        "        Result.Err(_) => return 4,\n"
+        "    }\n"
+        "    bytes[0] = b'c';\n"
+        "    if intrinsic.map.contains(&table, \"cb\") || !intrinsic.map.contains(&table, \"ab\") { return 5; }\n"
+        "    match intrinsic.map.insert(&mut table, \"ab\", 20) {\n"
+        "        Result.Ok(previous) => match previous {\n"
+        "            Option.Some(value) => { if value != 10 { return 6; } },\n"
+        "            Option.None => return 7,\n"
+        "        },\n"
+        "        Result.Err(_) => return 8,\n"
+        "    }\n"
+        "    match intrinsic.map.get_mut(&mut table, \"ab\") {\n"
+        "        Option.Some(value) => { *value = 42; },\n"
+        "        Option.None => return 9,\n"
+        "    }\n"
+        "    match intrinsic.map.get(&table, \"ab\") {\n"
+        "        Option.Some(value) => { if *value != 42 { return 10; } },\n"
+        "        Option.None => return 11,\n"
+        "    }\n"
+        "    match intrinsic.map.remove(&mut table, \"ab\") {\n"
+        "        Option.Some(value) => { if value != 42 { return 12; } },\n"
+        "        Option.None => return 13,\n"
+        "    }\n"
+        "    if intrinsic.map.len(&table) != 0 || intrinsic.map.capacity(&table) == 0 { return 14; }\n"
+        "    var integers = match intrinsic.map.heap(u32, i32, &heap, 1) {\n"
+        "        Result.Ok(value) => move value,\n"
+        "        Result.Err(_) => return 15,\n"
+        "    };\n"
+        "    defer intrinsic.map.end(move integers);\n"
+        "    var index: u32 = 0;\n"
+        "    while index < 64 {\n"
+        "        match intrinsic.map.insert(&mut integers, index, 42) {\n"
+        "            Result.Ok(_) => {},\n"
+        "            Result.Err(_) => return 16,\n"
+        "        }\n"
+        "        index += 1;\n"
+        "    }\n"
+        "    if intrinsic.map.len(&integers) != 64 { return 17; }\n"
+        "    return match intrinsic.map.get(&integers, 57) {\n"
+        "        Option.Some(value) => *value,\n"
+        "        Option.None => 18,\n"
+        "    };\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (workspace / "live_lookup.zeo").write_text(
+        "﻿use intrinsic;\n"
+        "fn main() -> i32 {\n"
+        "    var heap = intrinsic.mem.heap();\n"
+        "    defer intrinsic.mem.end(move heap);\n"
+        "    var table = match intrinsic.map.heap(u32, i32, &heap, 1) {\n"
+        "        Result.Ok(value) => move value,\n"
+        "        Result.Err(_) => return 1,\n"
+        "    };\n"
+        "    defer intrinsic.map.end(move table);\n"
+        "    const borrow = intrinsic.map.get(&table, 7);\n"
+        "    _ = intrinsic.map.insert(&mut table, 7, 10);\n"
+        "    return match borrow {\n"
+        "        Option.Some(value) => *value,\n"
+        "        Option.None => 0,\n"
+        "    };\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    for label, compiler in (("seed", seed), ("candidate", driver)):
+        image = workspace / f"map-{label}.exe"
+        invoke(out, f"map-{label}-build", [compiler, "build", "operations.zeo", "-o", image],
+               cwd=workspace, env=env)
+        invoke(out, f"map-{label}-run", [image], cwd=workspace, env=env, status=42)
+    for verb in ("check", "emit-c", "build"):
+        destination = workspace / f"rejected-{verb}"
+        flags = () if verb == "check" else ("-o", destination)
+        args = [verb, "live_lookup.zeo", *flags, "--diagnostic-format=json"]
+        _, expected = invoke(out, f"map-live-{verb}-seed", [seed, *args], cwd=workspace, env=env, status=1)
+        _, actual = invoke(out, f"map-live-{verb}-candidate", [driver, *args], cwd=workspace, env=env, status=1)
+        require(json.loads(actual) == json.loads(expected), "Mutation did not report the live lookup")
+        require(not destination.exists(), "Mutation with a live lookup published its output")
+
 
 def surface_fixture(out, checkout, driver, seed, env):
     workspace = out / "presentation"
@@ -636,6 +798,7 @@ def fixture(out, checkout, driver, seed, env, ordinary_path, cc):
     intrinsic_fixture(out, installed, seed, env)
     ownership_fixture(out, installed, seed, env)
     arena_fixture(out, installed, seed, env)
+    map_fixture(out, installed, seed, env)
     surface_fixture(out, checkout, installed, seed, env)
     for label, location in (("lock", "package.lock"), ("dependency-manifest", "offset/package.toml")):
         path = checkout / FIXTURE / location

@@ -306,6 +306,7 @@ fn bootstrap_call(
             try expression(s, tree, cx, second, bytes, state);
             VOID
         },
+        _ => return Result.Err(checked_invariant()),
     };
     try push::<Row>(
         &mut (*state).rows,

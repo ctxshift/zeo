@@ -50,25 +50,30 @@ mise exec -- python -m unittest discover -s benchmarks -p test_compiler_differen
 
 ### Windows strict replay
 
-At `fe0602a74223f2c94ad3ef7a518c6752ed42dfa6`, the pinned Rust seed recorded
+At `ac5fbe49b50b7c6fd0e8cd00dfed0aad17797c61`, the pinned Rust seed recorded
 52 observations and the installed Zeo driver recorded 48. The unchanged
-differential failed with 8 distinct candidate oracle failures and 19
+differential failed with 3 distinct candidate oracle failures and 10
 comparison differences. The missing observations are the four executions
 after the unsuccessful probe build.
 
-- The small package builds and runs in all three checked profiles and in
-  explicit unchecked mode. The compiler streams and the debug trap match.
-  The compilers emit different C units.
-- The borrowed-owner rejection and the UTF-8 and CRLF package diagnostics
-  agree, including related locations. The missing-cleanup case still
-  identifies the deferred heap release as a conflict. The live-region case
-  stops before the expected borrow diagnostic.
-- Test listing order and paths, execution labels, and summaries differ.
-- The locked probe stops at `core.map.heap`, leaving its check, C output and
-  executable scenarios unqualified.
-- The verification export stream and executable and manifest provenance
-  checks pass. The two exports' metadata and generated Lean files differ
-  across compilers, with each compiler's repeat byte-identical.
+- The small package builds and runs in all checked profiles and in explicit
+  unchecked mode. Its generated C units differ across compilers.
+- Shared negative diagnostics agree, including the retained owner and live
+  region cases, UTF-8/CRLF locations, and the debug trap location.
+- Test discovery, the verification foundation test run and the locked
+  probe unit test agree. The locked probe's check, C emission and build
+  stopped at the missing `core.map.heap` implementation at this checkpoint.
+- Both export provenance checks pass. The proof metadata schemas and
+  generated Lean files differ across compilers, with each compiler's repeat
+  byte-identical.
+
+The subsequent map implementation lets both compilers complete all 52
+observations and satisfy every corpus oracle on Windows. It copies text keys
+and supports Boolean, word and integer keys through 64 bits, with stored
+values that carry neither borrows nor resource obligations. Owned-string
+keys, key wrappers, wide integer keys and resource values still need
+qualification. The strict comparison retains four artifact differences
+across generated C and verification exports.
 
 Focused Windows controls also exercised package source protection, native
 assets, loose imports, and the installed language server's live diagnostic

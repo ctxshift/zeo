@@ -1607,6 +1607,10 @@ fn flow_call(
         Option.Some(operation) => operation == BootstrapIntrinsic.Length,
         _ => false,
     };
+    const map_lookup = match intrinsic {
+        Option.Some(operation) => operation == BootstrapIntrinsic.MapGet || operation == BootstrapIntrinsic.MapGetMut,
+        _ => false,
+    };
     if !cx.unsafe_block && tree.file_count() != 0 {
         if target != NO_NODE && node_kind(s, tree, target) == parser.Kind.Function && c_import(s, tree, target) {
             return Result.Err(at_node(s, tree, head, ProblemKind.CCallUnsafe));
@@ -1720,7 +1724,11 @@ fn flow_call(
             parameter = next_child(s, tree, params, parameter);
         }
     }
-    var arg = next_child(s, tree, node, written);
+    const first_argument = next_child(s, tree, node, written);
+    var arg = match intrinsic {
+        Option.Some(operation) => hash_map_operands(s, tree, node, first_argument, operation),
+        Option.None => first_argument,
+    };
     while arg != node {
         const pair = flow_parameter(formal_types, &*state);
         formal_types = pair.1;
@@ -1748,7 +1756,7 @@ fn flow_call(
             } else {
                 NO_NODE
             };
-            if !function || flow_source_allowed(s, tree, target, input, output) {
+            if (!map_lookup || arg == first_argument) && (!function || flow_source_allowed(s, tree, target, input, output)) {
                 loan = try flow_union(flow, loan, current.loan);
             }
         }
@@ -1771,6 +1779,13 @@ fn flow_call(
             });
         },
         _ => {},
+    }
+    if map_lookup {
+        return Result.Ok(FlowValue {
+            version: current.version,
+            loan: try flow_variant_loan(flow, FLOW_SUCCESS, loan),
+            stop: FlowStop.None,
+        });
     }
     if function && loan == 0 && try flow_property(s, tree, ty, FlowProperty.Borrow, 0, state) {
         if output != NO_NODE && same(node_text(s, tree, output), "'static") {

@@ -69,6 +69,7 @@ fn c_type(
             MemoryOwner.Arena => "zeo_arena",
             MemoryOwner.Region => "zeo_region",
             MemoryOwner.VectorStorage(_) => "zdev_vector",
+            MemoryOwner.HashMap(_, _) => "zdev_map",
         }),
         Shape.Array(_, _) => {
         },

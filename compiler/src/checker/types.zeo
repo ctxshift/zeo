@@ -368,6 +368,22 @@ fn resolve_type_shape_with(
             const arguments = child_kind(s, tree, node, parser.Kind.GenericArguments);
             const declaration = find_aggregate(s, tree, node, name);
             const unshadowed = declaration == tree.len() - 1;
+            if unshadowed && same(name, "HashMap") {
+                const items = try type_list_with(s, tree, owner, arguments, nested_resolution(resolution), state);
+                match state.shape(items) {
+                    Shape.Pair(key, rest) => match state.shape(rest) {
+                        Shape.Pair(value, end) if end == END => {
+                            if resolves_storage(resolution) {
+                                try validate_hash_map(s, tree, first_child(s, tree, node), key, value, state);
+                            }
+                            return state.intern(Shape.MemoryOwner(MemoryOwner.HashMap(key, value)));
+                        },
+                        _ => {},
+                    },
+                    _ => {},
+                }
+                return Result.Err(at_node(s, tree, first_child(s, tree, node), ProblemKind.UnknownType));
+            }
             if unshadowed && same(name, "VectorStorage") {
                 const items = try type_list_with(s, tree, owner, arguments, nested_resolution(resolution), state);
                 match state.shape(items) {

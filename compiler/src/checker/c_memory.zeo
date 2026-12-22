@@ -39,6 +39,15 @@ fn c_intrinsic(
             );
             return Result.Ok(CExpression.Value(result));
         },
+        BootstrapIntrinsic.MapHeap => return c_hash_map(w, input, tree, state, node, op, args, a),
+        BootstrapIntrinsic.MapInsert => return c_hash_map(w, input, tree, state, node, op, args, a),
+        BootstrapIntrinsic.MapGet => return c_hash_map(w, input, tree, state, node, op, args, a),
+        BootstrapIntrinsic.MapGetMut => return c_hash_map(w, input, tree, state, node, op, args, a),
+        BootstrapIntrinsic.MapContains => return c_hash_map(w, input, tree, state, node, op, args, a),
+        BootstrapIntrinsic.MapRemove => return c_hash_map(w, input, tree, state, node, op, args, a),
+        BootstrapIntrinsic.MapLength => return c_hash_map(w, input, tree, state, node, op, args, a),
+        BootstrapIntrinsic.MapCapacity => return c_hash_map(w, input, tree, state, node, op, args, a),
+        BootstrapIntrinsic.MapEnd => return c_hash_map(w, input, tree, state, node, op, args, a),
         BootstrapIntrinsic.EndHeap => return Result.Ok(CExpression.Void),
         BootstrapIntrinsic.ArenaEnd => return Result.Ok(CExpression.Void),
         BootstrapIntrinsic.RegionEnd => {

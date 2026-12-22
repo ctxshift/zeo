@@ -548,6 +548,18 @@ fn validate_layout(
         },
         Shape.MemoryOwner(owner) => {
             match owner {
+                MemoryOwner.HashMap(key, value) => {
+                    try layout_with(s, tree, key, layout_argument(s, tree, at, 0), path, depth + 1, mode, state);
+                    try layout_with(s, tree, value, layout_argument(s, tree, at, 1), path, depth + 1, mode, state);
+                    if mode != LayoutMode.Bounds {
+                        const site = if node_kind(s, tree, at) == parser.Kind.TypeApplied {
+                            first_child(s, tree, at)
+                        } else {
+                            at
+                        };
+                        try validate_hash_map(s, tree, site, key, value, state);
+                    }
+                },
                 MemoryOwner.VectorStorage(element) => {
                     try layout_with(
                         s,

@@ -193,6 +193,10 @@ fn call(
             }
         }
         if arguments == END && local_type(s, tree, place_root(s, tree, receiver), &*state) == END {
+            const map = try hash_map_call(s, tree, cx, node, head, expected, state);
+            if map != END {
+                return Result.Ok(map);
+            }
             const storage = try storage_call(s, tree, cx, node, head, expected, state);
             if storage != END {
                 return Result.Ok(storage);

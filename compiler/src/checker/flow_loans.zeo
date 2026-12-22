@@ -380,9 +380,10 @@ fn flow_conflicts(
     return match flow_entry_loan(&(*flow).loans, other) {
         FlowLoan.None => false,
         FlowLoan.Place(place, exclusive, _, _) => {
-            // A shared receiver may allocate more storage without touching live slots.
-            const shared_region = !write && path.region_slot == NO_NODE && place.region_slot != NO_NODE;
-            !shared_region && (write || exclusive) && flow_overlap(s, tree, path, place)
+            // Shared access to the region handle and access to an allocated slot are disjoint.
+            const shared_handle = (!write && path.region_slot == NO_NODE && place.region_slot != NO_NODE) ||
+                (!exclusive && path.region_slot != NO_NODE && place.region_slot == NO_NODE);
+            !shared_handle && (write || exclusive) && flow_overlap(s, tree, path, place)
         },
         FlowLoan.Join(left, right) => flow_conflicts(s, tree, path, through, write, left, flow) || flow_conflicts(s, tree, path, through, write, right, flow),
         FlowLoan.Aggregate(inner) => flow_conflicts(s, tree, path, through, write, inner, flow),
@@ -433,9 +434,9 @@ fn flow_access(
             Option.Some(cell) => {
                 if !cell.moved && cell.loan != 0 && (cell.owner || flow_active(s, tree, cell, node, cx, flow, state)) && flow_conflicts(s, tree, path, through, write, cell.loan, flow) {
                     if cell.owner && cx.cleanup != NO_NODE && cx.cleanup_scope != NO_NODE &&
-                        !cx.cleanup_error && flow_within(tree, cell.scope, cx.cleanup_scope) {
+                        flow_within(tree, cell.scope, cx.cleanup_scope) {
                         const owner = FlowPath { root: FlowRoot.Local(binding), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE };
-                        if flow_reservation(s, tree, owner, flow, state) == NO_NODE {
+                        if flow_reservation(s, tree, owner, cx.cleanup_error, flow, state) == NO_NODE {
                             // Report the unreleased dependency at its declaration.
                             return Result.Err(flow_token(s, tree, binding, ProblemKind.FlowOwner));
                         }
@@ -642,10 +643,10 @@ fn flow_place_issue(
     return flow_token(s, tree, site, kind);
 }
 
-fn flow_reservation(s: Text, tree: &parser.Tree, path: FlowPath, flow: &Flow, state: &State) -> usize {
+fn flow_reservation(s: Text, tree: &parser.Tree, path: FlowPath, error_path: bool, flow: &Flow, state: &State) -> usize {
     for index in 0..vectors.len::<Row>(&(*flow).deferred) {
         const deferred = flow_entry_deferred(&(*flow).deferred, index);
-        if deferred.error_only {
+        if deferred.error_only && !error_path {
             continue;
         }
         for node in tree.node(deferred.node).first..deferred.node {
@@ -931,7 +932,7 @@ fn flow_place(
             }
         }
         if cx.cleanup == NO_NODE && owns {
-            const reserved = flow_reservation(s, tree, path, &*flow, &*state);
+            const reserved = flow_reservation(s, tree, path, false, &*flow, &*state);
             if reserved != NO_NODE {
                 return Result.Err(related(
                     flow_token(s, tree, site, ProblemKind.FlowReserved),
