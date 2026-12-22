@@ -73,8 +73,11 @@ typedef enum {
 typedef struct {
     DWORD pid;
     ProcessKind kind;
-    HANDLE server;
+    HANDLE process;
     BOOL stopping;
+    BOOL exit_reported;
+    BOOL reconciled;
+    BOOL listed;
 } Debuggee;
 
 typedef struct {
@@ -93,8 +96,18 @@ static Debuggee *debuggee_for(const ProcessTree *tree, DWORD pid) {
     return NULL;
 }
 
-static int record_debuggee(ProcessTree *tree, DWORD pid, ProcessKind kind) {
-    if (debuggee_for(tree, pid)) {
+static int record_debuggee(ProcessTree *tree, DWORD pid, ProcessKind kind, HANDLE event_process) {
+    if (!pid || GetProcessId(event_process) != pid) {
+        SetLastError(ERROR_INVALID_DATA);
+        return 0;
+    }
+    Debuggee *known = debuggee_for(tree, pid);
+    if (known) {
+        /* The owned handle pins this process ID until the record is retired. */
+        if (known->kind == kind) {
+            fwprintf(stderr, L"audit repeated create notification for debuggee %lu\n", pid);
+            return 1;
+        }
         SetLastError(ERROR_INVALID_DATA);
         return 0;
     }
@@ -112,12 +125,21 @@ static int record_debuggee(ProcessTree *tree, DWORD pid, ProcessKind kind) {
         tree->processes = processes;
         tree->capacity = capacity;
     }
-    HANDLE server = NULL;
+    HANDLE owned = NULL;
+    HANDLE current = GetCurrentProcess();
+    if (!DuplicateHandle(current, event_process, current, &owned, SYNCHRONIZE, FALSE, 0)) return 0;
     if (kind == AUDITED_PDB_SERVER) {
-        server = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-        if (!server) return 0;
+        HANDLE server = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!server) {
+            DWORD error = GetLastError();
+            CloseHandle(owned);
+            SetLastError(error);
+            return 0;
+        }
+        CloseHandle(owned);
+        owned = server;
     }
-    tree->processes[tree->count++] = (Debuggee){pid, kind, server, FALSE};
+    tree->processes[tree->count++] = (Debuggee){pid, kind, owned, FALSE, FALSE, FALSE, FALSE};
     return 1;
 }
 
@@ -131,14 +153,77 @@ static const wchar_t *process_kind(ProcessKind kind) {
 
 static BOOL only_helpers(const ProcessTree *tree) {
     for (size_t i = 0; i < tree->count; ++i) {
-        if (tree->processes[i].kind == AUDITED_PROCESS) return FALSE;
+        const Debuggee *entry = &tree->processes[i];
+        if (!entry->reconciled && entry->kind == AUDITED_PROCESS) return FALSE;
     }
     return TRUE;
 }
 
+static BOOL no_pending_debuggees(const ProcessTree *tree) {
+    for (size_t i = 0; i < tree->count; ++i) {
+        if (!tree->processes[i].reconciled) return FALSE;
+    }
+    return TRUE;
+}
+
+static int observe_exit(ProcessTree *tree, DWORD pid, DWORD exit_code) {
+    Debuggee *entry = debuggee_for(tree, pid);
+    if (!entry) {
+        fwprintf(stderr, L"audit unexpected exit notification %lu\n", pid);
+        return 0;
+    }
+    if (entry->reconciled || entry->exit_reported) {
+        fwprintf(stderr, L"audit late or repeated exit notification for debuggee %lu\n", pid);
+        return 1;
+    }
+    entry->exit_reported = TRUE;
+    if (pid == tree->root) {
+        tree->root_exited = TRUE;
+        tree->result = (int)exit_code;
+    }
+    return 1;
+}
+
+static int reap_reported_exits(ProcessTree *tree) {
+    size_t i = 0;
+    while (i < tree->count) {
+        Debuggee *entry = &tree->processes[i];
+        if (entry->exit_reported && !entry->reconciled) {
+            DWORD wait = WaitForSingleObject(entry->process, 0);
+            if (wait == WAIT_FAILED) return 0;
+            if (wait == WAIT_OBJECT_0) {
+                if (entry->stopping) {
+                    fwprintf(stderr, L"audit reaped idle MSVC PDB server %lu\n", entry->pid);
+                }
+                CloseHandle(entry->process);
+                *entry = tree->processes[--tree->count];
+                continue;
+            }
+        }
+        ++i;
+    }
+    return 1;
+}
+
+static int reconcile_job_exits(ProcessTree *tree) {
+    for (size_t i = 0; i < tree->count; ++i) {
+        Debuggee *entry = &tree->processes[i];
+        if (entry->listed || entry->reconciled || entry->exit_reported) continue;
+        DWORD wait = WaitForSingleObject(entry->process, 0);
+        if (wait == WAIT_FAILED) return 0;
+        if (wait == WAIT_OBJECT_0) {
+            /* Keep the signaled handle to pin the PID for any late notification. */
+            entry->reconciled = TRUE;
+            fwprintf(stderr, L"audit reconciled terminated debuggee %lu (%ls)\n",
+                entry->pid, process_kind(entry->kind));
+        }
+    }
+    return 1;
+}
+
 /* An additional job member may still have a queued CREATE_PROCESS event.
    Consider the snapshot complete only when every member has been audited. */
-static int accounted_job(HANDLE job, const ProcessTree *tree, BOOL diagnostic) {
+static int accounted_job(HANDLE job, ProcessTree *tree, BOOL diagnostic, BOOL reconcile) {
     size_t members = tree->count + 1;
     if (diagnostic && members < 64) members = 64;
     size_t bytes = offsetof(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList) + members * sizeof(ULONG_PTR);
@@ -155,6 +240,9 @@ static int accounted_job(HANDLE job, const ProcessTree *tree, BOOL diagnostic) {
         return error == ERROR_MORE_DATA ? 0 : -1;
     }
     int accounted = list->NumberOfAssignedProcesses == list->NumberOfProcessIdsInList;
+    if (reconcile) {
+        for (size_t i = 0; i < tree->count; ++i) tree->processes[i].listed = FALSE;
+    }
     if (diagnostic) {
         fwprintf(stderr, L"audit job assigned=%lu listed=%lu\n",
             list->NumberOfAssignedProcesses, list->NumberOfProcessIdsInList);
@@ -162,30 +250,33 @@ static int accounted_job(HANDLE job, const ProcessTree *tree, BOOL diagnostic) {
     for (DWORD i = 0; i < list->NumberOfProcessIdsInList; ++i) {
         DWORD pid = (DWORD)list->ProcessIdList[i];
         Debuggee *known = debuggee_for(tree, pid);
-        if (!known) accounted = 0;
+        if (!known || known->reconciled) accounted = 0;
+        if (known && reconcile) known->listed = TRUE;
         if (diagnostic && i < 24) {
             fwprintf(stderr, L"audit job member %lu (%ls)\n",
                 pid, known ? process_kind(known->kind) : L"no pending debuggee record");
         }
     }
     free(list);
+    if (accounted && reconcile && !reconcile_job_exits(tree)) return -1;
     return accounted;
 }
 
 static int stop_pdb_servers(HANDLE job, ProcessTree *tree) {
     for (size_t i = 0; i < tree->count; ++i) {
         Debuggee *entry = &tree->processes[i];
-        if (!entry->server || entry->stopping) continue;
+        if (entry->kind != AUDITED_PDB_SERVER || entry->stopping ||
+            entry->reconciled || entry->exit_reported) continue;
         BOOL in_job;
-        if (!IsProcessInJob(entry->server, job, &in_job)) return 0;
+        if (!IsProcessInJob(entry->process, job, &in_job)) return 0;
         if (!in_job) {
-            if (WaitForSingleObject(entry->server, 0) != WAIT_OBJECT_0) {
+            if (WaitForSingleObject(entry->process, 0) != WAIT_OBJECT_0) {
                 SetLastError(ERROR_ACCESS_DENIED);
                 return 0;
             }
-        } else if (!TerminateProcess(entry->server, ERROR_PROCESS_ABORTED)) {
+        } else if (!TerminateProcess(entry->process, ERROR_PROCESS_ABORTED)) {
             DWORD error = GetLastError();
-            if (WaitForSingleObject(entry->server, 0) != WAIT_OBJECT_0) {
+            if (WaitForSingleObject(entry->process, 0) != WAIT_OBJECT_0) {
                 SetLastError(error);
                 return 0;
             }
@@ -196,15 +287,22 @@ static int stop_pdb_servers(HANDLE job, ProcessTree *tree) {
     return 1;
 }
 
-static int trace_timeout(HANDLE job, const ProcessTree *tree) {
-    fwprintf(stderr, L"audit timeout root=%lu exited=%d result=%d pending=%zu\n",
-        tree->root, tree->root_exited, tree->result, tree->count);
-    for (size_t i = 0; i < tree->count && i < 24; ++i) {
-        const Debuggee *entry = &tree->processes[i];
-        fwprintf(stderr, L"audit timeout pending debuggee %lu (%ls, stopping=%d)\n",
-            entry->pid, process_kind(entry->kind), entry->stopping);
+static int trace_timeout(HANDLE job, ProcessTree *tree) {
+    size_t pending = 0;
+    for (size_t i = 0; i < tree->count; ++i) {
+        if (!tree->processes[i].reconciled) ++pending;
     }
-    accounted_job(job, tree, TRUE);
+    fwprintf(stderr, L"audit timeout root=%lu exited=%d result=%d pending=%zu\n",
+        tree->root, tree->root_exited, tree->result, pending);
+    for (size_t i = 0, shown = 0; i < tree->count && shown < 24; ++i) {
+        const Debuggee *entry = &tree->processes[i];
+        if (entry->reconciled) continue;
+        fwprintf(stderr, L"audit timeout pending debuggee %lu (%ls, stopping=%d, exit=%d, wait=%lu)\n",
+            entry->pid, process_kind(entry->kind), entry->stopping, entry->exit_reported,
+            WaitForSingleObject(entry->process, 0));
+        ++shown;
+    }
+    accounted_job(job, tree, TRUE, FALSE);
     SetLastError(ERROR_SEM_TIMEOUT);
     return win_error(L"WaitForDebugEvent");
 }
@@ -222,25 +320,27 @@ static int trace_events(ProcessTree *tree, HANDLE job, const wchar_t *allow) {
     wcscat_s(system_console, MAX_PATH, console_name);
     ULONGLONG last_event = GetTickCount64();
     ULONGLONG drain_started = 0;
+    BOOL quiet = FALSE;
     for (;;) {
-        BOOL completion_pending = tree->root_exited && only_helpers(tree);
-        if (completion_pending) {
-            int accounted = accounted_job(job, tree, FALSE);
-            if (accounted < 0) return win_error(L"QueryInformationJobObject");
-            if (accounted) {
-                if (!tree->count) return tree->result;
+        BOOL drained = FALSE;
+        if (tree->root_exited && quiet) {
+            if (!reap_reported_exits(tree)) return win_error(L"wait for reported exit");
+            int accounted = accounted_job(job, tree, FALSE, TRUE);
+            if (accounted < 0) return win_error(L"reconcile job state");
+            if (accounted && only_helpers(tree)) {
+                drained = no_pending_debuggees(tree);
                 /* Reap idle servers through debug events. Their console hosts must
                    leave on their own, and any new child is still subject to policy. */
-                if (!stop_pdb_servers(job, tree)) {
+                if (!drained && !stop_pdb_servers(job, tree)) {
                     DWORD error = GetLastError();
-                    accounted_job(job, tree, TRUE);
+                    accounted_job(job, tree, TRUE, FALSE);
                     SetLastError(error);
                     return win_error(L"stop idle PDB server");
                 }
-                if (!drain_started) drain_started = GetTickCount64();
+                if (!drained && !drain_started) drain_started = GetTickCount64();
+            } else {
+                drain_started = 0;
             }
-        } else {
-            drain_started = 0;
         }
 
         ULONGLONG now = GetTickCount64();
@@ -248,16 +348,21 @@ static int trace_events(ProcessTree *tree, HANDLE job, const wchar_t *allow) {
         if (drain_started && drain_started + HELPER_DRAIN_TIMEOUT_MS < deadline) {
             deadline = drain_started + HELPER_DRAIN_TIMEOUT_MS;
         }
-        if (now >= deadline) return trace_timeout(job, tree);
-        DWORD wait = (DWORD)(deadline - now);
+        if (!drained && now >= deadline) return trace_timeout(job, tree);
+        DWORD wait = drained ? 0 : (DWORD)(deadline - now);
         /* Job membership can update after the final exit event is continued. */
-        if (completion_pending && wait > COMPLETION_RECHECK_MS) wait = COMPLETION_RECHECK_MS;
+        if (tree->root_exited && wait > COMPLETION_RECHECK_MS) wait = COMPLETION_RECHECK_MS;
         DEBUG_EVENT event;
         if (!WaitForDebugEvent(&event, wait)) {
             DWORD error = GetLastError();
-            if (error == ERROR_SEM_TIMEOUT || error == WAIT_TIMEOUT) continue;
+            if (error == ERROR_SEM_TIMEOUT || error == WAIT_TIMEOUT) {
+                if (drained) return tree->result;
+                quiet = TRUE;
+                continue;
+            }
             return win_error(L"WaitForDebugEvent");
         }
+        quiet = FALSE;
         last_event = GetTickCount64();
         DWORD action = DBG_CONTINUE;
         switch (event.dwDebugEventCode) {
@@ -284,9 +389,10 @@ static int trace_events(ProcessTree *tree, HANDLE job, const wchar_t *allow) {
                     kind = AUDITED_SYSTEM_CONSOLE;
                 }
             }
-            if (!record_debuggee(tree, event.dwProcessId, kind)) {
+            if (!record_debuggee(tree, event.dwProcessId, kind, event.u.CreateProcessInfo.hProcess)) {
                 return win_error(L"record debuggee");
             }
+            if (kind == AUDITED_PROCESS) drain_started = 0;
             break;
         }
         case LOAD_DLL_DEBUG_EVENT: {
@@ -303,23 +409,9 @@ static int trace_events(ProcessTree *tree, HANDLE job, const wchar_t *allow) {
             }
             break;
         }
-        case EXIT_PROCESS_DEBUG_EVENT: {
-            Debuggee *entry = debuggee_for(tree, event.dwProcessId);
-            if (!entry) {
-                fwprintf(stderr, L"audit unexpected exit notification %lu\n", event.dwProcessId);
-                return AUDIT_FAILURE;
-            }
-            if (entry->stopping) {
-                fwprintf(stderr, L"audit reaped idle MSVC PDB server %lu\n", entry->pid);
-            }
-            if (entry->server) CloseHandle(entry->server);
-            *entry = tree->processes[--tree->count];
-            if (event.dwProcessId == tree->root) {
-                tree->root_exited = TRUE;
-                tree->result = (int)event.u.ExitProcess.dwExitCode;
-            }
+        case EXIT_PROCESS_DEBUG_EVENT:
+            if (!observe_exit(tree, event.dwProcessId, event.u.ExitProcess.dwExitCode)) return AUDIT_FAILURE;
             break;
-        }
         case EXCEPTION_DEBUG_EVENT:
             if (event.u.Exception.ExceptionRecord.ExceptionCode != EXCEPTION_BREAKPOINT &&
                 event.u.Exception.ExceptionRecord.ExceptionCode != EXCEPTION_SINGLE_STEP) {
@@ -329,6 +421,9 @@ static int trace_events(ProcessTree *tree, HANDLE job, const wchar_t *allow) {
         }
         if (!ContinueDebugEvent(event.dwProcessId, event.dwThreadId, action)) {
             return win_error(L"ContinueDebugEvent");
+        }
+        if (event.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT && !reap_reported_exits(tree)) {
+            return win_error(L"wait for reported exit");
         }
     }
 }
@@ -341,7 +436,7 @@ static int traced(PROCESS_INFORMATION process, HANDLE job, const wchar_t *allow)
     tree.result = AUDIT_FAILURE;
     int result = trace_events(&tree, job, allow);
     for (size_t i = 0; i < tree.count; ++i) {
-        if (tree.processes[i].server) CloseHandle(tree.processes[i].server);
+        CloseHandle(tree.processes[i].process);
     }
     free(tree.processes);
     return result;

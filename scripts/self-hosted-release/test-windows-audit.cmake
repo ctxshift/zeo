@@ -7,6 +7,15 @@ function(check_mixed_windows_tree rounds)
     OUTPUT_FILE "${evidence}/mixed-build.stdout" ERROR_FILE "${evidence}/mixed-build.stderr"
     COMMAND_ERROR_IS_FATAL ANY)
 
+  execute_process(COMMAND "${cc}" /nologo /W4 /WX /MT /utf-8
+    "${support}/test-windows-audit-reconcile.c" "/Fe:${controls}/reconcile.exe" /link iphlpapi.lib
+    WORKING_DIRECTORY "${controls}"
+    OUTPUT_FILE "${evidence}/reconcile-build.stdout" ERROR_FILE "${evidence}/reconcile-build.stderr"
+    COMMAND_ERROR_IS_FATAL ANY)
+  execute_process(COMMAND "${controls}/reconcile.exe" WORKING_DIRECTORY "${controls}"
+    OUTPUT_FILE "${evidence}/reconcile.stdout" ERROR_FILE "${evidence}/reconcile.stderr"
+    TIMEOUT 30 COMMAND_ERROR_IS_FATAL ANY)
+
   foreach(round RANGE 1 "${rounds}")
     foreach(policy ordinary allow console forbid)
       set(cwd "${controls}/${policy}-${round}")
