@@ -6,8 +6,11 @@ use parser;
 use source;
 use std.file;
 
+pub derive(Eq) enum CLayout { Units, SingleFile }
+
 pub struct COutput<'a> {
     pub directory: Text<'a>,
+    pub layout: CLayout,
     pub checks: bool,
     pub locations: bool,
     pub fast_float: bool,
@@ -265,9 +268,12 @@ fn emit_checked_c(
     }
     try c_statics(&mut w, input, tree, state, false);
     try w.put("#endif\n");
-    try c_save_unit(&mut w, &mut path, output.directory, "zeo_program.h", Option.None());
-
-    try w.put("#include \"zeo_program.h\"\nint zeo_process_argc;\nchar **zeo_process_argv;\n");
+    const split = output.layout == CLayout.Units;
+    if split {
+        try c_save_unit(&mut w, &mut path, output.directory, "zeo_program.h", Option.None());
+        try w.put("#include \"zeo_program.h\"\n");
+    }
+    try w.put("int zeo_process_argc;\nchar **zeo_process_argv;\n");
     try c_statics(&mut w, input, tree, state, true);
     if output.tests {
         try c_test_entry(&mut w, input, tree, state, heap);
@@ -281,11 +287,13 @@ fn emit_checked_c(
         try c_symbol(&mut w, input, tree, state, item);
         try w.put("();\n}\n");
     }
-    try c_save_unit(&mut w, &mut path, output.directory, "zeo_entry.c", Option.None());
+    if split {
+        try c_save_unit(&mut w, &mut path, output.directory, "zeo_entry.c", Option.None());
+    }
 
     // Cap each translation unit independently of host paths or hash maps.
     for i in 0..count {
-        if i % 32 == 0 {
+        if split && i % 32 == 0 {
             try w.put("#include \"zeo_program.h\"\n");
         }
         const item = try c_function(input, tree, state, i);
@@ -311,9 +319,12 @@ fn emit_checked_c(
             }
             try w.put("}\n");
         }
-        if i % 32 == 31 || i + 1 == count {
+        if split && (i % 32 == 31 || i + 1 == count) {
             try c_save_unit(&mut w, &mut path, output.directory, "zeo_unit_", Option.Some(i / 32));
         }
+    }
+    if !split {
+        try c_save_unit(&mut w, &mut path, output.directory, "program.c", Option.None());
     }
     return Result.Ok();
 }

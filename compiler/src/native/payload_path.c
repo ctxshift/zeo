@@ -1,4 +1,6 @@
-#if defined(__APPLE__)
+#if defined(__linux__)
+#define _GNU_SOURCE
+#elif defined(__APPLE__)
 #ifndef _DARWIN_C_SOURCE
 #define _DARWIN_C_SOURCE
 #endif
@@ -315,6 +317,64 @@ uint32_t zdev_native_stage_link(uint8_t *image, uintptr_t image_len,
     char from[PATH_CAPACITY], to[PATH_CAPACITY];
     return format_path(image, image_len, from) &&
         format_path(publication, publication_len, to) && link(from, to) == 0;
+#endif
+}
+
+#ifdef _WIN32
+// Resolve existing ancestors so junctions and short path aliases cannot hide overlap.
+static void resolve_windows_ancestor(wchar_t name[PATH_CAPACITY]) {
+    size_t end = wcslen(name);
+    while (end > 4) {
+        wchar_t suffix = name[end];
+        name[end] = L'\0';
+        HANDLE handle = CreateFileW(name, FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        name[end] = suffix;
+        if (handle != INVALID_HANDLE_VALUE) {
+            wchar_t resolved[PATH_CAPACITY];
+            DWORD count = GetFinalPathNameByHandleW(handle, resolved, PATH_CAPACITY, FILE_NAME_NORMALIZED);
+            CloseHandle(handle);
+            if (count && count < PATH_CAPACITY && count + wcslen(name + end) < PATH_CAPACITY) {
+                wcscpy(resolved + count, name + end);
+                wcscpy(name, resolved);
+            }
+            return;
+        }
+        do {
+            --end;
+        } while (end > 4 && name[end] != L'\\');
+    }
+}
+
+uint32_t zdev_output_contains_cache(uint8_t *output, uintptr_t output_len,
+                                   uint8_t *cache, uintptr_t cache_len) {
+    wchar_t output_name[PATH_CAPACITY], cache_name[PATH_CAPACITY];
+    if (!windows_path(output, output_len, output_name) ||
+        !windows_path(cache, cache_len, cache_name)) return 1;
+    resolve_windows_ancestor(output_name);
+    resolve_windows_ancestor(cache_name);
+    size_t length = wcslen(output_name);
+    return wcslen(cache_name) >= length &&
+        (cache_name[length] == L'\0' || cache_name[length] == L'\\') &&
+        CompareStringOrdinal(output_name, (int)length, cache_name, (int)length, TRUE) == CSTR_EQUAL;
+}
+#endif
+
+uint32_t zdev_publish_directory(uint8_t *stage, uintptr_t stage_len,
+                                uint8_t *output, uintptr_t output_len) {
+#ifdef _WIN32
+    wchar_t from[PATH_CAPACITY], to[PATH_CAPACITY];
+    return windows_path(stage, stage_len, from) &&
+        windows_path(output, output_len, to) && MoveFileExW(from, to, 0);
+#else
+    char from[PATH_CAPACITY], to[PATH_CAPACITY];
+    if (!format_path(stage, stage_len, from) || !format_path(output, output_len, to)) return 0;
+#if defined(__APPLE__)
+    return renamex_np(from, to, RENAME_EXCL) == 0;
+#else
+    return renameat2(AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE) == 0;
+#endif
 #endif
 }
 

@@ -100,10 +100,11 @@ def installed_fixture(out, checkout, driver, env):
 
     consumer = out / "installed-consumer"
     consumer.mkdir()
-    (consumer / "app.zeo").write_text("fn main() -> i32 { return 42; }\n", encoding="utf-8")
+    source = consumer / "app.zeo"
+    source.write_text("fn main() -> i32 { return 42; }\n", encoding="utf-8")
     installed_image = consumer / "output/app.exe"
     isolated_cache = consumer / "cache"
-    build_args = ["build", "app.zeo", "-o", installed_image, "--cache-dir", isolated_cache.relative_to(consumer), "--explain"]
+    build_args = ["build", "--cache-dir", "cache", "app.zeo", "-o", installed_image, "--explain"]
     for label in ("cold", "warm"):
         _, stderr = invoke(out, f"installed-build-{label}", [installed_compiler, *build_args], cwd=consumer, env=env)
         event = b"native compile " if label == "cold" else b"native cache hit "
@@ -113,10 +114,106 @@ def installed_fixture(out, checkout, driver, env):
     require((isolated_cache / "zeo-native-v2").is_dir(), "Explicit cache did not receive the records")
     require(not (installed_image.parent / ".zeo-cache").exists(), "Build also wrote to the default cache")
 
+    invoke(out, "installed-run-leading", [installed_compiler, "run", "--cache-dir", "cache", "app.zeo",
+                                          "--", "--cache-dir"], cwd=consumer, env=env, status=42)
+    previous = digest(installed_image)
+    source.write_text("fn main() -> i32 { return 43; }\n", encoding="utf-8")
+    for label, flags in {
+        "cache-first": ("--cache-dir", "conflict", "--no-cache"),
+        "no-cache-first": ("--no-cache", "--cache-dir", "conflict"),
+        "cache-at-image": ("--cache-dir", installed_image),
+        "cache-under-image": ("--cache-dir", installed_image / "cache"),
+    }.items():
+        invoke(out, f"installed-{label}", [installed_compiler, "build", "app.zeo", "-o", installed_image, *flags],
+               cwd=consumer, env=env, status=1)
+        require(digest(installed_image) == previous, "Invalid cache options replaced an existing output")
+    absent = consumer / "output/new.exe"
+    invoke(out, "installed-overlap-absent", [installed_compiler, "build", "app.zeo", "-o", absent,
+                                              "--cache-dir", absent / "cache"],
+           cwd=consumer, env=env, status=1)
+    require(not absent.exists() and not (consumer / "conflict").exists(), "Invalid options created directories")
+
+    broken = out / "incomplete-install"
+    (broken / "bin").mkdir(parents=True)
+    (broken / "share/zeo").mkdir(parents=True)
+    (broken / "share/zeo/distribution.json").write_text("{}", encoding="utf-8")
+    broken_compiler = broken / "bin" / driver.name
+    shutil.copyfile(driver, broken_compiler)
+    _, stderr = invoke(out, "installed-incomplete", [broken_compiler, "build", source, "-o", installed_image],
+                       cwd=checkout, env=env, status=1)
+    require(b"native runtime headers are missing" in stderr and digest(installed_image) == previous,
+            "An incomplete installation used the checkout runtime or changed the prior image")
+
+    for name in ("first", "second"):
+        package = consumer / name
+        module = package / "src/app"
+        module.mkdir(parents=True)
+        (module / "main.zeo").write_text(f'fn main() -> i32 {{ return 0; }}\ntest "{name}" {{}}\n', encoding="utf-8")
+        write_emission_manifest(package / "package.toml")
+        invoke(out, f"installed-test-{name}", [installed_compiler, "test", package / "package.toml"],
+               cwd=consumer, env=env)
+        require((package / "build/tests/app-test.exe").is_file(), "Test image escaped its package")
+    require(not (consumer / "build/tests/app-test.exe").exists(), "Packages shared an output directory")
+    invoke(out, "installed-test-cache-dir", [installed_compiler, "test", consumer / "first/package.toml",
+                                             "--cache-dir", "test-cache"], cwd=consumer, env=env, status=1)
+    require(not (consumer / "test-cache").exists(), "Test accepted a build-only cache directory")
+
     (consumer / "test.zeo").write_text('test "installed smoke" {}\n', encoding="utf-8")
     invoke(out, "installed-test", [installed_compiler, "test", "test.zeo"], cwd=consumer, env=env)
     require((consumer / "build/tests/test-test.exe").is_file(), "Default test image left build/tests")
 
+
+
+def write_emission_manifest(path):
+    path.write_text(
+        'manifest-version = 1\n[package]\nname = "emit-witness"\nversion = "0.1.0"\n'
+        'source-root = "src"\n[targets.app]\nkind = "executable"\nroot-module = "app"\n',
+        encoding="utf-8",
+    )
+
+
+def emission_fixture(out, checkout, driver, env, cc):
+    consumer = out / "emit-consumer"
+    consumer.mkdir()
+    source = consumer / "main.zeo"
+    source.write_text("fn main() -> i32 { return 42; }\n", encoding="utf-8")
+    manifest = consumer / "package.toml"
+    write_emission_manifest(manifest)
+    module = consumer / "src/app"
+    module.mkdir(parents=True)
+    shutil.copyfile(source, module / "main.zeo")
+
+    actions = {
+        "loose": (source, consumer / "loose.c", ()),
+        "package": (manifest, consumer / "units", ("--target", "app")),
+    }
+    for kind, (entry, destination, flags) in actions.items():
+        command = [driver, "emit-c", entry, "-o", destination, *flags,
+                   "--runtime-checks", "on", "--cache-dir", "cache"]
+        invoke(out, f"emit-{kind}", command, cwd=consumer, env=env)
+        require(destination.is_file() if kind == "loose" else destination.is_dir(),
+                f"{kind} used the wrong output shape")
+        units = sorted(destination.glob("*.c")) if kind == "package" else [destination]
+        require(bool(units), f"{kind} emission produced no C")
+        image = consumer / f"{kind}.exe"
+        include_args = [f"/I{checkout / part}" for part in ("compiler/src/native", "src/codegen/runtime")]
+        invoke(out, f"emit-{kind}-compile", [cc, "/nologo", "/std:c17", *include_args, *units, f"/Fe{image}"],
+               cwd=consumer, env=env)
+        invoke(out, f"emit-{kind}-image", [image], cwd=consumer, env=env, status=42)
+
+    files = hashes(consumer / "units")
+    invoke(out, "emit-distinct-destination", [driver, "emit-c", manifest, "-o", consumer / "units"],
+           cwd=consumer, env=env, status=1)
+    require(hashes(consumer / "units") == files, "Emission replaced a published package")
+    original = source.read_bytes()
+    invoke(out, "emit-source-alias", [driver, "emit-c", source, "-o", source], cwd=consumer, env=env, status=1)
+    require(source.read_bytes() == original, "Emission replaced its input source")
+    source.write_text("fn main() -> i32 { return \"invalid\"; }\n", encoding="utf-8")
+    invalid = consumer / "invalid.c"
+    _, stderr = invoke(out, "emit-rejected", [driver, "emit-c", source, "-o", invalid, "--diagnostic-format=json"],
+                       cwd=consumer, env=env, status=1)
+    require(json.loads(stderr)["diagnostics"][0]["code"] == "E0301", "Emission lost the checker diagnostic")
+    require(not invalid.exists() and not list(consumer.glob(".zeo-build-*")), "Rejected emission published files")
 
 
 def fixture(out, checkout, driver, seed, env, ordinary_path, cc):
@@ -139,6 +236,7 @@ def fixture(out, checkout, driver, seed, env, ordinary_path, cc):
         require(stdout.splitlines() == [str(value).encode()], "Pinned seed and native fixture disagreed")
 
     installed_fixture(out, checkout, driver, env)
+    emission_fixture(out, checkout, driver, env, cc)
     seed_run("fixture-controlled-seed", 42)
     action = [package, "--locked", "--runtime-root", checkout, "-o", image, "--explain"]
     cli("fixture-check", "check", package, "--locked")

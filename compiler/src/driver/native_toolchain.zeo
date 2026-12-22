@@ -120,6 +120,48 @@ fn native_remove_files(heap: &HeapAllocator, stage: Text) -> Result<void, Native
     return Result.Ok();
 }
 
+extern C fn zdev_output_contains_cache(output: RawPointer, output_len: usize, cache: RawPointer, cache_len: usize) -> u32;
+
+fn native_validate_cache(heap: &HeapAllocator, requested: Text, cwd: Text, output: Text) -> Result<void, NativeError> {
+    comptime if core.comptime.is_windows() {
+        if !equals(requested, "") {
+            var path = try strings.heap(heap, 0).map_err(native_alloc);
+            defer strings.release(move path);
+            const cache = try native_absolute(&mut path, cwd, requested);
+            const out_bytes = core.text.bytes(output);
+            const cache_bytes = core.text.bytes(cache);
+            const overlap: u32;
+            // SAFETY: The native check reads the path slices synchronously.
+            unsafe {
+                overlap = zdev_output_contains_cache(
+                    core.mem.raw_slice(out_bytes), core.mem.len(out_bytes),
+                    core.mem.raw_slice(cache_bytes), core.mem.len(cache_bytes),
+                );
+            }
+            if overlap != 0 {
+                return Result.Err(NativeError.CacheOverlapsOutput);
+            }
+        }
+    }
+    return Result.Ok();
+}
+
+extern C fn zdev_publish_directory(stage: RawPointer, stage_len: usize, output: RawPointer, output_len: usize) -> u32;
+
+fn native_publish_directory(stage: Text, output: Text) -> Result<void, NativeError> {
+    const source = core.text.bytes(stage);
+    const destination = core.text.bytes(output);
+    const published: u32;
+    // SAFETY: Both paths remain live for the synchronous rename.
+    unsafe {
+        published = zdev_publish_directory(
+            core.mem.raw_slice(source), core.mem.len(source),
+            core.mem.raw_slice(destination), core.mem.len(destination),
+        );
+    }
+    return if published == 0 { Result.Err(NativeError.File) } else { Result.Ok() };
+}
+
 fn native_exists(path: Text) -> bool {
     return match file.metadata(path) {
         Result.Ok(metadata) => match metadata.kind {

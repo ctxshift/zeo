@@ -22,7 +22,10 @@ fn emit_c(
         Result.Ok(value) => value,
         Result.Err(problem) => return error(heap, argument_message(problem), format),
     };
-    var output = checker.COutput { directory, checks: true, locations: true, fast_float: false, tests: false, test_filter: "", list_tests: false };
+    if equals(directory, "-o") {
+        return native_command(heap, arguments, format, BuildMode.EmitC);
+    }
+    var output = checker.COutput { directory, layout: checker.CLayout.Units, checks: true, locations: true, fast_float: false, tests: false, test_filter: "", list_tests: false };
     var first: usize = 4;
     while first < arguments.count {
         const flag = match arguments.read(first, scratch) {

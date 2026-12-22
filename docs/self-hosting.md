@@ -782,7 +782,9 @@ snapshots have separate gates.
 ### Windows x64 native build driver
 
 The Zeo-written driver supports `check`, `emit-c`, `build`, `run`, and `test`
-for the locked hosted executable closure. `build` and `run` take either
+for the locked hosted executable closure. `emit-c INPUT -o OUTPUT` writes one C file
+for a loose source or a new directory of translation units for a package.
+The emitted C uses the compiler's runtime headers. `build` and `run` take either
 a loose source or a package manifest. `test` compiles named test blocks and
 runs a selected integration executable's `main` when it has no named tests.
 The driver uses the selected package and the resolved dependency graph's C
@@ -792,8 +794,9 @@ fields are `common-sources`, `native-sources`, `c.sources`, `c.include-dirs`,
 Windows x64 C tables also participate. `--runtime-root` points to the matching
 checkout containing `compiler/src/native` and `src/codegen/runtime`. Without
 an override, the driver uses the installation's `share/zeo/source` or the
-current checkout for a development binary. Default test images are placed
-under `build/tests`.
+current checkout for a development binary. Package test images are placed
+under `build/tests` relative to the manifest. A loose test uses
+`build/tests` in the current directory.
 
 The driver takes the first absolute MSVC bin directory on `PATH` containing
 both `cl.exe` and `link.exe`. Use `mise run toolchain` to initialize the
@@ -807,7 +810,8 @@ to stderr so stdout carries only the program's output during `run`.
 Each native build uses a private staging directory beside its output.
 The compiler preprocesses each C unit and compiles that snapshot to an object.
 The object cache defaults to `.zeo-cache` beside the output. Use
-`--cache-dir DIR` to select a separate root. The cache key includes the
+`--cache-dir DIR` with `build` or `run` to select a separate root. The
+cache directory must be outside the output file path. The cache key includes the
 preprocessed bytes, compiler component digests and relevant flags. Each record stores the key
 and the object's digest. The driver copies and verifies the record against
 the requested key and object bytes before using it. On a miss it compiles and
