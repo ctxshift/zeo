@@ -219,7 +219,7 @@ fn flow_written_lifetime(
                 Shape.Text => true,
                 Shape.Slice => true,
                 Shape.SliceMut => true,
-                Shape.MemoryOwner(kind) => kind == MemoryOwner.Buffer || kind == MemoryOwner.FixedAllocator,
+                Shape.MemoryOwner(kind) => kind == MemoryOwner.Buffer || kind == MemoryOwner.FixedAllocator || kind == MemoryOwner.Arena || kind == MemoryOwner.Region,
                 _ => false,
             };
             if elided {

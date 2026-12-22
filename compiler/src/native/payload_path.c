@@ -63,6 +63,79 @@ uintptr_t zdev_formatter_disk_path(uint8_t *path, uintptr_t length,
 }
 #endif
 
+uintptr_t zdev_native_lexical_source(uint8_t *path, uintptr_t length,
+                                    uint8_t *output, uintptr_t capacity) {
+    if (!length || memchr(path, '\0', length)) return 0;
+#ifdef _WIN32
+    wchar_t name[PATH_CAPACITY];
+    if (capacity > INT32_MAX || !windows_path(path, length, name)) return 0;
+    const wchar_t *spelling = name;
+    const int verbatim = length >= 4 && path[2] == '?' &&
+        (path[0] == '\\' || path[0] == '/') &&
+        (path[1] == '\\' || path[1] == '/') &&
+        (path[3] == '\\' || path[3] == '/');
+    if (!verbatim) {
+        spelling = name + 4;
+        if (wcsncmp(name, L"\\\\?\\UNC\\", 8) == 0) {
+            name[6] = L'\\';
+            spelling = name + 6;
+        }
+    }
+    return (uintptr_t)WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, spelling,
+                                         (int)wcslen(spelling), (char *)output,
+                                         (int)capacity, NULL, NULL);
+#else
+    size_t used = 0;
+    if (path[0] != '/') {
+        if (!capacity || !getcwd((char *)output, capacity)) return 0;
+        used = strlen((char *)output);
+    } else {
+        if (!capacity) return 0;
+        output[used++] = '/';
+        if (length > 2 && path[1] == '/' && path[2] != '/') {
+            if (used == capacity) return 0;
+            output[used++] = '/';
+        }
+    }
+    // Retain parent components, which can traverse a symbolic link at runtime.
+    for (size_t start = 0; start < length;) {
+        while (start < length && path[start] == '/') ++start;
+        size_t end = start;
+        while (end < length && path[end] != '/') ++end;
+        if (start == end) break;
+        const size_t size = end - start;
+        if (!(size == 1 && path[start] == '.')) {
+            if (output[used - 1] != '/') {
+                if (used == capacity) return 0;
+                output[used++] = '/';
+            }
+            if (size > capacity - used) return 0;
+            memcpy(output + used, path + start, size);
+            used += size;
+        }
+        start = end;
+    }
+    if (path[length - 1] == '/' && output[used - 1] != '/') {
+        if (used == capacity) return 0;
+        output[used++] = '/';
+    }
+    return used;
+#endif
+}
+
+#ifdef _WIN32
+uintptr_t zdev_native_oem_filename(uint8_t *path, uintptr_t length,
+                                   uint8_t *output, uintptr_t capacity) {
+    wchar_t name[PATH_CAPACITY];
+    if (!length || length >= PATH_CAPACITY || capacity > INT32_MAX) return 0;
+    const int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)path,
+                                          (int)length, name, PATH_CAPACITY);
+    if (!units) return 0;
+    return (uintptr_t)WideCharToMultiByte(CP_OEMCP, 0, name, units, (char *)output,
+                                         (int)capacity, NULL, NULL);
+}
+#endif
+
 uint32_t zdev_payload_is_regular_entry(uint8_t *path, uintptr_t length) {
     if (length == 0 || length >= PATH_CAPACITY || memchr(path, 0, length)) {
         return 0;

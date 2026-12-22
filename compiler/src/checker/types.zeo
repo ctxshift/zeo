@@ -384,7 +384,7 @@ fn resolve_type_shape_with(
                 }
                 return Result.Err(at_node(s, tree, first_child(s, tree, node), ProblemKind.UnknownType));
             }
-            if unshadowed && (same(name, "Text") || same(name, "Slice") || same(name, "SliceMut") || same(name, "Buffer")) {
+            if unshadowed && (same(name, "Text") || same(name, "Slice") || same(name, "SliceMut") || same(name, "Buffer") || same(name, "Arena") || same(name, "Region")) {
                 return capability_type(s, tree, owner, node, arguments, name, resolution, state);
             }
             const builtin = unshadowed && (same(name, "Option") || same(name, "Result"));
@@ -832,6 +832,12 @@ fn resolve_named_type(
     }
     if same(name, "Buffer") {
         return state.intern(Shape.MemoryOwner(MemoryOwner.Buffer));
+    }
+    if same(name, "Arena") {
+        return state.intern(Shape.MemoryOwner(MemoryOwner.Arena));
+    }
+    if same(name, "Region") {
+        return state.intern(Shape.MemoryOwner(MemoryOwner.Region));
     }
     if has_external_types(s, tree) {
         return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));

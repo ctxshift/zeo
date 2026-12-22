@@ -1068,12 +1068,12 @@ fn report_issue(
         },
         Result.Err(_) => issue.kind.message(),
     };
-    const primary = match located_span(input, tree, issue.span, true) {
+    const primary = match located_span(input, tree, issue.span, SourceLocation.Physical) {
         Result.Ok(value) => value,
         Result.Err(_) => return Result.Err(issue),
     };
     const secondary = match issue.related {
-        Option.Some(item) => match located_span(input, tree, item.span, true) {
+        Option.Some(item) => match located_span(input, tree, item.span, SourceLocation.Physical) {
             Result.Ok(span) => Option.Some(diagnostic.Related {
                 location: source.location(span),
                 text: span.input().text(),

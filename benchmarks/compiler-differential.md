@@ -50,27 +50,25 @@ mise exec -- python -m unittest discover -s benchmarks -p test_compiler_differen
 
 ### Windows strict replay
 
-At `ff86065611542acf49308e1c99a57d636c7176d5`, the pinned Rust seed recorded
+At `fe0602a74223f2c94ad3ef7a518c6752ed42dfa6`, the pinned Rust seed recorded
 52 observations and the installed Zeo driver recorded 48. The unchanged
-differential failed with 12 distinct candidate oracle failures and 30
+differential failed with 8 distinct candidate oracle failures and 19
 comparison differences. The missing observations are the four executions
 after the unsuccessful probe build.
 
 - The small package builds and runs in all three checked profiles and in
-  explicit unchecked mode. The candidate reports MSVC progress on stderr,
-  uses a relative debug trap path, and emits different C units.
-- The borrowed-owner rejection agrees on its code, message and span.
-  The missing-cleanup case reports a live borrow at the deferred heap
-  release instead of the unreleased allocation. The live-region case
-  rejects `intrinsic.arena.init` before the expected borrow diagnostic.
-- The UTF-8 and CRLF package rejection differs in the path spelling of
-  both its primary and related locations. Test listing order and paths,
-  execution labels, and test summaries also differ.
-- The locked probe stops at `core.map.heap`, leaving its test, C
-  output and executable scenarios unqualified.
-- The compiler exports proofs with its own metadata and generated
-  artifacts. Its provenance fields and output differ from the pinned
-  seed schema expected by this comparison.
+  explicit unchecked mode. The compiler streams and the debug trap match.
+  The compilers emit different C units.
+- The borrowed-owner rejection and the UTF-8 and CRLF package diagnostics
+  agree, including related locations. The missing-cleanup case still
+  identifies the deferred heap release as a conflict. The live-region case
+  stops before the expected borrow diagnostic.
+- Test listing order and paths, execution labels, and summaries differ.
+- The locked probe stops at `core.map.heap`, leaving its check, C output and
+  executable scenarios unqualified.
+- The verification export stream and executable and manifest provenance
+  checks pass. The two exports' metadata and generated Lean files differ
+  across compilers, with each compiler's repeat byte-identical.
 
 Focused Windows controls also exercised package source protection, native
 assets, loose imports, and the installed language server's live diagnostic

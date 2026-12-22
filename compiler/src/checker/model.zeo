@@ -753,6 +753,8 @@ derive(Eq) enum MemoryOwner {
     FixedAllocator,
     Buffer,
     VectorStorage(usize),
+    Arena,
+    Region,
 }
 
 impl MemoryOwner {
@@ -761,6 +763,8 @@ impl MemoryOwner {
             MemoryOwner.HeapAllocator => "HeapAllocator",
             MemoryOwner.FixedAllocator => "FixedAllocator",
             MemoryOwner.Buffer => "Buffer",
+            MemoryOwner.Arena => "Arena",
+            MemoryOwner.Region => "Region",
             MemoryOwner.VectorStorage(_) => "VectorStorage",
         };
     }
@@ -890,6 +894,7 @@ struct FlowPath {
     root: FlowRoot,
     field: usize,
     projection: usize,
+    region_slot: usize,
 }
 
 enum FlowLoan {
@@ -950,6 +955,12 @@ derive(Eq) enum BootstrapIntrinsic {
     Subslice,
     MutableSubslice,
     Heap,
+    ArenaInit,
+    ArenaBegin,
+    ArenaEnd,
+    RegionAllocate,
+    RegionReset,
+    RegionEnd,
     Fixed,
     FixedAllocate,
     FixedAllocateOrPanic,

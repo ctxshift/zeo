@@ -207,8 +207,25 @@ fn native_wait(command: &process.Command) -> Result<i32, NativeError> {
     return native_child_status(move child);
 }
 
-fn native_tool_wait(command: &process.Command, progress: Text, preprocessing: bool) -> Result<i32, NativeError> {
+enum NativeToolOutput<'a> {
+    Diagnostics,
+    Compile(Text<'a>),
+    Preprocess(Text<'a>),
+}
+
+extern C fn zdev_native_oem_filename(path: RawPointer, length: usize, output: RawPointer, capacity: usize) -> usize;
+
+fn native_tool_wait(command: &process.Command, mode: NativeToolOutput) -> Result<i32, NativeError> {
     // MSVC writes preprocessing progress to stderr and compilation progress to stdout.
+    const preprocessing = match mode {
+        NativeToolOutput.Preprocess(_) => true,
+        _ => false,
+    };
+    const progress = match mode {
+        NativeToolOutput.Diagnostics => "",
+        NativeToolOutput.Compile(name) => name,
+        NativeToolOutput.Preprocess(name) => name,
+    };
     const stdio = if preprocessing {
         process.ChildStdio { stdin: process.Stdio.Null, stdout: process.Stdio.Inherit, stderr: process.Stdio.Piped }
     } else {
@@ -233,7 +250,22 @@ fn native_tool_output(output: Option<process.ChildReader>, progress: Text) -> Re
     };
     defer { _ = process.ChildReader.close(move pipe); }
     var bytes: [u8; 4096] = [0; 4096];
-    const length = native_length(progress);
+    const utf8 = core.text.bytes(progress);
+    var encoded: [u8; 4096] = [0; 4096];
+    const size = comptime if core.comptime.is_windows() {
+        if core.mem.len(utf8) != 0 {
+            const output = core.mem.slice_mut_from_array(&mut encoded);
+            const count: usize;
+            // SAFETY: The adapter reads only the filename and bounds the output conversion.
+            unsafe {
+                count = zdev_native_oem_filename(core.mem.raw_slice(utf8), core.mem.len(utf8),
+                    core.mem.raw_slice_mut(&output), core.mem.len(output));
+            }
+            count
+        } else { 0 }
+    } else { 0 };
+    const oem = core.mem.subslice(core.mem.slice_from_array(&encoded), 0, size);
+    const length = if size > core.mem.len(utf8) { size } else { core.mem.len(utf8) };
     if length != 0 && length <= core.mem.len(core.mem.slice_from_array(&bytes)) - 2 {
         // MSVC emits one filename line before its diagnostics.
         const limit = length + 2;
@@ -247,7 +279,8 @@ fn native_tool_output(output: Option<process.ChildReader>, progress: Text) -> Re
             filled += chunk.count;
         }
         const prefix = core.mem.subslice(core.mem.slice_from_array(&bytes), 0, filled);
-        const skip = native_progress_length(prefix, core.text.bytes(progress));
+        const matching_utf8 = native_progress_length(prefix, utf8);
+        const skip = if matching_utf8 == 0 && size != 0 { native_progress_length(prefix, oem) } else { matching_utf8 };
         try native_tool_stderr(core.mem.subslice(prefix, skip, filled - skip));
     }
     while true {
@@ -390,7 +423,7 @@ fn native_link(
     };
     try native_units(heap, build, &mut link, NativePass.Compile);
     try native_libraries(heap, build, &mut link, NativePass.Compile);
-    if try native_tool_wait(&link, "", false) != 0 {
+    if try native_tool_wait(&link, NativeToolOutput.Diagnostics) != 0 {
         return Result.Err(NativeError.Link);
     }
     try native_units(heap, build, &mut link, NativePass.Verify);
@@ -595,7 +628,7 @@ fn native_object(
     // The preprocessor output becomes the precise source consumed by the compiler.
     try compile.arg(try native_join::<comptime 2>(&mut scratch, ["/Fo", object])).map_err(native_process_error);
     try compile.arg(try native_join::<comptime 2>(&mut scratch, ["/Tc", preprocessed])).map_err(native_process_error);
-    if try native_tool_wait(&compile, native_basename(preprocessed), false) != 0 {
+    if try native_tool_wait(&compile, NativeToolOutput.Compile(native_basename(preprocessed))) != 0 {
         return Result.Err(NativeError.Compile);
     }
     if build.request.cache {
@@ -634,7 +667,7 @@ fn native_preprocess(heap: &HeapAllocator, build: NativeBuild, source: Text, pre
         Option.None => {},
     }
     try command.arg(try native_join::<comptime 2>(&mut scratch, ["/Tc", source])).map_err(native_process_error);
-    if try native_tool_wait(&command, native_basename(source), true) != 0 {
+    if try native_tool_wait(&command, NativeToolOutput.Preprocess(native_basename(source))) != 0 {
         return Result.Err(NativeError.Preprocess);
     }
     return Result.Ok();

@@ -66,6 +66,8 @@ fn c_type(
             MemoryOwner.HeapAllocator => "zeo_heap_allocator",
             MemoryOwner.FixedAllocator => "zeo_fixed_allocator",
             MemoryOwner.Buffer => "zeo_buffer",
+            MemoryOwner.Arena => "zeo_arena",
+            MemoryOwner.Region => "zeo_region",
             MemoryOwner.VectorStorage(_) => "zdev_vector",
         }),
         Shape.Array(_, _) => {

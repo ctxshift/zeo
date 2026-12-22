@@ -11,7 +11,7 @@ pub derive(Eq) enum CLayout { Units, SingleFile }
 pub struct COutput<'a> {
     pub directory: Text<'a>,
     pub layout: CLayout,
-    pub loose_site_path: Text<'a>,
+    pub loose_site_path: Option<Text<'a>>,
     pub checks: bool,
     pub locations: bool,
     pub fast_float: bool,
@@ -374,8 +374,11 @@ fn c_site(
     };
     const location = source.location(span);
     const path = match input.output {
-        Option.Some(output) if length(output.loose_site_path) != 0 => output.loose_site_path,
-        _ => location.id.path(),
+        Option.Some(output) => match output.loose_site_path {
+            Option.Some(path) => path,
+            Option.None => location.id.path(),
+        },
+        Option.None => location.id.path(),
     };
     try c_quoted(w, path);
     return w.ids(", @", location.start.line, 0, 0, 0);

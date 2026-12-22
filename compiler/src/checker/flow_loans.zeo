@@ -235,6 +235,9 @@ fn flow_overlap(s: Text, tree: &parser.Tree, a: FlowPath, b: FlowPath) -> bool {
     if a.root != b.root {
         return false;
     }
+    if a.region_slot != NO_NODE && b.region_slot != NO_NODE && a.region_slot != b.region_slot {
+        return false;
+    }
     if a.field == NO_NODE || b.field == NO_NODE {
         return true;
     }
@@ -376,10 +379,30 @@ fn flow_conflicts(
     }
     return match flow_entry_loan(&(*flow).loans, other) {
         FlowLoan.None => false,
-        FlowLoan.Place(place, exclusive, _, _) => (write || exclusive) && flow_overlap(s, tree, path, place),
+        FlowLoan.Place(place, exclusive, _, _) => {
+            // A shared receiver may allocate more storage without touching live slots.
+            const shared_region = !write && path.region_slot == NO_NODE && place.region_slot != NO_NODE;
+            !shared_region && (write || exclusive) && flow_overlap(s, tree, path, place)
+        },
         FlowLoan.Join(left, right) => flow_conflicts(s, tree, path, through, write, left, flow) || flow_conflicts(s, tree, path, through, write, right, flow),
         FlowLoan.Aggregate(inner) => flow_conflicts(s, tree, path, through, write, inner, flow),
         FlowLoan.Slot(_, inner) => flow_conflicts(s, tree, path, through, write, inner, flow),
+    };
+}
+
+fn flow_region_slot(s: Text, tree: &parser.Tree, site: usize, loan: usize, flow: &mut Flow) -> Result<usize, Problem> {
+    return match flow_entry_loan(&(*flow).loans, loan) {
+        FlowLoan.Place(origin, _, _, scope) => {
+            var slot = origin;
+            slot.region_slot = site;
+            flow_loan(flow, FlowLoan.Place(slot, true, loan, scope))
+        },
+        FlowLoan.Join(left, right) => {
+            const a = try flow_region_slot(s, tree, site, left, flow);
+            const b = try flow_region_slot(s, tree, site, right, flow);
+            flow_union(flow, a, b)
+        },
+        _ => Result.Err(flow_token(s, tree, site, ProblemKind.Unsupported)),
     };
 }
 
@@ -409,6 +432,14 @@ fn flow_access(
         match flow_cell(flow, version, binding) {
             Option.Some(cell) => {
                 if !cell.moved && cell.loan != 0 && (cell.owner || flow_active(s, tree, cell, node, cx, flow, state)) && flow_conflicts(s, tree, path, through, write, cell.loan, flow) {
+                    if cell.owner && cx.cleanup != NO_NODE && cx.cleanup_scope != NO_NODE &&
+                        !cx.cleanup_error && flow_within(tree, cell.scope, cx.cleanup_scope) {
+                        const owner = FlowPath { root: FlowRoot.Local(binding), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE };
+                        if flow_reservation(s, tree, owner, flow, state) == NO_NODE {
+                            // Report the unreleased dependency at its declaration.
+                            return Result.Err(flow_token(s, tree, binding, ProblemKind.FlowOwner));
+                        }
+                    }
                     return Result.Err(flow_token(s, tree, node, ProblemKind.FlowConflict));
                 }
             },
@@ -474,6 +505,7 @@ fn flow_referent(
             }
             const path = FlowPath {
                 root: origin.root,
+                region_slot: origin.region_slot,
                 field: if origin.field == NO_NODE {
                     field
                 } else {
@@ -623,6 +655,7 @@ fn flow_reservation(s: Text, tree: &parser.Tree, path: FlowPath, flow: &Flow, st
                 const other = FlowPath {
                     root: FlowRoot.Local(flow_info(state, (*flow).floor, root, FlowFactKind.Typed).binding),
                     projection: flow_member_chain(s, tree, place, root),
+                    region_slot: NO_NODE,
                     field: if node_kind(s, tree, place) == parser.Kind.Member && ungroup(s, tree, first_child(s, tree, place)) == root {
                         place - 1
                     } else {
@@ -694,6 +727,7 @@ fn flow_place(
         root: FlowRoot.Static,
         field: NO_NODE,
         projection: flow_member_chain(s, tree, place, root),
+        region_slot: NO_NODE,
     };
     var cursor = place;
     var current = version;

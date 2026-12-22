@@ -17,11 +17,11 @@ from compiler_differential import copy_fixture, diagnostic_value, inventory, pro
 FIXTURE = Path("tests/fixtures/native-bootstrap")
 PINNED_SEED_SHA256 = "97839379ac8fbb9f2db1b3175ce7cfb09d7ec904258d56c40f00ac64066b2d40"
 COMPILER_TESTS = {
-    b"ok source::source_test::span locations count scalars and preserve byte offsets",
-    b"ok source::source_test::spans reject invalid ranges and allow empty sources",
-    b"ok parser::cursor_test::syntax stores operator order and parentheses with byte ranges",
-    b"ok parser::cursor_test::parser recovery discards a failed declaration and preserves the next one",
-    b"ok resolver::digest_test::SHA-256 hashes empty and split input",
+    b"PASS source::source_test::span locations count scalars and preserve byte offsets",
+    b"PASS source::source_test::spans reject invalid ranges and allow empty sources",
+    b"PASS parser::cursor_test::syntax stores operator order and parentheses with byte ranges",
+    b"PASS parser::cursor_test::parser recovery discards a failed declaration and preserves the next one",
+    b"PASS resolver::digest_test::SHA-256 hashes empty and split input",
 }
 
 
@@ -423,6 +423,113 @@ def intrinsic_fixture(out, driver, seed, env):
                 "The compiler did not identify the existing module as an unsupported input")
 
 
+def ownership_fixture(out, driver, seed, env):
+    workspace = out / "ownership"
+    workspace.mkdir()
+    body = (
+        "use intrinsic;\n"
+        "fn main() -> i32 {\n"
+        "    var heap = intrinsic.mem.heap();\n"
+        "    defer intrinsic.mem.end(move heap);\n"
+        "    const buffer = match intrinsic.mem.allocate_heap(&heap, 1, 42) {\n"
+        "        Result.Ok(value) => move value,\n"
+        "        Result.Err(_) => return 1,\n"
+        "    };\n"
+        "    if intrinsic.mem.slice(&buffer)[0] == 42 { return 42; }\n"
+        "    return 0;\n"
+        "}\n"
+    )
+    (workspace / "unreleased.zeo").write_text(body, encoding="utf-8")
+    cleanup = "    defer intrinsic.mem.release(move buffer);\n"
+    (workspace / "released.zeo").write_text(body.replace("    if intrinsic", cleanup + "    if intrinsic"),
+                                           encoding="utf-8")
+    for verb in ("check", "emit-c", "build"):
+        destination = workspace / f"rejected-{verb}"
+        options = () if verb == "check" else ("-o", destination)
+        args = [verb, "unreleased.zeo", *options, "--diagnostic-format=json"]
+        _, expected = invoke(out, f"ownership-unreleased-{verb}-seed", [seed, *args], cwd=workspace, env=env, status=1)
+        _, actual = invoke(out, f"ownership-unreleased-{verb}-dev", [driver, *args], cwd=workspace, env=env, status=1)
+        require(json.loads(actual) == json.loads(expected), "Cleanup did not point to the unreleased owner")
+        require(not destination.exists(), "A rejected owner escaped into a generated artifact")
+    for name, compiler in (("seed", seed), ("dev", driver)):
+        output = workspace / f"released-{name}.exe"
+        invoke(out, f"ownership-release-build-{name}", [compiler, "build", "released.zeo", "-o", output],
+               cwd=workspace, env=env)
+        invoke(out, f"ownership-release-run-{name}", [output], cwd=workspace, env=env, status=42)
+
+
+def arena_fixture(out, driver, seed, env):
+    workspace = out / "arena"
+    workspace.mkdir()
+    (workspace / "disjoint.zeo").write_text(
+        "use intrinsic;\n"
+        "fn main() -> i32 {\n"
+        "    var backing: [u8; 3] = [0; 3];\n"
+        "    var arena = intrinsic.arena.init(&mut backing);\n"
+        "    defer intrinsic.arena.end(move arena);\n"
+        "    var region = intrinsic.arena.begin(&mut arena);\n"
+        "    defer intrinsic.region.end(move region);\n"
+        "    var first = match intrinsic.region.allocate(&region, 1, 5) {\n"
+        "        Result.Ok(value) => move value,\n"
+        "        Result.Err(_) => return 1,\n"
+        "    };\n"
+        "    var second = match intrinsic.region.allocate(&region, 1, 6) {\n"
+        "        Result.Ok(value) => move value,\n"
+        "        Result.Err(_) => return 2,\n"
+        "    };\n"
+        "    first[0] = 20;\n"
+        "    second[0] = 22;\n"
+        "    if first[0] + second[0] != 42 { return 3; }\n"
+        "    match intrinsic.region.allocate(&region, 2, 1) {\n"
+        "        Result.Ok(_) => return 4,\n"
+        "        Result.Err(_) => {},\n"
+        "    }\n"
+        "    intrinsic.region.reset(&mut region);\n"
+        "    const final = match intrinsic.region.allocate(&region, 3, 42) {\n"
+        "        Result.Ok(value) => move value,\n"
+        "        Result.Err(_) => return 5,\n"
+        "    };\n"
+        "    return if final[0] == 42 && final[2] == 42 { 42 } else { 6 };\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (workspace / "live.zeo").write_text(
+        "use intrinsic;\n"
+        "\n"
+        "fn read_after_reset() -> Result<u8, AllocError> {\n"
+        "    var backing: [u8; 1] = [0];\n"
+        "    var arena = intrinsic.arena.init(&mut backing);\n"
+        "    defer intrinsic.arena.end(move arena);\n"
+        "    var region = intrinsic.arena.begin(&mut arena);\n"
+        "    defer intrinsic.region.end(move region);\n"
+        "    const token = try intrinsic.region.allocate(&region, 1, 0);\n"
+        "    intrinsic.region.reset(&mut region);\n"
+        "    return Result.Ok(token[0]);\n"
+        "}\n"
+        "\n"
+        "fn main() -> i32 {\n"
+        "    _ = read_after_reset();\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    for label, compiler in (("seed", seed), ("candidate", driver)):
+        binary = workspace / f"arena-{label}.exe"
+        invoke(out, f"arena-{label}-build", [compiler, "build", "disjoint.zeo", "-o", binary],
+               cwd=workspace, env=env)
+        invoke(out, f"arena-{label}-run", [binary], cwd=workspace, env=env, status=42)
+    for verb in ("check", "emit-c", "build"):
+        output = workspace / f"rejected-{verb}"
+        marker = b"previous artifact"
+        output.write_bytes(marker)
+        flags = () if verb == "check" else ("-o", output)
+        args = [verb, "live.zeo", *flags, "--diagnostic-format=json"]
+        _, expected = invoke(out, f"arena-live-{verb}-seed", [seed, *args], cwd=workspace, env=env, status=1)
+        _, actual = invoke(out, f"arena-live-{verb}-candidate", [driver, *args], cwd=workspace, env=env, status=1)
+        require(json.loads(actual) == json.loads(expected), "Live region reset lost its borrow diagnostic")
+        require(output.read_bytes() == marker, "Rejected region reset replaced the previous output")
+
+
 def surface_fixture(out, checkout, driver, seed, env):
     workspace = out / "presentation"
     workspace.mkdir()
@@ -455,6 +562,34 @@ def surface_fixture(out, checkout, driver, seed, env):
         traps.append(stderr.replace(b"\r\n", b"\n"))
     require(traps[0] == traps[1], "Debug runtime diagnostic did not identify the same source")
 
+    if os.name == "nt":
+        traps = []
+        for name, compiler in (("candidate", driver), ("seed", seed)):
+            binary = workspace / f"case-{name}.exe"
+            invoke(out, f"case-trap-build-{name}",
+                   [compiler, "build", "Trap.zeo", "-o", binary, "--profile", "debug"], cwd=workspace, env=env)
+            _, stderr = invoke(out, f"case-trap-run-{name}", [binary], cwd=workspace, env=env, status=101)
+            traps.append(stderr.replace(b"\r\n", b"\n"))
+        require(traps[0] == traps[1], "Debug source path changed the caller's case spelling")
+
+    manifest = workspace / "package.toml"
+    definition = manifest.read_text(encoding="utf-8")
+    manifest.write_text(definition.replace("manifest-version = 1\n",
+                            'manifest-version = 1\ncommon-sources = ["src/café.c"]\n'), encoding="utf-8")
+    (module / "main.zeo").write_text("fn main() -> i32 { return 42; }\n", encoding="utf-8")
+    native = workspace / "src/café.c"
+    native.write_text('int fixture_answer(void) { return 1; }\n', encoding="utf-8")
+    binary = workspace / "unicode.exe"
+    stdout, stderr = invoke(out, "build-unicode-native-progress",
+                            [driver, "build", manifest, "-o", binary], cwd=workspace, env=env)
+    require(not stdout and not stderr, "MSVC emitted non-ASCII filename progress")
+    prior = binary.read_bytes()
+    native.write_text('#error deliberate_native_error\n', encoding="utf-8")
+    stdout, stderr = invoke(out, "build-unicode-native-reject",
+                            [driver, "build", manifest, "-o", binary], cwd=workspace, env=env, status=1)
+    require(b"deliberate_native_error" in stdout + stderr and binary.read_bytes() == prior,
+            "Native build hid its diagnostic or replaced the previous image")
+
     proof_workspace = out / "proof-fixture"
     copy_fixture(checkout / "examples/verified-parity", proof_workspace)
     executable = digest(driver)
@@ -464,10 +599,12 @@ def surface_fixture(out, checkout, driver, seed, env):
             prefix = f"{label}-{repeat}"
             output = proof_workspace / prefix
             output.mkdir()
+            requested = f"{prefix}/proof" + ("/" if repeat == "repeat" else "")
             stdout, _ = invoke(out, f"proof-provenance-{prefix}",
-                               [driver, "verify", "export", "package.toml", *options, "-o", f"{prefix}/proof"],
+                               [driver, "verify", "export", "package.toml", *options, "-o", requested],
                                cwd=proof_workspace, env=env)
-            require(stdout.splitlines() == [f"exported (unchecked): {prefix}/proof{os.sep}report.json".encode()],
+            separator = "" if requested.endswith("/") else os.sep
+            require(stdout.splitlines() == [f"exported (unchecked): {requested}{separator}report.json".encode()],
                     "Export did not identify its unchecked report")
             files = inventory(output)
             proof_payload(output, files, executable)
@@ -497,6 +634,8 @@ def fixture(out, checkout, driver, seed, env, ordinary_path, cc):
     installed = installed_fixture(out, checkout, driver, env)
     emission_fixture(out, checkout, driver, env, cc)
     intrinsic_fixture(out, installed, seed, env)
+    ownership_fixture(out, installed, seed, env)
+    arena_fixture(out, installed, seed, env)
     surface_fixture(out, checkout, installed, seed, env)
     for label, location in (("lock", "package.lock"), ("dependency-manifest", "offset/package.toml")):
         path = checkout / FIXTURE / location
@@ -569,7 +708,7 @@ def fixture(out, checkout, driver, seed, env, ordinary_path, cc):
     cli("fixture-header-edit", "build", *action)
     require(execute("fixture-header-image") == [b"45"], "Native header edit did not reach the image")
     failed, _ = cli("fixture-failing-test", "test", package, "--locked", status=1)
-    require(b"FAILED app::main::the generated answer includes" in failed and b"ok app::main::the test process continues" in failed,
+    require(b"FAILED app::main::the generated answer includes" in failed and b"PASS app::main::the test process continues" in failed,
             "Named tests did not report the failing assertion and continue")
     dependency = checkout / FIXTURE / "offset/src/value.zeo"
     dependency.write_text("pub fn value() -> i32 { return 5; }\n", encoding="utf-8")
@@ -736,15 +875,16 @@ def test_selection(out, checkout, driver, seed, env):
             run_args = [] if compiler == seed else ["--runtime-root", checkout]
             cli(compiler, f"test-run-{suffix}-{path}", "run", path, *run_args)
         listed, _ = cli(compiler, f"test-list-{suffix}", "test", "package.toml", "--list", offline=True)
-        require(b"passes (" in listed and b"assertion fails (" in listed and b"api candidate (" in listed,
-                "Listing omitted unit or integration tests")
+        labels = [line.split(b" (", 1)[0] for line in listed.splitlines()]
+        require(labels == [b"verify_api::api candidate", b"app::main::assertion fails", b"app::main::passes"],
+                "Listing omitted or reordered unit and integration tests")
         filtered, _ = cli(compiler, f"test-list-target-{suffix}", "test", "package.toml", "--target", "verify_api",
                           "--list", offline=True)
         require(b"verify_api::api candidate" in filtered and b"passes" not in filtered,
                 "Target selection included unrelated named tests")
 
     output, _ = candidate_test("test-run-all-dev", manifest, status=1)
-    require(set(output.splitlines()) == {b"ok app::main::passes", b"FAILED app::main::assertion fails", b"ok verify_api::api candidate"},
+    require(test_reports(output) == [b"PASS verify_api::api candidate", b"FAILED app::main::assertion fails", b"PASS app::main::passes"],
             "A failure suppressed another selected test")
     output, _ = cli(seed, "test-run-all-seed", "test", manifest, status=1)
     require(b"2 passed; 1 failed" in output, "The pinned seed disagreed on test outcomes")
@@ -770,8 +910,8 @@ def test_selection(out, checkout, driver, seed, env):
                                       for d in json.loads(stderr)["diagnostics"]),
                 "An unresolved test call did not prevent test execution")
         output, _ = candidate_test(f"test-filter-dev-{path.name}", path, "--filter", "passes")
-        expected = b"ok app::main::passes" if path == manifest else b"ok passes"
-        require(output.splitlines() == [expected], "The filter checked or ran an unrelated named test")
+        expected = b"PASS app::main::passes" if path == manifest else b"PASS passes"
+        require(test_reports(output) == [expected], "The filter checked or ran an unrelated named test")
         _, stderr = candidate_test(f"test-filter-empty-{path.name}", path, "--filter", "absent", status=1)
         require(b"no tests matched" in stderr, "Empty filter match lost its diagnostic")
 
@@ -785,9 +925,9 @@ def test_selection(out, checkout, driver, seed, env):
     stdout, _ = candidate_test("test-list-standalone-dev", manifest, "--target", "verify_api", "--list")
     require(stdout.startswith(b"verify_api ("), "Listing omitted the explicitly selected integration main")
     output, _ = candidate_test("test-run-standalone-dev", manifest, "--target", "verify_api", "--filter", "verify_api")
-    require(output.splitlines() == [b"ok verify_api"], "Standalone integration did not report its result")
+    require(test_reports(output) == [b"PASS verify_api"], "Standalone integration did not report its result")
     output, _ = candidate_test("test-run-mixed-standalone-dev", manifest)
-    require(set(output.splitlines()) == {b"ok verify_api", b"ok app::main::passes", b"ok app::math::answer::ok"},
+    require(set(test_reports(output)) == {b"PASS verify_api", b"PASS app::main::passes", b"PASS app::math::answer::ok"},
             "A mixed test run skipped an integration entry or a named test")
 
     integration_main.write_text('fn main() -> i32 { return 17; }\ntest "api" {}\n', encoding="utf-8")
@@ -820,19 +960,19 @@ def test_selection(out, checkout, driver, seed, env):
                 path, row, column = location.removesuffix(")").rsplit(":", 2)
                 source = Path(path)
                 if source.is_absolute():
-                    source = source.relative_to(root)
+                    source = source.resolve().relative_to(root.resolve())
                 observed.append((name, source.as_posix(), int(row), int(column)))
             require(len(observed) == len(expected) and set(observed) == expected,
                     f"Listing lost qualified names, source locations, or selected cases for {label} ({suffix})")
-        reports = {(b"FAILED " if case[0] == "verify_api" else b"ok ") + case[0].encode() for case in expected}
+        reports = {(b"FAILED " if case[0] == "verify_api" else b"PASS ") + case[0].encode() for case in expected}
         status = int(any(case[0] == "verify_api" for case in expected))
         output, _ = candidate_test(f"test-execution-{label}-dev", manifest, *flags, status=status)
-        require(len(output.splitlines()) == len(expected) and set(output.splitlines()) == reports,
+        require(len(test_reports(output)) == len(expected) and set(test_reports(output)) == reports,
                 f"Test execution skipped or misreported selected entries for {label}")
 
     integration_main.write_text('fn main() -> i32 { return 7; }\n', encoding="utf-8")
     output, _ = candidate_test("test-failing-standalone-dev", manifest, "--target", "verify_api", status=1)
-    require(output.splitlines() == [b"FAILED verify_api"], "Standalone nonzero status was not normalized")
+    require(test_reports(output) == [b"FAILED verify_api"], "Standalone nonzero status was not normalized")
 
     other = root / "src/other"
     other.mkdir()
@@ -840,7 +980,7 @@ def test_selection(out, checkout, driver, seed, env):
     with manifest.open("a", encoding="utf-8") as stream:
         stream.write('[targets.verify_other]\nkind = "executable"\nroot-module = "other"\nintegration-test = true\n')
     output, _ = candidate_test("test-multiple-standalone-dev", manifest, "--filter", "verify_", status=1)
-    require(set(output.splitlines()) == {b"FAILED verify_api", b"ok verify_other"},
+    require(set(test_reports(output)) == {b"FAILED verify_api", b"PASS verify_other"},
             "Multiple standalone entries did not each report a result")
 
 
@@ -859,11 +999,11 @@ def test_selection(out, checkout, driver, seed, env):
                                         "--diagnostic-format=json", status=1)
         diagnostics = json.loads(stderr)["diagnostics"]
         require(stdout == b"" and any(row["code"] == "E0001" and "missing entry point" in row["message"]
-                                      and row["primary"]["path"].endswith("src/integration/main.zeo")
+                                      and Path(row["primary"]["path"]).as_posix().endswith("src/integration/main.zeo")
                                       for row in diagnostics),
                 "A selected standalone target with a missing main did not fail at its source")
     output, _ = candidate_test("test-filter-excludes-missing-main-dev", manifest, "--filter", "passes")
-    require(output.splitlines() == [b"ok app::main::passes"], "A missing entry affected a separate selected test")
+    require(test_reports(output) == [b"PASS app::main::passes"], "A missing entry affected a separate selected test")
 
     manifest.write_text(manifest.read_text(encoding="utf-8").replace('root-module = "other"', 'root-module = "integration"'),
                         encoding="utf-8")
@@ -882,8 +1022,8 @@ def test_selection(out, checkout, driver, seed, env):
                     "Targets sharing a module lost separate identities")
         failing = {b"verify_api", b"verify_other"} & expected
         output, _ = candidate_test(f"test-alias-execute-{name}-dev", manifest, *flags, status=int(bool(failing)))
-        reports = {(b"FAILED " if label in failing else b"ok ") + label for label in expected}
-        require(len(output.splitlines()) == len(expected) and set(output.splitlines()) == reports,
+        reports = {(b"FAILED " if label in failing else b"PASS ") + label for label in expected}
+        require(len(test_reports(output)) == len(expected) and set(test_reports(output)) == reports,
                 "An aliased target was skipped or reported under a different identity")
 
 
@@ -897,10 +1037,10 @@ def test_selection(out, checkout, driver, seed, env):
         require(listed.startswith(b"verify_api::paired (") and b"main_test.zeo:1:6)" in listed,
                 "Listing omitted the integration sidecar location")
     output, _ = candidate_test("test-integration-sidecar-pass-dev", manifest, "--filter", "verify_api::paired")
-    require(output.splitlines() == [b"ok verify_api::paired"], "Integration sidecar test was skipped")
+    require(test_reports(output) == [b"PASS verify_api::paired"], "Integration sidecar test was skipped")
     integration_sidecar.write_text('test "paired" { return Result.Err(1); }\n', encoding="utf-8")
     output, _ = candidate_test("test-integration-sidecar-fail-dev", manifest, "--filter", "verify_api::paired", status=1)
-    require(output.splitlines() == [b"FAILED verify_api::paired"], "Integration sidecar failure was not reported")
+    require(test_reports(output) == [b"FAILED verify_api::paired"], "Integration sidecar failure was not reported")
 
 
 def check_test_contexts(out, checkout, driver, seed, env):
@@ -935,7 +1075,7 @@ def check_test_contexts(out, checkout, driver, seed, env):
     stdout, _ = invoke(out, "test-sidecar-helper-dev",
                        [driver, "test", manifest, "--filter", "inline helper", "--runtime-root", checkout],
                        cwd=root, env=env)
-    require(stdout.splitlines() == [b"ok app::main::inline helper"], "Inline test lost its paired helper")
+    require(test_reports(stdout) == [b"PASS app::main::inline helper"], "Inline test lost its paired helper")
     main.write_text('fn main() -> i32 { return helper(); }\n', encoding="utf-8")
     _, stderr = check(driver, "check-production-helper-excluded", status=1)
     require(b"unknown function 'helper'" in stderr, "Production acquired a test-only helper")
@@ -1195,12 +1335,21 @@ def native_limits(out, checkout, driver, seed, env, cc):
             "The unsupported external generator changed the development driver's previous image")
 
 
+def test_reports(output):
+    *rows, summary = output.splitlines()
+    passed = sum(row.startswith(b"PASS ") for row in rows)
+    failed = sum(row.startswith(b"FAILED ") for row in rows)
+    require(passed + failed == len(rows) and summary == f"{passed} passed; {failed} failed".encode(),
+            "Test summary did not match the reported outcomes")
+    return rows
+
+
 def compiler_tests(out, archive_path, cache, driver, env):
     checkout = out / "compiler-tests"
     unpack(archive_path, checkout, cache)
     stdout, _ = invoke(out, "stage2-compiler-tests", [driver, "test", PACKAGE, *FLAGS], cwd=checkout, env=env,
                        timeout=1200)
-    lines = stdout.splitlines()
+    lines = test_reports(stdout)
     require(len(lines) == 5 and set(lines) == COMPILER_TESTS, "The rebuilt compiler did not pass all five package tests")
 
 

@@ -112,8 +112,13 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, p
     try proof_publish(heap, paths.stage, paths.output, "report.json", try proof_view(&report));
     if opts.action == ProofAction.Export {
         _ = console.print("exported (unchecked): ");
-        _ = console.print(pool.get(opts.output));
-        _ = console.println(comptime if core.comptime.is_windows() { "\\report.json" } else { "/report.json" });
+        const requested = pool.get(opts.output);
+        _ = console.print(requested);
+        const size = proof_len(requested);
+        if size == 0 || !format_separator(core.text.bytes(requested)[size - 1]) {
+            _ = console.print(comptime if core.comptime.is_windows() { "\\" } else { "/" });
+        }
+        _ = console.println("report.json");
     } else {
         _ = console.print(state);
         _ = console.print(": ");

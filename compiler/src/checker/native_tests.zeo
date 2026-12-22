@@ -10,6 +10,13 @@ struct NativeTest {
     target: Option<usize>,
 }
 
+struct NativeTestOrder {
+    test: NativeTest,
+    integration: bool,
+    key_start: usize,
+    key_end: usize,
+}
+
 fn emission_tests(input: CheckInput) -> bool {
     return match input.output {
         Option.Some(output) => output.tests,
@@ -202,7 +209,7 @@ fn c_test_entry(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &
     defer strings.release(move label);
     try w.put("#include <stdio.h>\nint main(int argc, char **argv) {\nzeo_process_argc = argc; zeo_process_argv = argv;\n");
     try c_float_environment(w);
-    try w.put("int failed = 0;\n");
+    try w.put("size_t passed = 0, failed = 0;\n");
     for index in 0..vectors.len::<NativeTest>(tests) {
         const test = *vectors.get::<NativeTest>(tests, index);
         const node = test.node;
@@ -211,13 +218,13 @@ fn c_test_entry(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &
         try w.put("{ int failed_test = ");
         try c_symbol(w, input, tree, state, item);
         try w.put(if named { "().tag == 1;" } else { "() != 0;" });
-        try w.put("\nprintf(\"%s %s\\n\", failed_test ? \"FAILED\" : \"ok\", ");
+        try w.put("\nprintf(\"%s %s\\n\", failed_test ? \"FAILED\" : \"PASS\", ");
         strings.clear(&mut label);
         try native_test_label(input, tree, test, heap, &mut label);
         try c_quoted(w, try strings.view(&label).map_err(package_text_storage));
-        try w.put(");\nfailed |= failed_test; }\n");
+        try w.put(");\nif (failed_test) ++failed; else ++passed; }\n");
     }
-    return w.put("return failed;\n}\n");
+    return w.put("printf(\"%zu passed; %zu failed\\n\", passed, failed);\nreturn failed != 0;\n}\n");
 }
 
 fn test_name<'a>(text: Text, data: &'a mut Buffer) -> Result<Text<'a>, Problem> {
@@ -236,8 +243,6 @@ fn test_name<'a>(text: Text, data: &'a mut Buffer) -> Result<Text<'a>, Problem> 
 fn select_native_tests(
     input: CheckInput, tree: &parser.Tree, heap: &HeapAllocator, output: COutput, selected: &mut vectors.Vec<NativeTest>,
 ) -> Result<void, Problem> {
-    var report = try strings.heap(heap, 0).map_err(storage);
-    defer strings.release(move report);
     var label = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move label);
     const s = input.text();
@@ -246,16 +251,29 @@ fn select_native_tests(
     while node != root {
         if node_kind(s, tree, node) == parser.Kind.Test && !integration_source_node(input, tree, node) {
             try select_native_test(input, tree, heap, output, NativeTest { node, target: Option.None() },
-                &mut label, &mut report, &mut *selected);
+                &mut label, &mut *selected);
         }
         node = next_child(s, tree, root, node);
     }
-    try select_integrations(input, tree, heap, output, &mut label, &mut report, selected);
+    try select_integrations(input, tree, heap, output, &mut label, &mut *selected);
     if vectors.len::<NativeTest>(&*selected) == 0 {
         const kind = if length(output.test_filter) == 0 { ProblemKind.NoNativeTests } else { ProblemKind.NoMatchingTests };
         return Result.Err(at_node(s, tree, root, kind));
     }
+    try order_native_tests(input, tree, heap, &mut label, &mut *selected);
     if output.list_tests {
+        var report = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move report);
+        for index in 0..vectors.len::<NativeTest>(&*selected) {
+            const test = *vectors.get::<NativeTest>(&*selected, index);
+            strings.clear(&mut label);
+            try native_test_label(input, tree, test, heap, &mut label);
+            const qualified = try strings.view(&label).map_err(package_text_storage);
+            if index != 0 {
+                try add(&mut report, "\n");
+            }
+            try list_test(try native_test_location(input, tree, test), qualified, &mut report);
+        }
         try write(&report);
     }
     return Result.Ok();
@@ -263,7 +281,7 @@ fn select_native_tests(
 
 fn select_integrations(
     input: CheckInput, tree: &parser.Tree, heap: &HeapAllocator, output: COutput,
-    label: &mut strings.StringBuilder, report: &mut strings.StringBuilder, selected: &mut vectors.Vec<NativeTest>,
+    label: &mut strings.StringBuilder, selected: &mut vectors.Vec<NativeTest>,
 ) -> Result<void, Problem> {
     const program = match input.program {
         Option.Some(value) => value,
@@ -280,12 +298,12 @@ fn select_integrations(
         const main = package_main(s, tree, module);
         const first = first_test_in_module(s, tree, module);
         if main != root || first == root {
-            try select_native_test(input, tree, heap, output, NativeTest { node: main, target }, &mut *label, &mut *report, &mut *selected);
+            try select_native_test(input, tree, heap, output, NativeTest { node: main, target }, &mut *label, &mut *selected);
         }
         var node = first;
         while node != root {
             if node_kind(s, tree, node) == parser.Kind.Test && in_test_module(tree, node, module) {
-                try select_native_test(input, tree, heap, output, NativeTest { node, target }, &mut *label, &mut *report, &mut *selected);
+                try select_native_test(input, tree, heap, output, NativeTest { node, target }, &mut *label, &mut *selected);
             }
             node = next_child(s, tree, root, node);
         }
@@ -295,16 +313,72 @@ fn select_integrations(
 
 fn select_native_test(
     input: CheckInput, tree: &parser.Tree, heap: &HeapAllocator, output: COutput, test: NativeTest,
-    label: &mut strings.StringBuilder, report: &mut strings.StringBuilder, selected: &mut vectors.Vec<NativeTest>,
+    label: &mut strings.StringBuilder, selected: &mut vectors.Vec<NativeTest>,
 ) -> Result<void, Problem> {
     strings.clear(&mut *label);
     try native_test_label(input, tree, test, heap, &mut *label);
     const qualified = try strings.view(&*label).map_err(package_text_storage);
     if test_contains(qualified, output.test_filter) {
         try push::<NativeTest>(selected, test);
-        if output.list_tests {
-            try list_test(try native_test_location(input, tree, test), qualified, report);
+    }
+    return Result.Ok();
+}
+
+fn order_native_tests(
+    input: CheckInput, tree: &parser.Tree, heap: &HeapAllocator,
+    label: &mut strings.StringBuilder, selected: &mut vectors.Vec<NativeTest>,
+) -> Result<void, Problem> {
+    var keys = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move keys);
+    var order = try vectors.heap::<NativeTestOrder>(heap, vectors.len::<NativeTest>(&*selected)).map_err(storage);
+    defer vectors.release::<NativeTestOrder>(move order);
+    var end: usize = 0;
+    for index in 0..vectors.len::<NativeTest>(&*selected) {
+        const test = *vectors.get::<NativeTest>(&*selected, index);
+        strings.clear(&mut *label);
+        const integration = match test.target {
+            Option.Some(target) => {
+                const program = match input.program {
+                    Option.Some(value) => value,
+                    Option.None => return Result.Err(checked_invariant()),
+                };
+                try add(&mut *label, program.integration_name(target));
+                true
+            },
+            Option.None => {
+                try native_test_label(input, tree, test, heap, &mut *label);
+                false
+            },
+        };
+        const key = try strings.view(&*label).map_err(package_text_storage);
+        try add(&mut keys, key);
+        try push::<NativeTestOrder>(&mut order, NativeTestOrder {
+            test, integration, key_start: end, key_end: end + length(key),
+        });
+        end += length(key);
+    }
+    // Tests within the same integration retain their discovery order, with main first.
+    const text = try strings.view(&keys).map_err(package_text_storage);
+    for index in 1..vectors.len::<NativeTestOrder>(&order) {
+        const item = *vectors.get::<NativeTestOrder>(&order, index);
+        var slot = index;
+        while slot != 0 {
+            const prior = *vectors.get::<NativeTestOrder>(&order, slot - 1);
+            const earlier = if item.integration == prior.integration {
+                core.text.compare(fragment(text, item.key_start, item.key_end), fragment(text, prior.key_start, prior.key_end)) < 0
+            } else {
+                item.integration
+            };
+            if !earlier {
+                break;
+            }
+            *vectors.get_mut::<NativeTestOrder>(&mut order, slot) = prior;
+            slot -= 1;
         }
+        *vectors.get_mut::<NativeTestOrder>(&mut order, slot) = item;
+    }
+    for index in 0..vectors.len::<NativeTestOrder>(&order) {
+        *vectors.get_mut::<NativeTest>(selected, index) = (*vectors.get::<NativeTestOrder>(&order, index)).test;
     }
     return Result.Ok();
 }
@@ -412,7 +486,11 @@ fn native_test_location<'a>(input: CheckInput<'a>, tree: &parser.Tree, test: Nat
             Option.None => return Result.Err(checked_invariant()),
         };
         const file = program.source_file(index);
-        const view = source.from_text(source.SourceId.new(file.logical_path), file.text);
+        const path = match file.physical_path {
+            Option.Some(value) => value,
+            Option.None => file.logical_path,
+        };
+        const view = source.from_text(source.SourceId.new(path), file.text);
         return Result.Ok(source.location(try source.span(view, 0, 0).map_err(test_span_error)));
     }
     const s = input.text();
@@ -421,7 +499,7 @@ fn native_test_location<'a>(input: CheckInput<'a>, tree: &parser.Tree, test: Nat
     } else {
         name_node(s, tree, test.node)
     };
-    return Result.Ok(source.location(try input_span(input, tree, tree.node(position).span).map_err(test_span_error)));
+    return Result.Ok(source.location(try located_span(input, tree, tree.node(position).span, SourceLocation.Physical).map_err(test_span_error)));
 }
 
 fn list_test(location: source.Location, label: Text, report: &mut strings.StringBuilder) -> Result<void, Problem> {
@@ -432,7 +510,7 @@ fn list_test(location: source.Location, label: Text, report: &mut strings.String
     try number(&mut *report, location.start.line);
     try add(&mut *report, ":");
     try number(&mut *report, location.start.column);
-    return add(report, ")\n");
+    return add(report, ")");
 }
 
 fn test_span_error(_: source.SpanError) -> Problem {

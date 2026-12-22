@@ -24,7 +24,7 @@ fn c_intrinsic(
                 Shape.Reference(_, _) => {
                     const slice = w.fresh();
                     try w.ids("zeo_slice zv@", slice, 0, 0, 0);
-                    try c_from_array(w, input, tree, state, args, a, false);
+                    try c_from_array(w, input, tree, state, args, a, "");
                     slice
                 },
                 _ => a,
@@ -40,6 +40,27 @@ fn c_intrinsic(
             return Result.Ok(CExpression.Value(result));
         },
         BootstrapIntrinsic.EndHeap => return Result.Ok(CExpression.Void),
+        BootstrapIntrinsic.ArenaEnd => return Result.Ok(CExpression.Void),
+        BootstrapIntrinsic.RegionEnd => {
+            try w.ids("zv@.arena->offset = 0;\n", a, 0, 0, 0);
+            return Result.Ok(CExpression.Void);
+        },
+        BootstrapIntrinsic.RegionReset => {
+            try w.ids("zv@->arena->offset = 0;\n", a, 0, 0, 0);
+            return Result.Ok(CExpression.Void);
+        },
+        BootstrapIntrinsic.RegionAllocate => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_region_allocate(zv@, zv@, zv@,", result, a, b, c);
+            try w.ids(" &zv@.payload.v0.f0);\n", result, 0, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.ArenaBegin => {
+            try w.ids("zv@->offset = 0;\n", a, 0, 0, 0);
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = {zv@};\n", a, 0, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
         BootstrapIntrinsic.ReleaseBuffer => {
             try w.ids("zeo_release(zv@);\n", a, 0, 0, 0);
             return Result.Ok(CExpression.Void);
@@ -87,9 +108,10 @@ fn c_intrinsic(
         BootstrapIntrinsic.MutableBufferSlice => try w.ids(" = {zv@->data, zv@->length};\n", a, a, 0, 0),
         BootstrapIntrinsic.SharedSliceView => try w.ids(" = {zv@->data, zv@->length};\n", a, a, 0, 0),
         BootstrapIntrinsic.MutableSliceView => try w.ids(" = *zv@;\n", a, 0, 0, 0),
-        BootstrapIntrinsic.ArraySlice => try c_from_array(w, input, tree, state, args, a, false),
-        BootstrapIntrinsic.MutableArraySlice => try c_from_array(w, input, tree, state, args, a, false),
-        BootstrapIntrinsic.Fixed => try c_from_array(w, input, tree, state, args, a, true),
+        BootstrapIntrinsic.ArraySlice => try c_from_array(w, input, tree, state, args, a, ""),
+        BootstrapIntrinsic.MutableArraySlice => try c_from_array(w, input, tree, state, args, a, ""),
+        BootstrapIntrinsic.ArenaInit => try c_from_array(w, input, tree, state, args, a, ", 0"),
+        BootstrapIntrinsic.Fixed => try c_from_array(w, input, tree, state, args, a, ", false"),
         _ => return Result.Err(checked_invariant()),
     }
     return Result.Ok(CExpression.Value(result));
@@ -102,7 +124,7 @@ fn c_from_array(
     state: &State,
     args: CheckedSequence,
     operand: usize,
-    fixed: bool,
+    trailing: Text,
 ) -> Result<void, Problem> {
     const array = match (*state).shape((try c_node(input, tree, state, c_optional(args.first))).ty) {
         Shape.Reference(_, array) => array,
@@ -117,9 +139,7 @@ fn c_from_array(
     } else {
         try w.ids(" = {zv@->items, @", operand, count, 0, 0);
     }
-    if fixed {
-        try w.put(", false");
-    }
+    try w.put(trailing);
     return w.put("};\n");
 }
 

@@ -21,16 +21,19 @@ impl CheckInput {
     }
 }
 
+enum SourceLocation { Logical, Physical }
+
 fn input_span<'a>(
     input: CheckInput<'a>,
     tree: &parser.Tree,
     range: lexer.Span,
 ) -> Result<source.Span<'a>, source.SpanError> {
-    return located_span(input, tree, range, input.analysis);
+    const location = if input.analysis { SourceLocation.Physical } else { SourceLocation.Logical };
+    return located_span(input, tree, range, location);
 }
 
 fn located_span<'a>(
-    input: CheckInput<'a>, tree: &parser.Tree, range: lexer.Span, physical: bool,
+    input: CheckInput<'a>, tree: &parser.Tree, range: lexer.Span, location: SourceLocation,
 ) -> Result<source.Span<'a>, source.SpanError> {
     match input.program {
         Option.Some(program) => {
@@ -40,13 +43,12 @@ fn located_span<'a>(
             };
             const file = program.source_file(index);
             const region = tree.file_region(index);
-            const path = if physical {
-                match file.physical_path {
+            const path = match location {
+                SourceLocation.Physical => match file.physical_path {
                     Option.Some(value) => value,
                     Option.None => file.logical_path,
-                }
-            } else {
-                file.logical_path
+                },
+                SourceLocation.Logical => file.logical_path,
             };
             const input = source.from_text(source.SourceId.new(path), file.text);
             return source.span(input, range.start - region.byte_start, range.end - region.byte_start);

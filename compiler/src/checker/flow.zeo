@@ -230,7 +230,7 @@ fn check_flow(
             try flow_loan(
                 &mut flow,
                 FlowLoan.Place(
-                    FlowPath { root: FlowRoot.Input(name), field: NO_NODE, projection: NO_NODE },
+                    FlowPath { root: FlowRoot.Input(name), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE },
                     flow_exclusive(&*state, fact.ty),
                     0,
                     NO_NODE,
@@ -1382,7 +1382,7 @@ fn flow_origins_within(flow: &Flow, loan: usize, incoming: usize) -> bool {
 fn flow_has_origin(flow: &Flow, loan: usize, path: FlowPath) -> bool {
     return match flow_entry_loan(&(*flow).loans, loan) {
         FlowLoan.None => false,
-        FlowLoan.Place(other, _, _, _) => other.root == path.root && other.field == path.field && other.projection == path.projection,
+        FlowLoan.Place(other, _, _, _) => other.root == path.root && other.field == path.field && other.projection == path.projection && other.region_slot == path.region_slot,
         FlowLoan.Join(left, right) => flow_has_origin(flow, left, path) || flow_has_origin(flow, right, path),
         FlowLoan.Aggregate(_) => false,
         FlowLoan.Slot(_, _) => false,
@@ -1514,6 +1514,7 @@ fn flow_call_operand(
                         root: FlowRoot.Local(node),
                         field: NO_NODE,
                         projection: NO_NODE,
+                        region_slot: NO_NODE,
                     },
                     expected_ref == PlaceReference.Mutable,
                     0,
@@ -1595,12 +1596,16 @@ fn flow_call(
     }
     const resolved = flow_call_row(node, RowKind.Call, &*state);
     const target = resolved.target;
-    const read_argument = match resolved.flow {
+    const intrinsic = match resolved.flow {
         Option.Some(entry) => match entry {
-            FlowEntry.CheckedIntrinsic(operation) => operation == BootstrapIntrinsic.Length,
-            _ => false,
+            FlowEntry.CheckedIntrinsic(operation) => Option.Some(operation),
+            _ => Option.None(),
         },
-        Option.None => false,
+        _ => Option.None(),
+    };
+    const read_argument = match intrinsic {
+        Option.Some(operation) => operation == BootstrapIntrinsic.Length,
+        _ => false,
     };
     if !cx.unsafe_block && tree.file_count() != 0 {
         if target != NO_NODE && node_kind(s, tree, target) == parser.Kind.Function && c_import(s, tree, target) {
@@ -1756,12 +1761,23 @@ fn flow_call(
     if ty == NEVER {
         return Result.Ok(FlowValue { version: current.version, loan: 0, stop: FlowStop.Trap });
     }
+    match intrinsic {
+        Option.Some(operation) if operation == BootstrapIntrinsic.RegionAllocate => {
+            const slot = try flow_region_slot(s, tree, node, loan, flow);
+            return Result.Ok(FlowValue {
+                version: current.version,
+                loan: try flow_variant_loan(flow, FLOW_SUCCESS, slot),
+                stop: FlowStop.None,
+            });
+        },
+        _ => {},
+    }
     if function && loan == 0 && try flow_property(s, tree, ty, FlowProperty.Borrow, 0, state) {
         if output != NO_NODE && same(node_text(s, tree, output), "'static") {
             loan = try flow_loan(
                 flow,
                 FlowLoan.Place(
-                    FlowPath { root: FlowRoot.Static, field: NO_NODE, projection: NO_NODE },
+                    FlowPath { root: FlowRoot.Static, field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE },
                     false,
                     0,
                     NO_NODE,
@@ -1813,7 +1829,7 @@ fn flow_error_mapping(
             try flow_loan(
                 flow,
                 FlowLoan.Place(
-                    FlowPath { root: FlowRoot.Static, field: NO_NODE, projection: NO_NODE },
+                    FlowPath { root: FlowRoot.Static, field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE },
                     false,
                     0,
                     NO_NODE,
@@ -1859,6 +1875,7 @@ fn flow_expression(
                             root: FlowRoot.Static,
                             field: NO_NODE,
                             projection: NO_NODE,
+                            region_slot: NO_NODE,
                         },
                         false,
                         0,

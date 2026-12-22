@@ -77,6 +77,18 @@ fn bootstrap_call(
         BootstrapIntrinsic.MutableSubslice
     } else if same(path, "mem.heap") {
         BootstrapIntrinsic.Heap
+    } else if same(path, "arena.init") {
+        BootstrapIntrinsic.ArenaInit
+    } else if same(path, "arena.begin") {
+        BootstrapIntrinsic.ArenaBegin
+    } else if same(path, "arena.end") {
+        BootstrapIntrinsic.ArenaEnd
+    } else if same(path, "region.allocate") {
+        BootstrapIntrinsic.RegionAllocate
+    } else if same(path, "region.reset") {
+        BootstrapIntrinsic.RegionReset
+    } else if same(path, "region.end") {
+        BootstrapIntrinsic.RegionEnd
     } else if tree.file_count() != 0 && same(path, "mem.fixed") {
         BootstrapIntrinsic.Fixed
     } else if tree.file_count() != 0 && same(path, "mem.allocate") {
@@ -142,6 +154,12 @@ fn bootstrap_call(
         BootstrapIntrinsic.Subslice => 3,
         BootstrapIntrinsic.MutableSubslice => 3,
         BootstrapIntrinsic.Heap => 0,
+        BootstrapIntrinsic.ArenaInit => 1,
+        BootstrapIntrinsic.ArenaBegin => 1,
+        BootstrapIntrinsic.ArenaEnd => 1,
+        BootstrapIntrinsic.RegionAllocate => 3,
+        BootstrapIntrinsic.RegionReset => 1,
+        BootstrapIntrinsic.RegionEnd => 1,
         BootstrapIntrinsic.Fixed => 1,
         BootstrapIntrinsic.FixedAllocate => 3,
         BootstrapIntrinsic.FixedAllocateOrPanic => 3,
@@ -216,7 +234,41 @@ fn bootstrap_call(
             slice
         },
         BootstrapIntrinsic.Heap => try state.intern(Shape.MemoryOwner(MemoryOwner.HeapAllocator)),
-        BootstrapIntrinsic.Fixed => try fixed_allocator(s, tree, cx, node, head, first, state),
+        BootstrapIntrinsic.ArenaInit => try array_allocator(s, tree, cx, node, head, first, MemoryOwner.Arena, state),
+        BootstrapIntrinsic.ArenaBegin => {
+            const arena = try state.intern(Shape.MemoryOwner(MemoryOwner.Arena));
+            const reference = try state.intern(Shape.Reference(true, arena));
+            try expression(s, tree, cx, first, reference, state);
+            try state.intern(Shape.MemoryOwner(MemoryOwner.Region))
+        },
+        BootstrapIntrinsic.ArenaEnd => {
+            const arena = try state.intern(Shape.MemoryOwner(MemoryOwner.Arena));
+            try expression(s, tree, cx, first, arena, state);
+            VOID
+        },
+        BootstrapIntrinsic.RegionAllocate => {
+            const region = try state.intern(Shape.MemoryOwner(MemoryOwner.Region));
+            const reference = try state.intern(Shape.Reference(false, region));
+            const slice = try state.intern(Shape.SliceMut);
+            const error = try state.intern(Shape.AllocError);
+            const byte = try state.intern(Shape.Integer(false, 8));
+            try expression(s, tree, cx, first, reference, state);
+            try expression(s, tree, cx, second, word, state);
+            try expression(s, tree, cx, third, byte, state);
+            try state.intern(Shape.Result(slice, error))
+        },
+        BootstrapIntrinsic.RegionReset => {
+            const region = try state.intern(Shape.MemoryOwner(MemoryOwner.Region));
+            const reference = try state.intern(Shape.Reference(true, region));
+            try expression(s, tree, cx, first, reference, state);
+            VOID
+        },
+        BootstrapIntrinsic.RegionEnd => {
+            const region = try state.intern(Shape.MemoryOwner(MemoryOwner.Region));
+            try expression(s, tree, cx, first, region, state);
+            VOID
+        },
+        BootstrapIntrinsic.Fixed => try array_allocator(s, tree, cx, node, head, first, MemoryOwner.FixedAllocator, state),
         BootstrapIntrinsic.FixedAllocate => try buffer_allocation(s, tree, cx, node, first, second, third, op, state),
         BootstrapIntrinsic.FixedAllocateOrPanic => try buffer_allocation(s, tree, cx, node, first, second, third, op, state),
         BootstrapIntrinsic.HeapAllocate => try buffer_allocation(s, tree, cx, node, first, second, third, op, state),
@@ -418,13 +470,14 @@ fn record_slice_view(
     return Result.Ok(view);
 }
 
-fn fixed_allocator(
+fn array_allocator(
     s: Text,
     tree: &parser.Tree,
     cx: Context,
     node: usize,
     head: usize,
     operand: usize,
+    owner: MemoryOwner,
     state: &mut State,
 ) -> Result<usize, Problem> {
     const actual = try expression(s, tree, cx, operand, END, state);
@@ -439,7 +492,7 @@ fn fixed_allocator(
     if !byte {
         return Result.Err(memory_call_problem(s, tree, node, ProblemKind.FixedAllocatorSource));
     }
-    const allocator = try state.intern(Shape.MemoryOwner(MemoryOwner.FixedAllocator));
+    const allocator = try state.intern(Shape.MemoryOwner(owner));
     const parameters = try state.intern(Shape.Pair(actual, END));
     const signature = try state.intern(Shape.Function(parameters, allocator));
     try state.row(RowKind.Signature, node, head, signature);
