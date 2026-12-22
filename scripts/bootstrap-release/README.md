@@ -11,16 +11,25 @@ local inputs throughout.
 | `linux-x64`, `linux-arm64` | GCC or Clang with GNU libc and the system linker |
 | `macos-arm64` | Apple Clang and the macOS SDK |
 
-On Unix the build uses the system C compiler. Set `CC` to select a native
-compiler. Use clean build and install directories with existing parent
-directories.
+On Unix the build uses the system C compiler. Set `CC` to the name or path of a
+native compiler executable. The launcher resolves the compiler and Ninja
+once and passes those paths to both CMake configurations. Native subprocesses
+use a reduced tool path, the platform SDK environment and a private temporary
+directory. Use fresh build and installation paths outside the release kit,
+with existing parent directories.
 
 ## Build and install
 
 Obtain the kit's SHA-256 from a trusted release channel. Compare it with
-`cmake -E sha256sum RELEASE.tar` before extracting the kit. Replace
-`RELEASE.tar` with the actual release kit filename and `HOST` with its host
-name.
+`cmake -E sha256sum RELEASE.tar` before extracting into a fresh kit directory.
+That archive digest authenticates the launcher itself. The launcher uses its
+embedded digest to verify the unpacked support manifest and then checks the
+support files, including the driver sources and native recipes, before use.
+Keep the verified kit and build directories private during the build. The
+checks detect edits between verification steps and assume no concurrent writer
+during a step. Run on a disconnected or network-isolated host if network
+access must be blocked. Replace `RELEASE.tar` with the actual release kit
+filename and `HOST` with its host name.
 
 ```sh
 cmake -E make_directory kit
@@ -31,7 +40,9 @@ cmake -DZEO_HOST=HOST -DZEO_OUT=zeo-build -DZEO_PREFIX=zeo-install -P kit/bootst
 Omit `ZEO_PREFIX` to build only. Set `ZEO_JOBS` to control parallel native
 compilation. The default is four jobs. The launcher authenticates the
 embedded archive, manifest and complete unpacked payload against the kit's
-pins before compiling any snapshot source. It builds Stage 0 from C and uses
+pins before compiling any snapshot source. It checks the extracted libuv tree
+before each native configuration and checks the libuv tree and Stage 1 C hashes
+again before writing the build receipt. It builds Stage 0 from C and uses
 Stage 0 to compile the Zeo orchestration program. That program uses Stage 0
 to emit the locked Stage 1 compiler and calls CMake and Ninja to build and
 install it. Both stages link libuv built from the bundled source.

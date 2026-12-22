@@ -67,8 +67,8 @@ fn step<comptime N: usize>(
 fn rebuild(heap: &HeapAllocator) -> Result<void, Error> {
     var cmake_arg = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(argument_storage);
     defer core.mem.release(move cmake_arg);
-    var recipe_arg = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(argument_storage);
-    defer core.mem.release(move recipe_arg);
+    var launcher_arg = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(argument_storage);
+    defer core.mem.release(move launcher_arg);
     var stage0_arg = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(argument_storage);
     defer core.mem.release(move stage0_arg);
     var jobs_arg = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(argument_storage);
@@ -76,7 +76,7 @@ fn rebuild(heap: &HeapAllocator) -> Result<void, Error> {
     var prefix_arg = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(argument_storage);
     defer core.mem.release(move prefix_arg);
     const cmake = try argument(1, &mut cmake_arg);
-    const recipe = try argument(2, &mut recipe_arg);
+    const launcher = try argument(2, &mut launcher_arg);
     const stage0 = try argument(3, &mut stage0_arg);
     const jobs = try argument(4, &mut jobs_arg);
     const prefix = try argument(5, &mut prefix_arg);
@@ -108,20 +108,11 @@ fn rebuild(heap: &HeapAllocator) -> Result<void, Error> {
             "../packages",
         ],
     );
-    try step::<comptime 8>(
+    try step::<comptime 3>(
         "Configure Stage 1",
         cmake,
         ".",
-        [
-            "-S",
-            recipe,
-            "-B",
-            "stage1",
-            "-G",
-            "Ninja",
-            "-DCMAKE_BUILD_TYPE=Release",
-            "-DZEO_STAGE=1",
-        ],
+        ["-DZEO_PHASE=configure", "-P", launcher],
     );
     try step::<comptime 5>(
         "Build Stage 1",
@@ -144,7 +135,7 @@ fn rebuild(heap: &HeapAllocator) -> Result<void, Error> {
             "snapshot/packages",
         ],
     );
-    try step::<comptime 2>("Record verified build", cmake, ".",["-P", "receipt.cmake"]);
+    try step::<comptime 3>("Record verified build", cmake, ".",["-DZEO_PHASE=receipt", "-P", launcher]);
     if core.mem.len(core.text.bytes(prefix)) != 0 {
         try step::<comptime 6>(
             "Install Stage 1",
