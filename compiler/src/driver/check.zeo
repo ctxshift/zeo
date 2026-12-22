@@ -15,6 +15,14 @@ fn check_source(
     args: &mut Buffer,
     output: Option<checker.COutput>,
 ) -> Exit {
+    return check_source_for_target(heap, input, format, default_mode, arguments, path_index, args, output, Option.None());
+}
+
+fn check_source_for_target(
+    heap: &HeapAllocator, input: source.View, format: diagnostic.Format,
+    default_mode: checker.Mode, arguments: Arguments, path_index: Option<usize>,
+    args: &mut Buffer, output: Option<checker.COutput>, target: Option<checker.Target>,
+) -> Exit {
     var tree = match parser.parse(input.text(), heap) {
         Result.Ok(value) => move value,
         Result.Err(_) => return error(heap, "could not construct syntax tree", format),
@@ -48,7 +56,7 @@ fn check_source(
             heap,
             value.mode,
             format,
-            value.target,
+            match target { Option.Some(selected) => selected, Option.None => value.target },
             value.limits,
             move inputs,
             output,

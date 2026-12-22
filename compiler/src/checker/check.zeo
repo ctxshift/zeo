@@ -126,7 +126,7 @@ fn check_input(
     };
     const closed = match entry {
         Option.Some(_) => true,
-        Option.None => emission_tests(input),
+        Option.None => emission_tests(input) || emission_library(input),
     };
     state.record_evidence = package_inventory || closed;
     const root = tree.len() - 1;

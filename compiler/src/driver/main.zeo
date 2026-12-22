@@ -136,7 +136,8 @@ fn argument_takes_value(option: Text) -> bool {
     return package_value_option(option) || checker_value_option(option) ||
         equals(option, "-o") || equals(option, "--runtime-root") || equals(option, "--cache-dir") ||
         equals(option, "--filter") || equals(option, "--profile") ||
-        equals(option, "--float-mode") || equals(option, "--linker");
+        equals(option, "--float-mode") || equals(option, "--linker") ||
+        equals(option, "--kind") || equals(option, "--link-input");
 }
 
 fn command_arguments(heap: &HeapAllocator, count: usize, command: Text, scratch: &mut Buffer) -> Result<Arguments, Text<'static>> {

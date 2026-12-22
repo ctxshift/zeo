@@ -18,6 +18,7 @@ pub struct COutput<'a> {
     pub tests: bool,
     pub test_filter: Text<'a>,
     pub list_tests: bool,
+    pub library: bool,
 }
 
 resource struct CWriter {
@@ -289,7 +290,7 @@ fn emit_checked_c(
         try c_test_plan(&mut plan, input, tree, heap);
         try c_save_unit(&mut plan, &mut path, output.directory, ".test-plan", Option.None());
         try c_test_entry(&mut w, input, tree, state);
-    } else if entry != NO_NODE {
+    } else if !output.library && entry != NO_NODE {
         const item = try c_find_function(input, tree, state, entry, END);
         try w.put("int main(int argc, char **argv) {\nzeo_process_argc = argc; zeo_process_argv = argv;\n");
         try c_float_environment(&mut w);

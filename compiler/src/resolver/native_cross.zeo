@@ -1,0 +1,47 @@
+use core;
+
+pub enum NativePlatform { WindowsX64, WindowsArm64, LinuxX64, LinuxArm64, MacArm64 }
+
+fn host_native_platform() -> NativePlatform {
+    return comptime if core.comptime.is_windows() {
+        comptime if core.comptime.is_aarch64() { NativePlatform.WindowsArm64 } else { NativePlatform.WindowsX64 }
+    } else if core.comptime.is_macos() {
+        NativePlatform.MacArm64
+    } else if core.comptime.is_aarch64() {
+        NativePlatform.LinuxArm64
+    } else {
+        NativePlatform.LinuxX64
+    };
+}
+
+impl NativePlatform {
+    fn c_os(self: Self) -> Text<'static> {
+        return match self {
+            NativePlatform.WindowsX64 => "c.windows",
+            NativePlatform.WindowsArm64 => "c.windows",
+            NativePlatform.LinuxX64 => "c.linux",
+            NativePlatform.LinuxArm64 => "c.linux",
+            NativePlatform.MacArm64 => "c.macos",
+        };
+    }
+
+    fn c_target(self: Self) -> Text<'static> {
+        return match self {
+            NativePlatform.WindowsX64 => "c.windows-x64",
+            NativePlatform.WindowsArm64 => "c.windows-arm64",
+            NativePlatform.LinuxX64 => "c.linux-x64",
+            NativePlatform.LinuxArm64 => "c.linux-arm64",
+            NativePlatform.MacArm64 => "c.macos-arm64",
+        };
+    }
+
+    fn assets(self: Self) -> Text<'static> {
+        return match self {
+            NativePlatform.WindowsX64 => "native-assets.windows-x64",
+            NativePlatform.WindowsArm64 => "native-assets.windows-arm64",
+            NativePlatform.LinuxX64 => "native-assets.linux-x64",
+            NativePlatform.LinuxArm64 => "native-assets.linux-arm64",
+            NativePlatform.MacArm64 => "native-assets.macos-arm64",
+        };
+    }
+}

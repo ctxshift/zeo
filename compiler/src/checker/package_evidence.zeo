@@ -208,14 +208,15 @@ fn check_package_closure(
     const s = input.text();
     const root = tree.len() - 1;
     const tests = emission_tests(input);
-    if main == root && !tests {
+    const executable = !tests && !emission_library(input);
+    if main == root && executable {
         return Result.Ok(Option.Some(at_node(s, tree, root, ProblemKind.MissingEntry)));
     }
     var pending = try vectors.heap::<Row>(heap, 0).map_err(storage);
     defer vectors.release::<Row>(move pending);
     var visited = try vectors.heap::<Row>(heap, 0).map_err(storage);
     defer vectors.release::<Row>(move visited);
-    if !tests {
+    if executable {
         try closure_push(main, END, &mut pending);
     }
     var declaration = first_child(s, tree, root);

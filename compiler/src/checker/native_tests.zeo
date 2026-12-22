@@ -24,6 +24,13 @@ fn emission_tests(input: CheckInput) -> bool {
     };
 }
 
+fn emission_library(input: CheckInput) -> bool {
+    return match input.output {
+        Option.Some(output) => output.library,
+        Option.None => false,
+    };
+}
+
 fn checks_named_tests(input: CheckInput, mode: Mode) -> bool {
     if mode == Mode.Check {
         return match input.program {
@@ -84,6 +91,9 @@ fn test_or_entry_problem(input: CheckInput, tree: &parser.Tree, mode: Mode, stat
     const root = tree.len() - 1;
     if emission_tests(input) {
         return test_entry_signatures(input, tree, state);
+    }
+    if emission_library(input) {
+        return Result.Ok(Option.None());
     }
     const eligibility = if mode == Mode.Check {
         try check_production_integrations(input, tree, state)

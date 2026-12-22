@@ -1,0 +1,301 @@
+use core;
+use core.decimal;
+use core.string_builder as strings;
+use core.vector as vectors;
+use diagnostic;
+use resolver;
+use std.console;
+use std.file;
+use std.process;
+
+struct CrossBuild<'a> {
+    request: BuildRequest<'a>,
+    compiler: Text<'a>,
+    target: CrossTarget,
+    stage: Text<'a>,
+    runtime: Text<'a>,
+    inputs: Option<&'a resolver.NativeInputs>,
+    format: diagnostic.Format,
+}
+
+fn cross_link(
+    heap: &HeapAllocator, request: BuildRequest, prefix: &CrossPrefix, cwd: Text,
+    stage: Text, runtime: Text, inputs: Option<&resolver.NativeInputs>, image: Text,
+    format: diagnostic.Format,
+) -> Result<void, NativeError> {
+    const target = request.cross.selected();
+    const kind = if request.kind == NativeKind.Default { NativeKind.Executable } else { request.kind };
+    const archive = kind == NativeKind.Static;
+    var compiler_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move compiler_path);
+    const program = try prefix.word(0);
+    const compiler = if equals(native_basename(program), program) {
+        program
+    } else {
+        try native_absolute(&mut compiler_path, cwd, program)
+    };
+    const build = CrossBuild { request, compiler, target, stage, runtime, inputs, format };
+    var link = try cross_command(prefix, compiler, stage, archive);
+    defer process.Command.close(move link);
+    if archive {
+        try link.arg(image).map_err(native_process_error);
+    } else {
+        try cross_target_flags(&mut link, build);
+        if kind == NativeKind.Shared { try link.arg("-shared").map_err(native_process_error); }
+        if request.fast_float { try link.arg("-ffast-math").map_err(native_process_error); }
+    }
+    var minimum: u64 = 0;
+    const count = try cross_units(heap, build, prefix, &mut link, &mut minimum);
+    try cross_link_assets(heap, build, cwd, kind, &mut link, &mut minimum);
+    if !archive {
+        if !target.windows() {
+            try link.arg("-pthread").map_err(native_process_error);
+            try link.arg("-lm").map_err(native_process_error);
+            if target != CrossTarget.MacArm64 {
+                try link.arg("-ldl").map_err(native_process_error);
+                try link.arg("-lrt").map_err(native_process_error);
+            }
+        }
+        try link.arg("-o").map_err(native_process_error);
+        try link.arg(image).map_err(native_process_error);
+    }
+    try cross_finish(heap, build, prefix, &mut link, image, kind, minimum);
+    if request.explain {
+        var message = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move message);
+        try strings.append(&mut message, "native reuse disabled: objects 0 reused, ").map_err(native_alloc);
+        try strings.append_usize(&mut message, count).map_err(native_format_error);
+        try strings.append(&mut message, " compiled").map_err(native_alloc);
+        const explanation = try strings.view(&message).map_err(native_text);
+        match format {
+            diagnostic.Format.Human => { _ = console.eprintln(explanation); },
+            _ => { _ = console.println(explanation); },
+        }
+    }
+    return Result.Ok();
+}
+
+fn cross_target_flags(command: &mut process.Command, build: CrossBuild) -> Result<void, NativeError> {
+    if build.request.cross.is_cross() {
+        try command.arg("-target").map_err(native_process_error);
+        try command.arg(build.target.zig_triple()).map_err(native_process_error);
+    }
+    return Result.Ok();
+}
+
+fn cross_units(heap: &HeapAllocator, build: CrossBuild, prefix: &CrossPrefix, link: &mut process.Command, minimum: &mut u64) -> Result<usize, NativeError> {
+    try cross_unit(heap, build, prefix, link, "zeo_entry.c", 0, Option.None(), minimum);
+    var name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move name);
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    var count: usize = 1;
+    while true {
+        const source = try native_index(&mut name, "zeo_unit_", count - 1, ".c");
+        const path = try native_join::<comptime 3>(&mut scratch, [build.stage, "/", source]);
+        if !native_exists(path) { break; }
+        try cross_unit(heap, build, prefix, &mut *link, source, count, Option.None(), &mut *minimum);
+        count += 1;
+    }
+    const assets = match build.inputs {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(count),
+    };
+    for index in 0..assets.count() {
+        if assets.kind(index) != resolver.NativeKind.Source { continue; }
+        try cross_unit(heap, build, prefix, &mut *link, assets.path(index), count, Option.Some(assets.owner(index)), &mut *minimum);
+        count += 1;
+    }
+    return Result.Ok(count);
+}
+
+fn cross_unit(
+    heap: &HeapAllocator, build: CrossBuild, prefix: &CrossPrefix, link: &mut process.Command,
+    source: Text, index: usize, owner: Option<usize>, minimum: &mut u64,
+) -> Result<void, NativeError> {
+    var command = try cross_command(prefix, build.compiler, build.stage, false);
+    defer process.Command.close(move command);
+    try cross_target_flags(&mut command, build);
+    try command.arg("-std=c11").map_err(native_process_error);
+    if !build.target.windows() {
+        try command.arg("-pthread").map_err(native_process_error);
+        try command.arg(if build.target == CrossTarget.MacArm64 { "-D_DARWIN_C_SOURCE" } else { "-D_DEFAULT_SOURCE" }).map_err(native_process_error);
+        if build.request.kind == NativeKind.Shared { try command.arg("-fPIC").map_err(native_process_error); }
+    }
+    try command.arg(if build.request.profile == BuildProfile.Debug { "-O0" } else { "-O2" }).map_err(native_process_error);
+    if build.request.fast_float {
+        try command.arg("-ffast-math").map_err(native_process_error);
+    } else {
+        try command.arg("-ffp-contract=off").map_err(native_process_error);
+        try command.arg("-frounding-math").map_err(native_process_error);
+    }
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    try command.arg(try native_join::<comptime 3>(&mut scratch, ["-I", build.runtime, "/compiler/src/native"])).map_err(native_process_error);
+    try command.arg(try native_join::<comptime 3>(&mut scratch, ["-I", build.runtime, "/src/codegen/runtime"])).map_err(native_process_error);
+    match build.inputs {
+        Option.Some(assets) => try cross_c_flags(assets, owner, &mut command, &mut scratch),
+        Option.None => {},
+    }
+    const object = try native_index(&mut scratch, "object-", index, ".o");
+    try command.arg("-c").map_err(native_process_error);
+    try command.arg(source).map_err(native_process_error);
+    try command.arg("-o").map_err(native_process_error);
+    try command.arg(object).map_err(native_process_error);
+    if try native_tool_wait(&command, NativeToolOutput.Diagnostics) != 0 { return Result.Err(NativeError.Compile); }
+    try link.arg(object).map_err(native_process_error);
+    if build.target == CrossTarget.MacArm64 && !build.request.cross.is_cross() {
+        var path = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move path);
+        const absolute = try native_join::<comptime 3>(&mut path, [build.stage, "/", object]);
+        const version = try cross_validate(heap, absolute, build.target, NativeKind.Executable, false, build.format);
+        if version > *minimum { *minimum = version; }
+    }
+    return Result.Ok();
+}
+
+fn cross_c_flags(
+    assets: &resolver.NativeInputs, owner: Option<usize>, command: &mut process.Command,
+    scratch: &mut strings.StringBuilder,
+) -> Result<void, NativeError> {
+    for index in 0..assets.count() {
+        const kind = assets.kind(index);
+        match owner {
+            Option.Some(package) if assets.owner(index) == package => {},
+            _ => continue,
+        }
+        if kind == resolver.NativeKind.Include {
+            try command.arg(try native_join::<comptime 2>(&mut *scratch, ["-I", assets.path(index)])).map_err(native_process_error);
+        } else if kind == resolver.NativeKind.Define {
+            const definition = assets.path(index);
+            const end = argument_separator(definition, b'=');
+            const name = native_part(definition, 0, end);
+            try command.arg(try native_join::<comptime 2>(&mut *scratch, ["-U", name])).map_err(native_process_error);
+            try command.arg(try native_join::<comptime 2>(&mut *scratch, ["-D", definition])).map_err(native_process_error);
+        }
+    }
+    return Result.Ok();
+}
+
+fn cross_link_assets(
+    heap: &HeapAllocator, build: CrossBuild, cwd: Text, kind: NativeKind,
+    command: &mut process.Command, minimum: &mut u64,
+) -> Result<void, NativeError> {
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    var argument_data = try native_buffer(heap);
+    defer core.mem.release(move argument_data);
+    var path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path);
+    var count: usize = 0;
+    var cursor: usize = 2;
+    while try cross_next_link(build.request, &mut cursor, &mut argument_data) {
+        const raw = try build.request.arguments.read(cursor - 1, &mut argument_data).map_err(native_argument_error);
+        const input = try native_absolute(&mut path, cwd, raw);
+        try cross_link_asset(heap, build, kind, input, count, &mut *command, &mut scratch, &mut *minimum);
+        count += 1;
+    }
+    const assets = match build.inputs {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(),
+    };
+    for index in 0..assets.count() {
+        if assets.kind(index) != resolver.NativeKind.Library { continue; }
+        try cross_link_asset(heap, build, kind, assets.path(index), count, &mut *command, &mut scratch, &mut *minimum);
+        count += 1;
+    }
+    return Result.Ok();
+}
+
+fn cross_link_asset(
+    heap: &HeapAllocator, build: CrossBuild, kind: NativeKind, input: Text, index: usize,
+    command: &mut process.Command, scratch: &mut strings.StringBuilder, minimum: &mut u64,
+) -> Result<void, NativeError> {
+    var asset = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move asset);
+    const basename = native_basename(input);
+    const name = try native_index(scratch, "link-", index, "-");
+    const snapshot = try native_join::<comptime 4>(&mut asset, [build.stage, "/", name, basename]);
+    try native_copy_file(heap, input, snapshot);
+    const version = match cross_validate(heap, snapshot, build.target, kind, false, build.format) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => {
+            match problem { NativeError.Reported => return Result.Err(problem), _ => {} }
+            diagnostic.report(heap, diagnostic.on_path(input, problem.message()), build.format);
+            return Result.Err(NativeError.Reported);
+        },
+    };
+    if version > *minimum { *minimum = version; }
+    return command.arg(snapshot).map_err(native_process_error);
+}
+
+fn cross_finish(
+    heap: &HeapAllocator, build: CrossBuild, prefix: &CrossPrefix, link: &mut process.Command, image: Text,
+    kind: NativeKind, minimum: u64,
+) -> Result<void, NativeError> {
+    var environment = try native_buffer(heap);
+    defer core.mem.release(move environment);
+    const retry = build.target == CrossTarget.MacArm64 && !build.request.cross.is_cross() &&
+        kind != NativeKind.Static && vectors.len::<CrossWord>(&(*prefix).words) == 2 &&
+        !cross_environment_set(try process.environment("SDKROOT", &mut environment).map_err(native_process_error));
+    var requested: u64 = 0;
+    if retry {
+        match try process.environment("MACOSX_DEPLOYMENT_TARGET", &mut environment).map_err(native_process_error) {
+            Option.Some(value) if !equals(value, "") => requested = try cross_deployment(value),
+            _ => {},
+        }
+        if requested != 0 && requested < minimum {
+            return Result.Err(NativeError.Cross(CrossProblem.DeploymentBelow));
+        }
+    }
+    const status = try native_tool_wait(&*link, NativeToolOutput.Diagnostics);
+    if status == 0 {
+        const actual = try cross_validate(heap, image, build.target, kind, true, build.format);
+        if !retry || (actual >= minimum && (requested == 0 || actual == requested)) { return Result.Ok(); }
+    } else if !retry {
+        return Result.Err(NativeError.Link);
+    }
+    const required = if requested != 0 { requested } else { minimum };
+    if required == 0 { return Result.Err(NativeError.Cross(CrossProblem.DeploymentUnknown)); }
+    var triple = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move triple);
+    try strings.append(&mut triple, "aarch64-macos.").map_err(native_alloc);
+    try strings.append_u64(&mut triple, required >> 16).map_err(native_format_error);
+    try strings.append(&mut triple, ".").map_err(native_alloc);
+    try strings.append_u64(&mut triple, (required >> 8) & 255).map_err(native_format_error);
+    try strings.append(&mut triple, ".").map_err(native_alloc);
+    try strings.append_u64(&mut triple, required & 255).map_err(native_format_error);
+    try link.arg("-target").map_err(native_process_error);
+    try link.arg(try strings.view(&triple).map_err(native_text)).map_err(native_process_error);
+    if native_exists(image) { try file.remove_file(image).map_err(native_file_error); }
+    if try native_tool_wait(&*link, NativeToolOutput.Diagnostics) != 0 { return Result.Err(NativeError.Link); }
+    const actual = try cross_validate(heap, image, build.target, kind, true, build.format);
+    return if actual == required { Result.Ok() } else { Result.Err(NativeError.Cross(CrossProblem.DeploymentMismatch)) };
+}
+
+fn cross_environment_set(value: Option<Text>) -> bool {
+    return match value { Option.Some(text) => !equals(text, ""), Option.None => false };
+}
+
+fn cross_deployment(value: Text) -> Result<u64, NativeError> {
+    const size = native_length(value);
+    var start: usize = 0;
+    var part: usize = 0;
+    var version: u64 = 0;
+    for end in 0..size + 1 {
+        if end < size && core.text.bytes(value)[end] != b'.' { continue; }
+        if part == 3 { return Result.Err(NativeError.Cross(CrossProblem.DeploymentValue)); }
+        const number = try decimal.parse_u64(native_part(value, start, end)).map_err(cross_version_error);
+        if (part == 0 && (number == 0 || number > 65535)) || (part != 0 && number > 255) {
+            return Result.Err(NativeError.Cross(CrossProblem.DeploymentValue));
+        }
+        version |= number << core.num.assert_exact(u64, 16 - part * 8);
+        part += 1;
+        start = end + 1;
+    }
+    return Result.Ok(version);
+}
+
+fn cross_version_error(_: decimal.ParseError) -> NativeError {
+    return NativeError.Cross(CrossProblem.DeploymentValue);
+}

@@ -1,0 +1,393 @@
+use checker;
+use core;
+use core.bytes;
+use core.string_builder as strings;
+use core.vector as vectors;
+use resolver;
+use std.file;
+use std.process;
+
+derive(Eq) enum CrossTarget { Host, LinuxX64, LinuxArm64, MacArm64, WindowsX64, WindowsArm64 }
+derive(Eq) enum NativeKind { Default, Executable, Static, Shared }
+
+enum CrossProblem {
+    DuplicateTarget,
+    DuplicateKind,
+    Execution,
+    KindConflict,
+    UnsupportedTarget,
+    ArtifactKind,
+    ZigRequired,
+    ZigOptions,
+    DriverQuoting,
+    TruncatedImage,
+    ArchiveFormat,
+    ArchiveInput,
+    WrongArchive,
+    WrongObject,
+    WrongExecutable,
+    WrongSharedLibrary,
+    ElfShared,
+    ElfPie,
+    MachCommands,
+    MachPlatform,
+    ElfHeaders,
+    ElfDynamic,
+    ArchiveMember,
+    ArchiveEmpty,
+    ArchiveLength,
+    DeploymentBelow,
+    DeploymentUnknown,
+    DeploymentMismatch,
+    DeploymentValue,
+}
+
+impl CrossProblem {
+    fn message(self: Self) -> Text<'static> {
+        return match self {
+            CrossProblem.DuplicateTarget => "duplicate --native-target",
+            CrossProblem.DuplicateKind => "--kind is only supported once by build",
+            CrossProblem.Execution => "native execution requires the host target",
+            CrossProblem.KindConflict => "--kind conflicts with the selected manifest target",
+            CrossProblem.UnsupportedTarget => "supported native targets are x86_64-linux, aarch64-linux, aarch64-macos and the host tuple",
+            CrossProblem.ArtifactKind => "expected a native executable, static-library or shared-library target",
+            CrossProblem.ZigRequired => "cross-native builds require CC to select zig cc",
+            CrossProblem.ZigOptions => "explicit native link inputs and library builds require CC to select zig cc",
+            CrossProblem.DriverQuoting => "invalid quoting in CC",
+            CrossProblem.TruncatedImage => "truncated native file or archive member",
+            CrossProblem.ArchiveFormat => "expected a regular self-contained native archive",
+            CrossProblem.ArchiveInput => "static-library builds accept object link inputs; link dependent libraries into the consuming image",
+            CrossProblem.WrongArchive => "linker output does not match native target and requested image kind",
+            CrossProblem.WrongObject => "expected a target-matching native object header",
+            CrossProblem.WrongExecutable => "linker output does not match native target and requested Executable kind",
+            CrossProblem.WrongSharedLibrary => "linker output does not match native target and requested SharedLibrary kind",
+            CrossProblem.ElfShared => "linker output does not match native target and requested Executable kind: found an ELF shared library",
+            CrossProblem.ElfPie => "found an ELF position-independent executable instead of a shared library",
+            CrossProblem.MachCommands => "invalid Mach-O load commands",
+            CrossProblem.MachPlatform => "expected macOS Mach-O platform",
+            CrossProblem.ElfHeaders => "invalid ELF program header table",
+            CrossProblem.ElfDynamic => "invalid ELF dynamic table",
+            CrossProblem.ArchiveMember => "invalid native archive member",
+            CrossProblem.ArchiveEmpty => "archive contains no target objects",
+            CrossProblem.ArchiveLength => "invalid archive member length",
+            CrossProblem.DeploymentBelow => "MACOSX_DEPLOYMENT_TARGET is below the macOS minimum recorded in the link inputs",
+            CrossProblem.DeploymentUnknown => "could not determine the macOS deployment target",
+            CrossProblem.DeploymentMismatch => "Zig linked for an unexpected macOS deployment target",
+            CrossProblem.DeploymentValue => "invalid MACOSX_DEPLOYMENT_TARGET; expected major[.minor[.patch]]",
+        };
+    }
+}
+
+fn cross_target(value: Text) -> Result<CrossTarget, NativeError> {
+    return Result.Ok(if equals(value, "x86_64-linux") {
+        CrossTarget.LinuxX64
+    } else if equals(value, "aarch64-linux") {
+        CrossTarget.LinuxArm64
+    } else if equals(value, "aarch64-macos") {
+        CrossTarget.MacArm64
+    } else if equals(value, "x86_64-windows") && CrossTarget.selected(CrossTarget.Host) == CrossTarget.WindowsX64 {
+        CrossTarget.WindowsX64
+    } else if equals(value, "aarch64-windows") && CrossTarget.selected(CrossTarget.Host) == CrossTarget.WindowsArm64 {
+        CrossTarget.WindowsArm64
+    } else {
+        return Result.Err(NativeError.Cross(CrossProblem.UnsupportedTarget));
+    });
+}
+
+fn cross_kind(value: Text) -> Result<NativeKind, NativeError> {
+    return Result.Ok(if equals(value, "executable") {
+        NativeKind.Executable
+    } else if equals(value, "static-library") {
+        NativeKind.Static
+    } else if equals(value, "shared-library") {
+        NativeKind.Shared
+    } else {
+        return Result.Err(NativeError.Cross(CrossProblem.ArtifactKind));
+    });
+}
+
+impl CrossTarget {
+    fn selected(self: Self) -> Self {
+        if self != CrossTarget.Host { return self; }
+        return comptime if core.comptime.is_windows() {
+            comptime if core.comptime.is_aarch64() { CrossTarget.WindowsArm64 } else { CrossTarget.WindowsX64 }
+        } else if core.comptime.is_macos() {
+            CrossTarget.MacArm64
+        } else if core.comptime.is_aarch64() {
+            CrossTarget.LinuxArm64
+        } else {
+            CrossTarget.LinuxX64
+        };
+    }
+
+    fn is_cross(self: Self) -> bool {
+        return self.selected() != CrossTarget.selected(CrossTarget.Host);
+    }
+
+    fn checker_target(self: Self) -> checker.Target {
+        return match self {
+            CrossTarget.LinuxX64 => checker.Target { platform: checker.Platform.Linux, architecture: checker.Architecture.X64, bits: 64 },
+            CrossTarget.LinuxArm64 => checker.Target { platform: checker.Platform.Linux, architecture: checker.Architecture.Arm64, bits: 64 },
+            CrossTarget.MacArm64 => checker.Target { platform: checker.Platform.Macos, architecture: checker.Architecture.Arm64, bits: 64 },
+            _ => checker.host_target(),
+        };
+    }
+
+    fn name(self: Self) -> Text<'static> {
+        return match self.selected() {
+            CrossTarget.LinuxX64 => "x86_64-linux",
+            CrossTarget.LinuxArm64 => "aarch64-linux",
+            CrossTarget.MacArm64 => "aarch64-macos",
+            CrossTarget.WindowsX64 => "x86_64-windows",
+            _ => "aarch64-windows",
+        };
+    }
+
+    fn zig_triple(self: Self) -> Text<'static> {
+        return match self {
+            CrossTarget.LinuxX64 => "x86_64-linux-gnu",
+            CrossTarget.LinuxArm64 => "aarch64-linux-gnu",
+            _ => "aarch64-macos",
+        };
+    }
+
+    fn overlay(self: Self) -> resolver.NativePlatform {
+        return match self.selected() {
+            CrossTarget.LinuxX64 => resolver.NativePlatform.LinuxX64,
+            CrossTarget.LinuxArm64 => resolver.NativePlatform.LinuxArm64,
+            CrossTarget.MacArm64 => resolver.NativePlatform.MacArm64,
+            CrossTarget.WindowsX64 => resolver.NativePlatform.WindowsX64,
+            _ => resolver.NativePlatform.WindowsArm64,
+        };
+    }
+
+    fn windows(self: Self) -> bool {
+        return self == CrossTarget.WindowsX64 || self == CrossTarget.WindowsArm64;
+    }
+}
+
+fn cross_suffix(target: CrossTarget, kind: NativeKind) -> Text<'static> {
+    if kind == NativeKind.Static { return if target.windows() { ".lib" } else { ".a" }; }
+    if kind == NativeKind.Shared {
+        return if target.windows() { ".dll" } else if target == CrossTarget.MacArm64 { ".dylib" } else { ".so" };
+    }
+    return if target.windows() { ".exe" } else { "" };
+}
+
+fn cross_library_prefix(target: CrossTarget, kind: NativeKind) -> Text<'static> {
+    return if !target.windows() && (kind == NativeKind.Static || kind == NativeKind.Shared) { "lib" } else { "" };
+}
+
+fn cross_image_name(target: CrossTarget, kind: NativeKind) -> Text<'static> {
+    if kind == NativeKind.Static { return if target.windows() { "/image.lib" } else { "/image.a" }; }
+    if kind == NativeKind.Shared {
+        return if target.windows() { "/image.dll" } else if target == CrossTarget.MacArm64 { "/image.dylib" } else { "/image.so" };
+    }
+    return if target.windows() { "/image.exe" } else { "/image" };
+}
+
+struct CrossWord { start: usize, end: usize }
+resource struct CrossPrefix<'a> {
+    text: strings.StringBuilder,
+    words: vectors.Vec<CrossWord>,
+}
+
+impl CrossPrefix {
+    fn zig(self: &Self) -> bool {
+        if vectors.len::<CrossWord>(&(*self).words) < 2 { return false; }
+        const mode = match self.word(1) { Result.Ok(value) => value, Result.Err(_) => return false };
+        if !equals(mode, "cc") { return false; }
+        const program = match self.word(0) { Result.Ok(value) => value, Result.Err(_) => return false };
+        const exe = native_basename(program);
+        return equals(exe, "zig") || equals(exe, "zig.exe");
+    }
+
+    fn word<'a>(self: &'a Self, index: usize) -> Result<Text<'a>, NativeError> {
+        const text = try strings.view(&(*self).text).map_err(native_text);
+        const word = *vectors.get::<CrossWord>(&(*self).words, index);
+        return Result.Ok(native_part(text, word.start, word.end));
+    }
+}
+
+fn cross_release(prefix: CrossPrefix) -> void {
+    vectors.release::<CrossWord>(move prefix.words);
+    strings.release(move prefix.text);
+}
+
+fn cross_prefix<'a>(heap: &'a HeapAllocator, request: BuildRequest, environment: &mut Buffer) -> Result<CrossPrefix<'a>, NativeError> {
+    const words = try vectors.heap::<CrossWord>(heap, 0).map_err(native_alloc);
+    const text = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            vectors.release::<CrossWord>(move words);
+            return Result.Err(native_alloc(problem));
+        },
+    };
+    var prefix = CrossPrefix { text: move text, words: move words };
+    errdefer cross_release(move prefix);
+    if request.mode == BuildMode.EmitC { return Result.Ok(move prefix); }
+    match try process.environment("CC", environment).map_err(native_process_error) {
+        Option.Some(value) if !native_exists(value) => try cross_split(value, &mut prefix),
+        _ => {},
+    }
+    if !prefix.zig() && request.cross.is_cross() {
+        return Result.Err(NativeError.Cross(CrossProblem.ZigRequired));
+    }
+    if !prefix.zig() && (request.link_inputs != 0 ||
+        request.kind == NativeKind.Static || request.kind == NativeKind.Shared) {
+        return Result.Err(NativeError.Cross(CrossProblem.ZigOptions));
+    }
+    return Result.Ok(move prefix);
+}
+
+fn cross_space(value: u8) -> bool {
+    return value == b' ' || value == b'\t' || value == b'\r' || value == b'\n';
+}
+
+fn cross_split(value: Text, output: &mut CrossPrefix) -> Result<void, NativeError> {
+    const data = core.text.bytes(value);
+    const size = core.mem.len(data);
+    var index: usize = 0;
+    while index < size {
+        if cross_space(data[index]) { index += 1; continue; }
+        const start = strings.len(&(*output).text);
+        var chunk = index;
+        var quote: u8 = 0;
+        while index < size {
+            const byte = data[index];
+            if quote == 0 && cross_space(byte) { break; }
+            const delimiter = byte == b'"' || (byte == b'\'' && !core.comptime.is_windows());
+            if delimiter && (quote == 0 || quote == byte) {
+                try strings.append(&mut (*output).text, native_part(value, chunk, index)).map_err(native_alloc);
+                quote = if quote == 0 { byte } else { 0 };
+                chunk = index + 1;
+            }
+            index += 1;
+        }
+        if quote != 0 { return Result.Err(NativeError.Cross(CrossProblem.DriverQuoting)); }
+        try strings.append(&mut (*output).text, native_part(value, chunk, index)).map_err(native_alloc);
+        const word = CrossWord { start, end: strings.len(&(*output).text) };
+        match vectors.push::<CrossWord>(&mut (*output).words, word) {
+            Result.Ok => {},
+            Result.Err(_) => return Result.Err(NativeError.Storage),
+        }
+    }
+    return Result.Ok();
+}
+
+fn cross_command(prefix: &CrossPrefix, program: Text, stage: Text, archive: bool) -> Result<process.Command, NativeError> {
+    var command = try process.Command.new(program).map_err(native_process_error);
+    errdefer process.Command.close(move command);
+    try command.working_directory(stage).map_err(native_process_error);
+    if archive {
+        try command.arg("ar").map_err(native_process_error);
+        try command.arg("rcs").map_err(native_process_error);
+    } else {
+        for index in 1..vectors.len::<CrossWord>(&(*prefix).words) {
+            try command.arg(try prefix.word(index)).map_err(native_process_error);
+        }
+    }
+    return Result.Ok(move command);
+}
+
+fn cross_distinct_output(heap: &HeapAllocator, request: BuildRequest, output: Text) -> Result<void, NativeError> {
+    const existing = match resolver.source_identity(output) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Ok(),
+    };
+    var scratch = try native_buffer(heap);
+    defer core.mem.release(move scratch);
+    var cursor: usize = 2;
+    while try cross_next_link(request, &mut cursor, &mut scratch) {
+        const input = try request.arguments.read(cursor - 1, &mut scratch).map_err(native_argument_error);
+        if resolver.path_matches_identity(input, existing) { return Result.Err(NativeError.OutputIsLinkInput); }
+    }
+    return Result.Ok();
+}
+
+fn cross_next_link(request: BuildRequest, index: &mut usize, scratch: &mut Buffer) -> Result<bool, NativeError> {
+    while *index < request.arguments.count {
+        const flag = try request.arguments.read(*index, &mut *scratch).map_err(native_argument_error);
+        if request.mode == BuildMode.Run && equals(flag, "--") { break; }
+        *index += if argument_takes_value(flag) { 2 } else { 1 };
+        if equals(flag, "--link-input") { return Result.Ok(true); }
+    }
+    return Result.Ok(false);
+}
+
+fn cross_cache_directory<'a>(
+    heap: &HeapAllocator, request: BuildRequest, cwd: Text, parent: Text, output: Text,
+    result: &'a mut strings.StringBuilder,
+) -> Result<Text<'a>, NativeError> {
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    const root = if equals(request.cache_directory, "") {
+        try native_join::<comptime 2>(&mut scratch, [parent, ".zeo-cache"])
+    } else {
+        try native_absolute(&mut scratch, cwd, request.cache_directory)
+    };
+    try native_validate_cache(root, output);
+    comptime if !core.comptime.is_windows() {
+        var output_path = try native_buffer(heap);
+        defer core.mem.release(move output_path);
+        var cache_path = try native_buffer(heap);
+        defer core.mem.release(move cache_path);
+        const normalized_output = match native_debug_site(output, &mut output_path) {
+            Option.Some(path) => native_trim_directory(path),
+            Option.None => return Result.Err(NativeError.Path),
+        };
+        const normalized_cache = match native_debug_site(root, &mut cache_path) {
+            Option.Some(path) => native_trim_directory(path),
+            Option.None => return Result.Err(NativeError.Path),
+        };
+        if cross_contains_path(normalized_output, normalized_cache) ||
+            cross_contains_path(normalized_cache, normalized_output) {
+            return Result.Err(NativeError.CacheOverlapsOutput);
+        }
+    }
+    return if request.cross.is_cross() {
+        native_join::<comptime 4>(result, [root, "/targets/", request.cross.name(), "/generated"])
+    } else {
+        native_join::<comptime 2>(result, [root, "/generated"])
+    };
+}
+
+fn cross_contains_path(directory: Text, path: Text) -> bool {
+    const length = native_length(directory);
+    return equals(directory, "/") || (bytes.starts_with(core.text.bytes(path), core.text.bytes(directory)) &&
+        (native_length(path) == length || core.text.bytes(path)[length] == b'/'));
+}
+
+fn cross_generated(heap: &HeapAllocator, stage: Text, cache: Text) -> Result<void, NativeError> {
+    if equals(cache, "") { return Result.Ok(); }
+    try file.create_directory_all(cache).map_err(native_file_error);
+    var staging = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move staging);
+    var source_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move source_path);
+    var candidate_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move candidate_path);
+    var final_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move final_path);
+    const parent = try native_join::<comptime 2>(&mut final_path, [cache, "/"]);
+    const temp = try native_stage(&mut staging, parent, heap);
+    defer native_cleanup(heap, temp);
+    var directory = try file.open_directory(stage).map_err(native_file_error);
+    defer file.close_directory(move directory);
+    var entry = try native_buffer(heap);
+    defer core.mem.release(move entry);
+    while true {
+        const name = match try file.next_entry(&mut directory, &mut entry).map_err(native_file_error) {
+            Option.Some(value) => value,
+            Option.None => break,
+        };
+        const data = core.text.bytes(name);
+        if !bytes.ends_with(data, b".c") && !bytes.ends_with(data, b".h") { continue; }
+        const origin = try native_join::<comptime 3>(&mut source_path, [stage, "/", name]);
+        const candidate = try native_join::<comptime 3>(&mut candidate_path, [temp, "/", name]);
+        const to = try native_join::<comptime 3>(&mut final_path, [cache, "/", name]);
+        try native_copy_file(heap, origin, candidate);
+        try file.rename(candidate, to).map_err(native_file_error);
+    }
+    return Result.Ok();
+}

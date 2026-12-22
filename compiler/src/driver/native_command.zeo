@@ -18,6 +18,7 @@ enum NativeError {
     CacheConflict, CacheOverlapsOutput, TestCacheDirectory, RuntimeInputs,
     EmptyInput, DuplicateOutput, EmitNoCache, EmitRuntimeRoot,
     OutputIsZeoSource, OutputIsNativeSource, OutputIsLinkInput,
+    Cross(CrossProblem), Reported,
     Argument(ArgumentError),
     Source(source.LoadError),
     Resolution(resolver.Error),
@@ -64,6 +65,8 @@ impl NativeError {
             },
             NativeError.Preprocess => "native C preprocessing failed",
             NativeError.ChangedInputs => "native C inputs changed during the build",
+            NativeError.Cross(problem) => problem.message(),
+            NativeError.Reported => "native build failed",
             NativeError.Argument(problem) => argument_message(problem),
             NativeError.Source(problem) => source_error(problem),
             NativeError.Resolution(problem) => problem.message(),
@@ -90,12 +93,19 @@ struct BuildRequest<'a> {
     run_arg: usize,
     argc: usize,
     mode: BuildMode,
+    cross: CrossTarget,
+    kind: NativeKind,
+    arguments: Arguments,
+    link_inputs: usize,
 }
 
 fn native_command(heap: &HeapAllocator, arguments: Arguments, format: diagnostic.Format, mode: BuildMode) -> Exit {
     return match native_arguments(heap, arguments, format, mode) {
         Result.Ok(value) => value,
-        Result.Err(problem) => error(heap, problem.message(), format),
+        Result.Err(problem) => match problem {
+            NativeError.Reported => Exit.Failure,
+            _ => error(heap, problem.message(), format),
+        },
     };
 }
 
@@ -123,6 +133,9 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
     const argc = arguments.count;
     var output: Option<usize> = Option.None();
     var target: Option<usize> = Option.None();
+    var cross = CrossTarget.Host;
+    var kind = NativeKind.Default;
+    var link_inputs: usize = 0;
     var packages: Option<usize> = Option.None();
     var object_cache: Option<usize> = Option.None();
     var runtime: Option<usize> = Option.None();
@@ -188,6 +201,21 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
             output = next;
         } else if equals(flag, "--target") {
             target = next;
+        } else if equals(flag, "--native-target") {
+            if cross != CrossTarget.Host {
+                return Result.Err(NativeError.Cross(CrossProblem.DuplicateTarget));
+            }
+            cross = try cross_target(try arguments.read(index + 1, &mut value_data).map_err(native_argument_error));
+        } else if equals(flag, "--kind") {
+            if mode != BuildMode.Build || kind != NativeKind.Default {
+                return Result.Err(NativeError.Cross(CrossProblem.DuplicateKind));
+            }
+            kind = try cross_kind(try arguments.read(index + 1, &mut value_data).map_err(native_argument_error));
+        } else if equals(flag, "--link-input") {
+            if mode == BuildMode.EmitC {
+                return Result.Err(NativeError.Option);
+            }
+            link_inputs += 1;
         } else if equals(flag, "--package-cache") {
             packages = next;
         } else if equals(flag, "--cache-dir") {
@@ -256,12 +284,21 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
         cache_directory: try optional_argument(arguments, object_cache, &mut object_cache_data).map_err(native_argument_error),
         runtime: try optional_argument(arguments, runtime, &mut runtime_data).map_err(native_argument_error),
         test_filter: try optional_argument(arguments, filter, &mut filter_data).map_err(native_argument_error),
+        cross, kind, arguments, link_inputs,
         lock, profile, checks, fast_float, cache, explain, list_tests, run_arg: arguments.original(run_arg), argc: arguments.original(argc), mode,
     };
     return native_build(heap, request, format);
 }
 
-fn native_build(heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format) -> Result<Exit, NativeError> {
+fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.Format) -> Result<Exit, NativeError> {
+    var request = parsed;
+    if request.cross.is_cross() && (request.mode == BuildMode.Run || request.mode == BuildMode.Test) {
+        return Result.Err(NativeError.Cross(CrossProblem.Execution));
+    }
+    var driver_data = try native_buffer(heap);
+    defer core.mem.release(move driver_data);
+    var prefix = try cross_prefix(heap, request, &mut driver_data);
+    defer cross_release(move prefix);
     if manifest_path(request.path) {
         const mode = if request.mode == BuildMode.Test { resolver.Mode.Test } else { resolver.Mode.Build };
         const program = try resolver.resolve_program(resolver.Request {
@@ -272,15 +309,30 @@ fn native_build(heap: &HeapAllocator, request: BuildRequest, format: diagnostic.
             return native_emit(heap, request, format, "", Option.Some(&program));
         }
         if request.mode == BuildMode.EmitC {
-            return native_output(heap, request, format, "", Option.Some(&program), Option.None());
+            return native_output(heap, request, format, "", Option.Some(&program), Option.None(), &prefix);
         }
-        const name = if request.mode == BuildMode.Test { program.native_test_target() } else { program.native_target() };
+        const name = if request.mode == BuildMode.Test {
+            program.native_test_target()
+        } else if prefix.zig() && request.mode == BuildMode.Build {
+            const configured = try cross_kind(program.host_artifact_kind());
+            if request.kind != NativeKind.Default && request.kind != configured {
+                return Result.Err(NativeError.Cross(CrossProblem.KindConflict));
+            }
+            request.kind = configured;
+            program.host_artifact_name()
+        } else {
+            program.native_target()
+        };
         if native_length(name) == 0 {
             return Result.Err(if request.mode == BuildMode.Test { NativeError.TestTarget } else { NativeError.Target });
         }
-        const inputs = try program.native_inputs(heap).map_err(resolver_message);
+        const inputs = if prefix.zig() {
+            try program.native_inputs_for(heap, request.cross.overlay()).map_err(resolver_message)
+        } else {
+            try program.native_inputs(heap).map_err(resolver_message)
+        };
         defer resolver.release_native_inputs(move inputs);
-        return native_output(heap, request, format, name, Option.Some(&program), Option.Some(&inputs));
+        return native_output(heap, request, format, name, Option.Some(&program), Option.Some(&inputs), &prefix);
     }
     if native_length(request.target) != 0 || (request.mode != BuildMode.EmitC && native_length(request.packages) != 0) ||
         request.lock == resolver.LockPolicy.Required ||
@@ -292,7 +344,7 @@ fn native_build(heap: &HeapAllocator, request: BuildRequest, format: diagnostic.
     }
     const name = native_basename(request.path);
     const stem = native_part(name, 0, native_length(name) - 4);
-    return native_output(heap, request, format, stem, Option.None(), Option.None());
+    return native_output(heap, request, format, stem, Option.None(), Option.None(), &prefix);
 }
 
 fn manifest_path(path: Text) -> bool {
@@ -306,6 +358,7 @@ fn native_output(
     name: Text,
     program: Option<&resolver.Program>,
     inputs: Option<&resolver.NativeInputs>,
+    prefix: &CrossPrefix,
 ) -> Result<Exit, NativeError> {
     var cwd_data = try native_buffer(heap);
     defer core.mem.release(move cwd_data);
@@ -313,7 +366,9 @@ fn native_output(
     var path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move path);
     const chosen_output = if native_length(request.output) == 0 {
-        const suffix = comptime if core.comptime.is_windows() {
+        const suffix = if prefix.zig() && request.mode != BuildMode.Test {
+            cross_suffix(request.cross.selected(), request.kind)
+        } else { comptime if core.comptime.is_windows() {
             if request.mode == BuildMode.Test {
                 "-test.exe"
             } else {
@@ -325,7 +380,7 @@ fn native_output(
             } else {
                 ""
             }
-        };
+        }};
         const directory = if request.mode == BuildMode.Test { "/build/tests/" } else { "/build/" };
         var manifest_path_data = try strings.heap(heap, 0).map_err(native_alloc);
         defer strings.release(move manifest_path_data);
@@ -335,7 +390,8 @@ fn native_output(
         } else {
             cwd
         };
-        try native_join::<comptime 4>(&mut path, [root, directory, name, suffix])
+        const library_prefix = cross_library_prefix(request.cross.selected(), request.kind);
+        try native_join::<comptime 5>(&mut path, [root, directory, library_prefix, name, suffix])
     } else {
         try native_absolute(&mut path, cwd, request.output)
     };
@@ -348,10 +404,13 @@ fn native_output(
         return Result.Err(NativeError.Path);
     }
     try native_distinct_output(heap, request.path, output, program, inputs);
+    try cross_distinct_output(heap, request, output);
     const parent = native_part(output, 0, native_length(output) - native_length(native_basename(output)));
     var cache_path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move cache_path);
-    const cache = comptime if core.comptime.is_windows() {
+    const cache = if prefix.zig() && request.cache {
+        try cross_cache_directory(heap, request, cwd, parent, output, &mut cache_path)
+    } else { comptime if core.comptime.is_windows() {
         if request.cache && request.mode != BuildMode.EmitC {
             const directory = try native_cache_directory(heap, request.cache_directory, cwd, parent, &mut cache_path);
             try native_validate_cache(directory, output);
@@ -361,7 +420,7 @@ fn native_output(
         }
     } else {
         ""
-    };
+    }};
     if request.mode != BuildMode.EmitC {
         try file.create_directory_all(parent).map_err(native_file_error);
     }
@@ -388,20 +447,37 @@ fn native_output(
     var runtime_data = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move runtime_data);
     const runtime = try native_runtime_root(heap, request.runtime, cwd, &mut runtime_data);
-    const image_name = comptime if core.comptime.is_windows() {
+    const image_name = if prefix.zig() {
+        cross_image_name(request.cross.selected(), request.kind)
+    } else { comptime if core.comptime.is_windows() {
         "/image.exe"
     } else {
         "/image"
-    };
+    }};
     var image_data = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move image_data);
     const image = try native_join:: <comptime 2>(&mut image_data, [stage, image_name]);
-    comptime if core.comptime.is_windows() {
+    if prefix.zig() {
+        try cross_generated(heap, stage, cache);
+        try cross_link(heap, request, prefix, cwd, stage, runtime, inputs, image, format);
+        if request.mode == BuildMode.Build {
+            try file.rename(image, output).map_err(native_file_error);
+        } else {
+            comptime if core.comptime.is_windows() {
+                var publication = try strings.heap(heap, 0).map_err(native_alloc);
+                defer strings.release(move publication);
+                const copied = try native_stage_image(heap, stage, image, &mut publication);
+                try file.rename(copied, output).map_err(native_file_error);
+            } else {
+                try posix_publish(heap, image, stage, output, request.mode);
+            }
+        }
+    } else { comptime if core.comptime.is_windows() {
         try native_link(heap, request, stage, runtime, inputs, output, cache);
     } else {
         try native_link_posix(heap, request, stage, runtime, inputs);
         try posix_publish(heap, image, stage, output, request.mode);
-    }
+    }}
     if request.mode == BuildMode.Build {
         return Result.Ok(Exit.Success);
     }
@@ -463,7 +539,7 @@ fn native_distinct_program(
 fn native_distinct_assets(assets: &resolver.NativeInputs, output: resolver.FileIdentity) -> Result<void, NativeError> {
     for index in 0..assets.count() {
         const kind = assets.kind(index);
-        if kind != resolver.NativeKind.Include && resolver.path_matches_identity(assets.path(index), output) {
+        if (kind == resolver.NativeKind.Source || kind == resolver.NativeKind.Library) && resolver.path_matches_identity(assets.path(index), output) {
             return Result.Err(if kind == resolver.NativeKind.Source {
                 NativeError.OutputIsNativeSource
             } else {
@@ -523,10 +599,11 @@ fn native_emit(
         directory, layout, loose_site_path: Option.None(), checks: request.checks, locations: request.profile == BuildProfile.Debug,
         fast_float: request.fast_float, tests: request.mode == BuildMode.Test,
         test_filter: request.test_filter, list_tests: request.list_tests,
+        library: request.kind == NativeKind.Static || request.kind == NativeKind.Shared,
     };
     match program {
         Option.Some(package) => {
-            const accepted = try checker.check_program(package, heap, format, checker.Mode.Checked, Option.Some(emission)).map_err(checker_message);
+            const accepted = try checker.check_program_for_target(package, heap, format, checker.Mode.Checked, Option.Some(emission), request.cross.checker_target()).map_err(checker_message);
             return Result.Ok(if accepted { Exit.Success } else { Exit.Failure });
         },
         Option.None => {
@@ -537,9 +614,9 @@ fn native_emit(
                 defer core.mem.release(move site);
                 var located = emission;
                 located.loose_site_path = native_debug_site(request.path, &mut site);
-                return emit_loose(heap, request.path, format, &mut scratch, located);
+                return emit_loose_for_target(heap, request.path, format, &mut scratch, located, request.cross.checker_target());
             }
-            return emit_loose(heap, request.path, format, &mut scratch, emission);
+            return emit_loose_for_target(heap, request.path, format, &mut scratch, emission, request.cross.checker_target());
         },
     }
 }
@@ -567,6 +644,10 @@ fn native_debug_site<'a>(requested: Text, target: &'a mut Buffer) -> Option<Text
 }
 
 fn emit_loose(heap: &HeapAllocator, path: Text, format: diagnostic.Format, scratch: &mut Buffer, output: checker.COutput) -> Result<Exit, NativeError> {
+    return emit_loose_for_target(heap, path, format, scratch, output, checker.host_target());
+}
+
+fn emit_loose_for_target(heap: &HeapAllocator, path: Text, format: diagnostic.Format, scratch: &mut Buffer, output: checker.COutput, target: checker.Target) -> Result<Exit, NativeError> {
     const buffer = match source.load(path, heap) {
         Result.Ok(value) => move value,
         Result.Err(problem) => {
@@ -576,7 +657,7 @@ fn emit_loose(heap: &HeapAllocator, path: Text, format: diagnostic.Format, scrat
     };
     defer source.release(move buffer);
     const input = try source.view(&buffer, source.SourceId.new(path)).map_err(native_source_error);
-    return Result.Ok(check_source(heap, input, format, checker.Mode.Checked, no_options(format), Option.None(), scratch, Option.Some(output)));
+    return Result.Ok(check_source_for_target(heap, input, format, checker.Mode.Checked, no_options(format), Option.None(), scratch, Option.Some(output), Option.Some(target)));
 }
 
 fn resolver_message(problem: resolver.Error) -> NativeError {
