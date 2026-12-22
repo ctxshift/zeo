@@ -864,7 +864,10 @@ discovery, successful and failing assertions, filtering, and unresolved calls
 with source locations. The driver lists tests without the C toolchain. One
 test image dispatches to one selected named test or standalone integration
 `main` per process. The driver collects each exit status and captured output,
-then reports failures and totals after every selected case has run.
+then reports failures and totals after every selected case has run. Each
+stream retains its final 64 KiB. Propagated errors show the failing `try`
+expression from the source captured at compilation. A compile error in the
+selected test graph prevents its shared image from running.
 Targets that share a module keep separate test identities. Listing includes a
 standalone target with a missing entry point, and selecting it for execution
 reports the missing entry before the harness runs.

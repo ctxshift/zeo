@@ -2,6 +2,7 @@ use parser;
 
 use core;
 use core.vector as vectors;
+use source;
 
 fn c_temp(
     w: &mut CWriter,
@@ -202,7 +203,7 @@ fn c_expression(
             }
             return Result.Ok(CExpression.Value(result));
         },
-        CheckedOperation.Try(value, returns, cleanup) => return c_try(w, input, tree, state, node.ty, value, returns, cleanup),
+        CheckedOperation.Try(value, returns, cleanup) => return c_try(w, input, tree, state, node, value, returns, cleanup),
         CheckedOperation.MapError(value, mapper) => return c_map_error(w, input, tree, state, node.ty, value, mapper),
         CheckedOperation.VariantEqual(left, right) => return c_equal(w, input, tree, state, left, right),
         CheckedOperation.RecordEqual(left, right) => return c_equal(w, input, tree, state, left, right),
@@ -567,7 +568,7 @@ fn c_try(
     input: CheckInput,
     tree: &parser.Tree,
     state: &State,
-    ty: usize,
+    node: CheckedNode,
     operand: usize,
     returns: usize,
     cleanup: CheckedCleanup,
@@ -587,6 +588,14 @@ fn c_try(
         1
     };
     try w.ids("if (zv@.tag == @) {\n", value, error, 0, 0);
+    if (*w).test_sites {
+        const site = try located_span(input, tree, node.span, SourceLocation.Physical).map_err(test_span_error);
+        const location = source.location(site);
+        try w.put("fputs(\"Zeo test failure at \" ");
+        try c_quoted(w, location.id.path());
+        try w.ids(" \":@:@\\n\", stderr); fflush(stderr);\n", location.start.line, location.start.column, 0, 0);
+    }
+    const ty = node.ty;
     const failure = try c_zero(w, input, tree, state, returns);
     try w.ids("zv@.tag = @;\n", failure, error, 0, 0);
     match (*state).shape(returns) {

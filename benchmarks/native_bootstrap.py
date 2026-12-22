@@ -1380,6 +1380,38 @@ def test_isolation(out, checkout, driver, seed, env):
         captures.append(excerpt)
     require(captures[0] == captures[1], "The emitted test failure tails differ from the seed")
 
+    (root / "src/stop.c").write_text(
+        '#include <stdio.h>\n'
+        'int noisy_test(void) { return 0; }\n'
+        'void deferred_output(void) { puts("cleanup ran"); }\n',
+        encoding="utf-8",
+    )
+    (app / "main.zeo").write_text(
+        'extern C fn deferred_output() -> void;\n'
+        'fn main() -> i32 { return 0; }\n'
+        'fn failure() -> Result<void, i32> { return Result.Err(7); }\n'
+        'test "explicit error" { return Result.Err(29); }\n'
+        'test "precise propagation" {\n'
+        '    defer { unsafe { deferred_output(); } }\n'
+        '    try failure();\n'
+        '}\n'
+        'test "still runs" {}\n',
+        encoding="utf-8",
+    )
+    for label, compiler in (("seed", seed), ("candidate", driver)):
+        output, _ = invoke(out, f"test-propagation-site-{label}", [compiler, "test", manifest, "--target", "app"],
+                           cwd=root, env=env, status=1)
+        output = output.replace(b"\\", b"/").replace(b"\r\n", b"\n")
+        require(test_reports(output) == [
+            b"FAIL app::main::explicit error", b"FAIL app::main::precise propagation",
+            b"PASS app::main::still runs", b"PASS demo::root::root",
+        ], "Propagated errors skipped a later test")
+        require(b"src/app/main.zeo:4:6\n  | test " in output and b"Zeo test error code: 29" in output,
+                "An explicit error return lost the declaration fallback")
+        require(b"src/app/main.zeo:7:5\n  |     try failure();\n  |     ^\n" in output
+                and b"  stdout:\n    cleanup ran\n" in output and b"Zeo test error code: 7" in output,
+                "Propagation lost its expression location or skipped deferred cleanup")
+
 
 def check_test_contexts(out, checkout, driver, seed, env):
     root = checkout / "test-check-contexts"

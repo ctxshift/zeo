@@ -26,6 +26,7 @@ resource struct CWriter {
     loop_label: Option<usize>,
     fast_float: bool,
     strict_float: bool,
+    test_sites: bool,
 }
 
 impl CWriter {
@@ -217,6 +218,7 @@ fn emit_checked_c(
         loop_label: Option.None(),
         fast_float: output.fast_float,
         strict_float: floating && !output.fast_float,
+        test_sites: false,
     };
     defer strings.release(move w.text);
     var path = CWriter {
@@ -225,6 +227,7 @@ fn emit_checked_c(
         loop_label: Option.None(),
         fast_float: false,
         strict_float: false,
+        test_sites: false,
     };
     defer strings.release(move path.text);
     try w.put("#ifndef ZEO_PROGRAM_H\n#define ZEO_PROGRAM_H\n");
@@ -280,7 +283,7 @@ fn emit_checked_c(
         // The parent reads the plan before launching any test process.
         var plan = CWriter {
             text: try strings.heap(heap, 0).map_err(storage),
-            next: 0, loop_label: Option.None(), fast_float: false, strict_float: false,
+            next: 0, loop_label: Option.None(), fast_float: false, strict_float: false, test_sites: false,
         };
         defer strings.release(move plan.text);
         try c_test_plan(&mut plan, input, tree, heap);
@@ -313,6 +316,8 @@ fn emit_checked_c(
         };
         if body != NO_NODE {
             w.next = 0;
+            const named_test = node_kind(input.text(), tree, item.declaration) == parser.Kind.Test;
+            w.test_sites = output.tests && named_test;
             try c_signature(&mut w, input, tree, state, item);
             try w.put(" {\n");
             match item.body {
@@ -321,7 +326,7 @@ fn emit_checked_c(
                 },
             }
             _ = try c_statement(&mut w, input, tree, state, body, Option.None());
-            if node_kind(input.text(), tree, item.declaration) == parser.Kind.Test {
+            if named_test {
                 try w.put("return (");
                 try c_type(&mut w, input, tree, state, item.result);
                 try w.put("){0};\n");

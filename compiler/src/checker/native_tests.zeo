@@ -227,7 +227,7 @@ fn c_test_entry(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &
         try w.put("();\n");
         if named {
             try w.put("if (result.tag == 0) return 0;\n");
-            try w.put("fprintf(stderr, \"Zeo test error code: %d\\n\", (int)result.payload.v1.f0);\nreturn 1;\n");
+            try w.put("fprintf(stderr, \"Zeo test error code: %d\\n\", (int)result.payload.v1.f0);\nreturn 101;\n");
         }
         try w.put("}\n");
     }
@@ -250,11 +250,18 @@ fn c_test_plan(
         const span = try native_test_span(input, tree, test);
         const location = source.location(span);
         const data = span.input().text();
-        try w.ids("@:@:@:", if node_kind(input.text(), tree, test.node) == parser.Kind.Test { 1 } else { 0 },
-            location.start.line, location.start.column, 0);
+        const named = node_kind(input.text(), tree, test.node) == parser.Kind.Test;
+        try w.ids("@:@:@:", if named { 1 } else { 0 }, location.start.line, location.start.column, 0);
         try test_plan_field(w, try strings.view(&label).map_err(package_text_storage));
         try test_plan_field(w, location.id.path());
-        try test_plan_field(w, native_test_excerpt(data, location.byte_start));
+        const end = if named {
+            const declaration = try located_span(input, tree, tree.node(test.node).span, SourceLocation.Physical)
+                .map_err(test_span_error);
+            source.location(declaration).byte_end
+        } else {
+            location.byte_end
+        };
+        try test_plan_field(w, native_test_source_lines(data, location.byte_start, end));
     }
     return Result.Ok();
 }
@@ -264,25 +271,15 @@ fn test_plan_field(w: &mut CWriter, value: Text) -> Result<void, Problem> {
     return w.put(value);
 }
 
-fn native_test_excerpt(text: Text, at: usize) -> Text {
+fn native_test_source_lines(text: Text, start: usize, end: usize) -> Text {
     const data = core.text.bytes(text);
-    var first = at;
+    var first = start;
     while first != 0 && data[first - 1] != b'\n' {
         first -= 1;
     }
-    var last = first;
-    var columns: usize = 0;
+    var last = end;
     while last < length(text) && data[last] != b'\n' {
-        if data[last] & 0xc0 != 0x80 {
-            if columns == 240 {
-                break;
-            }
-            columns += 1;
-        }
         last += 1;
-    }
-    if last > first && data[last - 1] == b'\r' {
-        last -= 1;
     }
     return fragment(text, first, last);
 }
