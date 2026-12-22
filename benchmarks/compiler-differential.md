@@ -55,15 +55,18 @@ seed from the reconstruction above and the hydrated package cache used by the
 differential. Run from the repository root on the native build host with Python 3.12 or later.
 
 ```sh
-mise run toolchain -- python benchmarks/self_build_cost.py --driver CANDIDATE --revision COMMIT --seed SEED --package-cache PACKAGES --out target/self-build-cost --notes "Describe background load, disk and power conditions"
+mise run toolchain -- python benchmarks/self_build_cost.py --driver CANDIDATE --revision COMMIT --seed SEED --seed-source-revision b5e698e39a356f5495461ce2b74c758d22140e81 --package-cache PACKAGES --out target/self-build-cost --notes "Describe background load, disk and power conditions"
 ```
 
-The runner archives the compiler source and lock, copies the package inputs,
-and invokes separate compiler processes with the iteration profile, strict
+The runner reads the compiler source and lock directly from the specified Git
+blobs, validates the full source inventory, archives those bytes and copies the
+package inputs. It invokes separate compiler processes with the iteration profile, strict
 floating point and runtime checks on. The clean build starts with an empty
 Zeo cache. The warm build reuses that cache and publishes a fresh image at the
 same path. The runner verifies both images and the input inventory. On Windows
 it also verifies that every clean native compile becomes a warm object hit.
+Use `--require-identical-images` when the native linker settings control
+binary reproducibility. The strict differential above qualifies parity.
 
 Wall time covers the compiler process through image publication. Peak working
 set measures the compiler process. It excludes child C compiler and linker
@@ -77,9 +80,11 @@ and one warm invocation for the recorded host and revision.
 ### Exploratory Windows x64 results
 
 The compiler at `d757e556f1c0a45f5b553e1e4a6532ecbbc7b59b` rebuilt from its
-own archived sources with MSVC 19.52.37029. The host had an Intel Core
+archived sources with MSVC 19.52.37029. The host had an Intel Core
 i7-11700K, NTFS and the Balanced power plan. A WSL smoke build overlapped
-the start of the measurement, so the times are exploratory.
+the start of the measurement. The archive also applied CRLF checkout
+conversion to 127 of 248 source files. Use the blob-based runner above for
+canonical inputs on the eventual parity candidate.
 
 | Build | Wall time | Compiler peak working set | Executable bytes | Native compiles | Object hits |
 | --- | ---: | ---: | ---: | ---: | ---: |

@@ -22,8 +22,7 @@ BOOTSTRAP = ("docs/bootstrap-snapshot-v1.json", "scripts/bootstrap-release/verif
              "scripts/bootstrap-release/toolchain.cmake")
 
 
-def copy_revision_sources(revision, root):
-    scopes = (SUPPORT, *BOOTSTRAP, *SOURCE)
+def copy_revision_sources(revision, root, *, scopes=(SUPPORT, *BOOTSTRAP, *SOURCE)):
     records = subprocess.check_output(
         [*GIT, "ls-tree", "-r", "-z", "--full-tree", revision, "--", *scopes], cwd=ROOT
     )
