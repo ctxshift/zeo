@@ -23,6 +23,13 @@ pub fn source_identity(path: Text) -> Result<FileIdentity, Error> {
     return Result.Ok(FileIdentity(words[0], words[1]));
 }
 
+pub fn path_matches_identity(path: Text, identity: FileIdentity) -> bool {
+    return match source_identity(path) {
+        Result.Ok(candidate) => candidate == identity,
+        Result.Err(_) => false,
+    };
+}
+
 extern C fn zdev_canonical_directory(
     path: RawPointer,
     length: usize,

@@ -102,6 +102,27 @@ impl Program {
         };
     }
 
+    pub fn has_manifest_input(self: &Self, identity: FileIdentity, heap: &HeapAllocator) -> Result<bool, Error> {
+        var path = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move path);
+        for index in 0..vectors.len::<Package>(&(*self).graph.entries) {
+            const package = *vectors.get::<Package>(&(*self).graph.entries, index);
+            const directory = get(&(*self).pool, package.directory);
+            const manifest = try build_text::<comptime 2>(&mut path, [directory, "/package.toml"]);
+            if path_matches_identity(manifest, identity) {
+                return Result.Ok(true);
+            }
+            if index == 0 {
+                // Only the root package's lock is read when resolving the graph.
+                const lock = try build_text::<comptime 2>(&mut path, [directory, "/package.lock"]);
+                if path_matches_identity(lock, identity) {
+                    return Result.Ok(true);
+                }
+            }
+        }
+        return Result.Ok(false);
+    }
+
     pub fn closed_entry(self: &Self) -> Option<usize> {
         if (*self).mode == Mode.Check || (*self).mode == Mode.CheckProduction {
             const primary = *vectors.get::<Target>(&(*self).selected, 0);

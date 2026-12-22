@@ -17,6 +17,7 @@ enum NativeError {
     Toolchain, Preprocess, ChangedInputs, TestTarget, OutputIsInput,
     CacheConflict, CacheOverlapsOutput, TestCacheDirectory, RuntimeInputs,
     EmptyInput, DuplicateOutput, EmitNoCache, EmitRuntimeRoot,
+    OutputIsZeoSource, OutputIsNativeSource, OutputIsLinkInput,
     Argument(ArgumentError),
     Source(source.LoadError),
     Resolution(resolver.Error),
@@ -39,6 +40,9 @@ impl NativeError {
             NativeError.TestTarget => "select a hosted native test target with --target",
             NativeError.Input => "expected a .zeo file or package.toml",
             NativeError.OutputIsInput => "output must differ from the source file or manifest",
+            NativeError.OutputIsZeoSource => "output must differ from the source file",
+            NativeError.OutputIsNativeSource => "output must differ from native source files",
+            NativeError.OutputIsLinkInput => "output must differ from every link input",
             NativeError.CacheConflict => "--no-cache cannot be combined with --cache-dir",
             NativeError.CacheOverlapsOutput => "the cache directory and output path must not overlap",
             NativeError.EmptyInput => "cannot make an empty path absolute",
@@ -175,10 +179,13 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
         }
         const next = Option.Some(index + 1);
         if equals(flag, "-o") {
-            match output {
-                Option.Some(_) => return Result.Err(NativeError.DuplicateOutput),
-                Option.None => output = next,
+            if mode == BuildMode.EmitC {
+                match output {
+                    Option.Some(_) => return Result.Err(NativeError.DuplicateOutput),
+                    Option.None => {},
+                }
             }
+            output = next;
         } else if equals(flag, "--target") {
             target = next;
         } else if equals(flag, "--package-cache") {
@@ -340,7 +347,7 @@ fn native_output(
     if equals(native_basename(output), "") {
         return Result.Err(NativeError.Path);
     }
-    try native_distinct_output(request.path, output);
+    try native_distinct_output(heap, request.path, output, program, inputs);
     const parent = native_part(output, 0, native_length(output) - native_length(native_basename(output)));
     var cache_path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move cache_path);
@@ -410,13 +417,56 @@ fn native_output(
     return Result.Ok(Exit.Child(status));
 }
 
-fn native_distinct_output(input: Text, output: Text) -> Result<void, NativeError> {
-    match resolver.source_identity(output) {
-        Result.Ok(existing) => match resolver.source_identity(input) {
-            Result.Ok(source) if source == existing => return Result.Err(NativeError.OutputIsInput),
+fn native_distinct_output(
+    heap: &HeapAllocator, input: Text, output: Text, program: Option<&resolver.Program>,
+    inputs: Option<&resolver.NativeInputs>,
+) -> Result<void, NativeError> {
+    const existing = match resolver.source_identity(output) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Ok(),
+    };
+    if resolver.path_matches_identity(input, existing) {
+        return Result.Err(NativeError.OutputIsInput);
+    }
+    match program {
+        Option.Some(project) => try native_distinct_program(heap, project, existing),
+        Option.None => {},
+    }
+    match inputs {
+        Option.Some(assets) => try native_distinct_assets(assets, existing),
+        Option.None => {},
+    }
+    return Result.Ok();
+}
+
+fn native_distinct_program(
+    heap: &HeapAllocator, project: &resolver.Program, output: resolver.FileIdentity,
+) -> Result<void, NativeError> {
+    const manifest_input = try project.has_manifest_input(output, heap).map_err(resolver_message);
+    if manifest_input {
+        return Result.Err(NativeError.OutputIsInput);
+    }
+    for index in 0..project.source_count() {
+        match project.source_file(index).physical_path {
+            Option.Some(path) if resolver.path_matches_identity(path, output) => {
+                return Result.Err(NativeError.OutputIsZeoSource);
+            },
             _ => {},
-        },
-        Result.Err(_) => {},
+        }
+    }
+    return Result.Ok();
+}
+
+fn native_distinct_assets(assets: &resolver.NativeInputs, output: resolver.FileIdentity) -> Result<void, NativeError> {
+    for index in 0..assets.count() {
+        const kind = assets.kind(index);
+        if kind != resolver.NativeKind.Include && resolver.path_matches_identity(assets.path(index), output) {
+            return Result.Err(if kind == resolver.NativeKind.Source {
+                NativeError.OutputIsNativeSource
+            } else {
+                NativeError.OutputIsLinkInput
+            });
+        }
     }
     return Result.Ok();
 }

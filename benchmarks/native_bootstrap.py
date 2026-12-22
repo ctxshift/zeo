@@ -195,8 +195,53 @@ def installed_fixture(out, checkout, driver, env):
     (consumer / "test.zeo").write_text('test "installed smoke" {}\n', encoding="utf-8")
     invoke(out, "installed-test", [installed_compiler, "test", "test.zeo"], cwd=consumer, env=env)
     require((consumer / "build/tests/test-test.exe").is_file(), "Default test image left build/tests")
+
+    first_output = consumer / "first-output.exe"
+    first_output.write_bytes(b"prior output")
+    final_output = consumer / "final-output.exe"
+    invoke(out, "installed-build-repeated-output", [installed_compiler, "build", "-o", first_output, "app.zeo",
+                                                   "-o", final_output], cwd=consumer, env=env)
+    require(first_output.read_bytes() == b"prior output", "Build changed the superseded output")
+    invoke(out, "installed-build-final-image", [final_output], cwd=consumer, env=env, status=43)
+    resolved_input_fixture(out, installed_compiler, package, env)
     return installed_compiler
 
+
+def resolved_input_fixture(out, driver, package, env):
+    module = package / "src/app"
+    main = module / "main.zeo"
+    sibling = module / "sibling.zeo"
+    sibling.write_text("fn sibling_answer() -> i32 { return 42; }\n", encoding="utf-8")
+    alias = package / "sibling-alias.zeo"
+    os.link(sibling, alias)
+    for command in ("build", "run", "test", "emit-c"):
+        for name, source in (("main", main), ("sibling", sibling), ("alias", alias)):
+            original = source.read_bytes()
+            arguments = [("package.toml", "-o", source)]
+            if command != "emit-c":
+                arguments.append(("-o", source, "package.toml"))
+            for order, flags in enumerate(arguments):
+                _, stderr = invoke(out, f"resolved-{command}-{name}-{order}", [driver, command, *flags],
+                                   cwd=package, env=env, status=1)
+                require(b"output must differ from the source file" in stderr and source.read_bytes() == original,
+                        f"{command} failed to protect a resolved Zeo source")
+
+    configuration = package / "package.toml"
+    manifest = configuration.read_text(encoding="utf-8")
+    configuration.write_text(manifest.replace("manifest-version = 1\n",
+                                              'manifest-version = 1\ncommon-sources = ["helper.c"]\n') +
+                             '\n[c]\nlink-inputs = ["helper.lib"]\n', encoding="utf-8")
+    (package / "helper.c").write_bytes(b"int helper(void) { return 7; }\n")
+    (package / "helper.lib").write_bytes(b"prior link input")
+    for label, name, message in (
+        ("native-source", "helper.c", b"native source files"),
+        ("link-input", "helper.lib", b"every link input"),
+    ):
+        target = package / name
+        original = target.read_bytes()
+        _, stderr = invoke(out, f"resolved-{label}", [driver, "build", "package.toml", "-o", target],
+                           cwd=package, env=env, status=1)
+        require(message in stderr and target.read_bytes() == original, f"Build failed to protect its {label}")
 
 
 def write_emission_manifest(path):
@@ -329,6 +374,12 @@ def fixture(out, checkout, driver, seed, env, ordinary_path, cc):
     installed = installed_fixture(out, checkout, driver, env)
     emission_fixture(out, checkout, driver, env, cc)
     intrinsic_fixture(out, installed, seed, env)
+    for label, location in (("lock", "package.lock"), ("dependency-manifest", "offset/package.toml")):
+        path = checkout / FIXTURE / location
+        original = path.read_bytes()
+        _, stderr = cli(f"fixture-protect-{label}", "build", package, "--locked", "-o", path, status=1)
+        require(b"output must differ from the source file or manifest" in stderr and path.read_bytes() == original,
+                "Build changed a resolved package manifest or lock")
     seed_run("fixture-controlled-seed", 42)
     action = [package, "--locked", "--runtime-root", checkout, "-o", image, "--explain"]
     cli("fixture-check", "check", package, "--locked")
