@@ -790,8 +790,10 @@ sources, include directories and library inputs. The corresponding manifest
 fields are `common-sources`, `native-sources`, `c.sources`, `c.include-dirs`,
 `c.link-inputs`, and `native-assets.windows-x64.link-inputs`. The Windows and
 Windows x64 C tables also participate. `--runtime-root` points to the matching
-checkout containing `compiler/src/native` and `src/codegen/runtime`. The
-current directory is the default.
+checkout containing `compiler/src/native` and `src/codegen/runtime`. Without
+an override, the driver uses the installation's `share/zeo/source` or the
+current checkout for a development binary. Default test images are placed
+under `build/tests`.
 
 The driver takes the first absolute MSVC bin directory on `PATH` containing
 both `cl.exe` and `link.exe`. Use `mise run toolchain` to initialize the
@@ -804,8 +806,9 @@ to stderr so stdout carries only the program's output during `run`.
 
 Each native build uses a private staging directory beside its output.
 The compiler preprocesses each C unit and compiles that snapshot to an object.
-The object cache beside the output includes the preprocessed bytes, compiler
-component digests and relevant flags in its key. Each record stores the key
+The object cache defaults to `.zeo-cache` beside the output. Use
+`--cache-dir DIR` to select a separate root. The cache key includes the
+preprocessed bytes, compiler component digests and relevant flags. Each record stores the key
 and the object's digest. The driver copies and verifies the record against
 the requested key and object bytes before using it. On a miss it compiles and
 atomically publishes a replacement cache record. The driver always relinks with

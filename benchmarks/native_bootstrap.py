@@ -88,6 +88,37 @@ def build(out, label, checkout, driver, env, image_name="zeo-dev.exe"):
     return image
 
 
+def installed_fixture(out, checkout, driver, env):
+    installed = out / "installed"
+    bin_directory = installed / "bin"
+    bin_directory.mkdir(parents=True)
+    installed_compiler = bin_directory / driver.name
+    shutil.copyfile(driver, installed_compiler)
+    runtime = installed / "share/zeo/source"
+    for relative in ("compiler/src/native", "src/codegen/runtime"):
+        shutil.copytree(checkout / relative, runtime / relative)
+
+    consumer = out / "installed-consumer"
+    consumer.mkdir()
+    (consumer / "app.zeo").write_text("fn main() -> i32 { return 42; }\n", encoding="utf-8")
+    installed_image = consumer / "output/app.exe"
+    isolated_cache = consumer / "cache"
+    build_args = ["build", "app.zeo", "-o", installed_image, "--cache-dir", isolated_cache.relative_to(consumer), "--explain"]
+    for label in ("cold", "warm"):
+        _, stderr = invoke(out, f"installed-build-{label}", [installed_compiler, *build_args], cwd=consumer, env=env)
+        event = b"native compile " if label == "cold" else b"native cache hit "
+        unexpected = b"native cache hit " if label == "cold" else b"native compile "
+        require(event in stderr and unexpected not in stderr, f"Unexpected installed {label} cache behavior")
+        invoke(out, f"installed-image-{label}", [installed_image], cwd=consumer, env=env, status=42)
+    require((isolated_cache / "zeo-native-v2").is_dir(), "Explicit cache did not receive the records")
+    require(not (installed_image.parent / ".zeo-cache").exists(), "Build also wrote to the default cache")
+
+    (consumer / "test.zeo").write_text('test "installed smoke" {}\n', encoding="utf-8")
+    invoke(out, "installed-test", [installed_compiler, "test", "test.zeo"], cwd=consumer, env=env)
+    require((consumer / "build/tests/test-test.exe").is_file(), "Default test image left build/tests")
+
+
+
 def fixture(out, checkout, driver, seed, env, ordinary_path, cc):
     package = FIXTURE / "package.toml"
     image = checkout / "bin/witness.exe"
@@ -107,6 +138,7 @@ def fixture(out, checkout, driver, seed, env, ordinary_path, cc):
         stdout, _ = invoke(out, label, [seed_image], cwd=checkout, env=env)
         require(stdout.splitlines() == [str(value).encode()], "Pinned seed and native fixture disagreed")
 
+    installed_fixture(out, checkout, driver, env)
     seed_run("fixture-controlled-seed", 42)
     action = [package, "--locked", "--runtime-root", checkout, "-o", image, "--explain"]
     cli("fixture-check", "check", package, "--locked")

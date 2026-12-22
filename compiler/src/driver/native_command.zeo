@@ -62,6 +62,7 @@ struct BuildRequest<'a> {
     output: Text<'a>,
     target: Text<'a>,
     packages: Text<'a>,
+    cache_directory: Text<'a>,
     runtime: Text<'a>,
     lock: resolver.LockPolicy,
     profile: BuildProfile,
@@ -96,6 +97,8 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
     defer core.mem.release(move target_data);
     var cache_data = try native_buffer(heap);
     defer core.mem.release(move cache_data);
+    var object_cache_data = try native_buffer(heap);
+    defer core.mem.release(move object_cache_data);
     var runtime_data = try native_buffer(heap);
     defer core.mem.release(move runtime_data);
     var filter_data = try native_buffer(heap);
@@ -113,6 +116,7 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
     var output: Option<usize> = Option.None();
     var target: Option<usize> = Option.None();
     var packages: Option<usize> = Option.None();
+    var object_cache: Option<usize> = Option.None();
     var runtime: Option<usize> = Option.None();
     var filter: Option<usize> = Option.None();
     var list_tests = false;
@@ -158,6 +162,8 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
             target = next;
         } else if equals(flag, "--package-cache") {
             packages = next;
+        } else if equals(flag, "--cache-dir") {
+            object_cache = next;
         } else if equals(flag, "--runtime-root") {
             runtime = next;
         } else if mode == BuildMode.Test && equals(flag, "--filter") {
@@ -200,6 +206,7 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
         output: try optional_argument(arguments, output, &mut output_data).map_err(native_argument_error),
         target: try optional_argument(arguments, target, &mut target_data).map_err(native_argument_error),
         packages: try optional_argument(arguments, packages, &mut cache_data).map_err(native_argument_error),
+        cache_directory: try optional_argument(arguments, object_cache, &mut object_cache_data).map_err(native_argument_error),
         runtime: try optional_argument(arguments, runtime, &mut runtime_data).map_err(native_argument_error),
         test_filter: try optional_argument(arguments, filter, &mut filter_data).map_err(native_argument_error),
         lock, profile, checks, fast_float, cache, explain, list_tests, run_arg: arguments.original(run_arg), argc: arguments.original(argc), mode,
@@ -268,7 +275,8 @@ fn native_output(
                 ""
             }
         };
-        try native_join:: <comptime 4>(&mut path, [cwd, "/build/", name, suffix])
+        const directory = if request.mode == BuildMode.Test { "/build/tests/" } else { "/build/" };
+        try native_join::<comptime 4>(&mut path, [cwd, directory, name, suffix])
     } else {
         try native_absolute(&mut path, cwd, request.output)
     };
@@ -284,11 +292,7 @@ fn native_output(
     }
     var runtime_data = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move runtime_data);
-    const runtime = if native_length(request.runtime) == 0 {
-        cwd
-    } else {
-        try native_absolute(&mut runtime_data, cwd, request.runtime)
-    };
+    const runtime = try native_runtime_root(heap, request.runtime, cwd, &mut runtime_data);
     const image_name = comptime if core.comptime.is_windows() {
         "/image.exe"
     } else {
@@ -298,7 +302,7 @@ fn native_output(
     defer strings.release(move image_data);
     const image = try native_join:: <comptime 2>(&mut image_data, [stage, image_name]);
     comptime if core.comptime.is_windows() {
-        try native_link(heap, request, stage, runtime, inputs, output, parent);
+        try native_link(heap, request, stage, runtime, inputs, output, parent, cwd);
     } else {
         try native_link_posix(heap, request, stage, runtime, inputs);
         try posix_publish(heap, image, stage, output, request.mode);
@@ -316,6 +320,24 @@ fn native_output(
     }
     const status = try native_wait(&child);
     return Result.Ok(Exit.Child(status));
+}
+
+fn native_runtime_root<'a>(
+    heap: &HeapAllocator, override: Text, cwd: Text, path: &'a mut strings.StringBuilder,
+) -> Result<Text<'a>, NativeError> {
+    if native_length(override) != 0 {
+        return native_absolute(path, cwd, override);
+    }
+    var executable_data = try native_buffer(heap);
+    defer core.mem.release(move executable_data);
+    const executable = try process.current_exe(&mut executable_data).map_err(native_process_error);
+    const bin = native_part(executable, 0, native_length(executable) - native_length(native_basename(executable)));
+    const installed = "../share/zeo/source";
+    const header = try native_join::<comptime 3>(path, [bin, installed, "/compiler/src/native/bootstrap_runtime.h"]);
+    if native_exists(header) {
+        return native_join::<comptime 2>(path, [bin, installed]);
+    }
+    return native_join::<comptime 1>(path, [cwd]);
 }
 
 fn native_emit(
