@@ -1,0 +1,17 @@
+function(check_windows_hosted_path path)
+  foreach(directory IN LISTS path)
+    if(directory STREQUAL "" OR NOT IS_ABSOLUTE "${directory}")
+      message(FATAL_ERROR "Hosted Windows PATH requires absolute native tool directories")
+    endif()
+    file(GLOB entries LIST_DIRECTORIES FALSE
+      "${directory}/py*" "${directory}/lua*" "${directory}/rust*"
+      "${directory}/cargo*" "${directory}/zeo*")
+    foreach(entry IN LISTS entries)
+      get_filename_component(name "${entry}" NAME)
+      string(TOLOWER "${name}" name)
+      if(name MATCHES "^(py|python[0-9.]*w?|pypy[0-9.]*|lua[0-9.]*|luac|luajit|cargo|rustc|rustup|zeo|zeo-dev|zeo-lsp)([.](exe|com|cmd|bat|ps1))?$")
+        message(FATAL_ERROR "Unexpected tool on hosted Windows PATH: ${entry}")
+      endif()
+    endforeach()
+  endforeach()
+endfunction()

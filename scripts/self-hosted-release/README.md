@@ -133,6 +133,8 @@ Dispatch **Native compiler tests** on the candidate revision with
 preparation job packages both Windows archives and passes their digests to
 the `windows-2025` and `windows-11-arm` jobs. Each job verifies its
 source digest and the pinned Lean archive before starting the replay.
+The worker rejects Python, Lua, Rust, and existing Zeo tools found on
+the pruned native tool PATH before building.
 
 The controller keeps the Actions agent connected. It starts the replay as
 a temporary standard user in a Windows job object and installs four
@@ -147,7 +149,8 @@ controller must retain connectivity throughout those checks. Missing
 evidence, timeouts, and other socket failures fail qualification.
 
 The hosted evidence artifact contains `host-evidence/result.txt`,
-`host-evidence/network-controls.jsonl`, and the worker's audit evidence
+`host-evidence/network-controls.jsonl` in UTF-8 without a byte-order mark,
+and the worker's audit evidence
 under `work/replay/evidence/`. The controller writes the qualified receipt
 after validating the worker receipt, the process exit, and the network
 controls. It includes digests of the control log and worker receipt. The

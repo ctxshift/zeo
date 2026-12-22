@@ -60,6 +60,15 @@ __declspec(dllexport) DWORD CloseNetworkPolicy(HANDLE engine) {
     return FwpmEngineClose0(engine);
 }
 
+static DWORD stop_suspended_worker(HANDLE process) {
+    BOOL terminated = TerminateProcess(process, ERROR_PROCESS_ABORTED);
+    DWORD error = terminated ? ERROR_SUCCESS : GetLastError();
+    DWORD wait = WaitForSingleObject(process, 5000);
+    if (wait == WAIT_OBJECT_0) return ERROR_SUCCESS;
+    if (wait == WAIT_FAILED) return GetLastError();
+    return error == ERROR_SUCCESS ? ERROR_TIMEOUT : error;
+}
+
 static DWORD stop_job(HANDLE job) {
     if (!TerminateJobObject(job, ERROR_PROCESS_ABORTED)) return GetLastError();
     ULONGLONG deadline = GetTickCount64() + 5000;
@@ -77,7 +86,9 @@ static DWORD stop_job(HANDLE job) {
 
 __declspec(dllexport) DWORD RunWorker(const wchar_t *user, const wchar_t *password,
                                       const wchar_t *shell, wchar_t *command,
-                                      const wchar_t *directory, DWORD timeout, DWORD *exit_code) {
+                                      const wchar_t *directory, DWORD timeout, DWORD *exit_code,
+                                      DWORD *cleanup_error) {
+    *cleanup_error = ERROR_SUCCESS;
     HANDLE job = CreateJobObjectW(NULL, NULL);
     if (job == NULL) return GetLastError();
 
@@ -87,28 +98,34 @@ __declspec(dllexport) DWORD RunWorker(const wchar_t *user, const wchar_t *passwo
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process = {0};
     DWORD status = ERROR_SUCCESS;
+    BOOL assigned = FALSE;
     if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
         status = GetLastError();
     } else if (!CreateProcessWithLogonW(user, L".", password, 0, shell, command,
                                        CREATE_NO_WINDOW | CREATE_SUSPENDED, NULL,
                                        directory, &startup, &process)) {
         status = GetLastError();
-    } else if (!AssignProcessToJobObject(job, process.hProcess)) {
-        status = GetLastError();
-        TerminateProcess(process.hProcess, status);
-    } else if (ResumeThread(process.hThread) == (DWORD)-1) {
-        status = GetLastError();
     } else {
-        DWORD wait = WaitForSingleObject(process.hProcess, timeout);
-        if (wait == WAIT_TIMEOUT) {
-            status = ERROR_TIMEOUT;
-        } else if (wait != WAIT_OBJECT_0 || !GetExitCodeProcess(process.hProcess, exit_code)) {
+        assigned = AssignProcessToJobObject(job, process.hProcess);
+        if (!assigned || ResumeThread(process.hThread) == (DWORD)-1) {
             status = GetLastError();
+        } else {
+            DWORD wait = WaitForSingleObject(process.hProcess, timeout);
+            if (wait == WAIT_TIMEOUT) {
+                status = ERROR_TIMEOUT;
+            } else if (wait != WAIT_OBJECT_0 || !GetExitCodeProcess(process.hProcess, exit_code)) {
+                status = GetLastError();
+            }
         }
     }
-    // Keep the policy active while terminating in-job leftovers, including the MSVC PDB server.
-    DWORD cleanup = stop_job(job);
-    if (status == ERROR_SUCCESS) status = cleanup;
+    // The controller keeps the WFP session open during shutdown and its bounded retry.
+    if (assigned) {
+        *cleanup_error = stop_job(job);
+        if (*cleanup_error != ERROR_SUCCESS) stop_job(job);
+    } else if (process.hProcess) {
+        *cleanup_error = stop_suspended_worker(process.hProcess);
+        if (*cleanup_error != ERROR_SUCCESS) stop_suspended_worker(process.hProcess);
+    }
     if (process.hThread) CloseHandle(process.hThread);
     if (process.hProcess) CloseHandle(process.hProcess);
     CloseHandle(job);

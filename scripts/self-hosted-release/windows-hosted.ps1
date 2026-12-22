@@ -42,7 +42,14 @@ function Find-Tool([string]$name) {
 $cmake = Find-Tool cmake.exe
 $cc = Find-Tool cl.exe
 $system = Join-Path $env:SystemRoot System32
-$ninja = Find-Tool ninja.exe
+$vsNinja = if ($env:VSINSTALLDIR) {
+    Join-Path $env:VSINSTALLDIR 'Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe'
+}
+$ninja = if ($vsNinja -and (Test-Path -LiteralPath $vsNinja -PathType Leaf)) {
+    $vsNinja
+} else {
+    Find-Tool ninja.exe
+}
 $toolDirectories = @($cmake, $cc, $ninja, (Find-Tool rc.exe), (Find-Tool mt.exe)) |
     ForEach-Object { Split-Path $_ } | Select-Object -Unique
 $toolchain = @{ PATH = (@($toolDirectories) + $system) -join ';' }
@@ -80,7 +87,7 @@ public static class ZeoHostedWindows {
     public static extern uint CloseNetworkPolicy(IntPtr engine);
     [DllImport(@"$dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
     public static extern uint RunWorker(string account, IntPtr password, string shell,
-        StringBuilder command, string directory, uint timeout, out uint exitCode);
+        StringBuilder command, string directory, uint timeout, out uint exitCode, out uint cleanupError);
 }
 "@
 
@@ -88,8 +95,7 @@ $shell = "$system/WindowsPowerShell/v1.0/powershell.exe"
 $networkLog = "$evidence/network-controls.jsonl"
 function Confirm-Agent([string]$phase) {
     $observed = @(Test-ReplayTcp $endpoints)
-    @{ phase = $phase; identity = 'agent'; endpoints = $observed } |
-        ConvertTo-Json -Depth 4 -Compress | Add-Content -Encoding UTF8 -LiteralPath $networkLog
+    Add-ReplayNetworkRecord $networkLog $phase agent $observed
     Confirm-ReplayTcp $observed $endpoints connected
 }
 function Invoke-Worker([string]$phase, [uint32]$timeout, [string]$expectedConnectivity) {
@@ -97,19 +103,19 @@ function Invoke-Worker([string]$phase, [uint32]$timeout, [string]$expectedConnec
     $secret = [Runtime.InteropServices.Marshal]::SecureStringToCoTaskMemUnicode($password)
     try {
         [uint32]$exitCode = 0
-        $status = [ZeoHostedWindows]::RunWorker($account.Name, $secret, $shell, $line, $Root, $timeout, [ref]$exitCode)
+        [uint32]$cleanupError = 0
+        $status = [ZeoHostedWindows]::RunWorker($account.Name, $secret, $shell, $line, $Root, $timeout,
+            [ref]$exitCode, [ref]$cleanupError)
     } finally {
         [Runtime.InteropServices.Marshal]::ZeroFreeCoTaskMemUnicode($secret)
     }
-    if ($status -ne 0 -or $exitCode -ne 0) {
-        throw "Hosted worker $phase failed (Windows status $status, exit $exitCode)"
+    if ($status -ne 0 -or $exitCode -ne 0 -or $cleanupError -ne 0) {
+        throw "Hosted worker $phase failed (Windows status $status, exit $exitCode, cleanup $cleanupError)"
     }
     if ($expectedConnectivity) {
-        $report = Get-Content -Raw -LiteralPath "$work/$phase.json" | ConvertFrom-Json
-        if ($report.sid -cne $account.SID.Value) { throw "Unexpected connectivity probe identity for $phase" }
-        @{ phase = $phase; identity = 'worker-child'; endpoints = $report.endpoints } |
-            ConvertTo-Json -Depth 4 -Compress | Add-Content -Encoding UTF8 -LiteralPath $networkLog
-        Confirm-ReplayTcp $report.endpoints $endpoints $expectedConnectivity
+        $json = Get-Content -Raw -LiteralPath "$work/$phase.json"
+        $report = Confirm-ReplayWorkerReport $json $account.SID.Value $endpoints $expectedConnectivity
+        Add-ReplayNetworkRecord $networkLog $phase worker-child $report.endpoints
     }
 }
 
@@ -163,12 +169,9 @@ try {
 
     Confirm-Agent 'before-replay'
     Invoke-Worker 'before-replay' 60000 AccessDenied
-    try {
-        Invoke-Worker 'replay' 6600000
-    } finally {
-        Confirm-Agent 'after-replay'
-        Invoke-Worker 'after-replay' 60000 AccessDenied
-    }
+    Invoke-Worker 'replay' 6600000
+    Confirm-Agent 'after-replay'
+    Invoke-Worker 'after-replay' 60000 AccessDenied
     $status = [ZeoHostedWindows]::CloseNetworkPolicy($engine)
     if ($status -ne 0) { throw "Closing the WFP session failed ($status)" }
     $engine = [IntPtr]::Zero
@@ -190,6 +193,7 @@ $expected = @(
 if (((Get-Content -LiteralPath $workerReceipt) -join "`n") -cne ($expected -join "`n")) {
     throw 'The audited worker receipt is missing or does not match the hosted inputs'
 }
+Confirm-ReplayNetworkLog ([IO.File]::ReadAllBytes($networkLog)) $endpoints
 $networkHash = (Get-FileHash -LiteralPath $networkLog -Algorithm SHA256).Hash.ToLowerInvariant()
 $workerHash = (Get-FileHash -LiteralPath $workerReceipt -Algorithm SHA256).Hash.ToLowerInvariant()
 @(
