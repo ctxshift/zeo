@@ -16,6 +16,7 @@ enum NativeError {
     Storage, Path, Process, File, MissingValue, Profile, Checks, Float, Option, Target, Input, Absolute, Temporary, Index, Link, Environment, Compile,
     Toolchain, Preprocess, ChangedInputs, TestTarget, OutputIsInput,
     CacheConflict, CacheOverlapsOutput, TestCacheDirectory, RuntimeInputs,
+    EmptyInput, DuplicateOutput, EmitNoCache, EmitRuntimeRoot,
     Argument(ArgumentError),
     Source(source.LoadError),
     Resolution(resolver.Error),
@@ -39,7 +40,11 @@ impl NativeError {
             NativeError.Input => "expected a .zeo file or package.toml",
             NativeError.OutputIsInput => "output must differ from the source file or manifest",
             NativeError.CacheConflict => "--no-cache cannot be combined with --cache-dir",
-            NativeError.CacheOverlapsOutput => "the cache directory must not be inside the output path",
+            NativeError.CacheOverlapsOutput => "the cache directory and output path must not overlap",
+            NativeError.EmptyInput => "cannot make an empty path absolute",
+            NativeError.DuplicateOutput => "unknown or incomplete option: -o",
+            NativeError.EmitNoCache => "--no-cache is only supported by build",
+            NativeError.EmitRuntimeRoot => "unknown or incomplete option: --runtime-root",
             NativeError.TestCacheDirectory => "unknown option or extra path: --cache-dir",
             NativeError.RuntimeInputs => "native runtime headers are missing; check the installation or pass --runtime-root",
             NativeError.Absolute => "use a drive-qualified or relative native build path",
@@ -109,8 +114,8 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
     defer core.mem.release(move runtime_data);
     var filter_data = try native_buffer(heap);
     defer core.mem.release(move filter_data);
-    var source_index: Option<usize> = Option.None();
-    var index: usize = 2;
+    var source_index: Option<usize> = if mode == BuildMode.EmitC { Option.Some(2) } else { Option.None() };
+    var index: usize = if mode == BuildMode.EmitC { 3 } else { 2 };
     const argc = arguments.count;
     var output: Option<usize> = Option.None();
     var target: Option<usize> = Option.None();
@@ -139,6 +144,9 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
         }
         if equals(flag, "--no-cache") || equals(flag, "--explain") {
             if equals(flag, "--no-cache") {
+                if mode == BuildMode.EmitC {
+                    return Result.Err(NativeError.EmitNoCache);
+                }
                 cache = false;
             } else {
                 explain = true;
@@ -167,7 +175,10 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
         }
         const next = Option.Some(index + 1);
         if equals(flag, "-o") {
-            output = next;
+            match output {
+                Option.Some(_) => return Result.Err(NativeError.DuplicateOutput),
+                Option.None => output = next,
+            }
         } else if equals(flag, "--target") {
             target = next;
         } else if equals(flag, "--package-cache") {
@@ -175,6 +186,9 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
         } else if equals(flag, "--cache-dir") {
             object_cache = next;
         } else if equals(flag, "--runtime-root") {
+            if mode == BuildMode.EmitC {
+                return Result.Err(NativeError.EmitRuntimeRoot);
+            }
             runtime = next;
         } else if mode == BuildMode.Test && equals(flag, "--filter") {
             filter = next;
@@ -217,9 +231,18 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
             Option.None => {},
         }
     }
-    const source_argument = try optional_argument(arguments, source_index, &mut source_data).map_err(native_argument_error);
+    const path = match source_index {
+        Option.Some(position) => {
+            const source = try arguments.read(position, &mut source_data).map_err(native_argument_error);
+            if equals(source, "") {
+                return Result.Err(NativeError.EmptyInput);
+            }
+            source
+        },
+        Option.None => "package.toml",
+    };
     const request = BuildRequest {
-        path: if equals(source_argument, "") { "package.toml" } else { source_argument },
+        path,
         output: try optional_argument(arguments, output, &mut output_data).map_err(native_argument_error),
         target: try optional_argument(arguments, target, &mut target_data).map_err(native_argument_error),
         packages: try optional_argument(arguments, packages, &mut cache_data).map_err(native_argument_error),
@@ -252,7 +275,8 @@ fn native_build(heap: &HeapAllocator, request: BuildRequest, format: diagnostic.
         defer resolver.release_native_inputs(move inputs);
         return native_output(heap, request, format, name, Option.Some(&program), Option.Some(&inputs));
     }
-    if native_length(request.target) != 0 || native_length(request.packages) != 0 || request.lock == resolver.LockPolicy.Required ||
+    if native_length(request.target) != 0 || (request.mode != BuildMode.EmitC && native_length(request.packages) != 0) ||
+        request.lock == resolver.LockPolicy.Required ||
         !bytes.ends_with(core.text.bytes(request.path), b".zeo") {
         return Result.Err(NativeError.Input);
     }
@@ -281,7 +305,7 @@ fn native_output(
     const cwd = try process.current_directory(&mut cwd_data).map_err(native_process_error);
     var path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move path);
-    const output = if native_length(request.output) == 0 {
+    const chosen_output = if native_length(request.output) == 0 {
         const suffix = comptime if core.comptime.is_windows() {
             if request.mode == BuildMode.Test {
                 "-test.exe"
@@ -308,11 +332,30 @@ fn native_output(
     } else {
         try native_absolute(&mut path, cwd, request.output)
     };
-    const parent = native_part(output, 0, native_length(output) - native_length(native_basename(output)));
-    if request.mode == BuildMode.EmitC {
-        try native_distinct_output(request.path, output);
+    const output = if request.mode == BuildMode.EmitC && manifest_path(request.path) {
+        native_trim_directory(chosen_output)
     } else {
-        try native_validate_cache(heap, request.cache_directory, cwd, output);
+        chosen_output
+    };
+    if equals(native_basename(output), "") {
+        return Result.Err(NativeError.Path);
+    }
+    try native_distinct_output(request.path, output);
+    const parent = native_part(output, 0, native_length(output) - native_length(native_basename(output)));
+    var cache_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move cache_path);
+    const cache = comptime if core.comptime.is_windows() {
+        if request.cache && request.mode != BuildMode.EmitC {
+            const directory = try native_cache_directory(heap, request.cache_directory, cwd, parent, &mut cache_path);
+            try native_validate_cache(directory, output);
+            directory
+        } else {
+            ""
+        }
+    } else {
+        ""
+    };
+    if request.mode != BuildMode.EmitC {
         try file.create_directory_all(parent).map_err(native_file_error);
     }
     var stage_data = try strings.heap(heap, 0).map_err(native_alloc);
@@ -347,7 +390,7 @@ fn native_output(
     defer strings.release(move image_data);
     const image = try native_join:: <comptime 2>(&mut image_data, [stage, image_name]);
     comptime if core.comptime.is_windows() {
-        try native_link(heap, request, stage, runtime, inputs, output, parent, cwd);
+        try native_link(heap, request, stage, runtime, inputs, output, cache);
     } else {
         try native_link_posix(heap, request, stage, runtime, inputs);
         try posix_publish(heap, image, stage, output, request.mode);

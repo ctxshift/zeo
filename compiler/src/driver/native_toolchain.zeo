@@ -74,6 +74,24 @@ fn native_absolute<'a>(scratch: &'a mut strings.StringBuilder, cwd: Text, path: 
     return native_join:: <comptime 3>(scratch, [cwd, "/", path]);
 }
 
+fn native_trim_directory<'a>(path: Text<'a>) -> Text<'a> {
+    const bytes = core.text.bytes(path);
+    var end = native_length(path);
+    while end != 0 {
+        const last = bytes[end - 1];
+        if last != b'/' && !(core.comptime.is_windows() && last == b'\\') {
+            break;
+        }
+        end -= 1;
+    }
+    comptime if core.comptime.is_windows() {
+        if end == 2 && end < native_length(path) && bytes[1] == b':' {
+            return native_part(path, 0, 3);
+        }
+    }
+    return native_part(path, 0, end);
+}
+
 fn native_stage<'a>(scratch: &'a mut strings.StringBuilder, parent: Text, heap: &HeapAllocator) -> Result<Text<'a>, NativeError> {
     var nonce = try core.mem.allocate_heap(heap, 16, 0).map_err(native_alloc);
     defer core.mem.release(move nonce);
@@ -122,28 +140,38 @@ fn native_remove_files(heap: &HeapAllocator, stage: Text) -> Result<void, Native
 
 extern C fn zdev_output_contains_cache(output: RawPointer, output_len: usize, cache: RawPointer, cache_len: usize) -> u32;
 
-fn native_validate_cache(heap: &HeapAllocator, requested: Text, cwd: Text, output: Text) -> Result<void, NativeError> {
+fn native_cache_directory<'a>(
+    heap: &HeapAllocator, requested: Text, cwd: Text, parent: Text, path: &'a mut strings.StringBuilder,
+) -> Result<Text<'a>, NativeError> {
+    var root_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move root_path);
+    const root = if equals(requested, "") {
+        try native_join::<comptime 2>(&mut root_path, [parent, ".zeo-cache"])
+    } else {
+        try native_absolute(&mut root_path, cwd, requested)
+    };
+    return native_join::<comptime 2>(path, [root, "/zeo-native-v2"]);
+}
+
+fn native_validate_cache(cache: Text, output: Text) -> Result<void, NativeError> {
     comptime if core.comptime.is_windows() {
-        if !equals(requested, "") {
-            var path = try strings.heap(heap, 0).map_err(native_alloc);
-            defer strings.release(move path);
-            const cache = try native_absolute(&mut path, cwd, requested);
-            const out_bytes = core.text.bytes(output);
-            const cache_bytes = core.text.bytes(cache);
-            const overlap: u32;
-            // SAFETY: The native check reads the path slices synchronously.
-            unsafe {
-                overlap = zdev_output_contains_cache(
-                    core.mem.raw_slice(out_bytes), core.mem.len(out_bytes),
-                    core.mem.raw_slice(cache_bytes), core.mem.len(cache_bytes),
-                );
-            }
-            if overlap != 0 {
-                return Result.Err(NativeError.CacheOverlapsOutput);
-            }
+        const out_bytes = core.text.bytes(output);
+        const cache_bytes = core.text.bytes(cache);
+        const overlap: bool;
+        // SAFETY: The native checks read the path slices synchronously.
+        unsafe {
+            overlap = zdev_output_contains_cache(
+                core.mem.raw_slice(out_bytes), core.mem.len(out_bytes),
+                core.mem.raw_slice(cache_bytes), core.mem.len(cache_bytes),
+            ) != 0 || zdev_output_contains_cache(
+                core.mem.raw_slice(cache_bytes), core.mem.len(cache_bytes),
+                core.mem.raw_slice(out_bytes), core.mem.len(out_bytes),
+            ) != 0;
         }
+        return if overlap { Result.Err(NativeError.CacheOverlapsOutput) } else { Result.Ok() };
+    } else {
+        return Result.Ok();
     }
-    return Result.Ok();
 }
 
 extern C fn zdev_publish_directory(stage: RawPointer, stage_len: usize, output: RawPointer, output_len: usize) -> u32;
@@ -247,7 +275,7 @@ derive(Eq) enum NativePass { Compile, Verify }
 
 fn native_link(
     heap: &HeapAllocator, request: BuildRequest, stage: Text, runtime: Text,
-    inputs: Option<&resolver.NativeInputs>, output: Text, parent: Text, cwd: Text,
+    inputs: Option<&resolver.NativeInputs>, output: Text, cache: Text,
 ) -> Result<void, NativeError> {
     // A Windows environment value can occupy up to 32,767 UTF-16 units.
     // Reserve enough space for its UTF-8 representation.
@@ -299,17 +327,9 @@ fn native_link(
     try link.arg("/Brepro").map_err(native_process_error);
     try link.arg("/OUT:image.exe").map_err(native_process_error);
 
-    var cache_path = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move cache_path);
     var identity = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move identity);
     if request.cache {
-        const root = if native_length(request.cache_directory) == 0 {
-            try native_join::<comptime 2>(&mut scratch, [parent, ".zeo-cache"])
-        } else {
-            try native_absolute(&mut scratch, cwd, request.cache_directory)
-        };
-        const cache = try native_join::<comptime 2>(&mut cache_path, [root, "/zeo-native-v2"]);
         try file.create_directory_all(cache).map_err(native_file_error);
         try native_cache_identity(heap, bin, request, &mut scratch, &mut identity);
     }
@@ -319,7 +339,7 @@ fn native_link(
         request, stage, runtime, inputs,
         compiler: try native_join::<comptime 2>(&mut compiler_path, [bin, "/cl.exe"]),
         cache: NativeCache {
-            directory: try strings.view(&cache_path).map_err(native_text),
+            directory: cache,
             identity: try strings.view(&identity).map_err(native_text),
             explain: request.explain,
         },

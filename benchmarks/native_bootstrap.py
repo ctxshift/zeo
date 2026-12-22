@@ -127,6 +127,24 @@ def installed_fixture(out, checkout, driver, env):
         invoke(out, f"installed-{label}", [installed_compiler, "build", "app.zeo", "-o", installed_image, *flags],
                cwd=consumer, env=env, status=1)
         require(digest(installed_image) == previous, "Invalid cache options replaced an existing output")
+    cache_root = consumer / "unused-cache/zeo-native-v2"
+    invoke(out, "installed-cache-root-at-image", [installed_compiler, "build", "app.zeo", "-o", cache_root,
+                                                  "--cache-dir", cache_root.parent],
+           cwd=consumer, env=env, status=1)
+    require(not cache_root.parent.exists(), "Build created a cache root at its output path")
+
+    source_bytes = source.read_bytes()
+    for label, flags in {
+        "path-first": ("app.zeo", "-o", "./app.zeo"),
+        "output-first": ("-o", "./app.zeo", "app.zeo"),
+    }.items():
+        invoke(out, f"installed-source-{label}", [installed_compiler, "build", *flags],
+               cwd=consumer, env=env, status=1)
+        require(source.read_bytes() == source_bytes, "Build replaced its source input")
+    invoke(out, "installed-run-source-alias", [installed_compiler, "run", "app.zeo", "-o", "./app.zeo"],
+           cwd=consumer, env=env, status=1)
+    require(source.read_bytes() == source_bytes, "Run replaced its source input")
+
     absent = consumer / "output/new.exe"
     invoke(out, "installed-overlap-absent", [installed_compiler, "build", "app.zeo", "-o", absent,
                                               "--cache-dir", absent / "cache"],
@@ -149,11 +167,27 @@ def installed_fixture(out, checkout, driver, env):
         module = package / "src/app"
         module.mkdir(parents=True)
         (module / "main.zeo").write_text(f'fn main() -> i32 {{ return 0; }}\ntest "{name}" {{}}\n', encoding="utf-8")
-        write_emission_manifest(package / "package.toml")
-        invoke(out, f"installed-test-{name}", [installed_compiler, "test", package / "package.toml"],
-               cwd=consumer, env=env)
+        manifest = package / "package.toml"
+        write_emission_manifest(manifest)
+        invoke(out, f"installed-test-{name}", [installed_compiler, "test", manifest], cwd=consumer, env=env)
         require((package / "build/tests/app-test.exe").is_file(), "Test image escaped its package")
     require(not (consumer / "build/tests/app-test.exe").exists(), "Packages shared an output directory")
+    package = consumer / "first"
+    manifest = package / "package.toml"
+    manifest_bytes = manifest.read_bytes()
+    for label, flags in {
+        "path-first": ("package.toml", "-o", "./package.toml"),
+        "output-first": ("-o", "./package.toml", "package.toml"),
+    }.items():
+        invoke(out, f"installed-manifest-{label}", [installed_compiler, "build", *flags],
+               cwd=package, env=env, status=1)
+        require(manifest.read_bytes() == manifest_bytes, "Build replaced its input manifest")
+    invoke(out, "installed-test-manifest-alias", [installed_compiler, "test", "package.toml", "-o", "./package.toml"],
+           cwd=package, env=env, status=1)
+    require(manifest.read_bytes() == manifest_bytes, "Test replaced its input manifest")
+    invoke(out, "installed-explicit-empty", [installed_compiler, "build", "", "-o", installed_image],
+           cwd=package, env=env, status=1)
+    require(digest(installed_image) == previous, "Build treated an explicit empty input as the default manifest")
     invoke(out, "installed-test-cache-dir", [installed_compiler, "test", consumer / "first/package.toml",
                                              "--cache-dir", "test-cache"], cwd=consumer, env=env, status=1)
     require(not (consumer / "test-cache").exists(), "Test accepted a build-only cache directory")
@@ -201,6 +235,27 @@ def emission_fixture(out, checkout, driver, env, cc):
                cwd=consumer, env=env)
         invoke(out, f"emit-{kind}-image", [image], cwd=consumer, env=env, status=42)
 
+    marker = consumer / "keep.c"
+    marker.write_bytes(b"prior C output\n")
+    original_marker = marker.read_bytes()
+    for label, suffix in {
+        "duplicate": ("-o", "first.c", "-o", marker),
+        "no-cache": ("-o", marker, "--no-cache"),
+        "runtime-root": ("-o", marker, "--runtime-root", "missing"),
+    }.items():
+        invoke(out, f"emit-reject-{label}", [driver, "emit-c", source, *suffix], cwd=consumer, env=env, status=1)
+        require(marker.read_bytes() == original_marker and not (consumer / "first.c").exists(),
+                "Invalid C emission options changed a publication")
+    invoke(out, "emit-reject-empty", [driver, "emit-c", "", "-o", marker], cwd=consumer, env=env, status=1)
+    require(marker.read_bytes() == original_marker, "An explicit empty emit-c input changed a publication")
+    shutil.copyfile(source, consumer / "-leading.zeo")
+    invoke(out, "emit-leading-hyphen", [driver, "emit-c", "-leading.zeo", "-o", "leading.c",
+                                       "--package-cache", "unused-packages"], cwd=consumer, env=env)
+    require((consumer / "leading.c").is_file(), "emit-c did not accept a hyphenated loose filename")
+    for label, trailing in (("slash", "fresh/"), ("backslash", "freshb\\")):
+        invoke(out, f"emit-directory-{label}", [driver, "emit-c", manifest, "-o", trailing],
+               cwd=consumer, env=env)
+        require((consumer / trailing[:-1]).is_dir(), "emit-c rejected a directory separator")
     files = hashes(consumer / "units")
     invoke(out, "emit-distinct-destination", [driver, "emit-c", manifest, "-o", consumer / "units"],
            cwd=consumer, env=env, status=1)
