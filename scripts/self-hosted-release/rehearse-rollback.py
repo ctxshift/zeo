@@ -2,17 +2,17 @@
 """Rehearse a published Rust rollback using a disposable native install."""
 
 import argparse
-import io
-import os
 import platform
+import queue
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from cutover_evidence import (
-    HOSTS, RUST_ARCHIVES, RUST_TAG, STAGES, authenticate, hex_value, inventory,
-    pinned_rust_name, read_fields, require, require_candidate, sha, write_json,
+    HOSTS, LSP_REQUESTS, RUST_ARCHIVES, RUST_TAG, SOURCE, STAGES, authenticate, hex_value, inventory,
+    lsp_reply, pinned_rust_name, read_fields, require, require_candidate, sha, source_lsp_version, write_json,
 )
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -20,11 +20,8 @@ from release_archive import (  # noqa: E402
     extract_tar_gz_verified, extract_zip_verified, read_lsp_message, send_lsp_message,
 )
 
-SOURCE = "fn main() -> i32 { return 42; }\n"
-
-
-def run(directory, label, arguments, expected=0, stdin=None):
-    proc = subprocess.run(arguments, cwd=directory, input=stdin, capture_output=True, timeout=120)
+def run(directory, label, arguments, expected=0):
+    proc = subprocess.run(arguments, cwd=directory, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
     (directory / f"{label}.stdout").write_bytes(proc.stdout)
     (directory / f"{label}.stderr").write_bytes(proc.stderr)
     write_json(directory / f"{label}.json", {"argv": list(map(str, arguments)), "exit": proc.returncode})
@@ -32,26 +29,52 @@ def run(directory, label, arguments, expected=0, stdin=None):
     return proc.stdout
 
 
-def probe_lsp(directory, lsp, version):
-    request = io.BytesIO()
-    for message in (
-        {"id": 1, "method": "initialize", "params": {"capabilities": {}}},
-        {"method": "initialized", "params": {}},
-        {"id": 2, "method": "shutdown", "params": None},
-        {"method": "exit", "params": None},
-    ):
-        send_lsp_message(request, {"jsonrpc": "2.0", **message})
-    response = io.BytesIO(run(directory, "lsp", [lsp], stdin=request.getvalue()))
-    messages = []
-    while response.tell() < len(response.getbuffer()):
-        messages.append(read_lsp_message(response))
-    require(len(messages) == 2, "expected initialize and shutdown replies")
-    initialize, shutdown = messages
-    require(initialize["id"] == 1 and "error" not in initialize
-            and initialize["result"]["serverInfo"] == {"name": "zeo-lsp", "version": version},
-            "unexpected LSP initialize result")
-    require(shutdown["id"] == 2 and "error" not in shutdown and shutdown["result"] is None,
-            "unexpected LSP shutdown result")
+def probe_lsp(directory, argv, version, timeout=30):
+    replies = queue.Queue()
+    transcript = []
+
+    def read_replies(stream):
+        try:
+            replies.put(read_lsp_message(stream))
+            replies.put(read_lsp_message(stream))
+            replies.put(stream.read(1))
+        except (OSError, ValueError, SystemExit) as error:
+            replies.put(error)
+
+    def receive():
+        try:
+            message = replies.get(timeout=timeout)
+        except queue.Empty as error:
+            raise ValueError("LSP response timed out with stdin still open") from error
+        if isinstance(message, BaseException):
+            raise ValueError(f"invalid LSP reply: {message}") from message
+        return message
+
+    with (directory / "lsp.stderr").open("wb") as stderr, (directory / "lsp.stdout").open("wb") as stdout:
+        with subprocess.Popen(argv, cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=stderr, bufsize=0) as proc:
+            reader = threading.Thread(target=read_replies, args=(proc.stdout,), daemon=True)
+            reader.start()
+            try:
+                for request in LSP_REQUESTS:
+                    send_lsp_message(proc.stdin, request)
+                    transcript.append({"sent": request})
+                    if "id" in request:
+                        reply = receive()
+                        require(isinstance(reply, dict), "expected JSON-RPC response")
+                        transcript.append({"received": reply})
+                        send_lsp_message(stdout, reply)
+                        lsp_reply(reply, request["id"], version)
+                proc.stdin.close()
+                require(receive() == b"", "unexpected LSP output after shutdown")
+                require(proc.wait(timeout=timeout) == 0, "LSP exited unsuccessfully")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=timeout)
+                reader.join(timeout)
+                write_json(directory / "lsp.transcript.json", transcript)
+                write_json(directory / "lsp.json", {"argv": list(map(str, argv)), "exit": proc.returncode})
 
 
 def smoke(step, active, expected, output, suffix, candidate_version):
@@ -68,8 +91,8 @@ def smoke(step, active, expected, output, suffix, candidate_version):
                 "unexpected published Rust CLI version")
     else:
         require(b"zeo-dev" in run(directory, "version", [cli, "--help"]), "unexpected candidate CLI help")
-    probe_lsp(directory, lsp, version)
-    (directory / "app.zeo").write_bytes(SOURCE.encode())
+    probe_lsp(directory, [lsp], version)
+    (directory / "app.zeo").write_bytes(SOURCE)
     run(directory, "check", [cli, "check", "app.zeo"])
     image = directory / f"example{suffix}"
     run(directory, "build", [cli, "build", "app.zeo", "-o", image])
@@ -79,15 +102,19 @@ def smoke(step, active, expected, output, suffix, candidate_version):
     return {
         "step": step, "cli_sha256": expected[cli_name], "lsp_sha256": expected[lsp_name],
         "lsp_version": version, "inventory_sha256": sha(directory / "inventory.json"),
+        "source_sha256": sha(directory / "app.zeo"), "image_sha256": sha(image),
+        "transcript_sha256": sha(directory / "lsp.transcript.json"),
         "commands_sha256": {
-            name: {file.suffix[1:]: sha(file) for file in directory.glob(f"{name}.*")}
-            for name in ("version", "check", "build", "lsp", "image")
+            label: {ext: sha(directory / f"{label}.{ext}") for ext in ("json", "stdout", "stderr")}
+            for label in ("version", "check", "build", "lsp", "image")
         },
     }
 
 
 def rehearse(args):
     host = args.host
+    args.revision = args.revision.lower()
+    args.archive_sha256 = args.archive_sha256.lower()
     system, machines, _ = HOSTS[host]
     require(platform.system() == system and platform.machine().lower() in machines,
             f"rehearsal must use a native {host} host")
@@ -103,6 +130,8 @@ def rehearse(args):
             "installed C inventory differs from receipt")
     require(sha(payload / "source/compiler/package.lock") == receipt["compiler_lock_sha256"],
             "installed compiler lock differs from receipt")
+    require(source_lsp_version((payload / "source/compiler/src/lsp/server.zeo").read_bytes())
+            == args.lsp_version, "expected LSP version differs from installed candidate source")
     expected = inventory(candidate)
     suffix = ".exe" if system == "Windows" else ""
     for name in ("zeo-dev", "zeo-lsp"):
@@ -130,7 +159,7 @@ def rehearse(args):
     require(inventory(prior) == rust and inventory(candidate) == expected,
             "prior or original install changed")
     write_json(evidence / "result.json", {
-        "format": 1, "passed": True, "revision": args.revision, "host": host,
+        "format": 2, "passed": True, "revision": args.revision, "host": host,
         "source_archive_sha256": args.archive_sha256,
         "installer_receipt_sha256": expected["share/zeo/receipt.txt"],
         "rust_archive_sha256": RUST_ARCHIVES[host], "rust_tag": RUST_TAG, "stages": stages,

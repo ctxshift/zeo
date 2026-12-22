@@ -2,25 +2,49 @@
 """Check the five-host, same-revision evidence for a self-hosted release candidate."""
 
 import argparse
+import io
+import ipaddress
+import math
+import re
 import sys
 import tarfile
-from pathlib import Path
+import zipfile
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from cutover_evidence import (
-    HOSTS, PARITY_CHECKS, RUST_ARCHIVES, RUST_TAG, STAGES, WINDOWS_HOSTED, authenticate,
-    hex_value, parse_json, read_fields, read_json, require, require_candidate, stream_sha, write_json,
+    HOSTS, LSP_REQUESTS, PARITY_CHECKS, RUST_ARCHIVES, RUST_TAG, SOURCE, STAGES, WINDOWS_HOSTED,
+    authenticate, hex_value, lsp_reply, parse_json, pinned_rust_name, read_fields, read_json, require,
+    require_candidate, source_lsp_version, stream_sha, sha, write_json,
 )
 
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "benchmarks"))
+from compiler_differential import MATRIX, corpus, file_inventory_sha256, report_bytes
+sys.path.insert(0, str(ROOT / "scripts"))
+from release_archive import read_lsp_message
+
 OFFLINE_COMMANDS = """
-    install check resolve analyze graph build run test lint fmt fmt-check lsp lsp-build
-    export suggest proof rollback-stage0 reactivate replay
+    install check resolve analyze graph build executable run test lint fmt fmt-check lsp lsp-build
+    export lean-version suggest proof rollback-stage0 reactivate replay run-image test-image
 """.split()
+POSIX_COMMANDS = "archive-compile-a archive-compile-b archive-link-a archive-link-b archive-dependencies".split()
+POSIX_FAILURES = "output-directory link-failure compile-failure missing-host-asset".split()
+AUDIT_DENIALS = "direct indirect sibling-image long-nonce nested-image".split()
+OBSERVATIONS = sorted({step.name for step in corpus()} | {
+    "probe-build-fold", "probe-build-missing-assembler", "probe-build-missing-source", "probe-build-unknown-symbol",
+    "trap-debug-run", "trap-iteration-run", "trap-shipping-run",
+    "valid-debug-run", "valid-iteration-run", "valid-shipping-run", "valid-unchecked-run",
+})
+FIXTURES = {"invalid", "probe", "runtime", "valid", "verification"}
+C_OBSERVATIONS = {step.name for step in corpus() if step.artifact == "c"}
+PROOF_OBSERVATIONS = {step.name for step in corpus() if step.artifact == "proof"}
+GENERATED_C = re.compile(r"zeo_(?:entry\.c|program\.h|unit_[0-9]+\.c)")
 PROOF_CONTROLS = {
     "manifest-producer", "report-producer", "manifest-digest",
     "proof-metadata", "proof-json-bytes", "lean-bytes",
 }
 ENDPOINTS = ("external-ipv4", "loopback-InterNetwork", "loopback-InterNetworkV6")
-EVIDENCE_ERRORS = (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, tarfile.TarError)
+EVIDENCE_ERRORS = (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, tarfile.TarError, zipfile.BadZipFile)
 
 
 def check_windows_host(directory, approved, worker):
@@ -48,6 +72,10 @@ def check_windows_host(directory, approved, worker):
         endpoints = row["endpoints"]
         require(tuple(endpoint["name"] for endpoint in endpoints) == ENDPOINTS,
                 "missing Windows control endpoint")
+        outside, local4, local6 = [ipaddress.ip_address(endpoint["address"]) for endpoint in endpoints]
+        require(outside.version == 4 and outside.is_global and not outside.is_multicast
+                and local4 == ipaddress.ip_address("127.0.0.1") and local6 == ipaddress.ip_address("::1"),
+                "expected distinct external IPv4, IPv4 loopback and IPv6 loopback controls")
         for endpoint, first in zip(endpoints, rows[0]["endpoints"]):
             require(all(endpoint[key] == first[key] for key in ("address", "port", "name"))
                     and type(endpoint["port"]) is int and 0 < endpoint["port"] <= 65535,
@@ -56,22 +84,125 @@ def check_windows_host(directory, approved, worker):
             require(endpoint["status"] == status, "Windows network isolation control failed")
 
 
-def check_archive(directory, archive_sha, receipt):
+def archive_member(archive, name):
+    member = archive.getmember(name)
+    require(member.isfile(), f"{name}: expected regular archive member")
+    return archive.extractfile(member)
+
+
+def check_archive(directory, archive_sha, receipt, lean_sha):
     path = directory / "source.tar"
     authenticate(path, archive_sha)
     with tarfile.open(path, "r:") as archive:
-        lock = archive.getmember("compiler/package.lock")
-        manifest = archive.getmember("distribution.json")
-        require(lock.isfile() and manifest.isfile(), "source archive inputs must be regular files")
-        with archive.extractfile(lock) as stream:
+        with archive_member(archive, "compiler/package.lock") as stream:
             require(stream_sha(stream) == receipt["compiler_lock_sha256"],
                     "source archive compiler lock mismatch")
-        with archive.extractfile(manifest) as stream:
+        with archive_member(archive, "distribution.json") as stream:
             metadata = parse_json(stream.read())
         require(metadata["format"] == 1 and metadata["revision"] == receipt["revision"]
                 and metadata["host"] == receipt["host"] and metadata["lock_sha256"] == receipt["compiler_lock_sha256"]
                 and metadata["stage0_sha256"] == receipt["stage0_archive_sha256"],
                 "source archive manifest differs from installer receipt")
+        lean = ROOT / "scripts/self-hosted-release/lean.json"
+        snapshot = ROOT / "docs/bootstrap-snapshot-v1.json"
+        for name, pin in (("release/lean.json", lean), ("index.json", snapshot)):
+            with archive_member(archive, name) as stream:
+                content = stream.read()
+            require(parse_json(content) == read_json(pin)
+                    and stream_sha(io.BytesIO(content)) == metadata["payload"][name],
+                    f"{name}: archive policy pin mismatch")
+        host = receipt["host"]
+        require(read_json(lean)[host]["sha256"] == lean_sha, "Lean archive does not match host pin")
+        frozen = read_json(snapshot)["hosts"][host]["archive_sha256"]
+        with archive_member(archive, "snapshot.tar") as stream:
+            require(stream_sha(stream) == receipt["stage0_archive_sha256"] == frozen
+                    == metadata["payload"]["snapshot.tar"],
+                    "frozen Stage 0 archive does not match host pin")
+        if host.startswith("windows-"):
+            with archive_member(archive, "release/test-windows-audit.cmake") as stream:
+                controls = stream.read()
+            require(stream_sha(io.BytesIO(controls)) == metadata["payload"]["release/test-windows-audit.cmake"],
+                    "Windows audit controls differ from the archive manifest")
+            profiles = re.findall(rb"foreach\(policy ([a-z ]+)\)", controls)
+            require(profiles in ([b"ordinary allow forbid"], [b"ordinary allow console forbid"]),
+                    "unknown Windows mixed-process audit profile")
+            return tuple(profiles[0].decode("ascii").split())
+    return ()
+
+
+def audit_status(offline, name, expected):
+    status = (offline / f"{name}.exit").read_text(encoding="utf-8").strip()
+    require(re.fullmatch(r"[0-9]+", status) and (expected is None or status == str(expected)),
+            f"offline {name} failed or has an unexpected exit")
+    return int(status)
+
+
+def check_audit_controls(offline, system, windows_policies):
+    for name in ("replay", "run-image", "test-image"):
+        if system == "Linux":
+            trace = (offline / f"{name}.exec.txt").read_text(encoding="utf-8")
+            require(trace.strip() and not any(line.startswith("forbidden ") for line in trace.splitlines()),
+                    f"{name}: allowed Linux process evidence missing or denied")
+        elif system == "Windows":
+            trace = (offline / f"{name}.stderr").read_text(encoding="utf-8", errors="replace")
+            require("audit exec " in trace and "audit forbidden " not in trace,
+                    f"{name}: allowed Windows process evidence missing or denied")
+    for name in AUDIT_DENIALS:
+        if system == "Linux":
+            audit_status(offline, name, 0)
+            reads = (offline / f"{name}.exec.txt").read_text(encoding="utf-8")
+            require(any(line.startswith("forbidden ") for line in reads.splitlines()),
+                    f"{name}: Linux process denial missing")
+        else:
+            code = audit_status(offline, name, 126 if system == "Windows" else None)
+            stderr = (offline / f"{name}.stderr").read_text(encoding="utf-8", errors="replace")
+            denied = re.search(r"^audit forbidden ", stderr, re.MULTILINE) if system == "Windows" else (
+                re.search(r"operation not permitted|permission denied", stderr, re.IGNORECASE)
+            )
+            require(code != 0 and denied, f"{name}: interpreter or image process denial missing")
+    for number in range(1, 4):
+        for kind in windows_policies:
+            name = f"mixed-{kind}-{number}"
+            denied = kind == "forbid"
+            audit_status(offline, name, 126 if denied else 37)
+            stderr = (offline / f"{name}.stderr").read_text(encoding="utf-8", errors="replace")
+            require(bool(re.search(r"^audit forbidden exec .*marker\.exe$", stderr, re.MULTILINE)) == denied,
+                    f"{name}: expected mixed process marker classification")
+            if not denied:
+                expected = "reaped" if "console" in windows_policies else "detached"
+                cleanup = re.search(rf"^audit {expected} idle MSVC PDB server ", stderr, re.MULTILINE)
+                require(bool(cleanup) == (kind != "ordinary"), f"{name}: mixed process server cleanup mismatch")
+                if cleanup and expected == "reaped":
+                    events = re.findall(r"^audit (exec .*marker\.exe|stopping idle MSVC PDB server .*)$",
+                                        stderr, re.MULTILINE)
+                    require(len(events) == 2 and events[0].startswith("exec "),
+                            f"{name}: child marker must precede compiler server shutdown")
+
+
+def check_native_tools(offline, approved, host):
+    path = offline / "native-tools.sha256"
+    authenticate(path, approved["native_tools_sha256"])
+    windows = host.startswith("windows-")
+    path_type = PureWindowsPath if windows else PurePosixPath
+    tools = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        digest, name = line.split("  ", 1)
+        tool = path_type(name)
+        require(hex_value(digest) and tool.is_absolute() and tool not in tools and ".." not in tool.parts,
+                "invalid or duplicate native tool inventory entry")
+        tools[tool] = digest
+    names = {tool.name.lower() for tool in tools}
+    if windows:
+        require({"cl.exe", "link.exe", "lib.exe", "cmake.exe", "ninja.exe", "rc.exe", "mt.exe"} <= names,
+                "Windows compiler, SDK or build tools missing")
+    elif host == "macos-arm64":
+        require({"clang", "ld", "ar", "xcrun", "cmake", "ninja"} <= names, "macOS native tools missing")
+    else:
+        architecture = "x86_64" if host == "linux-x64" else "aarch64"
+        require({"cmake", "ninja"} <= names
+                and any(re.fullmatch(rf"(?:{architecture}-linux-gnu-)?(?:gcc|clang)(?:-[0-9]+)?", n) for n in names)
+                and any(re.fullmatch(rf"(?:{architecture}-linux-gnu-)?(?:ld(?:\.bfd|\.lld)?|lld)", n) for n in names)
+                and names & {"ar", f"{architecture}-linux-gnu-ar"}, "Linux native tools missing")
 
 
 def check_offline(directory, approved, host, revision, archive_sha):
@@ -93,30 +224,38 @@ def check_offline(directory, approved, host, revision, archive_sha):
         require(result["result"] == "qualified" and result["network"] == network,
                 "offline process or network qualification failed")
 
-    def exit_code(name):
-        return int((offline / f"{name}.exit").read_text(encoding="utf-8"))
-
     for name in OFFLINE_COMMANDS:
-        require(exit_code(name) == 0, f"offline {name} failed")
-    require(exit_code("publish-existing") != 0, "existing-prefix publication control did not fail")
-    for name in ("direct", "indirect"):
-        code = exit_code(name)
-        require({"Windows": code == 126, "Darwin": code != 0, "Linux": code == 0}[system],
-                f"interpreter {name} control failed")
+        audit_status(offline, name, 0)
+    audit_status(offline, "publish-existing", 1)
+    if system != "Windows":
+        for name in POSIX_COMMANDS:
+            audit_status(offline, name, 0)
+        for name in POSIX_FAILURES:
+            audit_status(offline, name, 1)
+    windows_policies = check_archive(directory, archive_sha, receipt, result["lean_sha256"])
+    check_audit_controls(offline, system, windows_policies)
+    for name, expected in (("lean-version", b"version 4.24.0"), ("executable", b"offline package"),
+                           ("lsp", b'"name":"overlay"'), ("test", b"arrival fills the last slot")):
+        require(expected in (offline / f"{name}.stdout").read_bytes(), f"{name}: offline witness missing")
+    for name, state in (("export", "exported"), ("suggest", "suggested"), ("proof", "verified")):
+        require(read_json(offline / name / "report.json")["state"] == state, f"{name}: proof witness missing")
+    check_native_tools(offline, approved, host)
     authenticate(offline / "stage2-c.sha256", receipt["fixed_point_sha256"])
     authenticate(offline / "stage3-c.sha256", receipt["fixed_point_sha256"])
     rollback = (offline / "rollback.sha256").read_text(encoding="utf-8").splitlines()
-    require([line.split()[0] for line in rollback] == [receipt["stage0_sha256"], receipt["stage2_sha256"]] * 2,
+    old, current = receipt["stage0_sha256"], receipt["stage2_sha256"]
+    require(old != current and rollback == [f"{old}  frozen-v1-stage0", f"{current}  candidate",
+                                            f"{old}  rollback", f"{current}  reactivation"],
             "offline Stage 0 rollback identity mismatch")
-    check_archive(directory, archive_sha, receipt)
 
 
 def check_fixed(directory, approved, host, revision, archive_sha):
     path = directory / "fixed-point.json"
     authenticate(path, approved["fixed_point_sha256"])
     fixed = read_json(path)
-    require(fixed["format"] == fixed["matrix"] == 1 and fixed["passed"] is True
-            and fixed["required_observations"] == 52, "fixed-point qualification failed")
+    require(fixed["format"] == 1 and fixed["matrix"] == MATRIX and fixed["passed"] is True
+            and fixed["required_observations"] == len(OBSERVATIONS)
+            and "error" not in fixed and "emission_error" not in fixed, "fixed-point qualification failed")
     require(fixed["declared"] == {"host": host, "revision": revision, "archive_sha256": archive_sha},
             "fixed-point candidate mismatch")
     authenticate(directory / "offline/receipt.txt", approved["installer_receipt_sha256"])
@@ -127,30 +266,133 @@ def check_fixed(directory, approved, host, revision, archive_sha):
     system, machines, _ = HOSTS[host]
     require(environment["system"] == system and environment["machine"].lower() in machines,
             "fixed-point host environment mismatch")
+    native = environment.get("native")
+    required = {"WindowsSDKVersion", "VCToolsVersion"} if system == "Windows" else (
+        {"SDKROOT"} if system == "Darwin" else set()
+    )
+    require(isinstance(native, dict) and required <= native.keys()
+            and set(native) <= {"CC", "SDKROOT", "WindowsSDKVersion", "VCToolsVersion"}
+            and all(isinstance(value, str) and value.strip() for value in native.values())
+            and re.fullmatch(r"\d+\.\d+\.\d+(?:[a-z0-9]+)?", environment.get("python", "")),
+            "fixed-point native toolchain declaration missing or malformed")
     stages = fixed["stages"]
     require(set(stages) == {"stage1", "stage2"}, "fixed-point stage missing")
     for name, stage in stages.items():
         require(stage["producer_sha256"] == receipt[f"{name}_sha256"]
                 and stage["inventory_sha256"] == receipt["fixed_point_sha256"],
                 f"{name} fixed-point identity mismatch")
-        require(stage["observations"] == len(stage["observation_names"])
-                == len(set(stage["observation_names"])) == 52 and stage["corpus_failures"] == [],
+        require("error" not in stage and stage["observations"] == len(OBSERVATIONS)
+                and stage["observation_names"] == OBSERVATIONS and stage["corpus_failures"] == [],
                 f"{name} corpus incomplete or failed")
+        emitted = "stage2-c" if name == "stage1" else "stage3-c"
+        require(stage["emitted_tree"] == emitted and hex_value(stage["metadata_sha256"]),
+                f"{name} emission metadata missing")
+        validate_emission_inventory(directory / "offline" / f"{emitted}.sha256", stage["files"],
+                                    receipt["fixed_point_sha256"])
+        require(set(stage["c_inventory_sha256"]) == C_OBSERVATIONS
+                and all(map(hex_value, stage["c_inventory_sha256"].values())),
+                f"{name} C corpus inventories incomplete or malformed")
     for key in ("files", "metadata_sha256", "observation_names", "c_inventory_sha256"):
         require(stages["stage1"][key] and stages["stage1"][key] == stages["stage2"][key],
                 f"fixed-point stages disagree on {key}")
     require(fixed["proof_errors"] == {} and fixed["emission_mismatches"] == []
             and fixed["corpus"] == {"mismatches": {}, "c_layout_differences": [], "artifact_kinds_match": True},
             "fixed-point comparison failed")
-    check_controls(fixed["corruption_controls"], {"c-unit", "header", "metadata"})
-    require(set(fixed["proof_controls"]) == {"verify-laws", "verify-contracts"}, "proof controls missing")
-    for controls in fixed["proof_controls"].values():
-        check_controls(controls, PROOF_CONTROLS)
+    require(hex_value(fixed["runtime_payload_sha256"]), "fixed point runtime identity missing")
+    require(set(fixed["fixtures"]) == FIXTURES and all(file_inventory(files) for files in fixed["fixtures"].values()),
+            "fixed point fixture inventories missing or malformed")
+    source_archive = directory / "source.tar"
+    authenticate(source_archive, archive_sha)
+    package_files, runtime_files, manifest_digest = fixed_inputs(source_archive)
+    require(fixed["packages"] == package_files and fixed["runtime_payload_sha256"] == file_inventory_sha256(runtime_files),
+            "fixed point packages or runtime inventory differ from the archive")
+    emission = emission_metadata(receipt, package_files, manifest_digest)
+    emission_digest = stream_sha(io.BytesIO(report_bytes(emission)))
+    require(all(stage["metadata_sha256"] == emission_digest for stage in stages.values()),
+            "fixed point deterministic emission metadata differs")
+    different_producers = receipt["stage1_sha256"] != receipt["stage2_sha256"]
+    raw_mismatches = {name: ["files"] for name in PROOF_OBSERVATIONS} if different_producers else {}
+    require(fixed["raw_corpus"] == {"mismatches": raw_mismatches, "c_layout_differences": []},
+            "raw corpus had unexplained differences")
+    check_fixed_controls(fixed, stages["stage2"]["files"])
 
 
-def check_controls(controls, names):
-    require(set(controls) == names and all(control["rejected"] is True for control in controls.values()),
-            "deliberate corruption was not rejected")
+def fixed_inputs(path):
+    with tarfile.open(path, "r:") as archive:
+        with archive_member(archive, "distribution.json") as stream:
+            data = stream.read()
+        payload = parse_json(data)["payload"]
+        packages = {}
+        runtime = {"packages/": None, "source/": None, "distribution.json": {
+            "bytes": len(data), "sha256": stream_sha(io.BytesIO(data)),
+        }}
+        for name, digest in payload.items():
+            group, _, relative = name.partition("/")
+            if group not in {"packages", "compiler", "src", "verification"} or name == "packages":
+                continue
+            runtime_name = name if group == "packages" else f"source/{name}"
+            entry = None
+            if digest == "directory":
+                runtime_name += "/"
+                relative += "/"
+            else:
+                member = archive.getmember(name)
+                require(member.isfile() and hex_value(digest), "invalid fixed point archive input inventory")
+                entry = {"bytes": member.size, "sha256": digest}
+            runtime[runtime_name] = entry
+            if group == "packages":
+                packages[relative] = entry
+        require(packages and file_inventory(packages, directories=True), "fixed point package inventory missing")
+        return packages, runtime, payload["compiler/package.toml"]
+
+
+def emission_metadata(receipt, packages, manifest_digest):
+    metadata = {key: receipt[key] for key in ("revision", "host", "source_archive_sha256",
+                                             "stage0_archive_sha256", "compiler_lock_sha256")}
+    return dict(metadata, argv=["<producer>", "emit-c", "bundle/compiler/package.toml", "<generated>",
+                               "--profile", "iteration", "--runtime-checks", "on", "--float-mode", "strict",
+                               "--target", "zeo-dev", "--locked", "--package-cache", "bundle/packages"],
+                package_inventory_sha256=file_inventory_sha256(packages), source_manifest_sha256=manifest_digest)
+
+
+def file_inventory(files, directories=False):
+    return bool(files) and all((value is None and directories and name.endswith("/")) or
+                               (isinstance(value, dict) and set(value) == {"bytes", "sha256"}
+                                and type(value["bytes"]) is int and value["bytes"] >= 0
+                                and hex_value(value["sha256"])) for name, value in files.items())
+
+
+def validate_emission_inventory(path, files, digest):
+    authenticate(path, digest)
+    require(file_inventory(files) and {"zeo_entry.c", "zeo_program.h"} <= files.keys()
+            and any(name.startswith("zeo_unit_") for name in files)
+            and all(GENERATED_C.fullmatch(name) and info["bytes"] > 0 for name, info in files.items()),
+            "missing or malformed generated C inventory")
+    expected = "".join(f"{files[name]['sha256']}  {name}\n" for name in sorted(files))
+    require(path.read_text(encoding="utf-8") == expected, "reported generated files differ from raw C inventory")
+
+
+def check_fixed_controls(fixed, emitted):
+    controls = fixed["corruption_controls"]
+    require(set(controls) == {"c-unit", "header", "metadata"}, "emission controls missing")
+    unit = controls["c-unit"]["changed"]
+    require(unit.startswith("generated-c/zeo_unit_") and unit.removeprefix("generated-c/") in emitted,
+            "deliberate C unit control did not change an emitted unit")
+    for label, changed in (("c-unit", unit), ("header", "generated-c/zeo_program.h"), ("metadata", "emission.json")):
+        control = controls[label]
+        require(control == {"changed": changed, "mismatches": [changed], "rejected": True}
+                and control["rejected"] is True, f"{label}: fixed-point mismatch control failed")
+    require(set(fixed["proof_controls"]) == PROOF_OBSERVATIONS, "proof controls missing")
+    for proof, checks in fixed["proof_controls"].items():
+        require(set(checks) == PROOF_CONTROLS, f"{proof}: provenance or byte controls missing")
+        for label, check in checks.items():
+            detail = {key: value for key, value in check.items() if key != "rejected"}
+            require(check["rejected"] is True, f"{proof}/{label}: proof control failed")
+            if label in {"manifest-producer", "report-producer", "manifest-digest"}:
+                require(set(detail) == {"error"} and "provenance" in detail["error"],
+                        f"{proof}/{label}: expected a provenance rejection")
+            else:
+                require(detail == {"mismatches": {proof: ["files"]}}, f"{proof}/{label}: missing proof bytes mismatch")
 
 
 def check_rollback(directory, approved, host, revision, archive_sha):
@@ -158,7 +400,7 @@ def check_rollback(directory, approved, host, revision, archive_sha):
     require("rollback_sha256" in approved, "published Rust rollback receipt missing")
     authenticate(evidence / "result.json", approved["rollback_sha256"])
     review = read_json(evidence / "result.json")
-    require(review["format"] == 1 and review["passed"] is True and review["host"] == host
+    require(review["format"] == 2 and review["passed"] is True and review["host"] == host
             and review["revision"] == revision and review["source_archive_sha256"] == archive_sha,
             "published rollback failed or used different candidate")
     require(review["rust_tag"] == RUST_TAG and review["rust_archive_sha256"] == RUST_ARCHIVES[host],
@@ -171,7 +413,13 @@ def check_rollback(directory, approved, host, revision, archive_sha):
             "rollback installer receipt mismatch")
     require(tuple(stage["step"] for stage in review["stages"]) == STAGES, "incomplete rollback rehearsal")
     suffix = ".exe" if host.startswith("windows-") else ""
+    rust_binaries = published_rust(directory, host, suffix)
+    source_archive = directory / "source.tar"
+    authenticate(source_archive, archive_sha)
+    with tarfile.open(source_archive, "r:") as archive, archive_member(archive, "compiler/src/lsp/server.zeo") as source:
+        candidate_version = source_lsp_version(source.read())
     inventories = {}
+    active_path = None
     for stage in review["stages"]:
         step = stage["step"]
         subdirectory = evidence / step
@@ -182,34 +430,173 @@ def check_rollback(directory, approved, host, revision, archive_sha):
                 and hex_value(stage["lsp_sha256"]) and stage["lsp_sha256"] == files[f"bin/zeo-lsp{suffix}"],
                 f"{step} compiler identity mismatch")
         if step == "rust":
-            require(stage["lsp_version"] == RUST_TAG[1:], "unexpected Rust LSP version")
+            require(files == rust_binaries, "rollback binaries differ from the published archive")
         else:
             require(stage["cli_sha256"] == stage["lsp_sha256"] == receipt["stage2_sha256"]
                     and files["share/zeo/receipt.txt"] == review["installer_receipt_sha256"],
                     "rollback did not execute audited candidate")
-        for label in ("version", "check", "build", "lsp", "image"):
-            digests = stage["commands_sha256"][label]
-            for extension in ("json", "stdout", "stderr"):
-                authenticate(subdirectory / f"{label}.{extension}", digests[extension])
-            command = read_json(subdirectory / f"{label}.json")
-            require(type(command["exit"]) is int and command["exit"] == (42 if label == "image" else 0),
-                    f"{step}/{label} failed")
+        version = RUST_TAG[1:] if step == "rust" else candidate_version
+        require(stage["lsp_version"] == version, f"{step}: unexpected LSP version")
+        current_path = check_rollback_commands(subdirectory, stage, cli, suffix, version, host)
+        require(active_path is None or active_path == current_path, "rehearsal changed the active prefix path")
+        active_path = current_path
     require(inventories["candidate"] == inventories["reactivated"], "candidate was not restored byte for byte")
 
 
-def check_parity(root, digest, revision):
+def published_rust(directory, host, suffix):
+    archive_path = directory / pinned_rust_name(host)
+    authenticate(archive_path, RUST_ARCHIVES[host])
+    inventory = {"bin": "directory"}
+    opener = zipfile.ZipFile if suffix else tarfile.open
+    with opener(archive_path) as archive:
+        for name in ("zeo", "zeo-lsp"):
+            binary = f"bin/{name}{suffix}"
+            with (archive.open(binary) if suffix else archive_member(archive, binary)) as stream:
+                inventory[binary] = stream_sha(stream)
+    return inventory
+
+
+def check_rollback_commands(directory, stage, cli, suffix, version, host):
+    step = stage["step"]
+    paths = PureWindowsPath if suffix else PurePosixPath
+    source = directory / "app.zeo"
+    authenticate(source, stage["source_sha256"])
+    require(source.read_bytes() == SOURCE, f"{step}: rollback fixture differs")
+    image = f"example{suffix}"
+    image_file = directory / image
+    authenticate(image_file, stage["image_sha256"])
+    with image_file.open("rb") as stream:
+        header = stream.read(4)
+    require((host.startswith("linux-") and header == b"\x7fELF")
+            or (host == "macos-arm64" and header == b"\xcf\xfa\xed\xfe")
+            or (suffix and header.startswith(b"MZ")), f"{step}: retained native image is invalid")
+
+    commands = {}
+    require(set(stage["commands_sha256"]) == {"version", "check", "build", "lsp", "image"},
+            f"{step}: rollback command coverage incomplete")
+    for label, digests in stage["commands_sha256"].items():
+        require(set(digests) == {"json", "stdout", "stderr"}, f"{step}/{label}: command record incomplete")
+        for extension, digest in digests.items():
+            authenticate(directory / f"{label}.{extension}", digest)
+        command = read_json(directory / f"{label}.json")
+        require(type(command["exit"]) is int and command["exit"] == (42 if label == "image" else 0),
+                f"{step}/{label} failed")
+        commands[label] = command["argv"]
+    compiler = paths(commands["version"][0])
+    require(compiler.is_absolute() and compiler.parts[-3:] == ("active", "bin", f"{cli}{suffix}"),
+            f"{step}: CLI must come from the disposable active prefix")
+    active = compiler.parents[1]
+    original_image = active.parent / "evidence" / step / image
+    version_flag = "--version" if step == "rust" else "--help"
+    for label, expected in (
+        ("version", [version_flag]), ("check", ["check", "app.zeo"]),
+        ("build", ["build", "app.zeo", "-o", str(original_image)]),
+    ):
+        argv = commands[label]
+        require(paths(argv[0]) == compiler and argv[1:] == expected, f"{step}/{label}: unexpected CLI argv")
+    require(len(commands["image"]) == len(commands["lsp"]) == 1
+            and paths(commands["image"][0]) == original_image
+            and paths(commands["lsp"][0]) == active / "bin" / f"zeo-lsp{suffix}",
+            f"{step}: LSP or native image argv mismatch")
+    output = (directory / "version.stdout").read_bytes()
+    require(output.strip() == f"zeo {version}".encode() if step == "rust"
+            else b"usage: zeo-dev source" in output, f"{step}: CLI version or help result mismatch")
+    check_transcript(directory, stage["transcript_sha256"], version)
+    return active
+
+
+def check_transcript(directory, digest, version):
+    transcript = directory / "lsp.transcript.json"
+    authenticate(transcript, digest)
+    events = parse_json(transcript.read_bytes())
+    require(len(events) == 6, "interactive LSP transcript incomplete")
+    expected = []
+    output = io.BytesIO((directory / "lsp.stdout").read_bytes())
+    for request in LSP_REQUESTS:
+        expected.append({"sent": request})
+        if "id" in request:
+            reply = events[len(expected)]["received"]
+            lsp_reply(reply, request["id"], version)
+            try:
+                actual = read_lsp_message(output)
+            except SystemExit as error:
+                raise ValueError("invalid retained LSP response frame") from error
+            require(actual == reply, "retained JSON-RPC transcript differs from LSP output")
+            expected.append({"received": reply})
+    require(events == expected and not output.read(1), "unexpected retained JSON-RPC event or output")
+
+
+PARITY_CASES = {
+    "positive": {"compile"}, "negative": {"diagnostics"}, "runtime": {"execution"},
+    "interop": {"c", "cpp"}, "verification": {"export", "proof"},
+    "source-tools": {"cli", "lsp"}, "editor": {"activation"}, "sdk": {"consumer"},
+    "self-build-performance": {"clean", "warm"},
+}
+
+
+def parity_candidate_hosts(root, approved, revision):
+    require(set(approved) == HOSTS.keys(), "parity requires all authenticated host inputs")
+    identities = {}
+    for host, row in approved.items():
+        path = root / host / "offline/receipt.txt"
+        authenticate(path, row["installer_receipt_sha256"])
+        receipt = read_fields(path)
+        require_candidate(receipt, host, revision, row["archive_sha256"])
+        rust = row["parity_rust_sha256"]
+        require(hex_value(rust) and rust != receipt["stage2_sha256"], f"{host}: independent Rust compiler missing")
+        identities[host] = {
+            "archive_sha256": row["archive_sha256"], "installer_receipt_sha256": row["installer_receipt_sha256"],
+            "candidate_sha256": receipt["stage2_sha256"], "rust_sha256": rust,
+        }
+    return identities
+
+
+def check_parity(root, digest, revision, index_digest, approved):
     require(digest is not None, "independent parity review missing")
-    path = root / "parity/review.json"
+    parity = root / "parity"
+    path = parity / "review.json"
     authenticate(path, digest)
     review = read_json(path)
-    require(review["format"] == 1 and review["revision"] == revision and review["verdict"] == "accepted",
-            "independent parity review is open, rejected, or from another revision")
+    require(review["format"] == 2 and review["revision"] == revision
+            and review["index_sha256"] == index_digest and review["verdict"] == "accepted",
+            "independent parity review is open, rejected, or bound to different candidate evidence")
     require(review["unresolved_differences"] == [], "unresolved parity differences")
+    identities = parity_candidate_hosts(root, approved, revision)
+    require(review["hosts"] == identities, "independent parity review compiler identities differ")
     require(set(review["checks"]) == set(PARITY_CHECKS), "parity coverage incomplete")
     for check in PARITY_CHECKS:
         item = review["checks"][check]
         require(item["passed"] is True, f"parity {check} failed")
-        authenticate(root / "parity" / f"{check}.txt", item["sha256"])
+        evidence = parity / f"{check}.json"
+        authenticate(evidence, item["sha256"])
+        record = read_json(evidence)
+        require(record["format"] == 1 and record["revision"] == revision and record["category"] == check
+                and set(record["hosts"]) == HOSTS.keys(), f"{check}: structured parity coverage incomplete")
+        for host, cases in record["hosts"].items():
+            require(PARITY_CASES[check] <= cases.keys(), f"{check}/{host}: required parity observations missing")
+            for name, pair in cases.items():
+                require(re.fullmatch(r"[a-z0-9][a-z0-9-]*", name), f"{check}/{host}: invalid case name")
+                expected = pair["expected_exit"]
+                require(hex_value(pair["input_sha256"]) and type(expected) is int
+                        and (check != "negative" or expected != 0), f"{check}/{host}/{name}: invalid parity workload")
+                for lane in ("candidate", "rust"):
+                    command = parity / check / host / name / f"{lane}.json"
+                    authenticate(command, pair[f"{lane}_record_sha256"])
+                    observed = read_json(command)
+                    argv = observed["argv"]
+                    require(observed["compiler_sha256"] == identities[host][f"{lane}_sha256"]
+                            and observed["input_sha256"] == pair["input_sha256"]
+                            and type(observed["exit"]) is int and observed["exit"] == expected
+                            and isinstance(argv, list) and argv and all(isinstance(arg, str) and arg for arg in argv)
+                            and isinstance(observed["stdout"], str) and isinstance(observed["stderr"], str),
+                            f"{check}/{host}/{name}: {lane} command outcome or identity differs")
+                    if check == "negative":
+                        require(observed["stdout"].strip() or observed["stderr"].strip(),
+                                f"{host}/{name}: missing {lane} diagnostic output")
+                    if check == "self-build-performance":
+                        seconds = observed["elapsed_seconds"]
+                        require(type(seconds) in (float, int) and math.isfinite(seconds) and seconds > 0,
+                                f"{host}/{name}: missing measured {lane} self-build time")
 
 
 def check(root, revision, index_digest, parity_digest):
@@ -242,7 +629,7 @@ def check(root, revision, index_digest, parity_digest):
             else:
                 row = approved[host]
                 capture(record, lambda: action(root / host, row, host, revision, row["archive_sha256"]))
-    capture(report["parity"], check_parity, root, parity_digest, revision)
+    capture(report["parity"], check_parity, root, parity_digest, revision, index_digest, approved)
     passed = report["index"]["passed"] and report["parity"]["passed"] and all(
         record["passed"] for checks in report["hosts"].values() for record in checks.values()
     )
@@ -258,7 +645,8 @@ def main():
     parser.add_argument("--parity-review-sha256")
     parser.add_argument("--report", required=True, type=Path)
     args = parser.parse_args()
-    report = check(args.evidence, args.revision, args.index_sha256, args.parity_review_sha256)
+    parity_digest = args.parity_review_sha256.lower() if args.parity_review_sha256 is not None else None
+    report = check(args.evidence, args.revision.lower(), args.index_sha256.lower(), parity_digest)
     write_json(args.report, report)
     print(report["status"])
     return 0 if report["status"] == "evidence-complete" else 1

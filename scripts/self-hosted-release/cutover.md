@@ -74,7 +74,10 @@ the installation into a fresh disposable prefix. It switches that prefix
 to the published Rust archive and back. Each image must pass the CLI
 check, native build, fixture exit 42, and LSP initialize and shutdown.
 It checks the published Rust CLI version and inventories all files in the
-candidate and restored installs. Keep the whole `evidence` directory.
+candidate and restored installs. LSP initialization and shutdown each
+receive a reply while stdin is open. Keep the whole `evidence` directory
+from a format 2 rehearsal, including the interactive transcript, command
+outputs, the compiled witness image and its source for each phase.
 A missing or failed run leaves the gate on hold. Diagnostic outputs from a
 failed run remain under the fresh directory.
 
@@ -99,24 +102,21 @@ EVIDENCE/
     offline/                     # entire replay/evidence directory
     host-evidence/               # hosted Windows controller directory
     fixed-point.json             # from fixed-point/evidence/
+    zeo-v0.3.5-HOST.EXT          # original published Rust archive
     rollback/                    # entire rollback rehearsal evidence directory
   parity/
     review.json
-    positive.txt
-    negative.txt
-    runtime.txt
-    interop.txt
-    verification.txt
-    source-tools.txt
-    editor.txt
-    sdk.txt
-    self-build-performance.txt
+    CATEGORY.json                # structured coverage for all five hosts
+    CATEGORY/HOST/CASE/
+      candidate.json
+      rust.json
 ```
 
 Retain the rest of the fixed-point evidence with the run for review.
 When downloading CI artifacts, preserve the worker and controller
 directories separately. Keep the original bytes of receipts, inventories,
-and command outputs.
+and command outputs. The Windows mixed-process checks follow the archived
+audit profile, including console controls for archives that declare them.
 
 Create `index.json` from the trusted archive identities and the collected
 qualification receipts. The top-level fields are `format` (integer `1`),
@@ -128,19 +128,51 @@ Each host row has the following lowercase SHA-256 values.
 | `archive_sha256` | Candidate source archive digest from the trusted preparation channel |
 | `offline_result_sha256` | `offline/result.txt` |
 | `installer_receipt_sha256` | `offline/receipt.txt` |
+| `native_tools_sha256` | `offline/native-tools.sha256` |
 | `fixed_point_sha256` | `fixed-point.json` |
 | `host_result_sha256` | `host-evidence/result.txt` with hosted Windows qualification |
 | `rollback_sha256` | `rollback/result.json` |
+| `parity_rust_sha256` | Independently verified Rust parity reference compiler binary for this host |
 
 The independent reviewer supplies `parity/review.json` and its digest
-through an authenticated review channel. It has `format` (integer `1`),
-`revision`, `verdict` (`"accepted"` on approval), and
-`unresolved_differences` (an empty array on approval). Its `checks` object
-is keyed by the parity filenames without `.txt`, each with `passed` and
-the `sha256` of the corresponding evidence file. The review must come
-from outside the candidate-producing run. A locally computed checksum
-identifies bytes. Authenticate the index checksum and independent parity
-review checksum through the applicable trusted channels before using them.
+through an authenticated review channel. The review carries `format`
+(integer `2`), `revision`, `index_sha256`, `verdict` (`"accepted"` on
+approval), and `unresolved_differences` (an empty array on approval).
+Its `hosts` object identifies each host's `archive_sha256`,
+`installer_receipt_sha256`, `candidate_sha256` from the installer Stage 2
+digest, and `rust_sha256` from the authenticated index. A change in the
+index or compiler identities requires a new review even at the same
+source revision. The `checks` object is keyed by category, each with
+`passed` and the `sha256` of the corresponding category JSON.
+
+Each category JSON carries `format` (integer `1`), `revision`,
+`category` and `hosts`. Under each host, map the case name to the
+shared `input_sha256`, integer `expected_exit`, and
+`candidate_record_sha256` and `rust_record_sha256` of the respective
+command records. Include all required cases and retain any additional
+coverage the independent review needs.
+
+| Category | Required cases on each host |
+| --- | --- |
+| `positive` | `compile` |
+| `negative` | `diagnostics` |
+| `runtime` | `execution` |
+| `interop` | `c`, `cpp` |
+| `verification` | `export`, `proof` |
+| `source-tools` | `cli`, `lsp` |
+| `editor` | `activation` |
+| `sdk` | `consumer` |
+| `self-build-performance` | `clean`, `warm` |
+
+Each command record contains the executed `argv` array, `compiler_sha256`,
+`input_sha256`, integer `exit`, and the captured `stdout` and `stderr`
+strings. Performance records also contain `elapsed_seconds`. The
+reviewer checks the command records and retained inputs and resolves
+differences in outputs, coverage or performance before accepting.
+The gate checks correspondence and completeness of those records. It
+does not rerun the parity workload. Authenticate the index checksum
+and independent parity review checksum through their trusted channels
+before using them.
 
 ```sh
 python -B scripts/self-hosted-release/check-cutover.py --evidence EVIDENCE --revision REVISION --index-sha256 INDEX_SHA256 --parity-review-sha256 INDEPENDENT_REVIEW_SHA256 --report target/cutover-report.json

@@ -6,6 +6,31 @@ import re
 import stat
 from pathlib import Path
 
+SOURCE = b"fn main() -> i32 { return 42; }\n"
+LSP_REQUESTS = (
+    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}},
+    {"jsonrpc": "2.0", "method": "initialized", "params": {}},
+    {"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": None},
+    {"jsonrpc": "2.0", "method": "exit", "params": None},
+)
+
+
+def lsp_reply(message, request_id, version):
+    require(message["jsonrpc"] == "2.0" and type(message["id"]) is int
+            and message["id"] == request_id and "error" not in message,
+            f"unexpected LSP reply to request {request_id}")
+    if request_id == 1:
+        require(message["result"]["serverInfo"] == {"name": "zeo-lsp", "version": version}
+                and isinstance(message["result"]["capabilities"], dict), "unexpected LSP identity or capabilities")
+    else:
+        require(message["result"] is None, "unexpected LSP shutdown result")
+
+
+def source_lsp_version(source):
+    matches = re.findall(rb'^const VERSION: Text = "([0-9]+\.[0-9]+\.[0-9]+(?:[-+][\w.+-]+)?)";\r?$', source, re.MULTILINE)
+    require(len(matches) == 1, "candidate source has no unique LSP version")
+    return matches[0].decode("ascii")
+
 RUST_TAG = "v0.3.5"
 RUST_ARCHIVES = {
     "linux-arm64": "101153efcd2d713b0481a33d78f10e7db892b83831a0a5383562d25f2f6c51bd",
