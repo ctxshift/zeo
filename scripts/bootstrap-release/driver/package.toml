@@ -1,0 +1,14 @@
+manifest-version = 1
+
+[package]
+name = "zeo-bootstrap-driver"
+version = "0.1.0"
+source-root = "src"
+
+[dependencies]
+core = { registry = "zeo", package = "zeo-core", version = "0.2.7" }
+std = { registry = "bootstrap", package = "zeo-std", version = "0.2.11" }
+
+[targets.bootstrap-driver]
+kind = "executable"
+root-module = "driver"

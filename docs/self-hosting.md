@@ -947,9 +947,22 @@ python -B scripts/bootstrap-snapshot.py pack --bundle BUNDLE --bundle-sha256 BUN
 The packer writes `zeo-bootstrap-v1-HOST-REVISION_PREFIX.tar`, `archive.sha256`
 and `manifest.sha256` in the output directory. Check both digests against the
 [version 1 archive index](bootstrap-snapshot-v1.json), or obtain them through
-another trusted channel for a new snapshot. Follow the
-[offline build instructions](../scripts/bootstrap-snapshot.md) from a fresh
-unpack. Re-run packing with `--regenerate-with GENERATOR` on the matching host
+another trusted channel for a new snapshot. Assemble the consumer release kit
+from the indexed archive with the development packaging command.
+
+```sh
+python -B scripts/package-bootstrap-release.py --archive ARCHIVE.tar --out target/release-kit
+```
+
+The kit wraps the unchanged v1 archive with a CMake entry point and the source
+for a Zeo bootstrap driver. Transfer the kit and publish its SHA-256 through the
+trusted release channel. Follow the [offline build and installation guide](../scripts/bootstrap-release/README.md)
+to build Stage 0, rebuild the locked compiler as Stage 1, and check the installed
+binary using local inputs and the native C toolchain.
+
+The [original v1 build recipe](../scripts/bootstrap-snapshot.md) remains part
+of the indexed archive and serves the Python qualification path. Re-run packing
+with `--regenerate-with GENERATOR` on the matching host
 to re-emit and compare every generated file with the declared generator. Use a
 new output directory for each run, with `mise run toolchain --` before the
 Python command when testing from the development checkout.

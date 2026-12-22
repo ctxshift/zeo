@@ -1,0 +1,181 @@
+use core;
+use std.console;
+use std.process;
+
+// The pinned Std process adapter reads UTF-8 arguments into caller storage.
+const ARGUMENT_CAPACITY: usize = 4096;
+
+enum Error {
+    Argument,
+    Storage,
+    Command,
+}
+
+fn argument<'a>(index: usize, storage: &'a mut Buffer) -> Result<Text<'a>, Error> {
+    return match process.argument(index, storage) {
+        Result.Ok(value) => match value {
+            Option.Some(text) => Result.Ok(text),
+            Option.None => Result.Err(Error.Argument),
+        },
+        Result.Err(_) => Result.Err(Error.Argument),
+    };
+}
+
+fn argument_storage(_: AllocError) -> Error {
+    return Error.Storage;
+}
+
+fn invoke<comptime N: usize>(
+    program: Text,
+    directory: Text,
+    args: [Text; N],
+) -> Result<process.ExitStatus, process.ProcessError> {
+    var command = try process.Command.new(program);
+    defer process.Command.close(move command);
+    try command.working_directory(directory);
+    for i in 0..N {
+        try command.arg(args[i]);
+    }
+    const child = try command.spawn(process.ChildStdio {
+        stdin: process.Stdio.Null,
+        stdout: process.Stdio.Inherit,
+        stderr: process.Stdio.Inherit,
+    });
+    return process.Child.close(move child);
+}
+
+fn step<comptime N: usize>(
+    label: Text<'static>,
+    program: Text,
+    directory: Text,
+    args: [Text; N],
+) -> Result<void, Error> {
+    _ = console.println(label);
+    return match invoke::<comptime N>(program, directory, args) {
+        Result.Ok(status) => match status {
+            process.ExitStatus.Exited(code) => if code == 0 {
+                Result.Ok()
+            } else {
+                Result.Err(Error.Command)
+            },
+            process.ExitStatus.Signalled(_) => Result.Err(Error.Command),
+        },
+        _ => Result.Err(Error.Command),
+    };
+}
+
+fn rebuild(heap: &HeapAllocator) -> Result<void, Error> {
+    var cmake_arg = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(argument_storage);
+    defer core.mem.release(move cmake_arg);
+    var recipe_arg = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(argument_storage);
+    defer core.mem.release(move recipe_arg);
+    var stage0_arg = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(argument_storage);
+    defer core.mem.release(move stage0_arg);
+    var jobs_arg = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(argument_storage);
+    defer core.mem.release(move jobs_arg);
+    var prefix_arg = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(argument_storage);
+    defer core.mem.release(move prefix_arg);
+    const cmake = try argument(1, &mut cmake_arg);
+    const recipe = try argument(2, &mut recipe_arg);
+    const stage0 = try argument(3, &mut stage0_arg);
+    const jobs = try argument(4, &mut jobs_arg);
+    const prefix = try argument(5, &mut prefix_arg);
+    const stage1 = comptime if core.comptime.is_windows() {
+        "./stage1/bin/zeo-dev.exe"
+    } else {
+        "./stage1/bin/zeo-dev"
+    };
+
+    try step::<comptime 3>("Prepare Stage 1 emission", cmake, ".",["-E", "make_directory", "stage1-c"]);
+    try step::<comptime 14>(
+        "Emit locked Stage 1 C",
+        stage0,
+        "snapshot/source",
+        [
+            "emit-c",
+            "compiler/package.toml",
+            "../../stage1-c",
+            "--profile",
+            "iteration",
+            "--runtime-checks",
+            "on",
+            "--float-mode",
+            "strict",
+            "--target",
+            "zeo-dev",
+            "--locked",
+            "--package-cache",
+            "../packages",
+        ],
+    );
+    try step::<comptime 8>(
+        "Configure Stage 1",
+        cmake,
+        ".",
+        [
+            "-S",
+            recipe,
+            "-B",
+            "stage1",
+            "-G",
+            "Ninja",
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DZEO_STAGE=1",
+        ],
+    );
+    try step::<comptime 5>(
+        "Build Stage 1",
+        cmake,
+        ".",
+        ["--build", "stage1", "--parallel", jobs, "--verbose"],
+    );
+    try step::<comptime 1>("Check Stage 1 entry point", stage1, ".",["--help"]);
+    try step::<comptime 7>(
+        "Check Stage 1 compiler lock",
+        stage1,
+        ".",
+        [
+            "check",
+            "snapshot/source/compiler/package.toml",
+            "--target",
+            "zeo-dev",
+            "--locked",
+            "--package-cache",
+            "snapshot/packages",
+        ],
+    );
+    try step::<comptime 2>("Record verified build", cmake, ".",["-P", "receipt.cmake"]);
+    if core.mem.len(core.text.bytes(prefix)) != 0 {
+        try step::<comptime 6>(
+            "Install Stage 1",
+            cmake,
+            ".",
+            [
+                "--install",
+                "stage1",
+                "--prefix",
+                prefix,
+                "--component",
+                "ZeoSnapshot",
+            ],
+        );
+    }
+    return Result.Ok();
+}
+
+fn main() -> i32 {
+    var heap = core.mem.heap();
+    defer core.mem.end(move heap);
+    return match rebuild(&heap) {
+        Result.Ok => 0,
+        Result.Err(problem) => {
+            const message = match problem {
+                Error.Argument => "Could not read bootstrap argument",
+                Error.Storage => "Could not allocate bootstrap argument storage",
+                Error.Command => "Bootstrap command failed",
+            };
+            _ = console.println(message);
+            1
+        },
+    };
+}

@@ -1,0 +1,32 @@
+lock-version = 1
+root = "zeo-bootstrap-driver@editable:ee0003ba1a4fad5749f56aeb3a7b3370592508dbc465ff147ff0bddfce96d678"
+
+[[packages]]
+id = "zeo-bootstrap-driver@editable:ee0003ba1a4fad5749f56aeb3a7b3370592508dbc465ff147ff0bddfce96d678"
+name = "zeo-bootstrap-driver"
+version = "0.1.0"
+source = "path"
+path = "."
+
+[packages.dependencies]
+core = "zeo-core@0.2.7:8795148cd119748adde9d85bed4292e73957b81b855bc1649dbc5e64d9810cab"
+std = "zeo-std@0.2.11:f03966a8f3dc66c7423cf64aa0c00d5be74691860814bb1827427730e6a7f2f7"
+
+[[packages]]
+id = "zeo-core@0.2.7:8795148cd119748adde9d85bed4292e73957b81b855bc1649dbc5e64d9810cab"
+name = "zeo-core"
+version = "0.2.7"
+source = "registry:zeo"
+content-hash = "sha256:50bad86cbd53eca06c5fb66267b878c40a95b2ba81f689d9172a7aeb329b59d7"
+
+[packages.dependencies]
+
+[[packages]]
+id = "zeo-std@0.2.11:f03966a8f3dc66c7423cf64aa0c00d5be74691860814bb1827427730e6a7f2f7"
+name = "zeo-std"
+version = "0.2.11"
+source = "registry:bootstrap"
+content-hash = "sha256:2e2818dc9353d7db23a55be734d053e68c9bad23721de4e8a69894884119afd1"
+
+[packages.dependencies]
+core = "zeo-core@0.2.7:8795148cd119748adde9d85bed4292e73957b81b855bc1649dbc5e64d9810cab"
