@@ -313,7 +313,8 @@ function build(bundlePath: string, checksum: string, out: string, countJobs: num
     mkdir(cwd);
     write(join(cwd, "test.zeo"), "fn main() -> i32 { return 0; }\n");
     const result = evidence.run("stage0-help", [compiler, "--help"], { cwd, env });
-    require(result.stdout.includes("Zeo compiler development driver"), "Unexpected Stage 0 help");
+    const title = result.stdout.toString().split(/\r?\n/, 1)[0];
+    require(title === "Zeo compiler development driver" || title === "Zeo compiler", "Unexpected Stage 0 help");
     evidence.run("stage0-check", [compiler, "check", "test.zeo"], { cwd, env });
     mkdir(join(cwd, "c"));
     evidence.run("stage0-emit", [compiler, "emit-c", "test.zeo", "c"], { cwd, env });
