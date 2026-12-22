@@ -181,7 +181,14 @@ fn c_forward(
     }
     core.mem.slice_mut(&mut *emitted)[ty] = 1;
     match (*state).shape(ty) {
-        Shape.Function(params, returns) => return c_callback_type(w, input, tree, state, ty, params, returns),
+        Shape.Function(params, returns) => {
+            try c_forward(w, input, tree, state, params, &mut *emitted);
+            return c_forward(w, input, tree, state, returns, emitted);
+        },
+        Shape.Pair(first, rest) => {
+            try c_forward(w, input, tree, state, first, &mut *emitted);
+            return c_forward(w, input, tree, state, rest, emitted);
+        },
         Shape.Reference(_, inner) => return c_forward(w, input, tree, state, inner, emitted),
         Shape.Array(inner, _) => try c_forward(w, input, tree, state, inner, &mut *emitted),
         Shape.Optional(inner) => try c_forward(w, input, tree, state, inner, &mut *emitted),
@@ -257,6 +264,15 @@ fn c_define_type(
     }
     core.mem.slice_mut(&mut *emitted)[ty] = 2;
     match (*state).shape(ty) {
+        Shape.Function(params, returns) => {
+            try c_define_type(w, input, tree, state, params, &mut *emitted);
+            try c_define_type(w, input, tree, state, returns, emitted);
+            return c_callback_type(w, input, tree, state, ty, params, returns);
+        },
+        Shape.Pair(first, rest) => {
+            try c_define_type(w, input, tree, state, first, &mut *emitted);
+            return c_define_type(w, input, tree, state, rest, emitted);
+        },
         Shape.Array(element, count) => {
             if count == 0 {
                 return w.ids("struct zt@ { unsigned char empty; };\n", ty, 0, 0, 0);

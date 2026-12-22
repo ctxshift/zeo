@@ -68,7 +68,7 @@ fn native_link_posix(
 }
 
 fn posix_units(heap: &HeapAllocator, build: PosixBuild, link: &mut process.Command) -> Result<void, NativeError> {
-    try posix_unit(heap, build, link, "zeo_entry.c", 0);
+    try posix_unit(heap, build, link, "zeo_entry.c", 0, Option.None());
     var name = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move name);
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
@@ -81,7 +81,7 @@ fn posix_units(heap: &HeapAllocator, build: PosixBuild, link: &mut process.Comma
             break;
         }
         index += 1;
-        try posix_unit(heap, build, &mut *link, source, index);
+        try posix_unit(heap, build, &mut *link, source, index, Option.None());
     }
     index = try posix_header_units(heap, build, link, index);
     const assets = match build.inputs {
@@ -91,7 +91,7 @@ fn posix_units(heap: &HeapAllocator, build: PosixBuild, link: &mut process.Comma
     for asset in 0..assets.count() {
         if assets.kind(asset) == resolver.NativeKind.Source {
             index += 1;
-            try posix_unit(heap, build, &mut *link, assets.path(asset), index);
+            try posix_unit(heap, build, &mut *link, assets.path(asset), index, Option.Some(assets.owner(asset)));
         }
     }
     for asset in 0..assets.count() {
@@ -108,6 +108,7 @@ fn posix_unit(
     link: &mut process.Command,
     source: Text,
     index: usize,
+    owner: Option<usize>,
 ) -> Result<void, NativeError> {
     const cpp_unit = native_cpp_unit(source);
     var cpp_data = try native_buffer(heap);
@@ -116,7 +117,7 @@ fn posix_unit(
     var command = try process.Command.new(compiler).map_err(native_process_error);
     defer process.Command.close(move command);
     try command.working_directory(build.stage).map_err(native_process_error);
-    try command.arg(if cpp_unit { "-std=c++20" } else { "-std=c11" }).map_err(native_process_error);
+    try command.arg(if cpp_unit { native_standard_for(build.inputs, owner).clang_flag() } else { "-std=c11" }).map_err(native_process_error);
     try command.arg("-pthread").map_err(native_process_error);
     comptime if core.comptime.is_linux() {
         try command.arg("-D_DEFAULT_SOURCE").map_err(native_process_error);
@@ -140,7 +141,7 @@ fn posix_unit(
     try command.arg(try native_join:: <comptime 3>(&mut scratch, ["-I", build.runtime, "/compiler/src/native"])).map_err(native_process_error);
     try command.arg(try native_join:: <comptime 3>(&mut scratch, ["-I", build.runtime, "/src/codegen/runtime"])).map_err(native_process_error);
     match build.inputs {
-        Option.Some(assets) => try posix_includes(assets, &mut command, &mut scratch, cpp_unit),
+        Option.Some(assets) => try posix_includes(assets, &mut command, &mut scratch, cpp_unit, owner),
         Option.None => {},
     }
     const object = try native_index(&mut scratch, "object-", index, ".o");
@@ -159,10 +160,10 @@ fn posix_includes(
     command: &mut process.Command,
     scratch: &mut strings.StringBuilder,
     cpp_unit: bool,
+    owner: Option<usize>,
 ) -> Result<void, NativeError> {
     for index in 0..assets.count() {
-        const kind = assets.kind(index);
-        if kind == resolver.NativeKind.Include || (cpp_unit && kind == resolver.NativeKind.CppInclude) {
+        if native_include_matches(assets, index, cpp_unit, owner) {
             const path = try native_join:: <comptime 2>(&mut *scratch, ["-I", assets.path(index)]);
             try command.arg(path).map_err(native_process_error);
         }

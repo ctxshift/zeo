@@ -1,6 +1,8 @@
 use core;
+use core.decimal;
 use core.string_builder as strings;
 use resolver;
+use source;
 use std.process;
 
 fn native_cpp_unit(path: Text) -> bool {
@@ -8,11 +10,49 @@ fn native_cpp_unit(path: Text) -> bool {
     return core.bytes.ends_with(bytes, b".cpp") || core.bytes.ends_with(bytes, b".cc") || core.bytes.ends_with(bytes, b".cxx");
 }
 
-fn native_source_language(path: Text) -> Text<'static> {
-    return if native_cpp_unit(path) {
-        "c++20:/EHsc:"
-    } else {
-        ""
+fn native_standard_for(
+    inputs: Option<&resolver.NativeInputs>,
+    owner: Option<usize>,
+) -> resolver.NativeCppStandard {
+    return match inputs {
+        Option.Some(assets) => assets.cpp_standard(owner),
+        Option.None => resolver.NativeCppStandard.Cpp17,
+    };
+}
+
+fn native_include_matches(
+    assets: &resolver.NativeInputs,
+    index: usize,
+    cpp_unit: bool,
+    owner: Option<usize>,
+) -> bool {
+    const kind = assets.kind(index);
+    return match owner {
+        Option.Some(package) => assets.owner(index) == package && (kind == resolver.NativeKind.Include || (cpp_unit && kind == resolver.NativeKind.CppInclude)),
+        Option.None => kind == resolver.NativeKind.Include,
+    };
+}
+
+fn native_header_owner(
+    heap: &HeapAllocator,
+    directory: Text,
+    unit: Text,
+    scratch: &mut strings.StringBuilder,
+) -> Result<Option<usize>, NativeError> {
+    const path = try native_join::<comptime 3>(scratch,[directory, "/", unit]);
+    const data = try source.load(path, heap).map_err(native_source_error);
+    defer source.release(move data);
+    const input = try source.view(&data, source.SourceId.new(path)).map_err(native_source_error);
+    const text = input.text();
+    const prefix = "// zeo package owner ";
+    if !core.bytes.starts_with(core.text.bytes(text), core.text.bytes(prefix)) {
+        return Result.Ok(Option.None());
+    }
+    const end = argument_separator(text, b'\n');
+    const owner = native_part(text, native_length(prefix), end);
+    return match decimal.parse_usize(owner) {
+        Result.Ok(value) => Result.Ok(Option.Some(value)),
+        Result.Err(_) => Result.Err(NativeError.ChangedInputs),
     };
 }
 
@@ -61,7 +101,8 @@ fn native_header_units(
             Option.Some(source) => source,
             Option.None => break,
         };
-        try native_unit(heap, build, unit, first + index, &mut *link, pass);
+        const owner = try native_header_owner(heap, build.stage, unit, &mut path);
+        try native_unit(heap, build, unit, first + index, owner, &mut *link, pass);
         index += 1;
     }
     return Result.Ok(first + index);
@@ -83,7 +124,8 @@ fn posix_header_units(
             Option.Some(source) => source,
             Option.None => break,
         };
-        try posix_unit(heap, build, &mut *link, unit, before + index + 1);
+        const owner = try native_header_owner(heap, build.stage, unit, &mut path);
+        try posix_unit(heap, build, &mut *link, unit, before + index + 1, owner);
         index += 1;
     }
     return Result.Ok(before + index);

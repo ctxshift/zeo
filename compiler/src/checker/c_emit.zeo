@@ -200,17 +200,24 @@ fn c_save_unit(
     name: Text,
     index: Option<usize>,
 ) -> Result<void, Problem> {
+    try c_unit_path(path, directory, name, ".c", index);
+    const target = try strings.view(&(*path).text).map_err(package_text_storage);
+    return c_save(w, target);
+}
+
+fn c_unit_path(path: &mut CWriter, directory: Text, name: Text, extension: Text, index: Option<usize>) -> Result<void, Problem> {
     strings.clear(&mut (*path).text);
     try path.put(directory);
     try path.put("/");
     try path.put(name);
     match index {
-        Option.Some(value) => try path.ids("@.c", value, 0, 0, 0),
-        Option.None => {
+        Option.Some(value) => {
+            try path.num(value);
+            try path.put(extension);
         },
+        Option.None => {},
     }
-    const target = try strings.view(&(*path).text).map_err(package_text_storage);
-    return c_save(w, target);
+    return Result.Ok();
 }
 
 fn emit_checked_c(
@@ -297,6 +304,7 @@ fn emit_checked_c(
     try c_statics(&mut w, input, tree, state, false);
     try w.put("#endif\n");
     const split = output.layout == CLayout.Units || vectors.len::<HeaderImport>(&(*state).headers.imports) != 0;
+    try validate_header_outputs(&mut path, output, &(*state).headers, split, count);
     if split {
         try c_save_unit(&mut w, &mut path, output.directory, "zeo_program.h", Option.None());
         try w.put("#include \"zeo_program.h\"\n");

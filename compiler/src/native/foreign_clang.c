@@ -255,8 +255,13 @@ static char *resolve_header(const uint8_t *directory, size_t length, const uint8
 }
 
 static int parse_header(Header *header, const uint8_t *origin, size_t origin_len,
-                        const uint8_t *name, size_t name_len, const uint8_t *includes, size_t includes_len) {
+                        const uint8_t *name, size_t name_len, const uint8_t *includes, size_t includes_len,
+                        const uint8_t *standard, size_t standard_len) {
     if (!relative_header(name, name_len)) return HEADER;
+    char standard_arg[16];
+    if (!standard_len || standard_len >= sizeof standard_arg) return HEADER;
+    memcpy(standard_arg, standard, standard_len);
+    standard_arg[standard_len] = 0;
     size_t image_dir = 0;
     for (size_t i = 0; i < origin_len; ++i)
         if (path_separator(origin[i])) image_dir = i + 1;
@@ -277,7 +282,7 @@ static int parse_header(Header *header, const uint8_t *origin, size_t origin_len
     if (includes_len) memcpy(directories, includes, includes_len);
     args[0] = "-x";
     args[1] = header->cpp ? "c++" : "c";
-    args[2] = header->cpp ? "-std=c++20" : "-std=c17";
+    args[2] = standard_arg;
     int argc = 3;
     size_t start = 0;
     for (size_t i = 0; i < includes_len; ++i) {
@@ -306,12 +311,13 @@ static int parse_header(Header *header, const uint8_t *origin, size_t origin_len
 }
 
 uint8_t *zdev_foreign_open(uint8_t *source, uintptr_t source_len, uint8_t *name, uintptr_t name_len,
-                          uint32_t cpp, uint8_t *includes, uintptr_t includes_len, uint8_t *status) {
+                          uint32_t cpp, uint8_t *includes, uintptr_t includes_len,
+                          uint8_t *standard, uintptr_t standard_len, uint8_t *status) {
     *status = ALLOCATION;
     Header *header = calloc(1, sizeof(*header));
     if (!header) return NULL;
     header->cpp = cpp != 0;
-    *status = (uint8_t)parse_header(header, source, source_len, name, name_len, includes, includes_len);
+    *status = (uint8_t)parse_header(header, source, source_len, name, name_len, includes, includes_len, standard, standard_len);
     if (*status != OK) goto fail;
     *status = HEADER;
     unsigned diagnostics = header->api.getNumDiagnostics(header->unit);
@@ -358,6 +364,43 @@ uint32_t zdev_foreign_output_conflict(uint8_t *opaque, uint8_t *output, uintptr_
     if (same_file(header->path, check.destination)) return 1;
     check.api->getInclusions(header->unit, check_inclusion, &check);
     return (uint32_t)check.conflict;
+}
+
+typedef struct {
+    const Api *api;
+    uint8_t *out;
+    size_t capacity;
+    size_t length;
+} IncludePaths;
+
+static void append_include_path(void *file, SourceLocation *stack, unsigned count, void *opaque) {
+    (void)stack;
+    (void)count;
+    IncludePaths *paths = opaque;
+    if (paths->length == SIZE_MAX) return;
+    String location = paths->api->getFileName(file);
+    const char *name = paths->api->getCString(location);
+    if (name && *name) {
+        size_t length = strlen(name);
+        if (memchr(name, '\n', length) || length >= SIZE_MAX - paths->length) {
+            paths->length = SIZE_MAX;
+        } else {
+            size_t end = paths->length + length;
+            if (end < paths->capacity) {
+                memcpy(paths->out + paths->length, name, length);
+                paths->out[end] = '\n';
+            }
+            paths->length = end + 1;
+        }
+    }
+    paths->api->disposeString(location);
+}
+
+uintptr_t zdev_foreign_include_paths(uint8_t *opaque, uint8_t *out, uintptr_t capacity) {
+    Header *header = (Header *)opaque;
+    IncludePaths paths = {&header->api, out, capacity, 0};
+    header->api.getInclusions(header->unit, append_include_path, &paths);
+    return paths.length;
 }
 
 typedef struct {

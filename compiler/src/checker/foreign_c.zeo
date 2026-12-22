@@ -104,7 +104,7 @@ fn c_value(
         Shape.Word(_) => Result.Ok(true),
         Shape.Float(_) => Result.Ok(true),
         Shape.RawPointer => Result.Ok(true),
-        Shape.Function(_, _) => Result.Ok(!field),
+        Shape.Function(_, _) => Result.Ok(true),
         Shape.Integer(_, bits) => Result.Ok(bits == 8 || bits == 16 || bits == 32 || bits == 64),
         Shape.Array(element, count) => {
             if !field || count == 0 {
@@ -113,8 +113,11 @@ fn c_value(
             c_value(s, tree, element, true, depth + 1, state)
         },
         Shape.Nominal(owner, arguments) => {
-            if node_kind(s, tree, owner) != parser.Kind.Struct || !c_record(s, tree, owner) {
+            if node_kind(s, tree, owner) != parser.Kind.Struct {
                 return Result.Ok(false);
+            }
+            if !c_record(s, tree, owner) {
+                return callback_scalar(s, tree, ty, depth, state);
             }
             const fields = child_kind(s, tree, owner, parser.Kind.Fields);
             var member = first_child(s, tree, fields);

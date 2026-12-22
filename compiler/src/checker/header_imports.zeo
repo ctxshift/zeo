@@ -15,10 +15,18 @@ extern C fn zdev_foreign_open(
     language_code: u32,
     includes: RawPointer,
     includes_len: usize,
+    standard: RawPointer,
+    standard_len: usize,
     status: RawPointer,
 ) -> RawPointer;
 
 extern C fn zdev_foreign_close(header: RawPointer) -> void;
+
+extern C fn zdev_foreign_include_paths(
+    header: RawPointer,
+    data: RawPointer,
+    capacity: usize,
+) -> usize;
 
 extern C fn zdev_foreign_output_conflict(
     header: RawPointer,
@@ -73,6 +81,7 @@ struct HeaderImport {
     alias: usize,
     path: HeaderText,
     language: HeaderLanguage,
+    owner: Option<usize>,
     first: usize,
     end: usize,
 }
@@ -96,6 +105,7 @@ resource struct HeaderBindings {
     imports: vectors.Vec<HeaderImport>,
     functions: vectors.Vec<HeaderBinding>,
     types: vectors.Vec<HeaderType>,
+    protected_files: vectors.Vec<resolver.FileIdentity>,
     text: strings.StringBuilder,
 }
 
@@ -119,11 +129,14 @@ fn new_header_bindings(heap: &HeapAllocator) -> Result<HeaderBindings, Problem> 
     errdefer vectors.release::<HeaderBinding>(move functions);
     const types = try vectors.heap::<HeaderType>(heap, 0).map_err(storage);
     errdefer vectors.release::<HeaderType>(move types);
+    const protected_files = try vectors.heap::<resolver.FileIdentity>(heap, 0).map_err(storage);
+    errdefer vectors.release::<resolver.FileIdentity>(move protected_files);
     const text = try strings.heap(heap, 0).map_err(storage);
     return Result.Ok(HeaderBindings {
         imports: move imports,
         functions: move functions,
         types: move types,
+        protected_files: move protected_files,
         text: move text,
     });
 }
@@ -132,6 +145,7 @@ fn release_header_bindings(bindings: HeaderBindings) -> void {
     vectors.release::<HeaderImport>(move bindings.imports);
     vectors.release::<HeaderBinding>(move bindings.functions);
     vectors.release::<HeaderType>(move bindings.types);
+    vectors.release::<resolver.FileIdentity>(move bindings.protected_files);
     strings.release(move bindings.text);
 }
 
@@ -168,6 +182,7 @@ fn parse_header(
     path: Text,
     language: HeaderLanguage,
     includes: Text,
+    standard: resolver.NativeCppStandard,
     s: Text,
     tree: &parser.Tree,
     site: usize,
@@ -175,9 +190,14 @@ fn parse_header(
     const origin_bytes = core.text.bytes(origin);
     const name = core.text.bytes(path);
     const dirs = core.text.bytes(includes);
+    const flag = core.text.bytes(if language == HeaderLanguage.Cpp {
+        standard.clang_flag()
+    } else {
+        "-std=c17"
+    });
     var status: u8 = 0;
     const handle: RawPointer;
-    // SAFETY: The adapter reads both live slices and writes only one status byte.
+    // SAFETY: The adapter reads the live slices and writes only one status byte.
     unsafe {
         handle = zdev_foreign_open(
             core.mem.raw_slice(origin_bytes),
@@ -191,6 +211,8 @@ fn parse_header(
             },
             core.mem.raw_slice(dirs),
             core.mem.len(dirs),
+            core.mem.raw_slice(flag),
+            core.mem.len(flag),
             core.mem.raw_ref_mut(&mut status),
         );
     }
@@ -221,6 +243,11 @@ fn collect_headers(
     return Result.Ok();
 }
 
+struct HeaderConfig {
+    owner: Option<usize>,
+    cpp_standard: resolver.NativeCppStandard,
+}
+
 fn header_include_paths(
     input: CheckInput,
     tree: &parser.Tree,
@@ -228,10 +255,13 @@ fn header_include_paths(
     site: usize,
     language: HeaderLanguage,
     paths: &mut strings.StringBuilder,
-) -> Result<void, Problem> {
+) -> Result<HeaderConfig, Problem> {
     const program = match input.program {
         Option.Some(value) => value,
-        Option.None => return Result.Ok(),
+        Option.None => return Result.Ok(HeaderConfig {
+            owner: Option.None(),
+            cpp_standard: resolver.NativeCppStandard.Cpp17,
+        }),
     };
     const file = match tree.file_of_node(site) {
         Option.Some(value) => value,
@@ -256,7 +286,8 @@ fn header_include_paths(
             try add(paths, "\n");
         }
     }
-    return Result.Ok();
+    const owner = Option.Some(program.native_owner(file));
+    return Result.Ok(HeaderConfig { owner, cpp_standard: native.cpp_standard(owner) });
 }
 
 fn collect_header(
@@ -287,27 +318,20 @@ fn collect_header(
     };
     var include_paths = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move include_paths);
-    try header_include_paths(input, tree, heap, literal, language, &mut include_paths);
+    const config = try header_include_paths(input, tree, heap, literal, language, &mut include_paths);
     const includes = try strings.view(&include_paths).map_err(package_text_storage);
-    const header = try parse_header(origin, try header_buffer(&buffer, size), language, includes, s, tree, literal);
+    const header = try parse_header(
+        origin,
+        try header_buffer(&buffer, size),
+        language,
+        includes,
+        config.cpp_standard,
+        s,
+        tree,
+        literal,
+    );
     defer close_header(move header);
-    match input.output {
-        Option.Some(output) => {
-            const destination = core.text.bytes(output.destination);
-            if core.mem.len(destination) != 0 {
-                const conflict: u32;
-                // SAFETY: The adapter reads the live destination and inspects the open translation unit.
-                unsafe {
-                    conflict = zdev_foreign_output_conflict(header.handle, core.mem.raw_slice(destination), core.mem.len(destination));
-                }
-                if conflict != 0 {
-                    return Result.Err(at_node(s, tree, literal, ProblemKind.HeaderOutput));
-                }
-            }
-        },
-        Option.None => {
-        },
-    }
+    try validate_header_destination(input, tree, literal, heap, &header, &mut (*state).headers);
     const path_size: usize;
     {
         const out = core.mem.slice_mut(&mut buffer);
@@ -343,10 +367,81 @@ fn collect_header(
             alias,
             path: stored_path,
             language,
+            owner: config.owner,
             first,
             end: vectors.len::<HeaderBinding>(&(*state).headers.functions),
         },
     );
+    return Result.Ok();
+}
+
+fn validate_header_destination(
+    input: CheckInput, tree: &parser.Tree, site: usize, heap: &HeapAllocator, header: &ParsedHeader,
+    table: &mut HeaderBindings,
+) -> Result<void, Problem> {
+    const output = match input.output {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(),
+    };
+    const destination = core.text.bytes(output.destination);
+    if core.mem.len(destination) == 0 { return Result.Ok(); }
+    if same(output.destination, output.directory) {
+        try protect_header_files(header, heap, table);
+        return Result.Ok();
+    }
+    const conflict: u32;
+    // SAFETY: The adapter reads the live destination and inspects the open translation unit.
+    unsafe {
+        conflict = zdev_foreign_output_conflict((*header).handle, core.mem.raw_slice(destination), core.mem.len(destination));
+    }
+    if conflict != 0 { return Result.Err(at_node(input.text(), tree, site, ProblemKind.HeaderOutput)); }
+    return Result.Ok();
+}
+
+fn protect_header_files(
+    header: &ParsedHeader,
+    heap: &HeapAllocator,
+    table: &mut HeaderBindings,
+) -> Result<void, Problem> {
+    const size: usize;
+    // SAFETY: Zero capacity queries the required size without writing.
+    unsafe {
+        size = zdev_foreign_include_paths((*header).handle, core.mem.raw_null(), 0);
+    }
+    if size == ~0 {
+        return Result.Err(checked_invariant());
+    }
+    if size == 0 {
+        return Result.Ok();
+    }
+    var storage_data = try core.mem.allocate_heap(heap, size, 0).map_err(storage);
+    defer core.mem.release(move storage_data);
+    const used: usize;
+    {
+        const out = core.mem.slice_mut(&mut storage_data);
+        // SAFETY: The adapter writes no more than the allocated capacity.
+        unsafe {
+            used = zdev_foreign_include_paths((*header).handle, core.mem.raw_slice_mut(&out), core.mem.len(out));
+        }
+    }
+    if used != size {
+        return Result.Err(checked_invariant());
+    }
+    const paths = try header_buffer(&storage_data, size);
+    const bytes = core.text.bytes(paths);
+    var start: usize = 0;
+    for end in 0..size {
+        if bytes[end] != b'\n' {
+            continue;
+        }
+        const path = fragment(paths, start, end);
+        match resolver.source_identity(path) {
+            Result.Ok(identity) => try push::<resolver.FileIdentity>(&mut (*table).protected_files, identity),
+            Result.Err(_) => {
+            },
+        }
+        start = end + 1;
+    }
     return Result.Ok();
 }
 

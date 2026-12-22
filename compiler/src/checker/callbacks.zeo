@@ -1,14 +1,40 @@
 use core;
 use parser;
 
-fn callback_scalar(state: &State, ty: usize) -> bool {
+fn callback_scalar(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    if depth == MAX_LAYOUT_DEPTH {
+        return Result.Ok(false);
+    }
     return match state.shape(ty) {
-        Shape.Bool => true,
-        Shape.RawPointer => true,
-        Shape.Word(_) => true,
-        Shape.Float(_) => true,
-        Shape.Integer(_, bits) => bits == 8 || bits == 16 || bits == 32 || bits == 64,
-        _ => false,
+        Shape.Bool => Result.Ok(true),
+        Shape.RawPointer => Result.Ok(true),
+        Shape.Word(_) => Result.Ok(true),
+        Shape.Float(_) => Result.Ok(true),
+        Shape.Integer(_, bits) => Result.Ok(bits == 8 || bits == 16 || bits == 32 || bits == 64),
+        Shape.Nominal(owner, args) => {
+            if node_kind(s, tree, owner) != parser.Kind.Struct {
+                return Result.Ok(false);
+            }
+            match try checked_representation(s, tree, owner) {
+                CheckedRepresentation.Transparent => {
+                    const fields = child_kind(s, tree, owner, parser.Kind.Fields);
+                    const field = first_child(s, tree, fields);
+                    if fields == owner || child_count(s, tree, fields, field) != 1 {
+                        return Result.Ok(false);
+                    }
+                    const payload = try field_type_with(s, tree, owner, args, field, Resolution.Shape, state);
+                    callback_scalar(s, tree, payload, depth + 1, state)
+                },
+                _ => Result.Ok(false),
+            }
+        },
+        _ => Result.Ok(false),
     };
 }
 
@@ -24,14 +50,14 @@ fn callback_annotation(
         Shape.Pair(result, next) => { reversed = next; result },
         _ => return Result.Err(at_node(s, tree, node, ProblemKind.CBoundaryType)),
     };
-    if returns != VOID && !callback_scalar(&*state, returns) {
+    if returns != VOID && !try callback_scalar(s, tree, returns, 0, state) {
         return Result.Err(at_node(s, tree, node, ProblemKind.CBoundaryType));
     }
     var parameters = END;
     while reversed != END {
         match state.shape(reversed) {
             Shape.Pair(ty, next) => {
-                if !callback_scalar(&*state, ty) {
+                if !try callback_scalar(s, tree, ty, 0, state) {
                     return Result.Err(at_node(s, tree, node, ProblemKind.CBoundaryType));
                 }
                 parameters = try state.intern(Shape.Pair(ty, parameters));
@@ -66,7 +92,7 @@ fn callback_call(
         return Result.Err(at_node(s, tree, argument, ProblemKind.CallbackExport));
     }
     const returns = try resolve_type(s, tree, function, annotation(s, tree, function), state);
-    if returns != VOID && !callback_scalar(&*state, returns) {
+    if returns != VOID && !try callback_scalar(s, tree, returns, 0, state) {
         return Result.Err(at_node(s, tree, argument, ProblemKind.CallbackExport));
     }
     const form = child_kind(s, tree, function, parser.Kind.Parameters);
@@ -74,7 +100,7 @@ fn callback_call(
     var boundary = form;
     while boundary > tree.node(form).first {
         const ty = try resolve_type(s, tree, function, annotation(s, tree, boundary - 1), state);
-        if !callback_scalar(&*state, ty) {
+        if !try callback_scalar(s, tree, ty, 0, state) {
             return Result.Err(at_node(s, tree, argument, ProblemKind.CallbackExport));
         }
         parameters = try state.intern(Shape.Pair(ty, parameters));

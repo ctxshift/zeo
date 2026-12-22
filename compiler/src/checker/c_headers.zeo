@@ -2,6 +2,7 @@ use core;
 use core.string_builder as strings;
 use core.vector as vectors;
 use parser;
+use resolver;
 
 fn c_header_units(
     w: &mut CWriter,
@@ -14,6 +15,11 @@ fn c_header_units(
     const headers = &(*state).headers;
     for index in 0..vectors.len::<HeaderImport>(&headers.imports) {
         const item = *vectors.get::<HeaderImport>(&headers.imports, index);
+        match item.owner {
+            Option.Some(owner) => try w.ids("// zeo package owner @\n", owner, 0, 0, 0),
+            Option.None => {
+            },
+        }
         try w.put("#include <stdbool.h>\n#include <stdint.h>\n#include \"");
         try w.put(try header_text(headers, item.path));
         try w.put("\"\n");
@@ -22,15 +28,83 @@ fn c_header_units(
             const binding = *vectors.get::<HeaderBinding>(&headers.functions, function);
             try c_header_function(w, input, tree, state, binding, item.language);
         }
-        strings.clear(&mut (*path).text);
-        try path.put(directory);
-        try path.ids("/zeo_header_@", index, 0, 0, 0);
-        try path.put(if item.language == HeaderLanguage.Cpp {
-            ".cpp"
-        } else {
-            ".c"
-        });
+        try c_unit_path(
+            path,
+            directory,
+            "zeo_header_",
+            header_extension(item.language),
+            Option.Some(index),
+        );
         try c_save(w, try strings.view(&(*path).text).map_err(package_text_storage));
+    }
+    return Result.Ok();
+}
+
+fn header_extension(language: HeaderLanguage) -> Text<'static> {
+    return if language == HeaderLanguage.Cpp {
+        ".cpp"
+    } else {
+        ".c"
+    };
+}
+
+fn validate_header_outputs(
+    path: &mut CWriter,
+    output: COutput,
+    headers: &HeaderBindings,
+    split: bool,
+    functions: usize,
+) -> Result<void, Problem> {
+    if vectors.len::<resolver.FileIdentity>(&headers.protected_files) == 0 {
+        return Result.Ok();
+    }
+    if split {
+        try check_header_output(path, output.directory, "zeo_program.h", "", Option.None(), headers);
+        try check_header_output(path, output.directory, "zeo_entry.c", "", Option.None(), headers);
+        for unit in 0..(functions + 31) / 32 {
+            try check_header_output(path, output.directory, "zeo_unit_", ".c", Option.Some(unit), headers);
+        }
+    } else {
+        try check_header_output(path, output.directory, "program.c", "", Option.None(), headers);
+    }
+    if output.tests {
+        try check_header_output(path, output.directory, ".test-plan", "", Option.None(), headers);
+    }
+    for index in 0..vectors.len::<HeaderImport>(&headers.imports) {
+        const item = *vectors.get::<HeaderImport>(&headers.imports, index);
+        try check_header_output(
+            path,
+            output.directory,
+            "zeo_header_",
+            header_extension(item.language),
+            Option.Some(index),
+            headers,
+        );
+    }
+    return Result.Ok();
+}
+
+fn check_header_output(
+    path: &mut CWriter,
+    directory: Text,
+    name: Text,
+    extension: Text,
+    index: Option<usize>,
+    headers: &HeaderBindings,
+) -> Result<void, Problem> {
+    try c_unit_path(path, directory, name, extension, index);
+    const candidate = try strings.view(&(*path).text).map_err(package_text_storage);
+    const identity = match resolver.source_identity(candidate) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Ok(),
+    };
+    for offset in 0..vectors.len::<resolver.FileIdentity>(&headers.protected_files) {
+        const protected = *vectors.get::<resolver.FileIdentity>(&headers.protected_files, offset);
+        if protected == identity {
+            var issue = checked_invariant();
+            issue.kind = ProblemKind.HeaderOutput;
+            return Result.Err(issue);
+        }
     }
     return Result.Ok();
 }

@@ -18,7 +18,7 @@ def invoke(command, cwd, *, expected=0, env=None):
     return process.stderr
 
 
-def probe(driver, workspace, runtime_root, scenario):
+def probe(driver, workspace, runtime_root, scenario, reference):
     runtime = ["--runtime-root", runtime_root] if runtime_root else []
     extension = ".exe" if os.name == "nt" else ""
     image = workspace / f"answer{extension}"
@@ -40,12 +40,17 @@ def probe(driver, workspace, runtime_root, scenario):
         probe_cpp_signatures(driver, workspace, source, write, check, build)
     if scenario in ("all", "package"):
         probe_package(driver, workspace, image, runtime, write)
+    if scenario == "cpp-owner":
+        probe_cpp_owner(driver, reference, workspace, image, runtime, write)
+    if scenario in ("all", "callback-types"):
+        probe_callback_types(driver, workspace, image, runtime, write)
     if scenario in ("all", "callback"):
         probe_callback(driver, workspace, image, runtime, write)
     if scenario in ("all", "exports"):
         probe_exports(driver, workspace, image, source, runtime, write)
     if scenario in ("all", "protection"):
         probe_header_output(driver, workspace, source, runtime, write)
+        probe_positional_output(driver, workspace, source, write)
     if scenario in ("all", "layouts"):
         probe_layouts(driver, workspace, source, runtime, write)
 
@@ -309,6 +314,96 @@ def probe_callback(driver, workspace, image, runtime, write):
     print("Callback typedef retains size_t and a C function returns a callback")
 
 
+def probe_cpp_owner(driver, reference, workspace, image, runtime, write):
+    for directory in ("src/app", "inc", "support/src", "support/inc"):
+        (workspace / directory).mkdir(parents=True, exist_ok=True)
+    write(
+        "package.toml",
+        'manifest-version = 1\n[package]\nname = "scope-check"\nversion = "0.1.0"\n'
+        'source-root = "src"\n[dependencies]\nsupport = { path = "support" }\n'
+        '[cpp]\ninclude-dirs = ["inc"]\nlanguage-standard = "c++17"\n'
+        '[targets.app]\nkind = "executable"\nroot-module = "app"',
+    )
+    write("inc/config.hpp", "#define ANSWER 13")
+    write("src/app/main.zeo", "use support;\nfn main() -> i32 { return support.answer(); }")
+    write(
+        "support/package.toml",
+        'manifest-version = 1\n[package]\nname = "support"\nversion = "0.1.0"\n'
+        'source-root = "src"\n[cpp]\ninclude-dirs = ["inc"]\n'
+        'language-standard = "c++20"\nsources = ["src/answer.cpp"]',
+    )
+    write(
+        "support/src/lib.zeo",
+        'cpp import api from "api.hpp" { demo::inline_answer; demo::source_answer; }\n'
+        "pub fn answer() -> i32 { unsafe {\n"
+        "    if api.inline_answer() != api.source_answer() { return 1; }\n"
+        "    return api.source_answer();\n"
+        "} }",
+    )
+    write(
+        "support/inc/api.hpp",
+        '#include <config.hpp>\n'
+        "namespace demo {\n"
+        "template<class T> concept Supported = true;\n"
+        "inline int inline_answer() noexcept { return ANSWER; }\n"
+        "int source_answer() noexcept;\n"
+        "}",
+    )
+    write(
+        "support/src/answer.cpp",
+        '#include "api.hpp"\n'
+        "int demo::source_answer() noexcept { static_assert(Supported<int>); return ANSWER; }",
+    )
+    manifest = workspace / "package.toml"
+    for answer in (42, 43):
+        write("support/inc/config.hpp", f"#define ANSWER {answer}")
+        if answer == 42:
+            invoke([reference, "lock", manifest], workspace)
+        invoke([driver, "build", manifest, "-o", image, *runtime], workspace)
+        invoke([image], workspace, expected=answer)
+    print("Package C++ adapters and sources use the owning package's includes and standard")
+
+
+def probe_callback_types(driver, workspace, image, runtime, write):
+    (workspace / "src" / "app").mkdir(parents=True, exist_ok=True)
+    write(
+        "package.toml",
+        'manifest-version = 1\n[package]\nname = "callback-types"\nversion = "0.1.0"\n'
+        'source-root = "src"\n[c]\nsources = ["src/callback_types.c"]\n'
+        '[targets.app]\nkind = "executable"\nroot-module = "app"',
+    )
+    write(
+        "src/callback_types.c",
+        "struct Handlers { int (*empty)(void); int (*combine)(int, int); };\n"
+        "int run_handlers(struct Handlers handlers) { return handlers.combine(handlers.empty(), 2); }\n"
+        "int run_port(int (*next)(int), int port) { return next(port); }",
+    )
+    write(
+        "src/app/main.zeo",
+        "use intrinsic;\n"
+        "repr(C) struct Handlers { empty: Callback<i32>, combine: Callback<i32, i32, i32> }\n"
+        "repr(transparent) struct Port(i32);\n"
+        "extern C fn run_handlers(handlers: Handlers) -> i32;\n"
+        "extern C fn run_port(next: Callback<Port, Port>, port: Port) -> Port;\n"
+        "export C fn empty() -> i32 { return 40; }\n"
+        "export C fn combine(a: i32, b: i32) -> i32 { return a + b; }\n"
+        "export C fn next(port: Port) -> Port { return Port(port.0 + 1); }\n"
+        "fn main() -> i32 {\n"
+        "    const empty_ref: Callback<i32> = intrinsic.ffi.callback(empty);\n"
+        "    const combine_ref: Callback<i32, i32, i32> = intrinsic.ffi.callback(combine);\n"
+        "    unsafe {\n"
+        "        if run_handlers(Handlers { empty: empty_ref, combine: combine_ref }) != 42 { return 1; }\n"
+        "        return run_port(intrinsic.ffi.callback(next), Port(41)).0;\n"
+        "    }\n"
+        "}",
+    )
+    manifest = workspace / "package.toml"
+    invoke([driver, "check", manifest], workspace)
+    invoke([driver, "build", manifest, "-o", image, *runtime], workspace)
+    invoke([image], workspace, expected=42)
+    print("Explicit C callback types in records and transparent ABI wrappers")
+
+
 def probe_exports(driver, workspace, image, source, runtime, write):
     declarations = (
         "repr(C) struct Packet { value: i32, increment: i32 }\n"
@@ -357,6 +452,23 @@ def probe_header_output(driver, workspace, source, runtime, write):
     assert "would overwrite a foreign header input" in error
     assert protected.read_bytes() == before
     print("Native output cannot overwrite a transitive header input")
+
+
+def probe_positional_output(driver, workspace, source, write):
+    write("api.h", '#include "zeo_program.h"')
+    write("zeo_program.h", "int abs(int);")
+    write(
+        source.name,
+        'c import api from "api.h" { abs; }\n'
+        "fn main() -> i32 { unsafe { return api.abs(-42); } }",
+    )
+    protected = workspace / "zeo_program.h"
+    before = protected.read_bytes()
+    error = invoke([driver, "emit-c", source, "."], workspace, expected=1)
+    assert "would overwrite a foreign header input" in error
+    assert protected.read_bytes() == before
+    assert not (workspace / "zeo_entry.c").exists()
+    print("Positional C emission protects transitive headers before writing any unit")
 
 
 def probe_layouts(driver, workspace, source, runtime, write):
@@ -413,11 +525,15 @@ def main():
     parser.add_argument("driver", type=Path)
     parser.add_argument("scratch_parent", type=Path)
     parser.add_argument("--runtime-root", type=Path)
-    parser.add_argument("--scenario", choices=("all", "loose", "cpp-signatures", "package", "callback", "exports", "protection", "layouts"), default="all")
+    parser.add_argument("--reference", type=Path, help="driver used to lock the cpp-owner fixture")
+    parser.add_argument("--scenario", choices=("all", "loose", "cpp-signatures", "package", "cpp-owner", "callback", "callback-types", "exports", "protection", "layouts"), default="all")
     args = parser.parse_args()
     runtime_root = args.runtime_root.resolve(strict=True) if args.runtime_root else None
+    reference = args.reference.resolve(strict=True) if args.reference else None
+    if args.scenario == "cpp-owner" and reference is None:
+        parser.error("--scenario cpp-owner requires --reference")
     with tempfile.TemporaryDirectory(dir=args.scratch_parent) as directory:
-        probe(args.driver.resolve(strict=True), Path(directory).resolve(), runtime_root, args.scenario)
+        probe(args.driver.resolve(strict=True), Path(directory).resolve(), runtime_root, args.scenario, reference)
 
 
 if __name__ == "__main__":

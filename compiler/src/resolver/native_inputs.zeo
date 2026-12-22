@@ -8,6 +8,30 @@ pub derive(Eq) enum NativeKind { Source, Include, CppInclude, Library, Define }
 
 derive(Eq) enum NativeInputMode { Host, Zig }
 pub enum NativeCStandard { C99, C11, C17 }
+pub enum NativeCppStandard { Cpp17, Cpp20, Cpp23 }
+
+impl NativeCppStandard {
+    pub fn clang_flag(self: Self) -> Text<'static> {
+        return match self {
+            NativeCppStandard.Cpp17 => "-std=c++17",
+            NativeCppStandard.Cpp20 => "-std=c++20",
+            NativeCppStandard.Cpp23 => "-std=c++23",
+        };
+    }
+
+    pub fn msvc_flag(self: Self) -> Text<'static> {
+        return match self {
+            NativeCppStandard.Cpp17 => "/std:c++17",
+            NativeCppStandard.Cpp20 => "/std:c++20",
+            NativeCppStandard.Cpp23 => "/std:c++latest",
+        };
+    }
+}
+
+struct PackageCppStandard {
+    owner: usize,
+    standard: NativeCppStandard,
+}
 
 impl NativeCStandard {
     pub fn flag(self: Self) -> Text<'static> {
@@ -29,6 +53,7 @@ struct NativeInput {
 pub resource struct NativeInputs<'a> {
     private pool: TextPool,
     private inputs: vectors.Vec<NativeInput>,
+    private cpp_standards: vectors.Vec<PackageCppStandard>,
 }
 
 impl NativeInputs {
@@ -48,6 +73,18 @@ impl NativeInputs {
         return (*vectors.get::<NativeInput>(&(*self).inputs, index)).standard;
     }
 
+    pub fn cpp_standard(self: &Self, owner: Option<usize>) -> NativeCppStandard {
+        const package_index = match owner {
+            Option.Some(value) => value,
+            Option.None => return NativeCppStandard.Cpp17,
+        };
+        for index in 0..vectors.len::<PackageCppStandard>(&(*self).cpp_standards) {
+            const setting = *vectors.get::<PackageCppStandard>(&(*self).cpp_standards, index);
+            if setting.owner == package_index { return setting.standard; }
+        }
+        return NativeCppStandard.Cpp17;
+    }
+
     pub fn path<'a>(self: &'a Self, index: usize) -> Text<'a> {
         return get(&(*self).pool, (*vectors.get::<NativeInput>(&(*self).inputs, index)).path);
     }
@@ -55,6 +92,7 @@ impl NativeInputs {
 
 pub fn release_native_inputs(inputs: NativeInputs) -> void {
     vectors.release::<NativeInput>(move inputs.inputs);
+    vectors.release::<PackageCppStandard>(move inputs.cpp_standards);
     release_text_pool(move inputs.pool);
 }
 
@@ -62,7 +100,9 @@ fn empty_native_inputs(heap: &HeapAllocator) -> Result<NativeInputs, Error> {
     const pool = try text_pool(heap);
     errdefer release_text_pool(move pool);
     const inputs = try vectors.heap::<NativeInput>(heap, 0).map_err(storage);
-    return Result.Ok(NativeInputs { pool: move pool, inputs: move inputs });
+    errdefer vectors.release::<NativeInput>(move inputs);
+    const cpp_standards = try vectors.heap::<PackageCppStandard>(heap, 0).map_err(storage);
+    return Result.Ok(NativeInputs { pool: move pool, inputs: move inputs, cpp_standards: move cpp_standards });
 }
 
 fn native_manifest(
@@ -93,7 +133,7 @@ fn native_manifest(
             if same(section, native_assets) { has_target_assets = true; }
         }
         if same(section, "cpp") || core.bytes.starts_with(core.text.bytes(section), b"cpp.") {
-            const supported = mode == NativeInputMode.Host && same(section, "cpp") && (same(key, "sources") || same(key, "include-dirs"));
+            const supported = mode == NativeInputMode.Host && same(section, "cpp") && (same(key, "sources") || same(key, "include-dirs") || same(key, "language-standard"));
             if !supported { return Result.Err(Error.NativeConfiguration); }
         }
         if same(section, "c") || same(section, platform) || same(section, target) {
@@ -104,6 +144,20 @@ fn native_manifest(
     }
     if declares_assets && !has_target_assets { return Result.Err(Error.NativeAssets); }
 
+    const cpp_value = field_value(input, &fields, "cpp", 0, "language-standard");
+    if length(cpp_value) != 0 {
+        const name = try string_value(cpp_value);
+        const standard = if same(name, "c++17") {
+            NativeCppStandard.Cpp17
+        } else if same(name, "c++20") {
+            NativeCppStandard.Cpp20
+        } else if same(name, "c++23") {
+            NativeCppStandard.Cpp23
+        } else {
+            return Result.Err(Error.NativeConfiguration);
+        };
+        try append::<PackageCppStandard>(&mut (*result).cpp_standards, PackageCppStandard { owner, standard });
+    }
     var standard = NativeCStandard.C11;
     if mode == NativeInputMode.Zig {
         standard = try native_standard(field_value(input, &fields, "c", 0, "language-standard"), standard);

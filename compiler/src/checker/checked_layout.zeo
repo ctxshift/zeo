@@ -52,6 +52,10 @@ fn collect_checked_type(
         Shape.Reference(_, inner) => return collect_checked_type(s, tree, inner, state),
         Shape.Array(inner, _) => return collect_checked_type(s, tree, inner, state),
         Shape.Tuple(items) => return collect_checked_type(s, tree, items, state),
+        Shape.Function(first, rest) => {
+            try collect_checked_type(s, tree, first, state);
+            return collect_checked_type(s, tree, rest, state);
+        },
         Shape.Result(first, rest) => {
             try collect_checked_type(s, tree, first, state);
             return collect_checked_type(s, tree, rest, state);

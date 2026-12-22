@@ -122,7 +122,8 @@ fn cross_units(heap: &HeapAllocator, build: CrossBuild, prefix: &CrossPrefix, li
             Option.None => break,
         };
         if native_cpp_unit(source) { return Result.Err(NativeError.Cross(CrossProblem.HeaderUnits)); }
-        try cross_unit(heap, build, prefix, &mut *link, source, count, Option.None(), resolver.NativeCStandard.C11, &mut *minimum);
+        const owner = try native_header_owner(heap, build.stage, source, &mut scratch);
+        try cross_unit(heap, build, prefix, &mut *link, source, count, owner, resolver.NativeCStandard.C11, &mut *minimum);
         count += 1;
         header += 1;
     }
