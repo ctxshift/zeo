@@ -1,0 +1,32 @@
+lock-version = 1
+root = "archive-chain@editable:6ef47459693ffd05f1732a3e92f4fd6435fe470b25afde5f92451781164d668a"
+
+[[packages]]
+id = "a@editable:cb896f8db55df354af0ca31037d474ad252e4a68fe50511249f28fb2ffb8de20"
+name = "a"
+version = "0.1.0"
+source = "path"
+path = "a"
+
+[packages.dependencies]
+
+[[packages]]
+id = "archive-chain@editable:6ef47459693ffd05f1732a3e92f4fd6435fe470b25afde5f92451781164d668a"
+name = "archive-chain"
+version = "0.1.0"
+source = "path"
+path = "."
+
+[packages.dependencies]
+a = "a@editable:cb896f8db55df354af0ca31037d474ad252e4a68fe50511249f28fb2ffb8de20"
+b = "b@editable:6ef9b8a26f016b457bae8e862904c8831cd6bc7fa9a958d251a029c85463dd42"
+
+[[packages]]
+id = "b@editable:6ef9b8a26f016b457bae8e862904c8831cd6bc7fa9a958d251a029c85463dd42"
+name = "b"
+version = "0.1.0"
+source = "path"
+path = "b"
+
+[packages.dependencies]
+a = "a@editable:cb896f8db55df354af0ca31037d474ad252e4a68fe50511249f28fb2ffb8de20"

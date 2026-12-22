@@ -1,9 +1,10 @@
 # Exercise dependency order, strict C compilation and publication through the installed CLI.
 set(chain "${workspace}/archive-chain")
 file(MAKE_DIRECTORY "${chain}/a/src" "${chain}/b/src" "${chain}/src/app")
+configure_file("${CMAKE_CURRENT_LIST_DIR}/archive-chain.lock" "${chain}/package.lock" COPYONLY)
 file(WRITE "${chain}/package.toml" [=[
 manifest-version = 1
-common-sources = ["strict.c"]
+common-sources = ["src/strict.c"]
 
 [package]
 name = "archive-chain"
@@ -21,12 +22,12 @@ root-module = "app"
 foreach(dependency a b)
   file(WRITE "${chain}/${dependency}/package.toml"
     "manifest-version = 1\n\n[package]\nname = \"${dependency}\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n"
-    "\n[c]\nlink-inputs = [\"lib${dependency}.a\"]\n")
+    "\n[native-assets.${ZEO_HOST}]\nlink-inputs = [\"src/lib${dependency}.a\"]\n")
 endforeach()
 file(APPEND "${chain}/b/package.toml" "\n[dependencies]\na = { path = \"../a\" }\n")
 file(WRITE "${chain}/a/a.c" "int offline_a(void) { return 42; }\n")
 file(WRITE "${chain}/b/b.c" "extern int offline_a(void);\nint offline_b(void) { return offline_a(); }\n")
-file(WRITE "${chain}/strict.c" "#ifndef __STRICT_ANSI__\n#error expected strict C language mode\n#endif\n")
+file(WRITE "${chain}/src/strict.c" "#ifndef __STRICT_ANSI__\n#error expected strict C language mode\n#endif\n")
 set(program [=[
 extern C fn offline_b() -> i32;
 
@@ -42,10 +43,10 @@ find_program(archiver ar REQUIRED)
 foreach(dependency a b)
   set(dir "${chain}/${dependency}")
   run("archive-compile-${dependency}" "$ENV{CC}" -c "${dir}/${dependency}.c" -o "${dir}/${dependency}.o")
-  run("archive-link-${dependency}" "${archiver}" rcs "${dir}/lib${dependency}.a" "${dir}/${dependency}.o")
+  run("archive-link-${dependency}" "${archiver}" rcs "${dir}/src/lib${dependency}.a" "${dir}/${dependency}.o")
 endforeach()
 set(manifest archive-chain/package.toml)
-run(archive-dependencies "${zeo}" run "${manifest}" ${native} --explain)
+run(archive-dependencies "${zeo}" run "${manifest}" --locked ${native} --explain)
 require_text("${evidence}/archive-dependencies.stderr" "compiling without an object cache")
 
 file(MAKE_DIRECTORY "${workspace}/occupied-output")
@@ -57,13 +58,15 @@ endif()
 
 string(REPLACE "offline_b()" "missing_symbol()" broken "${program}")
 file(WRITE "${chain}/src/app/main.zeo" "${broken}")
-run_expect(link-failure 1 "${zeo}" build "${manifest}" ${native})
+run_expect(link-failure 1 "${zeo}" build "${manifest}" --locked ${native})
 require_text("${evidence}/link-failure.stderr" "native linker failed")
 file(WRITE "${chain}/src/app/main.zeo" "${program}")
-file(APPEND "${chain}/strict.c" "#error deliberate compiler failure\n")
-run_expect(compile-failure 1 "${zeo}" build "${manifest}" ${native})
+file(APPEND "${chain}/src/strict.c" "#error deliberate compiler failure\n")
+run_expect(compile-failure 1 "${zeo}" build "${manifest}" --locked ${native})
 require_text("${evidence}/compile-failure.stderr" "native C compilation failed")
 
-file(APPEND "${chain}/a/package.toml" "\n[native-assets.windows-x64]\nlink-inputs = [\"a.lib\"]\n")
-run_expect(missing-host-asset 1 "${zeo}" build "${manifest}" ${native})
+file(READ "${chain}/a/package.toml" package)
+string(REPLACE "[native-assets.${ZEO_HOST}]" "[native-assets.windows-x64]" missing "${package}")
+file(WRITE "${chain}/a/package.toml" "${missing}")
+run_expect(missing-host-asset 1 "${zeo}" build "${manifest}" --locked ${native})
 require_text("${evidence}/missing-host-asset.stderr" "package native assets are missing for the host target")
