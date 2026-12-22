@@ -747,6 +747,10 @@ fn write_checked_operation(
                 buffer,
                 match operation {
                     RawOperation.None => return Result.Err(checked_invariant()),
+                    RawOperation.Copy => "raw-copy",
+                    RawOperation.Address => "raw-addr",
+                    RawOperation.IsNull => "raw-is-null",
+                    RawOperation.Ref => "raw-ref",
                     RawOperation.Null => "raw-null",
                     RawOperation.Slice => "raw-slice",
                     RawOperation.SliceMut => "raw-slice-mut",

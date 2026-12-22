@@ -217,8 +217,16 @@ fn c_raw(
         Option.None => return Result.Ok(CExpression.Diverges),
     };
     const a = operands.1;
+    if op == RawOperation.Copy {
+        try w.ids("zeo_raw_copy(zv@, zv@, zv@);\n", a, a + 1, a + 2, 0);
+        return Result.Ok(CExpression.Void);
+    }
     const result = try c_temp(w, input, tree, state, node.ty);
     match op {
+        RawOperation.Copy => return Result.Err(checked_invariant()),
+        RawOperation.Address => try w.ids(" = (uintptr_t)zv@;\n", a, 0, 0, 0),
+        RawOperation.IsNull => try w.ids(" = zv@ == NULL;\n", a, 0, 0, 0),
+        RawOperation.Ref => try w.ids(" = (uint8_t *)(void *)zv@;\n", a, 0, 0, 0),
         RawOperation.Null => try w.put(" = NULL;\n"),
         RawOperation.CallbackNull => try w.put(" = NULL;\n"),
         RawOperation.Slice => try w.ids(" = (uint8_t *)(void *)zv@.data;\n", a, 0, 0, 0),

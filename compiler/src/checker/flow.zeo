@@ -1633,8 +1633,17 @@ fn flow_call(
                 return Result.Err(at_node(s, tree, head, ProblemKind.CCallUnsafe));
             }
         }
-        if (tree.file_count() != 0 || (*state).target.platform == Platform.Freestanding) && target == head && raw_operation(path) != RawOperation.None && raw_operation(path) != RawOperation.Null {
-            return Result.Err(at_node(s, tree, head, ProblemKind.RawUnsafe));
+        match resolved.flow {
+            Option.Some(entry) => match entry {
+                FlowEntry.CheckedRaw(op) => {
+                    if op == RawOperation.Ref || op == RawOperation.RefMut || op == RawOperation.Slice
+                        || op == RawOperation.SliceMut || op == RawOperation.Copy || op == RawOperation.Address {
+                        return Result.Err(at_node(s, tree, head, ProblemKind.RawUnsafe));
+                    }
+                },
+                _ => {},
+            },
+            Option.None => {},
         }
     }
     var formal_types = match state.shape(flow_call_row(node, RowKind.Signature, &*state).ty) {

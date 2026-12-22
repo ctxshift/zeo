@@ -499,3 +499,71 @@ fn typed_ptr_index_rejects_non_index_type() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("usize or isize"), "{stderr}");
 }
+
+#[test]
+fn loose_raw_pointer_calls_respect_imports_types_and_unsafe_scope() {
+    let ws = Workspace::new("raw-pointer-intrinsics");
+    let source = ws.0.join("main.zeo");
+    let program = r"
+use intrinsic.mem as memory;
+fn main() -> i32 {
+    var value = 42;
+    const memory = 1;
+    if !memory.raw_is_null(memory.raw_null()) { return 1; }
+    unsafe {
+        if memory.raw_is_null(memory.raw_ref(&value)) { return 2; }
+        if memory.raw_is_null(memory.raw_ref_mut(&mut value)) { return 3; }
+        var dest: u8 = 0;
+        const src: u8 = 42;
+        memory.raw_copy(memory.raw_ref_mut(&mut dest), memory.raw_ref(&src), 1);
+        memory.raw_copy(memory.raw_null(), memory.raw_null(), 0);
+        if dest != 42 || memory.raw_addr(memory.raw_null()) != 0 { return 4; }
+    }
+    return value;
+}";
+    std::fs::write(&source, program).unwrap();
+    let build = ws.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(ws.run_exe().code(), Some(42));
+    for (old, new) in [
+        ("use intrinsic.mem as memory;", ""),
+        ("unsafe", ""),
+        ("raw_ref(&value)", "raw_ref(&mut value)"),
+        ("raw_ref_mut(&mut value)", "raw_ref_mut(&value)"),
+        ("memory.raw_null()", "42"),
+        ("memory.raw_ref(&src)", "42"),
+        ("memory.raw_ref(&src), 1", "memory.raw_ref(&src), false"),
+        (
+            "return value;",
+            "memory.raw_copy(memory.raw_null(), memory.raw_null(), 0); return value;",
+        ),
+        (
+            "return value;",
+            "const addr = memory.raw_addr(memory.raw_null()); return value;",
+        ),
+        (
+            "use intrinsic.mem as memory;",
+            "use intrinsic.mem as other;",
+        ),
+    ] {
+        std::fs::write(&source, program.replace(old, new)).unwrap();
+        let result = crate::common::zeo_bin()
+            .arg("check")
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1), "{old} replaced by {new}");
+    }
+    for (value, cleanup) in [
+        ("intrinsic.mem.heap()", "intrinsic.mem.end(move item);"),
+        ("\"text\"", ""),
+    ] {
+        let result = ws.emit(&format!("fn main() -> i32 {{ const item = {value}; unsafe {{ const p = intrinsic.mem.raw_ref(&item); }} {cleanup} return 0; }}"));
+        assert_eq!(result.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&result.stderr).contains("plain copyable pointee"));
+    }
+}

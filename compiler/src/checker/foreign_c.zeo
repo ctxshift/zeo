@@ -182,22 +182,16 @@ fn validate_c_boundary(
     return Result.Ok();
 }
 
-fn raw_operation(path: Text) -> RawOperation {
-    if same(path, "core.mem.raw_null") || same(path, "std.mem.raw_null") {
-        return RawOperation.Null;
-    }
-    if same(path, "core.mem.raw_slice") || same(path, "std.mem.raw_slice") {
-        return RawOperation.Slice;
-    }
-    if same(path, "core.mem.raw_slice_mut") || same(path, "std.mem.raw_slice_mut") {
-        return RawOperation.SliceMut;
-    }
-    if same(path, "core.mem.raw_ref_mut") || same(path, "std.mem.raw_ref_mut") {
-        return RawOperation.RefMut;
-    }
-    if same(path, "core.mem.raw") || same(path, "std.mem.raw") {
-        return RawOperation.Buffer;
-    }
+fn raw_operation(name: Text) -> RawOperation {
+    if same(name, "raw_copy") { return RawOperation.Copy; }
+    if same(name, "raw_addr") { return RawOperation.Address; }
+    if same(name, "raw_null") { return RawOperation.Null; }
+    if same(name, "raw_is_null") { return RawOperation.IsNull; }
+    if same(name, "raw_slice") { return RawOperation.Slice; }
+    if same(name, "raw_slice_mut") { return RawOperation.SliceMut; }
+    if same(name, "raw_ref") { return RawOperation.Ref; }
+    if same(name, "raw_ref_mut") { return RawOperation.RefMut; }
+    if same(name, "raw") { return RawOperation.Buffer; }
     return RawOperation.None;
 }
 
@@ -210,16 +204,31 @@ fn raw_call(
     arguments: usize,
     state: &mut State,
 ) -> Result<usize, Problem> {
-    const path = node_text(s, tree, head);
-    const op = raw_operation(path);
-    if op == RawOperation.None || tree.file_count() == 0 {
+    const op = raw_operation(node_text(s, tree, head - 1));
+    if op == RawOperation.None { return Result.Ok(END); }
+    const base = place_root(s, tree, head);
+    if node_kind(s, tree, base) != parser.Kind.Name {
         return Result.Ok(END);
     }
-    if !has_import(s, tree, head, fragment(path, 0, path_dot(path))) {
-        return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
+    const family = match imported_module(s, tree, head, node_text(s, tree, base)) {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(END),
+    };
+    if !same(family, "intrinsic") && !same(family, "intrinsic.mem") && local_type(s, tree, base, &*state) != END {
+        return Result.Ok(END);
+    }
+    const receiver = first_child(s, tree, head);
+    if receiver == base {
+        if !same(family, "intrinsic.mem") { return Result.Ok(END); }
+    } else if !(same(family, "intrinsic") || (tree.file_count() != 0 && intrinsic_family(family)))
+        || node_kind(s, tree, receiver) != parser.Kind.Member
+        || first_child(s, tree, receiver) != base || !same(node_text(s, tree, receiver - 1), "mem") {
+        return Result.Ok(END);
     }
     const operand = next_child(s, tree, node, first_child(s, tree, node));
-    const arity: usize = if op == RawOperation.Null {
+    const arity: usize = if op == RawOperation.Copy {
+        3
+    } else if op == RawOperation.Null {
         0
     } else {
         1
@@ -229,7 +238,31 @@ fn raw_call(
     }
     if op != RawOperation.Null {
         const value = try expression(s, tree, cx, operand, END, state);
+        if op == RawOperation.Ref || op == RawOperation.RefMut {
+            const mutable = op == RawOperation.RefMut;
+            const pointee = match state.shape(value) {
+                Shape.Reference(actual, inner) if mutable == actual => inner,
+                _ => return Result.Err(at_node(s, tree, head, if mutable { ProblemKind.RawMutableRef } else { ProblemKind.RawSharedRef })),
+            };
+            if requires_transfer(s, tree, &*state, pointee) || try derive_payload_owns(s, tree, tree.len() - 1, pointee, state) || try flow_property(s, tree, pointee, FlowProperty.Borrow, 0, state) || try flow_property(s, tree, pointee, FlowProperty.Pending, 0, state) {
+                return Result.Err(at_node(s, tree, head, if mutable { ProblemKind.RawCopyPointee } else { ProblemKind.RawSharedCopy }));
+            }
+        }
+        if op == RawOperation.IsNull || op == RawOperation.Address || op == RawOperation.Copy {
+            if state.shape(value) != Shape.RawPointer {
+                return Result.Err(at_node(s, tree, head, ProblemKind.RawPointerRequired));
+            }
+        }
         match op {
+            RawOperation.Copy => {
+                const source = next_child(s, tree, node, operand);
+                const pointer = try expression(s, tree, cx, source, END, state);
+                if state.shape(pointer) != Shape.RawPointer {
+                    return Result.Err(at_node(s, tree, head, ProblemKind.RawPointerRequired));
+                }
+                const word = try state.intern(Shape.Word(false));
+                try expression(s, tree, cx, next_child(s, tree, node, source), word, state);
+            },
             RawOperation.Slice => {
                 if state.shape(value) != Shape.Slice {
                     return Result.Err(at_node(s, tree, head, ProblemKind.RawSlice));
@@ -241,15 +274,6 @@ fn raw_call(
                     return Result.Err(at_node(s, tree, head, ProblemKind.RawSliceRef));
                 }
             },
-            RawOperation.RefMut => {
-                const pointee = match state.shape(value) {
-                    Shape.Reference(mutable, inner) if mutable => inner,
-                    _ => return Result.Err(at_node(s, tree, head, ProblemKind.RawMutableRef)),
-                };
-                if requires_transfer(s, tree, &*state, pointee) || try derive_payload_owns(s, tree, tree.len() - 1, pointee, state) || try flow_property(s, tree, pointee, FlowProperty.Borrow, 0, state) || try flow_property(s, tree, pointee, FlowProperty.Pending, 0, state) {
-                    return Result.Err(at_node(s, tree, head, ProblemKind.RawCopyPointee));
-                }
-            },
             RawOperation.Buffer => {
                 const buffer = try state.intern(Shape.MemoryOwner(MemoryOwner.Buffer));
                 const reference = try state.intern(Shape.Reference(true, buffer));
@@ -259,18 +283,16 @@ fn raw_call(
             },
         }
     }
-    const ty = try state.intern(Shape.RawPointer);
-    try push::<Row>(
-        &mut (*state).rows,
-        Row {
-            kind: RowKind.Call,
-            node,
-            target: head,
-            ty,
-            flow: Option.Some(FlowEntry.CheckedRaw(op)),
-            fold: Option.None(),
-        },
-    );
+    const ty = if op == RawOperation.IsNull {
+        BOOL
+    } else if op == RawOperation.Address {
+        try state.intern(Shape.Word(false))
+    } else if op == RawOperation.Copy {
+        VOID
+    } else {
+        try state.intern(Shape.RawPointer)
+    };
+    try typed_builtin_call(node, head, ty, FlowEntry.CheckedRaw(op), state);
     return Result.Ok(ty);
 }
 
