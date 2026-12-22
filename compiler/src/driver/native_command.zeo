@@ -473,7 +473,9 @@ fn native_output(
     const parent = native_part(output, 0, native_length(output) - native_length(native_basename(output)));
     var cache_path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move cache_path);
-    const cache = if request.selection.is_wasm() {
+    const cache = if request.mode == BuildMode.EmitC && manifest_path(request.path) && request.cache {
+        try cross_cache_directory(heap, request, cwd, parent, output, &mut cache_path)
+    } else if request.selection.is_wasm() {
         ""
     } else if prefix.driver() == NativeDriver.Zig && request.cache {
         try cross_cache_directory(heap, request, cwd, parent, output, &mut cache_path)
@@ -488,7 +490,7 @@ fn native_output(
     } else {
         ""
     }};
-    if prefix.driver() == NativeDriver.Zig && !equals(cache, "") {
+    if (request.mode == BuildMode.EmitC || prefix.driver() == NativeDriver.Zig) && !equals(cache, "") {
         try cross_guard_cache(heap, cache, request, program, inputs);
     }
     if request.mode != BuildMode.EmitC {
@@ -503,6 +505,7 @@ fn native_output(
         return Result.Ok(emitted);
     }
     if request.mode == BuildMode.EmitC {
+        try cross_generated(heap, stage, cache);
         match program {
             Option.Some(_) => try native_publish_directory(stage, output),
             Option.None => {

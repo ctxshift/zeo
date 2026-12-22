@@ -179,6 +179,41 @@ impl Program {
     }
 }
 
+pub fn resolve_check_directory<'a>(path: Text, format: diagnostic.Format, heap: &'a HeapAllocator) -> Result<Program<'a>, Error> {
+    var spelling = try core.mem.allocate_heap(heap, ENTRY_CAPACITY, 0).map_err(storage);
+    defer core.mem.release(move spelling);
+    const canonical = try directory_identity(path, &mut spelling);
+    if length(canonical) == 0 { return Result.Err(Error.Read); }
+
+    var pool = try text_pool(heap);
+    errdefer release_text_pool(move pool);
+    var graph = try packages(heap);
+    errdefer release_packages(move graph);
+    var state = try modules(heap, Option.Some(format), Option.None());
+    errdefer release_modules(move state);
+    var selected = try vectors.heap::<Target>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Target>(move selected);
+    const empty = try put(&mut pool, "");
+    const directory = try put(&mut pool, canonical);
+    try append::<Package>(&mut graph.entries, Package {
+        id: empty, directory, source_root: empty, name: empty, namespace: empty,
+        lock_entry: 0, editable: true, version: empty, origin: empty, location: empty, integrity: empty,
+        active: false, wasi_backend: false,
+    });
+    const kind = try put(&mut pool, "executable");
+    try append::<Target>(&mut selected, Target {
+        owner: 0, name: empty, root: empty, physical: directory, kind, platform: empty, world: empty, bindings: empty,
+        integration: false, law: false,
+    });
+    const selection = Selection { mode: Mode.CheckProduction, target: "", units: false, inline_laws: false, check_tests: false };
+    _ = try load_module(&graph, heap, selection, ModuleRequest {
+        package: 0, name: empty, law: false, depth: 0,
+    }, &mut state, &mut pool);
+    if vectors.len::<Source>(&state.files) == 0 { return Result.Err(Error.Read); }
+    try bind_references(&graph, &mut state, &pool, HiddenFunctions.Reject, heap);
+    return Result.Ok(Program { pool: move pool, graph: move graph, modules: move state, selected: move selected, mode: Mode.CheckProduction });
+}
+
 pub fn release_program(program: Program) -> void {
     release_modules(move program.modules);
     vectors.release::<Target>(move program.selected);

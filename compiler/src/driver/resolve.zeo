@@ -1,5 +1,6 @@
 use checker;
 use core;
+use core.string_builder as strings;
 use diagnostic;
 use resolver;
 
@@ -166,7 +167,7 @@ fn package_command_at(
         return lint_build_targets(heap, format, resolver.Request { manifest, target, cache, mode, lock }, deny);
     }
     if command == PackageCommand.Check && mode == resolver.Mode.Build {
-        return check_package_targets(heap, format, resolver.Request { manifest, target, cache, mode: resolver.Mode.CheckProduction, lock });
+        return check_selected_targets(heap, format, resolver.Request { manifest, target, cache, mode: resolver.Mode.CheckProduction, lock }, arguments.graph_index);
     }
     const request = resolver.Request { manifest, target, cache, mode, lock };
     if command == PackageCommand.Index {
@@ -217,13 +218,17 @@ fn package_command_at(
     };
 }
 
-fn check_package_targets(heap: &HeapAllocator, format: diagnostic.Format, request: resolver.Request) -> Exit {
+fn check_package_targets(
+    heap: &HeapAllocator, format: diagnostic.Format, request: resolver.Request,
+    inspection: checker.Inspection,
+    graph: &mut strings.StringBuilder,
+) -> Exit {
     const production = match resolver.resolve_program(request, heap) {
         Result.Ok(value) => move value,
         Result.Err(problem) => return resolution_error(heap, problem, format),
     };
     defer resolver.release_program(move production);
-    const validated = check_package_graph(&production, heap, format);
+    const validated = check_selected_program(&production, heap, format, inspection, graph);
     if validated.status() != 0 {
         return validated;
     }
@@ -239,12 +244,31 @@ fn check_package_targets(heap: &HeapAllocator, format: diagnostic.Format, reques
             Result.Err(problem) => return resolution_error(heap, problem, format),
         };
         defer resolver.release_program(move tests);
-        const checked = check_package_graph(&tests, heap, format);
+        const selected = if inspection == checker.Inspection.Graph && tests.graph_has_tests() {
+            strings.clear(graph);
+            checker.Inspection.Graph
+        } else {
+            checker.Inspection.Disabled
+        };
+        const checked = check_selected_program(&tests, heap, format, selected, graph);
         if checked.status() != 0 {
             return checked;
         }
     }
     return Exit.Success;
+}
+
+fn check_selected_program(
+    program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format,
+    inspection: checker.Inspection, graph: &mut strings.StringBuilder,
+) -> Exit {
+    if inspection == checker.Inspection.Disabled {
+        return check_package_graph(program, heap, format);
+    }
+    return match checker.inspect_program(program, heap, format, graph) {
+        Result.Ok(accepted) => if accepted { Exit.Success } else { Exit.Failure },
+        Result.Err(problem) => error(heap, problem.kind.message(), format),
+    };
 }
 
 fn check_package_graph(program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format) -> Exit {

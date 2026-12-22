@@ -37,6 +37,14 @@ pub fn check(
     inputs: ComptimeInputs,
     output: Option<COutput>,
 ) -> Result<bool, Problem> {
+    var scratch = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            release_inputs(move inputs);
+            return Result.Err(storage(problem));
+        },
+    };
+    defer strings.release(move scratch);
     return check_input(
         CheckInput { view: input, program: Option.None(), output, analysis: mode == Mode.Analyze, selected_tests: Option.None() },
         tree,
@@ -46,6 +54,8 @@ pub fn check(
         target,
         limits,
         move inputs,
+        Inspection.Disabled,
+        &mut scratch,
     );
 }
 
@@ -58,6 +68,8 @@ fn check_input(
     target: Target,
     limits: Limits,
     inputs: ComptimeInputs,
+    inspection: Inspection,
+    graph: &mut strings.StringBuilder,
 ) -> Result<bool, Problem> {
     var selected = match vectors.heap::<NativeTest>(heap, 0) {
         Result.Ok(value) => move value,
@@ -137,6 +149,7 @@ fn check_input(
         Option.Some(_) => true,
         Option.None => emission_tests(input) || emission_library(input),
     };
+    state.inspect_graph = inspection == Inspection.Graph;
     state.record_evidence = package_inventory || closed;
     const root = tree.len() - 1;
     match constant_problem(s, tree, root, &mut state) {
@@ -399,6 +412,9 @@ fn check_input(
             try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
             return Result.Ok(false);
         },
+    }
+    if state.inspect_graph {
+        try write_check_graph(input, tree, &state, heap, graph);
     }
     if proof_mode(mode) {
         try write_proof_program(input, tree, &state, heap, &mut buffer);
@@ -845,7 +861,8 @@ fn report_expanded_function(
                         }
                         if tree.file_count() == 0 {
                             count = try report_expanded_receiver(input, tree, heap, format, instance, state, message, batch, count);
-                        } else {
+                        }
+                        if tree.file_count() != 0 {
                             const checked = check_package_instance(s, tree, instance, arguments, state);
                             match checked {
                                 Result.Err(issue) => remember_unsupported_instance(state, issue),
@@ -853,6 +870,11 @@ fn report_expanded_function(
                                 },
                             }
                             count = try report_signature_result(input, tree, heap, format, &*state, message, batch, checked, count);
+                        }
+                        if tree.file_count() == 0 && (*state).inspect_graph {
+                            // The loose checker has already validated the template and concrete bounds.
+                            // Preserve the resolved calls when a concrete body can be checked.
+                            _ = check_package_instance(s, tree, instance, arguments, state);
                         }
                     },
                     Obligation.Copy(_) => {
@@ -914,7 +936,7 @@ fn check_package_instance(
     defer restore::<Row>(&mut (*state).evaluation_jobs, jobs);
     try bind_arguments(s, tree, function, arguments, state);
     const result = function_with(s, tree, function, FunctionPhase.Complete, state);
-    if (*state).record_evidence {
+    if (*state).record_evidence || (*state).inspect_graph {
         const issue: Option<Problem> = match result {
             Result.Ok => Option.None(),
             Result.Err(problem) => Option.Some(problem),

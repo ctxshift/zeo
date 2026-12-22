@@ -1,5 +1,6 @@
 use checker;
 use core;
+use core.string_builder as strings;
 use core.string_builder as builder;
 use diagnostic;
 use parser;
@@ -22,6 +23,21 @@ fn check_source_for_target(
     heap: &HeapAllocator, input: source.View, format: diagnostic.Format,
     default_mode: checker.Mode, arguments: Arguments, path_index: Option<usize>,
     args: &mut Buffer, output: Option<checker.COutput>, target: Option<checker.Target>,
+) -> Exit {
+    var unused = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate checker output", format),
+    };
+    defer strings.release(move unused);
+    return check_source_with_graph(heap, input, format, default_mode, arguments, path_index, args, output, target, checker.Inspection.Disabled, &mut unused);
+}
+
+fn check_source_with_graph(
+    heap: &HeapAllocator, input: source.View, format: diagnostic.Format,
+    default_mode: checker.Mode, arguments: Arguments, path_index: Option<usize>,
+    args: &mut Buffer, output: Option<checker.COutput>, target: Option<checker.Target>,
+    inspection: checker.Inspection,
+    graph: &mut strings.StringBuilder,
 ) -> Exit {
     var tree = match parser.parse(input.text(), heap) {
         Result.Ok(value) => move value,
@@ -50,23 +66,17 @@ fn check_source_for_target(
     };
     const options = check_options(heap, arguments, path_index, args, default_mode, &mut inputs, &mut details);
     match options {
-        Result.Ok(value) => return match checker.check(
-            input,
-            &tree,
-            heap,
-            value.mode,
-            format,
-            match target { Option.Some(selected) => selected, Option.None => value.target },
-            value.limits,
-            move inputs,
-            output,
-        ) {
-            Result.Ok(accepted) => if accepted {
-                Exit.Success
+        Result.Ok(value) => {
+            const selected = match target { Option.Some(explicit) => explicit, Option.None => value.target };
+            const result = if inspection == checker.Inspection.Graph {
+                checker.inspect_source(input, &tree, heap, format, selected, value.limits, move inputs, graph)
             } else {
-                Exit.Failure
-            },
-            Result.Err(problem) => error(heap, problem.kind.message(), format),
+                checker.check(input, &tree, heap, value.mode, format, selected, value.limits, move inputs, output)
+            };
+            return match result {
+                Result.Ok(accepted) => if accepted { Exit.Success } else { Exit.Failure },
+                Result.Err(problem) => error(heap, problem.kind.message(), format),
+            };
         },
         Result.Err(message) => {
             checker.release_inputs(move inputs);

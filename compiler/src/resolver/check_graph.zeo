@@ -1,0 +1,57 @@
+use core.vector as vectors;
+
+pub struct GraphModule<'a> {
+    pub package: Text<'a>,
+    pub path: Text<'a>,
+}
+
+pub enum GraphImport<'a> {
+    Module(usize),
+    Builtin(Text<'a>),
+}
+
+impl Program {
+    pub fn graph_has_tests(self: &Self) -> bool {
+        return has_tests(&(*self).modules, &(*self).selected);
+    }
+
+    pub fn graph_name(self: &Self) -> Option<Text> {
+        const name = get(&(*self).pool, (*vectors.get::<Target>(&(*self).selected, 0)).name);
+        return if length(name) == 0 { Option.None() } else { Option.Some(name) };
+    }
+
+    pub fn graph_entry(self: &Self) -> Option<usize> {
+        return self.target_module(*vectors.get::<Target>(&(*self).selected, 0));
+    }
+
+    pub fn graph_module_count(self: &Self) -> usize {
+        return vectors.len::<Module>(&(*self).modules.modules);
+    }
+
+    pub fn graph_module<'a>(self: &'a Self, index: usize) -> GraphModule<'a> {
+        const module = *vectors.get::<Module>(&(*self).modules.modules, index);
+        const package = *vectors.get::<Package>(&(*self).graph.entries, module.package);
+        return GraphModule { package: get(&(*self).pool, package.id), path: get(&(*self).pool, module.name) };
+    }
+
+    pub fn graph_path<'a>(self: &'a Self, path: Text<'a>) -> Text<'a> {
+        const package = *vectors.get::<Package>(&(*self).graph.entries, 0);
+        return match overlay_relative(path, get(&(*self).pool, package.directory)) {
+            Option.Some(relative) => relative,
+            Option.None => path,
+        };
+    }
+
+    pub fn graph_import<'a>(self: &'a Self, file: usize, alias: Text) -> Option<GraphImport<'a>> {
+        for index in 0..vectors.len::<Import>(&(*self).modules.imports) {
+            const item = *vectors.get::<Import>(&(*self).modules.imports, index);
+            if item.file != file || !same(get(&(*self).pool, item.alias), alias) { continue; }
+            return match item.destination {
+                Destination.Module(module) => Option.Some(GraphImport.Module(module)),
+                Destination.Builtin(name) => Option.Some(GraphImport.Builtin(get(&(*self).pool, name))),
+                Destination.Pending => Option.None(),
+            };
+        }
+        return Option.None();
+    }
+}

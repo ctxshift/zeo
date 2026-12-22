@@ -18,7 +18,6 @@ derive(Eq) enum Stage {
     Diagnostic,
     Lex,
     Parse,
-    Check,
     Types,
     Checked,
     Proof,
@@ -100,6 +99,7 @@ fn equals(left: Text, right: Text) -> bool {
 
 struct Arguments {
     count: usize,
+    graph_index: Option<usize>,
     diagnostic_index: usize,
     diagnostic_width: usize,
     missing_value: bool,
@@ -108,7 +108,11 @@ struct Arguments {
 
 impl Arguments {
     fn original(self: Self, index: usize) -> usize {
-        return if index >= self.diagnostic_index { index + self.diagnostic_width } else { index };
+        const visible = match self.graph_index {
+            Option.Some(graph) if index >= graph => index + 1,
+            _ => index,
+        };
+        return if visible >= self.diagnostic_index { visible + self.diagnostic_width } else { visible };
     }
 
     fn read<'a>(self: Self, index: usize, scratch: &'a mut Buffer) -> Result<Text<'a>, ArgumentError> {
@@ -117,7 +121,7 @@ impl Arguments {
 }
 
 fn no_options(format: diagnostic.Format) -> Arguments {
-    return Arguments { count: 2, diagnostic_index: 2, diagnostic_width: 0, missing_value: false, format };
+    return Arguments { count: 2, graph_index: Option.None(), diagnostic_index: 2, diagnostic_width: 0, missing_value: false, format };
 }
 
 fn package_value_option(option: Text) -> bool {
@@ -145,7 +149,7 @@ fn command_arguments(heap: &HeapAllocator, count: usize, command: Text, scratch:
         Result.Err(_) => return Result.Err("could not allocate option buffer"),
     };
     defer core.mem.release(move values);
-    var result = Arguments { count, diagnostic_index: count, diagnostic_width: 0, missing_value: false, format: diagnostic.Format.Human };
+    var result = Arguments { count, graph_index: Option.None(), diagnostic_index: count, diagnostic_width: 0, missing_value: false, format: diagnostic.Format.Human };
     var index: usize = 2;
     while index < count {
         const option = try argument(index, &mut *scratch).map_err(argument_message);
@@ -303,6 +307,9 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         };
         return native_command(heap, arguments, format, mode);
     }
+    if equals(command, "check") {
+        return check_command(heap, arguments, &mut scratch);
+    }
     const stage = if equals(command, "source") {
         Stage.Source
     } else if equals(command, "lex") {
@@ -311,8 +318,6 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         Stage.Parse
     } else if equals(command, "diagnostic") {
         Stage.Diagnostic
-    } else if equals(command, "check") {
-        Stage.Check
     } else if equals(command, "types") {
         Stage.Types
     } else if equals(command, "checked") {
@@ -329,7 +334,6 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         Stage.Source => 3,
         Stage.Lex => 3,
         Stage.Parse => 3,
-        Stage.Check => argc,
         Stage.Types => argc,
         Stage.Checked => argc,
         Stage.Proof => argc,
@@ -351,10 +355,8 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
     if stage == Stage.EmitC {
         return emit_c(heap, arguments, path, format, &mut scratch);
     }
-    if (stage == Stage.Check || stage == Stage.Types || stage == Stage.Checked || stage == Stage.Proof) && (equals(path, "package.toml") || bytes.ends_with(core.text.bytes(path), b"/package.toml") || bytes.ends_with(core.text.bytes(path), b"\\package.toml")) {
-        const command = if stage == Stage.Check {
-            PackageCommand.Check
-        } else if stage == Stage.Checked {
+    if (stage == Stage.Types || stage == Stage.Checked || stage == Stage.Proof) && (equals(path, "package.toml") || bytes.ends_with(core.text.bytes(path), b"/package.toml") || bytes.ends_with(core.text.bytes(path), b"\\package.toml")) {
+        const command = if stage == Stage.Checked {
             PackageCommand.Checked
         } else if stage == Stage.Proof {
             PackageCommand.Proof
@@ -393,7 +395,6 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         },
         Stage.Lex => lex_source(heap, input, format),
         Stage.Parse => parse_source(heap, input, format),
-        Stage.Check => check_source(heap, input, format, checker.Mode.Check, arguments, Option.Some(2), &mut scratch, Option.None()),
         Stage.Checked => check_source(heap, input, format, checker.Mode.Checked, arguments, Option.Some(2), &mut scratch, Option.None()),
         Stage.Proof => check_source(heap, input, format, checker.Mode.Proof, arguments, Option.Some(2), &mut scratch, Option.None()),
         Stage.Types => check_source(heap, input, format, checker.Mode.Types, arguments, Option.Some(2), &mut scratch, Option.None()),

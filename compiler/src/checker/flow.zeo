@@ -1679,6 +1679,15 @@ fn flow_call(
     var loan: usize = 0;
     var evaluation = cx;
     evaluation.call_evaluation = true;
+    if target == head && !function && flow_info(&*state, (*flow).floor, head, FlowFactKind.Typed).ty != END {
+        match state.shape(flow_info(&*state, (*flow).floor, head, FlowFactKind.Typed).ty) {
+            Shape.Function(_, _) => {
+                current = try flow_expression(s, tree, head, FlowUse.Read, evaluation, version, flow, state);
+                if current.stop != FlowStop.None { return Result.Ok(current); }
+            },
+            _ => {},
+        }
+    }
     if node_kind(s, tree, head) == parser.Kind.Member {
         const receiver = first_child(s, tree, head);
         const base = place_root(s, tree, receiver);

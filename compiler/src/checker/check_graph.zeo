@@ -1,0 +1,804 @@
+use core;
+use core.ascii;
+use core.string_builder as strings;
+use core.vector as vectors;
+use diagnostic;
+use lexer;
+use parser;
+use resolver;
+use source;
+
+pub derive(Eq) enum Inspection { Disabled, Graph }
+
+pub fn inspect_source(
+    input: source.View, tree: &parser.Tree, heap: &HeapAllocator, format: diagnostic.Format,
+    target: Target, limits: Limits, inputs: ComptimeInputs, graph: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
+    return check_input(
+        CheckInput { view: input, program: Option.None(), output: Option.None(), analysis: false, selected_tests: Option.None() },
+        tree, heap, Mode.Check, format, target, limits, move inputs, Inspection.Graph, graph,
+    );
+}
+
+pub fn inspect_program(
+    program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format, graph: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
+    return check_loaded_program(program, heap, format, Mode.Check, Option.None(), host_target(), Inspection.Graph, graph);
+}
+
+struct GraphSource<'a> {
+    path: Text<'a>,
+    text: Text<'a>,
+    offset: usize,
+    module: usize,
+}
+
+fn graph_file_count(input: CheckInput) -> usize {
+    return match input.program {
+        Option.Some(program) => program.source_count(),
+        Option.None => 1,
+    };
+}
+
+fn graph_source<'a>(input: CheckInput<'a>, tree: &parser.Tree, index: usize) -> Option<GraphSource<'a>> {
+    match input.program {
+        Option.Some(program) => {
+            const file = program.source_file(index);
+            const path = match file.physical_path {
+                Option.Some(value) => value,
+                Option.None => return Option.None(),
+            };
+            return Option.Some(GraphSource {
+                path: program.graph_path(path), text: file.text,
+                offset: tree.file_region(index).byte_start, module: file.module,
+            });
+        },
+        Option.None => return Option.Some(GraphSource {
+            path: graph_basename(input.view.path()), text: input.text(), offset: 0, module: 0,
+        }),
+    }
+}
+
+fn graph_file_index(tree: &parser.Tree, node: usize) -> usize {
+    return match tree.file_of_node(node) {
+        Option.Some(file) => file,
+        Option.None => 0,
+    };
+}
+
+fn graph_source_module(input: CheckInput, tree: &parser.Tree, node: usize) -> usize {
+    return match input.program {
+        Option.Some(program) => program.source_file(graph_file_index(tree, node)).module,
+        Option.None => 0,
+    };
+}
+
+fn graph_basename(path: Text) -> Text {
+    var start: usize = 0;
+    const bytes = core.text.bytes(path);
+    for i in 0..length(path) {
+        if bytes[i] == b'/' || (core.comptime.is_windows() && bytes[i] == b'\\') { start = i + 1; }
+    }
+    return fragment(path, start, length(path));
+}
+
+fn write_check_graph(
+    input: CheckInput, tree: &parser.Tree, state: &State, heap: &HeapAllocator, out: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    var modules = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    defer vectors.release::<usize>(move modules);
+    var files = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    defer vectors.release::<usize>(move files);
+    try graph_order(input, tree, &mut modules, &mut files);
+
+    var imports = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    defer vectors.release::<usize>(move imports);
+    var symbols = try vectors.heap::<GraphRow>(heap, 0).map_err(storage);
+    defer vectors.release::<GraphRow>(move symbols);
+    var calls = try vectors.heap::<GraphRow>(heap, 0).map_err(storage);
+    defer vectors.release::<GraphRow>(move calls);
+    try graph_rows(input, tree, &files, &mut imports, &mut symbols, &mut calls);
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    try add(out, "{\"name\":");
+    try graph_optional_string(out, match input.program {
+        Option.Some(program) => program.graph_name(),
+        Option.None => Option.None(),
+    });
+    try add(out, ",\"entry\":");
+    match input.program {
+        Option.Some(program) => match program.graph_entry() {
+            Option.Some(entry) => try graph_module_id(out, input, entry, &mut scratch),
+            Option.None => try add(out, "null"),
+        },
+        Option.None => try graph_module_id(out, input, 0, &mut scratch),
+    }
+    try add(out, ",\"modules\":[");
+    for i in 0..vectors.len::<usize>(&modules) {
+        if i != 0 { try add(out, ","); }
+        try graph_write_module(out, input, tree, *vectors.get::<usize>(&modules, i), &files, &mut scratch);
+    }
+    try graph_extra_modules(out, input, tree, &imports, &mut scratch, heap);
+    try add(out, "],\"imports\":[");
+    for i in 0..vectors.len::<usize>(&imports) {
+        if i != 0 { try add(out, ","); }
+        try graph_write_import(out, input, tree, *vectors.get::<usize>(&imports, i), &mut scratch, heap);
+    }
+    try add(out, "],\"symbols\":[");
+    for i in 0..vectors.len::<GraphRow>(&symbols) {
+        if i != 0 { try add(out, ","); }
+        try graph_write_symbol(out, input, tree, *vectors.get::<GraphRow>(&symbols, i), &mut scratch, heap);
+    }
+    try add(out, "],\"calls\":[");
+    var candidates = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    defer vectors.release::<usize>(move candidates);
+    for i in 0..vectors.len::<GraphRow>(&calls) {
+        if i != 0 { try add(out, ","); }
+        const call = *vectors.get::<GraphRow>(&calls, i);
+        try graph_candidates(input, tree, state, call.node, &mut candidates);
+        try graph_write_call(out, input, tree, call, &candidates, &mut scratch);
+    }
+    return add(out, "]}");
+}
+
+fn graph_order(cx: CheckInput, tree: &parser.Tree, modules: &mut vectors.Vec<usize>, files: &mut vectors.Vec<usize>) -> Result<void, Problem> {
+    match cx.program {
+        Option.Some(program) => try graph_order_modules(program, modules),
+        Option.None => try push::<usize>(modules, 0),
+    }
+    for file in 0..graph_file_count(cx) {
+        const key = graph_file_path(cx, tree, file);
+        if same(key, "") { continue; }
+        var index = vectors.len::<usize>(&*files);
+        try push::<usize>(files, file);
+        while index > 0 {
+            const previous = *vectors.get::<usize>(&*files, index - 1);
+            if core.text.compare(graph_file_path(cx, tree, previous), key) <= 0 { break; }
+            *vectors.get_mut::<usize>(files, index) = previous;
+            index -= 1;
+        }
+        *vectors.get_mut::<usize>(files, index) = file;
+    }
+    return Result.Ok();
+}
+
+fn graph_order_modules(program: &resolver.Program, modules: &mut vectors.Vec<usize>) -> Result<void, Problem> {
+    for module in 0..program.graph_module_count() {
+        const key = program.graph_module(module);
+        var index = vectors.len::<usize>(&*modules);
+        try push::<usize>(modules, module);
+        while index > 0 {
+            const previous = *vectors.get::<usize>(&*modules, index - 1);
+            const other = program.graph_module(previous);
+            const compare = core.text.compare(other.package, key.package);
+            if compare < 0 || (compare == 0 && core.text.compare(other.path, key.path) <= 0) { break; }
+            *vectors.get_mut::<usize>(modules, index) = previous;
+            index -= 1;
+        }
+        *vectors.get_mut::<usize>(modules, index) = module;
+    }
+    return Result.Ok();
+}
+
+fn graph_file_path<'a>(cx: CheckInput<'a>, tree: &parser.Tree, index: usize) -> Text<'a> {
+    return match graph_source(cx, tree, index) {
+        Option.Some(file) => file.path,
+        Option.None => "",
+    };
+}
+
+fn graph_module_id(out: &mut strings.StringBuilder, cx: CheckInput, index: usize, scratch: &mut strings.StringBuilder) -> Result<void, Problem> {
+    return match cx.program {
+        Option.Some(program) => {
+            const item = program.graph_module(index);
+            if same(item.package, "") { return graph_string(out, item.path); }
+            strings.clear(scratch);
+            try add(scratch, item.package);
+            try add(scratch, ":");
+            try add(scratch, item.path);
+            graph_string(out, try strings.view(&*scratch).map_err(package_text_storage))
+        },
+        Option.None => graph_string(out, ""),
+    };
+}
+
+fn graph_write_module(
+    out: &mut strings.StringBuilder, cx: CheckInput, tree: &parser.Tree, index: usize,
+    files: &vectors.Vec<usize>, scratch: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    try add(out, "{\"id\":");
+    try graph_module_id(out, cx, index, scratch);
+    try add(out, ",\"path\":");
+    const path = match cx.program {
+        Option.Some(program) => program.graph_module(index).path,
+        Option.None => "",
+    };
+    try graph_string(out, path);
+    try add(out, ",\"files\":[");
+    var first = true;
+    for i in 0..vectors.len::<usize>(files) {
+        match graph_source(cx, tree, *vectors.get::<usize>(files, i)) {
+            Option.Some(file) if file.module == index => {
+                if !first { try add(out, ","); }
+                first = false;
+                try graph_string(out, file.path);
+            },
+            _ => {},
+        }
+    }
+    return add(out, "]}");
+}
+
+fn graph_span(out: &mut strings.StringBuilder, cx: CheckInput, tree: &parser.Tree, node: usize, span: lexer.Span) -> Result<void, Problem> {
+    const file = match graph_source(cx, tree, graph_file_index(tree, node)) {
+        Option.Some(file) => file,
+        Option.None => return add(out, "null"),
+    };
+    const bytes = core.text.bytes(file.text);
+    var line: usize = 1;
+    var line_start: usize = file.offset;
+    for i in file.offset..span.start {
+        if bytes[i - file.offset] == b'\n' {
+            line += 1;
+            line_start = i + 1;
+        }
+    }
+    try add(out, "{\"file\":");
+    try graph_string(out, file.path);
+    try graph_coordinate(out, ",\"line\":", line);
+    try graph_coordinate(out, ",\"column\":", span.start - line_start + 1);
+    for i in span.start..span.end {
+        if bytes[i - file.offset] == b'\n' {
+            line += 1;
+            line_start = i + 1;
+        }
+    }
+    try graph_coordinate(out, ",\"end_line\":", line);
+    try graph_coordinate(out, ",\"end_column\":", span.end - line_start + 1);
+    return add(out, "}");
+}
+
+fn graph_numeric_error(_: core.fmt.FormatError) -> Problem {
+    return storage(AllocError.OutOfMemory);
+}
+
+fn graph_coordinate(out: &mut strings.StringBuilder, key: Text, value: usize) -> Result<void, Problem> {
+    try add(out, key);
+    return strings.append_usize(out, value).map_err(graph_numeric_error);
+}
+
+fn graph_optional_string(out: &mut strings.StringBuilder, text: Option<Text>) -> Result<void, Problem> {
+    return match text {
+        Option.Some(value) => graph_string(out, value),
+        Option.None => add(out, "null"),
+    };
+}
+
+const GRAPH_HEX: Text = "0123456789abcdef";
+
+fn graph_string(out: &mut strings.StringBuilder, text: Text) -> Result<void, Problem> {
+    try add(out, "\"");
+    var start: usize = 0;
+    const bytes = core.text.bytes(text);
+    for i in 0..length(text) {
+        const byte = bytes[i];
+        if byte == b'"' || byte == b'\\' || byte < b' ' {
+            try add(out, fragment(text, start, i));
+            if byte < b' ' {
+                const hi: usize = core.num.assert_exact(usize, byte >> 4);
+                const lo: usize = core.num.assert_exact(usize, byte & 15);
+                try add(out, "\\u00");
+                try add(out, fragment(GRAPH_HEX, hi, hi + 1));
+                try add(out, fragment(GRAPH_HEX, lo, lo + 1));
+            } else {
+                try add(out, "\\");
+                try add(out, fragment(text, i, i + 1));
+            }
+            start = i + 1;
+        }
+    }
+    try add(out, fragment(text, start, length(text)));
+    return add(out, "\"");
+}
+
+struct GraphRow {
+    node: usize,
+    owner: usize,
+    span: lexer.Span,
+}
+
+fn graph_rows(
+    cx: CheckInput, tree: &parser.Tree, files: &vectors.Vec<usize>, imports: &mut vectors.Vec<usize>,
+    symbols: &mut vectors.Vec<GraphRow>, calls: &mut vectors.Vec<GraphRow>,
+) -> Result<void, Problem> {
+    const s = cx.text();
+    const root = tree.len() - 1;
+    for i in 0..vectors.len::<usize>(files) {
+        const file = *vectors.get::<usize>(files, i);
+        const call_start = vectors.len::<GraphRow>(&*calls);
+        var item = first_child(s, tree, root);
+        while item != root {
+            if graph_file_index(tree, item) == file {
+                const kind = node_kind(s, tree, item);
+                if kind == parser.Kind.Import || kind == parser.Kind.CImport || kind == parser.Kind.CppImport {
+                    try push::<usize>(imports, item);
+                } else {
+                    try graph_declaration(cx, tree, item, item, call_start, symbols, calls);
+                }
+                if kind == parser.Kind.Implementation || kind == parser.Kind.Interface {
+                    var member = first_child(s, tree, item);
+                    while member != item {
+                        try graph_declaration(cx, tree, member, item, call_start, symbols, calls);
+                        member = next_child(s, tree, item, member);
+                    }
+                }
+            }
+            item = next_child(s, tree, root, item);
+        }
+    }
+    return Result.Ok();
+}
+
+fn graph_symbol_kind(kind: parser.Kind, item: usize, container: usize) -> Option<Text<'static>> {
+    return match kind {
+        parser.Kind.Function => Option.Some(if item == container { "function" } else { "method" }),
+        parser.Kind.Test => Option.Some("test"),
+        parser.Kind.Struct => Option.Some("record"),
+        parser.Kind.GeneratedRecord => Option.Some("record"),
+        parser.Kind.Enum => Option.Some("enum"),
+        parser.Kind.Interface => Option.Some("interface"),
+        parser.Kind.Schema => Option.Some("schema"),
+        parser.Kind.Constant => Option.Some("constant"),
+        parser.Kind.Static => Option.Some("static"),
+        parser.Kind.AssociatedType => Option.Some("associated-type"),
+        parser.Kind.AssociatedConstant => Option.Some("associated-constant"),
+        _ => Option.None(),
+    };
+}
+
+fn graph_declaration(
+    cx: CheckInput, tree: &parser.Tree, item: usize, container: usize, call_start: usize,
+    symbols: &mut vectors.Vec<GraphRow>, calls: &mut vectors.Vec<GraphRow>,
+) -> Result<void, Problem> {
+    const s = cx.text();
+    const kind = node_kind(s, tree, item);
+    match graph_symbol_kind(kind, item, container) {
+        Option.Some(_) => {
+            const name = graph_declaration_name(s, tree, item);
+            if name != item {
+                try push::<GraphRow>(symbols, GraphRow { node: item, owner: container, span: tree.node(name).span });
+            }
+        },
+        Option.None => {},
+    }
+    const body = if kind == parser.Kind.Function || kind == parser.Kind.Test {
+        child_kind(s, tree, item, parser.Kind.Block)
+    } else if kind == parser.Kind.Constant || kind == parser.Kind.AssociatedConstant ||
+        kind == parser.Kind.Schema || kind == parser.Kind.GeneratedRecord {
+        item
+    } else {
+        return Result.Ok();
+    };
+    const end = if body == item { item } else { body + 1 };
+    for node in tree.node(body).first..end {
+        if node_kind(s, tree, node) == parser.Kind.Call {
+            const call = GraphRow { node, owner: item, span: tree.node(node).span };
+            var index = vectors.len::<GraphRow>(&*calls);
+            try push::<GraphRow>(calls, call);
+            while index > call_start {
+                const previous = *vectors.get::<GraphRow>(&*calls, index - 1);
+                if previous.span.start < call.span.start || (previous.span.start == call.span.start && previous.span.end <= call.span.end) {
+                    break;
+                }
+                *vectors.get_mut::<GraphRow>(calls, index) = previous;
+                index -= 1;
+            }
+            *vectors.get_mut::<GraphRow>(calls, index) = call;
+        }
+    }
+    return Result.Ok();
+}
+
+fn graph_candidates(cx: CheckInput, tree: &parser.Tree, state: &State, site: usize, candidates: &mut vectors.Vec<usize>) -> Result<void, Problem> {
+    restore::<usize>(candidates, 0);
+    for i in 0..vectors.len::<Row>(&(*state).rows) {
+        const row = *vectors.get::<Row>(&(*state).rows, i);
+        if row.node == site && row.kind == RowKind.Call {
+            try graph_candidate(cx, tree, row.target, candidates);
+        }
+    }
+    for i in 0..vectors.len::<Row>(&(*state).evidence) {
+        match try package_evidence(state, i) {
+            PackageEvidence.Call(_, _, kind, node, target, _) if kind == RowKind.Call && node == site => {
+                try graph_candidate(cx, tree, target, candidates);
+            },
+            _ => {},
+        }
+    }
+    return Result.Ok();
+}
+
+fn graph_candidate(cx: CheckInput, tree: &parser.Tree, target: usize, candidates: &mut vectors.Vec<usize>) -> Result<void, Problem> {
+    if target >= tree.len() { return Result.Ok(); }
+    const kind = tree.node(target).kind;
+    if kind != parser.Kind.Function && kind != parser.Kind.ForeignSelection { return Result.Ok(); }
+    if kind == parser.Kind.Function && child_kind(cx.text(), tree, target, parser.Kind.Block) == target &&
+        tree.node(method_container(cx.text(), tree, target)).kind == parser.Kind.Interface {
+        return Result.Ok();
+    }
+    const name = graph_destination_name(cx, tree, target);
+    const path = graph_file_path(cx, tree, graph_file_index(tree, target));
+    const count = vectors.len::<usize>(&*candidates);
+    var pos = count;
+    for index in 0..count {
+        const entry = *vectors.get::<usize>(&*candidates, index);
+        if entry == target { return Result.Ok(); }
+        const by_name = core.text.compare(name, graph_destination_name(cx, tree, entry));
+        const by_path = core.text.compare(path, graph_file_path(cx, tree, graph_file_index(tree, entry)));
+        if pos == count && (by_name < 0 || (by_name == 0 && (by_path < 0 ||
+            (by_path == 0 && tree.node(target).span.start < tree.node(entry).span.start)))) {
+            pos = index;
+        }
+    }
+    try push::<usize>(candidates, target);
+    var index = count;
+    while index > pos {
+        *vectors.get_mut::<usize>(candidates, index) = *vectors.get::<usize>(&*candidates, index - 1);
+        index -= 1;
+    }
+    *vectors.get_mut::<usize>(candidates, pos) = target;
+    return Result.Ok();
+}
+
+fn graph_declaration_name(s: Text, tree: &parser.Tree, node: usize) -> usize {
+    if tree.node(node).kind == parser.Kind.Test { return child_kind(s, tree, node, parser.Kind.Literal); }
+    return name_node(s, tree, node);
+}
+
+fn graph_destination_name<'a>(cx: CheckInput<'a>, tree: &parser.Tree, node: usize) -> Text<'a> {
+    const s = cx.text();
+    if tree.node(node).kind == parser.Kind.ForeignSelection {
+        const original = first_child(s, tree, node);
+        var part = next_child(s, tree, node, original);
+        while part != node {
+            if tree.node(part).kind == parser.Kind.Name {
+                return node_text(s, tree, part);
+            }
+            part = next_child(s, tree, node, part);
+        }
+        return node_text(s, tree, original);
+    }
+    return node_text(s, tree, name_node(s, tree, node));
+}
+
+fn graph_boundary(cx: CheckInput, tree: &parser.Tree, node: usize) -> Option<Text<'static>> {
+    const s = cx.text();
+    if tree.node(node).kind != parser.Kind.Function || !foreign_function(s, tree, node) {
+        return Option.None();
+    }
+    return Option.Some(if c_import(s, tree, node) { "import" } else { "export" });
+}
+
+fn graph_symbol_fields(
+    out: &mut strings.StringBuilder, cx: CheckInput, tree: &parser.Tree, row: GraphRow, name: Text,
+    scratch: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    const boundary = graph_boundary(cx, tree, row.node);
+    try add(out, "\"module\":");
+    try graph_module_id(out, cx, graph_source_module(cx, tree, row.node), scratch);
+    try add(out, ",\"name\":");
+    try graph_string(out, name);
+    try add(out, ",\"boundary\":");
+    try graph_optional_string(out, boundary);
+    try add(out, ",\"link_name\":");
+    try graph_optional_string(out, match boundary {
+        Option.Some(_) => Option.Some(name),
+        Option.None => Option.None(),
+    });
+    try add(out, ",\"span\":");
+    return graph_span(out, cx, tree, row.node, row.span);
+}
+
+fn graph_write_symbol(
+    out: &mut strings.StringBuilder, cx: CheckInput, tree: &parser.Tree, row: GraphRow,
+    scratch: &mut strings.StringBuilder, heap: &HeapAllocator,
+) -> Result<void, Problem> {
+    try add(out, "{");
+    if tree.node(row.node).kind == parser.Kind.Test {
+        const raw = fragment(cx.text(), row.span.start, row.span.end);
+        var decoded = try core.mem.allocate_heap(heap, length(raw), 0).map_err(storage);
+        defer core.mem.release(move decoded);
+        try graph_symbol_fields(out, cx, tree, row, try test_name(raw, &mut decoded), scratch);
+    } else {
+        try graph_symbol_fields(out, cx, tree, row, graph_destination_name(cx, tree, row.node), scratch);
+    }
+    try add(out, ",\"kind\":");
+    try graph_optional_string(out, graph_symbol_kind(tree.node(row.node).kind, row.node, row.owner));
+    return add(out, "}");
+}
+
+fn graph_foreign_owner(cx: CheckInput, tree: &parser.Tree, selection: usize) -> usize {
+    const root = tree.len() - 1;
+    const s = cx.text();
+    var item = first_child(s, tree, root);
+    while item != root {
+        if tree.node(item).first <= selection && selection < item { return item; }
+        item = next_child(s, tree, root, item);
+    }
+    return root;
+}
+
+fn graph_write_destination(
+    out: &mut strings.StringBuilder, cx: CheckInput, tree: &parser.Tree, node: usize, scratch: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    try add(out, "{");
+    if tree.node(node).kind == parser.Kind.ForeignSelection {
+        try add(out, "\"module\":");
+        try graph_header_id(out, cx, tree, graph_foreign_owner(cx, tree, node), scratch);
+        try add(out, ",\"name\":");
+        try graph_string(out, graph_destination_name(cx, tree, node));
+        try add(out, ",\"boundary\":\"import\",\"link_name\":");
+        try graph_string(out, node_text(cx.text(), tree, first_child(cx.text(), tree, node)));
+        try add(out, ",\"span\":null");
+    } else {
+        const span = tree.node(name_node(cx.text(), tree, node)).span;
+        try graph_symbol_fields(out, cx, tree, GraphRow { node, owner: node, span }, graph_destination_name(cx, tree, node), scratch);
+    }
+    return add(out, "}");
+}
+
+fn graph_dotted(s: Text, tree: &parser.Tree, node: usize) -> bool {
+    const kind = tree.node(node).kind;
+    if kind == parser.Kind.Name { return true; }
+    return kind == parser.Kind.Member && graph_dotted(s, tree, first_child(s, tree, node));
+}
+
+fn graph_callee(
+    out: &mut strings.StringBuilder, cx: CheckInput, tree: &parser.Tree, call: usize, scratch: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    const s = cx.text();
+    const first = first_child(s, tree, call);
+    const head = if tree.node(first).kind == parser.Kind.Specialize { first_child(s, tree, first) } else { first };
+    if graph_dotted(s, tree, head) {
+        strings.clear(scratch);
+        _ = try resolver.append_import_spelling(node_text(s, tree, head), scratch).map_err(loose_import_error);
+        return graph_string(out, try strings.view(&*scratch).map_err(package_text_storage));
+    }
+    const span = tree.node(call).span;
+    var end = tree.node(call).call_open().start;
+    const bytes = core.text.bytes(s);
+    while end > span.start && ascii.is_whitespace(bytes[end - 1]) { end -= 1; }
+    return graph_string(out, fragment(s, span.start, end));
+}
+
+fn graph_write_call(
+    out: &mut strings.StringBuilder, cx: CheckInput, tree: &parser.Tree, row: GraphRow,
+    candidates: &vectors.Vec<usize>, scratch: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    try add(out, "{\"module\":");
+    try graph_module_id(out, cx, graph_source_module(cx, tree, row.node), scratch);
+    try add(out, ",\"caller\":");
+    try graph_span(out, cx, tree, row.owner, tree.node(graph_declaration_name(cx.text(), tree, row.owner)).span);
+    try add(out, ",\"callee\":");
+    try graph_callee(out, cx, tree, row.node, scratch);
+    try add(out, ",\"span\":");
+    try graph_span(out, cx, tree, row.node, row.span);
+    try add(out, ",\"target\":");
+    const count = vectors.len::<usize>(candidates);
+    if count == 1 {
+        try graph_write_destination(out, cx, tree, *vectors.get::<usize>(candidates, 0), scratch);
+    } else {
+        try add(out, "null");
+    }
+    try add(out, ",\"candidates\":[");
+    if count > 1 {
+        for i in 0..count {
+            if i != 0 { try add(out, ","); }
+            try graph_write_destination(out, cx, tree, *vectors.get::<usize>(candidates, i), scratch);
+        }
+    }
+    return add(out, "]}");
+}
+
+struct GraphImportSyntax {
+    path: lexer.Span,
+    alias: lexer.Span,
+    kind: parser.Kind,
+}
+
+fn graph_import_syntax(cx: CheckInput, tree: &parser.Tree, node: usize, scratch: &mut strings.StringBuilder) -> Result<GraphImportSyntax, Problem> {
+    const s = cx.text();
+    const kind = tree.node(node).kind;
+    const first = first_child(s, tree, node);
+    const next = next_child(s, tree, node, first);
+    const span = tree.node(first).span;
+    if kind != parser.Kind.Import {
+        return Result.Ok(GraphImportSyntax { path: tree.node(next).span, alias: span, kind });
+    }
+    strings.clear(scratch);
+    const spelling = try resolver.append_import_spelling(node_text(s, tree, first), scratch).map_err(loose_import_error);
+    const alias = if next == node {
+        lexer.Span { start: span.start + spelling.last.start, end: span.start + spelling.last.end }
+    } else {
+        tree.node(next).span
+    };
+    return Result.Ok(GraphImportSyntax { path: span, alias, kind });
+}
+
+fn graph_import_target<'a>(cx: CheckInput<'a>, tree: &parser.Tree, node: usize, alias: Text, path: Text<'a>) -> Option<resolver.GraphImport<'a>> {
+    return match cx.program {
+        Option.Some(program) => program.graph_import(graph_file_index(tree, node), alias),
+        Option.None => if same(path, "intrinsic") || core.bytes.starts_with(core.text.bytes(path), b"intrinsic.") || same(path, "comptime") {
+            Option.Some(resolver.GraphImport.Builtin(path))
+        } else {
+            Option.None()
+        },
+    };
+}
+
+fn graph_header_id(
+    out: &mut strings.StringBuilder, cx: CheckInput, tree: &parser.Tree, node: usize, scratch: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    try graph_append_header_id(scratch, cx, tree, node);
+    return graph_string(out, try strings.view(&*scratch).map_err(package_text_storage));
+}
+
+fn graph_append_header_id(
+    scratch: &mut strings.StringBuilder, cx: CheckInput, tree: &parser.Tree, node: usize,
+) -> Result<void, Problem> {
+    strings.clear(scratch);
+    try add(scratch, "~header:");
+    try add(scratch, graph_file_path(cx, tree, graph_file_index(tree, node)));
+    try add(scratch, ":");
+    return add(scratch, node_text(cx.text(), tree, first_child(cx.text(), tree, node)));
+}
+
+fn graph_builtin_id(
+    out: &mut strings.StringBuilder, name: Text, scratch: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    strings.clear(scratch);
+    try add(scratch, "~builtin:");
+    try add(scratch, name);
+    return graph_string(out, try strings.view(&*scratch).map_err(package_text_storage));
+}
+
+struct GraphExtraModule {
+    id: lexer.Span,
+    path: lexer.Span,
+}
+
+fn graph_extra_modules(
+    out: &mut strings.StringBuilder, cx: CheckInput, tree: &parser.Tree, imports: &vectors.Vec<usize>,
+    scratch: &mut strings.StringBuilder, heap: &HeapAllocator,
+) -> Result<void, Problem> {
+    var names = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move names);
+    var modules = try vectors.heap::<GraphExtraModule>(heap, 0).map_err(storage);
+    defer vectors.release::<GraphExtraModule>(move modules);
+    for i in 0..vectors.len::<usize>(imports) {
+        const node = *vectors.get::<usize>(imports, i);
+        const entry = try graph_import_syntax(cx, tree, node, scratch);
+        if entry.kind == parser.Kind.Import {
+            const path = try strings.view(&*scratch).map_err(package_text_storage);
+            const alias = fragment(cx.text(), entry.alias.start, entry.alias.end);
+            match graph_import_target(cx, tree, node, alias, path) {
+                Option.Some(target) => match target {
+                    resolver.GraphImport.Builtin(name) => {
+                        const first = strings.len(&names);
+                        try add(&mut names, "~builtin:");
+                        const path_start = strings.len(&names);
+                        try add(&mut names, name);
+                        try graph_store_extra(&names, &mut modules, first, lexer.Span {
+                            start: path_start, end: strings.len(&names),
+                        });
+                    },
+                    resolver.GraphImport.Module(_) => {},
+                },
+                Option.None => {},
+            }
+        } else {
+            try graph_append_header_id(scratch, cx, tree, node);
+            const first = strings.len(&names);
+            try add(&mut names, try strings.view(&*scratch).map_err(package_text_storage));
+            const name = fragment(cx.text(), entry.alias.start, entry.alias.end);
+            const end = strings.len(&names);
+            try graph_store_extra(&names, &mut modules, first, lexer.Span { start: end - length(name), end });
+        }
+    }
+    const text = try strings.view(&names).map_err(package_text_storage);
+    for i in 0..vectors.len::<GraphExtraModule>(&modules) {
+        const item = *vectors.get::<GraphExtraModule>(&modules, i);
+        try add(out, ",{\"id\":");
+        try graph_string(out, fragment(text, item.id.start, item.id.end));
+        try add(out, ",\"path\":");
+        try graph_string(out, fragment(text, item.path.start, item.path.end));
+        try add(out, ",\"files\":[]}");
+    }
+    return Result.Ok();
+}
+
+fn graph_store_extra(
+    names: &strings.StringBuilder, modules: &mut vectors.Vec<GraphExtraModule>, first: usize, path: lexer.Span,
+) -> Result<void, Problem> {
+    const text = try strings.view(names).map_err(package_text_storage);
+    const id = lexer.Span { start: first, end: length(text) };
+    const key = fragment(text, id.start, id.end);
+    var pos = vectors.len::<GraphExtraModule>(&*modules);
+    while pos > 0 {
+        const previous = *vectors.get::<GraphExtraModule>(&*modules, pos - 1);
+        const order = core.text.compare(fragment(text, previous.id.start, previous.id.end), key);
+        if order == 0 { return Result.Ok(); }
+        if order < 0 { break; }
+        pos -= 1;
+    }
+    var tail = vectors.len::<GraphExtraModule>(&*modules);
+    const item = GraphExtraModule { id, path };
+    try push::<GraphExtraModule>(modules, item);
+    while tail > pos {
+        *vectors.get_mut::<GraphExtraModule>(modules, tail) = *vectors.get::<GraphExtraModule>(&*modules, tail - 1);
+        tail -= 1;
+    }
+    *vectors.get_mut::<GraphExtraModule>(modules, pos) = item;
+    return Result.Ok();
+}
+
+fn graph_span_union(first: lexer.Span, second: lexer.Span) -> lexer.Span {
+    return lexer.Span {
+        start: if first.start < second.start { first.start } else { second.start },
+        end: if first.end > second.end { first.end } else { second.end },
+    };
+}
+
+fn graph_write_import(
+    out: &mut strings.StringBuilder, cx: CheckInput, tree: &parser.Tree, node: usize, scratch: &mut strings.StringBuilder,
+    heap: &HeapAllocator,
+) -> Result<void, Problem> {
+    const s = cx.text();
+    const entry = try graph_import_syntax(cx, tree, node, scratch);
+    const alias = fragment(s, entry.alias.start, entry.alias.end);
+    const kind = if entry.kind == parser.Kind.Import { "zeo" } else if entry.kind == parser.Kind.CImport { "c" } else { "cpp" };
+    var name = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move name);
+    try add(&mut name, try strings.view(&*scratch).map_err(package_text_storage));
+    try add(out, "{\"module\":");
+    try graph_module_id(out, cx, graph_source_module(cx, tree, node), scratch);
+    try add(out, ",\"kind\":");
+    try graph_string(out, kind);
+    try add(out, ",\"path\":");
+    const path = try strings.view(&name).map_err(package_text_storage);
+    if entry.kind == parser.Kind.Import {
+        try graph_string(out, path);
+    } else {
+        const raw = fragment(s, entry.path.start, entry.path.end);
+        var token = lexer.Scanner.new(raw);
+        var decoded = try core.mem.allocate_heap(heap, length(raw), 0).map_err(storage);
+        defer core.mem.release(move decoded);
+        const size = match token.next() {
+            lexer.Item.Token(value) => try lexer.decode(value, core.text.bytes(raw), &mut decoded).map_err(graph_literal_error),
+            lexer.Item.Error(problem) => return Result.Err(graph_literal_error(problem)),
+        };
+        const text = try core.text.validate(core.mem.subslice(core.mem.slice(&decoded), 0, size)).map_err(package_text_storage);
+        try graph_string(out, text);
+    }
+    try add(out, ",\"alias\":");
+    try graph_string(out, alias);
+    try add(out, ",\"target\":");
+    if entry.kind != parser.Kind.Import {
+        try graph_header_id(out, cx, tree, node, scratch);
+    } else {
+        match graph_import_target(cx, tree, node, alias, path) {
+            Option.Some(destination) => match destination {
+                resolver.GraphImport.Module(index) => try graph_module_id(out, cx, index, scratch),
+                resolver.GraphImport.Builtin(name) => try graph_builtin_id(out, name, scratch),
+            },
+            Option.None => try add(out, "null"),
+        }
+    }
+    try add(out, ",\"span\":");
+    try graph_span(out, cx, tree, node, graph_span_union(entry.path, entry.alias));
+    return add(out, "}");
+}
+
+fn graph_literal_error(_: lexer.Problem) -> Problem {
+    return storage(AllocError.OutOfMemory);
+}

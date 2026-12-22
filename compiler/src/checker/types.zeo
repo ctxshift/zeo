@@ -403,7 +403,8 @@ fn resolve_type_shape_with(
             if unshadowed && (same(name, "Text") || same(name, "Slice") || same(name, "SliceMut") || same(name, "Buffer") || same(name, "Arena") || same(name, "Region")) {
                 return capability_type(s, tree, owner, node, arguments, name, resolution, state);
             }
-            const builtin = unshadowed && (same(name, "Option") || same(name, "Result"));
+            const callback = unshadowed && same(name, "Callback");
+            const builtin = callback || (unshadowed && (same(name, "Option") || same(name, "Result")));
             if expanding_resolution(resolution) && !builtin {
                 const site = first_child(s, tree, node);
                 if declaration == tree.len() - 1 && !has_external_types(s, tree) {
@@ -421,7 +422,7 @@ fn resolve_type_shape_with(
                     } else {
                         2
                     };
-                    if count != expected {
+                    if (callback && count == 0) || (!callback && count != expected) {
                         return Result.Err(at_node(s, tree, first_child(s, tree, node), ProblemKind.UnknownType));
                     }
                 }

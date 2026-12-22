@@ -75,10 +75,77 @@ pub fn check_program_for_target(
     output: Option<COutput>,
     target: Target,
 ) -> Result<bool, Problem> {
-    var input = try strings.heap(heap, 0).map_err(storage);
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    return check_loaded_program(program, heap, format, mode, output, target, Inspection.Disabled, &mut scratch);
+}
+
+fn check_loaded_program(
+    program: &resolver.Program,
+    heap: &HeapAllocator,
+    format: diagnostic.Format,
+    mode: Mode,
+    output: Option<COutput>,
+    target: Target,
+    inspection: Inspection,
+    graph: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
+    const inputs = try comptime_inputs(heap);
+    return check_program_input(program, heap, format, mode, output, target, default_limits(), move inputs, inspection, graph);
+}
+
+pub fn check_directory_program(
+    program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format,
+    target: Target, limits: Limits, inputs: ComptimeInputs, inspection: Inspection, graph: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
+    return check_program_input(program, heap, format, Mode.Check, Option.None(), target, limits, move inputs, inspection, graph);
+}
+
+fn check_program_input(
+    program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format,
+    mode: Mode, output: Option<COutput>, target: Target, limits: Limits, inputs: ComptimeInputs,
+    inspection: Inspection, graph: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
+    var input = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(issue) => {
+            release_inputs(move inputs);
+            return Result.Err(storage(issue));
+        },
+    };
     defer strings.release(move input);
-    var tree = try parser.empty(heap, program.source_count()).map_err(package_syntax_storage);
+    var tree = match parser.empty(heap, program.source_count()) {
+        Result.Ok(value) => move value,
+        Result.Err(issue) => {
+            release_inputs(move inputs);
+            return Result.Err(package_syntax_storage(issue));
+        },
+    };
     defer parser.release(move tree);
+    match populate_program_syntax(program, heap, &mut input, &mut tree) {
+        Result.Ok => {},
+        Result.Err(issue) => {
+            release_inputs(move inputs);
+            return Result.Err(issue);
+        },
+    }
+    const text = match strings.view(&input) {
+        Result.Ok(value) => value,
+        Result.Err(issue) => {
+            release_inputs(move inputs);
+            return Result.Err(package_text_storage(issue));
+        },
+    };
+    return check_input(
+        CheckInput { view: source.from_text(source.SourceId.new(""), text), program: Option.Some(program), output,
+            analysis: mode == Mode.Analyze || mode == Mode.Proof, selected_tests: Option.None() },
+        &tree, heap, mode, format, target, limits, move inputs, inspection, graph,
+    );
+}
+
+fn populate_program_syntax(
+    program: &resolver.Program, heap: &HeapAllocator, input: &mut strings.StringBuilder, tree: &mut parser.Tree,
+) -> Result<void, Problem> {
     for index in 0..program.source_count() {
         const file = program.source_file(index);
         const syntax = try parser.parse(file.text, heap).map_err(package_syntax_storage);
@@ -86,16 +153,16 @@ pub fn check_program_for_target(
         try tree.append_file(
             &syntax,
             file.module,
-            strings.len(&input),
+            strings.len(&*input),
             parser.Selection {
                 tests: file.selects(parser.Kind.Test),
                 laws: file.selects(parser.Kind.Law),
             },
         ).map_err(package_syntax_storage);
-        try strings.append(&mut input, file.text).map_err(storage);
-        try strings.append(&mut input, "\n").map_err(storage);
+        try strings.append(&mut *input, file.text).map_err(storage);
+        try strings.append(&mut *input, "\n").map_err(storage);
     }
-    try tree.finish_package(strings.len(&input)).map_err(package_syntax_storage);
+    try tree.finish_package(strings.len(&*input)).map_err(package_syntax_storage);
     for index in 0..program.binding_count() {
         const binding = program.binding(index);
         if !binding.visible {
@@ -108,19 +175,7 @@ pub fn check_program_for_target(
             callee.first_node + binding.declaration.node,
         );
     }
-    const text = strings.view(&input).map_err(package_text_storage);
-    const view = source.from_text(source.SourceId.new(""), try text);
-    const inputs = try comptime_inputs(heap);
-    return check_input(
-        CheckInput { view, program: Option.Some(program), output, analysis: mode == Mode.Analyze || mode == Mode.Proof, selected_tests: Option.None() },
-        &tree,
-        heap,
-        mode,
-        format,
-        target,
-        default_limits(),
-        move inputs,
-    );
+    return Result.Ok();
 }
 
 fn package_syntax_storage(_: parser.Error) -> Problem {

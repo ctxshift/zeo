@@ -1,0 +1,277 @@
+use checker;
+use core;
+use core.bytes;
+use core.string_builder as strings;
+use core.vector as vectors;
+use diagnostic;
+use lexer;
+use resolver;
+use source;
+use std.console;
+use std.file;
+
+const CHECK_HELP: Text = "zeo check [SOURCE_OR_MANIFEST] [--target NAME] [--native-target ARCH-OS] [--platform PLATFORM] [--package-cache DIR] [--locked] [--emit-graph=json] [--diagnostic-format=json]\n";
+
+fn check_command(heap: &HeapAllocator, original: Arguments, scratch: &mut Buffer) -> Exit {
+    const format = original.format;
+    var arguments = original;
+    var path_index: Option<usize> = Option.None();
+    var index: usize = 2;
+    while index < arguments.count {
+        const value = match arguments.read(index, scratch) {
+            Result.Ok(text) => text,
+            Result.Err(problem) => return error(heap, argument_message(problem), format),
+        };
+        if equals(value, "--help") && arguments.count == 3 {
+            return match console.print(CHECK_HELP) {
+                Result.Ok => Exit.Success,
+                Result.Err(_) => error(heap, "could not write help output", format),
+            };
+        }
+        if bytes.starts_with(core.text.bytes(value), b"--emit-graph") {
+            if !equals(value, "--emit-graph=json") {
+                return error(heap, "--emit-graph expects json", format);
+            }
+            match arguments.graph_index {
+                Option.Some(_) => return error(heap, "--emit-graph can only be selected once", format),
+                Option.None => {},
+            }
+            arguments.graph_index = Option.Some(index);
+            arguments.count -= 1;
+            continue;
+        }
+        if package_value_option(value) || checker_value_option(value) {
+            index += 2;
+            continue;
+        }
+        if !bytes.starts_with(core.text.bytes(value), b"-") {
+            match path_index {
+                Option.Some(_) => return error(heap, "expected a single source path", format),
+                Option.None => path_index = Option.Some(index),
+            }
+        }
+        index += 1;
+    }
+    var path_data = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate check path", format),
+    };
+    defer core.mem.release(move path_data);
+    const path = match optional_argument(arguments, path_index, &mut path_data) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => return error(heap, argument_message(problem), format),
+    };
+    if equals(path, "") || bytes.ends_with(core.text.bytes(path), b".toml") {
+        return package_command_at(heap, arguments, format, PackageCommand.Check, 2, path_index, Option.None());
+    }
+    var out = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate inspection graph", format),
+    };
+    defer strings.release(move out);
+    return match arguments.graph_index {
+        Option.Some(_) => {
+            if !begin_check_graph(&mut out) { return error(heap, "could not allocate inspection graph", format); }
+            const result = check_loose_graph_input(heap, arguments, path_index, path, scratch, checker.Inspection.Graph, &mut out);
+            if result.status() != 0 { return result; }
+            report_check_graph(heap, format, &mut out)
+        },
+        Option.None => check_loose_graph_input(heap, arguments, path_index, path, scratch, checker.Inspection.Disabled, &mut out),
+    };
+}
+
+fn check_loose_graph_input(
+    heap: &HeapAllocator, arguments: Arguments, path_index: Option<usize>, path: Text,
+    scratch: &mut Buffer, inspection: checker.Inspection, graph: &mut strings.StringBuilder,
+) -> Exit {
+    const dirname = match file.metadata(path) {
+        Result.Ok(metadata) => metadata.kind == file.EntryKind.Directory,
+        Result.Err(_) => false,
+    };
+    if dirname {
+        return check_loose_graph_directory(heap, arguments, path_index, path, scratch, inspection, graph);
+    }
+    if !bytes.ends_with(core.text.bytes(path), b".zeo") {
+        diagnostic.report(heap, diagnostic.on_path(path, "expected a source file, directory, or package manifest"), arguments.format);
+        return Exit.Failure;
+    }
+    return check_loose_path(heap, arguments, path_index, path, scratch, inspection, graph);
+}
+
+fn check_loose_path(
+    heap: &HeapAllocator, arguments: Arguments, path_index: Option<usize>, path: Text,
+    scratch: &mut Buffer, inspection: checker.Inspection, graph: &mut strings.StringBuilder,
+) -> Exit {
+    const buffer = match source.load(path, heap) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            diagnostic.report(heap, diagnostic.on_path(path, source_error(problem)), arguments.format);
+            return Exit.Failure;
+        },
+    };
+    defer source.release(move buffer);
+    const input = match source.view(&buffer, source.SourceId.new(path)) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => {
+            diagnostic.report(heap, diagnostic.on_path(path, source_error(problem)), arguments.format);
+            return Exit.Failure;
+        },
+    };
+    return check_source_with_graph(
+        heap, input, arguments.format, checker.Mode.Check, arguments, path_index,
+        scratch, Option.None(), Option.None(), inspection, graph,
+    );
+}
+
+fn check_loose_graph_directory(
+    heap: &HeapAllocator, arguments: Arguments, path_index: Option<usize>, path: Text,
+    scratch: &mut Buffer, inspection: checker.Inspection, graph: &mut strings.StringBuilder,
+) -> Exit {
+    const program = match resolver.resolve_check_directory(path, arguments.format, heap) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => return resolution_error(heap, problem, arguments.format),
+    };
+    defer resolver.release_program(move program);
+    var details = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate option diagnostic storage", arguments.format),
+    };
+    defer strings.release(move details);
+    var inputs = match checker.comptime_inputs(heap) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate comptime inputs", arguments.format),
+    };
+    const options = match check_options(heap, arguments, path_index, scratch, checker.Mode.Check, &mut inputs, &mut details) {
+        Result.Ok(value) => value,
+        Result.Err(message) => {
+            checker.release_inputs(move inputs);
+            return error(heap, message, arguments.format);
+        },
+    };
+    return match checker.check_directory_program(
+        &program, heap, arguments.format, options.target, options.limits, move inputs, inspection, graph,
+    ) {
+        Result.Ok(accepted) => if accepted { Exit.Success } else { Exit.Failure },
+        Result.Err(problem) => error(heap, problem.kind.message(), arguments.format),
+    };
+}
+
+fn begin_check_graph(out: &mut strings.StringBuilder) -> bool {
+    return match strings.append(out, "{\"schema_version\":1,\"targets\":[") {
+        Result.Ok => true,
+        Result.Err(_) => false,
+    };
+}
+
+fn report_check_graph(heap: &HeapAllocator, format: diagnostic.Format, out: &mut strings.StringBuilder) -> Exit {
+    match strings.append(out, "]}\n") {
+        Result.Ok => {},
+        Result.Err(_) => return error(heap, "could not render inspection graph", format),
+    }
+    const value = match strings.view(&*out) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return error(heap, "could not render inspection graph", format),
+    };
+    return match console.print(value) {
+        Result.Ok => Exit.Success,
+        Result.Err(_) => error(heap, "could not write inspection graph", format),
+    };
+}
+
+fn check_selected_targets(
+    heap: &HeapAllocator, format: diagnostic.Format, request: resolver.Request, graph_option: Option<usize>,
+) -> Exit {
+    const inspection = match graph_option {
+        Option.Some(_) => checker.Inspection.Graph,
+        Option.None => checker.Inspection.Disabled,
+    };
+    const inspect = inspection == checker.Inspection.Graph;
+    var out = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate inspection graph", format),
+    };
+    defer strings.release(move out);
+    if inspect && !begin_check_graph(&mut out) { return error(heap, "could not allocate inspection graph", format); }
+    const result = if equals(request.target, "") {
+        check_manifest_graph_targets(heap, format, request, inspection, &mut out)
+    } else {
+        check_one_graph_target(heap, format, request, inspection, &mut out)
+    };
+    if result.status() != 0 || !inspect { return result; }
+    return report_check_graph(heap, format, &mut out);
+}
+
+fn check_one_graph_target(
+    heap: &HeapAllocator, format: diagnostic.Format, request: resolver.Request, inspection: checker.Inspection, out: &mut strings.StringBuilder,
+) -> Exit {
+    var selected = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate target inspection graph", format),
+    };
+    defer strings.release(move selected);
+    const result = check_package_targets(heap, format, request, inspection, &mut selected);
+    if result.status() != 0 || inspection == checker.Inspection.Disabled { return result; }
+    const text = match strings.view(&selected) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return error(heap, "could not render target inspection graph", format),
+    };
+    return match strings.append(out, text) {
+        Result.Ok => Exit.Success,
+        Result.Err(_) => error(heap, "could not allocate inspection graph", format),
+    };
+}
+
+fn check_manifest_graph_targets(
+    heap: &HeapAllocator, format: diagnostic.Format, request: resolver.Request, inspection: checker.Inspection, out: &mut strings.StringBuilder,
+) -> Exit {
+    const buffer = match source.load(request.manifest, heap) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => return source_tool_error(heap, request.manifest, source_error(problem), format),
+    };
+    defer source.release(move buffer);
+    const view = match source.view(&buffer, source.SourceId.new(request.manifest)) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => return source_tool_error(heap, request.manifest, source_error(problem), format),
+    };
+    var targets = match vectors.heap::<lexer.Span>(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate manifest targets", format),
+    };
+    defer vectors.release::<lexer.Span>(move targets);
+    match resolver.manifest_build_targets(view.text(), heap, &mut targets) {
+        Result.Ok => {},
+        Result.Err(problem) => return resolution_error(heap, problem, format),
+    }
+    const count = vectors.len::<lexer.Span>(&targets);
+    if count == 0 { return resolution_error(heap, resolver.Error.Target, format); }
+    const text = core.text.bytes(view.text());
+    for i in 1..count {
+        const item = *vectors.get::<lexer.Span>(&targets, i);
+        var index = i;
+        while index > 0 {
+            const previous = *vectors.get::<lexer.Span>(&targets, index - 1);
+            if bytes.compare(previous.bytes(text), item.bytes(text)) <= 0 { break; }
+            *vectors.get_mut::<lexer.Span>(&mut targets, index) = previous;
+            index -= 1;
+        }
+        *vectors.get_mut::<lexer.Span>(&mut targets, index) = item;
+    }
+    for i in 0..count {
+        const span = *vectors.get::<lexer.Span>(&targets, i);
+        const target = match core.text.validate(span.bytes(text)) {
+            Result.Ok(value) => value,
+            Result.Err(_) => return resolution_error(heap, resolver.Error.Manifest, format),
+        };
+        if inspection == checker.Inspection.Graph && i != 0 {
+            match strings.append(out, ",") {
+                Result.Ok => {},
+                Result.Err(_) => return error(heap, "could not allocate inspection graph", format),
+            }
+        }
+        const result = check_one_graph_target(heap, format, resolver.Request {
+            manifest: request.manifest, target, cache: request.cache, mode: request.mode, lock: request.lock,
+        }, inspection, &mut *out);
+        if result.status() != 0 { return result; }
+    }
+    return Exit.Success;
+}
