@@ -1,11 +1,15 @@
 # Self-hosted release cutover
 
-**Decision: hold. Rust remains the default compiler and the independent
-reference.** The offline install and fixed point were observed on all five
-hosts at `91a971440a3353b1df87e717a76def1220267be4`. Full parity review is
-open. Require all gates below on the final candidate SHA before considering
-a default change. Keep the Rust sources, release path, and historical seed
+**Cutover remains on hold.** Rust remains the default compiler and the
+independent reference. Keep its sources, release path and historical seed
 available through acceptance.
+
+At `fc0220cd4984eaf052541dcc690f38ef060629a1`, all five hosts passed
+offline installation, fixed-point qualification, and rollback to the
+published Rust release followed by candidate reactivation. These results
+cover Linux and Windows on x64 and Arm64, and macOS on Arm64. The gate
+still lacked independent parity approval. Qualify the final revision
+against every gate below before changing the default.
 
 ## Prepare and qualify a candidate
 
