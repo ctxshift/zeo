@@ -51,19 +51,52 @@ fn native_manifest(heap: &HeapAllocator, directory: Text, result: &mut NativeInp
     var fields = try vectors.heap::<Field>(heap, 0).map_err(storage);
     defer vectors.release::<Field>(move fields);
     try parse_toml(input, &mut fields);
-    for index in 0..vectors.len::<Field>(&fields) {
-        const field = *vectors.get::<Field>(&fields, index);
+    const platform = comptime if core.comptime.is_windows() {
+        "c.windows"
+    } else if core.comptime.is_macos() {
+        "c.macos"
+    } else {
+        "c.linux"
+    };
+    const target = comptime if core.comptime.is_windows() {
+        comptime if core.comptime.is_aarch64() {
+            "c.windows-arm64"
+        } else {
+            "c.windows-x64"
+        }
+    } else if core.comptime.is_macos() {
+        "c.macos-arm64"
+    } else if core.comptime.is_aarch64() {
+        "c.linux-arm64"
+    } else {
+        "c.linux-x64"
+    };
+    const native_assets = comptime if core.comptime.is_windows() {
+        comptime if core.comptime.is_aarch64() {
+            "native-assets.windows-arm64"
+        } else {
+            "native-assets.windows-x64"
+        }
+    } else if core.comptime.is_macos() {
+        "native-assets.macos-arm64"
+    } else if core.comptime.is_aarch64() {
+        "native-assets.linux-arm64"
+    } else {
+        "native-assets.linux-x64"
+    };
+    for index in 0..vectors.len:: <Field>(&fields) {
+        const field = *vectors.get:: <Field>(&fields, index);
         if field.key.len == 0 {
             continue;
         }
         const section = at(input, field.section);
         const key = at(input, field.key);
-        const c_table = same(section, "c") || same(section, "c.windows") || same(section, "c.windows-x64");
-        if (length(section) == 0 && (same(key, "common-sources") || same(key, "native-sources"))) || (c_table && same(key, "sources")) {
+        const c_table = same(section, "c") || same(section, platform) || same(section, target);
+        if (length(section) == 0 &&(same(key, "common-sources") || same(key, "native-sources"))) ||(c_table && same(key, "sources")) {
             try native_array(directory, at(input, field.value), NativeKind.Source, result, heap);
         } else if c_table && same(key, "include-dirs") {
             try native_array(directory, at(input, field.value), NativeKind.Include, result, heap);
-        } else if (c_table || same(section, "native-assets.windows-x64")) && same(key, "link-inputs") {
+        } else if (c_table || same(section, native_assets)) && same(key, "link-inputs") {
             try native_array(directory, at(input, field.value), NativeKind.Library, result, heap);
         } else if c_table || same(section, "cpp") {
             return Result.Err(Error.NativeConfiguration);

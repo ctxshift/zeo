@@ -1,0 +1,33 @@
+include("${CMAKE_CURRENT_LIST_DIR}/toolchain.cmake")
+
+function(prepare_environment root)
+  isolate_toolchain("${root}")
+  if(CMAKE_HOST_WIN32)
+    return()
+  endif()
+
+  # Provide only the native tool names needed for build and linker discovery.
+  # Absolute executable paths are also checked by the qualification policy.
+  set(tools "${root}/native-bin")
+  file(MAKE_DIRECTORY "${tools}")
+  set(cc "$ENV{ZEO_BOOTSTRAP_CC}")
+  set(ninja "$ENV{ZEO_BOOTSTRAP_NINJA}")
+  file(REAL_PATH "${cc}" cc)
+  file(REAL_PATH "${ninja}" ninja)
+  file(CREATE_LINK "${cc}" "${tools}/cc" SYMBOLIC)
+  file(CREATE_LINK "${ninja}" "${tools}/ninja" SYMBOLIC)
+  get_filename_component(cc_dir "${cc}" DIRECTORY)
+  foreach(name sh uname ar ranlib as ld ld.lld dsymutil xcrun xcode-select
+      install_name_tool lipo otool strip codesign sw_vers sysctl)
+    unset(path)
+    unset(path CACHE)
+    find_program(path NAMES "${name}" PATHS "${cc_dir}" /usr/bin /bin NO_DEFAULT_PATH)
+    if(path)
+      file(CREATE_LINK "${path}" "${tools}/${name}" SYMBOLIC)
+    endif()
+  endforeach()
+  set(ENV{PATH} "${tools}")
+  set(ENV{CC} "${cc}")
+  set(ENV{ZEO_BOOTSTRAP_CC} "${cc}")
+  set(ENV{ZEO_BOOTSTRAP_NINJA} "${ninja}")
+endfunction()

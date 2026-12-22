@@ -59,14 +59,19 @@ fn native_absolute<'a>(scratch: &'a mut strings.StringBuilder, cwd: Text, path: 
     if length == 0 {
         return Result.Err(NativeError.Path);
     }
-    if (length >= 3 && data[1] == b':' && (data[2] == b'/' || data[2] == b'\\')) ||
-        (length >= 2 && data[0] == b'\\' && data[1] == b'\\') {
-        return native_join::<comptime 1>(scratch, [path]);
+    comptime if !core.comptime.is_windows() {
+        if length != 0 && data[0] == b'/' {
+            return native_join:: <comptime 1>(scratch, [path]);
+        }
+        return native_join:: <comptime 3>(scratch, [cwd, "/", path]);
     }
-    if data[0] == b'/' || data[0] == b'\\' || (length >= 2 && data[1] == b':') {
+    if (length >= 3 && data[1] == b':' &&(data[2] == b'/' || data[2] == b'\\')) ||(length >= 2 && data[0] == b'\\' && data[1] == b'\\') {
+        return native_join:: <comptime 1>(scratch, [path]);
+    }
+    if data[0] == b'/' || data[0] == b'\\' ||(length >= 2 && data[1] == b':') {
         return Result.Err(NativeError.Absolute);
     }
-    return native_join::<comptime 3>(scratch, [cwd, "/", path]);
+    return native_join:: <comptime 3>(scratch, [cwd, "/", path]);
 }
 
 fn native_stage<'a>(scratch: &'a mut strings.StringBuilder, parent: Text, heap: &HeapAllocator) -> Result<Text<'a>, NativeError> {
@@ -213,7 +218,12 @@ fn native_link(
     const arch = try process.environment("VSCMD_ARG_TGT_ARCH", &mut environment).map_err(native_process_error);
     match arch {
         Option.Some(value) => {
-            if !equals(value, "x64") {
+            const expected = comptime if core.comptime.is_aarch64() {
+                "arm64"
+            } else {
+                "x64"
+            };
+            if !equals(value, expected) {
                 return Result.Err(NativeError.Toolchain);
             }
         },
@@ -238,7 +248,11 @@ fn native_link(
     defer process.Command.close(move link);
     try link.working_directory(stage).map_err(native_process_error);
     try link.arg("/NOLOGO").map_err(native_process_error);
-    try link.arg("/MACHINE:X64").map_err(native_process_error);
+    try link.arg(comptime if core.comptime.is_aarch64() {
+        "/MACHINE:ARM64"
+    } else {
+        "/MACHINE:X64"
+    }).map_err(native_process_error);
     try link.arg("/INCREMENTAL:NO").map_err(native_process_error);
     try link.arg("/Brepro").map_err(native_process_error);
     try link.arg("/OUT:image.exe").map_err(native_process_error);

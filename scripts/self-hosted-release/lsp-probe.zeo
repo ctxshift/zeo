@@ -1,0 +1,160 @@
+use core;
+use core.string_builder as strings;
+use core.text as texts;
+use std.console;
+use std.process;
+
+const RESPONSE_CAPACITY: usize = 16384;
+
+fn process_error(_: process.ProcessError) -> Text<'static> {
+    return "LSP process or pipe failure";
+}
+fn allocation_error(_: AllocError) -> Text<'static> {
+    return "LSP probe allocation failed";
+}
+fn format_error(_: core.fmt.FormatError) -> Text<'static> {
+    return "LSP probe formatting failed";
+}
+fn text_error(_: TextError) -> Text<'static> {
+    return "Invalid LSP probe header";
+}
+
+enum ArgumentError { Missing }
+
+fn argument_error(_: ArgumentError) -> Text<'static> {
+    return "missing LSP probe argument";
+}
+
+fn missing_argument(_: process.ProcessError) -> ArgumentError {
+    return ArgumentError.Missing;
+}
+
+fn argument<'a>(index: usize, storage: &'a mut Buffer) -> Result<Text<'a>, ArgumentError> {
+    const value = try process.argument(index, storage).map_err(missing_argument);
+    return match value {
+        Option.Some(text) => Result.Ok(text),
+        Option.None => Result.Err(ArgumentError.Missing),
+    };
+}
+
+fn write_all(writer: &mut process.ChildWriter, source: Slice) -> Result<void, Text<'static>> {
+    var offset: usize = 0;
+    const length = core.mem.len(source);
+    while offset < length {
+        const count = try writer.write_some(core.mem.subslice(source, offset, length - offset)).map_err(process_error);
+        if count == 0 {
+            return Result.Err("no progress writing LSP frame");
+        }
+        offset += count;
+    }
+    return Result.Ok();
+}
+
+fn send(heap: &HeapAllocator, writer: &mut process.ChildWriter, body: Text) -> Result<void, Text<'static>> {
+    var header = try strings.heap(heap, 0).map_err(allocation_error);
+    defer strings.release(move header);
+    try strings.append(&mut header, "Content-Length: ").map_err(allocation_error);
+    const payload = core.text.bytes(body);
+    try strings.append_usize(&mut header, core.mem.len(payload)).map_err(format_error);
+    try strings.append(&mut header, "\r\n\r\n").map_err(allocation_error);
+    const frame = try strings.view(&header).map_err(text_error);
+    _ = console.eprintln(body);
+    try write_all(writer, core.text.bytes(frame));
+    return write_all(writer, payload);
+}
+
+fn receive(
+    heap: &HeapAllocator,
+    reader: &mut process.ChildReader,
+    expected: Text,
+) -> Result<void, Text<'static>> {
+    var buffer = try core.mem.allocate_heap(heap, RESPONSE_CAPACITY, 0).map_err(allocation_error);
+    defer core.mem.release(move buffer);
+    var offset: usize = 0;
+    while offset < RESPONSE_CAPACITY {
+        const tail = core.mem.subslice_mut(core.mem.slice_mut(&mut buffer), offset, RESPONSE_CAPACITY - offset);
+        const chunk = try reader.read_some(move tail).map_err(process_error);
+        if chunk.eof || chunk.count == 0 {
+            return Result.Err("LSP stream ended before the expected response");
+        }
+        offset += chunk.count;
+        const data = core.mem.subslice(core.mem.slice(&buffer), 0, offset);
+        match core.text.validate(data) {
+            Result.Ok(view) => match texts.find(view, expected) {
+                Option.Some(_) => {
+                    _ = console.print(view);
+                    return Result.Ok();
+                },
+                Option.None => {},
+            },
+            Result.Err(_) => {},
+        }
+    }
+    return Result.Err("LSP probe response exceeds its capacity");
+}
+
+fn exercise(heap: &HeapAllocator, child: &mut process.Child, open: Text, symbols: Text) -> Result<void, Text<'static>> {
+    var writer = match child.take_stdin() {
+        Option.Some(pipe) => move pipe,
+        Option.None => return Result.Err("missing LSP stdin"),
+    };
+    defer {
+        _ = process.ChildWriter.close(move writer);
+    }
+    var reader = match child.take_stdout() {
+        Option.Some(pipe) => move pipe,
+        Option.None => return Result.Err("missing LSP stdout"),
+    };
+    defer {
+        _ = process.ChildReader.close(move reader);
+    }
+    try send(heap, &mut writer, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{}}}");
+    try receive(heap, &mut reader, "\"positionEncoding\":\"utf-16\"");
+    try send(heap, &mut writer, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}");
+    try send(heap, &mut writer, open);
+    try send(heap, &mut writer, symbols);
+    try receive(heap, &mut reader, "\"name\":\"overlay\"");
+    try send(heap, &mut writer, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"shutdown\"}");
+    try receive(heap, &mut reader, "\"id\":3,\"result\":null");
+    return send(heap, &mut writer, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
+}
+
+fn probe(heap: &HeapAllocator) -> Result<void, Text<'static>> {
+    var path = try core.mem.allocate_heap(heap, 4096, 0).map_err(allocation_error);
+    defer core.mem.release(move path);
+    var open = try core.mem.allocate_heap(heap, 4096, 0).map_err(allocation_error);
+    defer core.mem.release(move open);
+    var symbols = try core.mem.allocate_heap(heap, 4096, 0).map_err(allocation_error);
+    defer core.mem.release(move symbols);
+    const command = try process.Command.new(try argument(1, &mut path).map_err(argument_error)).map_err(process_error);
+    defer process.Command.close(move command);
+    var child = try command.spawn(process.ChildStdio {
+        stdin: process.Stdio.Piped,
+        stdout: process.Stdio.Piped,
+        stderr: process.Stdio.Inherit,
+    }).map_err(process_error);
+    defer {
+        _ = process.Child.close(move child);
+    }
+    try exercise(heap, &mut child, try argument(2, &mut open).map_err(argument_error), try argument(3, &mut symbols).map_err(argument_error));
+    return match try child.wait().map_err(process_error) {
+        process.ExitStatus.Exited(code) => if code == 0 {
+            Result.Ok()
+        } else {
+            Result.Err("LSP exited unsuccessfully")
+        },
+        process.ExitStatus.Signalled(_) => Result.Err("LSP terminated by signal"),
+    };
+}
+
+fn main() -> i32 {
+    var heap = core.mem.heap();
+    defer core.mem.end(move heap);
+    return match probe(&heap) {
+        Result.Ok => 0,
+        Result.Err(problem) => {
+            _ = console.eprintln(problem);
+            1
+        },
+    };
+}

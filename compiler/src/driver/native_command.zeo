@@ -42,7 +42,7 @@ impl NativeError {
             NativeError.Link => "native linker failed",
             NativeError.Environment => "unset CL, _CL_, LINK and _LINK_; the native build supplies its own flags",
             NativeError.Compile => "native C compilation failed",
-            NativeError.Toolchain => "could not find the Windows x64 MSVC toolchain on PATH",
+            NativeError.Toolchain => "could not find the native MSVC toolchain on PATH",
             NativeError.Preprocess => "native C preprocessing failed",
             NativeError.ChangedInputs => "native C inputs changed during the build",
             NativeError.Argument(problem) => argument_message(problem),
@@ -238,20 +238,33 @@ fn manifest_path(path: Text) -> bool {
 }
 
 fn native_output(
-    heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format, name: Text,
-    program: Option<&resolver.Program>, inputs: Option<&resolver.NativeInputs>,
+    heap: &HeapAllocator,
+    request: BuildRequest,
+    format: diagnostic.Format,
+    name: Text,
+    program: Option<&resolver.Program>,
+    inputs: Option<&resolver.NativeInputs>,
 ) -> Result<Exit, NativeError> {
-    comptime if !core.comptime.is_windows() {
-        return Result.Ok(error(heap, "the native development driver requires Windows x64 MSVC", format));
-    }
     var cwd_data = try native_buffer(heap);
     defer core.mem.release(move cwd_data);
     const cwd = try process.current_directory(&mut cwd_data).map_err(native_process_error);
     var path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move path);
     const output = if native_length(request.output) == 0 {
-        const suffix = if request.mode == BuildMode.Test { "-test.exe" } else { ".exe" };
-        try native_join::<comptime 4>(&mut path, [cwd, "/build/", name, suffix])
+        const suffix = comptime if core.comptime.is_windows() {
+            if request.mode == BuildMode.Test {
+                "-test.exe"
+            } else {
+                ".exe"
+            }
+        } else {
+            if request.mode == BuildMode.Test {
+                "-test"
+            } else {
+                ""
+            }
+        };
+        try native_join:: <comptime 4>(&mut path, [cwd, "/build/", name, suffix])
     } else {
         try native_absolute(&mut path, cwd, request.output)
     };
@@ -267,14 +280,30 @@ fn native_output(
     }
     var runtime_data = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move runtime_data);
-    const runtime = if native_length(request.runtime) == 0 { cwd } else {
+    const runtime = if native_length(request.runtime) == 0 {
+        cwd
+    } else {
         try native_absolute(&mut runtime_data, cwd, request.runtime)
     };
-    try native_link(heap, request, stage, runtime, inputs, output, parent);
+    const image_name = comptime if core.comptime.is_windows() {
+        "/image.exe"
+    } else {
+        "/image"
+    };
+    var image_data = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move image_data);
+    const image = try native_join:: <comptime 2>(&mut image_data, [stage, image_name]);
+    comptime if core.comptime.is_windows() {
+        try native_link(heap, request, stage, runtime, inputs, output, parent);
+    } else {
+        try native_link_posix(heap, request, stage, runtime, inputs);
+    }
     if request.mode == BuildMode.Build {
+        comptime if !core.comptime.is_windows() {
+            try file.rename(image, output).map_err(native_file_error);
+        }
         return Result.Ok(Exit.Success);
     }
-    const image = try native_join::<comptime 2>(&mut runtime_data, [stage, "/image.exe"]);
     var child = try process.Command.new(image).map_err(native_process_error);
     defer process.Command.close(move child);
     var stage_scratch = try native_buffer(heap);
@@ -284,6 +313,9 @@ fn native_output(
         try child.arg(arg).map_err(native_process_error);
     }
     const status = try native_wait(&child);
+    comptime if !core.comptime.is_windows() {
+        try file.rename(image, output).map_err(native_file_error);
+    }
     return Result.Ok(Exit.Child(status));
 }
 

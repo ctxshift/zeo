@@ -1022,6 +1022,13 @@ and the checked `h0/manifest.sha256` to assemble the corresponding snapshot.
 The earlier host I/O run qualifies the original C and libuv inputs. The
 versioned archives have their own source install and fixed-point release gates.
 
+### Qualify the current offline source distribution
+
+Use the [self-hosted source distribution guide](../scripts/self-hosted-release/README.md)
+to install a current candidate from its locked source archive and replay
+the installed tools with the v1 snapshot as Stage 0. Collect the host
+receipts alongside parity evidence from the same candidate commit.
+
 ### Replay the offline bootstrap through Stage 2
 
 Dispatch `native-ci.yml` from a `bootstrap-snapshot/<candidate>` branch to run the
