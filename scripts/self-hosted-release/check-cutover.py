@@ -4,6 +4,7 @@
 import argparse
 import io
 import ipaddress
+import json
 import math
 import re
 import subprocess
@@ -597,7 +598,8 @@ def check_transcript(directory, digest, version):
         {"sent": lsp_shutdown(shutdown_id)}, {"received": shutdown}, {"sent": LSP_EXIT},
         {"exit": 0, "stdin_open": True},
     ]
-    require(events == expected and type(events[-1]["exit"]) is int and events[-1]["stdin_open"] is True
+    # Python equality treats JSON true, 1 and 1.0 as equal.
+    require(json.dumps(events, sort_keys=True) == json.dumps(expected, sort_keys=True)
             and not output.read(1), "unexpected retained JSON-RPC event or output")
 
 

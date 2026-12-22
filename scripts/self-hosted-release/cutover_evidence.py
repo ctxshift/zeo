@@ -47,7 +47,7 @@ def read_lsp_frame(stream, capture=None):
             capture.write(chunk)
             capture.flush()
         body.extend(chunk)
-    message = parse_json(body)
+    message = parse_json(body.decode("utf-8"))
     require(isinstance(message, dict), "LSP response is not an object")
     return message
 

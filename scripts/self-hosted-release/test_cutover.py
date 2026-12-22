@@ -707,6 +707,20 @@ class CutoverTest(unittest.TestCase):
 
 
 class NativeImageTest(unittest.TestCase):
+    def test_requires_elf_entry_and_aligned_arm64_instructions(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("ZEO_TEST_TMPDIR")) as temporary:
+            path = Path(temporary) / "image"
+            for host, offset, entry in (
+                ("linux-x64", 24, 0), ("linux-arm64", 24, 257),
+                ("windows-arm64", 104, 4097), ("macos-arm64", 112, 257),
+            ):
+                with self.subTest(host=host):
+                    raw = bytearray(executable_fixture(host))
+                    struct.pack_into("<I", raw, offset, entry)
+                    write(path, raw)
+                    with self.assertRaisesRegex(ValueError, "complete native executable"):
+                        check_native_image(path, host)
+
     def test_rejects_magic_only_wrong_architecture_and_truncated_executables(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get("ZEO_TEST_TMPDIR")) as temporary:
             path = Path(temporary) / "image"
@@ -726,6 +740,22 @@ class NativeImageTest(unittest.TestCase):
 
 
 class InteractiveLspTest(unittest.TestCase):
+    def test_response_encoding_and_transcript_types(self):
+        events, output = lsp_fixture()
+        body = json.dumps(events[1]["received"]).encode("utf-16")
+        frame = b"Content-Length: %d\r\n\r\n" % len(body) + body
+        with self.assertRaises(UnicodeDecodeError):
+            gate.read_lsp_frame(io.BytesIO(frame))
+        with tempfile.TemporaryDirectory(dir=os.environ.get("ZEO_TEST_TMPDIR")) as temporary:
+            directory = Path(temporary)
+            write(directory / "lsp.stdout", output)
+            transcript = directory / "lsp.transcript.json"
+            for invalid in (True, 1.0):
+                events[1]["received"]["id"] = invalid
+                write(transcript, json.dumps(events).encode())
+                with self.assertRaisesRegex(ValueError, "unexpected retained"):
+                    gate.check_transcript(directory, sha(transcript), VERSION)
+
     def test_preserves_original_frames_and_requires_shutdown_and_exit_in_order(self):
         server = r"""
 import json

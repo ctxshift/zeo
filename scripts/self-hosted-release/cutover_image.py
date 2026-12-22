@@ -23,6 +23,8 @@ def elf_image(data, machine):
     if data[:7] != b"\x7fELF\x02\x01\x01":
         return False
     kind, target, version, entry, phoff, _, _, ehsize, phsize, phnum = struct.unpack_from("<HHIQQQIHHH", data, 16)
+    if entry == 0 or (machine == 183 and entry % 4):
+        return False
     if not (kind in (2, 3) and target == machine and version == 1 and ehsize == 64
             and phsize == 56 and phnum > 0 and phoff >= ehsize and phoff + phsize * phnum <= len(data)):
         return False
@@ -56,6 +58,8 @@ def pe_image(data, machine):
     entry, = struct.unpack_from("<I", data, optional + 16)
     image_size, header_size = struct.unpack_from("<II", data, optional + 56)
     directories, = struct.unpack_from("<I", data, optional + 108)
+    if machine == 0xaa64 and entry % 4:
+        return False
     if not (magic == 0x20b and entry > 0 and sections + count * 40 <= header_size <= len(data)
             and 112 + directories * 8 <= optional_size):
         return False
@@ -100,6 +104,6 @@ def macho_image(data):
                 return False
             entry, = struct.unpack_from("<Q", data, offset + 8)
         offset += length
-    return offset == end and entry is not None and entry >= end and any(
+    return offset == end and entry is not None and entry % 4 == 0 and entry >= end and any(
         start <= entry < stop for start, stop in executable_segments
     )
