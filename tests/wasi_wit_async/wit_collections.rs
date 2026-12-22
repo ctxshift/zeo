@@ -59,7 +59,7 @@ pub fn check_bytes(value: Slice) -> bool {
 
 #[test]
 fn zeo_forwards_strings_and_byte_lists_between_independent_c_components() {
-    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+    let Some(composer) = crate::common::wasi::composer() else {
         return;
     };
     let Some(tools) = installed_tools() else {
@@ -218,7 +218,7 @@ fn zeo_forwards_strings_and_byte_lists_between_independent_c_components() {
 
 #[test]
 fn zeo_forwards_typed_lists_between_independent_c_components() {
-    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+    let Some(composer) = crate::common::wasi::composer() else {
         return;
     };
     let Some(tools) = installed_tools() else {
@@ -456,7 +456,7 @@ fn zeo_and_c_components_interoperate_wit_scalar_maps() {
             String::from_utf8_lossy(&validation.stderr)
         );
     }
-    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+    let Some(composer) = crate::common::wasi::composer() else {
         return;
     };
     let with_provider = trial.0.join("with-provider.wasm");
@@ -504,7 +504,7 @@ fn zeo_and_c_components_interoperate_wit_scalar_maps() {
 
 #[test]
 fn plain_named_wit_interfaces_keep_labels_and_external_ids() {
-    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+    let Some(composer) = crate::common::wasi::composer() else {
         return;
     };
     let Some(tools) = installed_tools() else {

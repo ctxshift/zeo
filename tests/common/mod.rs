@@ -25,12 +25,18 @@ pub fn next_temp_dir(prefix: &str) -> PathBuf {
     path
 }
 
+pub fn zeo_path() -> OsString {
+    std::env::var_os("ZEO_TEST_COMPILER").unwrap_or_else(|| env!("CARGO_BIN_EXE_zeo").into())
+}
+
 pub fn zeo_bin() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_zeo"))
+    Command::new(zeo_path())
 }
 
 pub fn zeo_lsp_bin() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_zeo-lsp"))
+    Command::new(
+        std::env::var_os("ZEO_TEST_LSP").unwrap_or_else(|| env!("CARGO_BIN_EXE_zeo-lsp").into()),
+    )
 }
 
 pub fn write_source(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {

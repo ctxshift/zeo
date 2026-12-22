@@ -1040,7 +1040,8 @@ fn rechecks_semantics_but_reuses_native_artifacts_across_compiler_revisions() {
     workspace.write_file("app/main.zeo", "fn main() -> i32 { return answer(); }");
     workspace.write_file("app/helper.zeo", "fn answer() -> i32 { return 42; }");
     let cache = workspace.0.join("cache");
-    let compiler = Path::new(env!("CARGO_BIN_EXE_zeo"));
+    let compiler = common::zeo_path();
+    let compiler = Path::new(&compiler);
     let distinct_compiler = workspace
         .0
         .join(format!("zeo-distinct{}", std::env::consts::EXE_SUFFIX));

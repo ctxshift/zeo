@@ -3,7 +3,7 @@ use std::process::Command;
 
 #[test]
 fn concurrent_async_exports_cancel_independently() {
-    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+    let Some(composer) = crate::common::wasi::composer() else {
         return;
     };
     let Some(tools) = installed_tools() else {
@@ -187,7 +187,7 @@ consumer_callback_code_t exports_consumer_check_callback(consumer_event_t *event
 
 #[test]
 fn zeo_async_named_interface_import_resumes_from_independent_component() {
-    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+    let Some(composer) = crate::common::wasi::composer() else {
         return;
     };
     let Some(tools) = installed_tools() else {
@@ -533,7 +533,7 @@ consumer_callback_code_t exports_consumer_check_callback(consumer_event_t *event
 
 #[test]
 fn zeo_async_import_resumes_from_independent_component_waitable() {
-    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+    let Some(composer) = crate::common::wasi::composer() else {
         return;
     };
     let Some(tools) = installed_tools() else {

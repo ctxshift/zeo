@@ -127,6 +127,9 @@ fn package_examples_have_clean_diagnostics() {
         .filter(|path| path.join("package.toml").is_file())
     {
         if package.join("vendor.json").is_file() && !package.join("src/vendor").is_dir() {
+            if std::env::var_os("ZEO_TEST_REPORT_SKIPS").is_some() {
+                eprintln!("zeo test skipped coverage: example vendor sources");
+            }
             println!(
                 "Skipping {} because vendor sources are unavailable",
                 package.display()

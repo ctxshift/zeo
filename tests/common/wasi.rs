@@ -3,7 +3,15 @@
     reason = "shared WASI helpers are selectively used across integration test targets"
 )]
 
-use std::path::PathBuf;
+use std::{ffi::OsString, path::PathBuf};
+
+pub fn composer() -> Option<OsString> {
+    let composer = std::env::var_os("ZEO_WAC");
+    if composer.is_none() && std::env::var_os("ZEO_TEST_REPORT_SKIPS").is_some() {
+        eprintln!("zeo test skipped coverage: WAC");
+    }
+    composer
+}
 
 pub struct Trial(pub PathBuf);
 

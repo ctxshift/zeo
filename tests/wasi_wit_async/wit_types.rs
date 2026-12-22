@@ -3,7 +3,7 @@ use crate::common::wasi::{Trial, installed_tools};
 use std::process::Command;
 
 fn record_round_trip(zeo_imports: bool) {
-    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+    let Some(composer) = crate::common::wasi::composer() else {
         return;
     };
     let Some(tools) = installed_tools() else {
@@ -129,7 +129,7 @@ fn zeo_exports_a_record_interface_to_an_independent_c_component() {
 
 #[test]
 fn world_type_aliases_round_trip_with_an_independent_c_component() {
-    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+    let Some(composer) = crate::common::wasi::composer() else {
         return;
     };
     let Some(tools) = installed_tools() else {
@@ -317,7 +317,7 @@ fn record_export_signature_mismatch_points_to_wit_contract() {
 }
 
 fn aggregate_round_trip(zeo_imports: bool, kind: &str) {
-    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+    let Some(composer) = crate::common::wasi::composer() else {
         return;
     };
     let Some(tools) = installed_tools() else {

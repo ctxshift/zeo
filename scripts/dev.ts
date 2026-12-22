@@ -10,7 +10,7 @@ import { manageSkills } from "./cli/skills.ts";
 // need the site renderer or its dependencies installed.
 const commands = new Map([
     ["verify typhon-wasm", "./cli/typhon.ts"],
-    ...["compiler-driver", "compiler-prerequisites", "compiler-prerequisite-workload", "hosted-init", "native-cross", "wasi-http-init"]
+    ...["compiler-driver", "compiler-prerequisites", "compiler-prerequisite-workload", "differential", "hosted-init", "native-cross", "wasi-http-init"]
         .map(name => ["verify " + name, "./verify/" + name + ".ts"] as const),
     ["bootstrap host-io", "./bootstrap/bootstrap-host-io.ts"],
     ["bootstrap snapshot", "./bootstrap/bootstrap-snapshot.ts"],
@@ -70,7 +70,7 @@ async function main([group, command, ...args]: string[]) {
     if (module) {
         const { main } = await import(module);
         if (group === "examples") return main(args, process.cwd());
-        const native = (group === "verify" && command !== "typhon-wasm") ||
+        const native = (group === "verify" && !["differential", "typhon-wasm"].includes(command)) ||
             (group === "bootstrap" && command === "host-io" && args[0] === "stage") ||
             (group === "bootstrap" && command === "qualify" && args[0] === "replay") ||
             (group === "release" && ["qualify-fixed-point", "rehearse-rollback"].includes(command)) ||

@@ -135,7 +135,7 @@ fn zeo_async_scalar_export_uses_host_callback() {
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
 
-    if let Some(composer) = std::env::var_os("ZEO_WAC") {
+    if let Some(composer) = crate::common::wasi::composer() {
         let peer = trial.0.join("peer");
         let peer_wit = peer.join("wit");
         let generated = peer.join("generated");
@@ -220,7 +220,7 @@ fn zeo_async_scalar_export_uses_host_callback() {
 
 #[test]
 fn zeo_async_named_interface_export_uses_host_callback() {
-    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+    let Some(composer) = crate::common::wasi::composer() else {
         return;
     };
     let Some(tools) = installed_tools() else {
@@ -331,7 +331,7 @@ consumer_callback_code_t exports_consumer_check_callback(consumer_event_t *event
 
 #[test]
 fn zeo_async_named_interface_export_returns_result_values() {
-    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+    let Some(composer) = crate::common::wasi::composer() else {
         return;
     };
     let Some(tools) = installed_tools() else {
@@ -442,7 +442,7 @@ consumer_callback_code_t exports_consumer_check_callback(consumer_event_t *event
 
 #[test]
 fn async_wit_export_releases_owned_resource_after_success_and_cancellation() {
-    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+    let Some(composer) = crate::common::wasi::composer() else {
         return;
     };
     let Some(tools) = installed_tools() else {
@@ -565,7 +565,7 @@ consumer_callback_code_t exports_consumer_check_callback(consumer_event_t *event
 
 #[test]
 fn async_wit_export_returns_owned_resource_and_error() {
-    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+    let Some(composer) = crate::common::wasi::composer() else {
         return;
     };
     let Some(tools) = installed_tools() else {

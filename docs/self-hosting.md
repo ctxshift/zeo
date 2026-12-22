@@ -333,6 +333,9 @@ matrix revision and qualification.
 
 ## Observable compatibility
 
+Run the [black-box compiler comparison](compiler-differential.md) to compare
+the candidate and Rust reference with the checkout's integration assertions.
+
 The [differential harness](../benchmarks/compiler-differential.md) runs both
 compilers on the same immutable fixture inputs. Capture the command, exit
 status, stdout, stderr and resulting files.

@@ -147,7 +147,7 @@ fn custom_wit_scalar_import_and_export_generate_a_valid_component() {
 
 #[test]
 fn independent_c_component_exchanges_values_with_zeo() {
-    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+    let Some(composer) = crate::common::wasi::composer() else {
         eprintln!("set ZEO_WAC to the pinned wac 0.10.1 executable for component round-trip tests");
         return;
     };
@@ -240,7 +240,7 @@ fn independent_c_component_exchanges_values_with_zeo() {
 
 #[test]
 fn imported_wit_resource_preserves_ownership_and_borrows() {
-    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+    let Some(composer) = crate::common::wasi::composer() else {
         eprintln!("set ZEO_WAC for cross-component resource tests");
         return;
     };
@@ -436,7 +436,7 @@ void exports_demo_resourceprobe_handles_file_destructor(exports_demo_resourcepro
 
 #[test]
 fn imported_wit_resource_releases_after_async_cancellation() {
-    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+    let Some(composer) = crate::common::wasi::composer() else {
         return;
     };
     let Some(tools) = installed_tools() else {
@@ -660,7 +660,7 @@ fn exports_owned_wit_resource_and_borrowed_method() {
         "{}",
         String::from_utf8_lossy(&inspection.stderr)
     );
-    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+    let Some(composer) = crate::common::wasi::composer() else {
         return;
     };
     let peer = trial.0.join("consumer");

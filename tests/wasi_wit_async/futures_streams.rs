@@ -3,7 +3,7 @@ use std::process::Command;
 
 #[test]
 fn zeo_reads_a_wit_future_from_an_independent_component() {
-    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+    let Some(composer) = crate::common::wasi::composer() else {
         return;
     };
     let Some(tools) = installed_tools() else {
@@ -163,7 +163,7 @@ uint32_t exports_provider_trigger_result(uint32_t kind) {
 
 #[test]
 fn zeo_reads_partial_wit_byte_stream_from_an_independent_component() {
-    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+    let Some(composer) = crate::common::wasi::composer() else {
         return;
     };
     let Some(tools) = installed_tools() else {
@@ -352,7 +352,7 @@ uint32_t exports_provider_trigger_terminal(void) {
 
 #[test]
 fn zeo_writes_a_wit_byte_stream_to_an_independent_component() {
-    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+    let Some(composer) = crate::common::wasi::composer() else {
         return;
     };
     let Some(tools) = installed_tools() else {
@@ -481,7 +481,7 @@ uint32_t exports_provider_finish(void) {
 
 #[test]
 fn host_cancels_a_pending_zeo_wit_byte_stream_read() {
-    let Some(composer) = std::env::var_os("ZEO_WAC") else {
+    let Some(composer) = crate::common::wasi::composer() else {
         return;
     };
     let Some(tools) = installed_tools() else {
