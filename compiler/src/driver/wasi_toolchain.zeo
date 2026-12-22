@@ -402,7 +402,13 @@ fn wasi_selected<'a>(heap: &HeapAllocator, receipt: &'a json.Value) -> Result<Wa
     var right = try native_buffer(heap).map_err(wasi_native);
     defer core.mem.release(move right);
     const files = try wasi_read_sysroot_files(receipt, parsed.sysroot_files);
-    const reversed = equals(native_basename(files[1].path), "crt1-command.o");
+    const expected_startup = try native_join::<comptime 2>(
+        &mut scratch, [parsed.sysroot, "/lib/wasm32-wasip3/crt1-command.o"]
+    ).map_err(wasi_native);
+    const reversed = wasi_real_matches(files[1].path, expected_startup, &mut left, &mut right);
+    if reversed == wasi_real_matches(files[0].path, expected_startup, &mut left, &mut right) {
+        return Result.Err(WasiError.Hash);
+    }
     const startup = files[if reversed { 1 } else { 0 }];
     const libc = files[if reversed { 0 } else { 1 }];
     try wasi_sysroot_file(heap, startup, parsed.sysroot, "crt1-command.o", &mut scratch, &mut left, &mut right);
@@ -421,7 +427,6 @@ fn wasi_sysroot_file(
     heap: &HeapAllocator, item: WasiFile, root: Text, name: Text,
     scratch: &mut strings.StringBuilder, left: &mut Buffer, right: &mut Buffer,
 ) -> Result<void, WasiError> {
-    if !equals(native_basename(item.path), name) { return Result.Err(WasiError.Hash); }
     const expected = try native_join::<comptime 3>(&mut *scratch, [root, "/lib/wasm32-wasip3/", name]).map_err(wasi_native);
     if !wasi_real_matches(item.path, expected, left, right) { return Result.Err(WasiError.Hash); }
     return wasi_recorded_file(heap, item.path, item.digest, scratch);

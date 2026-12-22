@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 
 
@@ -71,6 +72,23 @@ def doctor_controls(driver, kit, root, log):
     files = receipt["sysroot_files"]
     verify("override", override, 0, "system override")
     verify("reordered-sysroot", dict(override, sysroot_files=list(reversed(files))), 0, "system override")
+    if os.name == "nt":
+        uppercase = [dict(row, path=str(Path(row["path"]).with_name(Path(row["path"]).name.upper())))
+                     for row in reversed(files)]
+        verify("sysroot-case", dict(override, sysroot_files=uppercase), 0, "system override")
+    # Match the receipt to the actual process output, isolating the pinned version check.
+    source = root / "version.c"
+    source.write_text('#include <stdio.h>\nint main(void) { return puts("wasmtime 49.0.10") < 0; }\n',
+                      encoding="ascii")
+    runtime = root / ("version.exe" if os.name == "nt" else "version")
+    if os.name == "nt":
+        command = ["cl.exe", "/nologo", source, f"/Fe{runtime}"]
+    else:
+        command = [*shlex.split(env.get("CC") or "cc"), source, "-o", runtime]
+    run(log, "compile-version", command, root, env)
+    adjacent = dict(override["runtime"], path=str(runtime), version="wasmtime 49.0.10",
+                    sha256=hashlib.sha256(runtime.read_bytes()).hexdigest())
+    verify("adjacent-version", dict(override, runtime=adjacent), 1, "version differs")
     verify("bad-schema", dict(override, schema=2), 1, "different schema or host platform")
     verify("bad-archive-type", dict(override, runtime=dict(override["runtime"], archive_sha256=123)), 1,
            "invalid WASI toolchain receipt")
