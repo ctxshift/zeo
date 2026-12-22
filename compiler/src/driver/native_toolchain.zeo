@@ -252,7 +252,7 @@ fn native_tool_output(output: Option<process.ChildReader>, progress: Text) -> Re
     var bytes: [u8; 4096] = [0; 4096];
     const utf8 = core.text.bytes(progress);
     var encoded: [u8; 4096] = [0; 4096];
-    const size = comptime if core.comptime.is_windows() {
+    const size: usize = comptime if core.comptime.is_windows() {
         if core.mem.len(utf8) != 0 {
             const output = core.mem.slice_mut_from_array(&mut encoded);
             const count: usize;
