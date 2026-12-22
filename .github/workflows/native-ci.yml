@@ -10,6 +10,10 @@ on:
         description: Qualify the offline bootstrap release kit on Linux and Windows Arm64
         type: boolean
         default: false
+      self_hosted_linux_arm64:
+        description: Also qualify the current offline source distribution with bootstrap_arm64
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,6 +28,7 @@ jobs:
     uses: ./.github/workflows/bootstrap-snapshot.yml
     with:
       bootstrap_arm64: ${{ inputs.bootstrap_arm64 }}
+      self_hosted_linux_arm64: ${{ inputs.bootstrap_arm64 && inputs.self_hosted_linux_arm64 }}
     permissions:
       actions: read
       contents: read

@@ -13,7 +13,7 @@ import tomllib
 snapshot = import_module("bootstrap-snapshot")
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-GIT = ("git", "-c", "core.autocrlf=false")
+GIT = ("git", "--no-replace-objects", "-c", "core.autocrlf=false")
 SUPPORT = "scripts/self-hosted-release"
 SOURCE = (*snapshot.SOURCE_PATHS, "examples/verified-occupancy", "tests/fixtures/compiler-prerequisites/package.toml",
           "tests/fixtures/compiler-prerequisites/package.lock")

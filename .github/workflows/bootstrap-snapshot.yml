@@ -6,6 +6,9 @@ on:
       bootstrap_arm64:
         type: boolean
         default: false
+      self_hosted_linux_arm64:
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -18,6 +21,7 @@ jobs:
     outputs:
       linux_arm64_sha256: ${{ steps.arm64.outputs.linux_arm64_sha256 }}
       windows_arm64_sha256: ${{ steps.arm64.outputs.windows_arm64_sha256 }}
+      self_hosted_linux_arm64_sha256: ${{ steps.current_linux_arm64.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -116,6 +120,40 @@ jobs:
             target/arm64-kits/windows-arm64/release.tar
             target/arm64-kits/windows-arm64/test-bootstrap-release.cmake
           if-no-files-found: error
+
+      - name: Package the current Linux Arm64 source distribution
+        id: current_linux_arm64
+        if: inputs.bootstrap_arm64 && inputs.self_hosted_linux_arm64
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          snapshots=(target/prepared/archives/zeo-bootstrap-v1-linux-arm64-*.tar)
+          test "${#snapshots[@]}" -eq 1
+          out=target/self-hosted-linux-arm64
+          python -E -B scripts/package-self-hosted-release.py \
+            --revision "$GITHUB_SHA" --host linux-arm64 --stage0 "${snapshots[0]}" \
+            --cache target/prepared/packages --out "$out"
+          archives=("$out"/zeo-self-hosted-source-linux-arm64-*.tar)
+          test "${#archives[@]}" -eq 1
+          mv "${archives[0]}" "$out/source.tar"
+          digest=$(sha256sum "$out/source.tar")
+          printf 'sha256=%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: inputs.bootstrap_arm64 && inputs.self_hosted_linux_arm64
+        with:
+          name: self-hosted-linux-arm64-source
+          path: target/self-hosted-linux-arm64/source.tar
+          if-no-files-found: error
+
+  qualify-current-linux-arm64:
+    if: inputs.bootstrap_arm64 && inputs.self_hosted_linux_arm64
+    needs: prepare
+    uses: ./.github/workflows/self-hosted-distribution-arm64.yml
+    with:
+      archive_sha256: ${{ needs.prepare.outputs.self_hosted_linux_arm64_sha256 }}
+      artifact_name: self-hosted-linux-arm64-source
 
   replay:
     if: ${{ !inputs.bootstrap_arm64 }}

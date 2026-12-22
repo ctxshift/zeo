@@ -78,9 +78,13 @@ directories. To roll back, point the editor and CLI at that prefix again.
 
 Use the same candidate commit as the parity run. Collect one replay per host
 above. Use the project Mac mini on macOS and explicit qualification runs on
-the other hosts. The [Linux Arm64 workflow](../../.github/workflows/self-hosted-distribution-arm64.yml)
-can run on demand with the prepared archive's HTTPS URL and digest. Its
-selected workflow revision must match the source archive revision.
+the other hosts. Dispatch [Native compiler tests](../../.github/workflows/native-ci.yml)
+with both `bootstrap_arm64` and `self_hosted_linux_arm64` enabled to prepare
+the archive from the indexed inputs and run the hosted Linux Arm64 replay.
+The [standalone Linux Arm64 workflow](../../.github/workflows/self-hosted-distribution-arm64.yml)
+also accepts a prepared archive's HTTPS URL and digest. Select the matching
+revision when dispatching either workflow.
+
 Prepare the candidate, native tools, and pinned Lean archive
 before setting up isolation. Select the asset from the
 [Lean 4.24.0 release](https://github.com/leanprover/lean4/releases/tag/v4.24.0).
