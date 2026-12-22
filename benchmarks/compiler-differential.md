@@ -48,6 +48,35 @@ The command exits nonzero on either an oracle failure or a required comparison d
 mise exec -- python -m unittest discover -s benchmarks -p test_compiler_differential.py -v
 ```
 
+### Windows strict replay
+
+At `ff86065611542acf49308e1c99a57d636c7176d5`, the pinned Rust seed recorded
+52 observations and the installed Zeo driver recorded 48. The unchanged
+differential failed with 12 distinct candidate oracle failures and 30
+comparison differences. The missing observations are the four executions
+after the unsuccessful probe build.
+
+- The small package builds and runs in all three checked profiles and in
+  explicit unchecked mode. The candidate reports MSVC progress on stderr,
+  uses a relative debug trap path, and emits different C units.
+- The borrowed-owner rejection agrees on its code, message and span.
+  The missing-cleanup case reports a live borrow at the deferred heap
+  release instead of the unreleased allocation. The live-region case
+  rejects `intrinsic.arena.init` before the expected borrow diagnostic.
+- The UTF-8 and CRLF package rejection differs in the path spelling of
+  both its primary and related locations. Test listing order and paths,
+  execution labels, and test summaries also differ.
+- The locked probe stops at `core.map.heap`, leaving its test, C
+  output and executable scenarios unqualified.
+- The compiler exports proofs with its own metadata and generated
+  artifacts. Its provenance fields and output differ from the pinned
+  seed schema expected by this comparison.
+
+Focused Windows controls also exercised package source protection, native
+assets, loose imports, and the installed language server's live diagnostic
+overlays. Host, target, foreign-interface and editor coverage outside this
+corpus follows the [self-hosting matrix](../docs/self-hosting.md#feature-matrix).
+
 ## Measure self-build costs
 
 Use the installed candidate for the revision being measured. Supply the Rust
@@ -63,19 +92,24 @@ blobs, validates the full source inventory, archives those bytes and copies the
 package inputs. It invokes separate compiler processes with the iteration profile, strict
 floating point and runtime checks on. The clean build starts with an empty
 Zeo cache. The warm build reuses that cache and publishes a fresh image at the
-same path. The runner verifies both images and the input inventory. On Windows
-it also verifies that every clean native compile becomes a warm object hit.
-Use `--require-identical-images` when the native linker settings control
-binary reproducibility. The strict differential above qualifies parity.
+same path. The runner checks the input inventory and compiler identity, then
+uses each image to build and execute a positive case and reject an invalid
+source. Windows verification compares the exact set of clean native compiles
+with the warm object hits. POSIX records an uncached repeat, with object-cache
+counts and size marked unavailable. Use `--require-identical-images` when
+the native linker settings control binary reproducibility. The strict
+differential above qualifies parity.
 
-Wall time covers the compiler process through image publication. Peak working
-set measures the compiler process. It excludes child C compiler and linker
-memory. Toolchain setup, archiving, package copying and executable verification
-are outside the timed builds. The report records image sizes and digests,
-cache size, host and native toolchain information, and a separate Rust seed
-attempt on the same compiler source. A seed rejection leaves the comparison
-without a Rust self-build sample. The two candidate samples describe one clean
-and one warm invocation for the recorded host and revision.
+Wall time covers the compiler process through image publication. Windows
+reports the compiler process's peak working set. Linux reports `wait4`
+maximum RSS, which can include waited-for descendants. Other POSIX systems
+retain the peak RSS reported by the operating system. Missing peaks are
+recorded as unavailable. Toolchain setup, archiving, package copying and image
+verification are outside the timed builds. The report records image sizes and
+digests, cache size, the output volume, native toolchain information, and a
+separate Rust seed attempt on the same compiler source. The pinned seed's
+256-specialization diagnostic records a non-comparable attempt. Other seed
+failures fail the measurement command.
 
 ### Exploratory Windows x64 results
 
@@ -96,6 +130,25 @@ Both builds produced the same SHA-256 as the installed compiler,
 The cache contained 6,678,527 bytes. The pinned Rust seed rejected the same
 archived sources at its 256-specialization limit and produced no executable.
 The pair needs a repeat on the parity candidate under controlled load.
+
+### Canonical Windows x64 results
+
+The runner verified all 248 source files at
+`ff86065611542acf49308e1c99a57d636c7176d5` against the Git blobs.
+The native builds used MSVC 19.52.37029 on one NTFS volume with the Balanced
+power plan. Ambient background load was not measured.
+
+| Build | Wall time | Compiler peak working set | Executable bytes | Native compiles | Object hits |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Clean | 232.43 s | 159,531,008 B | 2,408,960 | 98 | 0 |
+| Warm | 150.70 s | 159,522,816 B | 2,408,960 | 0 | 98 |
+
+The warm build reused each of the 98 objects compiled by the clean build.
+Both executable digests matched the installed input,
+`316d67951e3f8efcfeaee69f9e66449959624f638b01addc1ce0ebea22d019eb`,
+and both passed the execution and rejection smokes. The object cache occupied
+6,676,631 bytes. The pinned seed again reported the 256-specialization limit
+with no published executable.
 
 ## Compare the development lexer
 

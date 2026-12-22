@@ -1,16 +1,19 @@
 """Measure two native compiler builds from one committed source snapshot."""
 
 import argparse
+from collections import Counter
 from importlib import import_module
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
 import sys
 
-from compiler_differential import capture, inventory, save_report
-from run import digest, environment
+from c_emission_replay import SEED_REVISION
+from compiler_differential import capture, inventory, parse_json, save_report
+from run import command as probe_command, digest, environment
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,22 +22,116 @@ release_sources = import_module("package-self-hosted-release")
 SOURCE_SCOPES = ("compiler", "src/codegen/runtime", "verification/lean")
 
 
+def native_activity(stderr, windows):
+    if not windows:
+        return {"cache_hits": None, "native_compiles": None}
+    lines = stderr.decode("utf-8", errors="surrogateescape").splitlines()
+    compiled = [line.removeprefix("native compile ") for line in lines if line.startswith("native compile ")]
+    hits = [line.removeprefix("native cache hit ") for line in lines if line.startswith("native cache hit ")]
+    return {"cache_hits": len(hits), "native_compiles": len(compiled),
+            "compiled_units": compiled, "reused_units": hits}
+
+
+def verified_windows_reuse(clean, warm):
+    compiled = Counter(clean["compiled_units"])
+    reused = Counter(warm["reused_units"])
+    return (bool(compiled) and all(unit for unit in compiled) and all(count == 1 for count in compiled.values())
+            and not clean["reused_units"] and not warm["compiled_units"] and reused == compiled)
+
+
 def measure_build(driver, command, source, image, receipt, timeout):
     result, _, stderr = capture((driver, *command), source, receipt, timeout, measure=True)
     sample = {key: result.get(key) for key in ("exit", "wall_seconds", "compiler_peak_bytes")}
-    sample.update(cache_hits=stderr.count(b"native cache hit "), native_compiles=stderr.count(b"native compile "))
+    sample.update(native_activity(stderr, os.name == "nt"))
     if result["exit"] != 0:
         lines = stderr.decode("utf-8", errors="replace").splitlines()
-        diagnosis = next((line.partition("error:")[2].strip() for line in lines if "error:" in line), "")
-        sample["failure"] = result.get("launch_error") or diagnosis or (
-            f"build timed out after {result['timeout_seconds']} seconds" if "timeout_seconds" in result
-            else lines[-1].strip() if lines else f"build exited with status {result['exit']}"
-        )
+        errors = [line.partition("error:")[2].strip() for line in lines if "error:" in line]
+        sample["errors"] = errors
+        if "launch_error" in result:
+            sample["failure"] = result["launch_error"]
+        elif "timeout_seconds" in result:
+            sample["failure"] = f"build timed out after {result['timeout_seconds']} seconds"
+        else:
+            sample["failure"] = errors[0] if errors else f"build exited with status {result['exit']}"
     if result["exit"] == 0 and image.is_file() and not image.is_symlink():
         sample.update(image_bytes=image.stat().st_size, image_sha256=digest(image))
-        info, _, _ = capture((image, "--build-info"), source, receipt / "image", timeout)
-        sample["image_build_info_exit"] = info["exit"]
     return sample
+
+
+def known_seed_limit(sample, image, seed_revision):
+    return (seed_revision == SEED_REVISION and sample["exit"] == 1 and not os.path.lexists(image)
+            and sample.get("errors") == ["generic specialization limit exceeded (256) [E0001]"])
+
+
+def valid_build_info(result, stdout, *, self_hosted):
+    if result["exit"] != 0:
+        return False
+    info = stdout.decode("utf-8", errors="replace").splitlines()
+    if self_hosted:
+        return "manifest parser: compiled Zeo" in info
+    return (any(re.fullmatch(r"zeo [0-9]+\.[0-9]+\.[0-9]+[^\s]*", line) for line in info)
+            and any(re.fullmatch(r"manifest parser: [a-f0-9]+", line) for line in info)
+            and any(re.fullmatch(r"language surface: [a-f0-9]+", line) for line in info))
+
+
+def verify_image(image, runtime, receipt, timeout):
+    if not image.is_file() or image.is_symlink():
+        return False
+    info, stdout, _ = capture((image, "--build-info"), runtime, receipt / "image-info", timeout)
+    if not valid_build_info(info, stdout, self_hosted=True):
+        return False
+    fixture = receipt / "smoke"
+    fixture.mkdir()
+    positive = fixture / "positive.zeo"
+    positive.write_text("fn main() -> i32 { return 42; }\n", encoding="utf-8")
+    negative = fixture / "negative.zeo"
+    negative.write_text('fn main() -> i32 { return "text"; }\n', encoding="utf-8")
+    exe = ".exe" if os.name == "nt" else ""
+    positive_image = fixture / ("positive" + exe)
+    negative_image = fixture / ("negative" + exe)
+    flags = ("--runtime-root", runtime, "--runtime-checks", "on", "--float-mode", "strict", "--linker", "system")
+    build, _, _ = capture((image, "build", positive, "-o", positive_image, *flags), fixture,
+                          receipt / "positive-build", timeout)
+    if build["exit"] != 0 or not positive_image.is_file() or positive_image.is_symlink():
+        return False
+    run, stdout, stderr = capture((positive_image,), fixture, receipt / "positive-run", timeout)
+    if run["exit"] != 42 or stdout or stderr:
+        return False
+    build, stdout, stderr = capture((image, "build", negative, "-o", negative_image, *flags,
+                                     "--diagnostic-format=json"), fixture, receipt / "negative-build", timeout)
+    if build["exit"] != 1 or stdout or os.path.lexists(negative_image):
+        return False
+    try:
+        diagnostics = parse_json(stderr).get("diagnostics", [])
+        return (len(diagnostics) == 1 and diagnostics[0]["code"] == "E0301" and diagnostics[0]["severity"] == "error"
+                and diagnostics[0]["message"] == "expected i32, found Text")
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
+def native_host(out):
+    host = {"output_volume": {"anchor": out.anchor, "drive": out.drive or None, "device": out.stat().st_dev,
+                              "bytes": shutil.disk_usage(out).total}}
+    if os.name == "nt":
+        for item in os.environ.get("PATH", "").split(os.pathsep):
+            if not re.match(r"^[A-Za-z]:[/\\]", item):
+                continue
+            compiler, linker = (Path(item) / name for name in ("cl.exe", "link.exe"))
+            if compiler.is_file() and linker.is_file():
+                host["actual_native_compiler"] = {"path": str(compiler), "sha256": digest(compiler),
+                                                  "version": probe_command([compiler, "/Bv"])}
+                host["actual_linker"] = {"path": str(linker), "sha256": digest(linker)}
+                return host
+        raise SystemExit("No Windows MSVC directory with both cl.exe and link.exe")
+    return host
+
+
+def peak_description():
+    if os.name == "nt":
+        return "compiler-process peak working set from GetProcessMemoryInfo"
+    if platform.system() == "Linux":
+        return "wait4 maximum RSS including waited-for descendants"
+    return "OS-reported wait4 maximum RSS"
 
 
 def main():
@@ -86,18 +183,30 @@ def main():
         "seed_sha256": digest(seed), "operator_declared_seed_revision": args.seed_source_revision.lower(),
         "lock_sha256": digest(source / "compiler/package.lock"), "source_inputs": sources,
         "package_inputs": package_inputs, "require_identical_images": args.require_identical_images,
-        "environment": environment(driver, args.notes),
-        "measurement": "wall time through executable publication and compiler-process peak working set",
+        "environment": environment(driver, args.notes), "native_host": native_host(out),
+        "measurement": "wall time through executable publication",
+        "peak_memory_scope": peak_description(),
+        "second_sample": "warm object cache" if os.name == "nt" else "uncached repeat",
         "samples": {}, "passed": False,
     }
     summary = out / "summary.json"
+    save_report(summary, report)
     for name, compiler in (("reference", seed), ("candidate", driver)):
-        info, _, _ = capture((compiler, "--build-info"), source, out / (name + "-info"), args.timeout)
-        if info["exit"] != 0:
-            raise SystemExit(f"{name} --build-info failed; see {out}")
+        info, stdout, _ = capture((compiler, "--build-info"), source, out / (name + "-info"), args.timeout)
+        if not valid_build_info(info, stdout, self_hosted=name == "candidate"):
+            raise SystemExit(f"{name} did not report its compiler identity; see {out}")
     seed_image = out / ("seed-" + exe)
     seed_command = ("build", manifest, "-o", seed_image, *flags, "--cache-dir", out / "seed-cache")
-    report["seed_attempt"] = measure_build(seed, seed_command, source, seed_image, out / "seed", args.timeout)
+    seed_receipt = out / "seed"
+    seed_sample = measure_build(seed, seed_command, source, seed_image, seed_receipt, args.timeout)
+    report["seed_attempt"] = seed_sample
+    save_report(summary, report)
+    if seed_sample["exit"] == 0 and verify_image(seed_image, source, seed_receipt, args.timeout):
+        seed_sample["status"] = "verified image"
+    elif known_seed_limit(seed_sample, seed_image, args.seed_source_revision.lower()):
+        seed_sample["status"] = "known specialization limit; no comparable self-build"
+    else:
+        raise SystemExit(f"Unexpected Rust seed failure or invalid output; see {summary}")
     save_report(summary, report)
     if inventory(source, directories=True) != sources or inventory(packages, directories=True) != package_inputs:
         raise SystemExit(f"The seed modified its recorded inputs; see {summary}")
@@ -106,26 +215,31 @@ def main():
     image.parent.mkdir()
     cache = out / "cache"
     command = ("build", manifest, "-o", image, *flags, "--runtime-root", source, "--cache-dir", cache)
-    for label in ("clean", "warm"):
-        if label == "warm":
+    repeat = "warm" if os.name == "nt" else "uncached-repeat"
+    for label in ("clean", repeat):
+        if label == repeat:
             # Move the successful output aside so the warm build must publish a fresh image.
             image.rename(out / "clean" / exe)
-        sample = measure_build(driver, command, source, image, out / label, args.timeout)
-        sample["cache_bytes"] = sum(path.stat().st_size for path in cache.rglob("*") if path.is_file())
+        receipt = out / label
+        sample = measure_build(driver, command, source, image, receipt, args.timeout)
+        sample["cache_bytes"] = (sum(path.stat().st_size for path in cache.rglob("*") if path.is_file())
+                                 if os.name == "nt" else None)
+        sample["verified_image"] = sample["exit"] == 0 and verify_image(image, source, receipt, args.timeout)
         report["samples"][label] = sample
         save_report(summary, report)
-        if sample["exit"] != 0 or sample.get("image_build_info_exit") != 0:
+        if not sample["verified_image"]:
             raise SystemExit(f"{label} self-build failed; see {summary}")
         if inventory(source, directories=True) != sources or inventory(packages, directories=True) != package_inputs:
             raise SystemExit(f"A build modified its recorded inputs; see {summary}")
-    clean, warm = (report["samples"][label] for label in ("clean", "warm"))
+    clean, warm = (report["samples"][label] for label in ("clean", repeat))
     report["images_identical"] = clean["image_sha256"] == warm["image_sha256"]
     save_report(summary, report)
     if args.require_identical_images and not report["images_identical"]:
         raise SystemExit(f"Clean and warm compiler images differ; see {summary}")
-    if os.name == "nt" and (clean["native_compiles"] == 0 or clean["cache_hits"] != 0 or
-                            warm["native_compiles"] != 0 or warm["cache_hits"] != clean["native_compiles"]):
+    if os.name == "nt" and not verified_windows_reuse(clean, warm):
         raise SystemExit(f"Windows object reuse was incomplete; see {summary}")
+    if digest(driver) != report["compiler_sha256"] or digest(seed) != report["seed_sha256"]:
+        raise SystemExit(f"An input compiler changed during measurement; see {summary}")
     report["passed"] = True
     save_report(summary, report)
     print(summary)
