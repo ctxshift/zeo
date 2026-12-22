@@ -40,27 +40,67 @@ def verified_windows_reuse(clean, warm):
 
 
 def measure_build(driver, command, source, image, receipt, timeout):
-    result, _, stderr = capture((driver, *command), source, receipt, timeout, measure=True)
+    result, stdout, stderr = capture((driver, *command), source, receipt, timeout, measure=True)
     sample = {key: result.get(key) for key in ("exit", "wall_seconds", "compiler_peak_bytes")}
     sample.update(native_activity(stderr, os.name == "nt"))
     if result["exit"] != 0:
-        lines = stderr.decode("utf-8", errors="replace").splitlines()
-        errors = [line.partition("error:")[2].strip() for line in lines if "error:" in line]
-        sample["errors"] = errors
         if "launch_error" in result:
             sample["failure"] = result["launch_error"]
         elif "timeout_seconds" in result:
             sample["failure"] = f"build timed out after {result['timeout_seconds']} seconds"
         else:
-            sample["failure"] = errors[0] if errors else f"build exited with status {result['exit']}"
+            diagnostic = located_error(stdout, stderr, source)
+            if diagnostic is not None:
+                sample["failure_diagnostic"] = diagnostic
+                sample["failure"] = diagnostic["message"]
+            else:
+                lines = stderr.decode("utf-8", errors="replace").splitlines()
+                sample["failure"] = next((line[:512] for line in lines if line.strip()),
+                                         f"build exited with status {result['exit']}")
     if result["exit"] == 0 and image.is_file() and not image.is_symlink():
         sample.update(image_bytes=image.stat().st_size, image_sha256=digest(image))
     return sample
 
 
+def located_error(stdout, stderr, source):
+    if stdout:
+        return None
+    try:
+        envelope = parse_json(stderr.decode("utf-8"))
+        if not isinstance(envelope, dict) or set(envelope) != {"diagnostics"}:
+            return None
+        diagnostics = envelope["diagnostics"]
+        if not isinstance(diagnostics, list) or len(diagnostics) != 1:
+            return None
+        diagnostic = diagnostics[0]
+        if not isinstance(diagnostic, dict) or diagnostic.get("severity") != "error":
+            return None
+        if not isinstance(diagnostic.get("code"), str) or not isinstance(diagnostic.get("message"), str):
+            return None
+        primary = diagnostic["primary"]
+        path = Path(primary["path"]).resolve(strict=True)
+        if path.suffix != ".zeo" or not any(parent.samefile(source) for parent in path.parents):
+            return None
+        data = path.read_bytes()
+        start, end = primary["byte_start"], primary["byte_end"]
+        if type(start) is not int or type(end) is not int or not 0 <= start < end <= len(data):
+            return None
+        prefix = data[:start].decode("utf-8")
+        selected = data[start:end].decode("utf-8")
+        position = (prefix.count("\n") + 1, len(prefix.rsplit("\n", 1)[-1]) + 1)
+        finish = prefix + selected
+        end_position = (finish.count("\n") + 1, len(finish.rsplit("\n", 1)[-1]) + 1)
+        if position != (primary["line"], primary["column"]) or end_position != (primary["end_line"], primary["end_column"]):
+            return None
+        return diagnostic
+    except (KeyError, TypeError, ValueError, OSError):
+        return None
+
+
 def known_seed_limit(sample, image, seed_revision):
+    diagnostic = sample.get("failure_diagnostic", {})
     return (seed_revision == SEED_REVISION and sample["exit"] == 1 and not os.path.lexists(image)
-            and sample.get("errors") == ["generic specialization limit exceeded (256) [E0001]"])
+            and diagnostic.get("code") == "E0001" and diagnostic.get("message") == "generic specialization limit exceeded (256)")
 
 
 def valid_build_info(result, stdout, *, self_hosted):
@@ -175,7 +215,7 @@ def main():
 
     manifest = source / "compiler/package.toml"
     flags = ("--target", "zeo-dev", "--package-cache", packages, "--locked", "--profile", "iteration",
-             "--runtime-checks", "on", "--float-mode", "strict", "--linker", "system", "--explain")
+             "--runtime-checks", "on", "--float-mode", "strict", "--linker", "system")
     exe = "zeo-dev.exe" if os.name == "nt" else "zeo-dev"
     report = {
         "source_revision": revision, "source_archive_sha256": digest(archive),
@@ -196,7 +236,8 @@ def main():
         if not valid_build_info(info, stdout, self_hosted=name == "candidate"):
             raise SystemExit(f"{name} did not report its compiler identity; see {out}")
     seed_image = out / ("seed-" + exe)
-    seed_command = ("build", manifest, "-o", seed_image, *flags, "--cache-dir", out / "seed-cache")
+    seed_command = ("build", manifest, "-o", seed_image, *flags, "--cache-dir", out / "seed-cache",
+                    "--diagnostic-format=json")
     seed_receipt = out / "seed"
     seed_sample = measure_build(seed, seed_command, source, seed_image, seed_receipt, args.timeout)
     report["seed_attempt"] = seed_sample
@@ -214,7 +255,7 @@ def main():
     image = out / "output" / exe
     image.parent.mkdir()
     cache = out / "cache"
-    command = ("build", manifest, "-o", image, *flags, "--runtime-root", source, "--cache-dir", cache)
+    command = ("build", manifest, "-o", image, *flags, "--runtime-root", source, "--cache-dir", cache, "--explain")
     repeat = "warm" if os.name == "nt" else "uncached-repeat"
     for label in ("clean", repeat):
         if label == repeat:

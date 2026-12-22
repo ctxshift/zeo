@@ -146,9 +146,10 @@ retain the peak RSS reported by the operating system. Missing peaks are
 recorded as unavailable. Toolchain setup, archiving, package copying and image
 verification are outside the timed builds. The report records image sizes and
 digests, cache size, the output volume, native toolchain information, and a
-separate Rust seed attempt on the same compiler source. The pinned seed's
-256-specialization diagnostic records a non-comparable attempt. Other seed
-failures fail the measurement command.
+separate Rust seed attempt on the same compiler source. A non-comparable seed
+attempt requires exit status 1, an absent image, empty stdout and exactly one
+JSON E0001 error at a location in the archived source for the 256-specialization
+limit. Other seed failures stop the measurement command.
 
 ### Exploratory Windows x64 results
 

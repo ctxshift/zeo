@@ -1,25 +1,50 @@
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from c_emission_replay import SEED_REVISION
-from self_build_cost import known_seed_limit, native_activity, valid_build_info, verified_windows_reuse, verify_image
+from self_build_cost import known_seed_limit, measure_build, native_activity, valid_build_info, verified_windows_reuse, verify_image
 
 
 class SelfBuildCostTests(unittest.TestCase):
     def test_expected_seed_limit_requires_exact_rejection_and_no_artifact(self):
         with TemporaryDirectory() as work:
+            source = Path(work) / "source"
+            source.mkdir()
+            failing = source / "cursor.zeo"
+            failing.write_bytes(b"fn next() { }\n")
             image = Path(work) / "seed"
-            expected = {"exit": 1, "errors": ["generic specialization limit exceeded (256) [E0001]"]}
+            primary = {"path": str(failing), "byte_start": 12, "byte_end": 13,
+                       "line": 1, "column": 13, "end_line": 1, "end_column": 14}
+            diagnostic = {"code": "E0001", "severity": "error", "primary": primary,
+                          "message": "generic specialization limit exceeded (256)"}
+
+            def envelope(*diagnostics):
+                return json.dumps({"diagnostics": diagnostics}).encode()
+
+            def sample(stderr, stdout=b"", **result):
+                with patch("self_build_cost.capture", return_value=({"exit": 1, **result}, stdout, stderr)):
+                    return measure_build("seed", ("build",), source, image, Path(work) / "receipt", 1)
+
+            raw = envelope(diagnostic)
+            expected = sample(raw)
             self.assertTrue(known_seed_limit(expected, image, SEED_REVISION))
+            self.assertEqual(expected["failure_diagnostic"], diagnostic)
             self.assertFalse(known_seed_limit(expected, image, "0" * 40))
             for failure in (
-                {**expected, "exit": -15}, {**expected, "exit": None},
-                {"exit": 1, "errors": ["missing native C compiler"]},
-                {"exit": 1, "errors": [*expected["errors"], "second error"]},
+                sample(raw, exit=-15), sample(raw, exit=None), sample(raw, timeout_seconds=1),
+                sample(raw, stdout=b"fatal on stdout"), sample(raw + b"\nfatal on stderr"),
+                sample(b"wrapper error: " + raw), sample(raw[:-2]), sample(raw + raw),
+                sample(envelope(diagnostic, {**diagnostic, "message": "second error"})),
+                sample(envelope({**diagnostic, "message": "wrapper: " + diagnostic["message"]})),
+                sample(envelope({**diagnostic, "code": "E9999"})),
+                sample(envelope({**diagnostic, "primary": {**primary, "byte_end": 10000}})),
+                sample(envelope({**diagnostic, "primary": {**primary, "column": 2}})),
+                sample(envelope({**diagnostic, "primary": None})),
             ):
-                self.assertFalse(known_seed_limit(failure, image, SEED_REVISION))
+                self.assertFalse(known_seed_limit(failure, image, SEED_REVISION), failure)
             image.write_bytes(b"unexpected output")
             self.assertFalse(known_seed_limit(expected, image, SEED_REVISION))
 
