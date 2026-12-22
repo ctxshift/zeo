@@ -38,10 +38,11 @@ jobs:
           name: self-hosted-${{ matrix.host }}-source
           path: ${{ runner.temp }}/zw/input
 
-      - name: Verify the connectivity and native PATH controls
+      - name: Verify the connectivity, teardown, and native PATH controls
         shell: powershell
         run: |
           ./scripts/self-hosted-release/test-windows-hosted.ps1 -LogPath "$env:RUNNER_TEMP/zw/record-controls.jsonl"
+          ./scripts/self-hosted-release/test-windows-hosted-teardown.ps1
           cmake "-DZEO_TEST_WORK=$env:RUNNER_TEMP/zw/path-controls" -P scripts/self-hosted-release/test-windows-hosted-path.cmake
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

@@ -22,6 +22,7 @@ if (!$administrator.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     throw 'The hosted controller requires administrative access to WFP and local users'
 }
 . "$PSScriptRoot/windows-hosted-probe.ps1"
+. "$PSScriptRoot/windows-hosted-teardown.ps1"
 
 $Root = (Resolve-Path -LiteralPath $Root).Path
 $archive = "$Root/input/source.tar"
@@ -59,7 +60,7 @@ $ninja = if ($vsNinja -and (Test-Path -LiteralPath $vsNinja -PathType Leaf)) {
 } elseif (Test-Path -LiteralPath $packagedNinja -PathType Leaf) {
     $packagedNinja
 } else {
-    Find-Tool ninja.exe
+    throw 'Direct Ninja is required from Visual Studio or the Chocolatey Ninja package'
 }
 $toolDirectories = @($cmake, $cc, $ninja, (Find-Tool rc.exe), (Find-Tool mt.exe)) |
     ForEach-Object { Split-Path $_ } | Select-Object -Unique
@@ -116,7 +117,7 @@ function Confirm-Agent([string]$phase) {
 function Invoke-Worker([string]$phase, [uint32]$timeout, [string]$expectedConnectivity) {
     $line = [Text.StringBuilder]::new("powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File windows-hosted-worker.ps1 -Phase $phase")
     $secret = [Runtime.InteropServices.Marshal]::SecureStringToCoTaskMemUnicode($password)
-    try {
+    Invoke-HostedWithTeardown {
         [uint32]$exitCode = 0
         [uint32]$firstCleanupError = 0
         [uint32]$finalCleanupError = 0
@@ -124,11 +125,11 @@ function Invoke-Worker([string]$phase, [uint32]$timeout, [string]$expectedConnec
         $status = [ZeoHostedWindows]::RunWorker($policy, $account.Name, $secret, $shell, $line, $Root, $timeout,
             [ref]$exitCode, [ref]$firstCleanupError, [ref]$finalCleanupError)
         $workerCleanup.confirmed = $finalCleanupError -eq 0
-    } finally {
+        if ($status -ne 0 -or $exitCode -ne 0 -or $firstCleanupError -ne 0 -or $finalCleanupError -ne 0) {
+            throw "Hosted worker $phase failed (Windows status $status, exit $exitCode, cleanup first $firstCleanupError, final $finalCleanupError)"
+        }
+    } 'Clearing the replay credential buffer' {
         [Runtime.InteropServices.Marshal]::ZeroFreeCoTaskMemUnicode($secret)
-    }
-    if ($status -ne 0 -or $exitCode -ne 0 -or $firstCleanupError -ne 0 -or $finalCleanupError -ne 0) {
-        throw "Hosted worker $phase failed (Windows status $status, exit $exitCode, cleanup first $firstCleanupError, final $finalCleanupError)"
     }
     if ($expectedConnectivity) {
         $json = Get-Content -Raw -LiteralPath "$work/$phase.json"
@@ -145,6 +146,7 @@ $account = $null
 $policy = [IntPtr]::Zero
 $workerCleanup = @{ confirmed = $true }
 $password = $null
+$primaryFailed = $false
 try {
     $endpoints = @(@{ name = 'external-ipv4'; address = $ipv4.ToString(); port = 443 })
     foreach ($address in [Net.IPAddress]::Loopback, [Net.IPAddress]::IPv6Loopback) {
@@ -191,22 +193,16 @@ try {
     Invoke-Worker 'replay' 6600000
     Confirm-Agent 'after-replay'
     Invoke-Worker 'after-replay' 60000 AccessDenied
-    $status = [ZeoHostedWindows]::RemoveNetworkPolicy($policy)
+    $confirmedPolicy = $policy
     $policy = [IntPtr]::Zero
+    $status = [ZeoHostedWindows]::RemoveNetworkPolicy($confirmedPolicy)
     if ($status -ne 0) { throw "Removing the WFP filters failed ($status)" }
     Invoke-Worker 'after-policy' 60000 connected
+} catch {
+    $primaryFailed = $true
+    throw
 } finally {
-    if ($policy -ne [IntPtr]::Zero) {
-        if ($workerCleanup.confirmed) {
-            $status = [ZeoHostedWindows]::RemoveNetworkPolicy($policy)
-            if ($status -ne 0) { Write-Warning "The WFP block remains installed after removal failed ($status)" }
-        } else {
-            Write-Warning 'The WFP block remains installed because worker termination was unconfirmed'
-        }
-    }
-    if ($password) { $password.Dispose() }
-    foreach ($listener in $listeners) { $listener.Stop() }
-    if ($account) { Remove-LocalUser -SID $account.SID }
+    Complete-HostedReplay $policy $workerCleanup.confirmed $password $listeners $account $primaryFailed
 }
 
 $workerReceipt = "$work/replay/evidence/result.txt"

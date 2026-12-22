@@ -13,7 +13,7 @@ cmake_path(ABSOLUTE_PATH ZEO_TEST_WORK NORMALIZE)
 file(MAKE_DIRECTORY "${ZEO_TEST_WORK}/native")
 file(TOUCH "${ZEO_TEST_WORK}/native/ninja.exe")
 check_windows_hosted_path("${ZEO_TEST_WORK}/native")
-foreach(name python.exe Python3.12.EXE python3.13t.exe py.cmd pyw.exe
+foreach(name python.exe Python3.12.EXE python3.13t.exe python_d.exe pythonw_d.exe py.cmd pyw.exe
     lua5.4.exe luac54.exe luajit.exe rustc.exe rustdoc.exe cargo.bat zeo.exe zeo-dev.exe zeo-publish.exe)
   set(directory "${ZEO_TEST_WORK}/${name}-adjacent")
   file(MAKE_DIRECTORY "${directory}")

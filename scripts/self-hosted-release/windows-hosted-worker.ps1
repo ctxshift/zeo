@@ -47,6 +47,12 @@ try {
     if ($replayExit -ne 0) { throw "Audited replay exited $replayExit" }
     exit 0
 } catch {
-    $_ | Out-String | Add-Content -LiteralPath $log
+    $failure = $_
+    try {
+        $failure | Out-String | Add-Content -LiteralPath $log
+    } catch {
+        Write-Warning "Writing the replay log failed ($($_.Exception.Message))" -WarningAction Continue
+        Write-Error -ErrorRecord $failure -ErrorAction Continue
+    }
     exit 1
 }
