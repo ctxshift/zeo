@@ -15,6 +15,10 @@ struct Package {
     namespace: TextId,
     lock_entry: usize,
     editable: bool,
+    version: TextId,
+    origin: TextId,
+    location: TextId,
+    integrity: TextId,
     active: bool,
     wasi_backend: bool,
 }
@@ -402,13 +406,27 @@ struct Inputs<'a> {
     lock: Text<'a>,
 }
 
+enum PackageSelection<'a> {
+    Existing(Text<'a>, usize),
+    Root(Text<'a>),
+    Editable,
+    Published(Dependency<'a>),
+}
+
 fn package_entry(
+    inputs: Inputs, lock_fields: &vectors.Vec<Field>, heap: &HeapAllocator,
+    directory: Text, id: Text, entry: usize, depth: usize,
+    graph: &mut Packages, pool: &mut TextPool,
+) -> Result<usize, Error> {
+    return resolve_package_entry(inputs, lock_fields, heap, directory, PackageSelection.Existing(id, entry), depth, graph, pool);
+}
+
+fn resolve_package_entry(
     inputs: Inputs,
     lock_fields: &vectors.Vec<Field>,
     heap: &HeapAllocator,
     directory: Text,
-    id: Text,
-    entry: usize,
+    selection: PackageSelection,
     depth: usize,
     graph: &mut Packages,
     pool: &mut TextPool,
@@ -416,21 +434,50 @@ fn package_entry(
     if depth == GRAPH_DEPTH_LIMIT {
         return Result.Err(Error.PackageDepth);
     }
+    const entry = match selection {
+        PackageSelection.Existing(_, locked) => locked,
+        _ => 0,
+    };
+    const saved_id = match selection {
+        PackageSelection.Existing(id, _) => id,
+        _ => "",
+    };
     for index in 0..vectors.len::<Package>(&(*graph).entries) {
         const previous = *vectors.get::<Package>(&(*graph).entries, index);
-        if same(get(&*pool, previous.id), id) || same(get(&*pool, previous.directory), directory) {
+        if (length(saved_id) != 0 && same(get(&*pool, previous.id), saved_id)) || same(get(&*pool, previous.directory), directory) {
             if previous.active {
                 return Result.Err(Error.PackageCycle);
             }
             if previous.lock_entry != entry || !same(get(&*pool, previous.directory), directory) {
                 return Result.Err(Error.Lock);
             }
+            match selection {
+                PackageSelection.Existing(_, _) => {},
+                PackageSelection.Published(dep) => {
+                    const origin = get(&*pool, previous.origin);
+                    const prefix = length("registry:");
+                    if length(origin) <= prefix || !core.bytes.starts_with(core.text.bytes(origin), b"registry:") ||
+                        !same(fragment(origin, prefix, length(origin) - prefix), dep.registry) ||
+                        !same(get(&*pool, previous.name), dep.name) ||
+                        !same(get(&*pool, previous.version), dep.version) {
+                        return Result.Err(Error.Lock);
+                    }
+                },
+                _ => {
+                    if !same(get(&*pool, previous.origin), "path") {
+                        return Result.Err(Error.Lock);
+                    }
+                },
+            }
             return Result.Ok(index);
         }
     }
     var scratch = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move scratch);
-    const manifest = try build_text::<comptime 2>(&mut scratch,[directory, "/package.toml"]);
+    const manifest = match selection {
+        PackageSelection.Root(filename) => try build_text::<comptime 3>(&mut scratch, [directory, "/", filename]),
+        _ => try build_text::<comptime 2>(&mut scratch, [directory, "/package.toml"]),
+    };
     var buffer = match source.load(manifest, heap) {
         Result.Ok(data) => move data,
         Result.Err(_) => return Result.Err(Error.Read),
@@ -461,11 +508,25 @@ fn package_entry(
     }
     var identity = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move identity);
-    const origin = try lock_read(inputs.lock, lock_fields, entry, "source");
-    const actual = if length(origin) == 0 || same(origin, "path") {
-        var relative = try strings.heap(heap, 0).map_err(storage);
-        defer strings.release(move relative);
-        const location = try relative_directory(inputs.workspace, directory, &mut relative);
+    var location_data = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move location_data);
+    var origin_data = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move origin_data);
+    var integrity_data = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move integrity_data);
+    const saved_origin = try lock_read(inputs.lock, lock_fields, entry, "source");
+    const origin = match selection {
+        PackageSelection.Published(dep) => try build_text::<comptime 2>(&mut origin_data, ["registry:", dep.registry]),
+        _ => if length(saved_origin) == 0 { "path" } else { saved_origin },
+    };
+    const editable = same(origin, "path");
+    const location = if editable {
+        try relative_directory(inputs.workspace, directory, &mut location_data)
+    } else {
+        ""
+    };
+    var integrity = "";
+    const actual = if editable {
         if entry != 0 && !same(location, try lock_read(inputs.lock, lock_fields, entry, "path")) {
             return Result.Err(Error.Lock);
         }
@@ -475,20 +536,19 @@ fn package_entry(
         if length(origin) <= prefix || !same(fragment(origin, 0, prefix), "registry:") {
             return Result.Err(Error.Lock);
         }
-        try verify_payload(
-            heap,
-            directory,
-            source_root,
-            try lock_read(inputs.lock, lock_fields, entry, "content-hash"),
-        );
-        try package_id(
-            &mut identity,
-            name,
-            fragment(origin, prefix, length(origin) - prefix),
-            version,
-        )
+        match selection {
+            PackageSelection.Published(dep) => {
+                if !same(dep.name, name) || !same(dep.version, version) {
+                    return Result.Err(Error.Manifest);
+                }
+                const hash = try payload_digest(heap, directory, source_root);
+                integrity = try build_text::<comptime 2>(&mut integrity_data, ["sha256:", try digest_hex(&hash)]);
+            },
+            _ => try verify_payload(heap, directory, source_root, try lock_read(inputs.lock, lock_fields, entry, "content-hash")),
+        }
+        try package_id(&mut identity, name, fragment(origin, prefix, length(origin) - prefix), version)
     };
-    if entry != 0 && !same(actual, id) {
+    if entry != 0 && !same(actual, saved_id) {
         return Result.Err(Error.Lock);
     }
     const package = Package {
@@ -498,14 +558,24 @@ fn package_entry(
         name: try put(pool, name),
         namespace: try put(pool, namespace),
         lock_entry: entry,
-        editable: length(origin) == 0 || same(origin, "path"),
+        editable,
+        version: try put(pool, version),
+        origin: try put(pool, origin),
+        location: try put(pool, location),
+        integrity: try put(pool, integrity),
         active: true,
         wasi_backend: try wasi_package_backend(input, &fields),
     };
     const owner = vectors.len::<Package>(&(*graph).entries);
     try append::<Package>(&mut (*graph).entries, package);
     try target_fields(input, &fields, owner, heap, graph, pool);
-    try generate_modules(input, &fields, owner, directory, length(origin) == 0 || same(origin, "path"), heap, graph, pool);
+    const writing = match selection {
+        PackageSelection.Existing(_, _) => false,
+        _ => true,
+    };
+    if !writing {
+        try generate_modules(input, &fields, owner, directory, editable, heap, graph, pool);
+    }
     try dependencies(
         inputs,
         lock_fields,
@@ -517,6 +587,7 @@ fn package_entry(
             entry,
             directory,
             namespace,
+            writing,
         },
         depth,
         graph,
@@ -531,6 +602,7 @@ struct Owner<'a> {
     entry: usize,
     directory: Text<'a>,
     namespace: Text<'a>,
+    writing: bool,
 }
 
 fn dependencies(
@@ -554,27 +626,26 @@ fn dependencies(
         if same(alias, owner.namespace) || !module_path(alias) || separator(alias, b'.') != length(alias) {
             return Result.Err(Error.Manifest);
         }
-        if owner.entry == 0 {
-            return Result.Err(Error.Lock);
-        }
         const dep = try dependency(at(input, field.value));
-        const id = try string_value(field_value(inputs.lock, lock_fields, "packages.dependencies", owner.entry, alias));
-        const entry = try lock_lookup(inputs.lock, lock_fields, id);
+        const selection = if owner.writing {
+            if length(dep.path) != 0 { PackageSelection.Editable } else { PackageSelection.Published(dep) }
+        } else {
+            if owner.entry == 0 {
+                return Result.Err(Error.Lock);
+            }
+            const id = try string_value(field_value(inputs.lock, lock_fields, "packages.dependencies", owner.entry, alias));
+            const entry = try lock_lookup(inputs.lock, lock_fields, id);
+            PackageSelection.Existing(id, entry)
+        };
         const child = try load_dependency(
-            inputs,
-            lock_fields,
-            heap,
-            owner.directory,
-            dep,
-            id,
-            entry,
-            depth + 1,
-            graph,
-            pool,
+            inputs, lock_fields, heap, owner.directory, dep, selection, depth + 1, graph, pool,
         );
         const edge = Edge { owner: owner.index, alias: try put(pool, alias), child };
         try append::<Edge>(&mut (*graph).edges, edge);
         count = count + 1;
+    }
+    if owner.writing {
+        return Result.Ok();
     }
     for index in 0..vectors.len::<Field>(lock_fields) {
         const field = *vectors.get::<Field>(lock_fields, index);
@@ -597,8 +668,7 @@ fn load_dependency(
     heap: &HeapAllocator,
     parent: Text,
     dep: Dependency,
-    id: Text,
-    entry: usize,
+    selection: PackageSelection,
     depth: usize,
     graph: &mut Packages,
     pool: &mut TextPool,
@@ -609,39 +679,38 @@ fn load_dependency(
     defer strings.release(move normalized);
     var physical = try core.mem.allocate_heap(heap, ENTRY_CAPACITY, 0).map_err(storage);
     defer core.mem.release(move physical);
-    const origin = try lock_read(inputs.lock, lock_fields, entry, "source");
-    if length(dep.path) != 0 {
-        if !same(origin, "path") {
-            return Result.Err(Error.Lock);
-        }
+    const editable = length(dep.path) != 0;
+    match selection {
+        PackageSelection.Existing(_, entry) => {
+            const origin = try lock_read(inputs.lock, lock_fields, entry, "source");
+            if editable {
+                if !same(origin, "path") {
+                    return Result.Err(Error.Lock);
+                }
+            } else {
+                const record = try build_text::<comptime 2>(&mut scratch, ["registry:", dep.registry]);
+                if !same(origin, record) ||
+                    !same(try lock_read(inputs.lock, lock_fields, entry, "name"), dep.name) ||
+                    !same(try lock_read(inputs.lock, lock_fields, entry, "version"), dep.version) {
+                    return Result.Err(Error.Lock);
+                }
+            }
+        },
+        _ => {},
+    }
+    const directory = if editable {
         const declared = try portable_path(dep.path, &mut normalized);
-        const path = if absolute_prefix(declared) != 0 {
-            declared
-        } else {
-            try build_text::<comptime 3>(&mut scratch,[parent, "/", declared])
-        };
-        const actual = try directory_identity(path, &mut physical);
-        if length(actual) == 0 {
-            return Result.Err(Error.Read);
+        if absolute_prefix(declared) != 0 { declared } else {
+            try build_text::<comptime 3>(&mut scratch, [parent, "/", declared])
         }
-        return package_entry(inputs, lock_fields, heap, actual, id, entry, depth, graph, pool);
-    }
-    const record = try build_text::<comptime 2>(&mut scratch,["registry:", dep.registry]);
-    if !same(origin, record) || !same(try lock_read(inputs.lock, lock_fields, entry, "name"), dep.name) || !same(try lock_read(inputs.lock, lock_fields, entry, "version"), dep.version) || !core.bytes.starts_with(
-        core.text.bytes(try lock_read(inputs.lock, lock_fields, entry, "content-hash")),
-        b"sha256:",
-    ) {
-        return Result.Err(Error.Lock);
-    }
-    const directory = try build_text::<comptime 7>(
-        &mut scratch,
-        [inputs.cache, "/", dep.registry, "/", dep.name, "/", dep.version],
-    );
+    } else {
+        try build_text::<comptime 7>(&mut scratch, [inputs.cache, "/", dep.registry, "/", dep.name, "/", dep.version])
+    };
     const actual = try directory_identity(directory, &mut physical);
     if length(actual) == 0 {
         return Result.Err(Error.Read);
     }
-    return package_entry(inputs, lock_fields, heap, actual, id, entry, depth, graph, pool);
+    return resolve_package_entry(inputs, lock_fields, heap, actual, selection, depth, graph, pool);
 }
 
 fn relative_source_root(value: Text) -> bool {

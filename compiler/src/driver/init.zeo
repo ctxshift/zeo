@@ -1,0 +1,221 @@
+use std.console;
+use std.process;
+use core;
+use core.ascii;
+use core.string_builder as strings;
+use std.file;
+
+const INIT_USAGE: Text = "usage: zeo init [DIRECTORY] [--template wasi-command|wasi-http-command]";
+
+derive(Eq) enum InitTemplate { Host, WasiCommand, WasiHttpCommand }
+enum InitError { Storage, Arguments, File, Nonempty, Name, Output }
+
+impl InitError {
+    fn message(self: Self) -> Text<'static> {
+        return match self {
+            InitError.Storage => "could not allocate project storage",
+            InitError.Arguments => INIT_USAGE,
+            InitError.File => "could not create the Zeo project files",
+            InitError.Nonempty => "destination is not empty; choose an empty directory",
+            InitError.Name => "directory name must contain an ASCII letter or digit",
+            InitError.Output => "could not write project creation result",
+        };
+    }
+}
+
+resource struct InitProject<'a> {
+    directory: Text<'a>,
+    name: Text<'a>,
+    path: strings.StringBuilder,
+    contents: strings.StringBuilder,
+}
+
+extern C fn zdev_init_write_new(path: RawPointer, path_length: usize, data: RawPointer, length: usize) -> u32;
+
+fn init_command(heap: &HeapAllocator, arguments: Arguments) -> Exit {
+    return match initialize_project(heap, arguments) {
+        Result.Ok => Exit.Success,
+        Result.Err(problem) => error(heap, problem.message(), arguments.format),
+    };
+}
+
+fn init_arg(_: ArgumentError) -> InitError {
+    return InitError.Arguments;
+}
+fn init_storage(_: AllocError) -> InitError {
+    return InitError.Storage;
+}
+fn init_native(_: NativeError) -> InitError {
+    return InitError.Storage;
+}
+fn init_file(_: file.FileError) -> InitError {
+    return InitError.File;
+}
+fn init_process(_: process.ProcessError) -> InitError {
+    return InitError.File;
+}
+fn init_text(_: TextError) -> InitError {
+    return InitError.Storage;
+}
+
+fn initialize_project(heap: &HeapAllocator, arguments: Arguments) -> Result<void, InitError> {
+    var arg_data = try native_buffer(heap).map_err(init_native);
+    defer core.mem.release(move arg_data);
+    var path_data = try native_buffer(heap).map_err(init_native);
+    defer core.mem.release(move path_data);
+    var path_index: Option<usize> = Option.None();
+    var template = InitTemplate.Host;
+    var index: usize = 2;
+    while index < arguments.count {
+        const value = try arguments.read(index, &mut arg_data).map_err(init_arg);
+        if equals(value, "--template") {
+            if template != InitTemplate.Host || index + 1 == arguments.count {
+                return Result.Err(InitError.Arguments);
+            }
+            index += 1;
+            const option = try arguments.read(index, &mut arg_data).map_err(init_arg);
+            if equals(option, "wasi-command") {
+                template = InitTemplate.WasiCommand;
+            } else if equals(option, "wasi-http-command") {
+                template = InitTemplate.WasiHttpCommand;
+            } else {
+                return Result.Err(InitError.Arguments);
+            }
+        } else {
+            match path_index {
+                Option.Some(_) => return Result.Err(InitError.Arguments),
+                Option.None => path_index = Option.Some(index),
+            }
+        }
+        index += 1;
+    }
+    const directory = match path_index {
+        Option.Some(at) => try arguments.read(at, &mut path_data).map_err(init_arg),
+        Option.None => ".",
+    };
+    var name_data = try strings.heap(heap, 0).map_err(init_storage);
+    defer strings.release(move name_data);
+    const cwd = try process.current_directory(&mut arg_data).map_err(init_process);
+    const name = try init_package_name(init_directory_name(directory, cwd), &mut name_data);
+    try init_empty_directory(heap, directory);
+
+    const path = try strings.heap(heap, 0).map_err(init_storage);
+    const contents = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => {
+            strings.release(move path);
+            return Result.Err(InitError.Storage);
+        },
+    };
+    var project = InitProject {
+        directory,
+        name,
+        path: move path,
+        contents: move contents,
+    };
+    defer init_release(move project);
+    match template {
+        InitTemplate.Host => try init_host(&mut project),
+        InitTemplate.WasiCommand => try init_wasi(&mut project),
+        InitTemplate.WasiHttpCommand => try init_http(&mut project),
+    }
+    const message = try native_join:: <comptime 2>(&mut project.contents, ["Created Zeo package ", directory]).map_err(init_native);
+    return match console.println(message) {
+        Result.Ok => Result.Ok(),
+        Result.Err(_) => Result.Err(InitError.Output),
+    };
+}
+
+fn init_directory_name<'a>(path: Text<'a>, cwd: Text<'a>) -> Text<'a> {
+    const bytes = core.text.bytes(path);
+    var end = core.mem.len(bytes);
+    while end != 0 {
+        if init_separator(bytes[end - 1]) {
+            end -= 1;
+            continue;
+        }
+        var start = end;
+        while start != 0 && !init_separator(bytes[start - 1]) {
+            start -= 1;
+        }
+        const leaf = native_part(path, start, end);
+        if equals(leaf, "..") ||(core.comptime.is_windows() && start == 0 && end == 2 && bytes[1] == b':') {
+            break;
+        }
+        if !equals(leaf, ".") {
+            return leaf;
+        }
+        end = start;
+    }
+    return native_basename(native_trim_directory(cwd));
+}
+
+fn init_separator(byte: u8) -> bool {
+    return byte == b'/' ||(core.comptime.is_windows() && byte == b'\\');
+}
+
+fn init_package_name<'a>(name: Text, output: &'a mut strings.StringBuilder) -> Result<Text<'a>, InitError> {
+    const data = core.text.bytes(name);
+    var pending_dash = false;
+    for index in 0..core.mem.len(data) {
+        const byte = data[index];
+        if ascii.is_alphanumeric(byte) {
+            if pending_dash {
+                try strings.append(&mut *output, "-").map_err(init_storage);
+                pending_dash = false;
+            }
+            const bytes = [ascii.to_lower(byte)];
+            const letter = try core.text.validate(core.mem.slice_from_array(&bytes)).map_err(init_text);
+            try strings.append(&mut *output, letter).map_err(init_storage);
+        } else if byte == b'-' || byte == b'_' || ascii.is_whitespace(byte) && byte != 11 {
+            pending_dash = strings.len(&*output) != 0;
+        }
+    }
+    if strings.len(&*output) == 0 {
+        return Result.Err(InitError.Name);
+    }
+    return strings.view(&*output).map_err(init_text);
+}
+
+fn init_empty_directory(heap: &HeapAllocator, path: Text) -> Result<void, InitError> {
+    try file.create_directory_all(path).map_err(init_file);
+    var directory = try file.open_directory(path).map_err(init_file);
+    defer file.close_directory(move directory);
+    var entry_buffer = try native_buffer(heap).map_err(init_native);
+    defer core.mem.release(move entry_buffer);
+    while true {
+        match try file.next_entry(&mut directory, &mut entry_buffer).map_err(init_file) {
+            Option.Some(entry) => {
+                if !equals(entry, ".") && !equals(entry, "..") {
+                    return Result.Err(InitError.Nonempty);
+                }
+            },
+            Option.None => break,
+        }
+    }
+    return Result.Ok();
+}
+
+fn init_release(project: InitProject) -> void {
+    strings.release(move project.path);
+    strings.release(move project.contents);
+}
+
+fn init_make_directory(project: &mut InitProject, suffix: Text) -> Result<void, InitError> {
+    const path = try native_join:: <comptime 3>(&mut(*project).path, [(*project).directory, "/", suffix]).map_err(init_native);
+    return file.create_directory_all(path).map_err(init_file);
+}
+
+fn init_write<comptime N: usize>(project: &mut InitProject, suffix: Text, parts: [Text; N]) -> Result<void, InitError> {
+    const path = try native_join:: <comptime 3>(&mut(*project).path, [(*project).directory, "/", suffix]).map_err(init_native);
+    const data = try native_join:: <comptime N>(&mut(*project).contents, parts).map_err(init_native);
+    const path_bytes = core.text.bytes(path);
+    const contents = core.text.bytes(data);
+    // SAFETY: The adapter reads the live UTF-8 path and content slices during this call.
+    unsafe {
+        if zdev_init_write_new(core.mem.raw_slice(path_bytes), core.mem.len(path_bytes), core.mem.raw_slice(contents), core.mem.len(contents)) == 0 {
+            return Result.Err(InitError.File);
+        }
+    }
+    return Result.Ok();
+}

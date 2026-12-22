@@ -1039,3 +1039,24 @@ int32_t zdev_proof_path_kind(uint8_t *path, uintptr_t length) {
     return 3;
 #endif
 }
+
+// Project scaffolding must never truncate an existing entry.
+uint32_t zdev_init_write_new(uint8_t *path, uintptr_t path_length,
+                             uint8_t *data, uintptr_t length) {
+#ifdef _WIN32
+    wchar_t name[PATH_CAPACITY];
+    if (!windows_path(path, path_length, name)) return 0;
+    FILE *file = _wfopen(name, L"wbx");
+#else
+    char name[PATH_CAPACITY];
+    if (!path_length || path_length >= sizeof(name) ||
+        memchr(path, 0, path_length)) return 0;
+    memcpy(name, path, path_length);
+    name[path_length] = '\0';
+    FILE *file = fopen(name, "wbx");
+#endif
+    if (!file) return 0;
+    const size_t written = fwrite(data, 1, length, file);
+    const int closed = fclose(file);
+    return written == length && closed == 0;
+}

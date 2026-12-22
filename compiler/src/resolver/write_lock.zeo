@@ -1,0 +1,123 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+
+struct LockOrder { index: usize, key: TextId }
+
+pub fn render_package_lock(heap: &HeapAllocator, manifest: Text, cache: Text, output: &mut strings.StringBuilder) -> Result<void, Error> {
+    var normalized = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move normalized);
+    const path = try portable_path(manifest, &mut normalized);
+    const filename = filename_start(path);
+    if filename == length(path) {
+        return Result.Err(Error.Manifest);
+    }
+    const basename = fragment(path, filename, length(path) - filename);
+    const parent = if filename == 0 {
+        "."
+    } else {
+        fragment(path, 0, filename)
+    };
+    var physical = try core.mem.allocate_heap(heap, ENTRY_CAPACITY, 0).map_err(storage);
+    defer core.mem.release(move physical);
+    const workspace = try directory_identity(parent, &mut physical);
+    if length(workspace) == 0 {
+        return Result.Err(Error.Read);
+    }
+    var default_cache = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move default_cache);
+    const selected_cache = if length(cache) == 0 {
+        try build_text:: <comptime 2>(&mut default_cache, [workspace, "/.zeo-packages"])
+    } else {
+        cache
+    };
+    const inputs = Inputs { workspace, cache: selected_cache, lock: "" };
+    var empty_fields = try vectors.heap:: <Field>(heap, 0).map_err(storage);
+    defer vectors.release:: <Field>(move empty_fields);
+    var graph = try packages(heap);
+    defer release_packages(move graph);
+    var pool = try text_pool(heap);
+    defer release_text_pool(move pool);
+    const root = try resolve_package_entry(inputs, &empty_fields, heap, workspace, PackageSelection.Root(basename), 0, &mut graph, &mut pool);
+    return render_lock(heap, output, &graph, &pool, root);
+}
+
+fn render_lock(heap: &HeapAllocator, output: &mut strings.StringBuilder, graph: &Packages, pool: &TextPool, root: usize) -> Result<void, Error> {
+    const count = vectors.len:: <Package>(&(*graph).entries);
+    const children = vectors.len:: <Edge>(&(*graph).edges);
+    var order = try vectors.heap:: <LockOrder>(heap, count).map_err(storage);
+    defer vectors.release:: <LockOrder>(move order);
+    var edges = try vectors.heap:: <LockOrder>(heap, children).map_err(storage);
+    defer vectors.release:: <LockOrder>(move edges);
+    for index in 0..count {
+        const entry = *vectors.get:: <Package>(&(*graph).entries, index);
+        try lock_insert(&mut order, pool, LockOrder { index, key: entry.id });
+    }
+    for index in 0..children {
+        const edge = *vectors.get:: <Edge>(&(*graph).edges, index);
+        try lock_insert(&mut edges, pool, LockOrder { index, key: edge.alias });
+    }
+    try strings.append(&mut *output, "lock-version = 1\n").map_err(storage);
+    const entry = *vectors.get:: <Package>(&(*graph).entries, root);
+    try lock_line(output, "root", get(pool, entry.id));
+    for i in 0..count {
+        const index = (*vectors.get:: <LockOrder>(&order, i)).index;
+        const package = *vectors.get:: <Package>(&(*graph).entries, index);
+        try strings.append(&mut *output, "\n[[packages]]\n").map_err(storage);
+        try lock_line(output, "id", get(pool, package.id));
+        try lock_line(output, "name", get(pool, package.name));
+        try lock_line(output, "version", get(pool, package.version));
+        try lock_line(output, "source", get(pool, package.origin));
+        if same(get(pool, package.origin), "path") {
+            try lock_line(output, "path", get(pool, package.location));
+        } else {
+            try lock_line(output, "content-hash", get(pool, package.integrity));
+        }
+        try strings.append(&mut *output, "\n[packages.dependencies]\n").map_err(storage);
+        for e in 0..children {
+            const edge = *vectors.get:: <Edge>(&(*graph).edges,(*vectors.get:: <LockOrder>(&edges, e)).index);
+            if edge.owner == index {
+                const child = *vectors.get:: <Package>(&(*graph).entries, edge.child);
+                try lock_line(output, get(pool, edge.alias), get(pool, child.id));
+            }
+        }
+    }
+    return Result.Ok();
+}
+
+fn lock_insert(order: &mut vectors.Vec<LockOrder>, pool: &TextPool, entry: LockOrder) -> Result<void, Error> {
+    try append:: <LockOrder>(order, entry);
+    var cursor = entry.index;
+    const value = get(pool, entry.key);
+    while cursor != 0 {
+        const previous = *vectors.get:: <LockOrder>(&*order, cursor - 1);
+        if core.text.compare(get(pool, previous.key), value) <= 0 {
+            break;
+        }
+        *vectors.get_mut:: <LockOrder>(&mut *order, cursor) = previous;
+        cursor -= 1;
+    }
+    *vectors.get_mut:: <LockOrder>(&mut *order, cursor) = entry;
+    return Result.Ok();
+}
+
+fn lock_line(output: &mut strings.StringBuilder, key: Text, value: Text) -> Result<void, Error> {
+    var quote = "\"";
+    if separator(value, b'"') != length(value) || separator(value, b'\\') != length(value) {
+        if separator(value, b'\'') != length(value) {
+            return Result.Err(Error.Manifest);
+        }
+        quote = "'";
+    }
+    const data = core.text.bytes(value);
+    for index in 0..core.mem.len(data) {
+        if data[index] < 32 || data[index] == 127 {
+            return Result.Err(Error.Manifest);
+        }
+    }
+    const parts = [key, " = ", quote, value, quote, "\n"];
+    for index in 0..6 {
+        try strings.append(&mut *output, parts[index]).map_err(storage);
+    }
+    return Result.Ok();
+}

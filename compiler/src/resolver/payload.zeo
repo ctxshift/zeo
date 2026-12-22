@@ -32,6 +32,17 @@ fn verify_payload(
     source_root: Text,
     expected: Text,
 ) -> Result<void, Error> {
+    const hex = try payload_digest(heap, directory, source_root);
+    const prefix = length("sha256:");
+    if length(expected) != prefix + SHA256_HEX ||
+        !core.bytes.starts_with(core.text.bytes(expected), b"sha256:") ||
+        !same(fragment(expected, prefix, SHA256_HEX), try digest_hex(&hex)) {
+        return Result.Err(Error.Integrity);
+    }
+    return Result.Ok();
+}
+
+fn payload_digest(heap: &HeapAllocator, directory: Text, source_root: Text) -> Result<[u8; 64], Error> {
     var pool = try text_pool(heap);
     defer release_text_pool(move pool);
     var files = try vectors.heap::<PayloadFile>(heap, 0).map_err(storage);
@@ -51,12 +62,7 @@ fn verify_payload(
         json_string(&mut digest, get(&pool, entry.sum));
     }
     digest.text("}}");
-    const hex = digest.finish();
-    const hash = try build_text::<comptime 2>(&mut scratch,["sha256:", try digest_hex(&hex)]);
-    if !same(hash, expected) {
-        return Result.Err(Error.Integrity);
-    }
-    return Result.Ok();
+    return Result.Ok(digest.finish());
 }
 
 fn collect_payload(

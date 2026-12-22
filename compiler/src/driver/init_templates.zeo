@@ -1,0 +1,67 @@
+use core;
+
+fn init_host(project: &mut InitProject) -> Result<void, InitError> {
+    const version = comptime if core.comptime.is_aarch64() && core.comptime.is_windows() {
+        "0.2.11"
+    } else if core.comptime.is_aarch64() && core.comptime.is_linux() {
+        "0.2.8"
+    } else if core.comptime.is_aarch64() && core.comptime.is_macos() {
+        "0.2.7"
+    } else {
+        "0.2.6"
+    };
+    try init_write:: <comptime 1>(&mut *project, ".gitignore", ["/build/\n/.zeo-cache/\n/.zeo-packages/\n"]);
+    {
+        const name = (*project).name;
+        try init_write:: <comptime 3>(&mut *project, "README.md", ["# ", name, "\n\nThis Zeo package has an app, one named test target, and a pinned standard library preview. Imports in a manifest build start at `src`, so `app.math` names `src/app/math`. Test targets begin with `test_`; their named test declarations run through `zeo test`.\n\nWith `zeo` installed:\n\n```sh\nzeo fetch\nzeo check package.toml --target app --locked\nzeo build --locked --explain\n./build/app\nzeo test --profile iteration --locked\nzeo build -o build/app-shipping --profile shipping --locked\n```\n\nThe explicit form `zeo fetch package.toml` also works. Commit `package.lock` so subsequent builds use the exact source content. Add `zeo-http` explicitly if the application needs HTTP; plain console applications only fetch `zeo-std` and `zeo-core`. On Windows, Zeo discovers and caches the installed x64 MSVC setup automatically in an ordinary PowerShell shell; use `build/app.exe` and `build/app-shipping.exe` for the output paths. Generated C, objects, link records, and reusable images live in `build/.zeo-cache`; `--cache-dir DIR` moves that persistent cache without moving the executable. `zeo emit-c package.toml -o build/emitted-c` writes a separate C output directory. Test executables and cache are in `build/tests`. `--explain` summarizes reuse and shows artifact paths and detailed reasons. Runtime checks remain enabled in shipping unless explicitly changed.\n"]);
+    }
+    {
+        const name = (*project).name;
+        try init_write:: <comptime 5>(&mut *project, "package.toml", ["manifest-version = 1\n\n[package]\nname = \"", name, "\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n\n[dependencies]\nstd = { registry = \"zeo\", package = \"zeo-std\", version = \"", version, "\" }\n\n[targets.app]\nkind = \"executable\"\nroot-module = \"app\"\n\n[targets.test_smoke]\nkind = \"executable\"\nroot-module = \"tests.smoke\"\n"]);
+    }
+    try init_make_directory(&mut *project, "src/app");
+    try init_write:: <comptime 1>(&mut *project, "src/app/main.zeo", ["use app.math as math;\nuse std;\n\nfn main() -> i32 {\n    if math.answer() != 42 {\n        return 1;\n    }\n    match std.console.println(\"Hello from Zeo!\") {\n        Result.Ok => {\n            return 0;\n        }\n        Result.Err(error) => {\n            return 2;\n        }\n    }\n}\n"]);
+    try init_make_directory(&mut *project, "src/app/math");
+    try init_write:: <comptime 1>(&mut *project, "src/app/math/answer.zeo", ["pub fn answer() -> i32 {\n    return 42;\n}\n"]);
+    try init_make_directory(&mut *project, "src/tests/smoke");
+    try init_write:: <comptime 1>(&mut *project, "src/tests/smoke/main.zeo", ["use app.math as math;\nuse std;\n\ntest \"answer is 42\" {\n    try std.testing.expect(math.answer() == 42);\n}\n"]);
+    try init_make_directory(&mut *project, "build");
+    return Result.Ok();
+}
+
+fn init_wasi(project: &mut InitProject) -> Result<void, InitError> {
+    try init_write:: <comptime 1>(&mut *project, ".gitignore", ["/build/\n/.zeo-cache/\n/.zeo-packages/\n"]);
+    {
+        const name = (*project).name;
+        try init_write:: <comptime 3>(&mut *project, "README.md", ["# ", name, "\n\nThis component targets `wasi:cli/command@0.3.1` and pins the Zeo std 0.2.4 preview. Install Zeo and run:\n\n```sh\nzeo setup wasm\nzeo fetch\nzeo run --locked\nzeo test --locked\nzeo build --profile shipping --locked\nzeo component inspect\n```\n\nThe explicit form `zeo fetch package.toml` also works. The component is written to `build/app.wasm`. Commit `package.lock` to keep package content fixed. The host grants no directories, environment values, or network access by default; add `--allow-dir PATH`, `--allow-env NAME=VALUE`, or `--allow-net all` to `zeo run` or `zeo test` when the program needs them. The first-party packages live in a private GitHub repository during preview; `gh auth login` needs read access to `ctxshift/zeo-stdlib`, or pass `--github-repo OWNER/REPO` to `zeo fetch` for a mirror.\n"]);
+    }
+    {
+        const name = (*project).name;
+        try init_write:: <comptime 3>(&mut *project, "package.toml", ["manifest-version = 1\n\n[package]\nname = \"", name, "\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n\n[dependencies]\nstd = { registry = \"zeo\", package = \"zeo-std\", version = \"0.2.4\" }\n\n[targets.app]\nkind = \"component\"\nroot-module = \"app\"\nworld = \"wasi:cli/command@0.3.1\"\n"]);
+    }
+    try init_make_directory(&mut *project, "src/app");
+    try init_write:: <comptime 1>(&mut *project, "src/app/main.zeo", ["use std;\n\nfn main() -> i32 {\n    match std.console.println(\"Hello from Zeo WASI!\") {\n        Result.Ok => {\n            return 0;\n        }\n        Result.Err(_) => {\n            return 1;\n        }\n    }\n}\n\ntest \"command smoke\" {\n    try std.testing.expect(true);\n}\n"]);
+    return Result.Ok();
+}
+
+fn init_http(project: &mut InitProject) -> Result<void, InitError> {
+    try init_write:: <comptime 1>(&mut *project, ".gitignore", ["/build/\n/.zeo-cache/\n/.zeo-packages/\n/tests/build/\n/tests/.zeo-cache/\n/tests/.zeo-packages/\n"]);
+    {
+        const name = (*project).name;
+        try init_write:: <comptime 3>(&mut *project, "README.md", ["# ", name, "\n\nThis Zeo-only HTTP command uses the private std 0.2.4 and HTTP 0.2.5 previews and the WASI 0.3.1 HTTP client world. Install Zeo, then run:\n\n```sh\nzeo setup wasm\nzeo fetch\nzeo fetch tests/package.toml\nzeo check --locked\nzeo test --locked\nzeo build --locked\n```\n\nThe explicit form `zeo fetch package.toml` also works. Start a local server in another shell with `python -m http.server 8000`, then run `zeo run --locked --allow-net all -- http://127.0.0.1:8000/`. The command accepts one URL, streams the response to completion, closes it, and succeeds for HTTP 200. Network access is denied unless granted. The generated project contains no C adapter; `zeo-http` owns the WASI command callback. The named guest smoke test has its own manifest because the HTTP world and CLI test world require different native sources. Commit both `package.lock` files for reproducible builds. During the private preview, `gh auth login` needs read access to `ctxshift/zeo-stdlib`.\n"]);
+    }
+    {
+        const name = (*project).name;
+        try init_write:: <comptime 3>(&mut *project, "package.toml", ["manifest-version = 1\n\n[package]\nname = \"", name, "\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n\n[dependencies]\nstd = { registry = \"zeo\", package = \"zeo-std\", version = \"0.2.4\" }\nhttp = { registry = \"zeo\", package = \"zeo-http\", version = \"0.2.5\" }\n\n[targets.app]\nkind = \"component\"\nroot-module = \"app\"\nworld = \"zeo:http/command@0.3.1\"\nwit-bindings = \"native\"\n"]);
+    }
+    try init_make_directory(&mut *project, "src/app");
+    try init_write:: <comptime 1>(&mut *project, "src/app/main.zeo", ["use std;\nuse http.client as client;\n\nfn fetch(url: Text) -> i32 {\n    match client.get(client.open(), url, 5000) {\n        Result.Err(_) => {\n            return 1;\n        }\n        Result.Ok(opened) => {\n            var response = move opened;\n            const status = response.status;\n            var storage: [u8; 4096] = [0; 4096];\n            var allocator = std.mem.fixed(&mut storage);\n            defer std.mem.end(move allocator);\n            var buffer = std.mem.allocate_or_panic(&mut allocator, 4096, 0);\n            defer std.mem.release(move buffer);\n            var failed = false;\n            while true {\n                match client.read_some(&mut response, &mut buffer) {\n                    Result.Err(_) => {\n                        failed = true;\n                        break;\n                    }\n                    Result.Ok(count) => {\n                        if count == 0 {\n                            break;\n                        }\n                    }\n                }\n            }\n            match client.close(move response) {\n                Result.Err(_) => {\n                    return 3;\n                }\n                Result.Ok => {}\n            }\n            if failed {\n                return 2;\n            }\n            if status != 200 {\n                return 4;\n            }\n            _ = std.console.println(\"HTTP 200 OK\");\n            return 0;\n        }\n    }\n}\n\nexport C fn http_command_main() -> i32 {\n    var storage: [u8; 2048] = [0; 2048];\n    var allocator = std.mem.fixed(&mut storage);\n    defer std.mem.end(move allocator);\n    var buffer = std.mem.allocate_or_panic(&mut allocator, 2048, 0);\n    defer std.mem.release(move buffer);\n    match std.process.argument_count() {\n        Result.Err(_) => {\n            return 5;\n        }\n        Result.Ok(count) => {\n            if count != 2 {\n                _ = std.console.eprintln(\"usage: app URL\");\n                return 6;\n            }\n        }\n    }\n    match std.process.argument(1, &mut buffer) {\n        Result.Err(_) => {\n            return 7;\n        }\n        Result.Ok(value) => {\n            match value {\n                Option.None => {\n                    return 8;\n                }\n                Option.Some(url) => {\n                    return fetch(url);\n                }\n            }\n        }\n    }\n}\n"]);
+    try init_make_directory(&mut *project, "tests");
+    {
+        const name = (*project).name;
+        try init_write:: <comptime 3>(&mut *project, "tests/package.toml", ["manifest-version = 1\n\n[package]\nname = \"", name, "-tests\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n\n[dependencies]\nstd = { registry = \"zeo\", package = \"zeo-std\", version = \"0.2.4\" }\n\n[targets.app]\nkind = \"component\"\nroot-module = \"app\"\nworld = \"wasi:cli/command@0.3.1\"\n"]);
+    }
+    try init_make_directory(&mut *project, "tests/src/app");
+    try init_write:: <comptime 1>(&mut *project, "tests/src/app/main.zeo", ["use std;\n\ntest \"std text is available in the guest\" {\n    try std.testing.expect(std.text.len(\"ready\") == 5);\n}\n"]);
+    return Result.Ok();
+}

@@ -1,0 +1,105 @@
+use core;
+use core.string_builder as strings;
+use resolver;
+use std.file;
+
+fn lock_command(heap: &HeapAllocator, arguments: Arguments) -> Exit {
+    return match write_package_lock(heap, arguments) {
+        Result.Ok => Exit.Success,
+        Result.Err(problem) => error(heap, problem, arguments.format),
+    };
+}
+
+fn lock_usage() -> Text<'static> {
+    return "usage: zeo lock MANIFEST [--package-cache DIR]\n\nResolve installed source dependencies and write package.lock. Resolution is offline; published sources must already be in the package cache.";
+}
+
+fn lock_arg(_: ArgumentError) -> Text<'static> {
+    return lock_usage();
+}
+fn lock_alloc(_: AllocError) -> Text<'static> {
+    return "could not allocate lockfile storage";
+}
+fn lock_path(_: NativeError) -> Text<'static> {
+    return "could not stage package.lock";
+}
+fn lock_file(_: file.FileError) -> Text<'static> {
+    return "could not write package.lock";
+}
+fn lock_text(_: TextError) -> Text<'static> {
+    return "could not encode package.lock";
+}
+fn lock_resolver(problem: resolver.Error) -> Text<'static> {
+    return problem.message();
+}
+
+fn write_package_lock(heap: &HeapAllocator, arguments: Arguments) -> Result<void, Text<'static>> {
+    const count = arguments.count;
+    if count != 3 && count != 5 {
+        return Result.Err(lock_usage());
+    }
+    var manifest_data = try native_buffer(heap).map_err(lock_path);
+    defer core.mem.release(move manifest_data);
+    const manifest = try arguments.read(2, &mut manifest_data).map_err(lock_arg);
+    var cache_data = try native_buffer(heap).map_err(lock_path);
+    defer core.mem.release(move cache_data);
+    const cache = if count == 5 {
+        const flag = try arguments.read(3, &mut cache_data).map_err(lock_arg);
+        if !equals(flag, "--package-cache") {
+            return Result.Err(lock_usage());
+        }
+        try arguments.read(4, &mut cache_data).map_err(lock_arg)
+    } else {
+        ""
+    };
+    var output = try strings.heap(heap, 0).map_err(lock_alloc);
+    defer strings.release(move output);
+    try resolver.render_package_lock(heap, manifest, cache, &mut output).map_err(lock_resolver);
+
+    const parent = native_path_parent(manifest);
+    var destination_data = try strings.heap(heap, 0).map_err(lock_alloc);
+    defer strings.release(move destination_data);
+    const destination = try native_join:: <comptime 2>(&mut destination_data, [parent, "package.lock"]).map_err(lock_path);
+    var stage_data = try strings.heap(heap, 0).map_err(lock_alloc);
+    defer strings.release(move stage_data);
+    const stage = try native_stage(&mut stage_data, parent, heap).map_err(lock_path);
+    defer lock_remove_directory(stage);
+    var candidate_data = try strings.heap(heap, 0).map_err(lock_alloc);
+    defer strings.release(move candidate_data);
+    const candidate = try native_join:: <comptime 2>(&mut candidate_data, [stage, "/package.lock"]).map_err(lock_path);
+    errdefer lock_remove_file(candidate);
+    const data = try strings.view(&output).map_err(lock_text);
+    var handle = try file.open(candidate, file.Mode.Write).map_err(lock_file);
+    const written = file.write_all(&mut handle, core.text.bytes(data));
+    const closed = file.close(move handle);
+    match written {
+        Result.Ok => try closed.map_err(lock_file),
+        Result.Err(_) => {
+            _ = closed;
+            return Result.Err("could not write package.lock");
+        },
+    }
+    return file.rename(candidate, destination).map_err(lock_file);
+}
+
+fn native_path_parent(path: Text) -> Text {
+    const bytes = core.text.bytes(path);
+    var end: usize = 0;
+    for index in 0..core.mem.len(bytes) {
+        if bytes[index] == b'/' ||(core.comptime.is_windows() && bytes[index] == b'\\') {
+            end = index + 1;
+        }
+    }
+    return if end == 0 {
+        "./"
+    } else {
+        native_part(path, 0, end)
+    };
+}
+
+fn lock_remove_file(path: Text) -> void {
+    _ = file.remove_file(path);
+}
+fn lock_remove_directory(path: Text) -> void {
+    _ = file.remove_directory(path);
+}

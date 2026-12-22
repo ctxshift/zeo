@@ -1,3 +1,4 @@
+use build_identity;
 use checker;
 use core;
 use core.buffer as buffers;
@@ -9,8 +10,7 @@ use resolver;
 use std.console;
 use std.process;
 
-const VERSION: Text = "0.3.5";
-const CAPABILITIES: Text = "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"documentSymbolProvider\":true,\"definitionProvider\":true,\"documentFormattingProvider\":true,\"semanticTokensProvider\":{\"full\":true,\"legend\":{\"tokenTypes\":[\"keyword\",\"string\",\"number\",\"variable\"],\"tokenModifiers\":[]}}},\"serverInfo\":{\"name\":\"zeo-lsp\",\"version\":\"0.3.5\"}}";
+const CAPABILITIES: Text = "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"documentSymbolProvider\":true,\"definitionProvider\":true,\"documentFormattingProvider\":true,\"semanticTokensProvider\":{\"full\":true,\"legend\":{\"tokenTypes\":[\"keyword\",\"string\",\"number\",\"variable\"],\"tokenModifiers\":[]}}},\"serverInfo\":{\"name\":\"zeo-lsp\",\"version\":\"";
 
 derive(Eq) enum Method { Symbols, Definition, Format, Tokens }
 derive(Eq) enum Status { Ready, Stale, Cancelled }
@@ -79,13 +79,6 @@ pub fn run(heap: &HeapAllocator, count: usize, first: usize) -> i32 {
     }
 }
 
-pub fn build_info() -> i32 {
-    return match console.println("manifest parser: compiled Zeo") {
-        Result.Ok => 0,
-        Result.Err(_) => 1,
-    };
-}
-
 fn serve(heap: &HeapAllocator, count: usize, first: usize) -> Result<i32, Failure> {
     var state = try server(heap);
     defer release_server(move state);
@@ -97,12 +90,10 @@ fn serve(heap: &HeapAllocator, count: usize, first: usize) -> Result<i32, Failur
     while arg < count {
         const flag = try argument(arg, &mut arg_data);
         if equal(flag, "--version") && count == first + 1 {
-            _ = console.print("zeo-lsp ");
-            _ = console.println(VERSION);
-            return Result.Ok(0);
+            return Result.Ok(build_identity.print_version("zeo-lsp"));
         }
         if equal(flag, "--build-info") && count == first + 1 {
-            return Result.Ok(build_info());
+            return Result.Ok(build_identity.print_info(heap, "zeo-lsp"));
         }
         const value = try argument(arg + 1, &mut value_data);
         if equal(flag, "--mode") {
@@ -287,7 +278,12 @@ fn handle(heap: &HeapAllocator, state: &mut Server, value: &json.Value, root: us
     if rpc.request && equal(method, "initialize") {
         try initialize_options(heap, state, value, params);
         (*state).phase = Phase.Running;
-        return reply(heap, rpc.id, "result", CAPABILITIES);
+        var capabilities = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move capabilities);
+        try strings.append(&mut capabilities, CAPABILITIES).map_err(storage);
+        try strings.append(&mut capabilities, build_identity.VERSION).map_err(storage);
+        try strings.append(&mut capabilities, "\"}}").map_err(storage);
+        return reply(heap, rpc.id, "result", try strings.view(&capabilities).map_err(invalid));
     }
     if !rpc.request && equal(method, "$/cancelRequest") {
         return cancel(heap, state, value, params);
