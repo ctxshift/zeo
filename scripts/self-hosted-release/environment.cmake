@@ -3,6 +3,8 @@ include("${CMAKE_CURRENT_LIST_DIR}/toolchain.cmake")
 function(prepare_environment root)
   isolate_toolchain("${root}")
   if(CMAKE_HOST_WIN32)
+    # Apply after pruning, including on nested source installation.
+    set(ENV{VSCMD_SKIP_SENDTELEMETRY} 1)
     return()
   endif()
 

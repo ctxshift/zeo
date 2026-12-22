@@ -23,6 +23,7 @@ if (!$administrator.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 }
 . "$PSScriptRoot/windows-hosted-probe.ps1"
 . "$PSScriptRoot/windows-hosted-teardown.ps1"
+. "$PSScriptRoot/windows-hosted-msvc.ps1"
 
 $Root = (Resolve-Path -LiteralPath $Root).Path
 $archive = "$Root/input/source.tar"
@@ -49,7 +50,7 @@ function Find-Tool([string]$name) {
 }
 
 $cmake = Find-Tool cmake.exe
-$cc = Find-Tool cl.exe
+$cc = Copy-HostedMsvc (Find-Tool cl.exe) "$Root/msvc"
 $system = Join-Path $env:SystemRoot System32
 $vsNinja = if ($env:VSINSTALLDIR) {
     Join-Path $env:VSINSTALLDIR 'Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe'

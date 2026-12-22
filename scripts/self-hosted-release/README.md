@@ -110,6 +110,9 @@ starting. For a Windows development smoke on a connected host, use
 The replay uses a reduced native tool environment and audits child processes
 from the install through rollback. It must reject a direct interpreter-named
 control and an indirectly launched, arbitrarily named bundled control.
+The run and package-test images have separate allowed roots and a fixed
+32-digit hexadecimal stage suffix. The replay checks both roots and
+rejects nearby paths before building the candidate.
 It checks the compiler and package lock, exercises resolution, analysis,
 graph, native builds and execution, tests, formatting, linting, and the
 installed language server over stdio. Law export runs before Lean is
@@ -136,7 +139,10 @@ source digest and the pinned Lean archive before starting the replay.
 The worker uses the direct Ninja executable from Visual Studio or the
 Chocolatey Ninja package. Qualification stops during setup if neither
 is installed. The worker rejects Python, Lua, Rust, and existing Zeo
-tools found on the pruned native tool PATH before building.
+tools found on the pruned native tool PATH before building. The hosted
+replay stages the runner's MSVC binaries without the telemetry uploader.
+The developer shell opts out of sending telemetry, and the replay sets
+the same opt-out after environment pruning.
 
 The controller keeps the Actions agent connected. It starts the replay as
 a temporary standard user in a Windows job object and installs four

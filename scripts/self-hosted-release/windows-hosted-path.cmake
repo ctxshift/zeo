@@ -5,11 +5,11 @@ function(check_windows_hosted_path path)
     endif()
     file(GLOB entries LIST_DIRECTORIES FALSE
       "${directory}/py*" "${directory}/lua*" "${directory}/rust*"
-      "${directory}/cargo*" "${directory}/zeo*")
+      "${directory}/cargo*" "${directory}/zeo*" "${directory}/vctip*")
     foreach(entry IN LISTS entries)
       get_filename_component(name "${entry}" NAME)
       string(TOLOWER "${name}" name)
-      if(name MATCHES "^(pyw?|python[0-9.]*[tw]*(_d)?|pypyw?[0-9.]*|lua(c|jit)?[0-9.]*|cargo(-[a-z0-9-]+)?|rust[a-z0-9-]*|zeo(-[a-z0-9-]+)?)([.](exe|com|cmd|bat|ps1))?$")
+      if(name MATCHES "^(pyw?|pythonw?[0-9.]*[tw]*(_d)?|pypyw?[0-9.]*w?|lua(c|jit)?(-?[0-9][0-9.]*)?|cargo(-[a-z0-9-]+)?|rust[a-z0-9-]*|zeo(-[a-z0-9-]+)?|vctip)([.](exe|com|cmd|bat|ps1))?$")
         message(FATAL_ERROR "Unexpected tool on hosted Windows PATH: ${entry}")
       endif()
     endforeach()

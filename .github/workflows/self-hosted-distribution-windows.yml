@@ -43,6 +43,9 @@ jobs:
         run: |
           ./scripts/self-hosted-release/test-windows-hosted.ps1 -LogPath "$env:RUNNER_TEMP/zw/record-controls.jsonl"
           ./scripts/self-hosted-release/test-windows-hosted-teardown.ps1
+          ./scripts/self-hosted-release/test-windows-hosted-msvc.ps1 -Work "$env:RUNNER_TEMP/zw/msvc-controls"
+          cmake "-DZEO_TEST_WORK=$env:RUNNER_TEMP/zw/environment-controls" -P scripts/self-hosted-release/test-windows-environment.cmake
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake "-DZEO_TEST_WORK=$env:RUNNER_TEMP/zw/path-controls" -P scripts/self-hosted-release/test-windows-hosted-path.cmake
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -52,6 +55,7 @@ jobs:
           ZEO_HOST: ${{ matrix.host }}
           SOURCE_ARCHIVE_SHA256: ${{ matrix.archive_sha256 }}
         run: |
+          $env:VSCMD_SKIP_SENDTELEMETRY = '1'
           . ./scripts/setup-msvc.ps1
           $testSource = (Resolve-Path ./scripts/self-hosted-release/test-windows-hosted-cleanup.c).Path
           $testBuild = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/zw/cleanup-controls"

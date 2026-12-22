@@ -144,6 +144,7 @@ endif()
 audit(direct forbidden "${ZEO_WORK}/control/python${exe}" -E true)
 audit(indirect forbidden "${cmake}" -E env "${cmake}" -E env
   "${ZEO_WORK}/control/bundled-fallback${exe}" -E true)
+check_native_image_paths()
 audit(replay allowed ${replay})
 if(ZEO_WINDOWS_HOSTED_AUDIT)
   set(result audited)
