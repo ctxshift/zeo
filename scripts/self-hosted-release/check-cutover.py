@@ -6,22 +6,25 @@ import io
 import ipaddress
 import math
 import re
+import subprocess
 import sys
 import tarfile
 import zipfile
+from functools import lru_cache
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from cutover_evidence import (
-    HOSTS, LSP_REQUESTS, PARITY_CHECKS, RUST_ARCHIVES, RUST_TAG, SOURCE, STAGES, WINDOWS_HOSTED,
-    authenticate, hex_value, lsp_reply, parse_json, pinned_rust_name, read_fields, read_json, require,
-    require_candidate, source_lsp_version, stream_sha, sha, write_json,
+    HOSTS, LSP_EXIT, LSP_INITIALIZE, LSP_INITIALIZED, PARITY_CHECKS, RUST_ARCHIVES, RUST_TAG,
+    SOURCE, STAGES, WINDOWS_HOSTED, authenticate, hex_value, lsp_reply, lsp_shutdown, parse_json,
+    pinned_rust_name, read_fields, read_json, read_lsp_frame, require, require_candidate,
+    source_lsp_version, stream_sha, sha, write_json,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "benchmarks"))
 from compiler_differential import MATRIX, corpus, file_inventory_sha256, report_bytes
-sys.path.insert(0, str(ROOT / "scripts"))
-from release_archive import read_lsp_message
+from cutover_image import check_native_image
+from cutover_offline import check_audit_paths, check_graph_and_lsp, native_path
 
 OFFLINE_COMMANDS = """
     install check resolve analyze graph build executable run test lint fmt fmt-check lsp lsp-build
@@ -38,13 +41,29 @@ OBSERVATIONS = sorted({step.name for step in corpus()} | {
 FIXTURES = {"invalid", "probe", "runtime", "valid", "verification"}
 C_OBSERVATIONS = {step.name for step in corpus() if step.artifact == "c"}
 PROOF_OBSERVATIONS = {step.name for step in corpus() if step.artifact == "proof"}
+HISTORICAL_SEED = "b5e698e39a356f5495461ce2b74c758d22140e81"
+FIXTURE_SOURCES = {
+    "valid": "tests/fixtures/test_layout",
+    "verification": "examples/verified-parity",
+    "probe": "tests/fixtures/compiler-prerequisites",
+}
+GENERATED_FIXTURES = {
+    "invalid": {
+        "package.toml": {"bytes": 140, "sha256": "d3c5cfdd4274f046c665084380b9862fbbc33aed31b51a6663a67cdf52171f31"},
+        "src/app/main.zeo": {"bytes": 45, "sha256": "b263a8e9002eeba45baf0a21a524dd720ecaa5d4e1e39bb4e47ed0120d035ee7"},
+    },
+    "runtime": {
+        "trap.zeo": {"bytes": 92, "sha256": "4fb7071f8256a301e8821cfa37a585c4b3a91e498943ddc1ee3441407ebf74af"},
+    },
+}
 GENERATED_C = re.compile(r"zeo_(?:entry\.c|program\.h|unit_[0-9]+\.c)")
 PROOF_CONTROLS = {
     "manifest-producer", "report-producer", "manifest-digest",
     "proof-metadata", "proof-json-bytes", "lean-bytes",
 }
 ENDPOINTS = ("external-ipv4", "loopback-InterNetwork", "loopback-InterNetworkV6")
-EVIDENCE_ERRORS = (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, tarfile.TarError, zipfile.BadZipFile)
+EVIDENCE_ERRORS = (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, tarfile.TarError, zipfile.BadZipFile,
+                   subprocess.SubprocessError)
 
 
 def check_windows_host(directory, approved, worker):
@@ -118,6 +137,8 @@ def check_archive(directory, archive_sha, receipt, lean_sha):
             require(stream_sha(stream) == receipt["stage0_archive_sha256"] == frozen
                     == metadata["payload"]["snapshot.tar"],
                     "frozen Stage 0 archive does not match host pin")
+        with archive_member(archive, "compiler/src/lsp/server.zeo") as stream:
+            lsp_version = source_lsp_version(stream.read())
         if host.startswith("windows-"):
             with archive_member(archive, "release/test-windows-audit.cmake") as stream:
                 controls = stream.read()
@@ -126,8 +147,8 @@ def check_archive(directory, archive_sha, receipt, lean_sha):
             profiles = re.findall(rb"foreach\(policy ([a-z ]+)\)", controls)
             require(profiles in ([b"ordinary allow forbid"], [b"ordinary allow console forbid"]),
                     "unknown Windows mixed-process audit profile")
-            return tuple(profiles[0].decode("ascii").split())
-    return ()
+            return tuple(profiles[0].decode("ascii").split()), lsp_version
+    return (), lsp_version
 
 
 def audit_status(offline, name, expected):
@@ -137,36 +158,29 @@ def audit_status(offline, name, expected):
     return int(status)
 
 
-def check_audit_controls(offline, system, windows_policies):
-    for name in ("replay", "run-image", "test-image"):
-        if system == "Linux":
-            trace = (offline / f"{name}.exec.txt").read_text(encoding="utf-8")
-            require(trace.strip() and not any(line.startswith("forbidden ") for line in trace.splitlines()),
-                    f"{name}: allowed Linux process evidence missing or denied")
-        elif system == "Windows":
-            trace = (offline / f"{name}.stderr").read_text(encoding="utf-8", errors="replace")
-            require("audit exec " in trace and "audit forbidden " not in trace,
-                    f"{name}: allowed Windows process evidence missing or denied")
+def check_audit_controls(offline, system, windows_policies, root, network):
     for name in AUDIT_DENIALS:
-        if system == "Linux":
-            audit_status(offline, name, 0)
-            reads = (offline / f"{name}.exec.txt").read_text(encoding="utf-8")
-            require(any(line.startswith("forbidden ") for line in reads.splitlines()),
-                    f"{name}: Linux process denial missing")
-        else:
-            code = audit_status(offline, name, 126 if system == "Windows" else None)
-            stderr = (offline / f"{name}.stderr").read_text(encoding="utf-8", errors="replace")
-            denied = re.search(r"^audit forbidden ", stderr, re.MULTILINE) if system == "Windows" else (
-                re.search(r"operation not permitted|permission denied", stderr, re.IGNORECASE)
-            )
-            require(code != 0 and denied, f"{name}: interpreter or image process denial missing")
+        expected = {"Linux": 0, "Windows": 126, "Darwin": None}[system]
+        code = audit_status(offline, name, expected)
+        require(system != "Darwin" or code != 0, f"{name}: seatbelt process denial missing")
     for number in range(1, 4):
         for kind in windows_policies:
             name = f"mixed-{kind}-{number}"
+            work = root / "mixed-process-controls" / f"{kind}-{number}"
+            args = (offline / f"{name}.command.txt").read_text(encoding="utf-8").splitlines()
+            mode = "smoke" if network == "pending-hosted-windows-controls" else "offline"
+            workload = kind if kind in {"ordinary", "console"} else "mixed"
+            require(len(args) == 6 and native_path("windows-x64", args[0]) == root / "control/windows-audit.exe"
+                    and args[1] == mode and list(map(PureWindowsPath, args[2:5])) ==
+                    [work, work / "allow.txt", work / "probe.exe"] and args[5] == workload,
+                    f"{name}: wrong Windows mixed-process audit command")
             denied = kind == "forbid"
             audit_status(offline, name, 126 if denied else 37)
             stderr = (offline / f"{name}.stderr").read_text(encoding="utf-8", errors="replace")
-            require(bool(re.search(r"^audit forbidden exec .*marker\.exe$", stderr, re.MULTILINE)) == denied,
+            marker = re.findall(r"^audit forbidden exec (.+)$", stderr, re.MULTILINE)
+            want = ("mixed-process-controls", f"{kind}-{number}", "marker.exe")
+            require((len(marker) == 1 and native_path("windows-x64", marker[0]).parts[-3:] == want)
+                    if denied else not marker,
                     f"{name}: expected mixed process marker classification")
             if not denied:
                 expected = "reaped" if "console" in windows_policies else "detached"
@@ -195,6 +209,10 @@ def check_native_tools(offline, approved, host):
     if windows:
         require({"cl.exe", "link.exe", "lib.exe", "cmake.exe", "ninja.exe", "rc.exe", "mt.exe"} <= names,
                 "Windows compiler, SDK or build tools missing")
+        arch = host.rsplit("-", 1)[1]
+        require(all(any(tool.name.lower() == name and tool.parent.name.lower() == arch
+                        for tool in tools) for name in ("rc.exe", "mt.exe")),
+                "Windows SDK tool paths do not match host architecture")
     elif host == "macos-arm64":
         require({"clang", "ld", "ar", "xcrun", "cmake", "ninja"} <= names, "macOS native tools missing")
     else:
@@ -203,6 +221,26 @@ def check_native_tools(offline, approved, host):
                 and any(re.fullmatch(rf"(?:{architecture}-linux-gnu-)?(?:gcc|clang)(?:-[0-9]+)?", n) for n in names)
                 and any(re.fullmatch(rf"(?:{architecture}-linux-gnu-)?(?:ld(?:\.bfd|\.lld)?|lld)", n) for n in names)
                 and names & {"ar", f"{architecture}-linux-gnu-ar"}, "Linux native tools missing")
+    return tools
+
+
+def check_native_environment(tools, host, native):
+    if host.startswith("windows-"):
+        sdk_version = native["WindowsSDKVersion"].rstrip("\\/")
+        arch = host.rsplit("-", 1)[1]
+        require(re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", sdk_version)
+                and re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}", native["VCToolsVersion"])
+                and all(any(tuple(part.lower() for part in tool.parts[-3:]) == (sdk_version, arch, name)
+                            for tool in tools) for name in ("rc.exe", "mt.exe")),
+                "fixed-point Windows SDK paths differ from tool inventory")
+    elif host == "macos-arm64":
+        sdk = PurePosixPath(native["SDKROOT"])
+        require(sdk.is_absolute() and sdk.parent.name == "SDKs" and sdk.suffix == ".sdk"
+                and sdk.parent.parent / "usr/bin/clang" in tools, "fixed-point macOS SDK differs from tool inventory")
+    if "CC" in native:
+        compiler = native_path(host, native["CC"])
+        require(compiler in tools if compiler.is_absolute() else any(tool.name == compiler.name for tool in tools),
+                "fixed-point CC differs from recorded native tools")
 
 
 def check_offline(directory, approved, host, revision, archive_sha):
@@ -232,14 +270,19 @@ def check_offline(directory, approved, host, revision, archive_sha):
             audit_status(offline, name, 0)
         for name in POSIX_FAILURES:
             audit_status(offline, name, 1)
-    windows_policies = check_archive(directory, archive_sha, receipt, result["lean_sha256"])
-    check_audit_controls(offline, system, windows_policies)
+    windows_policies, version = check_archive(directory, archive_sha, receipt, result["lean_sha256"])
+    tools = check_native_tools(offline, approved, host)
+    lean_directory = read_json(ROOT / "scripts/self-hosted-release/lean.json")[host]["directory"]
+    # Check process exit controls before replay path reconciliation, so a failing exit is reported directly.
+    cwd = (offline / "replay.command.txt").read_text(encoding="utf-8").partition("\n")[0].removeprefix("cwd=")
+    check_audit_controls(offline, system, windows_policies, native_path(host, cwd), result["network"])
+    root = check_audit_paths(offline, host, result, lean_directory, tools)
+    check_graph_and_lsp(offline, host, root, version)
     for name, expected in (("lean-version", b"version 4.24.0"), ("executable", b"offline package"),
-                           ("lsp", b'"name":"overlay"'), ("test", b"arrival fills the last slot")):
+                           ("test", b"arrival fills the last slot")):
         require(expected in (offline / f"{name}.stdout").read_bytes(), f"{name}: offline witness missing")
     for name, state in (("export", "exported"), ("suggest", "suggested"), ("proof", "verified")):
         require(read_json(offline / name / "report.json")["state"] == state, f"{name}: proof witness missing")
-    check_native_tools(offline, approved, host)
     authenticate(offline / "stage2-c.sha256", receipt["fixed_point_sha256"])
     authenticate(offline / "stage3-c.sha256", receipt["fixed_point_sha256"])
     rollback = (offline / "rollback.sha256").read_text(encoding="utf-8").splitlines()
@@ -275,6 +318,7 @@ def check_fixed(directory, approved, host, revision, archive_sha):
             and all(isinstance(value, str) and value.strip() for value in native.values())
             and re.fullmatch(r"\d+\.\d+\.\d+(?:[a-z0-9]+)?", environment.get("python", "")),
             "fixed-point native toolchain declaration missing or malformed")
+    check_native_environment(check_native_tools(directory / "offline", approved, host), host, native)
     stages = fixed["stages"]
     require(set(stages) == {"stage1", "stage2"}, "fixed-point stage missing")
     for name, stage in stages.items():
@@ -299,8 +343,8 @@ def check_fixed(directory, approved, host, revision, archive_sha):
             and fixed["corpus"] == {"mismatches": {}, "c_layout_differences": [], "artifact_kinds_match": True},
             "fixed-point comparison failed")
     require(hex_value(fixed["runtime_payload_sha256"]), "fixed point runtime identity missing")
-    require(set(fixed["fixtures"]) == FIXTURES and all(file_inventory(files) for files in fixed["fixtures"].values()),
-            "fixed point fixture inventories missing or malformed")
+    require(fixed["fixtures"] == expected_fixture_inventory(ROOT, revision),
+            "fixed point fixtures differ from the candidate revision's corpus inputs")
     source_archive = directory / "source.tar"
     authenticate(source_archive, archive_sha)
     package_files, runtime_files, manifest_digest = fixed_inputs(source_archive)
@@ -315,6 +359,41 @@ def check_fixed(directory, approved, host, revision, archive_sha):
     require(fixed["raw_corpus"] == {"mismatches": raw_mismatches, "c_layout_differences": []},
             "raw corpus had unexplained differences")
     check_fixed_controls(fixed, stages["stage2"]["files"])
+
+
+@lru_cache(maxsize=4)
+def expected_fixture_inventory(root, revision):
+    git = ["git", "--no-replace-objects"]
+    tree = subprocess.run([*git, "ls-tree", "-r", "-z", revision, "--", *FIXTURE_SOURCES.values()],
+                          cwd=root, check=True, capture_output=True).stdout
+    files = {name: {} for name in FIXTURE_SOURCES}
+    blobs = []
+    for entry in tree.split(b"\0"):
+        if not entry:
+            continue
+        fields, name = entry.split(b"\t", 1)
+        mode, kind, oid = fields.split()
+        path = PurePosixPath(name.decode("utf-8"))
+        if set(path.parts) & {"build", ".zeo-cache", ".zeo-packages", "__pycache__"}:
+            continue
+        require(kind == b"blob" and mode in {b"100644", b"100755"}, "nonregular corpus fixture input")
+        group, relative = next((group, path.relative_to(scope).as_posix())
+                               for group, scope in FIXTURE_SOURCES.items() if path.is_relative_to(scope))
+        blobs.append((group, relative, oid))
+    response = subprocess.run(
+        [*git, "cat-file", "--batch"], cwd=root, check=True, capture_output=True,
+        input=b"".join(oid + b"\n" for _, _, oid in blobs),
+    ).stdout
+    stream = io.BytesIO(response)
+    for group, relative, oid in blobs:
+        actual, kind, size = stream.readline().split()
+        require(actual == oid and kind == b"blob" and size.isdigit(), "invalid retained Git fixture blob")
+        count = int(size)
+        content = stream.read(count)
+        require(len(content) == count and stream.read(1) == b"\n", "truncated retained Git fixture blob")
+        files[group][relative] = {"bytes": count, "sha256": stream_sha(io.BytesIO(content))}
+    require(all(files.values()) and not stream.read(1), "missing corpus fixture source tree")
+    return dict(files, **GENERATED_FIXTURES)
 
 
 def fixed_inputs(path):
@@ -400,7 +479,7 @@ def check_rollback(directory, approved, host, revision, archive_sha):
     require("rollback_sha256" in approved, "published Rust rollback receipt missing")
     authenticate(evidence / "result.json", approved["rollback_sha256"])
     review = read_json(evidence / "result.json")
-    require(review["format"] == 2 and review["passed"] is True and review["host"] == host
+    require(review["format"] == 3 and review["passed"] is True and review["host"] == host
             and review["revision"] == revision and review["source_archive_sha256"] == archive_sha,
             "published rollback failed or used different candidate")
     require(review["rust_tag"] == RUST_TAG and review["rust_archive_sha256"] == RUST_ARCHIVES[host],
@@ -465,11 +544,7 @@ def check_rollback_commands(directory, stage, cli, suffix, version, host):
     image = f"example{suffix}"
     image_file = directory / image
     authenticate(image_file, stage["image_sha256"])
-    with image_file.open("rb") as stream:
-        header = stream.read(4)
-    require((host.startswith("linux-") and header == b"\x7fELF")
-            or (host == "macos-arm64" and header == b"\xcf\xfa\xed\xfe")
-            or (suffix and header.startswith(b"MZ")), f"{step}: retained native image is invalid")
+    check_native_image(image_file, host)
 
     commands = {}
     require(set(stage["commands_sha256"]) == {"version", "check", "build", "lsp", "image"},
@@ -509,21 +584,21 @@ def check_transcript(directory, digest, version):
     transcript = directory / "lsp.transcript.json"
     authenticate(transcript, digest)
     events = parse_json(transcript.read_bytes())
-    require(len(events) == 6, "interactive LSP transcript incomplete")
-    expected = []
+    require(len(events) == 7, "interactive LSP transcript incomplete")
+    shutdown_id = events[3]["sent"]["id"]
     output = io.BytesIO((directory / "lsp.stdout").read_bytes())
-    for request in LSP_REQUESTS:
-        expected.append({"sent": request})
-        if "id" in request:
-            reply = events[len(expected)]["received"]
-            lsp_reply(reply, request["id"], version)
-            try:
-                actual = read_lsp_message(output)
-            except SystemExit as error:
-                raise ValueError("invalid retained LSP response frame") from error
-            require(actual == reply, "retained JSON-RPC transcript differs from LSP output")
-            expected.append({"received": reply})
-    require(events == expected and not output.read(1), "unexpected retained JSON-RPC event or output")
+    initialize = read_lsp_frame(output)
+    shutdown = read_lsp_frame(output)
+    require(initialize is not None and shutdown is not None, "missing retained LSP response")
+    lsp_reply(initialize, LSP_INITIALIZE["id"], version)
+    lsp_reply(shutdown, shutdown_id, version)
+    expected = [
+        {"sent": LSP_INITIALIZE}, {"received": initialize}, {"sent": LSP_INITIALIZED},
+        {"sent": lsp_shutdown(shutdown_id)}, {"received": shutdown}, {"sent": LSP_EXIT},
+        {"exit": 0, "stdin_open": True},
+    ]
+    require(events == expected and type(events[-1]["exit"]) is int and events[-1]["stdin_open"] is True
+            and not output.read(1), "unexpected retained JSON-RPC event or output")
 
 
 PARITY_CASES = {
@@ -549,6 +624,28 @@ def parity_candidate_hosts(root, approved, revision):
             "candidate_sha256": receipt["stage2_sha256"], "rust_sha256": rust,
         }
     return identities
+
+
+def historical_seed_limit(observed, reference_revision):
+    if (reference_revision != HISTORICAL_SEED or observed["exit"] != 1
+            or observed["stdout"] != "" or observed.get("image_sha256") is not None):
+        return False
+    try:
+        envelope = parse_json(observed["stderr"])
+    except ValueError:
+        return False
+    if not isinstance(envelope, dict) or set(envelope) != {"diagnostics"}:
+        return False
+    diagnostics = envelope["diagnostics"]
+    if not isinstance(diagnostics, list) or len(diagnostics) != 1 or not isinstance(diagnostics[0], dict):
+        return False
+    diagnostic = diagnostics[0]
+    primary = diagnostic.get("primary")
+    return (diagnostic.get("severity") == "error" and diagnostic.get("code") == "E0001"
+            and diagnostic.get("message") == "generic specialization limit exceeded (256)"
+            and isinstance(primary, dict) and str(primary.get("path", "")).endswith(".zeo")
+            and type(primary.get("byte_start")) is int and type(primary.get("byte_end")) is int
+            and 0 <= primary["byte_start"] < primary["byte_end"])
 
 
 def check_parity(root, digest, revision, index_digest, approved):
@@ -586,17 +683,25 @@ def check_parity(root, digest, revision, index_digest, approved):
                     argv = observed["argv"]
                     require(observed["compiler_sha256"] == identities[host][f"{lane}_sha256"]
                             and observed["input_sha256"] == pair["input_sha256"]
-                            and type(observed["exit"]) is int and observed["exit"] == expected
+                            and type(observed["exit"]) is int
                             and isinstance(argv, list) and argv and all(isinstance(arg, str) and arg for arg in argv)
                             and isinstance(observed["stdout"], str) and isinstance(observed["stderr"], str),
                             f"{check}/{host}/{name}: {lane} command outcome or identity differs")
+                    if check == "self-build-performance" and lane == "rust":
+                        require(not historical_seed_limit(observed, approved[host].get("parity_rust_revision")),
+                                f"{host}/{name}: historical Rust seed hit its known specialization limit. "
+                                "No successful comparable self-build")
+                    successful = check != "negative" and (check != "runtime" or name in PARITY_CASES[check])
+                    require(observed["exit"] == expected and (not successful or expected == 0),
+                            f"{check}/{host}/{name}: {lane} did not satisfy the required exit")
                     if check == "negative":
                         require(observed["stdout"].strip() or observed["stderr"].strip(),
                                 f"{host}/{name}: missing {lane} diagnostic output")
                     if check == "self-build-performance":
                         seconds = observed["elapsed_seconds"]
-                        require(type(seconds) in (float, int) and math.isfinite(seconds) and seconds > 0,
-                                f"{host}/{name}: missing measured {lane} self-build time")
+                        require(type(seconds) in (float, int) and math.isfinite(seconds) and seconds > 0
+                                and hex_value(observed["image_sha256"]),
+                                f"{host}/{name}: missing measured {lane} self-build or executable digest")
 
 
 def check(root, revision, index_digest, parity_digest):

@@ -3,16 +3,20 @@ import importlib.util
 import io
 import json
 import os
+import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from unittest.mock import patch
 
-from cutover_evidence import HOSTS, LSP_REQUESTS, RUST_TAG, SOURCE, STAGES, pinned_rust_name, sha
+from cutover_evidence import (HOSTS, LSP_EXIT, LSP_INITIALIZE, LSP_INITIALIZED, RUST_TAG, SOURCE, STAGES,
+                              lsp_shutdown, pinned_rust_name, sha)
+from cutover_image import check_native_image
+from cutover_offline import expected_witnesses
 
 
 def load_script(name):
@@ -35,6 +39,33 @@ SNAPSHOT = b"frozen snapshot"
 FROZEN = hashlib.sha256(SNAPSHOT).hexdigest()
 EMITTED = {"zeo_entry.c", "zeo_program.h", "zeo_unit_0.c"}
 VERSION = "0.3.5"
+SHUTDOWN_ID = 3819473
+FIXTURE_INPUTS = {name: {"sample.zeo": {"bytes": 42, "sha256": IDENTITY}} for name in gate.FIXTURES}
+
+
+def executable_fixture(host):
+    data = bytearray(1024)
+    if host.startswith("linux-"):
+        data[:7] = b"\x7fELF\x02\x01\x01"
+        machine = 183 if host == "linux-arm64" else 62
+        struct.pack_into("<HHIQQQIHHHHHH", data, 16, 3, machine, 1, 256, 64, 0, 0, 64, 56, 1, 0, 0, 0)
+        struct.pack_into("<IIQQQQQQ", data, 64, 1, 5, 0, 0, 0, 512, 512, 4096)
+    elif host.startswith("windows-"):
+        data[:2] = b"MZ"
+        struct.pack_into("<I", data, 60, 64)
+        data[64:68] = b"PE\0\0"
+        machine = 0xaa64 if host == "windows-arm64" else 0x8664
+        struct.pack_into("<HHIIIHH", data, 68, machine, 1, 0, 0, 0, 112, 2)
+        struct.pack_into("<H", data, 88, 0x20b)
+        struct.pack_into("<I", data, 104, 4096)
+        struct.pack_into("<II", data, 144, 8192, 512)
+        struct.pack_into("<IIII", data, 208, 512, 4096, 512, 512)
+        struct.pack_into("<I", data, 236, 0x20000000)
+    else:
+        struct.pack_into("<8I", data, 0, 0xfeedfacf, 0x100000c, 0, 2, 2, 96, 0, 0)
+        struct.pack_into("<II16s4Q4I", data, 32, 0x19, 72, b"__TEXT", 0, 1024, 0, 1024, 7, 5, 0, 0)
+        struct.pack_into("<IIQQ", data, 104, 0x80000028, 24, 256, 0)
+    return bytes(data)
 
 
 def write(path, raw):
@@ -64,16 +95,17 @@ def lsp_fixture():
         {"jsonrpc": "2.0", "id": 1, "result": {
             "serverInfo": {"name": "zeo-lsp", "version": VERSION}, "capabilities": {},
         }},
-        {"jsonrpc": "2.0", "id": 2, "result": None},
+        {"jsonrpc": "2.0", "id": SHUTDOWN_ID, "result": None},
     ))
     output = io.BytesIO()
     transcript = []
-    for request in LSP_REQUESTS:
+    for request in (LSP_INITIALIZE, LSP_INITIALIZED, lsp_shutdown(SHUTDOWN_ID), LSP_EXIT):
         transcript.append({"sent": request})
         if "id" in request:
             reply = next(replies)
             rehearsal.send_lsp_message(output, reply)
             transcript.append({"received": reply})
+    transcript.append({"exit": 0, "stdin_open": True})
     return transcript, output.getvalue()
 
 
@@ -87,6 +119,9 @@ class CutoverTest(unittest.TestCase):
             change = patch.object(gate, key, value)
             change.start()
             self.addCleanup(change.stop)
+        fixture_inputs = patch.object(gate, "expected_fixture_inventory", return_value=FIXTURE_INPUTS)
+        fixture_inputs.start()
+        self.addCleanup(fixture_inputs.stop)
         self.lean_file = self.root / "scripts/self-hosted-release/lean.json"
         self.snapshot_file = self.root / "docs/bootstrap-snapshot-v1.json"
         document(self.lean_file, LEANS)
@@ -137,7 +172,7 @@ class CutoverTest(unittest.TestCase):
         }
         if host == "windows-arm64":
             self.hosted_fixture(directory, result, row)
-        self.offline_fixture(offline, host, system)
+        self.offline_fixture(offline, host, system, result)
         row["native_tools_sha256"] = sha(offline / "native-tools.sha256")
         for stage in ("stage2", "stage3"):
             write(offline / f"{stage}-c.sha256", inv)
@@ -164,8 +199,8 @@ class CutoverTest(unittest.TestCase):
             } else {"mismatches": {name: ["files"]}})) for label in gate.PROOF_CONTROLS}
             for name in gate.PROOF_OBSERVATIONS
         }
-        native = {"WindowsSDKVersion": "10.0", "VCToolsVersion": "14.52"} if system == "Windows" else (
-            {"SDKROOT": "/SDK"} if system == "Darwin" else {}
+        native = {"WindowsSDKVersion": "10.0.0.0", "VCToolsVersion": "14.52.1"} if system == "Windows" else (
+            {"SDKROOT": "/Developer/SDKs/Test.sdk"} if system == "Darwin" else {}
         )
         row["fixed_point_sha256"] = document(directory / "fixed-point.json", {
             "format": 1, "matrix": gate.MATRIX, "required_observations": len(gate.OBSERVATIONS), "passed": True,
@@ -179,44 +214,103 @@ class CutoverTest(unittest.TestCase):
             "corpus": {"mismatches": {}, "c_layout_differences": [], "artifact_kinds_match": True},
             "corruption_controls": corruption, "proof_controls": proof,
             "runtime_payload_sha256": gate.file_inventory_sha256(runtime),
-            "fixtures": {name: {"sample.zeo": {"bytes": 42, "sha256": IDENTITY}} for name in gate.FIXTURES},
+            "fixtures": FIXTURE_INPUTS,
             "packages": packages,
         })
         rollback = self.rollback_fixture(directory, host)
         row["rollback_sha256"] = document(directory / "rollback/result.json", {
-            "format": 2, "passed": True, "revision": REVISION, "host": host,
+            "format": 3, "passed": True, "revision": REVISION, "host": host,
             "source_archive_sha256": archive_digest, "installer_receipt_sha256": installer_digest,
             "rust_tag": RUST_TAG, "rust_archive_sha256": self.rust_pins[host], "stages": rollback,
         })
         return row
 
-    def offline_fixture(self, offline, host, system):
+    def offline_fixture(self, offline, host, system, result):
+        path_type = PureWindowsPath if system == "Windows" else PurePosixPath
+        suffix = ".exe" if system == "Windows" else ""
+        root = path_type("C:/scratch/replay" if suffix else "/scratch/replay")
+        tools_root = path_type("C:/native" if suffix else "/usr/bin")
+        cmake = tools_root / f"cmake{suffix}"
+        compiler = tools_root / ("cl.exe" if suffix else "gcc")
+        ninja = tools_root / f"ninja{suffix}"
+
+        def log(name, argv, cwd=root):
+            write(offline / f"{name}.command.txt", ("\n".join([f"cwd={cwd}", *map(str, argv)]) + "\n").encode())
+
+        def audit(name, argv):
+            if system == "Windows":
+                mode = "smoke" if result["network"] == "pending-hosted-windows-controls" else "offline"
+                prefix = [root / "control/windows-audit.exe", mode, root, root / "allow.txt"]
+            elif system == "Darwin":
+                prefix = ["/usr/bin/sandbox-exec", "-f", root / "evidence/offline.sb"]
+            else:
+                prefix = ["/usr/bin/unshare", "--net", "--", "/usr/bin/strace", "--seccomp-bpf",
+                          "-f", "-e", "trace=execve", "-o", root / f"evidence/{name}.trace", "--"]
+            log(name, [*prefix, *argv])
+
+        audit("replay", [cmake, f"-DZEO_ARCHIVE={root / 'source.tar'}", f"-DZEO_SHA256={result['archive_sha256']}",
+                         f"-DZEO_HOST={host}", f"-DZEO_REVISION={REVISION}", f"-DZEO_WORK={root}",
+                         f"-DZEO_LEAN_ARCHIVE={root / 'lean.tar'}", f"-DZEO_LEAN_DIRECTORY={host}", "-DZEO_JOBS=2",
+                         "-P", root / "support/release/matrix.cmake"])
+        log("install", [cmake, "-P", root / "support/release/install.cmake"], root / "workspace")
+        log("executable", [root / "workspace" / f"offline-probe{suffix}"], root / "workspace")
+        log("lean-version", [root / "proof-tool" / host / "bin" / f"lean{suffix}", "--version"], root / "workspace")
+        write(offline / "install.stdout", "".join(
+            f"-- {cmake};-S;source;-B;{stage};-DCMAKE_C_COMPILER:FILEPATH={compiler};-DCMAKE_MAKE_PROGRAM:FILEPATH={ninja}\n"
+            for stage in ("stage0", "stage1", "stage2")
+        ).encode())
+        for name, witness in expected_witnesses(root, suffix).items():
+            wrappers = [cmake, "-E", "env"] * 2 if name == "indirect" else []
+            audit(name, [*wrappers, witness, "-E", "true"])
+            denied = name in gate.AUDIT_DENIALS
+            if system == "Linux":
+                write(offline / f"{name}.exec.txt", ("\n".join(
+                    ([str(cmake)] * 2 if wrappers else []) + [("forbidden " if denied else "") + str(witness)]
+                ) + "\n").encode())
+            elif system == "Windows":
+                events = ([f"audit exec 1 {cmake}", f"audit exec 2 {cmake}"] if wrappers else [])
+                events.append(f"audit exec 3 {witness}")
+                if denied:
+                    events.append(f"audit forbidden exec {witness}")
+                write(offline / f"{name}.stderr", "\n".join(events).encode())
+            else:
+                stderr = "operation not permitted" if wrappers else (
+                    f"sandbox-exec: execvp() of '{witness}' failed: Operation not permitted" if denied else ""
+                )
+                write(offline / f"{name}.stderr", stderr.encode())
+        write(offline / "replay.exec.txt", f"{cmake}\n".encode())
+        write(offline / "replay.stderr", f"audit exec 1 {cmake}".encode() if suffix else b"")
+        write(offline / "offline.sb", b"(deny process-exec)\n(deny network*)\n")
+        self.offline_language_witnesses(offline, root, suffix, log)
         for name in gate.OFFLINE_COMMANDS:
             write(offline / f"{name}.exit", b"0\n")
         for name in gate.AUDIT_DENIALS:
             write(offline / f"{name}.exit", {"Windows": b"126", "Darwin": b"71", "Linux": b"0"}[system])
-            write(offline / f"{name}.exec.txt", b"forbidden /controlled/program\n")
-            write(offline / f"{name}.stderr", b"audit forbidden exec\nOperation not permitted\n")
+
         write(offline / "publish-existing.exit", b"1\n")
         for name, output in (("lean-version", b"Lean version 4.24.0"), ("executable", b"offline package"),
-                             ("lsp", b'{"name":"overlay"}'), ("test", b"arrival fills the last slot")):
+                             ("test", b"arrival fills the last slot")):
             write(offline / f"{name}.stdout", output)
         for name, status in (("export", "exported"), ("suggest", "suggested"), ("proof", "verified")):
             document(offline / name / "report.json", {"state": status})
-        for name in ("replay", "run-image", "test-image"):
-            write(offline / f"{name}.exec.txt", b"/controlled/program\n")
-            write(offline / f"{name}.stderr", b"audit exec program\n")
         if system == "Windows":
-            tools = [f"C:/native/{name}.exe" for name in ("cl", "link", "lib", "cmake", "ninja", "rc", "mt")]
+            arch = host.rsplit("-", 1)[1]
+            tools = [f"C:/native/{name}.exe" for name in ("cl", "link", "lib", "cmake", "ninja")]
+            tools.extend(f"C:/Windows Kits/10/bin/10.0.0.0/{arch}/{name}.exe" for name in ("rc", "mt"))
             modern = host == "windows-x64"
             policies = ("ordinary", "allow", "console", "forbid") if modern else ("ordinary", "allow", "forbid")
             for number in range(1, 4):
                 for label in policies:
                     name = f"mixed-{label}-{number}"
+                    work = root / "mixed-process-controls" / f"{label}-{number}"
+                    mode = "smoke" if result["network"] == "pending-hosted-windows-controls" else "offline"
+                    workload = label if label in {"ordinary", "console"} else "mixed"
+                    command = [root / "control/windows-audit.exe", mode, work, work / "allow.txt", work / "probe.exe", workload]
+                    write(offline / f"{name}.command.txt", "\n".join(map(str, command)).encode())
                     write(offline / f"{name}.exit", b"126" if label == "forbid" else b"37")
                     stderr = b"audit exec program\n"
                     if label == "forbid":
-                        stderr += b"audit forbidden exec program/marker.exe\n"
+                        stderr += f"audit forbidden exec {root / 'mixed-process-controls' / (label + '-' + str(number)) / 'marker.exe'}\n".encode()
                     elif label != "ordinary":
                         stderr += (b"audit exec program/marker.exe\naudit stopping idle MSVC PDB server 1\n"
                                    b"audit reaped idle MSVC PDB server 1\n" if modern else
@@ -227,7 +321,39 @@ class CutoverTest(unittest.TestCase):
                 for name in label:
                     write(offline / f"{name}.exit", code)
             tools = [f"/usr/bin/{name}" for name in ("cc", "gcc", "clang", "ar", "ld", "cmake", "ninja", "xcrun")]
+            if system == "Darwin":
+                tools.append("/Developer/usr/bin/clang")
         write(offline / "native-tools.sha256", "".join(f"{IDENTITY}  {tool}\n" for tool in tools).encode())
+
+    def offline_language_witnesses(self, offline, root, suffix, log):
+        work = root / "workspace"
+        log("graph", [root / "active/bin" / f"zeo-dev{suffix}", "graph", "locked-probe/package.toml",
+                      "--target", "probe", "--locked", "--package-cache", root / "active/share/zeo/packages"], work)
+        probe = f"compiler-prerequisites@editable:{IDENTITY}"
+        core = f"zeo-core@0.2.7:{IDENTITY}"
+        std = f"zeo-std@0.2.11:{IDENTITY}"
+        graph = [
+            f"package\t{probe}\tcompiler-prerequisites", f"package\t{core}\tzeo-core", f"package\t{std}\tzeo-std",
+            f"dependency\t{probe}\tcore\t{core}", f"dependency\t{probe}\tstd\t{std}",
+            f"dependency\t{std}\tcore\t{core}", f"module\t{probe}\tdriver", f"module\t{std}\tconsole",
+        ]
+        write(offline / "graph.stdout", "\n".join(graph).encode())
+        uri_path = (work / "format.zeo").as_posix()
+        text_document = {"uri": "file://" + ("/" if suffix else "") + uri_path}
+        log("lsp", [work / f"lsp-probe{suffix}", root / "active/bin" / f"zeo-lsp{suffix}",
+                    json.dumps({"method": "textDocument/didOpen", "params": {
+                        "textDocument": dict(text_document, text="fn overlay() -> i32 { return 0; }\n"),
+                    }}),
+                    json.dumps({"method": "textDocument/documentSymbol", "id": 2,
+                                "params": {"textDocument": text_document}})], work)
+        replies = [
+            lsp_fixture()[0][1]["received"],
+            {"jsonrpc": "2.0", "id": 2, "result": [{"name": "overlay", "kind": 12, "selectionRange": {
+                "start": {"line": 0, "character": 3}, "end": {"line": 0, "character": 10},
+            }}]},
+            {"jsonrpc": "2.0", "id": 3, "result": None},
+        ]
+        write(offline / "lsp.stdout", "\n".join(map(json.dumps, replies)).encode())
 
     def hosted_fixture(self, directory, worker, row):
         phases = (
@@ -296,12 +422,11 @@ class CutoverTest(unittest.TestCase):
                     "stderr": write(location / f"{label}.stderr", b""),
                     "stdout": write(location / f"{label}.stdout", stdout),
                 }
-            header = b"MZ" if windows else b"\xcf\xfa\xed\xfe" if host.startswith("macos-") else b"\x7fELF"
             stages.append({
                 "step": step, "cli_sha256": identity, "lsp_sha256": identity,
                 "lsp_version": VERSION, "inventory_sha256": document(location / "inventory.json", hashes),
                 "commands_sha256": commands, "source_sha256": write(location / "app.zeo", SOURCE),
-                "image_sha256": write(location / f"example{suffix}", header + b"fixture"),
+                "image_sha256": write(location / f"example{suffix}", executable_fixture(host)),
                 "transcript_sha256": document(location / "lsp.transcript.json", transcript),
             })
         return stages
@@ -323,7 +448,7 @@ class CutoverTest(unittest.TestCase):
                     for lane in ("candidate", "rust"):
                         command = parity / check / host / name / f"{lane}.json"
                         pair[f"{lane}_record_sha256"] = document(command, {
-                            "argv": ["compiler", name], "exit": exit_code, "elapsed_seconds": 1,
+                            "argv": ["compiler", name], "exit": exit_code, "elapsed_seconds": 1, "image_sha256": IDENTITY,
                             "compiler_sha256": identities[host][f"{lane}_sha256"],
                             "input_sha256": IDENTITY, "stdout": "witness", "stderr": "",
                         })
@@ -375,6 +500,45 @@ class CutoverTest(unittest.TestCase):
         self.assertFalse(self.report(document(review_file, review))["parity"]["passed"])
         review["unresolved_differences"] = ["diagnostic mismatch"]
         self.assertFalse(self.report(document(review_file, review))["parity"]["passed"])
+
+    def parity_command_failure(self, category, name, historical=False):
+        host = "linux-x64"
+        if historical:
+            self.hosts[host]["parity_rust_revision"] = gate.HISTORICAL_SEED
+        self.parity_fixture(self.index())
+        parity = self.root / "parity"
+        review_file = parity / "review.json"
+        review = gate.read_json(review_file)
+        path = parity / f"{category}.json"
+        data = gate.read_json(path)
+        pair = data["hosts"][host][name]
+        if not historical:
+            pair["expected_exit"] = 1
+        for lane in (("rust",) if historical else ("candidate", "rust")):
+            record = parity / category / host / name / f"{lane}.json"
+            stderr = "compilation failed"
+            if historical:
+                stderr = json.dumps({"diagnostics": [{"code": "E0001", "severity": "error",
+                                                     "message": "generic specialization limit exceeded (256)",
+                                                     "primary": {"path": "compiler/example.zeo",
+                                                                 "byte_start": 1, "byte_end": 5}}]})
+            pair[f"{lane}_record_sha256"] = document(record, dict(
+                gate.read_json(record), exit=1, stdout="", stderr=stderr, image_sha256=None,
+            ))
+        review["checks"][category]["sha256"] = document(path, data)
+        return self.report(document(review_file, review))["parity"]
+
+    def test_matching_build_failures_cannot_satisfy_parity(self):
+        for category, name in (("positive", "compile"), ("self-build-performance", "clean")):
+            with self.subTest(category=category):
+                result = self.parity_command_failure(category, name)
+                self.assertFalse(result["passed"])
+                self.assertIn("required exit", result["reason"])
+
+    def test_historical_seed_limit_records_a_hold(self):
+        result = self.parity_command_failure("self-build-performance", "warm", historical=True)
+        self.assertFalse(result["passed"])
+        self.assertIn("historical Rust seed hit its known specialization limit", result["reason"])
 
     def test_missing_host(self):
         del self.hosts["linux-x64"]
@@ -446,10 +610,49 @@ class CutoverTest(unittest.TestCase):
         )
         self.assert_hold(host, "offline")
 
+    def test_audit_witnesses_cannot_be_swapped(self):
+        for host, dest, source in (
+            ("linux-x64", "indirect.exec.txt", "direct.exec.txt"),
+            ("linux-x64", "run-image.exec.txt", "test-image.exec.txt"),
+            ("windows-arm64", "nested-image.stderr", "direct.stderr"),
+            ("windows-arm64", "replay.stderr", "run-image.stderr"),
+        ):
+            with self.subTest(host=host, dest=dest):
+                directory = self.root / host
+                offline = directory / "offline"
+                receipt = offline / dest
+                initial = receipt.read_bytes()
+                write(receipt, (offline / source).read_bytes())
+                with self.assertRaises(ValueError):
+                    row = self.hosts[host]
+                    gate.check_offline(directory, row, host, REVISION, row["archive_sha256"])
+                write(receipt, initial)
+
+    def test_missing_logged_commands_and_language_witnesses(self):
+        host = "linux-x64"
+        directory = self.root / host
+        for name, payload in (("replay.command.txt", b""), ("graph.stdout", b""),
+                              ("lsp.stdout", b'{"name":"overlay"}'),
+                              ("install.stdout", b"-- /other/cmake;-B;stage0;-DCMAKE_C_COMPILER:FILEPATH=/other/gcc")):
+            with self.subTest(name=name):
+                path = directory / "offline" / name
+                initial = path.read_bytes()
+                write(path, payload)
+                self.assert_hold(host, "offline")
+                write(path, initial)
+
+    def test_rejects_other_windows_host_tool_inventory(self):
+        host = "windows-arm64"
+        copied = (self.root / "windows-x64/offline/native-tools.sha256").read_bytes()
+        self.hosts[host]["native_tools_sha256"] = write(self.root / host / "offline/native-tools.sha256", copied)
+        self.assert_hold(host, "offline")
+        self.assert_hold(host, "fixed_point")
+
     def test_fixed_point_semantic_corruptions(self):
         cases = (
             lambda d: d["declared"].update(revision="1" * 40),
             lambda d: d["host_environment"].pop("native"),
+            lambda d: d["fixtures"]["valid"].update(fake={"bytes": 0, "sha256": "a" * 64}),
             lambda d: d["stages"]["stage1"].update(error="failed command"),
             lambda d: d["stages"]["stage1"].update(observation_names=["fake"] * len(gate.OBSERVATIONS)),
             lambda d: d["stages"]["stage1"].update(files={"fake.c": {"bytes": 42, "sha256": IDENTITY}}),
@@ -503,7 +706,79 @@ class CutoverTest(unittest.TestCase):
             write(source, old)
 
 
+class NativeImageTest(unittest.TestCase):
+    def test_rejects_magic_only_wrong_architecture_and_truncated_executables(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("ZEO_TEST_TMPDIR")) as temporary:
+            path = Path(temporary) / "image"
+            pairs = (
+                ("linux-x64", "linux-arm64"), ("windows-x64", "windows-arm64"),
+                ("macos-arm64", "macos-arm64"),
+            )
+            for host, other in pairs:
+                with self.subTest(host=host):
+                    raw = bytearray(executable_fixture(other))
+                    if host == "macos-arm64":
+                        struct.pack_into("<I", raw, 4, 0x1000007)
+                    for invalid in (raw, executable_fixture(host)[:4], executable_fixture(host)[:250]):
+                        write(path, invalid)
+                        with self.assertRaisesRegex(ValueError, "complete native executable"):
+                            check_native_image(path, host)
+
+
 class InteractiveLspTest(unittest.TestCase):
+    def test_preserves_original_frames_and_requires_shutdown_and_exit_in_order(self):
+        server = r"""
+import json
+from pathlib import Path
+import sys
+
+def recv():
+    length = int(sys.stdin.buffer.readline().split(b":")[1])
+    assert sys.stdin.buffer.readline() == b"\r\n"
+    return json.loads(sys.stdin.buffer.read(length))
+
+def send(request_id, result):
+    payload = json.dumps(dict(jsonrpc="2.0", id=request_id, result=result), separators=(",", ":")).encode()
+    frame = b"content-length: %d\r\nContent-Type: test/fixture\r\n\r\n" % len(payload) + payload
+    with Path("actual.bin").open("ab") as capture:
+        capture.write(frame)
+    sys.stdout.buffer.write(frame)
+    sys.stdout.buffer.flush()
+
+assert recv()["method"] == "initialize"
+send(1, dict(serverInfo=dict(name="zeo-lsp", version="0.3.5"), capabilities={}))
+mode = sys.argv[1]
+if mode == "unsolicited":
+    send(2, None)
+else:
+    assert recv()["method"] == "initialized"
+    shutdown = recv()
+    assert shutdown["method"] == "shutdown"
+    send(shutdown["id"], None)
+    assert recv()["method"] == "exit"
+    if mode == "needs-eof":
+        sys.stdin.buffer.read()
+"""
+        with tempfile.TemporaryDirectory(dir=os.environ.get("ZEO_TEST_TMPDIR")) as temporary:
+            for mode, error in (("normal", None), ("unsolicited", "unexpected LSP reply"),
+                                ("needs-eof", "stdin still open")):
+                with self.subTest(mode=mode):
+                    directory = Path(temporary) / mode
+                    directory.mkdir()
+                    argv = [sys.executable, "-c", server, mode]
+                    if error is None:
+                        rehearsal.probe_lsp(directory, argv, VERSION, timeout=2)
+                        self.assertEqual((directory / "lsp.stdout").read_bytes(), (directory / "actual.bin").read_bytes())
+                        transcript = directory / "lsp.transcript.json"
+                        gate.check_transcript(directory, sha(transcript), VERSION)
+                        events = gate.parse_json(transcript.read_bytes())
+                        events[-1]["stdin_open"] = False
+                        with self.assertRaises(ValueError):
+                            gate.check_transcript(directory, document(transcript, events), VERSION)
+                    else:
+                        with self.assertRaisesRegex(ValueError, error):
+                            rehearsal.probe_lsp(directory, argv, VERSION, timeout=1)
+
     def test_rejects_server_that_waits_for_eof(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get("ZEO_TEST_TMPDIR")) as temporary:
             directory = Path(temporary)
@@ -514,7 +789,7 @@ class InteractiveLspTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "stdin still open"):
                 rehearsal.probe_lsp(directory, [sys.executable, "-c", server], VERSION, timeout=0.5)
             trace = gate.parse_json((directory / "lsp.transcript.json").read_bytes())
-            self.assertEqual(trace, [{"sent": LSP_REQUESTS[0]}])
+            self.assertEqual(trace, [{"sent": LSP_INITIALIZE}])
 
 
 if __name__ == "__main__":

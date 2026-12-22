@@ -76,8 +76,12 @@ check, native build, fixture exit 42, and LSP initialize and shutdown.
 It checks the published Rust CLI version and inventories all files in the
 candidate and restored installs. LSP initialization and shutdown each
 receive a reply while stdin is open. Keep the whole `evidence` directory
-from a format 2 rehearsal, including the interactive transcript, command
-outputs, the compiled witness image and its source for each phase.
+from a format 3 rehearsal, including the interactive transcript, original
+JSON-RPC frames, command outputs, and the compiled witness image and its
+source for each phase. The shutdown reply must echo a fresh request ID,
+and the server must exit after the exit notification while stdin stays open.
+The retained image must have a native executable header and a mapped entry
+point for that host architecture.
 A missing or failed run leaves the gate on hold. Diagnostic outputs from a
 failed run remain under the fresh directory.
 
@@ -117,6 +121,8 @@ When downloading CI artifacts, preserve the worker and controller
 directories separately. Keep the original bytes of receipts, inventories,
 and command outputs. The Windows mixed-process checks follow the archived
 audit profile, including console controls for archives that declare them.
+Run the checker from a repository with the candidate Git commit and its
+fixture blobs available locally.
 
 Create `index.json` from the trusted archive identities and the collected
 qualification receipts. The top-level fields are `format` (integer `1`),
@@ -133,6 +139,7 @@ Each host row has the following lowercase SHA-256 values.
 | `host_result_sha256` | `host-evidence/result.txt` with hosted Windows qualification |
 | `rollback_sha256` | `rollback/result.json` |
 | `parity_rust_sha256` | Independently verified Rust parity reference compiler binary for this host |
+| `parity_rust_revision` | Rust reference source revision when recording the historical seed limit |
 
 The independent reviewer supplies `parity/review.json` and its digest
 through an authenticated review channel. The review carries `format`
@@ -166,8 +173,11 @@ coverage the independent review needs.
 
 Each command record contains the executed `argv` array, `compiler_sha256`,
 `input_sha256`, integer `exit`, and the captured `stdout` and `stderr`
-strings. Performance records also contain `elapsed_seconds`. The
-reviewer checks the command records and retained inputs and resolves
+strings. Required successful workloads must exit zero. Performance records
+also contain `elapsed_seconds` and the resulting `image_sha256`. A build by
+the historical Rust seed that reaches its 256-specialization limit records
+a separate reason for holding the gate. A comparable successful self-build
+is still required. The reviewer checks the command records and retained inputs and resolves
 differences in outputs, coverage or performance before accepting.
 The gate checks correspondence and completeness of those records. It
 does not rerun the parity workload. Authenticate the index checksum

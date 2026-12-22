@@ -7,12 +7,49 @@ import stat
 from pathlib import Path
 
 SOURCE = b"fn main() -> i32 { return 42; }\n"
-LSP_REQUESTS = (
-    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}},
-    {"jsonrpc": "2.0", "method": "initialized", "params": {}},
-    {"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": None},
-    {"jsonrpc": "2.0", "method": "exit", "params": None},
-)
+LSP_INITIALIZE = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}
+LSP_INITIALIZED = {"jsonrpc": "2.0", "method": "initialized", "params": {}}
+LSP_EXIT = {"jsonrpc": "2.0", "method": "exit", "params": None}
+LSP_SHUTDOWN_MIN = 1024
+
+
+def lsp_shutdown(request_id):
+    require(type(request_id) is int and LSP_SHUTDOWN_MIN <= request_id <= 0x7fffffff, "invalid LSP shutdown request ID")
+    return {"jsonrpc": "2.0", "id": request_id, "method": "shutdown", "params": None}
+
+
+def read_lsp_frame(stream, capture=None):
+    headers = {}
+    for _ in range(16):
+        line = stream.readline(8192)
+        if capture is not None:
+            capture.write(line)
+            capture.flush()
+        if not line and not headers:
+            return None
+        require(line.endswith(b"\r\n"), "invalid or truncated LSP header")
+        if line == b"\r\n":
+            break
+        key, colon, value = line[:-2].partition(b":")
+        key = key.lower()
+        require(colon and key not in headers, "invalid or duplicate LSP header")
+        headers[key] = value.strip()
+    else:
+        raise ValueError("too many LSP headers")
+    length = headers.get(b"content-length", b"")
+    require(re.fullmatch(rb"[0-9]{1,7}", length) and 0 < int(length) <= 1024 * 1024,
+            "invalid or oversized LSP frame")
+    body = bytearray()
+    while len(body) < int(length):
+        chunk = stream.read(int(length) - len(body))
+        require(chunk, "truncated LSP response body")
+        if capture is not None:
+            capture.write(chunk)
+            capture.flush()
+        body.extend(chunk)
+    message = parse_json(body)
+    require(isinstance(message, dict), "LSP response is not an object")
+    return message
 
 
 def lsp_reply(message, request_id, version):

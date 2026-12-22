@@ -4,6 +4,7 @@
 import argparse
 import platform
 import queue
+import secrets
 import shutil
 import subprocess
 import sys
@@ -11,13 +12,16 @@ import threading
 from pathlib import Path
 
 from cutover_evidence import (
-    HOSTS, LSP_REQUESTS, RUST_ARCHIVES, RUST_TAG, SOURCE, STAGES, authenticate, hex_value, inventory,
-    lsp_reply, pinned_rust_name, read_fields, require, require_candidate, sha, source_lsp_version, write_json,
+    HOSTS, LSP_EXIT, LSP_INITIALIZE, LSP_INITIALIZED, LSP_SHUTDOWN_MIN, RUST_ARCHIVES, RUST_TAG, SOURCE, STAGES,
+    authenticate, hex_value, inventory, lsp_reply, lsp_shutdown, pinned_rust_name,
+    read_fields, read_lsp_frame, require, require_candidate, sha, source_lsp_version, write_json,
 )
+
+from cutover_image import check_native_image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from release_archive import (  # noqa: E402
-    extract_tar_gz_verified, extract_zip_verified, read_lsp_message, send_lsp_message,
+    extract_tar_gz_verified, extract_zip_verified, send_lsp_message,
 )
 
 def run(directory, label, arguments, expected=0):
@@ -33,12 +37,14 @@ def probe_lsp(directory, argv, version, timeout=30):
     replies = queue.Queue()
     transcript = []
 
-    def read_replies(stream):
+    def read_replies(stream, capture):
         try:
-            replies.put(read_lsp_message(stream))
-            replies.put(read_lsp_message(stream))
-            replies.put(stream.read(1))
-        except (OSError, ValueError, SystemExit) as error:
+            for _ in range(3):
+                reply = read_lsp_frame(stream, capture)
+                replies.put(reply)
+                if reply is None:
+                    break
+        except (OSError, ValueError) as error:
             replies.put(error)
 
     def receive():
@@ -53,21 +59,32 @@ def probe_lsp(directory, argv, version, timeout=30):
     with (directory / "lsp.stderr").open("wb") as stderr, (directory / "lsp.stdout").open("wb") as stdout:
         with subprocess.Popen(argv, cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=stderr, bufsize=0) as proc:
-            reader = threading.Thread(target=read_replies, args=(proc.stdout,), daemon=True)
+            reader = threading.Thread(target=read_replies, args=(proc.stdout, stdout), daemon=True)
             reader.start()
+
+            def send(request):
+                require(proc.poll() is None, "LSP exited before completing the exchange")
+                send_lsp_message(proc.stdin, request)
+                transcript.append({"sent": request})
+
+            def receive_reply(request_id):
+                reply = receive()
+                require(isinstance(reply, dict), "expected JSON-RPC response")
+                transcript.append({"received": reply})
+                lsp_reply(reply, request_id, version)
+
             try:
-                for request in LSP_REQUESTS:
-                    send_lsp_message(proc.stdin, request)
-                    transcript.append({"sent": request})
-                    if "id" in request:
-                        reply = receive()
-                        require(isinstance(reply, dict), "expected JSON-RPC response")
-                        transcript.append({"received": reply})
-                        send_lsp_message(stdout, reply)
-                        lsp_reply(reply, request["id"], version)
-                proc.stdin.close()
-                require(receive() == b"", "unexpected LSP output after shutdown")
-                require(proc.wait(timeout=timeout) == 0, "LSP exited unsuccessfully")
+                send(LSP_INITIALIZE)
+                receive_reply(LSP_INITIALIZE["id"])
+                send(LSP_INITIALIZED)
+                shutdown_id = LSP_SHUTDOWN_MIN + secrets.randbelow(0x80000000 - LSP_SHUTDOWN_MIN)
+                send(lsp_shutdown(shutdown_id))
+                receive_reply(shutdown_id)
+                send(LSP_EXIT)
+                require(receive() is None, "unexpected LSP response after shutdown")
+                status = proc.wait(timeout=timeout)
+                require(status == 0 and not proc.stdin.closed, "LSP must exit cleanly with stdin still open")
+                transcript.append({"exit": status, "stdin_open": True})
             finally:
                 if proc.poll() is None:
                     proc.kill()
@@ -77,7 +94,7 @@ def probe_lsp(directory, argv, version, timeout=30):
                 write_json(directory / "lsp.json", {"argv": list(map(str, argv)), "exit": proc.returncode})
 
 
-def smoke(step, active, expected, output, suffix, candidate_version):
+def smoke(step, active, expected, output, host, suffix, candidate_version):
     directory = output / step
     directory.mkdir()
     rust = step == "rust"
@@ -96,6 +113,7 @@ def smoke(step, active, expected, output, suffix, candidate_version):
     run(directory, "check", [cli, "check", "app.zeo"])
     image = directory / f"example{suffix}"
     run(directory, "build", [cli, "build", "app.zeo", "-o", image])
+    check_native_image(image, host)
     run(directory, "image", [image], expected=42)
     require(inventory(active) == expected, f"{step}: active install changed")
     write_json(directory / "inventory.json", expected)
@@ -149,17 +167,17 @@ def rehearse(args):
     extractor(rust_archive, prior)
     rust = inventory(prior)
     shutil.copytree(candidate, active)
-    stages = [smoke(STAGES[0], active, expected, evidence, suffix, args.lsp_version)]
+    stages = [smoke(STAGES[0], active, expected, evidence, host, suffix, args.lsp_version)]
     active.rename(held)
     prior.rename(active)
-    stages.append(smoke(STAGES[1], active, rust, evidence, suffix, args.lsp_version))
+    stages.append(smoke(STAGES[1], active, rust, evidence, host, suffix, args.lsp_version))
     active.rename(prior)
     held.rename(active)
-    stages.append(smoke(STAGES[2], active, expected, evidence, suffix, args.lsp_version))
+    stages.append(smoke(STAGES[2], active, expected, evidence, host, suffix, args.lsp_version))
     require(inventory(prior) == rust and inventory(candidate) == expected,
             "prior or original install changed")
     write_json(evidence / "result.json", {
-        "format": 2, "passed": True, "revision": args.revision, "host": host,
+        "format": 3, "passed": True, "revision": args.revision, "host": host,
         "source_archive_sha256": args.archive_sha256,
         "installer_receipt_sha256": expected["share/zeo/receipt.txt"],
         "rust_archive_sha256": RUST_ARCHIVES[host], "rust_tag": RUST_TAG, "stages": stages,
