@@ -32,6 +32,15 @@ class SelfBuildCostTests(unittest.TestCase):
             expected = sample(raw)
             self.assertTrue(known_seed_limit(expected, image, SEED_REVISION))
             self.assertEqual(expected["failure_diagnostic"], diagnostic)
+            for field in ("line", "column", "end_line", "end_column"):
+                for value in (float(primary[field]), True):
+                    with self.subTest(field=field, value=value):
+                        failure = sample(envelope({**diagnostic, "primary": {**primary, field: value}}))
+                        self.assertFalse(known_seed_limit(failure, image, SEED_REVISION))
+            for value in (float("nan"), float("inf"), float("-inf")):
+                with self.subTest(value=value):
+                    failure = sample(envelope({**diagnostic, "extra": value}))
+                    self.assertFalse(known_seed_limit(failure, image, SEED_REVISION))
             self.assertFalse(known_seed_limit(expected, image, "0" * 40))
             for failure in (
                 sample(raw, exit=-15), sample(raw, exit=None), sample(raw, timeout_seconds=1),

@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 from importlib import import_module
+import json
 import os
 from pathlib import Path
 import platform
@@ -12,7 +13,7 @@ import subprocess
 import sys
 
 from c_emission_replay import SEED_REVISION
-from compiler_differential import capture, inventory, parse_json, save_report
+from compiler_differential import capture, inventory, save_report, unique_object
 from run import command as probe_command, digest, environment
 
 
@@ -62,11 +63,18 @@ def measure_build(driver, command, source, image, receipt, timeout):
     return sample
 
 
+def parse_diagnostics(stderr):
+    def reject_constant(value):
+        raise ValueError(f"invalid JSON constant {value}")
+
+    return json.loads(stderr.decode("utf-8"), object_pairs_hook=unique_object, parse_constant=reject_constant)
+
+
 def located_error(stdout, stderr, source):
     if stdout:
         return None
     try:
-        envelope = parse_json(stderr.decode("utf-8"))
+        envelope = parse_diagnostics(stderr)
         if not isinstance(envelope, dict) or set(envelope) != {"diagnostics"}:
             return None
         diagnostics = envelope["diagnostics"]
@@ -84,6 +92,8 @@ def located_error(stdout, stderr, source):
         data = path.read_bytes()
         start, end = primary["byte_start"], primary["byte_end"]
         if type(start) is not int or type(end) is not int or not 0 <= start < end <= len(data):
+            return None
+        if any(type(primary[field]) is not int for field in ("line", "column", "end_line", "end_column")):
             return None
         prefix = data[:start].decode("utf-8")
         selected = data[start:end].decode("utf-8")
@@ -142,7 +152,7 @@ def verify_image(image, runtime, receipt, timeout):
     if build["exit"] != 1 or stdout or os.path.lexists(negative_image):
         return False
     try:
-        diagnostics = parse_json(stderr).get("diagnostics", [])
+        diagnostics = parse_diagnostics(stderr).get("diagnostics", [])
         return (len(diagnostics) == 1 and diagnostics[0]["code"] == "E0301" and diagnostics[0]["severity"] == "error"
                 and diagnostics[0]["message"] == "expected i32, found Text")
     except (ValueError, TypeError, KeyError, AttributeError):
