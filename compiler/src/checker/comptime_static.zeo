@@ -14,6 +14,7 @@ fn checked_static_type(state: &State, ty: usize) -> bool {
     return match state.shape(ty) {
         Shape.Array(element, _) => checked_static_type(state, element),
         Shape.Bool => true,
+        Shape.Float(_) => true,
         _ => is_integer(state, ty),
     };
 }
@@ -118,7 +119,13 @@ fn fold_static(
             FoldData.Literal(literal) => positive_float_zero(node_text(s, tree, literal), (*state).shape(ty)),
             _ => false,
         };
-        return Result.Ok(StaticFold { scalar: Option.Some(scalar), initializer: Option.None(), bytes: STATIC_NODE_BYTES, all_zero });
+        const initializer = if lower {
+            const operation = try lower_folded_constant(s, tree, value, scalar, state);
+            Option.Some(try checked_add(state, operation, ty, tree.node(value).span, Option.None()))
+        } else {
+            Option.None()
+        };
+        return Result.Ok(StaticFold { scalar: Option.Some(scalar), initializer, bytes: STATIC_NODE_BYTES, all_zero });
     }
     match (*state).shape(ty) {
         Shape.Array(element, size) => {
@@ -140,7 +147,7 @@ fn fold_static(
                     Option.Some(index) => {
                         initializer = Option.Some(try checked_add(
                             state,
-                            CheckedOperation.Repeat(index, size),
+                            CheckedOperation.Repeat(index, size, all_zero),
                             ty,
                             tree.node(value).span,
                             Option.None(),
@@ -164,7 +171,7 @@ fn fold_static(
                     child = next_child(s, tree, value, child);
                 }
                 if lower {
-                    initializer = Option.Some(try checked_add(state, CheckedOperation.Array(items), ty, tree.node(value).span, Option.None()));
+                    initializer = Option.Some(try checked_add(state, CheckedOperation.Array(items, all_zero), ty, tree.node(value).span, Option.None()));
                 }
             } else {
                 return Result.Err(at_anchor(s, tree, value, ProblemKind.Unsupported));

@@ -43,6 +43,10 @@ fn collect_checked_type(
     state: &mut State,
 ) -> Result<void, Problem> {
     match state.shape(ty) {
+        Shape.Float(_) => {
+            (*state).checked.floating = true;
+            return Result.Ok();
+        },
         Shape.Nominal(owner, args) => return collect_nominal_layout(s, tree, ty, owner, args, state),
         Shape.Optional(inner) => return collect_checked_type(s, tree, inner, state),
         Shape.Reference(_, inner) => return collect_checked_type(s, tree, inner, state),

@@ -61,6 +61,7 @@ fn checked_program(heap: &HeapAllocator) -> Result<CheckedProgram, Problem> {
     const layouts = try vectors.heap::<Row>(heap, 0).map_err(storage);
     return Result.Ok(CheckedProgram {
         entry: Option.None(),
+        floating: false,
         nodes: move nodes,
         functions: move functions,
         statics: move statics,
@@ -83,6 +84,7 @@ fn checked_supported_type(state: &State, ty: usize) -> bool {
         Shape.Never => true,
         Shape.Bool => true,
         Shape.Integer(_, _) => true,
+        Shape.Float(_) => true,
         Shape.Word(_) => true,
         Shape.Array(element, _) => checked_supported_type(state, element),
         Shape.Reference(_, element) => checked_supported_type(state, element),
@@ -623,13 +625,13 @@ fn lower_expression(
         parser.Kind.Dereference => CheckedOperation.Dereference(try lower_expression(s, tree, first, cx, state)),
         parser.Kind.Tuple => return lower_tuple(s, tree, node, fact.ty, cx, state),
         parser.Kind.Record => return lower_record(s, tree, node, fact.ty, cx, state),
-        parser.Kind.Array => CheckedOperation.Array(try lower_operands(s, tree, node, first, cx, END, state)),
+        parser.Kind.Array => CheckedOperation.Array(try lower_operands(s, tree, node, first, cx, END, state), false),
         parser.Kind.Repeat => {
             const count = match state.shape(fact.ty) {
                 Shape.Array(_, count) => count,
                 _ => return Result.Err(at_node(s, tree, node, ProblemKind.LoweringUnsupported)),
             };
-            CheckedOperation.Repeat(try lower_expression(s, tree, first, cx, state), count)
+            CheckedOperation.Repeat(try lower_expression(s, tree, first, cx, state), count, false)
         },
         parser.Kind.If => return lower_if(s, tree, node, cx, fact.ty, state),
         parser.Kind.Match => return lower_match(s, tree, node, cx, fact.ty, state),
@@ -639,7 +641,7 @@ fn lower_expression(
             const prefix = tree.node(node).span.start;
             const operator = try checked_operator(s, tree, node, fragment(s, prefix, prefix + 1), OperatorForm.Unary);
             const operand = try lower_expression(s, tree, first, cx, state);
-            if checked_arithmetic(operator) {
+            if checked_arithmetic(operator) && !is_float(&*state, fact.ty) {
                 check = Option.Some(prefix);
             }
             CheckedOperation.Unary(operator, operand)
@@ -648,7 +650,7 @@ fn lower_expression(
             const op = next_child(s, tree, node, first);
             const operator = try checked_operator(s, tree, op, node_text(s, tree, op), OperatorForm.Binary);
             const left = flow_info(&*state, cx.facts, ungroup(s, tree, first), FlowFactKind.Typed).ty;
-            if left != BOOL && left != NEVER && !is_integer(&*state, left) {
+            if left != BOOL && left != NEVER && !is_integer(&*state, left) && !is_float(&*state, left) {
                 return lower_aggregate_equality(s, tree, node, first, node - 1, op, cx, state);
             }
             match checked_row(&*state, cx.rows, op, RowKind.Call) {
@@ -658,7 +660,7 @@ fn lower_expression(
             }
             const lhs = try lower_expression(s, tree, first, cx, state);
             const rhs = try lower_expression(s, tree, node - 1, cx, state);
-            if checked_arithmetic(operator) {
+            if checked_arithmetic(operator) && !is_float(&*state, left) {
                 check = Option.Some(tree.node(op).span.start);
             }
             CheckedOperation.Binary(operator, lhs, rhs)
@@ -675,7 +677,8 @@ fn lower_expression(
                     CheckedOperation.Assign(place, value)
                 } else {
                     const operator = try checked_operator(s, tree, op, fragment(spelling, 0, length(spelling) - 1), OperatorForm.Binary);
-                    if checked_arithmetic(operator) {
+                    const ty = flow_info(&*state, cx.facts, ungroup(s, tree, first), FlowFactKind.Typed).ty;
+                    if checked_arithmetic(operator) && !is_float(&*state, ty) {
                         const root = place_root(s, tree, first);
                         const root_ty = flow_info(&*state, cx.facts, root, FlowFactKind.Typed).ty;
                         const borrowed = node_kind(s, tree, root) == parser.Kind.Dereference || (root != ungroup(s, tree, first) && place_reference(&*state, root_ty) == PlaceReference.Mutable);
@@ -744,7 +747,10 @@ fn lower_folded_constant(
     return match value.data {
         FoldData.Boolean(value) => Result.Ok(CheckedOperation.Boolean(value)),
         FoldData.Integer(value) => Result.Ok(CheckedOperation.Integer(value)),
-        FoldData.Literal(literal) => lower_quoted_literal(s, tree, node, node_text(s, tree, literal), state),
+        FoldData.Literal(literal) => match state.shape(value.ty) {
+            Shape.Float(width) => Result.Ok(CheckedOperation.Float(encode_float(node_text(s, tree, literal), width))),
+            _ => lower_quoted_literal(s, tree, node, node_text(s, tree, literal), state),
+        },
     };
 }
 
@@ -761,6 +767,11 @@ fn checked_literal(
     }
     if state.shape(ty) == Shape.Text || state.shape(ty) == Shape.Slice || core.bytes.starts_with(core.text.bytes(text), b"b'") {
         return lower_quoted_literal(s, tree, node, text, state);
+    }
+    match state.shape(ty) {
+        Shape.Float(width) => return Result.Ok(CheckedOperation.Float(encode_float(text, width))),
+        _ => {
+        },
     }
     const negative = core.text.bytes(text)[0] == b'-';
     const magnitude = match integer_value(text, 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff) {

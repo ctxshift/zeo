@@ -720,8 +720,16 @@ package's native inputs when linking an executable that imports C symbols.
 The [C emission replay](../benchmarks/compiler-differential.md#compare-native-c-emission)
 compares execution with the Rust seed and regenerates the closure with a
 compiler linked from the first emission. The hosted bootstrap covers both
-runtime-check modes and records the selected float mode for its integer-only
-closure. Floating-point lowering, broader language parity and release
+runtime-check modes and lowers `f32` and `f64` literals, arithmetic,
+compound assignment, negation, comparisons, and derived equality on float
+fields. It rounds decimal literals directly to their checked width and emits
+exact hexadecimal C constants. Literal static arrays use compact zero
+initializers when every element is positive zero. Static float arithmetic,
+negated constant aliases, and record static initializers remain outside the
+native bootstrap subset. Strict emission uses the shared floating-point
+helpers and resets the
+floating-point environment at executable and foreign-call boundaries.
+Fast emission uses native C operators. Broader language parity and release
 snapshots have separate gates.
 
 ### Windows x64 native build driver

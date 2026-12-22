@@ -18,6 +18,8 @@ resource struct CWriter {
     text: strings.StringBuilder,
     next: usize,
     loop_label: Option<usize>,
+    fast_float: bool,
+    strict_float: bool,
 }
 
 impl CWriter {
@@ -202,21 +204,29 @@ fn emit_checked_c(
     heap: &HeapAllocator,
     output: COutput,
 ) -> Result<void, Problem> {
+    const floating = (*state).checked.floating;
     var w = CWriter {
         text: try strings.heap(heap, 0).map_err(storage),
         next: 0,
         loop_label: Option.None(),
+        fast_float: output.fast_float,
+        strict_float: floating && !output.fast_float,
     };
     defer strings.release(move w.text);
     var path = CWriter {
         text: try strings.heap(heap, 0).map_err(storage),
         next: 0,
         loop_label: Option.None(),
+        fast_float: false,
+        strict_float: false,
     };
     defer strings.release(move path.text);
     try w.put("#ifndef ZEO_PROGRAM_H\n#define ZEO_PROGRAM_H\n");
     if output.locations {
         try w.put("#define ZEO_REPORT_PANIC_LOCATION 1\n");
+    }
+    if floating {
+        try w.put("#define ZDEV_FLOAT 1\n");
     }
     try w.ids(
         "#define ZDEV_CHECKS @\n#define ZDEV_FLOAT_FAST @\n#include \"bootstrap_runtime.h\"\n",
@@ -262,6 +272,7 @@ fn emit_checked_c(
     } else if entry != NO_NODE {
         const item = try c_find_function(input, tree, state, entry, END);
         try w.put("int main(int argc, char **argv) {\nzeo_process_argc = argc; zeo_process_argv = argv;\n");
+        try c_float_environment(&mut w);
         if item.result != VOID {
             try w.put("return (int)");
         }
@@ -285,6 +296,11 @@ fn emit_checked_c(
             w.next = 0;
             try c_signature(&mut w, input, tree, state, item);
             try w.put(" {\n");
+            match item.body {
+                CheckedBody.CExport(_) => try c_float_environment(&mut w),
+                _ => {
+                },
+            }
             _ = try c_statement(&mut w, input, tree, state, body, Option.None());
             if node_kind(input.text(), tree, item.declaration) == parser.Kind.Test {
                 try w.put("return (");
@@ -296,6 +312,13 @@ fn emit_checked_c(
         if i % 32 == 31 || i + 1 == count {
             try c_save_unit(&mut w, &mut path, output.directory, "zeo_unit_", Option.Some(i / 32));
         }
+    }
+    return Result.Ok();
+}
+
+fn c_float_environment(w: &mut CWriter) -> Result<void, Problem> {
+    if (*w).strict_float {
+        try w.put("zeo_float_environment();\n");
     }
     return Result.Ok();
 }

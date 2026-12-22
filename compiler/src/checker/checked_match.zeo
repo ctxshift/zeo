@@ -332,7 +332,7 @@ fn supports_derived_equality(
     depth: usize,
     state: &mut State,
 ) -> Result<bool, Problem> {
-    if ty == BOOL || is_integer(&*state, ty) {
+    if ty == BOOL || is_integer(&*state, ty) || is_float(&*state, ty) {
         return Result.Ok(true);
     }
     const nominal = match state.shape(ty) {

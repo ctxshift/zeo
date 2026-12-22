@@ -1,0 +1,19 @@
+static POSITIVE: [[f64; 64]; 64] = [[1e-500; 64]; 64];
+static MIXED: [[f64; 64]; 2] = [[0.0; 64], [-1e-500; 64]];
+
+fn reciprocal(value: f64) -> f64 {
+    return 1.0 / value;
+}
+
+fn main() -> i32 {
+    if POSITIVE[63][63] != 0.0 || MIXED[0][63] != 0.0 || MIXED[1][63] != 0.0 {
+        return 3;
+    }
+    if !(reciprocal(POSITIVE[63][63]) > 0.0 && reciprocal(MIXED[0][63]) > 0.0) {
+        return 1;
+    }
+    if !(reciprocal(MIXED[1][63]) < 0.0) {
+        return 2;
+    }
+    return 0;
+}

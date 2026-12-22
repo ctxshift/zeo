@@ -1042,6 +1042,7 @@ enum CheckedOperation {
     Local(usize),
     Static(usize),
     Integer(FoldInteger),
+    Float(CheckedFloat),
     Boolean(bool),
     Bytes(CheckedSequence),
     Void,
@@ -1068,8 +1069,9 @@ enum CheckedOperation {
     VariantFields(usize, CheckedSequence),
     Try(usize, usize, CheckedCleanup),
     MapError(usize, usize),
-    Array(CheckedSequence),
-    Repeat(usize, usize),
+    // Static folding records when C can initialize the entire array with {0}.
+    Array(CheckedSequence, bool),
+    Repeat(usize, usize, bool),
     Index(usize, usize, usize),
     SliceIndex(usize, usize),
     Borrow(usize),
@@ -1166,6 +1168,7 @@ enum CheckedLayout {
 
 resource struct CheckedProgram {
     entry: Option<usize>,
+    floating: bool,
     // Row storage reuses the seed's existing vector instantiations. Each
     // arena has a single payload kind, and target links siblings in nodes.
     nodes: vectors.Vec<Row>,

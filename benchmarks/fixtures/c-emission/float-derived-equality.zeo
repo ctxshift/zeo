@@ -1,0 +1,31 @@
+derive(Eq) struct Point {
+    x: f32,
+    y: f64,
+}
+
+derive(Eq) enum Sample {
+    Present(Point),
+    Missing,
+}
+
+fn invalid32(zero: f32) -> f32 {
+    return zero / zero;
+}
+
+fn invalid64(zero: f64) -> f64 {
+    return zero / zero;
+}
+
+fn main() -> i32 {
+    const negative = Point { x: -0.0, y: -0.0 };
+    const positive = Point { x: 0.0, y: 0.0 };
+    if negative != positive || Sample.Present(negative) != Sample.Present(positive) {
+        return 1;
+    }
+    const nan32 = Point { x: invalid32(0.0), y: 0.0 };
+    const nan64 = Sample.Present(Point { x: 0.0, y: invalid64(0.0) });
+    if nan32 == nan32 || nan64 == nan64 {
+        return 2;
+    }
+    return 0;
+}

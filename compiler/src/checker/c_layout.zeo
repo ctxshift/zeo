@@ -47,6 +47,7 @@ fn c_type(
             return w.put(" *");
         },
         Shape.Integer(signed, width) => return w.put(c_integer_type(width, signed)),
+        Shape.Float(width) => return w.put(if width == 32 { "float" } else { "double" }),
         Shape.Word(signed) => return w.put(if signed {
             "intptr_t"
         } else {

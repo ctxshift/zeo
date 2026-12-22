@@ -64,6 +64,17 @@ fn c_expression(
             try w.put(";\n");
             return Result.Ok(CExpression.Value(result));
         },
+        CheckedOperation.Float(value) => {
+            const width = match (*state).shape(node.ty) {
+                Shape.Float(bits) => bits,
+                _ => return Result.Err(checked_invariant()),
+            };
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.put(" = ");
+            try c_float_literal(w, width, value);
+            try w.put(";\n");
+            return Result.Ok(CExpression.Value(result));
+        },
         CheckedOperation.Boolean(value) => {
             const result = try c_temp(w, input, tree, state, node.ty);
             try w.put(if value {
@@ -177,8 +188,8 @@ fn c_expression(
             }
             return Result.Ok(CExpression.Value(result));
         },
-        CheckedOperation.Array(items) => return c_array(w, input, tree, state, node.ty, items),
-        CheckedOperation.Repeat(item, count) => {
+        CheckedOperation.Array(items, _) => return c_array(w, input, tree, state, node.ty, items),
+        CheckedOperation.Repeat(item, count, _) => {
             const value = match try c_operand(w, input, tree, state, item) {
                 Option.Some(temporary) => temporary,
                 Option.None => return Result.Ok(CExpression.Diverges),
@@ -510,7 +521,17 @@ fn c_call(
         try w.ids("zv@", count.1 + i, 0, 0, 0);
     }
     try w.put(");\n");
+    try c_restore_float(w, callee);
     return Result.Ok(result);
+}
+
+fn c_restore_float(w: &mut CWriter, callee: CheckedFunction) -> Result<void, Problem> {
+    match callee.body {
+        CheckedBody.CImport => try c_float_environment(w),
+        _ => {
+        },
+    }
+    return Result.Ok();
 }
 
 fn c_save_operands(
@@ -607,7 +628,9 @@ fn c_map_error(
         try w.ids("zv@.payload.v1.f0 = ", result, 0, 0, 0);
     }
     try c_symbol(w, input, tree, state, callee);
-    try w.ids("(zv@.payload.v1.f0);\n} else {\n", value, 0, 0, 0);
+    try w.ids("(zv@.payload.v1.f0);\n", value, 0, 0, 0);
+    try c_restore_float(w, callee);
+    try w.put("} else {\n");
     match (*state).shape(ty) {
         Shape.Result(ok, _) => {
             if ok != VOID {
@@ -663,16 +686,20 @@ fn c_initializer(
     const item = try c_node(input, tree, state, index);
     match item.operation {
         CheckedOperation.Integer(value) => return c_integer_literal(w, input, tree, state, item.ty, value),
+        CheckedOperation.Float(value) => return match (*state).shape(item.ty) {
+            Shape.Float(width) => c_float_literal(w, width, value),
+            _ => Result.Err(checked_invariant()),
+        },
         CheckedOperation.Boolean(value) => return w.put(if value {
             "true"
         } else {
             "false"
         }),
-        CheckedOperation.Array(items) => {
-            var cursor = c_optional(items.first);
-            if cursor == NO_NODE {
+        CheckedOperation.Array(items, all_zero) => {
+            if all_zero {
                 return w.put("{0}");
             }
+            var cursor = c_optional(items.first);
             try w.put("{{");
             while cursor != NO_NODE {
                 try c_initializer(w, input, tree, state, cursor);
@@ -681,8 +708,8 @@ fn c_initializer(
             }
             return w.put("}}");
         },
-        CheckedOperation.Repeat(value, count) => {
-            if count == 0 {
+        CheckedOperation.Repeat(value, count, all_zero) => {
+            if all_zero {
                 return w.put("{0}");
             }
             try w.put("{{");

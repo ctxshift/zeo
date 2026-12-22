@@ -76,7 +76,9 @@ fn check_named_test(s: Text, tree: &parser.Tree, node: usize, state: &mut State)
 fn c_test_entry(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &State, heap: &HeapAllocator) -> Result<void, Problem> {
     const s = input.text();
     const root = tree.len() - 1;
-    try w.put("#include <stdio.h>\nint main(int argc, char **argv) {\nzeo_process_argc = argc; zeo_process_argv = argv;\nint failed = 0;\n");
+    try w.put("#include <stdio.h>\nint main(int argc, char **argv) {\nzeo_process_argc = argc; zeo_process_argv = argv;\n");
+    try c_float_environment(w);
+    try w.put("int failed = 0;\n");
     var node = first_test(s, tree);
     while node != root {
         if node_kind(s, tree, node) == parser.Kind.Test {

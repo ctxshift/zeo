@@ -1,10 +1,35 @@
+const SINGLE_TIE: f32 = 1.000000059604644775390625;
+const SINGLE_ABOVE_TIE: f32 = 1.0000000596046447753906250000000001;
+const DOUBLE_TIE: f64 = 1.00000000000000011102230246251565404236316680908203125;
+const DOUBLE_ABOVE_TIE: f64 = 1.00000000000000011102230246251565404236316680908203125001;
+static SINGLE_NEXT: f32 = 1.00000011920928955078125;
+static DOUBLE_NEXT: f64 = 1.0000000000000002220446049250313080847263336181640625;
+
+fn arithmetic(input: f32) -> f32 {
+    var result = -input;
+    result += 2.5;
+    result -= 1.0;
+    result *= 4.0;
+    result /= 2.0;
+    return result;
+}
+
 fn multiply(left: f64, right: f64) -> f64 {
     return left * right;
 }
 
 fn main() -> i32 {
-    if multiply(1.5, 2.0) == 3.0 {
-        return 0;
+    if SINGLE_TIE != 1.0 || SINGLE_ABOVE_TIE != SINGLE_NEXT ||
+        DOUBLE_TIE != 1.0 || DOUBLE_ABOVE_TIE != DOUBLE_NEXT {
+        return 1;
     }
-    return 1;
+    const value = arithmetic(- /* trivia */ 1.25);
+    if value != 5.5 || !(value > 5.0 && value >= 5.5 && value < 6.0 && value <= 5.5) {
+        return 2;
+    }
+    const product = multiply(15_0e-2, 2.0);
+    if product + 1.0 - 2.0 != 2.0 || product / 1.5 != 2.0 {
+        return 3;
+    }
+    return 0;
 }

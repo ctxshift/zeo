@@ -115,6 +115,17 @@ fn c_arithmetic(
     left: usize,
     right: usize,
 ) -> Result<usize, Problem> {
+    match (*state).shape(ty) {
+        Shape.Float(width) => {
+            const value = try c_temp(w, input, tree, state, ty);
+            try w.put(" = ");
+            try c_float_operation(w, width, op, left, right);
+            try w.put(";\n");
+            return Result.Ok(value);
+        },
+        _ => {
+        },
+    }
     const integer = try c_integer(input, tree, state, ty);
     const rhs = try c_integer(input, tree, state, right_type);
     const operation = c_opcode(op);
@@ -223,6 +234,12 @@ fn c_binary(
     const result = try c_temp(w, input, tree, state, BOOL);
     const wide = match (*state).shape(ty) {
         Shape.Integer(_, width) => width > 64,
+        Shape.Float(width) => {
+            try w.put(" = ");
+            try c_float_operation(w, width, op, left, right);
+            try w.put(";\n");
+            return Result.Ok(CExpression.Value(result));
+        },
         _ => false
     };
     if wide {
@@ -507,6 +524,11 @@ fn c_compare_fields(
             const right = try c_load_place(w, input, tree, state, b, ty);
             const wide = match (*state).shape(ty) {
                 Shape.Integer(_, width) => width > 64,
+                Shape.Float(width) => {
+                    try w.ids("zv@ = zv@ && ", result, result, 0, 0);
+                    try c_float_operation(w, width, CheckedOperator.Equal, left, right);
+                    return w.put(";\n");
+                },
                 _ => false
             };
             return if wide {

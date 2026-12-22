@@ -1,0 +1,11 @@
+manifest-version = 1
+common-sources = ["src/native.c"]
+
+[package]
+name = "float-boundary"
+version = "0.1.0"
+source-root = "src"
+
+[targets.app]
+kind = "executable"
+root-module = "app"

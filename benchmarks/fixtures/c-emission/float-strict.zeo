@@ -1,0 +1,29 @@
+fn divide(value: f64, denominator: f64) -> f64 {
+    return value / denominator;
+}
+
+fn separate(a: f32, b: f32) -> f32 {
+    return a * b - 1.0;
+}
+
+fn main() -> i32 {
+    const zero: f64 = 1e-99999999;
+    const negative_zero: f64 = -zero;
+    const negative_infinity = divide(1.0, negative_zero);
+    if negative_zero != zero || !(negative_infinity < -1.7976931348623157e308) {
+        return 1;
+    }
+    const nan = divide(zero, zero);
+    if nan == nan || nan < zero || nan <= zero || nan > zero || nan >= zero || !(nan != zero) {
+        return 2;
+    }
+    const small: f32 = 1.401298464324817e-45;
+    const double_small: f64 = 4.9406564584124654e-324;
+    if small == 0.0 || small * 2.0 == small || double_small <= 0.0 || double_small * 2.0 == double_small {
+        return 3;
+    }
+    if separate(1.00000011920928955078125, 0.99999988079071044921875) != 0.0 {
+        return 4;
+    }
+    return 0;
+}

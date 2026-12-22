@@ -52,12 +52,29 @@ def payload_package(out, source, compiler, package_cache):
     return ["package.toml", "--target", "zeo-dev", "--locked"]
 
 
+def native_driver(cc, float_mode):
+    includes = [ROOT / "compiler/src/native", ROOT / "src/codegen/runtime"]
+    if os.name == "nt":
+        fp = "/fp:fast" if float_mode == "fast" else "/fp:strict"
+        return [cc, "/nologo", "/std:c17", fp, *(f"/I{path}" for path in includes)]
+    if float_mode == "fast":
+        fp = ["-ffast-math", "-fno-finite-math-only", "-ffp-contract=fast"]
+    else:
+        fp = ["-ffp-contract=off", "-frounding-math", "-fexcess-precision=standard"]
+    return [cc, "-std=c17", *fp, *(f"-I{path}" for path in includes)]
+
+
+def native_link_arguments(sources, executable):
+    if os.name == "nt":
+        return ["/O2", *sources, f"/Fo{executable.parent}/", f"/Fe{executable}"]
+    return ["-O2", *sources, "-o", executable, "-lm"]
+
+
 def compare(args, source, status=0, *, profile="debug", checks="on", float_mode="strict",
             package=False, abi=False, guard_probe=False, trap=None, seed_bad_initializer=False,
-            divergent_operands=False):
+            divergent_operands=False, compact_statics=False, float_boundary=False):
     out = args.out / f"{source.stem}-{profile}-{checks}-{float_mode}"
     out.mkdir()
-    native = ["src/native.c"] if abi else []
     if source.is_dir():
         shutil.copytree(source, out, dirs_exist_ok=True)
         compiler_args = ["package.toml", "--target", "app"]
@@ -67,6 +84,7 @@ def compare(args, source, status=0, *, profile="debug", checks="on", float_mode=
         copied = out / source.name
         shutil.copy2(source, copied)
         compiler_args = [copied]
+    native = [Path("src/native.c")] if (out / "src/native.c").is_file() else []
 
     flags = ["--profile", profile, "--runtime-checks", checks, "--float-mode", float_mode]
     for name in ("generated", "repeat"):
@@ -83,6 +101,10 @@ def compare(args, source, status=0, *, profile="debug", checks="on", float_mode=
         raise SystemExit(f"Wrong runtime check policy in {out}")
     if f"#define ZDEV_FLOAT_FAST {int(float_mode == 'fast')}\n" not in header:
         raise SystemExit(f"Wrong float policy in {out}")
+    if compact_statics:
+        entry = out / "generated/zeo_entry.c"
+        if entry.stat().st_size > 4096 or " = {0};" not in entry.read_text(encoding="utf-8"):
+            raise SystemExit(f"Unbounded zero static initializer in {entry}")
 
     seed_build = [args.seed, "build", *compiler_args, *flags, "--linker", "system", "-o", "seed.exe"]
     if seed_bad_initializer:
@@ -120,17 +142,11 @@ def compare(args, source, status=0, *, profile="debug", checks="on", float_mode=
         objects = out / f"native-{index}"
         objects.mkdir()
         sources = sorted(Path("generated") / name for name in first if name.endswith(".c"))
-        includes = [ROOT / "compiler/src/native", ROOT / "src/codegen/runtime"]
         executable = objects / "probe.exe"
-        if os.name == "nt":
-            driver = [cc, "/nologo", "/std:c17", *(f"/I{path}" for path in includes)]
-            preprocess = ["/EP"]
-            build = ["/O2", *sources, *native, f"/Fo{objects}/", f"/Fe{executable}"]
-        else:
-            driver = [cc, "-std=c17", *(f"-I{path}" for path in includes)]
-            preprocess = ["-E", "-P"]
-            build = ["-O2", *sources, *native, "-o", executable]
+        driver = native_driver(cc, float_mode)
+        build = native_link_arguments([*sources, *native], executable)
         if guard_probe:
+            preprocess = ["/EP"] if os.name == "nt" else ["-E", "-P"]
             preprocessed, _ = run(out, f"guards-{index}", [*driver, *preprocess, "generated/zeo_unit_0.c"])
             observed = (
                 b"array index out of bounds" in preprocessed,
@@ -143,12 +159,49 @@ def compare(args, source, status=0, *, profile="debug", checks="on", float_mode=
         actual = run(out, f"run-{index}", [executable], status)
         if actual != expected:
             raise SystemExit(f"Unexpected native output in {out}")
+        if float_boundary:
+            assert_float_boundary(out, cc, index, sources, native)
         if abi:
             assert_alignment_oracle(out, driver, header, index, sources)
         if divergent_operands and profile == "debug" and checks == "on":
             assert_missing_temporary_oracle(out, driver, index)
     reference = " (pinned seed rejects generated C)" if seed_bad_initializer or divergent_operands else ""
     print(f"{source.name} {profile} {checks} {float_mode}: {status}{reference}", flush=True)
+
+
+def assert_float_boundary(out, cc, index, sources, native):
+    entry = Path("generated/zeo_entry.c")
+    obj = out / f"incompatible-{index}.obj"
+    compile_args = ["/c", entry, f"/Fo{obj}"] if os.name == "nt" else ["-c", entry, "-o", obj]
+    fast_driver = native_driver(cc, "fast")
+    if os.name != "nt":
+        # The ordinary fast build still permits nonfinite values.
+        fast_driver.append("-ffinite-math-only")
+    stdout, stderr = run(out, f"incompatible-float-{index}", [*fast_driver, *compile_args], status=None)
+    message = b"strict floating-point support requires fast-math, finite-math-only, and implicit contraction to be disabled"
+    if message not in stdout + stderr or obj.exists():
+        raise SystemExit(f"Strict C generated the wrong diagnostic under incompatible floating-point flags in {out}")
+
+    # Remove one reset at a time. C changes the rounding direction across
+    # both boundaries, so each missing reset must change the observed result.
+    cases = (
+        ("import", r"(^double zv\d+ = change_rounding\(zv\d+\);\n)", 2),
+        ("export", r"(^double round_sum\([^\n]*\) \{\n)", 4),
+    )
+    for boundary, pattern, status in cases:
+        directory = out / f"missing-float-{boundary}-{index}"
+        shutil.copytree(out / "generated", directory)
+        unit = directory / "zeo_unit_0.c"
+        corrupted, count = re.subn(pattern + r"zeo_float_environment\(\);\n", r"\1",
+                                   unit.read_text(encoding="utf-8"), flags=re.MULTILINE)
+        if count != 1:
+            raise SystemExit(f"Expected one floating-point environment reset at {boundary} in {unit}")
+        unit.write_text(corrupted, encoding="utf-8")
+        executable = directory / "probe.exe"
+        inputs = [directory / source.name for source in sources] + native
+        run(out, f"compile-float-{boundary}-{index}",
+            [*native_driver(cc, "strict"), *native_link_arguments(inputs, executable)])
+        run(out, f"run-float-{boundary}-{index}", [executable], status)
 
 
 def assert_alignment_oracle(out, driver, header, index, sources):
@@ -213,22 +266,18 @@ def reject_input(args, name, code, message):
 
 
 def float_surface(args):
+    for checks in ("on", "off"):
+        for mode in ("strict", "fast"):
+            compare(args, FIXTURES / "float.zeo", checks=checks, float_mode=mode)
+        compare(args, FIXTURES / "float-strict.zeo", checks=checks)
+    compare(args, FIXTURES / "float-static-zero.zeo", compact_statics=True)
+    compare(args, FIXTURES / "float-derived-equality.zeo")
+    compare(args, FIXTURES / "float-boundary", float_boundary=True)
+
     out = args.out / "float-surface"
     out.mkdir()
     source = out / "float.zeo"
     shutil.copy2(FIXTURES / source.name, source)
-    for mode in ("strict", "fast"):
-        flags = ["--float-mode", mode]
-        executable = out / f"seed-{mode}.exe"
-        run(out, f"seed-build-{mode}", [args.seed, "build", source, *flags, "-o", executable])
-        run(out, f"seed-run-{mode}", [executable])
-        directory = out / mode
-        directory.mkdir()
-        _, stderr = run(out, f"reject-float-{mode}", [
-            args.candidate, "emit-c", source, directory, *flags,
-        ], status=1)
-        if b"checked lowering is not implemented" not in stderr or any(directory.iterdir()):
-            raise SystemExit(f"Wrong floating-point rejection in {directory}")
     bad = out / "bad-mode"
     bad.mkdir()
     _, stderr = run(out, "reject-invalid-mode", [
@@ -239,7 +288,7 @@ def float_surface(args):
     _, stderr = run(out, "seed-reject-invalid-mode", [
         args.seed, "emit-c", source, "-o", out / "invalid.c", "--float-mode", "approximate",
     ], status=1)
-    if b"expected strict or fast" not in stderr:
+    if b"expected strict or fast" not in stderr or (out / "invalid.c").exists():
         raise SystemExit(f"Wrong reference float-mode rejection in {out}")
     print("float mode acceptance and rejection", flush=True)
 

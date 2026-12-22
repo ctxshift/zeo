@@ -817,16 +817,33 @@ preconditions of unchecked execution.
 The emitter defaults to strict floating-point mode and records
 `--float-mode strict|fast` in the C header. The locked compiler replay uses
 the default strict mode. The integer numeric fixture matches the seed
-in both modes with runtime checks enabled and disabled. Floating-point checked IR
-and C lowering remain outside the bootstrap subset. The differential
-exercises the seed's strict and fast modes on a floating-point fixture
-and requires the development driver to diagnose that fixture in both modes.
+in both modes with runtime checks enabled and disabled. A floating-point
+fixture compares native execution in both modes with runtime checks enabled
+and disabled. It covers typed arithmetic, compound assignment, comparisons,
+and decimal literals near rounding midpoints. A strict-only fixture checks
+signed zero, NaN comparisons, subnormals, and separate rounding of multiply
+and subtract. Additional strict fixtures bound the generated C for nested
+zero static arrays, check negative zero after static initialization, and
+exercise signed zero and NaN in derived record and variant equality. A C
+fixture changes the rounding direction across import and export boundaries.
+Removing either reset changes the program's exit status. The negative
+compilation test requires a policy diagnostic for `/fp:fast` on Windows
+and for fast mode with `-ffinite-math-only` on Unix. The ordinary Unix
+fast configuration allows nonfinite values and can pass this guard.
+Both drivers reject invalid float modes before emitting C.
+
+The checked IR differential (`checked_ir_differential.py`) does not
+normalize float literal payloads. The native C differential qualifies the
+floating-point execution cases.
 
 Compile every `zeo_*.c` in the output directory as C11 or later. Add
 `compiler/src/native` and `src/codegen/runtime` to the include path.
 `zeo_program.h` includes the bootstrap runtime header, which in turn uses
-the shared integer, memory and UTF-8 runtime sources. Link the resulting
-objects with the package's C sources and platform link inputs. For the
+the shared integer, memory and UTF-8 runtime sources. Floating-point
+programs also use the shared float runtime. Apply the
+[floating-point C compiler and linker options](../docs/language-tour.md#floating-point-arithmetic)
+for the selected mode. Link the resulting objects with the package's C
+sources and platform link inputs. For the
 compiler these inputs come from the compiler, Core and Std manifests,
 including the hosted Std libuv asset for the selected host. The development
 command has no native toolchain or linker dependency.

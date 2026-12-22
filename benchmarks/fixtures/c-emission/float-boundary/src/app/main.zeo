@@ -1,0 +1,20 @@
+extern C fn change_rounding(value: f64) -> f64;
+extern C fn call_export_under_upward_rounding() -> i32;
+
+export C fn round_sum(value: f64, delta: f64) -> f64 {
+    return value + delta;
+}
+
+fn main() -> i32 {
+    unsafe {
+        const value = change_rounding(1.0);
+        if value < 0.0 {
+            return 1;
+        }
+        const delta: f64 = 1.1102230246251565404236316680908203125e-16;
+        if value + delta != 1.0 {
+            return 2;
+        }
+        return call_export_under_upward_rounding();
+    }
+}

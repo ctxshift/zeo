@@ -1,0 +1,65 @@
+use core;
+
+fn c_float_literal(w: &mut CWriter, width: u32, value: CheckedFloat) -> Result<void, Problem> {
+    if value.negative {
+        try w.put("-");
+    }
+    try w.put("0x");
+    const hex = "0123456789abcdef";
+    var shift: u32 = 52;
+    while shift > 0 && value.significand >> shift == 0 {
+        shift -= 4;
+    }
+    while true {
+        const digit = core.num.assert_exact(usize, (value.significand >> shift) & 15);
+        try w.put(fragment(hex, digit, digit + 1));
+        if shift == 0 {
+            break;
+        }
+        shift -= 4;
+    }
+    if value.exponent < 0 {
+        try w.ids("p-@", core.num.assert_exact(usize, -value.exponent), 0, 0, 0);
+    } else {
+        try w.ids("p+@", core.num.assert_exact(usize, value.exponent), 0, 0, 0);
+    }
+    return w.put(if width == 32 { "f" } else { "" });
+}
+
+fn c_float_operation(
+    w: &mut CWriter,
+    width: u32,
+    op: CheckedOperator,
+    left: usize,
+    right: usize,
+) -> Result<void, Problem> {
+    const bits = core.num.assert_exact(usize, width);
+    match op {
+        CheckedOperator.Negate => return if (*w).fast_float {
+            w.ids("(-zv@)", left, 0, 0, 0)
+        } else {
+            w.ids("zeo_f@_neg(zv@)", bits, left, 0, 0)
+        },
+        _ => {
+        },
+    }
+    if (*w).fast_float {
+        try w.ids("(zv@ ", left, 0, 0, 0);
+        try w.put(op.text());
+        return w.ids(" zv@)", right, 0, 0, 0);
+    }
+    const arithmetic = c_opcode(op);
+    if arithmetic < 4 {
+        return w.ids("zeo_f@_binary(@, zv@, zv@)", bits, arithmetic, left, right);
+    }
+    const comparison: usize = match op {
+        CheckedOperator.Equal => 0,
+        CheckedOperator.NotEqual => 1,
+        CheckedOperator.Less => 2,
+        CheckedOperator.AtMost => 3,
+        CheckedOperator.Greater => 4,
+        CheckedOperator.AtLeast => 5,
+        _ => return Result.Err(checked_invariant()),
+    };
+    return w.ids("zeo_f@_compare(@, zv@, zv@)", bits, comparison, left, right);
+}

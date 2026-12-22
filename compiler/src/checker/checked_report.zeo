@@ -426,6 +426,12 @@ fn write_checked_operation(
             try add(buffer, "\t");
             try render_integer_value(value.magnitude, value.negative, buffer);
         },
+        CheckedOperation.Float(value) => {
+            try add(buffer, "\tfloat\t");
+            try render_integer_value(core.num.assert_exact(u128, value.significand), value.negative, buffer);
+            try add(buffer, "\t");
+            try render_integer_value(core.num.assert_exact(u128, if value.exponent < 0 { -value.exponent } else { value.exponent }), value.exponent < 0, buffer);
+        },
         CheckedOperation.Boolean(value) => {
             try add(buffer, "\tboolean");
             try add(buffer, if value {
@@ -615,11 +621,11 @@ fn write_checked_operation(
             try render_type(s, tree, state, returns, TypeText.Identity, buffer);
             try write_checked_cleanup(buffer, cleanup);
         },
-        CheckedOperation.Array(operands) => {
+        CheckedOperation.Array(operands, _) => {
             try add(buffer, "\tarray");
             try checked_optional(buffer, operands.first);
         },
-        CheckedOperation.Repeat(value, count) => {
+        CheckedOperation.Repeat(value, count, _) => {
             try add(buffer, "\trepeat");
             try checked_column(buffer, value);
             try checked_column(buffer, count);

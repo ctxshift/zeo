@@ -7,6 +7,15 @@
 #include <limits.h>
 #include <string.h>
 
+#if defined(ZDEV_FLOAT)
+#if ZDEV_FLOAT_FAST
+#define ZEO_FLOAT_FAST 1
+#else
+#include "float_env.c"
+#endif
+#include "float.c"
+#endif
+
 /* Explicit numeric operations still test for overflow in unchecked builds. */
 #define ZEO_CHECKED 1
 #define ZEO_CHECK(condition) (condition)
