@@ -217,7 +217,7 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
             output = next;
         } else if equals(flag, "--target") {
             target = next;
-        } else if ((mode == BuildMode.Run || mode == BuildMode.Serve) && wasi_runtime_option(flag)) ||
+        } else if ((mode == BuildMode.Run || mode == BuildMode.Serve || mode == BuildMode.Test) && wasi_runtime_option(flag)) ||
                   (mode == BuildMode.Serve && wasi_serve_option(flag)) {
             wasi_grants = true;
         } else if output_value_option(flag) {
@@ -332,7 +332,13 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
     var driver_data = try native_buffer(heap);
     defer core.mem.release(move driver_data);
     if manifest_path(request.path) {
-        const mode = if request.mode == BuildMode.Test { resolver.Mode.Test } else { resolver.Mode.Build };
+        const mode = if request.mode == BuildMode.Test {
+            resolver.Mode.Test
+        } else if request.mode == BuildMode.Serve || output_checker_target(request).platform == checker.Platform.Wasi {
+            resolver.Mode.Component
+        } else {
+            resolver.Mode.Build
+        };
         const program = try resolver.resolve_program(resolver.Request {
             manifest: request.path, target: request.target, cache: request.packages, mode, lock: request.lock,
         }, heap).map_err(resolver_message);

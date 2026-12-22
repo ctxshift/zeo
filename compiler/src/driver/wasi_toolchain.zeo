@@ -30,7 +30,7 @@ const WASI_RECEIPT_MAX_NODES: usize = 128;
 const WASI_DOCTOR_HELP: Text = "zeo doctor wasm\n\nVerify the installed WASI toolchain receipt, tool versions, hashes, and wasm32-wasip3 sysroot without network access.\n";
 
 enum WasiError {
-    Usage, SetupUsage, InspectUsage, Storage, MissingReceipt, Receipt, Host, Hash, Version, Sdk, Output, Process, Build, World, Grant, NetworkGrant, HttpGrant, PrebuiltOptions,
+    Usage, SetupUsage, InspectUsage, Storage, MissingReceipt, Receipt, Host, Hash, Version, Sdk, Output, Process, Build, World, Resolution(resolver.Error), NoMatchingTests, Grant, NetworkGrant, HttpGrant, PrebuiltOptions,
 }
 
 impl WasiError {
@@ -50,6 +50,8 @@ impl WasiError {
             WasiError.Process => "could not run WASI component tool",
             WasiError.Build => "could not build WASI component",
             WasiError.World => "invalid WASI component world or missing expected export",
+            WasiError.Resolution(problem) => problem.message(),
+            WasiError.NoMatchingTests => "no tests matched filter",
             WasiError.Grant => "invalid WASI directory or environment grant",
             WasiError.NetworkGrant => "the pinned Wasmtime CLI supports only full network inheritance; use --allow-net all",
             WasiError.PrebuiltOptions => "prebuilt .wasm inputs accept runtime grants and program arguments only",

@@ -32,11 +32,14 @@ fn wasi_build(
     var output_data = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move output_data);
     const output = if equals(request.output, "") {
-        try native_join::<comptime 4>(&mut output_data, [cwd, "/build/", target.name, if request.mode == BuildMode.Test { "-test.wasm" } else { ".wasm" }])
+        try wasi_default_output(request.path, target.name, request.mode == BuildMode.Test, &mut output_data)
     } else {
         try native_absolute(&mut output_data, cwd, request.output)
     };
     try native_distinct_output(heap, request.path, output, Option.Some(program), Option.Some(&assets));
+    if !command_world && !wasi_http_world(target.world) {
+        try wasi_distinct_wit_output(heap, request.path, output);
+    }
     const parent = proof_parent(output);
     try file.create_directory_all(parent).map_err(native_file_error);
     var work = try strings.heap(heap, 0).map_err(native_alloc);
@@ -44,10 +47,15 @@ fn wasi_build(
     const stage = try native_stage(&mut work, parent, heap);
     defer wasi_cleanup_stage(heap, stage);
     const profile_debug = request.profile == BuildProfile.Debug;
+    const testing = request.mode == BuildMode.Test;
+    const named_tests = testing && (!target.integration || program.has_named_tests());
+    if testing && !named_tests && !equals(request.test_filter, "") && !native_report_contains(core.text.bytes(target.name), core.text.bytes(request.test_filter)) {
+        return Result.Err(NativeError.Wasi(WasiError.NoMatchingTests));
+    }
     const emission = checker.COutput {
         directory: stage, layout: checker.CLayout.SingleFile, loose_site_path: Option.None(),
         checks: request.checks, locations: profile_debug, fast_float: request.fast_float,
-        tests: request.mode == BuildMode.Test && !target.integration,
+        tests: named_tests || request.list_tests,
         test_filter: request.test_filter, list_tests: request.list_tests,
         artifact: if command_world { checker.CArtifact.Executable } else { checker.CArtifact.SharedLibrary },
         destination: output, native_target: false, wasm: checker.WasmOutput.None,
@@ -79,12 +87,24 @@ fn wasi_build(
     try wasi_link(heap, request, &selected, target.world, stage, runtime, image, &assets, bindings);
     const verified_world = if command_world || wasi_http_world(target.world) { target.world } else { "" };
     try wasi_check_component(heap, &selected, image, verified_world).map_err(wasi_error);
+    if equals(verified_world, "") {
+        var wit = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move wit);
+        const source = try wasi_local_wit(request.path, &mut wit);
+        try wasi_check_local_world(&selected, source, image, target.world).map_err(wasi_error);
+    }
     try file.rename(image, output).map_err(native_file_error);
     if request.mode == BuildMode.Build { return Result.Ok(Exit.Success); }
-    if request.mode == BuildMode.Test && !target.integration {
-        return wasi_test(heap, selected.tools[WASI_RUNTIME].path, output, stage, cwd, format);
+    if named_tests {
+        return wasi_test(heap, selected.tools[WASI_RUNTIME].path, output, stage, cwd, format, arguments);
     }
     return wasi_launch(heap, &selected, output, request, arguments).map_err(wasi_error);
+}
+
+fn wasi_default_output<'a>(manifest: Text, name: Text, testing: bool, output: &'a mut strings.StringBuilder) -> Result<Text<'a>, NativeError> {
+    const parent = proof_parent(manifest);
+    return native_join::<comptime 5>(output, [parent, if equals(parent, ".") { "/" } else { "" },
+        if testing { "build/tests/" } else { "build/" }, name, if testing { "-test.wasm" } else { ".wasm" }]);
 }
 
 fn wasi_error(problem: WasiError) -> NativeError { return NativeError.Wasi(problem); }

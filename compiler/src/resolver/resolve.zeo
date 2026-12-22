@@ -123,13 +123,22 @@ impl Program {
         return Result.Ok(false);
     }
 
+    pub fn has_named_tests(self: &Self) -> bool {
+        for index in 0..vectors.len::<Declaration>(&(*self).modules.declarations) {
+            if (*vectors.get::<Declaration>(&(*self).modules.declarations, index)).kind == parser.Kind.Test {
+                return true;
+            }
+        }
+        return false;
+    }
+
     pub fn closed_entry(self: &Self) -> Option<usize> {
         if (*self).mode == Mode.Check || (*self).mode == Mode.CheckProduction {
             const primary = *vectors.get::<Target>(&(*self).selected, 0);
             if primary.integration || !same(get(&(*self).pool, primary.kind), "executable") {
                 return Option.None();
             }
-        } else if ((*self).mode != Mode.Build && (*self).mode != Mode.Test) || vectors.len::<Target>(&(*self).selected) != 1 {
+        } else if ((*self).mode != Mode.Build && (*self).mode != Mode.Component && (*self).mode != Mode.Test) || vectors.len::<Target>(&(*self).selected) != 1 {
             return Option.None();
         } else if (*self).mode == Mode.Test && !wasi_command_target(&(*self).pool, *vectors.get::<Target>(&(*self).selected, 0)) {
             return Option.None();

@@ -4,6 +4,7 @@ use core.json;
 use core.string_builder as strings;
 use diagnostic;
 use resolver;
+use std.process;
 
 fn wasi_inspect_command(heap: &HeapAllocator, arguments: Arguments, format: diagnostic.Format) -> Exit {
     return match wasi_inspect(heap, arguments) {
@@ -48,6 +49,9 @@ fn wasi_inspect(heap: &HeapAllocator, arguments: Arguments) -> Result<void, Wasi
     const input = if input_index == 0 { "package.toml" } else { try wasi_inspect_arg(arguments, input_index, &mut input_data) };
     const target = if target_index == 0 { "" } else { try wasi_inspect_arg(arguments, target_index, &mut target_data) };
     const world = if world_index == 0 { "" } else { try wasi_inspect_arg(arguments, world_index, &mut world_data) };
+    if (world_index != 0 && equals(world, "")) || (target_index != 0 && equals(target, "")) {
+        return Result.Err(WasiError.InspectUsage);
+    }
     var receipt_data = try strings.heap(heap, 0).map_err(wasi_storage);
     defer strings.release(move receipt_data);
     const receipt_path = try wasi_receipt_path(heap, &mut receipt_data);
@@ -55,12 +59,9 @@ fn wasi_inspect(heap: &HeapAllocator, arguments: Arguments) -> Result<void, Wasi
     defer json.release(move receipt);
     const selected = try wasi_selected(heap, &receipt);
     if manifest_path(input) {
-        const program = match resolver.resolve_program(resolver.Request {
-            manifest: input, target, cache: "", mode: resolver.Mode.Build, lock: resolver.LockPolicy.IfPresent,
-        }, heap) {
-            Result.Ok(value) => move value,
-            Result.Err(_) => return Result.Err(WasiError.InspectUsage),
-        };
+        const program = try resolver.resolve_program(resolver.Request {
+            manifest: input, target, cache: "", mode: resolver.Mode.Component, lock: resolver.LockPolicy.IfPresent,
+        }, heap).map_err(wasi_inspect_resolution);
         defer resolver.release_program(move program);
         const guest = match program.wasi_target() {
             Option.Some(value) => value,
@@ -69,11 +70,20 @@ fn wasi_inspect(heap: &HeapAllocator, arguments: Arguments) -> Result<void, Wasi
         if !equals(world, "") && !equals(world, guest.world) { return Result.Err(WasiError.World); }
         var output = try strings.heap(heap, 0).map_err(wasi_storage);
         defer strings.release(move output);
-        const path = try native_join::<comptime 3>(&mut output, ["build/", guest.name, ".wasm"]).map_err(wasi_native);
-        return wasi_inspect_artifact(heap, &selected, path, guest.world);
+        const assets = try program.native_inputs_for_wasm(heap).map_err(wasi_inspect_resolution);
+        defer resolver.release_native_inputs(move assets);
+        const path = try wasi_default_output(input, guest.name, false, &mut output).map_err(wasi_native);
+        if !wasi_command_world(guest.world) && !wasi_http_world(guest.world) {
+            var wit = try strings.heap(heap, 0).map_err(wasi_storage);
+            defer strings.release(move wit);
+            const source = try wasi_local_wit(input, &mut wit).map_err(wasi_native);
+            try wasi_check_local_world(&selected, source, path, guest.world);
+            return wasi_inspect_artifact(heap, &selected, path, guest.world, true);
+        }
+        return wasi_inspect_artifact(heap, &selected, path, guest.world, false);
     }
     if !equals(target, "") { return Result.Err(WasiError.InspectUsage); }
-    return wasi_inspect_artifact(heap, &selected, input, world);
+    return wasi_inspect_artifact(heap, &selected, input, world, false);
 }
 
 fn wasi_inspect_arg<'a>(arguments: Arguments, index: usize, buffer: &'a mut Buffer) -> Result<Text<'a>, WasiError> {
@@ -83,8 +93,21 @@ fn wasi_inspect_arg<'a>(arguments: Arguments, index: usize, buffer: &'a mut Buff
     };
 }
 
-fn wasi_inspect_artifact(heap: &HeapAllocator, tools: &WasiSelection, path: Text, world: Text) -> Result<void, WasiError> {
-    try wasi_check_component(heap, tools, path, world);
+fn wasi_inspect_resolution(problem: resolver.Error) -> WasiError { return WasiError.Resolution(problem); }
+
+fn wasi_check_local_world(tools: &WasiSelection, wit: Text, path: Text, world: Text) -> Result<void, WasiError> {
+    var command = try process.Command.new((*tools).tools[WASI_VALIDATOR].path).map_err(wasi_process_error);
+    defer process.Command.close(move command);
+    const flags = ["component", "targets", "--world", world, wit, path];
+    for index in 0..6 {
+        try command.arg(flags[index]).map_err(wasi_process_error);
+    }
+    if try native_wait(&command).map_err(wasi_native) != 0 { return Result.Err(WasiError.World); }
+    return Result.Ok();
+}
+
+fn wasi_inspect_artifact(heap: &HeapAllocator, tools: &WasiSelection, path: Text, world: Text, local: bool) -> Result<void, WasiError> {
+    try wasi_check_component(heap, tools, path, if local { "" } else { world });
     var text = try core.mem.allocate_heap(heap, 1048576, 0).map_err(wasi_storage);
     defer core.mem.release(move text);
     const used = try wasi_capture::<comptime 3>((*tools).tools[WASI_VALIDATOR].path, ["component", "wit", path], &mut text);

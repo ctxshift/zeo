@@ -44,6 +44,7 @@ struct NativeTestRun<'a> {
     image: Text<'a>,
     cwd: Text<'a>,
     wasi_runtime: Text<'a>,
+    wasi_args: Text<'a>,
 }
 
 fn run_native_tests(
@@ -55,7 +56,7 @@ fn run_native_tests(
     const plan = try native_test_output(heap, plan_path);
     defer file.release_contents(move plan);
     const records = try core.text.validate(file.contents_view(&plan)).map_err(native_text);
-    const run = NativeTestRun { image, cwd, wasi_runtime: "" };
+    const run = NativeTestRun { image, cwd, wasi_runtime: "", wasi_args: "" };
     return run_native_plan(heap, run, records, format);
 }
 
@@ -114,10 +115,8 @@ fn native_test_execute(
     if equals(run.wasi_runtime, "") {
         _ = try native_join::<comptime 4>(&mut *command, [run.image, "\0", run.cwd, "\0\0\0"]);
     } else {
-        _ = try native_join::<comptime 6>(&mut *command, [
-            run.wasi_runtime, "\0", run.cwd,
-            "\0\0\0run\0-S\0p3=y\0-S\0inherit-env=n\0-S\0inherit-network=n\0-S\0allow-ip-name-lookup=n\0-S\0http=n\0-S\0tcp=n\0-S\0udp=n\0",
-            run.image, "\0",
+        _ = try native_join::<comptime 7>(&mut *command, [
+            run.wasi_runtime, "\0", run.cwd, "\0\0\0", run.wasi_args, run.image, "\0",
         ]);
     }
     try strings.append_usize(&mut *command, index).map_err(native_test_format_error);

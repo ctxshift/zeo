@@ -147,14 +147,14 @@ fn wasi_record_selection(heap: &HeapAllocator, receipt: Text, tools: [Text; 5], 
     defer core.mem.release(move root_data);
     const sysroot = try wasi_canonical(root, &mut root_data);
     try wasi_append(&mut text, ",\"sysroot\":");
-    try wasi_quote(&mut text, sysroot);
+    try wasi_quote_sysroot_path(heap, &mut text, sysroot);
     try wasi_append(&mut text, ",\"sysroot_files\":[");
     const names = ["crt1-command.o", "libc.a"];
     for index in 0..2 {
         const file = try native_join::<comptime 3>(&mut scratch, [sysroot, "/lib/wasm32-wasip3/", names[index]]).map_err(wasi_native);
         const path = try wasi_canonical(file, &mut canonical);
         try wasi_append(&mut text, if index == 0 { "{\"path\":" } else { ",{\"path\":" });
-        try wasi_quote(&mut text, path);
+        try wasi_quote_sysroot_path(heap, &mut text, path);
         try wasi_append(&mut text, ",\"sha256\":");
         try wasi_append_digest(heap, &mut text, path, &mut scratch);
         try wasi_append(&mut text, "}");
@@ -193,6 +193,27 @@ fn wasi_quote(out: &mut strings.StringBuilder, value: Text) -> Result<void, Wasi
         Result.Ok => Result.Ok(),
         Result.Err(_) => Result.Err(WasiError.Output),
     };
+}
+
+fn wasi_quote_sysroot_path(heap: &HeapAllocator, out: &mut strings.StringBuilder, path: Text) -> Result<void, WasiError> {
+    comptime if core.comptime.is_windows() {
+        var native = try strings.heap(heap, 0).map_err(wasi_storage);
+        defer strings.release(move native);
+        const data = core.text.bytes(path);
+        const unc = bytes.starts_with(data, b"//");
+        try wasi_append(&mut native, if unc { "\\\\?\\UNC\\" } else { "\\\\?\\" });
+        var start: usize = if unc { 2 } else { 0 };
+        for index in start..core.mem.len(data) {
+            if data[index] != b'/' { continue; }
+            try wasi_append(&mut native, native_part(path, start, index));
+            try wasi_append(&mut native, "\\");
+            start = index + 1;
+        }
+        try wasi_append(&mut native, native_part(path, start, core.mem.len(data)));
+        return wasi_quote(out, try strings.view(&native).map_err(wasi_receipt_error));
+    } else {
+        return wasi_quote(out, path);
+    }
 }
 
 fn wasi_append_digest(heap: &HeapAllocator, out: &mut strings.StringBuilder, path: Text, scratch: &mut strings.StringBuilder) -> Result<void, WasiError> {

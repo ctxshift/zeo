@@ -14,8 +14,7 @@ fn wasi_bindings_directory<'a>(heap: &HeapAllocator, request: BuildRequest, tool
     const input = if wasi_http_world(world) {
         try wasi_http_wit(heap, runtime, stage, world, &mut source)
     } else {
-        const parent = proof_parent(request.path);
-        try native_join::<comptime 3>(&mut source, [parent, if equals(parent, ".") { "/" } else { "" }, "wit"])
+        try wasi_local_wit(request.path, &mut source)
     };
     const directory = try native_join::<comptime 2>(output, [stage, "/bindings"]);
     try file.create_directory(directory).map_err(native_file_error);
@@ -27,6 +26,39 @@ fn wasi_bindings_directory<'a>(heap: &HeapAllocator, request: BuildRequest, tool
     }
     if try native_wait(&bindgen) != 0 { return Result.Err(NativeError.Wasi(WasiError.World)); }
     return Result.Ok(directory);
+}
+
+fn wasi_local_wit<'a>(manifest: Text, out: &'a mut strings.StringBuilder) -> Result<Text<'a>, NativeError> {
+    const parent = proof_parent(manifest);
+    return native_join::<comptime 3>(out, [parent, if equals(parent, ".") { "/" } else { "" }, "wit"]);
+}
+
+fn wasi_distinct_wit_output(heap: &HeapAllocator, manifest: Text, output: Text) -> Result<void, NativeError> {
+    var local = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move local);
+    const input = try wasi_local_wit(manifest, &mut local);
+    var input_data = try native_buffer(heap);
+    defer core.mem.release(move input_data);
+    const root = try wasi_canonical(input, &mut input_data).map_err(wasi_error);
+    var output_data = try native_buffer(heap);
+    defer core.mem.release(move output_data);
+    const location = match proof_real(output, &mut output_data) {
+        Result.Ok(value) => value,
+        Result.Err(_) => match proof_real(proof_parent(output), &mut output_data) {
+            Result.Ok(value) => value,
+            Result.Err(_) => return Result.Ok(),
+        },
+    };
+    const physical = native_trim_directory(location);
+    comptime if core.comptime.is_windows() {
+        match native_validate_cache(native_trim_directory(root), physical) {
+            Result.Ok => {},
+            Result.Err(_) => return Result.Err(NativeError.OutputIsInput),
+        }
+    } else {
+        if cross_contains_path(native_trim_directory(root), physical) { return Result.Err(NativeError.OutputIsInput); }
+    }
+    return Result.Ok();
 }
 
 fn wasi_http_wit<'a>(heap: &HeapAllocator, runtime: Text, stage: Text, world: Text, out: &'a mut strings.StringBuilder) -> Result<Text<'a>, NativeError> {

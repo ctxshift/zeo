@@ -18,7 +18,33 @@ fn wasi_launch(heap: &HeapAllocator, tools: &WasiSelection, image: Text, request
     var command = try process.Command.new(tools.tools[WASI_RUNTIME].path).map_err(wasi_process_error);
     defer process.Command.close(move command);
     const serve = request.mode == BuildMode.Serve;
-    try command.arg(if serve { "serve" } else { "run" }).map_err(wasi_process_error);
+    var options = try strings.heap(heap, 0).map_err(wasi_storage);
+    defer strings.release(move options);
+    const network = try wasi_runtime_arguments(heap, arguments, serve, &mut options);
+    const packed = try strings.view(&options).map_err(wasi_receipt_error);
+    const data = core.text.bytes(packed);
+    var start: usize = 0;
+    for index in 0..core.mem.len(data) {
+        if data[index] != 0 { continue; }
+        try command.arg(native_part(packed, start, index)).map_err(wasi_process_error);
+        start = index + 1;
+    }
+    try wasi_host_requirements(heap, tools, image, network, serve);
+    try command.arg(image).map_err(wasi_process_error);
+    var scratch = try native_buffer(heap).map_err(wasi_native);
+    defer core.mem.release(move scratch);
+    for argument_index in request.run_arg..request.argc {
+        const value = match argument(argument_index, &mut scratch) {
+            Result.Ok(text) => text,
+            Result.Err(_) => return Result.Err(WasiError.Grant),
+        };
+        try command.arg(value).map_err(wasi_process_error);
+    }
+    return Result.Ok(Exit.Child(try native_wait(&command).map_err(wasi_native)));
+}
+
+fn wasi_runtime_arguments(heap: &HeapAllocator, arguments: Arguments, serve: bool, options: &mut strings.StringBuilder) -> Result<bool, WasiError> {
+    try wasi_append_argument(options, if serve { "serve" } else { "run" });
     var addressed = false;
     var scratch = try native_buffer(heap).map_err(wasi_native);
     defer core.mem.release(move scratch);
@@ -48,26 +74,30 @@ fn wasi_launch(heap: &HeapAllocator, tools: &WasiSelection, image: Text, request
         };
         if wasi_serve_option(flag) {
             if !serve || equals(grant, "") { return Result.Err(WasiError.Grant); }
-            try command.arg(flag).map_err(wasi_process_error);
-            try command.arg(grant).map_err(wasi_process_error);
+            try wasi_append_argument(options, flag);
+            try wasi_append_argument(options, grant);
             addressed = addressed || equals(flag, "--addr");
         } else if equals(flag, "--allow-net") {
             if !equals(grant, "all") { return Result.Err(WasiError.NetworkGrant); }
             network = true;
         } else if equals(flag, "--allow-env") {
             if !wasi_environment_name(grant) { return Result.Err(WasiError.Grant); }
-            try command.arg("--env").map_err(wasi_process_error);
-            try command.arg(grant).map_err(wasi_process_error);
+            try wasi_append_argument(options, "--env");
+            try wasi_append_argument(options, grant);
         } else {
-            try wasi_directory_grant(heap, &mut command, grant, &mut resolved, &mut mapped, &mut guests);
+            try wasi_directory_grant(options, grant, &mut resolved, &mut mapped, &mut guests);
         }
         index += 2;
     }
     if serve && !addressed {
-        try command.arg("--addr").map_err(wasi_process_error);
-        try command.arg("127.0.0.1:8080").map_err(wasi_process_error);
+        try wasi_append_argument(options, "--addr");
+        try wasi_append_argument(options, "127.0.0.1:8080");
     }
-    try wasi_runtime_flags(&mut command, network, serve);
+    try wasi_runtime_flags(options, network, serve);
+    return Result.Ok(network);
+}
+
+fn wasi_host_requirements(heap: &HeapAllocator, tools: &WasiSelection, image: Text, network: bool, serve: bool) -> Result<void, WasiError> {
     if serve || !network {
         var result = try core.mem.allocate_heap(heap, 1048576, 0).map_err(wasi_storage);
         defer core.mem.release(move result);
@@ -80,18 +110,15 @@ fn wasi_launch(heap: &HeapAllocator, tools: &WasiSelection, image: Text, request
             return Result.Err(WasiError.HttpGrant);
         }
     }
-    try command.arg(image).map_err(wasi_process_error);
-    for argument_index in request.run_arg..request.argc {
-        const value = match argument(argument_index, &mut scratch) {
-            Result.Ok(text) => text,
-            Result.Err(_) => return Result.Err(WasiError.Grant),
-        };
-        try command.arg(value).map_err(wasi_process_error);
-    }
-    return Result.Ok(Exit.Child(try native_wait(&command).map_err(wasi_native)));
+    return Result.Ok();
 }
 
-fn wasi_runtime_flags(command: &mut process.Command, network: bool, serve: bool) -> Result<void, WasiError> {
+fn wasi_append_argument(options: &mut strings.StringBuilder, argument: Text) -> Result<void, WasiError> {
+    try strings.append(options, argument).map_err(wasi_storage);
+    return strings.append(options, "\0").map_err(wasi_storage);
+}
+
+fn wasi_runtime_flags(options: &mut strings.StringBuilder, network: bool, serve: bool) -> Result<void, WasiError> {
     const settings = [
         "p3=y", "inherit-env=n",
         if network { "inherit-network=y" } else { "inherit-network=n" },
@@ -101,8 +128,8 @@ fn wasi_runtime_flags(command: &mut process.Command, network: bool, serve: bool)
         if network { "udp=y" } else { "udp=n" },
     ];
     for index in 0..7 {
-        try command.arg("-S").map_err(wasi_process_error);
-        try command.arg(settings[index]).map_err(wasi_process_error);
+        try wasi_append_argument(options, "-S");
+        try wasi_append_argument(options, settings[index]);
     }
     return Result.Ok();
 }
@@ -120,7 +147,7 @@ fn wasi_environment_name(grant: Text) -> bool {
     return true;
 }
 
-fn wasi_directory_grant(heap: &HeapAllocator, command: &mut process.Command, grant: Text, resolved: &mut Buffer, mapped: &mut strings.StringBuilder, guests: &mut strings.StringBuilder) -> Result<void, WasiError> {
+fn wasi_directory_grant(options: &mut strings.StringBuilder, grant: Text, resolved: &mut Buffer, mapped: &mut strings.StringBuilder, guests: &mut strings.StringBuilder) -> Result<void, WasiError> {
     const data = core.text.bytes(grant);
     const size = core.mem.len(data);
     var split = size;
@@ -154,16 +181,10 @@ fn wasi_directory_grant(heap: &HeapAllocator, command: &mut process.Command, gra
     }
     try strings.append(guests, guest).map_err(wasi_storage);
     try strings.append(guests, "\0").map_err(wasi_storage);
-    try command.arg("--dir").map_err(wasi_process_error);
-    // The inferred guest spelling may borrow mapped, so add directory arguments in a separate buffer.
-    return wasi_add_directory(heap, command, location, guest);
-}
-
-fn wasi_add_directory(heap: &HeapAllocator, command: &mut process.Command, location: Text, guest: Text) -> Result<void, WasiError> {
-    var path = try strings.heap(heap, 0).map_err(wasi_storage);
-    defer strings.release(move path);
-    const grant = try native_join::<comptime 3>(&mut path, [location, "::", guest]).map_err(wasi_native);
-    return command.arg(grant).map_err(wasi_process_error);
+    try wasi_append_argument(options, "--dir");
+    try strings.append(options, location).map_err(wasi_storage);
+    try strings.append(options, "::").map_err(wasi_storage);
+    return wasi_append_argument(options, guest);
 }
 
 fn wasi_valid_guest(guest: Text) -> bool {
@@ -193,14 +214,18 @@ fn wasi_prebuilt(heap: &HeapAllocator, request: BuildRequest, arguments: Argumen
     return wasi_launch(heap, &selected, request.path, request, arguments).map_err(wasi_error);
 }
 
-fn wasi_test(heap: &HeapAllocator, runtime: Text, image: Text, stage: Text, cwd: Text, format: diagnostic.Format) -> Result<Exit, NativeError> {
+fn wasi_test(heap: &HeapAllocator, runtime: Text, image: Text, stage: Text, cwd: Text, format: diagnostic.Format, arguments: Arguments) -> Result<Exit, NativeError> {
     var path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move path);
     const plan_path = try native_join::<comptime 2>(&mut path, [stage, "/.test-plan"]);
     const plan = try native_test_output(heap, plan_path);
     defer file.release_contents(move plan);
     const records = try core.text.validate(file.contents_view(&plan)).map_err(native_text);
-    return run_native_plan(heap, NativeTestRun { image, cwd, wasi_runtime: runtime }, records, format);
+    var options = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move options);
+    _ = try wasi_runtime_arguments(heap, arguments, false, &mut options).map_err(wasi_error);
+    const wasi_args = try strings.view(&options).map_err(native_text);
+    return run_native_plan(heap, NativeTestRun { image, cwd, wasi_runtime: runtime, wasi_args }, records, format);
 }
 
 fn wasi_prebuilt_arguments(heap: &HeapAllocator, mode: BuildMode, arguments: Arguments) -> Result<void, NativeError> {

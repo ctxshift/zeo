@@ -128,7 +128,8 @@ fn select_targets<'a>(
     var inline_laws = !named;
     for index in 0..vectors.len::<Target>(&(*graph).targets) {
         const target = *vectors.get::<Target>(&(*graph).targets, index);
-        if target.owner != 0 {
+        if target.owner != 0 || (request.mode == Mode.Component &&
+           (!same(get(pool, target.kind), "component") || (!named && target.integration))) {
             continue;
         }
         if named {
