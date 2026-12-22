@@ -16,8 +16,7 @@ from compiler_prerequisite_workload import Evidence, digest, require
 io = import_module("bootstrap-host-io")
 HERE = Path(__file__).resolve().parent
 MANIFEST = "snapshot.json"
-SOURCE_PATHS = ("compiler", "src/codegen/runtime", "verification/lean/lean-toolchain",
-                "verification/lean/Zeo.lean", "verification/lean/Zeo")
+SOURCE_PATHS = ("compiler", "src/codegen/runtime")
 EMIT_FLAGS = (*io.FLAGS, "--target", "zeo-dev", "--locked")
 OFFLINE_REGISTRY = "bootstrap"
 MACHINE_PATH = re.compile(

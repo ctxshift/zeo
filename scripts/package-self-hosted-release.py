@@ -15,8 +15,9 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 GIT = ("git", "--no-replace-objects", "-c", "core.autocrlf=false")
 SUPPORT = "scripts/self-hosted-release"
-SOURCE = (*snapshot.SOURCE_PATHS, "examples/verified-occupancy", "tests/fixtures/compiler-prerequisites/package.toml",
-          "tests/fixtures/compiler-prerequisites/package.lock")
+SOURCE = (*snapshot.SOURCE_PATHS, "verification/lean/lean-toolchain",
+          "verification/lean/Zeo.lean", "verification/lean/Zeo", "examples/verified-occupancy",
+          "tests/fixtures/compiler-prerequisites/package.toml", "tests/fixtures/compiler-prerequisites/package.lock")
 BOOTSTRAP = ("docs/bootstrap-snapshot-v1.json", "scripts/bootstrap-release/verify.cmake",
              "scripts/bootstrap-release/toolchain.cmake")
 

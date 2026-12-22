@@ -4,6 +4,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <iphlpapi.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
@@ -58,7 +59,28 @@ typedef struct {
     HANDLE process;
 } CompilerServer;
 
-static int traced(PROCESS_INFORMATION process, const wchar_t *allow) {
+/* CREATE_PROCESS debug notifications may arrive after the root has exited.
+   A child already counted in the job still has to be audited. */
+static int job_contains_only_servers(HANDLE job, const CompilerServer *servers, unsigned count) {
+    union {
+        JOBOBJECT_BASIC_PROCESS_ID_LIST info;
+        unsigned char bytes[offsetof(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList) +
+                            (SERVER_CAPACITY + 1) * sizeof(ULONG_PTR)];
+    } list;
+    if (!QueryInformationJobObject(job, JobObjectBasicProcessIdList, &list, sizeof(list), NULL)) {
+        if (GetLastError() == ERROR_MORE_DATA) return 0;
+        return -1;
+    }
+    if (list.info.NumberOfAssignedProcesses != list.info.NumberOfProcessIdsInList) return 0;
+    for (DWORD index = 0; index < list.info.NumberOfProcessIdsInList; ++index) {
+        unsigned server = 0;
+        while (server < count && servers[server].pid != list.info.ProcessIdList[index]) ++server;
+        if (server == count) return 0;
+    }
+    return 1;
+}
+
+static int traced(PROCESS_INFORMATION process, HANDLE job, const wchar_t *allow) {
     wchar_t path[PATH_CAPACITY];
     unsigned live = 0;
     unsigned servers = 0;
@@ -135,6 +157,9 @@ static int traced(PROCESS_INFORMATION process, const wchar_t *allow) {
             return win_error(L"ContinueDebugEvent");
         }
         if (root_exited && live == servers) {
+            int complete = job_contains_only_servers(job, compiler_servers, servers);
+            if (complete < 0) return win_error(L"QueryInformationJobObject");
+            if (!complete) continue;
             /* The approved MSVC PDB server may idle after all replay processes exit. */
             for (unsigned index = 0; index < servers; ++index) {
                 CompilerServer server = compiler_servers[index];
@@ -219,16 +244,41 @@ int wmain(int argc, wchar_t **argv) {
     startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
     wchar_t *command = quote_command(argv + 4);
     if (!command) return AUDIT_FAILURE;
+    HANDLE job = CreateJobObjectW(NULL, NULL);
+    if (!job) {
+        int failed = win_error(L"CreateJobObject");
+        free(command);
+        return failed;
+    }
     PROCESS_INFORMATION process;
-    BOOL started = CreateProcessW(NULL, command, NULL, NULL, TRUE, DEBUG_PROCESS, NULL, argv[2],
-                                  &startup, &process);
+    BOOL started = CreateProcessW(NULL, command, NULL, NULL, TRUE, DEBUG_PROCESS | CREATE_SUSPENDED,
+                                  NULL, argv[2], &startup, &process);
     DWORD error = GetLastError();
     free(command);
     if (!started) {
+        CloseHandle(job);
         SetLastError(error);
         return win_error(L"CreateProcess");
     }
-    int result = traced(process, argv[3]);
+    if (!AssignProcessToJobObject(job, process.hProcess)) {
+        int failed = win_error(L"AssignProcessToJobObject");
+        TerminateProcess(process.hProcess, AUDIT_FAILURE);
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+        CloseHandle(job);
+        return failed;
+    }
+    if (ResumeThread(process.hThread) == (DWORD)-1) {
+        int failed = win_error(L"ResumeThread");
+        TerminateJobObject(job, AUDIT_FAILURE);
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+        CloseHandle(job);
+        return failed;
+    }
+    int result = traced(process, job, argv[3]);
+    if (result == AUDIT_FAILURE || result == FORBIDDEN) TerminateJobObject(job, result);
+    CloseHandle(job);
     if (offline && !disconnected()) return AUDIT_FAILURE;
     return result;
 }

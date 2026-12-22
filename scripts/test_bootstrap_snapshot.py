@@ -27,6 +27,13 @@ class SnapshotTests(unittest.TestCase):
         manifest.write_text(json.dumps({"format": 1, "payload": snapshot.inventory(self.root)}), encoding="utf-8")
         self.checksum = snapshot.digest(manifest)
 
+    def test_current_lean_sources_do_not_change_the_frozen_source_scope(self):
+        current = import_module("package-self-hosted-release")
+        self.assertEqual(snapshot.SOURCE_PATHS, ("compiler", "src/codegen/runtime"))
+        for path in ("verification/lean/lean-toolchain", "verification/lean/Zeo.lean",
+                     "verification/lean/Zeo"):
+            self.assertIn(path, current.SOURCE)
+
     def test_rejects_missing_altered_and_added_inputs(self):
         snapshot.verified(self.root, self.checksum)
         self.unit.unlink()
