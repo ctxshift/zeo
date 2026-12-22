@@ -812,6 +812,11 @@ fn report_expanded_function(
             Option.Some(frame) => {
                 match frame.key {
                     Obligation.EqInstance(instance, arguments) => {
+                        if (*state).proof {
+                            // Expansion has already ordered dependencies ahead of their users.
+                            try push_flow_entry(&mut (*state).evidence, FlowEntry.Evidence(
+                                PackageEvidence.Call(container, END, RowKind.Instantiation, function, instance, arguments)));
+                        }
                         if tree.file_count() == 0 {
                             count = try report_expanded_receiver(input, tree, heap, format, instance, state, message, batch, count);
                         } else {

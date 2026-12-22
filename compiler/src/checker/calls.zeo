@@ -654,15 +654,15 @@ fn function_call(
     if arg != node || param != params {
         return Result.Err(at_node(s, tree, head, ProblemKind.Call));
     }
-    try verify_specialization(s, tree, function, head, mark, state);
+    const specialization = try verify_specialization(s, tree, function, head, mark, state);
     const result = try resolve_type(s, tree, function, returns, state);
     try state.row(RowKind.Call, node, function, result);
     if (*state).record_evidence && arguments != END {
         try state.row(RowKind.Instantiation, node, function, arguments);
     }
-    if (*state).proof && (*state).proof_owner != NO_NODE && arguments != END {
+    if (*state).proof && (*state).proof_owner != NO_NODE && specialization != END {
         try push_flow_entry(&mut (*state).evidence, FlowEntry.Evidence(
-            PackageEvidence.Call((*state).proof_owner, END, RowKind.Instantiation, node, function, arguments)));
+            PackageEvidence.Call((*state).proof_owner, END, RowKind.Instantiation, node, function, specialization)));
     }
     var parameter_types = END;
     var boundary = params;

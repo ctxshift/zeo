@@ -371,7 +371,8 @@ def surface(args):
                         "law test_f(x: bool) ensures((x || f(x)) && g(true));\n", encoding="utf-8")
         require(cli(args, "order", path)[0] == 0, "short-circuit law did not export")
         manifest = json.loads((args.out / "order/manifest.json").read_bytes())
-        require([row["declaration"] for row in manifest["functions"]] == ["f", "g"],
+        require([row["selector"]["declaration"] for row in manifest["functions"]
+                 if not row["selector"]["declaration"].startswith("$law_")] == ["f", "g"],
                 "callee discovery differs from the reference")
         covered = manifest["translation_validation"]["covered"]
         require([row["function"]["declaration"] for row in covered] == ["f", "g", "$law_ensures_test_f"],

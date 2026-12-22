@@ -87,7 +87,7 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, p
     defer strings.release(move manifest);
     const exe_digest = proof_col(base, 0);
     try proof_write::<comptime 3>(&mut manifest, ["{\"zeo_executable_sha256\":\"", exe_digest, "\","]);
-    try proof_manifest(&mut manifest, pool, opts, program, &model, &exported, &artifacts, inputs, try proof_view(&sources), semantics);
+    try proof_manifest(heap, &mut manifest, pool, opts, program, &model, &exported, &artifacts, inputs, try proof_view(&sources), semantics);
     const manifest_text = try proof_view(&manifest);
     const hash = resolver.native_text_digest(manifest_text);
     const snapshot = try core.text.validate(core.mem.slice_from_array(&hash)).map_err(proof_utf8);
@@ -287,21 +287,13 @@ fn proof_source_name<'a>(program: &'a ProofProgram, entry: ProofInput<'a>) -> Te
     return if (*program).paired { native_basename(entry.path) } else { entry.logical };
 }
 
-fn proof_manifest(out: &mut strings.StringBuilder, pool: &ProofPool, opts: VerifyOptions, program: &ProofProgram, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts, inputs: Text, sources: Text, semantics: Text) -> Result<void, ProofError> {
+fn proof_manifest(heap: &HeapAllocator, out: &mut strings.StringBuilder, pool: &ProofPool, opts: VerifyOptions, program: &ProofProgram, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts, inputs: Text, sources: Text, semantics: Text) -> Result<void, ProofError> {
     try proof_write::<comptime 5>(out, ["\"schema\":1,\"frontend\":\"zeo-dev checked-proof\",\"laws\":[", try proof_view(&(*exported).laws), "],\"contracts\":[", try proof_view(&(*exported).contracts), "],\"contract_mode\":"]);
     if opts.contracts { try proof_escape(out, if opts.total { "total" } else { "conditional" }, false); }
     else { try proof_write::<comptime 1>(out, ["null"]); }
-    try proof_write::<comptime 1>(out, [",\"functions\":["]);
-    var nonempty = false;
-    for index in 0..vectors.len::<ProofBody>(&(*model).bodies) {
-        const body = *vectors.get::<ProofBody>(&(*model).bodies, index);
-        const function = try proof_function_row(program, body.function);
-        if equals(function.kind, "law") { continue; }
-        if nonempty { try proof_write::<comptime 1>(out, [","]); }
-        try proof_selector(out, function, function.name);
-        nonempty = true;
-    }
-    try proof_write::<comptime 3>(out, ["],\"sources\":", sources, ",\"configuration\":{\"runtime_checks\":true,\"pointer_bits\":"]);
+    try proof_write::<comptime 1>(out, [",\"functions\":"]);
+    try proof_manifest_functions(heap, out, program, model);
+    try proof_write::<comptime 3>(out, [",\"types\":[],\"sources\":", sources, ",\"configuration\":{\"runtime_checks\":true,\"pointer_bits\":"]);
     try proof_nat(out, (*program).bits);
     try proof_write::<comptime 1>(out, [",\"target\":"]);
     if opts.target.size == 0 { try proof_write::<comptime 1>(out, ["null"]); }

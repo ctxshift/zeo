@@ -1,0 +1,113 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use resolver;
+
+fn proof_manifest_functions(
+    heap: &HeapAllocator, out: &mut strings.StringBuilder, program: &ProofProgram, model: &ProofModel,
+) -> Result<void, ProofError> {
+    var ordinals = try vectors.heap::<IrOrdinal>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<IrOrdinal>(move ordinals);
+    try ir_ordinals(program, heap, &mut ordinals);
+    var selected = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move selected);
+    var scratch = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move scratch);
+    try proof_write::<comptime 1>(out, ["["]);
+    for index in 0..vectors.len::<ProofBody>(&(*model).bodies) {
+        const entry = *vectors.get::<ProofBody>(&(*model).bodies, index);
+        const function = try proof_function_row(program, entry.function);
+        const slot = try ir_declaration(&ordinals, function, entry.body);
+        const name = if equals(function.kind, "law") {
+            const clause = if entry.body == function.body { InlineClause.Ensures } else { InlineClause.Requires };
+            try proof_name::<comptime 2>(&mut selected, [inline_clause_prefix(clause), function.name])
+        } else {
+            function.name
+        };
+        if index != 0 { try proof_write::<comptime 1>(out, [","]); }
+        try proof_write::<comptime 1>(out, ["{\"selector\":"]);
+        try proof_selector(out, function, name);
+        try proof_write::<comptime 1>(out, [",\"span\":"]);
+        try proof_span_json(out, function.source, slot.start, slot.end);
+        try proof_write::<comptime 1>(out, [",\"checked_index\":"]);
+        try proof_nat(out, slot.index);
+        try proof_write::<comptime 1>(out, [",\"checked_symbol\":"]);
+        const loose = (*program).paired || equals(proof_col(proof_row(program, function.row), 2), "-");
+        try proof_checked_symbol(heap, out, &mut scratch, function.source, name, slot.private_name, loose);
+        try proof_write::<comptime 1>(out, [",\"lean_name\":"]);
+        try proof_escape(out, (*model).symbols.get(entry.symbol), false);
+        try proof_write::<comptime 1>(out, [",\"parameters\":["]);
+        var parameter = function.params;
+        var ordinal: usize = 0;
+        while parameter != PROOF_NONE {
+            const node = try proof_node(program, parameter);
+            if ordinal != 0 { try proof_write::<comptime 1>(out, [","]); }
+            try proof_write::<comptime 1>(out, ["{\"name\":"]);
+            try proof_escape(out, node.arg(1), false);
+            try proof_write::<comptime 1>(out, [",\"binding\":"]);
+            try proof_nat(out, ordinal);
+            try proof_write::<comptime 1>(out, [",\"ty\":"]);
+            try proof_type_json(out, &mut scratch, program, node.ty);
+            try proof_write::<comptime 1>(out, ["}"]);
+            parameter = node.next;
+            ordinal += 1;
+        }
+        try proof_write::<comptime 1>(out, ["],\"result\":"]);
+        try proof_type_json(out, &mut scratch, program, function.result);
+        try proof_write::<comptime 1>(out, ["}"]);
+    }
+    return proof_write::<comptime 1>(out, ["]"]);
+}
+
+fn proof_span_json(out: &mut strings.StringBuilder, origin: Text, start: usize, end: usize) -> Result<void, ProofError> {
+    try proof_write::<comptime 1>(out, ["{\"source\":"]);
+    try proof_escape(out, origin, false);
+    try proof_write::<comptime 1>(out, [",\"byte_start\":"]);
+    try proof_nat(out, start);
+    try proof_write::<comptime 1>(out, [",\"byte_end\":"]);
+    try proof_nat(out, end);
+    return proof_write::<comptime 1>(out, ["}"]);
+}
+
+fn proof_type_json(out: &mut strings.StringBuilder, scratch: &mut strings.StringBuilder, program: &ProofProgram, ty: Text) -> Result<void, ProofError> {
+    try proof_write::<comptime 1>(out, ["{\"zeo\":"]);
+    if equals(ty, "usize") {
+        const word = try proof_name::<comptime 2>(scratch, ["u", try proof_width(program, ty)]);
+        try proof_escape(out, word, false);
+    } else {
+        try proof_escape(out, ty, false);
+    }
+    try proof_write::<comptime 1>(out, [",\"lean\":"]);
+    strings.clear(scratch);
+    try proof_qualified_type(scratch, program, ty);
+    try proof_escape(out, try proof_view(&*scratch), false);
+    return proof_write::<comptime 1>(out, ["}"]);
+}
+
+fn proof_checked_symbol(
+    heap: &HeapAllocator, out: &mut strings.StringBuilder, scratch: &mut strings.StringBuilder,
+    source: Text, name: Text, private_name: bool, loose: bool,
+) -> Result<void, ProofError> {
+    const owner = if private_name { source } else if loose { "" } else { proof_module_identity(source) };
+    var identity = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move identity);
+    try proof_write::<comptime 4>(&mut identity, [if loose && private_name { "/" } else { "" }, owner, "\0", name]);
+    strings.clear(scratch);
+    try proof_write::<comptime 1>(scratch, ["{\"schema\":\"zeo-generated-symbol-v1\",\"value\":{\"semantic_identity\":"]);
+    try proof_escape(scratch, try proof_view(&identity), false);
+    try proof_write::<comptime 1>(scratch, ["}}"]);
+    const digest = resolver.native_text_digest(try proof_view(&*scratch));
+    const hash = try core.text.validate(core.mem.slice_from_array(&digest)).map_err(proof_utf8);
+    return proof_write::<comptime 3>(out, ["\"zeo_", hash, "\""]);
+}
+
+fn proof_module_identity(source: Text) -> Text {
+    const bytes = core.text.bytes(source);
+    var index = core.mem.len(bytes);
+    while index != 0 {
+        index -= 1;
+        if bytes[index] == b'/' { return proof_part(source, 0, index); }
+        if bytes[index] == b':' { return proof_part(source, 0, index + 1); }
+    }
+    return "";
+}

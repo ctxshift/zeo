@@ -894,7 +894,7 @@ def surface_fixture(out, checkout, driver, seed, env):
         reference_report = json.loads((reference / "report.json").read_bytes())
         require(candidate_report["dependencies"] == reference_report["dependencies"],
                 f"{name}: candidate and seed require the same byte-for-byte Lean semantic payload")
-        for field in ("sources", "translation_validation", "obligations_sha256"):
+        for field in ("functions", "types", "sources", "translation_validation", "model_sha256", "obligations_sha256"):
             require(candidate_report["inputs"][field] == reference_report["inputs"][field],
                     f"{name}: {field} differs from the seed")
         for report in (candidate_report, reference_report):
@@ -947,9 +947,10 @@ def proof_order_controls(out, workspace, driver, seed, env):
         ),
         "specialization-slots": (
             "fn identity<T>(value: T) -> T { return move value; }\n"
+            "fn outer<T>(value: T) -> T { return identity::<T>(move value); }\n"
             "fn main() -> i32 {\n"
-            "    const number = identity::<i32>(1);\n"
-            "    if identity::<bool>(true) { return identity::<i32>(number); }\n"
+            "    const number = outer::<i32>(1);\n"
+            "    if outer::<bool>(true) { return identity::<i32>(number); }\n"
             "    return 0;\n"
             "}\n"
             "fn invert(value: bool) -> bool { return !value; }\n"

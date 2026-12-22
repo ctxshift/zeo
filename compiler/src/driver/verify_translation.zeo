@@ -13,6 +13,9 @@ struct IrOrdinal {
     declaration: usize,
     slot: IrSlot,
     index: usize,
+    start: usize,
+    end: usize,
+    private_name: bool,
 }
 
 fn ir_ordinals(program: &ProofProgram, heap: &HeapAllocator, ordinals: &mut vectors.Vec<IrOrdinal>) -> Result<void, ProofError> {
@@ -41,7 +44,11 @@ fn ir_ordinals(program: &ProofProgram, heap: &HeapAllocator, ordinals: &mut vect
         else if equals(label, "ensures") { IrSlot.Ensures }
         else if equals(label, "specialization") { IrSlot.Specialization }
         else { return Result.Err(ProofError.ExpectedCheckedproofReportVersion2); };
-        try proof_push::<IrOrdinal>(ordinals, IrOrdinal { declaration: proof_id(proof_col(row, 2)), slot, index: *position });
+        try proof_push::<IrOrdinal>(ordinals, IrOrdinal {
+            declaration: proof_id(proof_col(row, 2)), slot, index: *position,
+            start: proof_id(proof_col(row, 4)), end: proof_id(proof_col(row, 5)),
+            private_name: equals(proof_col(row, 6), "private"),
+        });
         *position += 1;
     }
     return Result.Ok();
@@ -55,12 +62,16 @@ fn ir_source_index(program: &ProofProgram, row: Text) -> Result<usize, ProofErro
 }
 
 fn ir_ordinal(ordinals: &vectors.Vec<IrOrdinal>, function: ProofFunction, body: usize) -> Result<usize, ProofError> {
+    return Result.Ok((try ir_declaration(ordinals, function, body)).index);
+}
+
+fn ir_declaration(ordinals: &vectors.Vec<IrOrdinal>, function: ProofFunction, body: usize) -> Result<IrOrdinal, ProofError> {
     const slot = if !equals(function.kind, "law") { IrSlot.Function }
     else if function.body == body { IrSlot.Ensures }
     else { IrSlot.Requires };
     for position in 0..vectors.len::<IrOrdinal>(ordinals) {
         const entry = *vectors.get::<IrOrdinal>(ordinals, position);
-        if entry.declaration == function.id && entry.slot == slot { return Result.Ok(entry.index); }
+        if entry.declaration == function.id && entry.slot == slot { return Result.Ok(entry); }
     }
     return Result.Err(ProofError.MissingCheckedNode);
 }
