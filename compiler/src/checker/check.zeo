@@ -149,8 +149,11 @@ fn check_input(
         Option.Some(_) => true,
         Option.None => emission_tests(input) || emission_library(input),
     };
+    // Loose generic declarations have no concrete ABI until a caller supplies
+    // their type arguments. Reuse the package instance walk for code generation.
+    const specialize = mode == Mode.Checked && tree.file_count() == 0 && requires_generic_expansion(s, tree);
     state.inspect_graph = inspection == Inspection.Graph;
-    state.record_evidence = package_inventory || closed;
+    state.record_evidence = package_inventory || closed || specialize;
     const root = tree.len() - 1;
     match constant_problem(s, tree, root, &mut state) {
         Option.Some(issue) => {
@@ -279,7 +282,7 @@ fn check_input(
         }
         const proof_template = proof_mode(mode) && kind == parser.Kind.Function && has_type_parameters(s, tree, node);
         if state.proof { state.proof_owner = if proof_template { NO_NODE } else { node }; }
-        state.lower = (mode == Mode.Checked && tree.file_count() == 0 && !wasm_library) || (proof_mode(mode) && !proof_template);
+        state.lower = (mode == Mode.Checked && tree.file_count() == 0 && !wasm_library && !specialize) || (proof_mode(mode) && !proof_template);
         if proof_template {
             remember_lowering_problem(&mut state, at_node(s, tree, node, ProblemKind.LoweringUnsupported));
         }
@@ -370,12 +373,13 @@ fn check_input(
         }
         node = next_child(s, tree, root, node);
     }
-    if failures == 0 && closed {
+    if failures == 0 && (closed || specialize) {
         match first_unsupported {
             Option.None => {
-                if tree.file_count() != 0 || wasm_library {
+                if tree.file_count() != 0 || wasm_library || specialize {
                     const main = match entry {
                         Option.Some(module) => package_main(s, tree, module),
+                        Option.None if specialize && !closed => top_named(s, tree, first_child(s, tree, root), parser.Kind.Function, "main"),
                         Option.None => root,
                     };
                     first_unsupported = try check_package_closure(input, tree, main, mode, heap, &mut state, &mut buffer);
@@ -862,7 +866,7 @@ fn report_expanded_function(
                         if tree.file_count() == 0 {
                             count = try report_expanded_receiver(input, tree, heap, format, instance, state, message, batch, count);
                         }
-                        if tree.file_count() != 0 {
+                        if tree.file_count() != 0 || (*state).record_evidence {
                             const checked = check_package_instance(s, tree, instance, arguments, state);
                             match checked {
                                 Result.Err(issue) => remember_unsupported_instance(state, issue),
@@ -871,7 +875,7 @@ fn report_expanded_function(
                             }
                             count = try report_signature_result(input, tree, heap, format, &*state, message, batch, checked, count);
                         }
-                        if tree.file_count() == 0 && (*state).inspect_graph {
+                        if tree.file_count() == 0 && !(*state).record_evidence && (*state).inspect_graph {
                             // The loose checker has already validated the template and concrete bounds.
                             // Preserve the resolved calls when a concrete body can be checked.
                             _ = check_package_instance(s, tree, instance, arguments, state);
