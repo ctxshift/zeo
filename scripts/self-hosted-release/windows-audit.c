@@ -298,9 +298,11 @@ static int check_drain(ProcessTree *tree, HANDLE job, BOOL quiet, ULONGLONG now,
     if (!reap_reported_exits(tree)) return -1;
     BOOL helpers_only = only_helpers(tree);
     if (!helpers_only) *helper_deadline = 0;
-    if (!quiet && (*helper_deadline || !helpers_only)) return 0;
+    if (!quiet && *helper_deadline) return 0;
 
-    int accounted = accounted_job(job, tree, FALSE, quiet);
+    /* A missing ordinary exit must not let continuous helper events defer the deadline.
+       Only the quiet path below can stop a server or finish the audit. */
+    int accounted = accounted_job(job, tree, FALSE, TRUE);
     if (accounted < 0) return -1;
     if (!accounted || !only_helpers(tree)) return 0;
 

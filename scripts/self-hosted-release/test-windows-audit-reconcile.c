@@ -55,7 +55,8 @@ static int check_helper_drain(const wchar_t *program) {
     ULONGLONG settle_until = GetTickCount64() + 5000;
     while (!debuggee_for(&tree, ordinary.dwProcessId)->reconciled) {
         CHECK(GetTickCount64() < settle_until);
-        CHECK(accounted_job(job, &tree, FALSE, TRUE) >= 0);
+        CHECK(check_drain(&tree, job, FALSE, first_event, &helper_deadline) == 0);
+        CHECK(!debuggee_for(&tree, server.dwProcessId)->stopping);
         Sleep(10);
     }
     CHECK(check_drain(&tree, job, FALSE, first_event, &helper_deadline) == 0);
