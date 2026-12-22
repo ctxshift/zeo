@@ -90,6 +90,18 @@ reject("Use separate build and installation directories"
   "-DZEO_OUT=${ZEO_OUT}/merged/" "-DZEO_PREFIX=${ZEO_OUT}/merged" ${bootstrap})
 reject("Use separate build and installation directories"
   "-DZEO_OUT=${ZEO_OUT}/merged" "-DZEO_PREFIX=${ZEO_OUT}/MERGED" ${bootstrap})
+file(MAKE_DIRECTORY "${ZEO_OUT}/manifest-copy")
+file(COPY "${ZEO_KIT}/kit-inputs.json" DESTINATION "${ZEO_OUT}/manifest-copy")
+reject("Altered required input: snapshot archive"
+  "-DZEO_OUT=${ZEO_OUT}/manifest-copy/build" "-DZEO_ARCHIVE=${ZEO_OUT}/bad.tar" ${bootstrap})
+file(WRITE "${ZEO_OUT}/bûild.control" "")
+if(EXISTS "${ZEO_OUT}/BÛILD.control")
+  reject("Use separate build and installation directories"
+    "-DZEO_OUT=${ZEO_OUT}/bûild" "-DZEO_PREFIX=${ZEO_OUT}/BÛILD" ${bootstrap})
+  if(EXISTS "${ZEO_OUT}/bûild")
+    message(FATAL_ERROR "Unicode alias rejection created an output directory")
+  endif()
+endif()
 set(mutated_entry -P "${mutated}/bootstrap.cmake")
 foreach(alias "${mutated}" "${ZEO_OUT}/KIT-CONTROL")
   reject("Use a build directory outside the release kit"
