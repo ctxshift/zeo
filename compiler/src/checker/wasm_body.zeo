@@ -41,7 +41,12 @@ fn wasm_body(
             CheckedOperation.Parameter(id) => id,
             _ => return Result.Err(checked_invariant()),
         };
-        _ = try wasm_declare(&mut body, Option.Some(id), try wasm_type(state, cx, node.ty, node.span));
+        const slot = try wasm_declare(&mut body, Option.Some(id), try wasm_type(state, cx, node.ty, node.span));
+        if wasm_export(item) && wasm_abi_needs_normalization(state, node.ty) {
+            try wasm_local(&mut body.code, WASM_GET_LOCAL, slot);
+            try wasm_normalize_abi(state, &mut body.code, node.ty);
+            try wasm_local(&mut body.code, WASM_SET_LOCAL, slot);
+        }
         body.parameters += 1;
         param = c_next(cx.input, tree, state, param);
     }
@@ -233,13 +238,19 @@ fn wasm_expression(
                 operand = c_next(cx.input, tree, state, operand);
             }
             const function = try wasm_function_index(tree, state, cx, declaration, arguments);
+            const callee = try c_find_function(cx.input, tree, state, declaration, arguments);
             try wasm_byte(&mut (*body).code, WASM_CALL);
             if cx.object {
                 const offset = binary.len(&(*body).code);
                 try vectors.push::<WasmRelocation>(relocations, WasmRelocation { offset, symbol: function }).map_err(wasm_relocation_storage);
-                return wasm_padded_index(&mut (*body).code, function);
+                try wasm_padded_index(&mut (*body).code, function);
+            } else {
+                try wasm_uleb(&mut (*body).code, function);
             }
-            return wasm_uleb(&mut (*body).code, function);
+            if wasm_import(callee) && callee.result != VOID {
+                try wasm_normalize_abi(state, &mut (*body).code, callee.result);
+            }
+            return Result.Ok();
         },
         _ => return Result.Err(direct_unsupported(node.span)),
     }

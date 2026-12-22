@@ -52,7 +52,9 @@ fn wasm_unary(
         CheckedOperator.Negate => {
             const layout = try wasm_integer_layout(state, cx, input);
             if cx.checks && layout.bits == 64 {
-                return Result.Err(direct_unsupported(node.span));
+                try wasm_integer(&mut (*body).code, WASM_I64, 0);
+                try wasm_expression(tree, state, cx, &mut *body, relocations, value);
+                return wasm_checked_i64(body, CheckedOperator.Subtract, layout, node);
             }
             if cx.checks {
                 try wasm_integer(&mut (*body).code, WASM_I64, 0);
@@ -129,7 +131,9 @@ fn wasm_binary(
     };
     const widened = cx.checks && arithmetic;
     if widened && width == WASM_I64 {
-        return Result.Err(direct_unsupported(node.span));
+        try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, left);
+        try wasm_expression(tree, state, cx, &mut *body, relocations, right);
+        return wasm_checked_i64(body, op, layout, node);
     }
     const extension: u8 = if layout.signed {
         0xac

@@ -1,0 +1,21 @@
+use core.buffer as binary;
+
+fn wasm_abi_needs_normalization(state: &State, ty: usize) -> bool {
+    return match (*state).shape(ty) {
+        Shape.Bool => true,
+        Shape.Integer(_, bits) => bits < 32,
+        _ => false,
+    };
+}
+
+fn wasm_normalize_abi(
+    state: &State,
+    output: &mut binary.ByteBuffer,
+    ty: usize,
+) -> Result<void, Problem> {
+    return match (*state).shape(ty) {
+        Shape.Bool => wasm_bytes(output, b"\x45\x45"),
+        Shape.Integer(signed, bits) if bits < 32 => wasm_normalize(output, WasmInteger { bits, signed }),
+        _ => Result.Ok(),
+    };
+}

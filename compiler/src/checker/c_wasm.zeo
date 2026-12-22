@@ -43,3 +43,72 @@ fn emission_wasm_library(input: CheckInput) -> bool {
         Option.None => false,
     };
 }
+
+fn wasm_library_exports(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    output: WasmOutput,
+) -> Result<void, Problem> {
+    if output == WasmOutput.None || output == WasmOutput.Command {
+        return Result.Ok();
+    }
+    var has_exports = false;
+    for i in 0..(*state).checked.function_count() {
+        const item = try c_function(input, tree, state, i);
+        if wasm_export(item) {
+            const name = name_node(input.text(), tree, item.declaration);
+            if same(node_text(input.text(), tree, name), "memory") {
+                return Result.Err(at_node(input.text(), tree, name, ProblemKind.WasmMemoryExport));
+            }
+            has_exports = true;
+        }
+    }
+    if !has_exports {
+        const root = tree.len() - 1;
+        const site = first_child(input.text(), tree, root);
+        return Result.Err(at_node(input.text(), tree, site, ProblemKind.WasmLibraryExports));
+    }
+    return Result.Ok();
+}
+
+fn direct_wasm_lowering_problem(input: CheckInput, issue: Problem) -> Problem {
+    const output = match input.output {
+        Option.Some(value) => value.wasm,
+        Option.None => return issue,
+    };
+    if output != WasmOutput.DirectModule && output != WasmOutput.DirectObject {
+        return issue;
+    }
+    return match issue.kind {
+        ProblemKind.LoweringUnsupported => {
+            var problem = issue;
+            problem.kind = ProblemKind.DirectWasmStatement;
+            problem
+        },
+        _ => issue,
+    };
+}
+
+fn wasm_problem_with_span(problem: Problem) -> bool {
+    return match problem.kind {
+        ProblemKind.DirectWasmUnsupported => true,
+        ProblemKind.WasmMemoryExport => true,
+        ProblemKind.WasmLibraryExports => true,
+        _ => false,
+    };
+}
+
+fn emit_build_output(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    heap: &HeapAllocator,
+    output: COutput,
+) -> Result<void, Problem> {
+    try wasm_library_exports(input, tree, state, output.wasm);
+    if output.wasm == WasmOutput.DirectModule || output.wasm == WasmOutput.DirectObject {
+        return emit_checked_wasm(input, tree, state, heap, output);
+    }
+    return emit_checked_c(input, tree, state, heap, output);
+}

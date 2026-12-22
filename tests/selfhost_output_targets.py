@@ -46,6 +46,54 @@ process.exit(3);
 """
 
 
+ABI_SOURCE = """extern C fn host_bool() -> bool;
+extern C fn host_word() -> i16;
+export C fn signed_byte(x: i8) -> i8 { return x; }
+export C fn unsigned_byte(x: u8) -> u8 { return x; }
+export C fn byte_plus(x: u8) -> u8 { return x + 1; }
+export C fn imported_bool() -> bool { unsafe { return host_bool(); } }
+export C fn imported_word() -> i16 { unsafe { return host_word(); } }
+export C fn product(x: i64, y: i64) -> i64 { return x * y; }
+export C fn delta(x: i64, y: i64) -> i64 { return x - y; }
+export C fn sum(x: i64, y: i64) -> i64 { return x + y; }
+export C fn opposite(x: i64) -> i64 { return -x; }
+"""
+
+ABI_EXPORTS = ("signed_byte", "unsigned_byte", "byte_plus", "imported_bool",
+               "imported_word", "product", "delta", "sum", "opposite")
+
+ABI_JAVASCRIPT = """
+const fs = require("node:fs");
+const assert = require("node:assert/strict");
+const module = new WebAssembly.Module(fs.readFileSync(process.argv[1]));
+const env = { host_bool: () => 7, host_word: () => 65535 };
+const e = new WebAssembly.Instance(module, {env}).exports;
+assert.equal(e.signed_byte(255), -1);
+assert.equal(e.unsigned_byte(-1), 255);
+assert.equal(e.byte_plus(256), 1);
+assert.equal(e.imported_bool(), 1);
+assert.equal(e.imported_word(), -1);
+const min = -(1n << 63n);
+const max = (1n << 63n) - 1n;
+assert.equal(e.product(min, 0n), 0n);
+assert.equal(e.product(min, 1n), min);
+assert.equal(e.delta(min, min), 0n);
+assert.equal(e.sum(max, -1n), max - 1n);
+assert.equal(e.opposite(-42n), 42n);
+const checked = process.argv[2] === "on";
+const overflow = [
+    [() => e.product(min, -1n), min],
+    [() => e.delta(0n, min), min],
+    [() => e.sum(max, 1n), min],
+    [() => e.opposite(min), min],
+];
+for (const [operation, wrapped] of overflow) {
+    if (checked) assert.throws(operation, WebAssembly.RuntimeError);
+    else assert.equal(operation(), wrapped);
+}
+"""
+
+
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("seed", "candidate", "runtime-root", "wasm-kit", "out"):
@@ -136,9 +184,54 @@ def test_compiler(compiler, suite, cwd, env, runtime, kit, node):
             raise AssertionError(f"{invalid} was created after rejection")
 
 
+def test_abi(compiler, suite, cwd, env, kit, node):
+    validator = kit["validator"]["path"]
+    linker = Path(kit["sdk"]["path"]).with_name("wasm-ld.exe" if os.name == "nt" else "wasm-ld")
+    no_sdk = dict(env, ZEO_WASM_TOOLCHAIN_DIR=str(cwd / "no-sdk"))
+
+    for width in (32, 64):
+        platform = ["--platform", f"wasm{width}-freestanding", "--kind", "shared-library"]
+        for checks in ("on", "off"):
+            options = [*platform, "--backend", "direct-wasm", "--runtime-checks", checks]
+            module = cwd / f"{suite}-abi-{width}-{checks}.wasm"
+            obj = cwd / f"{suite}-abi-{width}-{checks}.o"
+            linked = module.with_suffix(".linked.wasm")
+            for output in (module, obj):
+                flags = ["--emit-object"] if output == obj else []
+                invoke([compiler, "build", "abi.zeo", *options, *flags, "-o", output],
+                       cwd=cwd, env=no_sdk)
+                invoke([validator, "validate", output], cwd=cwd, env=env)
+            invoke([linker, f"-mwasm{width}", "--no-entry", "--allow-undefined", "--export-memory",
+                    *(f"--export={name}" for name in ABI_EXPORTS), obj, "-o", linked],
+                   cwd=cwd, env=env)
+            invoke([validator, "validate", linked], cwd=cwd, env=env)
+            for image in (module, linked):
+                invoke([node, "-e", ABI_JAVASCRIPT, image, checks], cwd=cwd, env=env)
+
+        for flags, extension in (([], ".wasm"), (["--emit-object"], ".o")):
+            for source, diagnosis in (("reserved.zeo", "reserves the memory export"),
+                                      ("hidden.zeo", "requires at least one export C function")):
+                output = cwd / f"{suite}-{width}-{source}{extension}"
+                previous = b"existing output"
+                output.write_bytes(previous)
+                invoke([compiler, "build", source, *platform, "--backend", "direct-wasm",
+                        *flags, "-o", output], cwd=cwd, env=no_sdk, status=1, diagnose=diagnosis)
+                if output.read_bytes() != previous:
+                    raise AssertionError(f"{output} was changed by a rejected build")
+
+        hidden = cwd / f"{suite}-{width}-hidden-c.wasm"
+        invoke([compiler, "build", "hidden.zeo", *platform, "-o", hidden], cwd=cwd, env=env,
+               status=1, diagnose="requires at least one export C function")
+        if hidden.exists():
+            raise AssertionError(f"{hidden} was created for a library without exports")
+
+
 def prepare_fixtures(cwd):
     (cwd / "app.zeo").write_text("fn main() -> i32 { return 42; }\n", encoding="utf-8")
     (cwd / "mod.zeo").write_text(SOURCE, encoding="utf-8")
+    (cwd / "abi.zeo").write_text(ABI_SOURCE, encoding="utf-8")
+    (cwd / "reserved.zeo").write_text("export C fn memory() -> i32 { return 1; }\n", encoding="utf-8")
+    (cwd / "hidden.zeo").write_text("fn hidden() -> i32 { return 1; }\n", encoding="utf-8")
     (cwd / "invalid-abi.zeo").write_text(
         "extern C fn step(x: i32) -> i32;\nexport C fn probe() -> i32 { return step(1); }\n",
         encoding="utf-8",
@@ -168,6 +261,7 @@ def main():
     env["ZEO_WASM_TOOLCHAIN_DIR"] = str(args.wasm_kit.resolve())
     for suite, compiler in (("seed", args.seed), ("candidate", args.candidate)):
         test_compiler(compiler.resolve(), suite, cwd, env, args.runtime_root.resolve(), kit, args.node)
+        test_abi(compiler.resolve(), suite, cwd, env, kit, args.node)
     artifacts = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
                  for path in sorted(cwd.iterdir()) if path.suffix in {".exe", ".wasm", ".o", ".c"}}
     (cwd / "artifacts.json").write_text(json.dumps(artifacts, indent=2) + "\n", encoding="utf-8")

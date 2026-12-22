@@ -1,0 +1,104 @@
+use core.buffer as binary;
+
+struct WasmI64Operands {
+    left: usize,
+    right: usize,
+}
+
+fn wasm_checked_i64(
+    body: &mut WasmBody,
+    op: CheckedOperator,
+    layout: WasmInteger,
+    node: CheckedNode,
+) -> Result<void, Problem> {
+    const right = try wasm_declare(&mut *body, Option.None(), WASM_I64);
+    const left = try wasm_declare(&mut *body, Option.None(), WASM_I64);
+    const slots = WasmI64Operands { left, right };
+    const result = try wasm_declare(&mut *body, Option.None(), WASM_I64);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, right);
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, left);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, right);
+    try wasm_byte(&mut (*body).code, try wasm_integer_opcode(op, WASM_I64, layout, node));
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, result);
+    match op {
+        CheckedOperator.Multiply => try wasm_i64_mul_guard(&mut (*body).code, layout, slots, result),
+        CheckedOperator.Add => try wasm_i64_add_guard(&mut (*body).code, layout, slots, result),
+        CheckedOperator.Subtract => try wasm_i64_sub_guard(&mut (*body).code, layout, slots, result),
+        _ => return Result.Err(checked_invariant()),
+    }
+    return wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+}
+
+fn wasm_i64_add_guard(
+    output: &mut binary.ByteBuffer,
+    layout: WasmInteger,
+    inputs: WasmI64Operands,
+    result: usize,
+) -> Result<void, Problem> {
+    if layout.signed {
+        // Signed overflow requires the sum's sign to differ from both operands.
+        try wasm_xor_i64(&mut *output, inputs.left, result);
+        try wasm_xor_i64(&mut *output, inputs.right, result);
+        return wasm_sign_intersection_trap(output);
+    }
+    try wasm_local(&mut *output, WASM_GET_LOCAL, result);
+    try wasm_local(&mut *output, WASM_GET_LOCAL, inputs.left);
+    try wasm_byte(&mut *output, 0x54); // i64.lt_u
+    return wasm_trap_if(output);
+}
+
+fn wasm_i64_sub_guard(
+    output: &mut binary.ByteBuffer,
+    layout: WasmInteger,
+    inputs: WasmI64Operands,
+    result: usize,
+) -> Result<void, Problem> {
+    if layout.signed {
+        // Subtraction overflows only for opposite signs when the result flips the left sign.
+        try wasm_xor_i64(&mut *output, inputs.left, inputs.right);
+        try wasm_xor_i64(&mut *output, inputs.left, result);
+        return wasm_sign_intersection_trap(output);
+    }
+    try wasm_local(&mut *output, WASM_GET_LOCAL, inputs.left);
+    try wasm_local(&mut *output, WASM_GET_LOCAL, inputs.right);
+    try wasm_byte(&mut *output, 0x54); // i64.lt_u
+    return wasm_trap_if(output);
+}
+
+fn wasm_xor_i64(output: &mut binary.ByteBuffer, left: usize, right: usize) -> Result<void, Problem> {
+    try wasm_local(&mut *output, WASM_GET_LOCAL, left);
+    try wasm_local(&mut *output, WASM_GET_LOCAL, right);
+    return wasm_byte(output, 0x85);
+}
+
+fn wasm_sign_intersection_trap(output: &mut binary.ByteBuffer) -> Result<void, Problem> {
+    try wasm_byte(&mut *output, 0x83); // i64.and
+    try wasm_integer(&mut *output, WASM_I64, 0);
+    try wasm_byte(&mut *output, 0x53); // i64.lt_s
+    return wasm_trap_if(output);
+}
+
+fn wasm_i64_mul_guard(
+    output: &mut binary.ByteBuffer,
+    layout: WasmInteger,
+    inputs: WasmI64Operands,
+    result: usize,
+) -> Result<void, Problem> {
+    try wasm_local(&mut *output, WASM_GET_LOCAL, inputs.right);
+    try wasm_byte(&mut *output, 0x50); // i64.eqz
+    try wasm_byte(&mut *output, WASM_IF);
+    try wasm_byte(&mut *output, WASM_EMPTY_BLOCK);
+    try wasm_byte(&mut *output, WASM_ELSE);
+    // Divide only for nonzero right operands. Signed MIN / -1 also traps.
+    try wasm_local(&mut *output, WASM_GET_LOCAL, result);
+    try wasm_local(&mut *output, WASM_GET_LOCAL, inputs.right);
+    try wasm_byte(&mut *output, if layout.signed {
+        0x7f
+    } else {
+        0x80
+    });
+    try wasm_local(&mut *output, WASM_GET_LOCAL, inputs.left);
+    try wasm_byte(&mut *output, 0x52); // i64.ne
+    try wasm_trap_if(&mut *output);
+    return wasm_byte(output, WASM_END);
+}

@@ -409,7 +409,8 @@ fn check_input(
         }
         match state.lowering_problem {
             Option.Some(issue) => {
-                try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+                const problem = direct_wasm_lowering_problem(input, issue);
+                try report_issue(input, tree, heap, format, &state, problem, &mut message, &mut batch, 0);
                 try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
                 return Result.Ok(false);
             },
@@ -426,10 +427,17 @@ fn check_input(
                 }
                 match input.output {
                     Option.Some(output) => {
-                        if output.wasm == WasmOutput.DirectModule || output.wasm == WasmOutput.DirectObject {
-                            try emit_checked_wasm(input, tree, &state, heap, output);
-                        } else {
-                            try emit_checked_c(input, tree, &state, heap, output);
+                        const emitted = emit_build_output(input, tree, &state, heap, output);
+                        match emitted {
+                            Result.Ok => {},
+                            Result.Err(issue) => {
+                                if !wasm_problem_with_span(issue) {
+                                    return Result.Err(issue);
+                                }
+                                try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+                                try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+                                return Result.Ok(false);
+                            },
                         }
                     },
                     Option.None => {
