@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 
 
-def run(log, name, argv, cwd, env, exit_status=0, contains=None):
+def run(log, name, argv, cwd, env, exit_status=0, contains=None, timeout=180):
     result = subprocess.run(
         [str(arg) for arg in argv],
         cwd=cwd,
@@ -17,7 +17,7 @@ def run(log, name, argv, cwd, env, exit_status=0, contains=None):
         encoding="utf-8",
         errors="replace",
         capture_output=True,
-        timeout=180,
+        timeout=timeout,
         check=False,
     )
     (log / f"{name}.json").write_text(
@@ -32,10 +32,7 @@ def run(log, name, argv, cwd, env, exit_status=0, contains=None):
         ),
         encoding="utf-8",
     )
-    if exit_status is None:
-        assert result.returncode != 0, name
-    else:
-        assert result.returncode == exit_status, (name, result.stderr)
+    assert result.returncode == exit_status, (name, result.stderr)
     if contains is not None:
         assert contains in result.stdout + result.stderr, (name, contains, result)
     return result
@@ -52,20 +49,46 @@ def doctor_controls(driver, kit, root, log):
     broken_env = dict(env, ZEO_WASM_TOOLCHAIN_DIR=str(broken))
     run(log, "doctor-missing", [driver, "doctor", "wasm"], root, broken_env, 1, "missing")
     bad_receipt = broken / "selection.json"
-    mutations = {
-        "schema": {"schema": 2},
-        "archive": {"runtime": dict(receipt["runtime"], archive_sha256="0" * 64)},
-        "digest": {"runtime": dict(receipt["runtime"], sha256="0" * 64)},
-        "sysroot": {
-            "sysroot_files": [
-                receipt["sysroot_files"][0],
-                dict(receipt["sysroot_files"][1], sha256="0" * 64),
-            ]
-        },
-    }
-    for name, change in mutations.items():
-        bad_receipt.write_text(json.dumps(dict(receipt, **change)), encoding="utf-8")
-        run(log, f"doctor-bad-{name}", [driver, "doctor", "wasm"], root, broken_env, 1)
+    for name, invocation in [
+        ("doctor-help", ["doctor", "--help"]),
+        ("wasm-help", ["doctor", "wasm", "-h"]),
+    ]:
+        run(log, name, [driver, *invocation], root, broken_env, contains="doctor wasm")
+    run(log, "doctor-usage", [driver, "doctor"], root, broken_env, 1, "usage: zeo doctor wasm")
+
+    def verify(name, value, status, message, timeout=180):
+        bad_receipt.write_text(json.dumps(value), encoding="utf-8")
+        run(log, name, [driver, "doctor", "wasm"], root, broken_env, status, message, timeout)
+
+    override = dict(receipt, source="system override")
+    keys = ("sdk", "linker", "runtime", "validator", "bindgen")
+    for index, key in enumerate(keys):
+        tool = dict(override[key])
+        tool.pop("archive_sha256", None)
+        if index % 2 == 0:
+            tool["archive_sha256"] = None
+        override[key] = tool
+    files = receipt["sysroot_files"]
+    verify("override", override, 0, "system override")
+    verify("reordered-sysroot", dict(override, sysroot_files=list(reversed(files))), 0, "system override")
+    verify("bad-schema", dict(override, schema=2), 1, "different schema or host platform")
+    verify("bad-archive-type", dict(override, runtime=dict(override["runtime"], archive_sha256=123)), 1,
+           "invalid WASI toolchain receipt")
+    verify("bad-runtime-digest", dict(override, runtime=dict(override["runtime"], sha256="0" * 64)), 1,
+           "identity differs")
+    verify("bad-runtime-version", dict(override, runtime=dict(override["runtime"], version="wasmtime 49.0.10")), 1,
+           "version differs")
+    verify("bad-sysroot", dict(override, sysroot_files=[files[0], dict(files[1], sha256="0" * 64)]), 1,
+           "identity differs")
+    verify("duplicate-sysroot", dict(override, sysroot_files=[files[0], files[0]]), 1, "identity differs")
+    verify("directory-sdk", dict(override, sdk=dict(override["sdk"], path=str(broken))), 1, "identity differs", 10)
+    if receipt["source"] == "managed":
+        verify("bad-managed-archive", dict(receipt, runtime=dict(receipt["runtime"], archive_sha256="0" * 64)),
+               1, "identity differs")
+    if hasattr(os, "mkfifo"):
+        fifo = root / "tool-fifo"
+        os.mkfifo(fifo)
+        verify("fifo-sdk", dict(override, sdk=dict(override["sdk"], path=str(fifo))), 1, "identity differs", 10)
     assert hashlib.sha256(receipt_path.read_bytes()).hexdigest() == installed
 
 

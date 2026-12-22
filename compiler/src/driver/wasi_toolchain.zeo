@@ -6,6 +6,7 @@ use diagnostic;
 use resolver;
 use source;
 use std.console;
+use std.file;
 use std.process;
 
 
@@ -19,6 +20,11 @@ struct WasiFreestandingTools<'a> {
     clang: Text<'a>,
     validator: Text<'a>,
 }
+
+const WASI_RECEIPT_MAX_BYTES: usize = 65536;
+const WASI_RECEIPT_MAX_DEPTH: usize = 8;
+const WASI_RECEIPT_MAX_NODES: usize = 128;
+const WASI_DOCTOR_HELP: Text = "zeo doctor wasm\n\nVerify the installed WASI toolchain receipt, tool versions, hashes, and wasm32-wasip3 sysroot without network access.\n";
 
 enum WasiError {
     Usage, Storage, MissingReceipt, Receipt, Host, Hash, Version, Sdk, Output, Process, Build, World,
@@ -43,7 +49,17 @@ impl WasiError {
     }
 }
 
-struct WasiTool<'a> { path: Text<'a>, digest: Text<'a>, version: Text<'a> }
+struct WasiTool<'a> { path: Text<'a>, digest: Text<'a>, version: Text<'a>, archive: Option<Text<'a>> }
+
+struct WasiFile<'a> { path: Text<'a>, digest: Text<'a> }
+
+struct WasiReceipt<'a> {
+    platform: Text<'a>,
+    origin: Text<'a>,
+    tools: [WasiTool<'a>; 5],
+    sysroot: Text<'a>,
+    sysroot_files: usize,
+}
 
 struct WasiSelection<'a> {
     platform: Text<'a>,
@@ -90,14 +106,15 @@ fn wasi_receipt_path<'a>(heap: &HeapAllocator, path: &'a mut strings.StringBuild
 fn wasi_read_receipt<'a>(heap: &'a HeapAllocator, path: Text) -> Result<json.Value<'a>, WasiError> {
     var input = try strings.heap(heap, 0).map_err(wasi_storage);
     defer strings.release(move input);
-    match proof_read_file(heap, &mut input, path, 65536) {
+    match proof_read_file(heap, &mut input, path, WASI_RECEIPT_MAX_BYTES) {
         Result.Ok => {},
         Result.Err(_) => return Result.Err(WasiError.MissingReceipt),
     }
     const text = try strings.view(&input).map_err(wasi_receipt_error);
     const data = try json.heap(heap, 0, 0).map_err(wasi_storage);
     return match json.parse(text, move data, json.Limits {
-        max_input_bytes: 65536, max_depth: 8, max_nodes: 128, max_text_bytes: 65536,
+        max_input_bytes: WASI_RECEIPT_MAX_BYTES, max_depth: WASI_RECEIPT_MAX_DEPTH,
+        max_nodes: WASI_RECEIPT_MAX_NODES, max_text_bytes: WASI_RECEIPT_MAX_BYTES,
     }) {
         Result.Ok(value) => Result.Ok(move value),
         Result.Err(_) => Result.Err(WasiError.Receipt),
@@ -111,7 +128,7 @@ fn wasi_node(index: Option<usize>) -> Result<usize, WasiError> {
     };
 }
 
-fn wasi_field(value: &json.Value, object: usize, name: Text) -> Result<usize, WasiError> {
+fn wasi_optional_field(value: &json.Value, object: usize, name: Text) -> Result<Option<usize>, WasiError> {
     match json.kind(value, object) {
         json.Kind.Object => {},
         _ => return Result.Err(WasiError.Receipt),
@@ -134,7 +151,11 @@ fn wasi_field(value: &json.Value, object: usize, name: Text) -> Result<usize, Wa
         }
         child = json.next(value, index);
     }
-    return wasi_node(found);
+    return Result.Ok(found);
+}
+
+fn wasi_field(value: &json.Value, object: usize, name: Text) -> Result<usize, WasiError> {
+    return wasi_node(try wasi_optional_field(value, object, name));
 }
 
 fn wasi_spelling<'a>(value: &'a json.Value, node: usize, number: bool) -> Result<Text<'a>, WasiError> {
@@ -168,6 +189,16 @@ fn wasi_absolute(path: Text) -> bool {
 
 fn wasi_recorded_file(heap: &HeapAllocator, path: Text, expected: Text, scratch: &mut strings.StringBuilder) -> Result<void, WasiError> {
     if !wasi_absolute(path) { return Result.Err(WasiError.Receipt); }
+    var storage = try native_buffer(heap).map_err(wasi_native);
+    defer core.mem.release(move storage);
+    const disk = match formatter_disk_path(path, &mut storage) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(WasiError.Hash),
+    };
+    match file.metadata(disk) {
+        Result.Ok(info) if info.kind == file.EntryKind.File => {},
+        _ => return Result.Err(WasiError.Hash),
+    }
     strings.clear(scratch);
     match lean_file_hash(heap, path, scratch) {
         Result.Ok => {},
@@ -241,43 +272,96 @@ fn wasi_real_matches(path: Text, expected: Text, left: &mut Buffer, right: &mut 
     return equals(actual, canonical);
 }
 
-fn wasi_read_tool<'a>(
-    heap: &HeapAllocator, receipt: &'a json.Value, root: usize, key: Text,
-    managed: bool, pin: Text, scratch: &mut strings.StringBuilder,
-) -> Result<WasiTool<'a>, WasiError> {
+fn wasi_read_tool<'a>(receipt: &'a json.Value, root: usize, key: Text) -> Result<WasiTool<'a>, WasiError> {
     const row = try wasi_field(receipt, root, key);
-    const tool = WasiTool {
+    const archive: Option<Text<'a>> = match try wasi_optional_field(receipt, row, "archive_sha256") {
+        Option.None => Option.None(),
+        Option.Some(node) => match json.kind(receipt, node) {
+            json.Kind.Null => Option.None(),
+            json.Kind.String => Option.Some(try wasi_spelling(receipt, node, false)),
+            _ => return Result.Err(WasiError.Receipt),
+        },
+    };
+    return Result.Ok(WasiTool {
         path: try wasi_string(receipt, row, "path"),
         digest: try wasi_string(receipt, row, "sha256"),
         version: try wasi_string(receipt, row, "version"),
-    };
-    if managed && !equals(try wasi_string(receipt, row, "archive_sha256"), pin) {
-        return Result.Err(WasiError.Hash);
-    }
-    try wasi_recorded_file(heap, tool.path, tool.digest, scratch);
-    return Result.Ok(tool);
+        archive,
+    });
 }
 
-fn wasi_receipt_host(receipt: &json.Value, root: usize) -> Result<WasiHost<'static>, WasiError> {
-    const schema = try wasi_spelling(receipt, try wasi_field(receipt, root, "schema"), true);
-    const platform = try wasi_string(receipt, root, "platform");
+fn wasi_read_file<'a>(receipt: &'a json.Value, row: usize) -> Result<WasiFile<'a>, WasiError> {
+    return Result.Ok(WasiFile {
+        path: try wasi_string(receipt, row, "path"),
+        digest: try wasi_string(receipt, row, "sha256"),
+    });
+}
+
+fn wasi_read_selection<'a>(value: &'a json.Value) -> Result<WasiReceipt<'a>, WasiError> {
+    const root = try wasi_node(json.root(value));
+    const schema = try wasi_spelling(value, try wasi_field(value, root, "schema"), true);
+    const platform = try wasi_string(value, root, "platform");
+    const origin = try wasi_string(value, root, "source");
     const host = wasi_host();
     if !equals(schema, "3") || equals(host.platform, "") || !equals(platform, host.platform) {
         return Result.Err(WasiError.Host);
     }
-    return Result.Ok(host);
+    if !equals(origin, "managed") && !equals(origin, "system override") { return Result.Err(WasiError.Receipt); }
+    const tools = [
+        try wasi_read_tool(value, root, "sdk"),
+        try wasi_read_tool(value, root, "linker"),
+        try wasi_read_tool(value, root, "runtime"),
+        try wasi_read_tool(value, root, "validator"),
+        try wasi_read_tool(value, root, "bindgen"),
+    ];
+    const sysroot = try wasi_string(value, root, "sysroot");
+    const entries = try wasi_field(value, root, "sysroot_files");
+    match json.kind(value, entries) {
+        json.Kind.Array => {},
+        _ => return Result.Err(WasiError.Receipt),
+    }
+    var next = json.first(value, entries);
+    while true {
+        const row = match next {
+            Option.Some(value) => value,
+            Option.None => break,
+        };
+        _ = try wasi_read_file(value, row);
+        next = json.next(value, row);
+    }
+    return Result.Ok(WasiReceipt { platform, origin, tools, sysroot, sysroot_files: entries });
+}
+
+fn wasi_read_sysroot_files<'a>(value: &'a json.Value, entries: usize) -> Result<[WasiFile<'a>; 2], WasiError> {
+    const first = try wasi_node(json.first(value, entries));
+    const second = try wasi_node(json.next(value, first));
+    match json.next(value, second) {
+        Option.Some(_) => return Result.Err(WasiError.Receipt),
+        Option.None => {},
+    }
+    return Result.Ok([try wasi_read_file(value, first), try wasi_read_file(value, second)]);
+}
+
+fn wasi_verify_tool(heap: &HeapAllocator, tool: WasiTool, managed: bool, pin: Text, scratch: &mut strings.StringBuilder) -> Result<void, WasiError> {
+    if managed {
+        match tool.archive {
+            Option.Some(archive) if equals(archive, pin) => {},
+            _ => return Result.Err(WasiError.Hash),
+        }
+    }
+    return wasi_recorded_file(heap, tool.path, tool.digest, scratch);
 }
 
 fn wasi_selected_freestanding<'a>(heap: &HeapAllocator, receipt: &'a json.Value) -> Result<WasiFreestandingTools<'a>, WasiError> {
-    const root = try wasi_node(json.root(receipt));
-    const host = try wasi_receipt_host(receipt, root);
-    const origin = try wasi_string(receipt, root, "source");
-    if !equals(origin, "managed") && !equals(origin, "system override") { return Result.Err(WasiError.Receipt); }
-    const managed = equals(origin, "managed");
+    const parsed = try wasi_read_selection(receipt);
+    const host = wasi_host();
+    const managed = equals(parsed.origin, "managed");
     var scratch = try strings.heap(heap, 0).map_err(wasi_storage);
     defer strings.release(move scratch);
-    const sdk = try wasi_read_tool(heap, receipt, root, "sdk", managed, host.archives[0], &mut scratch);
-    const validator = try wasi_read_tool(heap, receipt, root, "validator", managed, host.archives[2], &mut scratch);
+    const sdk = parsed.tools[WASI_SDK];
+    const validator = parsed.tools[WASI_VALIDATOR];
+    try wasi_verify_tool(heap, sdk, managed, host.archives[0], &mut scratch);
+    try wasi_verify_tool(heap, validator, managed, host.archives[2], &mut scratch);
     var response = try native_buffer(heap).map_err(wasi_native);
     defer core.mem.release(move response);
     try wasi_validate_version(sdk, "", &mut response);
@@ -285,68 +369,62 @@ fn wasi_selected_freestanding<'a>(heap: &HeapAllocator, receipt: &'a json.Value)
     return Result.Ok(WasiFreestandingTools { clang: sdk.path, validator: validator.path });
 }
 
+fn wasi_version_matches(version: Text, prefix: Text) -> bool {
+    if equals(prefix, "") { return true; }
+    const data = core.text.bytes(version);
+    const token = core.text.bytes(prefix);
+    const end = core.mem.len(token);
+    if !bytes.starts_with(data, token) { return false; }
+    return core.mem.len(data) == end || data[end] == b' ' || data[end] == b'\t';
+}
+
 fn wasi_validate_version(tool: WasiTool, prefix: Text, response: &mut Buffer) -> Result<void, WasiError> {
     const used = try wasi_capture::<comptime 1>(tool.path, ["--version"], response);
     const version = wasi_line(try wasi_response(&*response, used));
-    if !equals(version, tool.version) || !bytes.starts_with(core.text.bytes(version), core.text.bytes(prefix)) {
+    if !equals(version, tool.version) || !wasi_version_matches(version, prefix) {
         return Result.Err(WasiError.Version);
     }
     return Result.Ok();
 }
 
 fn wasi_selected<'a>(heap: &HeapAllocator, receipt: &'a json.Value) -> Result<WasiSelection<'a>, WasiError> {
-    const root = try wasi_node(json.root(receipt));
-    const host = try wasi_receipt_host(receipt, root);
-    const platform = host.platform;
-    const origin = try wasi_string(receipt, root, "source");
-    if !equals(origin, "managed") && !equals(origin, "system override") { return Result.Err(WasiError.Receipt); }
+    const parsed = try wasi_read_selection(receipt);
+    const host = wasi_host();
     var scratch = try strings.heap(heap, 0).map_err(wasi_storage);
     defer strings.release(move scratch);
-    const managed = equals(origin, "managed");
-    const tools = [
-        try wasi_read_tool(heap, receipt, root, "sdk", managed, host.archives[0], &mut scratch),
-        try wasi_read_tool(heap, receipt, root, "linker", managed, host.archives[0], &mut scratch),
-        try wasi_read_tool(heap, receipt, root, "runtime", managed, host.archives[1], &mut scratch),
-        try wasi_read_tool(heap, receipt, root, "validator", managed, host.archives[2], &mut scratch),
-        try wasi_read_tool(heap, receipt, root, "bindgen", managed, host.archives[3], &mut scratch),
-    ];
-    const sysroot = try wasi_string(receipt, root, "sysroot");
-    if !wasi_absolute(sysroot) { return Result.Err(WasiError.Receipt); }
-    const files = try wasi_field(receipt, root, "sysroot_files");
-    match json.kind(receipt, files) {
-        json.Kind.Array => {},
-        _ => return Result.Err(WasiError.Receipt),
+    const managed = equals(parsed.origin, "managed");
+    for index in 0..5 {
+        try wasi_verify_tool(heap, parsed.tools[index], managed, host.archives[if index == 0 { 0 } else { index - 1 }], &mut scratch);
     }
+    if !wasi_absolute(parsed.sysroot) { return Result.Err(WasiError.Receipt); }
     var left = try native_buffer(heap).map_err(wasi_native);
     defer core.mem.release(move left);
     var right = try native_buffer(heap).map_err(wasi_native);
     defer core.mem.release(move right);
-    const first = try wasi_node(json.first(receipt, files));
-    const second = try wasi_node(json.next(receipt, first));
-    match json.next(receipt, second) {
-        Option.Some(_) => return Result.Err(WasiError.Receipt),
-        Option.None => {},
-    }
-    const startup = try wasi_sysroot_file(heap, receipt, first, sysroot, "crt1-command.o", &mut scratch, &mut left, &mut right);
-    _ = try wasi_sysroot_file(heap, receipt, second, sysroot, "libc.a", &mut scratch, &mut left, &mut right);
-    try wasi_validate_sdk(heap, tools[WASI_SDK], tools[WASI_LINKER], sysroot, &mut scratch, &mut left, &mut right);
-    const version_prefixes = ["", "wasm-component-ld ", "wasmtime 49.0.1", "wasm-tools 1.259.0", "wit-bindgen-cli 0.62.0"];
+    const files = try wasi_read_sysroot_files(receipt, parsed.sysroot_files);
+    const reversed = equals(native_basename(files[1].path), "crt1-command.o");
+    const startup = files[if reversed { 1 } else { 0 }];
+    const libc = files[if reversed { 0 } else { 1 }];
+    try wasi_sysroot_file(heap, startup, parsed.sysroot, "crt1-command.o", &mut scratch, &mut left, &mut right);
+    try wasi_sysroot_file(heap, libc, parsed.sysroot, "libc.a", &mut scratch, &mut left, &mut right);
+    try wasi_validate_sdk(heap, parsed.tools[WASI_SDK], parsed.tools[WASI_LINKER], parsed.sysroot, &mut scratch, &mut left, &mut right);
+    const version_prefixes = ["", "wasm-component-ld", "wasmtime 49.0.1", "wasm-tools 1.259.0", "wit-bindgen-cli 0.62.0"];
     for index in 0..5 {
-        try wasi_validate_version(tools[index], version_prefixes[index], &mut left);
+        try wasi_validate_version(parsed.tools[index], version_prefixes[index], &mut left);
     }
-    return Result.Ok(WasiSelection { platform, origin, tools, sysroot, startup });
+    return Result.Ok(WasiSelection {
+        platform: parsed.platform, origin: parsed.origin, tools: parsed.tools, sysroot: parsed.sysroot, startup: startup.path,
+    });
 }
 
-fn wasi_sysroot_file<'a>(
-    heap: &HeapAllocator, receipt: &'a json.Value, row: usize, root: Text, name: Text,
+fn wasi_sysroot_file(
+    heap: &HeapAllocator, item: WasiFile, root: Text, name: Text,
     scratch: &mut strings.StringBuilder, left: &mut Buffer, right: &mut Buffer,
-) -> Result<Text<'a>, WasiError> {
-    const path = try wasi_string(receipt, row, "path");
-    const hash = try wasi_string(receipt, row, "sha256");
+) -> Result<void, WasiError> {
+    if !equals(native_basename(item.path), name) { return Result.Err(WasiError.Hash); }
     const expected = try native_join::<comptime 3>(&mut *scratch, [root, "/lib/wasm32-wasip3/", name]).map_err(wasi_native);
-    if !wasi_real_matches(path, expected, left, right) { return Result.Err(WasiError.Hash); }
-    try wasi_recorded_file(heap, path, hash, scratch);
-    return Result.Ok(path);
+    if !wasi_real_matches(item.path, expected, left, right) { return Result.Err(WasiError.Hash); }
+    return wasi_recorded_file(heap, item.path, item.digest, scratch);
 }
 
 fn wasi_validate_sdk(heap: &HeapAllocator, clang: WasiTool, linker: WasiTool, sysroot: Text, scratch: &mut strings.StringBuilder, left: &mut Buffer, right: &mut Buffer) -> Result<void, WasiError> {
@@ -390,10 +468,13 @@ fn wasi_output<comptime N: usize>(scratch: &mut strings.StringBuilder, parts: [T
 fn wasi_doctor(heap: &HeapAllocator, arguments: Arguments) -> Result<void, WasiError> {
     var buffer = try native_buffer(heap).map_err(wasi_native);
     defer core.mem.release(move buffer);
-    if arguments.count != 3 { return Result.Err(WasiError.Usage); }
-    match arguments.read(2, &mut buffer) {
-        Result.Ok(value) if equals(value, "wasm") => {},
-        _ => return Result.Err(WasiError.Usage),
+    if arguments.count != 3 && arguments.count != 4 { return Result.Err(WasiError.Usage); }
+    const first = try wasi_doctor_arg(arguments, 2, &mut buffer);
+    if arguments.count == 3 && wasi_help_flag(first) { return wasi_doctor_help(); }
+    if !equals(first, "wasm") { return Result.Err(WasiError.Usage); }
+    if arguments.count == 4 {
+        const flag = try wasi_doctor_arg(arguments, 3, &mut buffer);
+        return if wasi_help_flag(flag) { wasi_doctor_help() } else { Result.Err(WasiError.Usage) };
     }
     var path = try strings.heap(heap, 0).map_err(wasi_storage);
     defer strings.release(move path);
@@ -416,5 +497,24 @@ fn wasi_doctor_command(heap: &HeapAllocator, arguments: Arguments, format: diagn
     return match wasi_doctor(heap, arguments) {
         Result.Ok => Exit.Success,
         Result.Err(problem) => error(heap, problem.message(), format),
+    };
+}
+
+
+fn wasi_help_flag(value: Text) -> bool {
+    return equals(value, "--help") || equals(value, "-h");
+}
+
+fn wasi_doctor_arg<'a>(arguments: Arguments, index: usize, buffer: &'a mut Buffer) -> Result<Text<'a>, WasiError> {
+    return match arguments.read(index, buffer) {
+        Result.Ok(value) => Result.Ok(value),
+        Result.Err(_) => Result.Err(WasiError.Usage),
+    };
+}
+
+fn wasi_doctor_help() -> Result<void, WasiError> {
+    return match console.print(WASI_DOCTOR_HELP) {
+        Result.Ok => Result.Ok(),
+        Result.Err(_) => Result.Err(WasiError.Output),
     };
 }
