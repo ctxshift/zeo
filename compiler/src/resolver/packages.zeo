@@ -640,7 +640,10 @@ fn dependencies(
             if owner.entry == 0 {
                 return Result.Err(Error.Lock);
             }
-            const id = try string_value(field_value(inputs.lock, lock_fields, "packages.dependencies", owner.entry, alias));
+            const id = match string_value(field_value(inputs.lock, lock_fields, "packages.dependencies", owner.entry, alias)) {
+                Result.Ok(value) => value,
+                Result.Err(_) => return Result.Err(Error.Lock),
+            };
             const entry = try lock_lookup(inputs.lock, lock_fields, id);
             PackageSelection.Existing(id, entry)
         };

@@ -57,6 +57,9 @@ fn match_expression(
             return Result.Err(issue);
         }
         const guarded = next_child(s, tree, arm, pattern) != arm - 1;
+        if guarded && node_kind(s, tree, node) == parser.Kind.Dispatch {
+            return Result.Err(at_node(s, tree, next_child(s, tree, arm, pattern), ProblemKind.DispatchGuard));
+        }
         const expected = match usage {
             MatchUse.Value(ty) => ty,
             MatchUse.Discard => END,

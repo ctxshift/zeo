@@ -248,7 +248,7 @@ fn load_imports(
                         return Result.Err(Error.MissingModule);
                     }
                 } else if same(first, "std") {
-                    return Result.Err(Error.MissingModule);
+                    return Result.Err(Error.MissingStdDependency);
                 } else {
                     try follow_import(
                         graph,

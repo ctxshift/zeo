@@ -5,6 +5,10 @@ use core.vector as vectors;
 use std.console;
 use std.file;
 
+pub fn missing_std_message() -> Text<'static> {
+    return "missing 'std' dependency: declare 'zeo-std' as 'std' in package.toml and run 'zeo fetch'; for portable APIs, declare 'zeo-core' as 'core' and import 'core'";
+}
+
 pub derive(Eq) enum Mode {
     Build,
     Component,
@@ -40,6 +44,7 @@ pub derive(Eq) enum Error {
     Target,
     PackageCycle,
     PackageDepth,
+    MissingStdDependency,
     MissingModule,
     MissingDeclaration,
     MissingSpecialization,
@@ -51,6 +56,7 @@ pub derive(Eq) enum Error {
     ProofModule,
     Syntax,
     Reported,
+    DuplicateFunction,
     Conflict,
     PrivateAccess,
     HiddenDeclaration(usize),
@@ -85,6 +91,7 @@ impl Error {
             Error.Target => "select a manifest target with --target NAME or use an existing target name",
             Error.PackageCycle => "cross-package dependency/import cycle",
             Error.PackageDepth => "package dependency depth limit exceeded",
+            Error.MissingStdDependency => missing_std_message(),
             Error.MissingModule => "could not load module",
             Error.MissingDeclaration => "unknown declaration in the imported module",
             Error.MissingSpecialization => "explicit specialization requires a visible generic function or tuple constructor",
@@ -96,6 +103,7 @@ impl Error {
             Error.ProofModule => "module belongs to a verification-only law target",
             Error.Syntax => "module contains invalid syntax",
             Error.Reported => "source diagnostic already reported",
+            Error.DuplicateFunction => "duplicate function in the same module",
             Error.Conflict => "conflicting declaration",
             Error.PrivateAccess => "declaration is not visible from this source",
             Error.HiddenDeclaration(_) => "declaration is not visible from this source",

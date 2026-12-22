@@ -370,6 +370,9 @@ fn add_declaration(
             continue;
         }
         if prior.file == file || (prior.visibility != Visibility.File && visibility != Visibility.File) {
+            if kind == parser.Kind.Function && prior.kind == parser.Kind.Function {
+                return Result.Err(Error.DuplicateFunction);
+            }
             return Result.Err(Error.Conflict);
         }
     }

@@ -293,6 +293,10 @@ fn check_package_graph(program: &resolver.Program, heap: &HeapAllocator, format:
 }
 
 fn resolution_error(heap: &HeapAllocator, problem: resolver.Error, format: diagnostic.Format) -> Exit {
+    if problem == resolver.Error.MissingStdDependency {
+        diagnostic.report(heap, diagnostic.coded("E0204", problem.message()), format);
+        return Exit.Failure;
+    }
     if problem == resolver.Error.Reported {
         return Exit.Failure;
     }

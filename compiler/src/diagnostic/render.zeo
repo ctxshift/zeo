@@ -57,7 +57,11 @@ pub struct Error<'a> {
 }
 
 pub fn plain<'a>(message: Text<'a>) -> Error<'a> {
-    return Error { severity: Severity.Error, code: "E9000", message, origin: Origin.None() };
+    return coded("E9000", message);
+}
+
+pub fn coded<'a>(code: Text<'a>, message: Text<'a>) -> Error<'a> {
+    return Error { severity: Severity.Error, code, message, origin: Origin.None() };
 }
 
 pub fn on_path<'a>(path: Text<'a>, message: Text<'a>) -> Error<'a> {

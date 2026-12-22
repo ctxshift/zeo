@@ -23,6 +23,7 @@ resource struct Parser<'a> {
 }
 
 pub fn parse<'a>(input: Text, heap: &'a HeapAllocator) -> Result<Tree<'a>, Error> {
+    const lexical = try first_lexical_error(input, heap);
     const tree = try empty(heap, 0);
     var scanner = lexer.Scanner.new(input);
     const current = scanned(&mut scanner);
@@ -36,7 +37,7 @@ pub fn parse<'a>(input: Text, heap: &'a HeapAllocator) -> Result<Tree<'a>, Error
         depth: 0,
         tree: move tree,
     };
-    const result = parser.file(heap, first_lexical_error(input));
+    const result = parser.file(heap, lexical);
     return match result {
         Result.Ok => Result.Ok(move parser.tree),
         Result.Err(problem) => {
@@ -46,19 +47,31 @@ pub fn parse<'a>(input: Text, heap: &'a HeapAllocator) -> Result<Tree<'a>, Error
     };
 }
 
-fn first_lexical_error(input: Text) -> Option<lexer.Problem> {
+fn first_lexical_error(input: Text, heap: &HeapAllocator) -> Result<Option<lexer.Problem>, Error> {
     var scanner = lexer.Scanner.new(input);
+    const data = core.text.bytes(input);
     while true {
-        match scanner.next() {
-            lexer.Item.Error(problem) => return Option.Some(problem),
-            lexer.Item.Token(token) => {
-                if token.span.start == token.span.end {
-                    return Option.None();
-                }
-            },
+        const token = match scanner.next() {
+            lexer.Item.Error(problem) => return Result.Ok(Option.Some(problem)),
+            lexer.Item.Token(value) => value,
+        };
+        if token.kind == lexer.Kind.Eof { break; }
+        if token.kind == lexer.Kind.ByteCharacter {
+            match lexer.decode_byte(token, data) {
+                Result.Ok(_) => {},
+                Result.Err(problem) => return Result.Ok(Option.Some(problem)),
+            }
+        }
+        if token.kind == lexer.Kind.TextLiteral || token.kind == lexer.Kind.ByteString {
+            var bytes = try core.mem.allocate_heap(heap, token.span.end - token.span.start, 0).map_err(storage_error);
+            defer core.mem.release(move bytes);
+            match lexer.decode(token, data, &mut bytes) {
+                Result.Ok(_) => {},
+                Result.Err(problem) => return Result.Ok(Option.Some(problem)),
+            }
         }
     }
-    return Option.None();
+    return Result.Ok(Option.None());
 }
 
 fn scanned(scanner: &mut lexer.Scanner) -> lexer.Token {
