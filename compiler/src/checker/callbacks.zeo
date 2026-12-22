@@ -58,6 +58,9 @@ fn callback_call(
     if child_count(s, tree, node, argument) != 1 || node_kind(s, tree, argument) != parser.Kind.Name {
         return Result.Err(at_node(s, tree, head, ProblemKind.CallbackExport));
     }
+    if local_type(s, tree, argument, &*state) != END {
+        return Result.Err(at_node(s, tree, argument, ProblemKind.CallbackShadowed));
+    }
     const function = top_named(s, tree, argument, parser.Kind.Function, node_text(s, tree, argument));
     if function == tree.len() - 1 || !foreign_function(s, tree, function) || c_import(s, tree, function) {
         return Result.Err(at_node(s, tree, argument, ProblemKind.CallbackExport));

@@ -157,6 +157,7 @@ fn header_problem(s: Text, tree: &parser.Tree, site: usize, status: u32) -> Prob
         5 => ProblemKind.HeaderOverload,
         6 => ProblemKind.HeaderType,
         7 => ProblemKind.HeaderThrowing,
+        9 => ProblemKind.HeaderUnavailable,
         _ => ProblemKind.Storage,
     };
     return at_node(s, tree, site, kind);
@@ -369,6 +370,25 @@ fn compact_header_text(text: Text, out: &mut strings.StringBuilder) -> Result<vo
     return Result.Ok();
 }
 
+fn header_signature_text(text: Text, out: &mut strings.StringBuilder) -> Result<void, Problem> {
+    var scan = lexer.Scanner.new(text);
+    while true {
+        match scan.next() {
+            lexer.Item.Token(token) => {
+                if token.kind == lexer.Kind.Eof {
+                    break;
+                }
+                if strings.len(&*out) != 0 {
+                    try add(out, " ");
+                }
+                try add(out, fragment(text, token.span.start, token.span.end));
+            },
+            lexer.Item.Error(_) => return Result.Err(checked_invariant()),
+        }
+    }
+    return Result.Ok();
+}
+
 fn collect_header_function(
     s: Text,
     tree: &parser.Tree,
@@ -392,7 +412,7 @@ fn collect_header_function(
     defer strings.release(move shape);
     var alias = next_child(s, tree, selection, name);
     if signature != selection {
-        try compact_header_text(node_text(s, tree, signature), &mut shape);
+        try header_signature_text(node_text(s, tree, signature), &mut shape);
         alias = next_child(s, tree, selection, signature);
     }
     if alias != selection && (node_kind(s, tree, alias) != parser.Kind.Name || next_child(s, tree, selection, alias) != selection) {

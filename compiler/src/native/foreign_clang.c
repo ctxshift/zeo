@@ -51,12 +51,14 @@ extern uint32_t zdev_source_identity(uint8_t *path, uintptr_t length, uint8_t *o
     X(Cursor, getCanonicalCursor, (Cursor)) \
     X(unsigned, equalCursors, (Cursor, Cursor)) \
     X(unsigned, getCursorLinkage, (Cursor)) \
+    X(unsigned, getCursorAvailability, (Cursor)) \
     X(Type, getCursorType, (Cursor)) \
     X(Type, getCanonicalType, (Type)) \
     X(Type, getResultType, (Type)) \
     X(int, getNumArgTypes, (Type)) \
     X(Type, getArgType, (Type, unsigned)) \
     X(Type, getPointeeType, (Type)) \
+    X(Type, Type_getNamedType, (Type)) \
     X(Cursor, getTypeDeclaration, (Type)) \
     X(Type, getEnumDeclIntegerType, (Cursor)) \
     X(Type, getTypedefDeclUnderlyingType, (Cursor)) \
@@ -74,18 +76,18 @@ typedef struct {
 #undef DECLARE
 } Api;
 
-enum Status { OK = 1, LIBRARY, HEADER, MISSING, AMBIGUOUS, TYPE, THROWING, ALLOCATION };
+enum Status { OK = 1, LIBRARY, HEADER, MISSING, AMBIGUOUS, TYPE, THROWING, ALLOCATION, UNAVAILABLE };
 enum Abi { ABI_VOID = 1, ABI_BOOL, ABI_I8, ABI_I16, ABI_I32, ABI_I64, ABI_U8, ABI_U16, ABI_U32, ABI_U64, ABI_F32, ABI_F64, ABI_POINTER, ABI_ISIZE, ABI_USIZE, ABI_CALLBACK };
 /* Public CXCursorKind, CXTypeKind and CXCursor_ExceptionSpecificationKind values. */
 enum {
     DECL_UNEXPOSED = 1, DECL_FUNCTION = 8, DECL_NAMESPACE = 22, DECL_LINKAGE = 23, DECL_UNIT = 350,
-    ERROR_DIAGNOSTIC = 3, EXTERNAL_LINKAGE = 4, CALL_C = 1, CALL_WIN64 = 10,
+    ERROR_DIAGNOSTIC = 3, AVAILABILITY_UNAVAILABLE = 2, EXTERNAL_LINKAGE = 4, CALL_C = 1, CALL_WIN64 = 10,
     BREAK = 0, NEXT = 1, CHILDREN = 2,
     EXCEPTION_EMPTY = 1, EXCEPTION_NOEXCEPT = 4, EXCEPTION_NOTHROW = 9,
     CLANG_VOID = 2, CLANG_BOOL = 3, CLANG_CHAR_U = 4, CLANG_UCHAR = 5,
     CLANG_CHAR32 = 7, CLANG_ULONG_LONG = 11, CLANG_CHAR_S = 13, CLANG_WCHAR = 15,
     CLANG_LONG_LONG = 19, CLANG_FLOAT = 21, CLANG_DOUBLE = 22, CLANG_POINTER = 101,
-    CLANG_ENUM = 106, CLANG_TYPEDEF = 107,
+    CLANG_ENUM = 106, CLANG_TYPEDEF = 107, CLANG_ELABORATED = 119,
     CLANG_FUNCTION_NOPROTO = 110, CLANG_FUNCTION_PROTO = 111
 };
 
@@ -369,14 +371,106 @@ typedef struct {
     enum Status status;
 } Lookup;
 
-static int compact_equal(const char *text, const uint8_t *expected, size_t length) {
-    size_t cursor = 0;
-    if (!text) return 0;
-    for (; *text; ++text) {
-        if (isspace((unsigned char)*text)) continue;
-        if (cursor == length || *text != expected[cursor++]) return 0;
+typedef struct { const char *data; size_t length; } Spelling;
+
+static Spelling trim(Spelling text) {
+    while (text.length && isspace((unsigned char)text.data[0])) {
+        ++text.data;
+        --text.length;
     }
-    return cursor == length;
+    while (text.length && isspace((unsigned char)text.data[text.length - 1])) --text.length;
+    return text;
+}
+
+static int word_byte(char byte) {
+    return isalnum((unsigned char)byte) || byte == '_';
+}
+
+static int same_tokens(Spelling first, Spelling second) {
+    int after_word = 0;
+    while (first.length && second.length) {
+        Spelling a = trim(first);
+        Spelling b = trim(second);
+        if (!a.length || !b.length) return a.length == b.length;
+        char byte = a.data[0];
+        if (byte != b.data[0]) return 0;
+        if (after_word && word_byte(byte) && ((a.data != first.data) != (b.data != second.data))) return 0;
+        after_word = word_byte(byte);
+        first = (Spelling){a.data + 1, a.length - 1};
+        second = (Spelling){b.data + 1, b.length - 1};
+    }
+    return !trim(first).length && !trim(second).length;
+}
+
+static int word_is(Spelling word, const char *expected) {
+    return word.length == strlen(expected) && !memcmp(word.data, expected, word.length);
+}
+
+static int qualifier(Spelling word) {
+    return word_is(word, "const") || word_is(word, "volatile");
+}
+
+static Spelling without_parameter_cv(Spelling text) {
+    text = trim(text);
+    int pointer = 0;
+    unsigned depth = 0;
+    for (size_t i = 0; i < text.length; ++i) {
+        char c = text.data[i];
+        if (c == '<' || c == '(' || c == '[') ++depth;
+        if ((c == '>' || c == ')' || c == ']') && depth) --depth;
+        if (depth) continue;
+        if (c == '&' || c == ')' || c == ']') return text;
+        if (c == '*') pointer = 1;
+    }
+    while (text.length) {
+        size_t start = text.length;
+        while (start && word_byte(text.data[start - 1])) --start;
+        if (!qualifier((Spelling){text.data + start, text.length - start})) break;
+        text = trim((Spelling){text.data, start});
+    }
+    if (!pointer) {
+        while (text.length) {
+            size_t end = 0;
+            while (end < text.length && word_byte(text.data[end])) ++end;
+            if (!qualifier((Spelling){text.data, end})) break;
+            text = trim((Spelling){text.data + end, text.length - end});
+        }
+    }
+    return text;
+}
+
+/* Fundamental integer specifiers can omit "int" and appear in any order.
+ * Zero means the spelling was something else, such as a typedef or pointer. */
+static unsigned integer_specifiers(Spelling text) {
+    unsigned sign = 0, short_count = 0, long_count = 0, int_count = 0, char_count = 0;
+    text = trim(text);
+    if (!text.length) return 0;
+    while (text.length) {
+        size_t end = 0;
+        while (end < text.length && word_byte(text.data[end])) ++end;
+        Spelling word = {text.data, end};
+        if (word_is(word, "signed") && !sign) sign = 1;
+        else if (word_is(word, "unsigned") && !sign) sign = 2;
+        else if (word_is(word, "short") && !short_count) ++short_count;
+        else if (word_is(word, "long") && long_count < 2) ++long_count;
+        else if (word_is(word, "int") && !int_count) ++int_count;
+        else if (word_is(word, "char") && !char_count) ++char_count;
+        else return 0;
+        if (end < text.length && !isspace((unsigned char)text.data[end])) return 0;
+        text = trim((Spelling){text.data + end, text.length - end});
+    }
+    if (char_count) return short_count || long_count || int_count ? 0 : 16 + sign;
+    if (short_count && long_count) return 0;
+    return 1 + (sign == 2) + 2 * (short_count ? 1 : long_count ? long_count + 1 : 0);
+}
+
+static int parameter_matches(const char *actual, Spelling expected) {
+    if (!actual) return 0;
+    Spelling spelling = without_parameter_cv((Spelling){actual, strlen(actual)});
+    expected = without_parameter_cv(expected);
+    if (same_tokens(spelling, expected)) return 1;
+    unsigned integer = integer_specifiers(spelling);
+    return integer && integer == integer_specifiers(expected);
 }
 
 static int qualified_equal(const Api *api, Cursor cursor, const uint8_t *text, size_t length) {
@@ -398,6 +492,9 @@ static int signature_matches(const Api *api, Type function, const uint8_t *signa
     size_t start = 1;
     int count = api->getNumArgTypes(function);
     if (count < 0) return 0;
+    if (count == 0)
+        return !trim((Spelling){(const char *)signature + 1, length - 2}).length
+            || word_is(trim((Spelling){(const char *)signature + 1, length - 2}), "void");
     for (int index = 0; index < count; ++index) {
         size_t end = start;
         unsigned depth = 0;
@@ -414,8 +511,9 @@ static int signature_matches(const Api *api, Type function, const uint8_t *signa
         Type type = api->getArgType(function, (unsigned)index);
         String spelling = api->getTypeSpelling(type);
         String canonical = api->getTypeSpelling(api->getCanonicalType(type));
-        int matches = compact_equal(api->getCString(spelling), signature + start, end - start)
-            || compact_equal(api->getCString(canonical), signature + start, end - start);
+        Spelling expected = {(const char *)signature + start, end - start};
+        int matches = parameter_matches(api->getCString(spelling), expected)
+            || parameter_matches(api->getCString(canonical), expected);
         api->disposeString(spelling);
         api->disposeString(canonical);
         if (!matches) return 0;
@@ -458,7 +556,11 @@ static unsigned find_function(Cursor cursor, Cursor parent, void *opaque) {
 
 static uint32_t scalar_type(const Api *api, Type original) {
     Type type = api->getCanonicalType(original);
-    for (Type alias = original; alias.kind == CLANG_TYPEDEF;) {
+    for (Type alias = original; alias.kind == CLANG_TYPEDEF || alias.kind == CLANG_ELABORATED;) {
+        if (alias.kind == CLANG_ELABORATED) {
+            alias = api->Type_getNamedType(alias);
+            continue;
+        }
         Cursor declaration = api->getTypeDeclaration(alias);
         String spelling = api->getCursorSpelling(declaration);
         const char *name = api->getCString(spelling);
@@ -494,7 +596,21 @@ static uint32_t scalar_type(const Api *api, Type original) {
 }
 
 static Type callback_function(const Api *api, Type original) {
-    Type type = api->getCanonicalType(original);
+    Type type = original;
+    while (type.kind == CLANG_TYPEDEF || type.kind == CLANG_ELABORATED) {
+        type = type.kind == CLANG_TYPEDEF ? api->getTypedefDeclUnderlyingType(api->getTypeDeclaration(type))
+                                        : api->Type_getNamedType(type);
+    }
+    if (type.kind == CLANG_POINTER) {
+        /* Canonicalizing the pointer erases the prototype's parameter typedefs. */
+        Type function = api->getPointeeType(type);
+        while (function.kind == CLANG_TYPEDEF || function.kind == CLANG_ELABORATED) {
+            function = function.kind == CLANG_TYPEDEF ? api->getTypedefDeclUnderlyingType(api->getTypeDeclaration(function))
+                                                     : api->Type_getNamedType(function);
+        }
+        if (function.kind == CLANG_FUNCTION_PROTO || function.kind == CLANG_FUNCTION_NOPROTO) return function;
+    }
+    type = api->getCanonicalType(original);
     return type.kind == CLANG_POINTER ? api->getPointeeType(type) : type;
 }
 
@@ -546,6 +662,7 @@ uint32_t zdev_foreign_select(uint8_t *opaque, uint8_t *name, uintptr_t length,
         || (convention != CALL_C && convention != CALL_WIN64))
         return TYPE;
     if (header->cpp) {
+        if (api->getCursorAvailability(lookup.cursor) >= AVAILABILITY_UNAVAILABLE) return UNAVAILABLE;
         int exception = api->getExceptionSpecificationType(function);
         if (exception != EXCEPTION_EMPTY && exception != EXCEPTION_NOEXCEPT && exception != EXCEPTION_NOTHROW)
             return THROWING;

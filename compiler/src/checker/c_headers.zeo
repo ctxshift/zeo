@@ -78,13 +78,18 @@ fn c_header_function(
     const headers = &(*state).headers;
     const item = try c_find_function(input, tree, state, binding.selection, END);
     const symbol = try header_text(headers, binding.symbol);
+    const result_alias = if language == HeaderLanguage.C {
+        try c_header_result_alias(w, headers, binding.first)
+    } else {
+        false
+    };
     if language == HeaderLanguage.Cpp {
         try w.put("extern \"C\" ");
     } else {
         try w.put("_Static_assert(_Generic(&");
         try w.put(symbol);
         try w.put(", ");
-        try c_header_prototype(w, headers, binding);
+        try c_header_prototype(w, headers, binding, result_alias);
         try w.put(": 1, default: 0), \"C header signature changed\");\n");
     }
     try c_signature(w, input, tree, state, item);
@@ -96,7 +101,7 @@ fn c_header_function(
     }
     if language == HeaderLanguage.Cpp {
         try w.put("(static_cast<");
-        try c_header_prototype(w, headers, binding);
+        try c_header_prototype(w, headers, binding, result_alias);
         try w.put(" noexcept>(&");
         if !core.bytes.starts_with(core.text.bytes(symbol), b"::") {
             try w.put("::");
@@ -122,12 +127,50 @@ fn c_header_function(
     return w.put(";\n}\n");
 }
 
+// An abstract function pointer or array pointer declarator cannot appear
+// before another declarator. Give it a name to use as the return type.
+fn c_header_result_alias(
+    w: &mut CWriter,
+    headers: &HeaderBindings,
+    slot: usize,
+) -> Result<bool, Problem> {
+    const info = *vectors.get::<HeaderType>(&headers.types, slot);
+    const spelling = try header_text(headers, info.spelling);
+    const bytes = core.text.bytes(spelling);
+    const length = core.mem.len(bytes);
+    if length < 3 {
+        return Result.Ok(false);
+    }
+    for index in 0..length - 1 {
+        if bytes[index] != b'(' || bytes[index + 1] != b'*' {
+            continue;
+        }
+        for end in index + 2..length {
+            if bytes[end] != b')' {
+                continue;
+            }
+            try w.put("typedef ");
+            try w.put(fragment(spelling, 0, end));
+            try w.ids(" zdev_header_result_@", slot, 0, 0, 0);
+            try w.put(fragment(spelling, end, length));
+            try w.put(";\n");
+            return Result.Ok(true);
+        }
+    }
+    return Result.Ok(false);
+}
+
 fn c_header_prototype(
     w: &mut CWriter,
     headers: &HeaderBindings,
     binding: HeaderBinding,
+    result_alias: bool,
 ) -> Result<void, Problem> {
-    try c_header_spelling(w, headers, binding.first);
+    if result_alias {
+        try w.ids("zdev_header_result_@", binding.first, 0, 0, 0);
+    } else {
+        try c_header_spelling(w, headers, binding.first);
+    }
     try w.put(" (*)(");
     if binding.end == binding.first + 1 {
         try w.put("void");

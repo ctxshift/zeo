@@ -36,6 +36,8 @@ def probe(driver, workspace, runtime_root, scenario):
 
     if scenario in ("all", "loose"):
         probe_loose(driver, workspace, image, source, runtime, write, check, build)
+    if scenario in ("all", "cpp-signatures"):
+        probe_cpp_signatures(driver, workspace, source, write, check, build)
     if scenario in ("all", "package"):
         probe_package(driver, workspace, image, runtime, write)
     if scenario in ("all", "callback"):
@@ -148,6 +150,38 @@ def probe_loose(driver, workspace, image, source, runtime, write, check, build):
     print("Ordinary source checks with libclang unavailable")
 
 
+def probe_cpp_signatures(driver, workspace, source, write, check, build):
+    write(
+        "signature.hpp",
+        "inline int empty() noexcept { return 42; }\n"
+        "inline int qualified(const int n) noexcept { return n; }\n"
+        "inline int plain(int n) noexcept { return n; }\n"
+        "inline int shorthand(unsigned int n) noexcept { return n == 42 ? 42 : 1; }\n"
+        "inline int shorthand(int) noexcept { return 1; }\n"
+        "int removed(int) noexcept = delete;",
+    )
+    write(
+        source.name,
+        'cpp import api from "signature.hpp" { '
+        "empty(void); qualified(int); plain(const int); shorthand(unsigned); }\n"
+        "fn main() -> i32 {\n"
+        "    unsafe {\n"
+        "        if api.empty() != 42 || api.qualified(42) != 42 || api.plain(42) != 42 { return 1; }\n"
+        "        return api.shorthand(42);\n"
+        "    }\n"
+        "}",
+    )
+    check()
+    build(42)
+    write(
+        source.name,
+        'cpp import api from "signature.hpp" { removed(int); }\n'
+        "fn main() -> i32 { return 0; }",
+    )
+    assert "deleted or unavailable" in check(1)
+    print("Equivalent C++ signatures select the correct overload; deleted selection rejected")
+
+
 def probe_package(driver, workspace, image, runtime, write):
     (workspace / "src" / "app").mkdir(parents=True, exist_ok=True)
     (workspace / "native").mkdir(exist_ok=True)
@@ -232,6 +266,47 @@ def probe_callback(driver, workspace, image, runtime, write):
     assert invoke([driver, "check", manifest], workspace, expected=1)
     assert image.read_bytes() == before
     print("ABI-incompatible callback signature rejected")
+
+    write(
+        "src/app/main.zeo",
+        'use intrinsic;\nc import api from "callback.h" { apply_step; }\n'
+        "export C fn increment(n: i32) -> i32 { return n + 1; }\n"
+        "fn main() -> i32 {\n"
+        "    const increment: i32 = 11;\n"
+        "    unsafe { return api.apply_step(intrinsic.ffi.callback(increment), 41); }\n"
+        "}",
+    )
+    assert "unshadowed export C function" in invoke([driver, "check", manifest], workspace, expected=1)
+
+    write(
+        "native/callback.h",
+        "#include <stddef.h>\n"
+        "typedef int (*Step)(size_t);\n"
+        "int apply_step(Step step, size_t value);\n"
+        "int (*selected_step(void))(size_t);",
+    )
+    write(
+        "src/callback.c",
+        '#include "callback.h"\n'
+        "int apply_step(Step step, size_t value) { return step(value); }\n"
+        "static int answer(size_t value) { return value == 41 ? 42 : 1; }\n"
+        "Step selected_step(void) { return answer; }",
+    )
+    write(
+        "src/app/main.zeo",
+        'use intrinsic;\nc import api from "callback.h" { apply_step; selected_step; }\n'
+        "export C fn increment(n: usize) -> i32 { if n == 41 { return 42; } return 1; }\n"
+        "fn main() -> i32 {\n"
+        "    unsafe {\n"
+        "        if api.apply_step(intrinsic.ffi.callback(increment), 41) != 42 { return 1; }\n"
+        "        return api.apply_step(api.selected_step(), 41);\n"
+        "    }\n"
+        "}",
+    )
+    invoke([driver, "check", manifest], workspace)
+    invoke([driver, "build", manifest, "-o", image, *runtime], workspace)
+    invoke([image], workspace, expected=42)
+    print("Callback typedef retains size_t and a C function returns a callback")
 
 
 def probe_exports(driver, workspace, image, source, runtime, write):
@@ -338,7 +413,7 @@ def main():
     parser.add_argument("driver", type=Path)
     parser.add_argument("scratch_parent", type=Path)
     parser.add_argument("--runtime-root", type=Path)
-    parser.add_argument("--scenario", choices=("all", "loose", "package", "callback", "exports", "protection", "layouts"), default="all")
+    parser.add_argument("--scenario", choices=("all", "loose", "cpp-signatures", "package", "callback", "exports", "protection", "layouts"), default="all")
     args = parser.parse_args()
     runtime_root = args.runtime_root.resolve(strict=True) if args.runtime_root else None
     with tempfile.TemporaryDirectory(dir=args.scratch_parent) as directory:
