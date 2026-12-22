@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <wchar.h>
 
-enum { AUDIT_FAILURE = 125, FORBIDDEN = 126, PATH_CAPACITY = 32768 };
+enum { AUDIT_FAILURE = 125, FORBIDDEN = 126, PATH_CAPACITY = 32768, SERVER_CAPACITY = 16 };
 
 static int win_error(const wchar_t *operation) {
     fwprintf(stderr, L"audit: %ls failed (%lu)\n", operation, GetLastError());
@@ -53,9 +53,17 @@ static int permitted(const wchar_t *image, const wchar_t *allow_path) {
     return 0;
 }
 
+typedef struct {
+    DWORD pid;
+    HANDLE process;
+} CompilerServer;
+
 static int traced(PROCESS_INFORMATION process, const wchar_t *allow) {
     wchar_t path[PATH_CAPACITY];
     unsigned live = 0;
+    unsigned servers = 0;
+    CompilerServer compiler_servers[SERVER_CAPACITY];
+    int root_exited = 0;
     int result = AUDIT_FAILURE;
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
@@ -81,6 +89,12 @@ static int traced(PROCESS_INFORMATION process, const wchar_t *allow) {
                 fwprintf(stderr, L"audit forbidden exec %ls\n", path);
                 return FORBIDDEN;
             }
+            if (_wcsicmp(name(path), L"mspdbsrv.exe") == 0) {
+                if (servers == SERVER_CAPACITY) return AUDIT_FAILURE;
+                compiler_servers[servers++] = (CompilerServer){
+                    event.dwProcessId, event.u.CreateProcessInfo.hProcess
+                };
+            }
             break;
         }
         case LOAD_DLL_DEBUG_EVENT: {
@@ -99,7 +113,16 @@ static int traced(PROCESS_INFORMATION process, const wchar_t *allow) {
         }
         case EXIT_PROCESS_DEBUG_EVENT:
             --live;
-            if (event.dwProcessId == process.dwProcessId) result = (int)event.u.ExitProcess.dwExitCode;
+            for (unsigned index = 0; index < servers; ++index) {
+                if (compiler_servers[index].pid == event.dwProcessId) {
+                    compiler_servers[index] = compiler_servers[--servers];
+                    break;
+                }
+            }
+            if (event.dwProcessId == process.dwProcessId) {
+                root_exited = 1;
+                result = (int)event.u.ExitProcess.dwExitCode;
+            }
             break;
         case EXCEPTION_DEBUG_EVENT:
             if (event.u.Exception.ExceptionRecord.ExceptionCode != EXCEPTION_BREAKPOINT &&
@@ -111,7 +134,22 @@ static int traced(PROCESS_INFORMATION process, const wchar_t *allow) {
         if (!ContinueDebugEvent(event.dwProcessId, event.dwThreadId, action)) {
             return win_error(L"ContinueDebugEvent");
         }
-        if (!live) return result;
+        if (root_exited && live == servers) {
+            /* The approved MSVC PDB server may idle after all replay processes exit. */
+            for (unsigned index = 0; index < servers; ++index) {
+                CompilerServer server = compiler_servers[index];
+                if (DebugActiveProcessStop(server.pid)) {
+                    fwprintf(stderr, L"audit detached idle MSVC PDB server %lu\n", server.pid);
+                } else {
+                    DWORD error = GetLastError();
+                    if (WaitForSingleObject(server.process, 0) != WAIT_OBJECT_0) {
+                        SetLastError(error);
+                        return win_error(L"detach idle MSVC PDB server");
+                    }
+                }
+            }
+            return result;
+        }
     }
 }
 
