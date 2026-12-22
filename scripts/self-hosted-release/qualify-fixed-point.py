@@ -1,6 +1,7 @@
 """Qualify the two current compilers from a retained self-hosted release replay."""
 
 import argparse
+from dataclasses import replace
 from hashlib import file_digest
 import math
 import os
@@ -26,7 +27,14 @@ GENERATED = re.compile(r"zeo_(?:entry\.c|program\.h|unit_[0-9]+\.c)")
 FLAGS = ["--profile", "iteration", "--runtime-checks", "on", "--float-mode", "strict",
          "--target", "zeo-dev", "--locked", "--package-cache"]
 METADATA = "emission.json"
+MANIFEST = "proof/manifest.json"
+REPORT = "proof/report.json"
+PRODUCER = "zeo_executable_sha256"
+PROOF_CASES = {step.name for step in corpus.corpus() if step.artifact == "proof"}
+PROVENANCE_CONTROLS = ("manifest-producer", "report-producer", "manifest-digest")
+PROOF_CONTROLS = (*PROVENANCE_CONTROLS, "proof-metadata", "proof-json-bytes", "lean-bytes")
 ERRORS = (OSError, ValueError, subprocess.SubprocessError)
+PROOF_ERRORS = (*ERRORS, AttributeError)
 
 
 def require(condition, message):
@@ -164,6 +172,104 @@ def verify_emissions(build, replay_evidence, evidence, receipt, package_inputs, 
         report["corruption_controls"] = controls(first, second, evidence)
 
 
+def mask_digest(data, field, identity, count):
+    field_value = rb'("' + field.encode() + rb'"\s*:\s*")' + identity.encode() + rb'(")'
+    masked, matches = re.subn(field_value, lambda match: match[1] + b"x" * 64 + match[2], data)
+    require(matches == count, f"Unexpected number of proof provenance fields: {field}")
+    return masked
+
+
+def verify_proof(output, observation, identity):
+    files = corpus.inventory(output)
+    require(files == observation.files, "Retained proof files differ from the corpus observation")
+    # Reuse the strict corpus's manifest and report validation. The current
+    # report can also carry the executable digest in its outer envelope.
+    payload = corpus.proof_payload(output, files, identity)
+    canonical_report = corpus.parse_json(payload[REPORT])
+    has_envelope_sha = PRODUCER in canonical_report
+    require(not has_envelope_sha or canonical_report.pop(PRODUCER) == identity,
+            "Proof report producer provenance mismatch")
+    manifest = (output / MANIFEST).read_bytes()
+    report = (output / REPORT).read_bytes()
+    masked_report = mask_digest(report, PRODUCER, identity, 1 + has_envelope_sha)
+    masked_report = mask_digest(masked_report, "manifest_sha256", digest(output / MANIFEST), 1)
+    payload[MANIFEST] = (payload[MANIFEST], mask_digest(manifest, PRODUCER, identity, 1))
+    payload[REPORT] = (corpus.canonical_json(canonical_report), masked_report)
+    return replace(observation, proof_payload=payload)
+
+
+def verify_proof_controls(output, baseline, identity, evidence, name):
+    checks = {}
+    wrong = ("1" if identity[0] == "0" else "0") * 64
+    for label in PROOF_CONTROLS:
+        altered = evidence / "proof-controls" / name / label
+        shutil.copytree(output, altered)
+        manifest = altered / MANIFEST
+        report = altered / REPORT
+        document = corpus.parse_json(report.read_bytes())
+        if label == "manifest-producer":
+            inputs = corpus.parse_json(manifest.read_bytes())
+            inputs[PRODUCER] = wrong
+            corpus.save(manifest, inputs)
+            document["inputs"] = inputs
+            document["manifest_sha256"] = digest(manifest)
+        elif label == "report-producer":
+            document[PRODUCER] = wrong
+        elif label == "manifest-digest":
+            document["manifest_sha256"] = "0" * 64
+        elif label == "proof-metadata":
+            document["qualification_control"] = True
+        if label in (*PROVENANCE_CONTROLS, "proof-metadata"):
+            corpus.save(report, document)
+        elif label == "proof-json-bytes":
+            report.write_bytes(report.read_bytes() + b"\n")
+        else:
+            lean = altered / "proof/Obligations.lean"
+            lean.write_bytes(lean.read_bytes() + b"\n")
+        candidate = replace(baseline, files=corpus.inventory(altered))
+        try:
+            candidate = verify_proof(altered, candidate, identity)
+        except (ValueError, AttributeError) as error:
+            checks[label] = {"rejected": label in PROVENANCE_CONTROLS and "provenance" in str(error),
+                             "error": str(error)}
+        else:
+            comparison = corpus.compare({name: baseline}, {name: candidate}, {name: "proof"},
+                                        cross_implementation=True)
+            checks[label] = {"rejected": label not in PROVENANCE_CONTROLS
+                             and comparison["mismatches"] == {name: ["files"]},
+                             "mismatches": comparison["mismatches"]}
+    return checks
+
+
+def compare_lanes(observations, evidence, receipt, report):
+    first, kinds_first = observations["stage1"]
+    second, kinds_second = observations["stage2"]
+    kinds = {**kinds_first, **kinds_second}
+    report["raw_corpus"] = corpus.compare(first, second, kinds)
+    proof_errors = report["proof_errors"] = {}
+    checks = report["proof_controls"] = {}
+    validated = {}
+    for stage, values in (("stage1", first), ("stage2", second)):
+        validated[stage] = dict(values)
+        identity = receipt[f"{stage}_sha256"]
+        for name in sorted(PROOF_CASES & values.keys()):
+            if values[name].proof_payload is None:
+                proof_errors[f"{stage}/{name}"] = "Corpus did not validate the proof export"
+                continue
+            output = evidence / f"{stage}-corpus/outputs" / name
+            try:
+                checked = verify_proof(output, values[name], identity)
+                validated[stage][name] = checked
+                if stage == "stage2":
+                    checks[name] = verify_proof_controls(output, checked, identity, evidence, name)
+            except PROOF_ERRORS as error:
+                proof_errors[f"{stage}/{name}"] = str(error)
+    different_producers = receipt["stage1_sha256"] != receipt["stage2_sha256"]
+    report["corpus"] = corpus.compare(validated["stage1"], validated["stage2"], kinds,
+                                      cross_implementation=different_producers and not proof_errors)
+    report["corpus"]["artifact_kinds_match"] = kinds_first == kinds_second
+
+
 def run_lanes(output, evidence, build, payload, receipt, report, timeout):
     fixtures = output / "fixtures"
     inputs = corpus.prepare_fixtures(fixtures)
@@ -205,11 +311,7 @@ def run_lanes(output, evidence, build, payload, receipt, report, timeout):
                     if (archived / name).is_dir():
                         (archived / name).rename(retained / name)
     if len(observations) == 2:
-        first, kinds_first = observations["stage1"]
-        second, kinds_second = observations["stage2"]
-        report["corpus"] = corpus.compare(first, second, {**kinds_first, **kinds_second},
-                                          cross_implementation=receipt["stage1_sha256"] != receipt["stage2_sha256"])
-        report["corpus"]["artifact_kinds_match"] = kinds_first == kinds_second
+        compare_lanes(observations, evidence, receipt, report)
 
 
 def qualify(args, output, evidence, report):
@@ -277,12 +379,16 @@ def qualify(args, output, evidence, report):
 def accepted(report):
     comparison = report.get("corpus", {})
     checks = report.get("corruption_controls", {})
+    proof_checks = report.get("proof_controls", {})
     return (
         "error" not in report and "emission_error" not in report and report.get("emission_mismatches") == []
         and set(checks) == {"c-unit", "header", "metadata"} and all(check["rejected"] for check in checks.values())
         and set(report["stages"]) == {"stage1", "stage2"}
         and all("error" not in lane and lane.get("observations") == COUNT and lane.get("corpus_failures") == []
                 for lane in report["stages"].values())
+        and report.get("proof_errors") == {} and set(proof_checks) == PROOF_CASES
+        and all(set(cases) == set(PROOF_CONTROLS) and all(check["rejected"] for check in cases.values())
+                for cases in proof_checks.values())
         and comparison.get("artifact_kinds_match") and comparison.get("mismatches") == {}
     )
 

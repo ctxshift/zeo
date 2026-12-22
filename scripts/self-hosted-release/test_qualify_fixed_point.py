@@ -96,12 +96,45 @@ class FixedPointTest(unittest.TestCase):
                                        (cli, output, receipt["stage2_sha256"])])
         self.assertEqual(report["corpus"]["mismatches"], {})
 
+    def test_producer_differences_preserve_strict_proof_bytes(self):
+        evidence = self.root / "evidence"
+        receipt = {"stage1_sha256": "1" * 64, "stage2_sha256": "2" * 64}
+        observations = {}
+        for stage, digest in (("stage1", receipt["stage1_sha256"]), ("stage2", receipt["stage2_sha256"])):
+            results = {}
+            for name in gate.PROOF_CASES:
+                output = evidence / f"{stage}-corpus/outputs" / name
+                (output / "proof").mkdir(parents=True)
+                manifest = {gate.PRODUCER: digest, "laws": []}
+                gate.corpus.save(output / gate.MANIFEST, manifest)
+                gate.corpus.save(output / gate.REPORT, {
+                    "state": "exported", gate.PRODUCER: digest, "inputs": manifest,
+                    "manifest_sha256": gate.digest(output / gate.MANIFEST),
+                })
+                (output / "proof/Obligations.lean").write_bytes(b"theorem example : True := trivial\n")
+                files = gate.corpus.inventory(output)
+                results[name] = gate.corpus.Observation(
+                    0, "", "", files, gate.corpus.proof_payload(output, files, digest))
+            observations[stage] = results, {name: "proof" for name in results}
+        summary = {}
+        gate.compare_lanes(observations, evidence, receipt, summary)
+        self.assertEqual(summary["raw_corpus"]["mismatches"], {name: ["files"] for name in gate.PROOF_CASES})
+        self.assertEqual(summary["corpus"]["mismatches"], {})
+        self.assertEqual(summary["proof_errors"], {})
+        self.assertEqual(set(summary["proof_controls"]), gate.PROOF_CASES)
+        for checks in summary["proof_controls"].values():
+            self.assertEqual(set(checks), set(gate.PROOF_CONTROLS))
+            self.assertTrue(all(check["rejected"] for check in checks.values()), checks)
+
     def test_acceptance_requires_each_full_oracle_pass_and_every_control(self):
         lane = {"observations": 52, "corpus_failures": []}
         report = {
             "stages": {"stage1": dict(lane), "stage2": dict(lane)},
             "corpus": {"artifact_kinds_match": True, "mismatches": {}},
             "emission_mismatches": [],
+            "proof_errors": {},
+            "proof_controls": {name: {label: {"rejected": True} for label in gate.PROOF_CONTROLS}
+                               for name in gate.PROOF_CASES},
             "corruption_controls": {label: {"rejected": True} for label in ("c-unit", "header", "metadata")},
         }
         self.assertTrue(gate.accepted(report))

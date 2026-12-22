@@ -43,10 +43,15 @@ the offline packages already verified by the distribution. The corpus
 uses its existing locked package commands and runs without package hydration.
 Each compiler must independently produce all 52 observations with zero
 oracle failures. The qualifier also requires strict agreement between the
-two lanes. Proof export comparison validates each raw manifest against its
-actual producer digest and each report against its raw manifest digest.
-When the producer identities differ, the differential runner compares
-all the other proof fields exactly. Raw proof outputs remain in evidence.
+two lanes. The summary records the raw corpus comparison. Each raw proof
+manifest must contain its actual producer digest. Each report must carry
+the SHA-256 of that raw manifest and repeat the manifest as its inputs.
+The report's outer producer digest, when present, must also match the
+actual producer. When the producers differ, the comparison allows only
+those validated digest values to differ. All remaining JSON and Lean
+bytes must agree. The raw proof outputs remain in evidence, alongside
+controls that falsify provenance, change metadata, or alter JSON or Lean
+bytes.
 
 Keep `fixed-point/evidence/` alongside `replay/evidence/` for every host.
 It contains the summary, per-command receipts, emitted files, proof exports,
