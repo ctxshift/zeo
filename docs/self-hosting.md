@@ -6,6 +6,53 @@ acceptance contract. Its witnesses describe the Rust baseline and the work
 required to qualify a candidate. Update the revision when changing a required
 feature, a host, the stage inputs, or a compatibility rule.
 
+## How Zeo builds itself
+
+A release kit includes the compiler already translated into C. That snapshot
+lets a machine build its first Zeo compiler without Rust or an older Zeo
+installation.
+
+```text
+ Generated C bootstrap snapshot
+               │
+               ▼
+       Native C toolchain
+               │
+               ▼
+          Stage 0 Zeo
+               │
+               ▼
+  Locked Zeo compiler sources
+               │
+               ▼
+          Stage 1 Zeo
+               │
+               ▼
+  Same locked compiler sources
+               │
+               ▼
+          Stage 2 Zeo
+               │
+               ▼
+     Verify stage agreement
+               │
+               ▼
+          Release zeo
+```
+
+Stage 0 compiles the bundled Zeo sources to build Stage 1. Stage 1 repeats
+the build with the same sources, dependencies and settings to produce Stage 2.
+
+To verify agreement, run the same tests with both rebuilt compilers and have
+each emit C for the compiler itself. On each host, the generated C files,
+headers, support files and deterministic metadata must match byte for byte.
+The linker can still produce different executable bytes.
+
+The diagram shows the release qualification process. An ordinary
+[installation from the release kit](../scripts/bootstrap-release/README.md)
+stops at Stage 1. See [Stages and fixed inputs](#stages-and-fixed-inputs)
+for the full comparison procedure and the origin of the snapshot.
+
 ## Reference inputs
 
 The Rust seed and independent comparison implementation are pinned to
