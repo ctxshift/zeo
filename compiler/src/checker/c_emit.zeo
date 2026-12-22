@@ -275,13 +275,15 @@ fn emit_checked_c(
         0,
         0,
     );
-    try w.ids(
-        "_Static_assert(sizeof(uintptr_t) * CHAR_BIT == @, \"Zeo target pointer width mismatch\");\n",
-        core.num.assert_exact(usize, (*state).target.bits),
-        0,
-        0,
-        0,
-    );
+    if wasm || output.native_target || (*state).target.bits == host_target().bits || c_needs_pointer_width(state) {
+        try w.ids(
+            "_Static_assert(sizeof(uintptr_t) * CHAR_BIT == @, \"Zeo target pointer width mismatch\");\n",
+            core.num.assert_exact(usize, (*state).target.bits),
+            0,
+            0,
+            0,
+        );
+    }
     if !wasm && output.native_target { try c_native_target_guard(&mut w, (*state).target); }
     try c_layouts(&mut w, input, tree, state, heap);
     const count = (*state).checked.function_count();

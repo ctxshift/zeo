@@ -1,3 +1,4 @@
+use core.vector as vectors;
 use parser;
 
 fn c_wasm_header(w: &mut CWriter) -> Result<void, Problem> {
@@ -67,7 +68,14 @@ fn wasm_library_exports(
     if !has_exports {
         const root = tree.len() - 1;
         const site = first_child(input.text(), tree, root);
-        return Result.Err(at_node(input.text(), tree, site, ProblemKind.WasmLibraryExports));
+        var issue = at_node(input.text(), tree, site, ProblemKind.WasmLibraryExports);
+        if site == root {
+            const start: usize = if tree.file_count() == 0 { 0 } else { tree.file_region(0).byte_start };
+            issue.span.start = start;
+            issue.span.end = start;
+            issue.subject = issue.span;
+        }
+        return Result.Err(issue);
     }
     return Result.Ok();
 }
@@ -111,4 +119,47 @@ fn emit_build_output(
         return emit_checked_wasm(input, tree, state, heap, output);
     }
     return emit_checked_c(input, tree, state, heap, output);
+}
+
+
+fn c_type_uses_pointer_width(state: &State, ty: usize) -> bool {
+    return match (*state).shape(ty) {
+        Shape.Word(_) => true,
+        Shape.Text => true,
+        Shape.Slice => true,
+        Shape.SliceMut => true,
+        Shape.MemoryOwner(_) => true,
+        Shape.RawPointer => true,
+        Shape.Reference(_, _) => true,
+        Shape.Array(element, _) => c_type_uses_pointer_width(state, element),
+        Shape.Tuple(items) => c_type_uses_pointer_width(state, items),
+        Shape.Optional(value) => c_type_uses_pointer_width(state, value),
+        Shape.Result(value, issue) => c_type_uses_pointer_width(state, value) || c_type_uses_pointer_width(state, issue),
+        Shape.Pair(value, next) => c_type_uses_pointer_width(state, value) || c_type_uses_pointer_width(state, next),
+        _ => false,
+    };
+}
+
+fn c_needs_pointer_width(state: &State) -> bool {
+    for i in 0..(*state).checked.node_count() {
+        if c_type_uses_pointer_width(state, (*state).checked.node_row(i).ty) { return true; }
+    }
+    for i in 0..vectors.len::<Row>(&(*state).checked.layouts) {
+        const row = *vectors.get::<Row>(&(*state).checked.layouts, i);
+        match row.flow {
+            Option.Some(entry) => {
+                match entry {
+                    FlowEntry.CheckedLayout(layout) => {
+                        match layout {
+                            CheckedLayout.Field(_, _, _, _, ty) if c_type_uses_pointer_width(state, ty) => return true,
+                            _ => {},
+                        }
+                    },
+                    _ => {},
+                }
+            },
+            Option.None => {},
+        }
+    }
+    return false;
 }

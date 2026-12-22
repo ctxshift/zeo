@@ -111,6 +111,13 @@ fn empty_native_inputs(heap: &HeapAllocator) -> Result<NativeInputs, Error> {
     return Result.Ok(NativeInputs { pool: move pool, inputs: move inputs, cpp_standards: move cpp_standards });
 }
 
+fn record_native_input(
+    result: &mut NativeInputs, path: Text, kind: NativeKind, owner: usize, standard: NativeCStandard,
+) -> Result<void, Error> {
+    const stored = try put(&mut (*result).pool, path);
+    return append::<NativeInput>(&mut (*result).inputs, NativeInput { path: stored, kind, owner, standard });
+}
+
 fn native_manifest(
     heap: &HeapAllocator, directory: Text, owner: usize, profile: NativePlatform,
     mode: NativeInputMode, result: &mut NativeInputs,

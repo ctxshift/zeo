@@ -8,6 +8,7 @@ derive(Eq) enum ManifestInput { Loose, Package }
 enum OutputTargetError {
     Platform,
     Backend,
+    BackendBuildOnly,
     Bits,
     Wasm32Bits,
     Wasm64Bits,
@@ -33,6 +34,7 @@ impl OutputTargetError {
         return match self {
             OutputTargetError.Platform => "expected host, wasm32-wasip3, wasm32-freestanding, or wasm64-freestanding",
             OutputTargetError.Backend => "--backend expects c or direct-wasm",
+            OutputTargetError.BackendBuildOnly => "--backend is only supported by build",
             OutputTargetError.Bits => "target pointer bits must be 16, 32 or 64",
             OutputTargetError.Wasm32Bits => "wasm32-freestanding requires 32-bit pointers",
             OutputTargetError.Wasm64Bits => "wasm64-freestanding requires 64-bit pointers",
@@ -50,7 +52,7 @@ impl OutputTargetError {
             OutputTargetError.Wasi => "WASI component builds are not supported",
             OutputTargetError.CTool => "could not start the freestanding WASM C toolchain; run zeo doctor wasm",
             OutputTargetError.Validator => "freestanding WASM validation failed",
-            OutputTargetError.DirectInputs => "direct-wasm does not support package common-sources, wasi-sources or native link inputs",
+            OutputTargetError.DirectInputs => "--emit-object does not support native sources (wasi-sources)",
         };
     }
 }
@@ -85,10 +87,17 @@ fn output_target_error(problem: OutputTargetError) -> NativeError {
 }
 
 fn output_checker_target(request: BuildRequest) -> checker.Target {
-    return match request.selection.platform {
-        Option.Some(target) if target.architecture == checker.Architecture.Wasm => target,
+    var target = match request.selection.platform {
+        Option.Some(selected) if selected.architecture == checker.Architecture.Wasm => selected,
         _ => request.cross.checker_target(),
     };
+    if request.cross == CrossTarget.Host && target.architecture != checker.Architecture.Wasm {
+        match request.selection.bits {
+            Option.Some(bits) => { target.bits = bits; },
+            Option.None => {},
+        }
+    }
+    return target;
 }
 
 fn output_value_option(flag: Text) -> bool {
@@ -127,12 +136,14 @@ fn apply_manifest_output(
         },
     }
     (*request).selection.platform = Option.Some(platform);
-    if platform.platform == checker.Platform.Freestanding {
+    if platform.platform != checker.Platform.Wasi {
         const kind = try cross_kind(target.kind);
         if (*request).kind != NativeKind.Default && (*request).kind != kind {
             return Result.Err(NativeError.OutputTarget(OutputTargetError.ManifestKind));
         }
-        (*request).kind = kind;
+        if platform.platform == checker.Platform.Freestanding {
+            (*request).kind = kind;
+        }
     }
     return Result.Ok();
 }
@@ -235,17 +246,4 @@ fn wasm_output(request: BuildRequest) -> checker.WasmOutput {
         };
     }
     return checker.WasmOutput.None;
-}
-
-fn validate_direct_inputs(inputs: Option<&resolver.NativeInputs>) -> Result<void, OutputTargetError> {
-    const assets = match inputs {
-        Option.Some(value) => value,
-        Option.None => return Result.Ok(),
-    };
-    for i in 0..assets.count() {
-        if assets.kind(i) != resolver.NativeKind.Include {
-            return Result.Err(OutputTargetError.DirectInputs);
-        }
-    }
-    return Result.Ok();
 }

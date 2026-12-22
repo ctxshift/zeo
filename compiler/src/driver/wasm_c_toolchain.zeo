@@ -1,8 +1,20 @@
 use core.json;
 use core.string_builder as strings;
 use resolver;
+use std.console;
 use std.file;
 use std.process;
+
+derive(Eq) enum WasmLinkInput { GeneratedC, DirectObject }
+
+struct WasmCBuild<'a> {
+    compiler: Text<'a>,
+    triple: Text<'a>,
+    stage: Text<'a>,
+    runtime: Text<'a>,
+    profile: BuildProfile,
+    fast_float: bool,
+}
 
 fn wasm_toolchain_error(problem: WasiError) -> NativeError {
     return NativeError.WasmToolchain(problem);
@@ -12,13 +24,27 @@ fn wasm_arg(command: &mut process.Command, value: Text) -> Result<void, NativeEr
     return command.arg(value).map_err(native_process_error);
 }
 
+fn wasm_args<comptime N: usize>(command: &mut process.Command, values: [Text; N]) -> Result<void, NativeError> {
+    for i in 0..N {
+        try wasm_arg(&mut *command, values[i]);
+    }
+    return Result.Ok();
+}
+
+fn wasm_has_sources(inputs: Option<&resolver.NativeInputs>) -> bool {
+    const assets = match inputs {
+        Option.Some(value) => value,
+        Option.None => return false,
+    };
+    for i in 0..assets.count() {
+        if assets.kind(i) == resolver.NativeKind.Source { return true; }
+    }
+    return false;
+}
+
 fn link_freestanding(
-    heap: &HeapAllocator,
-    request: BuildRequest,
-    stage: Text,
-    runtime: Text,
-    inputs: Option<&resolver.NativeInputs>,
-    output: Text,
+    heap: &HeapAllocator, request: BuildRequest, stage: Text, runtime: Text,
+    inputs: Option<&resolver.NativeInputs>, output: Text, source: WasmLinkInput,
 ) -> Result<void, NativeError> {
     var receipt_path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move receipt_path);
@@ -26,90 +52,113 @@ fn link_freestanding(
     const receipt = try wasi_read_receipt(heap, path).map_err(wasm_toolchain_error);
     defer json.release(move receipt);
     const tools = try wasi_selected_freestanding(heap, &receipt).map_err(wasm_toolchain_error);
-    var link = try process.Command.new(tools.clang).map_err(native_process_error);
-    defer process.Command.close(move link);
-    try link.working_directory(stage).map_err(native_process_error);
     const triple = if output_checker_target(request).bits == 64 {
         "--target=wasm64-unknown-unknown"
     } else {
         "--target=wasm32-unknown-unknown"
     };
-    try wasm_arg(&mut link, triple);
-    const flags = [
-        "-nostdlib",
-        "-ffreestanding",
-        "-mbulk-memory",
-        "-Wl,--no-entry",
-        "-Wl,--export-dynamic",
-        "-Wl,--allow-undefined",
-    ];
-    for i in 0..6 {
-        try wasm_arg(&mut link, flags[i]);
+    const build = WasmCBuild { compiler: tools.clang, stage, runtime, triple, profile: request.profile, fast_float: request.fast_float };
+    var link = try process.Command.new(tools.clang).map_err(native_process_error);
+    defer process.Command.close(move link);
+    try link.working_directory(stage).map_err(native_process_error);
+    try wasm_c_flags(&mut link, build);
+    try wasm_args::<comptime 3>(&mut link, ["-std=c17", "-nostdlib", "-Wl,--no-entry"]);
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    try wasm_include_flags(&mut link, &mut scratch, runtime, inputs);
+    if source == WasmLinkInput.GeneratedC {
+        try wasm_args::<comptime 2>(&mut link, ["-Wl,--allow-undefined", "-Wl,--export-dynamic"]);
+        try wasm_generated_inputs(heap, &mut link, stage, &mut scratch);
+    } else {
+        const name = "zeo-direct.o";
+        try wasm_stage_object(heap, stage, name, &mut scratch);
+        try wasm_args::<comptime 4>(
+            &mut link, ["-Wl,--fatal-warnings", "-Wl,--allow-undefined-file=zeo-wasm-imports.txt", "-Wl,--export-memory", name],
+        );
     }
-    const optimization = match request.profile {
+    match inputs {
+        Option.Some(assets) => try wasm_inputs(heap, build, &mut link, &mut scratch, assets),
+        Option.None => {},
+    }
+    try wasm_args::<comptime 2>(&mut link, ["-o", "image.wasm"]);
+    if request.explain {
+        _ = console.eprintln("freestanding WASM: compiling and linking in a private build directory");
+    }
+    try wasm_tool_status(&link, NativeError.Link);
+    const image = try native_join::<comptime 2>(&mut scratch, [stage, "/image.wasm"]);
+    try validate_wasm_image(tools.validator, image);
+    return file.rename(image, output).map_err(native_file_error);
+}
+
+fn wasm_stage_object(heap: &HeapAllocator, stage: Text, name: Text, scratch: &mut strings.StringBuilder) -> Result<void, NativeError> {
+    const original = try native_join::<comptime 2>(scratch, [stage, "/image.wasm"]);
+    var object_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move object_path);
+    const renamed = try native_join::<comptime 3>(&mut object_path, [stage, "/", name]);
+    return file.rename(original, renamed).map_err(native_file_error);
+}
+
+fn wasm_c_flags(command: &mut process.Command, build: WasmCBuild) -> Result<void, NativeError> {
+    try wasm_args::<comptime 3>(&mut *command, [build.triple, "-ffreestanding", "-mbulk-memory"]);
+    const optimization = match build.profile {
         BuildProfile.Debug => "-O0",
         BuildProfile.Iteration => "-O1",
         BuildProfile.Shipping => "-Oz",
     };
-    try wasm_arg(&mut link, optimization);
-    if request.profile == BuildProfile.Debug {
-        try wasm_arg(&mut link, "-g");
+    try wasm_arg(&mut *command, optimization);
+    if build.profile == BuildProfile.Debug { try wasm_arg(&mut *command, "-g"); }
+    if build.fast_float {
+        return wasm_args::<comptime 3>(command, ["-ffast-math", "-fno-finite-math-only", "-ffp-contract=fast"]);
     }
-    if request.fast_float {
-        try wasm_arg(&mut link, "-ffast-math");
-        try wasm_arg(&mut link, "-fno-finite-math-only");
-        try wasm_arg(&mut link, "-ffp-contract=fast");
-    } else {
-        try wasm_arg(&mut link, "-ffp-contract=off");
-    }
+    return wasm_args::<comptime 2>(command, ["-fno-fast-math", "-ffp-contract=off"]);
+}
 
-    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move scratch);
-    try wasm_arg(
-        &mut link,
-        try native_join::<comptime 3>(&mut scratch,["-I", runtime, "/compiler/src/native"]),
-    );
-    try wasm_arg(
-        &mut link,
-        try native_join::<comptime 3>(&mut scratch,["-I", runtime, "/src/codegen/runtime"]),
-    );
-    try wasm_arg(&mut link, "zeo_entry.c");
+fn wasm_include_flags(
+    command: &mut process.Command, scratch: &mut strings.StringBuilder, runtime: Text, inputs: Option<&resolver.NativeInputs>,
+) -> Result<void, NativeError> {
+    try wasm_arg(&mut *command, try native_join::<comptime 3>(&mut *scratch, ["-I", runtime, "/compiler/src/native"]));
+    try wasm_arg(&mut *command, try native_join::<comptime 3>(&mut *scratch, ["-I", runtime, "/src/codegen/runtime"]));
+    const assets = match inputs {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(),
+    };
+    for i in 0..assets.count() {
+        if assets.kind(i) == resolver.NativeKind.Include {
+            try wasm_arg(&mut *command, try native_join::<comptime 2>(&mut *scratch, ["-I", assets.path(i)]));
+        }
+    }
+    return Result.Ok();
+}
+
+fn wasm_generated_inputs(
+    heap: &HeapAllocator, command: &mut process.Command, stage: Text, scratch: &mut strings.StringBuilder,
+) -> Result<void, NativeError> {
+    try wasm_arg(&mut *command, "zeo_entry.c");
     var unit_data = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move unit_data);
     var index: usize = 0;
     while true {
         const unit = try native_index(&mut unit_data, "zeo_unit_", index, ".c");
-        const path = try native_join::<comptime 3>(&mut scratch,[stage, "/", unit]);
-        if !native_exists(path) {
-            break;
-        }
-        try wasm_arg(&mut link, unit);
+        const path = try native_join::<comptime 3>(&mut *scratch, [stage, "/", unit]);
+        if !native_exists(path) { break; }
+        try wasm_arg(&mut *command, unit);
         index += 1;
     }
-    match inputs {
-        Option.Some(assets) => try wasm_inputs(&mut link, &mut scratch, assets),
-        Option.None => {
-        },
-    }
-    try wasm_arg(&mut link, "-o");
-    try wasm_arg(&mut link, "image.wasm");
-    const status = match native_wait(&link) {
+    return Result.Ok();
+}
+
+fn wasm_tool_status(command: &process.Command, failure: NativeError) -> Result<void, NativeError> {
+    const status = match native_wait(command) {
         Result.Ok(value) => value,
         Result.Err(_) => return Result.Err(NativeError.OutputTarget(OutputTargetError.CTool)),
     };
-    if status != 0 {
-        return Result.Err(NativeError.Link);
-    }
-    const image = try native_join::<comptime 2>(&mut scratch,[stage, "/image.wasm"]);
-    try validate_wasm_image(tools.validator, image);
-    return file.rename(image, output).map_err(native_file_error);
+    return if status == 0 { Result.Ok() } else { Result.Err(failure) };
 }
 
 fn validate_wasm_image(validator: Text, image: Text) -> Result<void, NativeError> {
     var command = try process.Command.new(validator).map_err(native_process_error);
     defer process.Command.close(move command);
-    try wasm_arg(&mut command, "validate");
-    try wasm_arg(&mut command, image);
+    try wasm_args::<comptime 2>(&mut command, ["validate", image]);
     match native_wait(&command) {
         Result.Ok(code) if code == 0 => return Result.Ok(),
         _ => return Result.Err(NativeError.OutputTarget(OutputTargetError.Validator)),
@@ -117,19 +166,39 @@ fn validate_wasm_image(validator: Text, image: Text) -> Result<void, NativeError
 }
 
 fn wasm_inputs(
-    command: &mut process.Command,
-    scratch: &mut strings.StringBuilder,
-    assets: &resolver.NativeInputs,
+    heap: &HeapAllocator, build: WasmCBuild, command: &mut process.Command,
+    scratch: &mut strings.StringBuilder, assets: &resolver.NativeInputs,
 ) -> Result<void, NativeError> {
+    var object_name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move object_name);
     for i in 0..assets.count() {
         const path = assets.path(i);
         match assets.kind(i) {
-            resolver.NativeKind.Source => try wasm_arg(&mut *command, path),
-            resolver.NativeKind.Include => try wasm_arg(&mut *command, try native_join::<comptime 2>(&mut *scratch,["-I", path])),
+            resolver.NativeKind.Source => {
+                const object = try native_index(&mut object_name, "foreign-", i, ".o");
+                try wasm_native_unit(build, &mut *scratch, assets, path, object);
+                try wasm_arg(&mut *command, object);
+            },
+            resolver.NativeKind.Include => {},
             resolver.NativeKind.CppInclude => return Result.Err(NativeError.OutputTarget(OutputTargetError.LinkInputs)),
             resolver.NativeKind.Define => return Result.Err(NativeError.OutputTarget(OutputTargetError.LinkInputs)),
             resolver.NativeKind.Library => return Result.Err(NativeError.OutputTarget(OutputTargetError.LinkInputs)),
         }
     }
     return Result.Ok();
+}
+
+fn wasm_native_unit(
+    build: WasmCBuild, scratch: &mut strings.StringBuilder, assets: &resolver.NativeInputs, path: Text, object: Text,
+) -> Result<void, NativeError> {
+    var compile = try process.Command.new(build.compiler).map_err(native_process_error);
+    defer process.Command.close(move compile);
+    try compile.working_directory(build.stage).map_err(native_process_error);
+    var native = build;
+    native.fast_float = false;
+    try wasm_c_flags(&mut compile, native);
+    try wasm_include_flags(&mut compile, scratch, build.runtime, Option.Some(assets));
+    const language = if resolver.wasm_cpp_source(path) { "-std=c++20" } else { "-std=c17" };
+    try wasm_args::<comptime 5>(&mut compile, [language, "-c", path, "-o", object]);
+    return wasm_tool_status(&compile, NativeError.Compile);
 }

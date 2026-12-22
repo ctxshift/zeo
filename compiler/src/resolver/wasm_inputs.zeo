@@ -18,6 +18,13 @@ fn wasm_native_manifest(
     var fields = try vectors.heap::<Field>(heap, 0).map_err(storage);
     defer vectors.release::<Field>(move fields);
     try parse_toml(input, &mut fields);
+    const source_root = try manifest_string(input, &fields, "package", "source-root");
+    var path_data = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move path_data);
+    var root_data = try core.mem.allocate_heap(heap, ENTRY_CAPACITY, 0).map_err(storage);
+    defer core.mem.release(move root_data);
+    const root_path = try build_text::<comptime 3>(&mut path_data, [directory, "/", source_root]);
+    const root = try directory_identity(root_path, &mut root_data);
     var declares_host_code = false;
     var has_guest_sources = false;
     for index in 0..vectors.len::<Field>(&fields) {
@@ -29,9 +36,9 @@ fn wasm_native_manifest(
             declares_host_code = true;
         } else if length(section) == 0 && same(key, "wasi-sources") {
             has_guest_sources = try has_native_source_entries(value);
-            try native_array(directory, value, NativeKind.Source, owner, &mut *result, heap);
+            try wasm_source_array(heap, directory, root, value, owner, WasmSourceList.Guest, &mut *result);
         } else if length(section) == 0 && same(key, "common-sources") {
-            try native_array(directory, value, NativeKind.Source, owner, &mut *result, heap);
+            try wasm_source_array(heap, directory, root, value, owner, WasmSourceList.Common, &mut *result);
         } else if (length(section) == 0 && same(key, "native-sources")) || (same(key, "sources") && host_c_section(section)) {
             declares_host_code = declares_host_code || try has_native_source_entries(value);
         }
@@ -52,4 +59,133 @@ fn has_native_source_entries(value: Text) -> Result<bool, Error> {
     try cursor.require(b'[');
     cursor.lines();
     return Result.Ok(!cursor.eat(b']'));
+}
+
+
+derive(Eq) enum WasmSourceList { Common, Guest }
+
+fn wasm_source_array(
+    heap: &HeapAllocator, directory: Text, source_root: Text, value: Text,
+    owner: usize, list: WasmSourceList, result: &mut NativeInputs,
+) -> Result<void, Error> {
+    var cursor = Toml { input: value, offset: 0 };
+    try cursor.require(b'[');
+    cursor.lines();
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    var portable = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move portable);
+    var parent_data = try core.mem.allocate_heap(heap, ENTRY_CAPACITY, 0).map_err(storage);
+    defer core.mem.release(move parent_data);
+    while !cursor.eat(b']') {
+        const id = try cursor.value(0);
+        const entry = try string_value(at(value, id));
+        if !relative_source_root(entry) {
+            return Result.Err(Error.WasmSourceRoot);
+        }
+        const path = try portable_path(entry, &mut portable);
+        const is_c = core.bytes.ends_with(core.text.bytes(path), b".c");
+        if list == WasmSourceList.Common {
+            if !is_c { return Result.Err(Error.WasmCommonSuffix); }
+        } else if !is_c && !wasm_cpp_source(path) {
+            return Result.Err(Error.WasmGuestSuffix);
+        }
+        const absolute = try build_text::<comptime 3>(&mut scratch, [directory, "/", path]);
+        const parent_path = fragment(absolute, 0, filename_start(absolute) - 1);
+        const parent = try directory_identity(parent_path, &mut parent_data);
+        if !below_directory(parent, source_root) || !source.is_regular_entry(absolute) {
+            return Result.Err(Error.WasmSourceRoot);
+        }
+        const identity = try source_identity(absolute);
+        for i in 0..result.count() {
+            if result.owner(i) == owner && path_matches_identity(result.path(i), identity) {
+                return Result.Err(Error.WasmDuplicateSource);
+            }
+        }
+        try record_native_input(&mut *result, absolute, NativeKind.Source, owner, NativeCStandard.C17);
+        cursor.lines();
+        if !cursor.eat(b',') {
+            try cursor.require(b']');
+            break;
+        }
+        cursor.lines();
+    }
+    return Result.Ok();
+}
+
+pub fn wasm_cpp_source(path: Text) -> bool {
+    const name = core.text.bytes(path);
+    return core.bytes.ends_with(name, b".cpp") || core.bytes.ends_with(name, b".cc") || core.bytes.ends_with(name, b".cxx");
+}
+
+
+fn wasm_native_packages(program: &Program, heap: &HeapAllocator, packages: &mut vectors.Vec<usize>) -> Result<void, Error> {
+    if program.target_count() != 1 { return Result.Err(Error.Manifest); }
+    const target = *vectors.get::<Target>(&(*program).selected, 0);
+    const package = *vectors.get::<Package>(&(*program).graph.entries, target.owner);
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    const path = try build_text::<comptime 2>(&mut scratch, [get(&(*program).pool, package.directory), "/package.toml"]);
+    const contents = try source.load(path, heap).map_err(native_source_error);
+    defer source.release(move contents);
+    const input = (try source.view(&contents, source.SourceId.new(path)).map_err(native_source_error)).text();
+    var section_data = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move section_data);
+    const section = try build_text::<comptime 2>(&mut section_data, ["targets.", get(&(*program).pool, target.name)]);
+    var fields = try vectors.heap::<Field>(heap, 0).map_err(storage);
+    defer vectors.release::<Field>(move fields);
+    try parse_toml(input, &mut fields);
+    const names = field_value(input, &fields, section, 0, "native-dependencies");
+    if length(names) == 0 {
+        for index in 0..vectors.len::<Package>(&(*program).graph.entries) {
+            try append::<usize>(&mut *packages, index);
+        }
+    } else {
+        try append::<usize>(&mut *packages, target.owner);
+        try wasm_named_dependencies(program, target.owner, names, &mut *packages);
+        var index: usize = 1;
+        while index < vectors.len::<usize>(&*packages) {
+            const owner = *vectors.get::<usize>(&*packages, index);
+            for i in 0..vectors.len::<Edge>(&(*program).graph.edges) {
+                const edge = *vectors.get::<Edge>(&(*program).graph.edges, i);
+                if edge.owner == owner {
+                    try wasm_add_package(&mut *packages, edge.child);
+                }
+            }
+            index += 1;
+        }
+    }
+    return Result.Ok();
+}
+
+fn wasm_named_dependencies(
+    program: &Program, owner: usize, names: Text, packages: &mut vectors.Vec<usize>,
+) -> Result<void, Error> {
+    var cursor = Toml { input: names, offset: 0 };
+    try cursor.require(b'[');
+    cursor.lines();
+    while !cursor.eat(b']') {
+        const span = try cursor.value(0);
+        const name = try string_value(at(names, span));
+        for i in 0..vectors.len::<Edge>(&(*program).graph.edges) {
+            const edge = *vectors.get::<Edge>(&(*program).graph.edges, i);
+            if edge.owner == owner && same(get(&(*program).pool, edge.alias), name) {
+                try wasm_add_package(&mut *packages, edge.child);
+            }
+        }
+        cursor.lines();
+        if !cursor.eat(b',') {
+            try cursor.require(b']');
+            break;
+        }
+        cursor.lines();
+    }
+    return Result.Ok();
+}
+
+fn wasm_add_package(packages: &mut vectors.Vec<usize>, owner: usize) -> Result<void, Error> {
+    for i in 0..vectors.len::<usize>(&*packages) {
+        if *vectors.get::<usize>(&*packages, i) == owner { return Result.Ok(); }
+    }
+    return append::<usize>(packages, owner);
 }

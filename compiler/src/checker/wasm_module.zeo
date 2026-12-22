@@ -219,7 +219,30 @@ fn emit_checked_wasm(
     defer strings.release(move path);
     try add(&mut path, output.directory);
     try add(&mut path, "/image.wasm");
-    return wasm_save(&module, try strings.view(&path).map_err(package_text_storage));
+    try wasm_save(&module, try strings.view(&path).map_err(package_text_storage));
+    if cx.object {
+        binary.clear(&mut section);
+        try wasm_save_import_allowlist(tree, state, cx, output.directory, &mut section, &mut path);
+    }
+    return Result.Ok();
+}
+
+fn wasm_save_import_allowlist(
+    tree: &parser.Tree, state: &State, cx: WasmContext, directory: Text,
+    names: &mut binary.ByteBuffer, path: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    for index in 0..(*state).checked.function_count() {
+        const item = try wasm_function(tree, state, cx, index);
+        if wasm_import(item) {
+            const site = name_node(cx.input.text(), tree, item.declaration);
+            try wasm_bytes(&mut *names, core.text.bytes(node_text(cx.input.text(), tree, site)));
+            try wasm_byte(&mut *names, b'\n');
+        }
+    }
+    strings.clear(&mut *path);
+    try add(&mut *path, directory);
+    try add(&mut *path, "/zeo-wasm-imports.txt");
+    return wasm_save(&*names, try strings.view(&*path).map_err(package_text_storage));
 }
 
 fn wasm_memory(

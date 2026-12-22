@@ -5,6 +5,7 @@ use core.string_builder as strings;
 use diagnostic;
 use resolver;
 use source;
+use std.console;
 use std.file;
 use std.process;
 
@@ -220,6 +221,9 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
                   (mode == BuildMode.Serve && wasi_serve_option(flag)) {
             wasi_grants = true;
         } else if output_value_option(flag) {
+            if mode != BuildMode.Build && equals(flag, "--backend") {
+                return Result.Err(NativeError.OutputTarget(OutputTargetError.BackendBuildOnly));
+            }
             const value = try arguments.read(index + 1, &mut value_data).map_err(native_argument_error);
             try select_output_value(&mut selection, flag, value).map_err(output_target_error);
         } else if equals(flag, "--native-target") {
@@ -351,10 +355,7 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
         const prefix = try cross_prefix(heap, request, &mut driver_data);
         defer cross_release(move prefix);
         if request.list_tests {
-            return native_emit(heap, request, format, "", "", Option.Some(&program));
-        }
-        if request.mode == BuildMode.EmitC {
-            return native_output(heap, request, format, "", Option.Some(&program), Option.None(), &prefix);
+            return native_emit(heap, request, format, "", "", Option.Some(&program), checker.WasmOutput.None);
         }
         if request.selection.is_wasm() {
             const target = match program.build_output() {
@@ -364,6 +365,9 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
             const inputs = try program.native_inputs_for_wasm(heap).map_err(resolver_message);
             defer resolver.release_native_inputs(move inputs);
             return native_output(heap, request, format, target.name, Option.Some(&program), Option.Some(&inputs), &prefix);
+        }
+        if request.mode == BuildMode.EmitC {
+            return native_output(heap, request, format, "", Option.Some(&program), Option.None(), &prefix);
         }
         const name = if request.mode == BuildMode.Test {
             program.native_test_target()
@@ -398,7 +402,7 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
         return Result.Err(NativeError.Input);
     }
     if request.list_tests {
-        return native_emit(heap, request, format, "", "", Option.None());
+        return native_emit(heap, request, format, "", "", Option.None(), checker.WasmOutput.None);
     }
     const name = native_basename(request.path);
     const stem = native_part(name, 0, native_length(name) - 4);
@@ -465,8 +469,10 @@ fn native_output(
     if equals(native_basename(output), "") {
         return Result.Err(NativeError.Path);
     }
-    if request.selection.backend == OutputBackend.DirectWasm {
-        try validate_direct_inputs(inputs).map_err(output_target_error);
+    const direct = request.selection.backend == OutputBackend.DirectWasm;
+    const mixed = direct && wasm_has_sources(inputs);
+    if mixed && request.selection.object {
+        return Result.Err(NativeError.OutputTarget(OutputTargetError.DirectInputs));
     }
     try native_distinct_output(heap, request.path, output, program, inputs);
     try cross_distinct_output(heap, request, output);
@@ -500,7 +506,8 @@ fn native_output(
     defer strings.release(move stage_data);
     const stage = try native_stage(&mut stage_data, parent, heap);
     defer native_cleanup(heap, stage);
-    const emitted = try native_emit(heap, request, format, stage, output, program);
+    const emission = if mixed { checker.WasmOutput.DirectObject } else { wasm_output(request) };
+    const emitted = try native_emit(heap, request, format, stage, output, program, emission);
     if emitted.status() != 0 {
         return Result.Ok(emitted);
     }
@@ -521,7 +528,10 @@ fn native_output(
         }
         return Result.Ok(Exit.Success);
     }
-    if request.selection.backend == OutputBackend.DirectWasm {
+    if direct && !mixed {
+        if request.explain {
+            _ = console.eprintln("freestanding WASM: emitted direct output in a private build directory");
+        }
         var direct_data = try strings.heap(heap, 0).map_err(native_alloc);
         defer strings.release(move direct_data);
         const image = try native_join::<comptime 2>(&mut direct_data, [stage, "/image.wasm"]);
@@ -532,7 +542,8 @@ fn native_output(
     defer strings.release(move runtime_data);
     const runtime = try native_runtime_root(heap, request.runtime, cwd, &mut runtime_data);
     if request.selection.is_wasm() {
-        try link_freestanding(heap, request, stage, runtime, inputs, output);
+        const source = if mixed { WasmLinkInput.DirectObject } else { WasmLinkInput.GeneratedC };
+        try link_freestanding(heap, request, stage, runtime, inputs, output, source);
         return Result.Ok(Exit.Success);
     }
     const image_name = if prefix.driver() == NativeDriver.Zig {
@@ -694,7 +705,7 @@ fn native_runtime_headers(runtime: Text, probe: &mut strings.StringBuilder) -> R
 
 fn native_emit(
     heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format, directory: Text, destination: Text,
-    program: Option<&resolver.Program>,
+    program: Option<&resolver.Program>, wasm: checker.WasmOutput,
 ) -> Result<Exit, NativeError> {
     const layout = match program {
         Option.None if request.mode == BuildMode.EmitC => checker.CLayout.SingleFile,
@@ -711,7 +722,7 @@ fn native_emit(
         },
         destination,
         native_target: request.cross != CrossTarget.Host,
-        wasm: wasm_output(request),
+        wasm,
     };
     match program {
         Option.Some(package) => {

@@ -446,7 +446,11 @@ impl Program {
     pub fn native_inputs_for_wasm<'a>(self: &Self, heap: &'a HeapAllocator) -> Result<NativeInputs<'a>, Error> {
         var result = try empty_native_inputs(heap);
         errdefer release_native_inputs(move result);
-        for index in 0..vectors.len::<Package>(&(*self).graph.entries) {
+        var selected = try vectors.heap::<usize>(heap, 0).map_err(storage);
+        defer vectors.release::<usize>(move selected);
+        try wasm_native_packages(self, heap, &mut selected);
+        for position in 0..vectors.len::<usize>(&selected) {
+            const index = *vectors.get::<usize>(&selected, position);
             const package = *vectors.get::<Package>(&(*self).graph.entries, index);
             try wasm_native_manifest(heap, get(&(*self).pool, package.directory), index, &mut result);
         }
