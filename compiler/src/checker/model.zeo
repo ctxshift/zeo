@@ -75,6 +75,8 @@ pub derive(Eq) enum ProblemKind {
     MemorySharedArray,
     NumericValueOr,
     NumericIsOk,
+    FromBitsArity,
+    FromBitsType,
     FloatBitsArity,
     FloatBitsType,
     MemoryLengthSource,
@@ -330,6 +332,8 @@ impl ProblemKind {
             ProblemKind.MemorySharedArray => "E0302",
             ProblemKind.NumericValueOr => "E0302",
             ProblemKind.NumericIsOk => "E0302",
+            ProblemKind.FromBitsArity => "E0302",
+            ProblemKind.FromBitsType => "E0302",
             ProblemKind.FloatBitsArity => "E0302",
             ProblemKind.FloatBitsType => "E0302",
             ProblemKind.MemoryLengthSource => "E0302",
@@ -512,6 +516,8 @@ impl ProblemKind {
             ProblemKind.MemorySharedArray => "mem.slice_from_array requires &[T; N]",
             ProblemKind.NumericValueOr => "expected a checked numeric result",
             ProblemKind.NumericIsOk => "expected a checked numeric result",
+            ProblemKind.FromBitsArity => "from_bits expects f32 or f64 and its unsigned bits",
+            ProblemKind.FromBitsType => "from_bits destination must be f32 or f64",
             ProblemKind.FloatBitsArity => "to_bits expects one float",
             ProblemKind.FloatBitsType => "to_bits requires f32 or f64",
             ProblemKind.MemoryLengthSource => "mem.len requires a checked slice",
@@ -1091,6 +1097,8 @@ struct NumericOperation {
 }
 
 enum RuntimeNumeric {
+    ToBits,
+    FromBits,
     Arithmetic(NumericOperation),
     IsOk,
     ValueOr,

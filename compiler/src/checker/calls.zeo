@@ -570,7 +570,7 @@ fn numeric_conversion(
         Option.None => "",
     };
     const truncate = same(operation, "num.truncate");
-    const checked = tree.file_count() != 0 && same(operation, "num.exact");
+    const checked = same(operation, "num.exact");
     if !truncate && !checked && !same(operation, "num.assert_exact") {
         return Result.Ok(END);
     }

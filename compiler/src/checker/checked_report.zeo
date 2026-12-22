@@ -678,6 +678,8 @@ fn write_checked_operation(
         CheckedOperation.Numeric(operation, operands) => {
             try add(buffer, "\tnumeric\t");
             match operation {
+                RuntimeNumeric.FromBits => try add(buffer, "from_bits"),
+                RuntimeNumeric.ToBits => try add(buffer, "to_bits"),
                 RuntimeNumeric.IsOk => try add(buffer, "is_ok"),
                 RuntimeNumeric.ValueOr => try add(buffer, "value_or"),
                 RuntimeNumeric.Arithmetic(arithmetic) => {

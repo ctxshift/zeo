@@ -147,7 +147,14 @@ fn lower_call(
                 );
             },
             FlowEntry.CheckedNumeric(operation) => {
-                const operands = try lower_operands(s, tree, node, first, cx, parameters, state);
+                const argument = match operation {
+                    RuntimeNumeric.FromBits => next_child(s, tree, node, first),
+                    RuntimeNumeric.ToBits => first,
+                    RuntimeNumeric.IsOk => first,
+                    RuntimeNumeric.ValueOr => first,
+                    RuntimeNumeric.Arithmetic(_) => first,
+                };
+                const operands = try lower_operands(s, tree, node, argument, cx, parameters, state);
                 return checked_add(
                     state,
                     CheckedOperation.Numeric(operation, operands),

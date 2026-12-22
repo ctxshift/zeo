@@ -336,10 +336,10 @@ fn comptime_call_type(
         Option.None => {
         },
     }
-    if tree.file_count() != 0 && (same(op, "num.is_ok") || same(op, "num.value_or")) {
+    if same(op, "num.is_ok") || same(op, "num.value_or") {
         return checked_numeric_consumer(s, tree, cx, node, head, expected, same(op, "num.value_or"), state);
     }
-    if tree.file_count() != 0 && same(op, "num.to_bits") {
+    if same(op, "num.to_bits") {
         const first = next_child(s, tree, node, first_child(s, tree, node));
         if first == node || next_child(s, tree, node, first) != node {
             return Result.Err(at_node(s, tree, head, ProblemKind.FloatBitsArity));
@@ -350,7 +350,26 @@ fn comptime_call_type(
             _ => return Result.Err(at_node(s, tree, head, ProblemKind.FloatBitsType)),
         };
         const ty = try state.intern(Shape.Integer(false, bits));
-        try state.row(RowKind.Call, node, head, ty);
+        try typed_builtin_call(node, head, ty, FlowEntry.CheckedNumeric(RuntimeNumeric.ToBits), state);
+        return Result.Ok(ty);
+    }
+    if same(op, "num.from_bits") {
+        const args = numeric_arguments(s, tree, node);
+        if child_count(s, tree, node, args.0) != 2 || node_kind(s, tree, args.0) != parser.Kind.Name {
+            return Result.Err(at_node(s, tree, head, ProblemKind.FromBitsArity));
+        }
+        const name = node_text(s, tree, args.0);
+        if !same(name, "f32") && !same(name, "f64") {
+            return Result.Err(at_node(s, tree, head, ProblemKind.FromBitsType));
+        }
+        const ty = try named_type(s, tree, cx.owner, args.0, name, state);
+        const width = match state.shape(ty) {
+            Shape.Float(bits) => bits,
+            _ => return Result.Err(at_node(s, tree, head, ProblemKind.FromBitsType)),
+        };
+        const bits = try state.intern(Shape.Integer(false, width));
+        try expression(s, tree, cx, args.1, bits, state);
+        try typed_builtin_call(node, head, ty, FlowEntry.CheckedNumeric(RuntimeNumeric.FromBits), state);
         return Result.Ok(ty);
     }
     if same(op, "comptime.eval") {

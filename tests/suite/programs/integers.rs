@@ -762,3 +762,46 @@ fn validates_runtime_check_configuration_and_cli_precedence() {
         );
     }
 }
+
+#[test]
+fn loose_numeric_results_and_float_bits_preserve_values_and_types() {
+    let workspace = Workspace::new("loose-numeric");
+    let source = workspace.source(
+        "fn roundtrip(a: u32, b: u64, n: i32) -> bool {
+            const small = intrinsic.num.exact(u8, n);
+            const overflow = intrinsic.num.checked_add(intrinsic.num.value_or(small, 0), 255);
+            return intrinsic.num.is_ok(small) && intrinsic.num.value_or(small, 0) == 42
+                && !intrinsic.num.is_ok(overflow) && intrinsic.num.value_or(overflow, 7) == 7
+                && intrinsic.num.to_bits(intrinsic.num.from_bits(f32, a)) == a
+                && intrinsic.num.to_bits(intrinsic.num.from_bits(f64, b)) == b;
+        }
+        fn main() -> i32 {
+            if !roundtrip(0x80000000, 0x7ff8000000000042, 42) { return 1; }
+            if !roundtrip(0x7fc00042, 0x8000000000000000, 42) { return 2; }
+            return 42;
+        }",
+    );
+    let build = workspace.build_program(&source);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert_eq!(workspace.run_exe().code(), Some(42));
+    for expression in [
+        "intrinsic.num.exact(bool, 42)",
+        "intrinsic.num.is_ok(3)",
+        "intrinsic.num.value_or(intrinsic.num.exact(u8, 1), true)",
+        "intrinsic.num.to_bits(1)",
+        "intrinsic.num.from_bits(i32, 0)",
+        "intrinsic.num.from_bits(f32, 0x100000000)",
+        "intrinsic.num.from_bits(f64, true)",
+        "intrinsic.num.from_bits(f64)",
+    ] {
+        let source = workspace.source(&format!(
+            "fn main() -> i32 {{ const x = {expression}; return 0; }}"
+        ));
+        let result = common::zeo_bin().arg("check").arg(source).output().unwrap();
+        assert_eq!(result.status.code(), Some(1), "{expression}");
+    }
+}

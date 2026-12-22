@@ -287,6 +287,19 @@ fn c_short_circuit(
     return Result.Ok(CExpression.Value(result));
 }
 
+fn c_float_bit_cast(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    node: CheckedNode,
+    value: usize,
+) -> Result<CExpression, Problem> {
+    const result = try c_temp(w, input, tree, state, node.ty);
+    try w.ids(";\nmemcpy(&zv@, &zv@, sizeof zv@);\n", result, value, result, 0);
+    return Result.Ok(CExpression.Value(result));
+}
+
 fn c_numeric(
     w: &mut CWriter,
     input: CheckInput,
@@ -303,6 +316,8 @@ fn c_numeric(
     };
     const ty = (try c_node(input, tree, state, first)).ty;
     match op {
+        RuntimeNumeric.FromBits => return c_float_bit_cast(w, input, tree, state, node, left),
+        RuntimeNumeric.ToBits => return c_float_bit_cast(w, input, tree, state, node, left),
         RuntimeNumeric.IsOk => {
             const result = try c_temp(w, input, tree, state, node.ty);
             try w.ids(" = zv@.tag == 1;\n", left, 0, 0, 0);
