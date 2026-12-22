@@ -187,8 +187,9 @@ fn target_fields(
         }
         const name = fragment(section, dot + 1, length(section) - dot - 1);
         try validate_target_keys(input, fields, section, law);
-        const root = try manifest_string(input, fields, section, "root-module");
-        if !module_path(root) || !component(name) || field.instance != 0 || separator(name, b'.') < length(name) {
+        const raw_root = field_value(input, fields, section, 0, "root-module");
+        const root = if same(raw_root, "''") || same(raw_root, "\"\"") { "" } else { try string_value(raw_root) };
+        if (length(root) != 0 && !module_path(root)) || !component(name) || field.instance != 0 || separator(name, b'.') < length(name) {
             return Result.Err(Error.Manifest);
         }
         const kind = if law {

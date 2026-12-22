@@ -403,8 +403,23 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
     const prefix = try cross_prefix(heap, request, &mut driver_data);
     defer cross_release(move prefix);
     if native_length(request.target) != 0 || (request.mode != BuildMode.EmitC && native_length(request.packages) != 0) ||
-        request.lock == resolver.LockPolicy.Required ||
-        !bytes.ends_with(core.text.bytes(request.path), b".zeo") {
+        request.lock == resolver.LockPolicy.Required {
+        return Result.Err(NativeError.Input);
+    }
+    const directory = match file.metadata(request.path) {
+        Result.Ok(metadata) => metadata.kind == file.EntryKind.Directory,
+        Result.Err(_) => false,
+    };
+    if directory {
+        const program = try resolver.resolve_check_directory(request.path, format, heap).map_err(resolver_message);
+        defer resolver.release_program(move program);
+        if request.list_tests {
+            return native_emit(heap, request, format, "", "", Option.Some(&program), checker.WasmOutput.None);
+        }
+        const stem = native_basename(native_trim_directory(request.path));
+        return native_output(heap, request, format, stem, Option.Some(&program), Option.None(), &prefix);
+    }
+    if !bytes.ends_with(core.text.bytes(request.path), b".zeo") {
         return Result.Err(NativeError.Input);
     }
     if request.list_tests {
