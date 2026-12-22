@@ -17,24 +17,28 @@ static int launch(const wchar_t *image, const wchar_t *mode) {
     return 1;
 }
 
+static int witness(const char *path) {
+    FILE *file = NULL;
+    if (fopen_s(&file, path, "w") != 0) return 4;
+    return fclose(file) == 0 ? 0 : 5;
+}
+
 int wmain(int argc, wchar_t **argv) {
     if (argc != 2) return 2;
     if (wcscmp(argv[1], L"server") == 0) {
-        Sleep(2500);
-        return 0;
+        Sleep(8000);
+        return witness("compiler-server-expired.txt");
     }
     if (wcscmp(argv[1], L"delayed") == 0) {
         Sleep(400);
         return launch(L"marker.exe", L"marker") ? 0 : 3;
     }
     if (wcscmp(argv[1], L"marker") == 0) {
-        FILE *witness = NULL;
-        if (fopen_s(&witness, "ordinary-child-ran.txt", "w") != 0) return 4;
-        return fclose(witness) == 0 ? 0 : 5;
+        return witness("ordinary-child-ran.txt");
     }
-    if (wcscmp(argv[1], L"mixed") == 0) {
-        if (!launch(L"mspdbsrv.exe", L"server") || !launch(L"ordinary.exe", L"delayed")) return 6;
-        return 37;
+    if (wcscmp(argv[1], L"mixed") == 0 && !launch(L"mspdbsrv.exe", L"server")) return 6;
+    if (wcscmp(argv[1], L"mixed") == 0 || wcscmp(argv[1], L"ordinary") == 0) {
+        return launch(L"ordinary.exe", L"delayed") ? 37 : 7;
     }
     return 7;
 }

@@ -9,7 +9,14 @@
 #include <stdlib.h>
 #include <wchar.h>
 
-enum { AUDIT_FAILURE = 125, FORBIDDEN = 126, PATH_CAPACITY = 32768, SERVER_CAPACITY = 16 };
+enum {
+    AUDIT_FAILURE = 125,
+    FORBIDDEN = 126,
+    PATH_CAPACITY = 32768,
+    SERVER_CAPACITY = 16,
+    DEBUG_IDLE_TIMEOUT_MS = 600000,
+    COMPLETION_RECHECK_MS = 25
+};
 
 static int win_error(const wchar_t *operation) {
     fwprintf(stderr, L"audit: %ls failed (%lu)\n", operation, GetLastError());
@@ -89,9 +96,45 @@ static int traced(PROCESS_INFORMATION process, HANDLE job, const wchar_t *allow)
     int result = AUDIT_FAILURE;
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
+    ULONGLONG last_event = GetTickCount64();
     for (;;) {
+        int completion_pending = root_exited && live == servers;
+        if (completion_pending) {
+            int complete = job_contains_only_servers(job, compiler_servers, servers);
+            if (complete < 0) return win_error(L"QueryInformationJobObject");
+            if (complete) {
+                /* The approved MSVC PDB server may idle after all replay processes exit. */
+                for (unsigned index = 0; index < servers; ++index) {
+                    CompilerServer server = compiler_servers[index];
+                    if (DebugActiveProcessStop(server.pid)) {
+                        fwprintf(stderr, L"audit detached idle MSVC PDB server %lu\n", server.pid);
+                    } else {
+                        DWORD error = GetLastError();
+                        if (WaitForSingleObject(server.process, 0) != WAIT_OBJECT_0) {
+                            SetLastError(error);
+                            return win_error(L"detach idle MSVC PDB server");
+                        }
+                    }
+                }
+                return result;
+            }
+        }
+
+        ULONGLONG elapsed = GetTickCount64() - last_event;
+        if (elapsed >= DEBUG_IDLE_TIMEOUT_MS) {
+            SetLastError(ERROR_SEM_TIMEOUT);
+            return win_error(L"WaitForDebugEvent");
+        }
+        DWORD wait = DEBUG_IDLE_TIMEOUT_MS - (DWORD)elapsed;
+        /* Job membership can update after the final exit event is continued. */
+        if (completion_pending && wait > COMPLETION_RECHECK_MS) wait = COMPLETION_RECHECK_MS;
         DEBUG_EVENT event;
-        if (!WaitForDebugEvent(&event, 1000 * 600)) return win_error(L"WaitForDebugEvent");
+        if (!WaitForDebugEvent(&event, wait)) {
+            DWORD error = GetLastError();
+            if (completion_pending && (error == ERROR_SEM_TIMEOUT || error == WAIT_TIMEOUT)) continue;
+            return win_error(L"WaitForDebugEvent");
+        }
+        last_event = GetTickCount64();
         DWORD action = DBG_CONTINUE;
         switch (event.dwDebugEventCode) {
         case CREATE_PROCESS_DEBUG_EVENT: {
@@ -155,25 +198,6 @@ static int traced(PROCESS_INFORMATION process, HANDLE job, const wchar_t *allow)
         }
         if (!ContinueDebugEvent(event.dwProcessId, event.dwThreadId, action)) {
             return win_error(L"ContinueDebugEvent");
-        }
-        if (root_exited && live == servers) {
-            int complete = job_contains_only_servers(job, compiler_servers, servers);
-            if (complete < 0) return win_error(L"QueryInformationJobObject");
-            if (!complete) continue;
-            /* The approved MSVC PDB server may idle after all replay processes exit. */
-            for (unsigned index = 0; index < servers; ++index) {
-                CompilerServer server = compiler_servers[index];
-                if (DebugActiveProcessStop(server.pid)) {
-                    fwprintf(stderr, L"audit detached idle MSVC PDB server %lu\n", server.pid);
-                } else {
-                    DWORD error = GetLastError();
-                    if (WaitForSingleObject(server.process, 0) != WAIT_OBJECT_0) {
-                        SetLastError(error);
-                        return win_error(L"detach idle MSVC PDB server");
-                    }
-                }
-            }
-            return result;
         }
     }
 }
