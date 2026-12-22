@@ -397,7 +397,9 @@ fn wasi_selected<'a>(heap: &HeapAllocator, receipt: &'a json.Value) -> Result<Wa
     defer strings.release(move scratch);
     const managed = equals(parsed.origin, "managed");
     for index in 0..5 {
-        try wasi_verify_tool(heap, parsed.tools[index], managed, host.archives[if index == 0 { 0 } else { index - 1 }], &mut scratch);
+        // The SDK and its linker share the first archive.
+        const archive_index: usize = if index == WASI_SDK { 0 } else { index - 1 };
+        try wasi_verify_tool(heap, parsed.tools[index], managed, host.archives[archive_index], &mut scratch);
     }
     if !wasi_absolute(parsed.sysroot) { return Result.Err(WasiError.Receipt); }
     var left = try native_buffer(heap).map_err(wasi_native);
