@@ -47,11 +47,18 @@ def qualify(args):
 
     def verify(label, action, file, *opts, expected=0, oracle=False, reuse=None):
         output = out / (reuse or label)
-        command = [args.oracle] if oracle else [sys.executable, "-B", VERIFY, "--frontend", args.frontend]
+        command = ([args.oracle] if oracle else [args.frontend] if args.installed_verifier
+                   else [sys.executable, "-B", VERIFY, "--frontend", args.frontend])
         if not oracle and action != "export":
             opts = (*opts, "--lean", args.lean)
+        verifier_env = env
+        if args.installed_verifier and not oracle:
+            verifier_env = {**env, "PATH": os.path.join(os.environ["SystemRoot"], "System32") if os.name == "nt" else ""}
+            verifier_env.pop("ZEO_VERIFY_SEMANTICS", None)
+            require(shutil.which("python", path=verifier_env["PATH"]) is None, "Python on restricted verifier PATH")
+            require(shutil.which("lean", path=verifier_env["PATH"]) is None, "Lean on restricted verifier PATH")
         run(label, [*command, "verify", action, file, *opts, "-o", output], expected,
-            oracle_env if oracle and action != "export" else env)
+            oracle_env if oracle and action != "export" else verifier_env)
         report = load(output / "report.json")
         if expected:
             require(report["state"] == "failed" and report["used_axioms"] is None
@@ -335,6 +342,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("frontend", "oracle", "lean", "out"):
         parser.add_argument(f"--{option}", required=True, type=lambda value: Path(value).resolve())
+    parser.add_argument("--installed-verifier", action="store_true",
+                        help="run the compiled verifier with a PATH excluding Python and Lean")
     qualify(parser.parse_args())
 
 

@@ -1,0 +1,304 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+
+struct ProofInput<'a> {
+    index: usize,
+    digest: Text<'a>,
+    path: Text<'a>,
+    logical: Text<'a>,
+}
+
+struct ProofFunction<'a> {
+    row: ProofText,
+    id: usize,
+    source: Text<'a>,
+    name: Text<'a>,
+    result: Text<'a>,
+    params: usize,
+    body: usize,
+    kind: Text<'a>,
+    requires: usize,
+}
+
+struct ProofNode<'a> {
+    id: usize,
+    source: Text<'a>,
+    start: usize,
+    end: usize,
+    ty: Text<'a>,
+    next: usize,
+    op: Text<'a>,
+    fields: Text<'a>,
+}
+
+struct ProofContract {
+    function: usize,
+    pre: usize,
+    post: usize,
+    result: usize,
+}
+
+resource struct ProofProgram<'a> {
+    inputs: vectors.Vec<ProofText>,
+    functions: vectors.Vec<ProofText>,
+    laws: vectors.Vec<ProofText>,
+    nodes: vectors.Vec<ProofText>,
+    contracts: vectors.Vec<ProofContract>,
+    bits: usize,
+    incomplete: bool,
+    data: ProofPool,
+    checked: ProofText,
+    input: ProofText,
+    paired: bool,
+}
+
+fn proof_program<'a>(heap: &'a HeapAllocator, checked: Text, path: Text, paired: bool) -> Result<ProofProgram<'a>, ProofError> {
+    const inputs = try vectors.heap::<ProofText>(heap, 0).map_err(proof_alloc);
+    const functions = match vectors.heap::<ProofText>(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            vectors.release::<ProofText>(move inputs);
+            return Result.Err(problem);
+        },
+    };
+    const laws = match vectors.heap::<ProofText>(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            vectors.release::<ProofText>(move inputs);
+            vectors.release::<ProofText>(move functions);
+            return Result.Err(problem);
+        },
+    };
+    const nodes = match vectors.heap::<ProofText>(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            vectors.release::<ProofText>(move inputs);
+            vectors.release::<ProofText>(move functions);
+            vectors.release::<ProofText>(move laws);
+            return Result.Err(problem);
+        },
+    };
+    const contracts = match vectors.heap::<ProofContract>(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            vectors.release::<ProofText>(move inputs);
+            vectors.release::<ProofText>(move functions);
+            vectors.release::<ProofText>(move laws);
+            vectors.release::<ProofText>(move nodes);
+            return Result.Err(problem);
+        },
+    };
+    const data = match ProofPool.new(heap) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            vectors.release::<ProofText>(move inputs);
+            vectors.release::<ProofText>(move functions);
+            vectors.release::<ProofText>(move laws);
+            vectors.release::<ProofText>(move nodes);
+            vectors.release::<ProofContract>(move contracts);
+            return Result.Err(problem);
+        },
+    };
+    var program = ProofProgram {
+        inputs: move inputs, functions: move functions, laws: move laws, nodes: move nodes,
+        contracts: move contracts, bits: 0, incomplete: false, data: move data,
+        checked: empty_proof_text(), input: empty_proof_text(), paired,
+    };
+    match store_proof_program(&mut program, checked, path) {
+        Result.Ok => { return Result.Ok(move program); },
+        Result.Err(problem) => { release_proof_program(move program); return Result.Err(problem); },
+    }
+}
+
+fn store_proof_program(program: &mut ProofProgram, checked: Text, path: Text) -> Result<void, ProofError> {
+    (*program).checked = try (*program).data.put(checked);
+    (*program).input = try (*program).data.put(path);
+    return read_proof_program(program, checked);
+}
+
+fn release_proof_program(program: ProofProgram) -> void {
+    vectors.release::<ProofText>(move program.inputs);
+    vectors.release::<ProofText>(move program.functions);
+    vectors.release::<ProofText>(move program.laws);
+    vectors.release::<ProofText>(move program.nodes);
+    vectors.release::<ProofContract>(move program.contracts);
+    ProofPool.close(move program.data);
+}
+
+fn proof_input<'a>(program: &'a ProofProgram, index: usize) -> Result<ProofInput<'a>, ProofError> {
+    if index >= vectors.len::<ProofText>(&(*program).inputs) {
+        return Result.Err(ProofError.MissingCheckedSourceIndex);
+    }
+    const entry = *vectors.get::<ProofText>(&(*program).inputs, index);
+    const row = proof_row(program, entry);
+    return Result.Ok(ProofInput { index, digest: proof_col(row, 2), path: proof_col(row, 3), logical: proof_col(row, 4) });
+}
+
+fn proof_row<'a>(program: &'a ProofProgram, entry: ProofText) -> Text<'a> {
+    return proof_part((*program).data.get((*program).checked), entry.offset, entry.offset + entry.size);
+}
+
+fn proof_origin<'a>(program: &'a ProofProgram, column: Text) -> Result<Text<'a>, ProofError> {
+    if equals(column, "-") { return Result.Ok(native_basename((*program).data.get((*program).input))); }
+    const input = try proof_input(program, proof_id(column));
+    return Result.Ok(if (*program).paired { native_basename(input.path) } else { input.logical });
+}
+
+fn read_proof_program(program: &mut ProofProgram, checked: Text) -> Result<void, ProofError> {
+    const first = proof_find(checked, b'\n', 0);
+    if !equals(proof_part(checked, 0, first), "proof-program\t2") {
+        return Result.Err(ProofError.ExpectedCheckedproofReportVersion2);
+    }
+    const size = proof_len(checked);
+    var start = first + 1;
+    while start < size {
+        const end = proof_find(checked, b'\n', start);
+        const row = proof_part(checked, start, end);
+        try read_proof_row(program, row, ProofText { offset: start, size: end - start });
+        start = end + 1;
+    }
+    if ((*program).bits != 32 && (*program).bits != 64) || vectors.len::<ProofText>(&(*program).inputs) == 0 {
+        return Result.Err(ProofError.UnsupportedCheckedproofTargetOrMissingProofInputs);
+    }
+    return Result.Ok();
+}
+
+fn read_proof_row(program: &mut ProofProgram, row: Text, entry: ProofText) -> Result<void, ProofError> {
+    const tag = proof_col(row, 0);
+    const id = proof_id(proof_col(row, 1));
+    if equals(tag, "proof-input") {
+        if id != vectors.len::<ProofText>(&(*program).inputs) {
+            return Result.Err(ProofError.UnexpectedCheckedSourceIndex);
+        }
+        return proof_push::<ProofText>(&mut (*program).inputs, entry);
+    }
+    if equals(tag, "checked-program") && equals(proof_col(row, 1), "7") { (*program).bits = proof_id(proof_col(row, 2)); }
+    if equals(tag, "incomplete") { (*program).incomplete = true; }
+    if equals(tag, "contract") {
+        return proof_push::<ProofContract>(&mut (*program).contracts, ProofContract {
+            function: id, pre: proof_id(proof_col(row, 2)), post: proof_id(proof_col(row, 3)), result: proof_id(proof_col(row, 4)),
+        });
+    }
+    if equals(tag, "function") && equals(proof_col(row, 7), "") {
+        return proof_push::<ProofText>(&mut (*program).functions, entry);
+    }
+    if equals(tag, "law") { return proof_push::<ProofText>(&mut (*program).laws, entry); }
+    if equals(tag, "node") {
+        if id != vectors.len::<ProofText>(&(*program).nodes) { return Result.Err(ProofError.UnexpectedCheckedNodeIndex); }
+        return proof_push::<ProofText>(&mut (*program).nodes, entry);
+    }
+    return Result.Ok();
+}
+
+fn proof_function_row<'a>(program: &'a ProofProgram, entry: ProofText) -> Result<ProofFunction<'a>, ProofError> {
+    const row = proof_row(program, entry);
+    const id = proof_id(proof_col(row, 1));
+    const origin = try proof_origin(program, proof_col(row, 2));
+    if equals(proof_col(row, 0), "law") {
+        return Result.Ok(ProofFunction { row: entry, id, source: origin, name: proof_col(row, 5), result: "bool",
+            params: proof_id(proof_col(row, 6)), body: proof_id(proof_col(row, 8)),
+            kind: "law", requires: proof_id(proof_col(row, 7)) });
+    }
+    return Result.Ok(ProofFunction { row: entry, id, source: origin, name: proof_col(row, 6), result: proof_col(row, 8),
+        params: proof_id(proof_col(row, 9)), body: proof_id(proof_col(row, 10)),
+        kind: proof_col(row, 11), requires: PROOF_NONE });
+}
+
+impl ProofNode {
+    fn arg(self: Self, index: usize) -> Text { return proof_col(self.fields, index + 9); }
+    fn child(self: Self, index: usize) -> usize { return proof_id(self.arg(index)); }
+}
+
+fn proof_node<'a>(program: &'a ProofProgram, id: usize) -> Result<ProofNode<'a>, ProofError> {
+    if id < vectors.len::<ProofText>(&(*program).nodes) {
+        const row = proof_row(program, *vectors.get::<ProofText>(&(*program).nodes, id));
+        const origin = try proof_origin(program, proof_col(row, 2));
+        return Result.Ok(ProofNode {
+            id, source: origin, start: proof_id(proof_col(row, 3)), end: proof_id(proof_col(row, 4)),
+            ty: proof_col(row, 6), next: proof_id(proof_col(row, 7)), op: proof_col(row, 8), fields: row,
+        });
+    }
+    return Result.Err(ProofError.MissingCheckedNode);
+}
+
+fn proof_function<'a>(program: &'a ProofProgram, id: usize) -> Result<ProofFunction<'a>, ProofError> {
+    for index in 0..vectors.len::<ProofText>(&(*program).functions) {
+        const function = try proof_function_row(program, *vectors.get::<ProofText>(&(*program).functions, index));
+        if function.id == id { return Result.Ok(function); }
+    }
+    return Result.Err(ProofError.CalleeHasNoEligibleCheckedScalarBody);
+}
+
+fn proof_contract(program: &ProofProgram, id: usize) -> ProofContract {
+    for index in 0..vectors.len::<ProofContract>(&(*program).contracts) {
+        const contract = *vectors.get::<ProofContract>(&(*program).contracts, index);
+        if contract.function == id { return contract; }
+    }
+    return ProofContract { function: PROOF_NONE, pre: PROOF_NONE, post: PROOF_NONE, result: PROOF_NONE };
+}
+
+fn proof_symbol(out: &mut strings.StringBuilder, function: ProofFunction, prefix: Text) -> Result<void, ProofError> {
+    try proof_write::<comptime 1>(out, [prefix]);
+    try proof_hex(out, function.source);
+    try proof_write::<comptime 1>(out, ["_"]);
+    return proof_hex(out, function.name);
+}
+
+fn proof_width<'a>(program: &ProofProgram, ty: Text<'a>) -> Result<Text<'a>, ProofError> {
+    if equals(ty, "usize") { return Result.Ok(if (*program).bits == 32 { "32" } else { "64" }); }
+    const data = core.text.bytes(ty);
+    if core.mem.len(data) < 2 || (data[0] != b'i' && data[0] != b'u') || data[1] == b'0' {
+        return Result.Err(ProofError.TypeIsOutsideCheckedScalarProofCoverage);
+    }
+    const digits = proof_part(ty, 1, proof_len(ty));
+    if proof_id(digits) > 128 { return Result.Err(ProofError.TypeIsOutsideCheckedScalarProofCoverage); }
+    return Result.Ok(digits);
+}
+
+fn proof_int_type(out: &mut strings.StringBuilder, program: &ProofProgram, ty: Text) -> Result<void, ProofError> {
+    const bits = try proof_width(program, ty);
+    const signed = core.mem.len(core.text.bytes(ty)) != 0 && core.text.bytes(ty)[0] == b'i';
+    return proof_write::<comptime 2>(out, [if signed { "IntType.i " } else { "IntType.u " }, bits]);
+}
+
+fn proof_type(out: &mut strings.StringBuilder, program: &ProofProgram, ty: Text) -> Result<void, ProofError> {
+    if equals(ty, "bool") { return proof_write::<comptime 1>(out, ["Bool"]); }
+    if equals(ty, "void") || equals(ty, "never") { return proof_write::<comptime 1>(out, ["Unit"]); }
+    try proof_write::<comptime 1>(out, ["Word ("]);
+    try proof_int_type(out, program, ty);
+    return proof_write::<comptime 1>(out, [")"]);
+}
+
+fn proof_selector(out: &mut strings.StringBuilder, function: ProofFunction, declaration: Text) -> Result<void, ProofError> {
+    try proof_write::<comptime 1>(out, ["{\"declaration\":"]);
+    try proof_escape(out, declaration, false);
+    try proof_write::<comptime 1>(out, [",\"source\":"]);
+    try proof_escape(out, function.source, false);
+    return proof_write::<comptime 1>(out, ["}"]);
+}
+
+fn proof_tsv(program: &ProofProgram, out: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    const checked = (*program).data.get((*program).checked);
+    var start = proof_find(checked, b'\n', 0) + 1;
+    while start < proof_len(checked) {
+        const end = proof_find(checked, b'\n', start);
+        const row = proof_part(checked, start, end);
+        const tag = proof_col(row, 0);
+        if equals(tag, "proof-input") {
+            try proof_write::<comptime 6>(out, [tag, "\t", proof_col(row, 1), "\t", proof_col(row, 2), "\n"]);
+        } else if equals(tag, "source") {
+            try proof_write::<comptime 6>(out, [tag, "\t", proof_col(row, 1), "\t", try proof_origin(program, proof_col(row, 1)), "\n"]);
+        } else if !equals(row, "") {
+            try proof_write::<comptime 2>(out, [row, "\n"]);
+        }
+        start = end + 1;
+    }
+    return Result.Ok();
+}
+
+
+fn proof_next(program: &ProofProgram, index: usize) -> Result<usize, ProofError> {
+    const node = try proof_node(program, index);
+    return Result.Ok(node.next);
+}

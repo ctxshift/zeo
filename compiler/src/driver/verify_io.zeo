@@ -1,0 +1,220 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use resolver;
+use source;
+use std;
+use std.file;
+use std.process;
+
+extern C fn zdev_proof_path_kind(path: RawPointer, length: usize) -> i32;
+extern C fn zdev_proof_lock(path: RawPointer, length: usize) -> usize;
+extern C fn zdev_proof_unlock(handle: usize) -> void;
+extern C fn zdev_proof_realpath(path: RawPointer, length: usize, output: RawPointer, capacity: usize) -> usize;
+extern C fn zdev_proof_run(data: RawPointer, size: usize, deadline: u32, lean: u32) -> i32;
+
+const PROOF_STREAM_LIMIT: usize = 131072;
+const PROOF_SOURCE_LIMIT: usize = 67108864;
+const PROOF_LAW_MANIFEST_LIMIT: usize = 524288;
+const PROOF_TOOL_TIMEOUT_MS: u32 = 120000;
+
+fn proof_file_error(_: file.FileError) -> ProofError { return ProofError.File; }
+fn proof_load_error(_: source.LoadError) -> ProofError { return ProofError.File; }
+fn proof_resolver_error(_: resolver.Error) -> ProofError { return ProofError.File; }
+fn proof_process_error(_: process.ProcessError) -> ProofError { return ProofError.Tool; }
+fn proof_format_error(_: FormatError) -> ProofError { return ProofError.File; }
+fn proof_native_error(_: NativeError) -> ProofError { return ProofError.File; }
+
+fn proof_path<'a>(out: &'a mut strings.StringBuilder, parent: Text, name: Text) -> Result<Text<'a>, ProofError> {
+    return proof_name::<comptime 3>(out, [parent, "/", name]);
+}
+
+fn proof_parent(path: Text) -> Text {
+    const size = proof_len(native_basename(path));
+    return if size >= proof_len(path) { "." } else { proof_part(path, 0, proof_len(path) - size) };
+}
+
+fn proof_real<'a>(path: Text, target: &'a mut Buffer) -> Result<Text<'a>, ProofError> {
+    const data = core.text.bytes(path);
+    const count: usize;
+    {
+        const output = core.mem.slice_mut(&mut *target);
+        // SAFETY: Both slices remain live and the adapter bounds the output write.
+        unsafe {
+            count = zdev_proof_realpath(core.mem.raw_slice(data), core.mem.len(data), core.mem.raw_slice_mut(&output), core.mem.len(output));
+        }
+    }
+    if count == 0 { return Result.Err(ProofError.File); }
+    return core.text.validate(core.mem.subslice(core.mem.slice(&*target), 0, count)).map_err(proof_utf8);
+}
+
+resource struct ProofLock { handle: usize }
+
+fn proof_lock(path: Text) -> Result<ProofLock, ProofError> {
+    const bytes = core.text.bytes(path);
+    const handle: usize;
+    // SAFETY: The adapter reads the live path only during this call.
+    unsafe { handle = zdev_proof_lock(core.mem.raw_slice(bytes), core.mem.len(bytes)); }
+    if handle == 0 { return Result.Err(ProofError.OutputLock); }
+    return Result.Ok(ProofLock { handle });
+}
+
+fn proof_unlock(lock: ProofLock) -> void {
+    const handle = lock.handle;
+    // SAFETY: Only the verification attempt that acquired this handle releases it.
+    unsafe {
+        std.ownership.assume_released(move lock);
+        zdev_proof_unlock(handle);
+    }
+}
+
+fn proof_write_file(heap: &HeapAllocator, path: Text, data: Text) -> Result<void, ProofError> {
+    var storage = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move storage);
+    const disk = try formatter_disk_path(path, &mut storage).map_err(proof_format_error);
+    var target = try file.open(disk, file.Mode.Write).map_err(proof_file_error);
+    const written = file.write_all(&mut target, core.text.bytes(data));
+    const closed = file.close(move target);
+    match written {
+        Result.Ok => { return closed.map_err(proof_file_error); },
+        Result.Err(_) => { _ = closed; return Result.Err(ProofError.File); },
+    }
+}
+
+fn proof_read_file(heap: &HeapAllocator, out: &mut strings.StringBuilder, path: Text, limit: usize) -> Result<void, ProofError> {
+    var storage = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move storage);
+    const disk = try formatter_disk_path(path, &mut storage).map_err(proof_format_error);
+    const meta = try file.metadata(disk).map_err(proof_file_error);
+    if meta.kind != file.EntryKind.File || meta.size > core.num.assert_exact(u64, limit) { return Result.Err(ProofError.InputLimit); }
+    const owner = try source.load(path, heap).map_err(proof_load_error);
+    defer source.release(move owner);
+    const view = try source.view(&owner, source.SourceId.new(path)).map_err(proof_load_error);
+    if proof_len(view.text()) > limit { return Result.Err(ProofError.InputLimit); }
+    return proof_write::<comptime 1>(out, [view.text()]);
+}
+
+fn proof_publish(heap: &HeapAllocator, stage: Text, output: Text, name: Text, data: Text) -> Result<void, ProofError> {
+    var pending_path = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move pending_path);
+    var destination = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move destination);
+    const pending = try proof_path(&mut pending_path, stage, ".publish");
+    const final_path = try proof_path(&mut destination, output, name);
+    try proof_write_file(heap, pending, data);
+    var from_storage = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move from_storage);
+    var to_storage = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move to_storage);
+    const from_disk = try formatter_disk_path(pending, &mut from_storage).map_err(proof_format_error);
+    const to_disk = try formatter_disk_path(final_path, &mut to_storage).map_err(proof_format_error);
+    return file.rename(from_disk, to_disk).map_err(proof_file_error);
+}
+
+fn proof_remove_tree(heap: &HeapAllocator, directory: Text) -> Result<void, ProofError> {
+    var dir_storage = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move dir_storage);
+    const disk_directory = try formatter_disk_path(directory, &mut dir_storage).map_err(proof_format_error);
+    var names = try file.open_directory(disk_directory).map_err(proof_file_error);
+    defer file.close_directory(move names);
+    var entry = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move entry);
+    var disk_storage = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move disk_storage);
+    var scratch = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move scratch);
+    while true {
+        match try file.next_entry(&mut names, &mut entry).map_err(proof_file_error) {
+            Option.None => { break; },
+            Option.Some(name) => {
+                const path = try proof_path(&mut scratch, directory, name);
+                const disk = try formatter_disk_path(path, &mut disk_storage).map_err(proof_format_error);
+                if source.is_regular_entry(path) {
+                    const info = try file.metadata(disk).map_err(proof_file_error);
+                    if info.kind == file.EntryKind.Directory {
+                        try proof_cleanup(heap, path);
+                        continue;
+                    }
+                }
+                _ = file.remove_file(disk);
+            },
+        }
+    }
+    return Result.Ok();
+}
+
+fn proof_cleanup(heap: &HeapAllocator, path: Text) -> Result<void, ProofError> {
+    try proof_remove_tree(heap, path);
+    var storage = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move storage);
+    const disk = try formatter_disk_path(path, &mut storage).map_err(proof_format_error);
+    return file.remove_directory(disk).map_err(proof_file_error);
+}
+
+fn proof_file_hash(heap: &HeapAllocator, path: Text, optional: bool, out: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    if optional && proof_path_kind(path) == ProofPathKind.Missing { return proof_write::<comptime 1>(out, ["null"]); }
+    var scratch = try core.mem.allocate_heap(heap, 65536, 0).map_err(proof_alloc);
+    defer core.mem.release(move scratch);
+    var storage = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move storage);
+    const disk = try formatter_disk_path(path, &mut storage).map_err(proof_format_error);
+    const digest = try resolver.native_file_digest(disk, &mut scratch).map_err(proof_resolver_error);
+    return proof_write::<comptime 1>(out, [try core.text.validate(core.mem.slice_from_array(&digest)).map_err(proof_utf8)]);
+}
+
+fn proof_process<comptime N: usize>(heap: &HeapAllocator, program: Text, cwd: Text, stage: Text, args: [Text; N], deadline: u32, lean: bool, output: &mut strings.StringBuilder, errors: &mut strings.StringBuilder) -> Result<i32, ProofError> {
+    var out_path = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move out_path);
+    var err_path = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move err_path);
+    var command = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move command);
+    const stdout_path = try proof_path(&mut out_path, stage, ".stdout");
+    const stderr_path = try proof_path(&mut err_path, stage, ".stderr");
+    try proof_write::<comptime 8>(&mut command, [program, "\0", cwd, "\0", stdout_path, "\0", stderr_path, "\0"]);
+    for index in 0..N {
+        try proof_write::<comptime 2>(&mut command, [args[index], "\0"]);
+    }
+    return proof_process_run(heap, try proof_view(&command), stdout_path, stderr_path, deadline, lean, output, errors);
+}
+
+fn proof_process_run(heap: &HeapAllocator, command: Text, stdout_path: Text, stderr_path: Text, deadline: u32, lean: bool, output: &mut strings.StringBuilder, errors: &mut strings.StringBuilder) -> Result<i32, ProofError> {
+    const bytes = core.text.bytes(command);
+    const code: i32;
+    // SAFETY: The command is a live UTF-8 buffer of NUL-terminated arguments.
+    unsafe { code = zdev_proof_run(core.mem.raw_slice(bytes), core.mem.len(bytes), deadline, if lean { 1 } else { 0 }); }
+    if code == -2 { return Result.Err(ProofError.Timeout); }
+    if code < 0 { return Result.Err(ProofError.Tool); }
+    strings.clear(output);
+    strings.clear(errors);
+    try proof_read_file(heap, output, stdout_path, if lean { PROOF_STREAM_LIMIT } else { PROOF_SOURCE_LIMIT });
+    try proof_read_file(heap, errors, stderr_path, PROOF_STREAM_LIMIT);
+    return Result.Ok(code);
+}
+
+fn proof_hash_json(out: &mut strings.StringBuilder, value: Text) -> Result<void, ProofError> {
+    const digest = resolver.native_text_digest(value);
+    return proof_escape(out, try core.text.validate(core.mem.slice_from_array(&digest)).map_err(proof_utf8), false);
+}
+
+fn proof_named_hash(out: &mut strings.StringBuilder, name: Text, data: Text) -> Result<void, ProofError> {
+    try proof_escape(out, name, false);
+    try proof_write::<comptime 1>(out, [":"]);
+    return proof_hash_json(out, data);
+}
+
+derive(Eq) enum ProofPathKind { Missing, File, Directory, Other, Failed }
+
+fn proof_path_kind(path: Text) -> ProofPathKind {
+    const bytes = core.text.bytes(path);
+    const kind: i32;
+    // SAFETY: The adapter only reads the path during the call.
+    unsafe { kind = zdev_proof_path_kind(core.mem.raw_slice(bytes), core.mem.len(bytes)); }
+    return match kind {
+        0 => ProofPathKind.Missing,
+        1 => ProofPathKind.File,
+        2 => ProofPathKind.Directory,
+        3 => ProofPathKind.Other,
+        _ => ProofPathKind.Failed,
+    };
+}

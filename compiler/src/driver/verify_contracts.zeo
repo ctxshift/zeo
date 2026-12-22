@@ -1,0 +1,284 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+
+fn proof_predicate(out: &mut strings.StringBuilder, program: &ProofProgram, heap: &HeapAllocator, root: usize, function: ProofFunction, result: usize, depth: usize) -> Result<void, ProofError> {
+    if depth > 256 { return Result.Err(ProofError.CheckedScalarModelExceedsExpansionLimit); }
+    if root == PROOF_NONE { return proof_write::<comptime 1>(out, ["True"]); }
+    const node = try proof_node(program, root);
+    if equals(node.op, "local") {
+        const boolean = equals(node.ty, "bool");
+        try proof_write::<comptime 1>(out, [if boolean { "(" } else { "(toInt " }]);
+        if node.child(0) == result && result != PROOF_NONE {
+            try proof_write::<comptime 1>(out, ["result"]);
+        } else {
+            var index = function.params;
+            var ordinal: usize = 0;
+            while index != PROOF_NONE {
+                const parameter = try proof_node(program, index);
+                if parameter.child(0) == node.child(0) { break; }
+                ordinal += 1;
+                index = try proof_next(program, index);
+            }
+            if index == PROOF_NONE { return Result.Err(ProofError.BadPredicate); }
+            try proof_write::<comptime 1>(out, ["arg"]);
+            try proof_nat(out, ordinal);
+        }
+        return proof_write::<comptime 1>(out, [if boolean { " = true)" } else { ")" }]);
+    }
+    if equals(node.op, "boolean") {
+        return proof_write::<comptime 1>(out, [if equals(node.arg(0), "true") { "True" } else { "False" }]);
+    }
+    if equals(node.op, "contract-integer") {
+        return proof_contract_integer(out, heap, node.arg(0));
+    }
+    if equals(node.op, "unary") {
+        const op = node.arg(0);
+        if !equals(op, "!") && !equals(op, "-") { return Result.Err(ProofError.BadPredicate); }
+        try proof_write::<comptime 1>(out, [if equals(op, "!") { "(¬ " } else { "(-" }]);
+        try proof_predicate(out, program, heap, node.child(1), function, result, depth + 1);
+        return proof_write::<comptime 1>(out, [")"]);
+    }
+    if !equals(node.op, "binary") { return Result.Err(ProofError.BadPredicate); }
+    const left = try proof_node(program, node.child(1));
+    const op = node.arg(0);
+    const boolean = equals(left.ty, "bool") && (equals(op, "==") || equals(op, "!="));
+    const negate = boolean && equals(op, "!=");
+    const operator = if boolean { "↔" } else { proof_predicate_operator(op) };
+    if equals(operator, "") { return Result.Err(ProofError.BadPredicate); }
+    try proof_write::<comptime 1>(out, [if negate { "(¬ (" } else { "(" }]);
+    try proof_predicate(out, program, heap, left.id, function, result, depth + 1);
+    try proof_write::<comptime 3>(out, [" ", operator, " "]);
+    try proof_predicate(out, program, heap, node.child(2), function, result, depth + 1);
+    return proof_write::<comptime 1>(out, [if negate { "))" } else { ")" }]);
+}
+
+fn proof_predicate_operator(op: Text) -> Text<'static> {
+    if equals(op, "==") { return "="; }
+    if equals(op, "!=") { return "≠"; }
+    if equals(op, "<") { return "<"; }
+    if equals(op, "<=") { return "≤"; }
+    if equals(op, ">") { return ">"; }
+    if equals(op, ">=") { return "≥"; }
+    if equals(op, "&&") { return "∧"; }
+    if equals(op, "||") { return "∨"; }
+    if equals(op, "+") { return "+"; }
+    if equals(op, "-") { return "-"; }
+    if equals(op, "*") { return "*"; }
+    return "";
+}
+
+fn proof_contract_integer(out: &mut strings.StringBuilder, heap: &HeapAllocator, value: Text) -> Result<void, ProofError> {
+    const bytes = core.text.bytes(value);
+    const size = core.mem.len(bytes);
+    if size == 0 { return Result.Err(ProofError.BadPredicate); }
+    const negative = bytes[0] == b'-';
+    var start: usize = if negative { 1 } else { 0 };
+    var base: usize = 10;
+    if start + 2 < size && bytes[start] == b'0' {
+        base = match bytes[start + 1] { 98 => 2, 111 => 8, 120 => 16, _ => 10 };
+        if base != 10 { start += 2; }
+    }
+    try proof_write::<comptime 1>(out, [if negative { "(-" } else { "(" }]);
+    if base == 10 {
+        var digit_seen = false;
+        for index in start..size {
+            const byte = bytes[index];
+            if byte == b'_' || (byte == b'0' && !digit_seen) { continue; }
+            try proof_write::<comptime 1>(out, [proof_part(value, index, index + 1)]);
+            digit_seen = true;
+        }
+        if !digit_seen { try proof_write::<comptime 1>(out, ["0"]); }
+    } else {
+        var digits = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
+        defer vectors.release::<usize>(move digits);
+        try proof_push::<usize>(&mut digits, 0);
+        for index in start..size {
+            const byte = bytes[index];
+            if byte == b'_' { continue; }
+            var carry = if byte <= b'9' { core.num.assert_exact(usize, byte - b'0') }
+                else if byte <= b'F' { core.num.assert_exact(usize, byte - b'A') + 10 }
+                else { core.num.assert_exact(usize, byte - b'a') + 10 };
+            for digit in 0..vectors.len::<usize>(&digits) {
+                carry += *vectors.get::<usize>(&digits, digit) * base;
+                *vectors.get_mut::<usize>(&mut digits, digit) = carry % 10;
+                carry /= 10;
+            }
+            while carry != 0 {
+                try proof_push::<usize>(&mut digits, carry % 10);
+                carry /= 10;
+            }
+        }
+        var remaining = vectors.len::<usize>(&digits);
+        while remaining != 0 {
+            remaining -= 1;
+            try proof_nat(out, *vectors.get::<usize>(&digits, remaining));
+        }
+    }
+    return proof_write::<comptime 1>(out, [" : Int)"]);
+}
+
+fn proof_build_contracts(exported: &mut ProofExport, model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, total: bool) -> Result<void, ProofError> {
+    if vectors.len::<ProofContract>(&(*program).contracts) == 0 { return Result.Err(ProofError.NoContracts); }
+    if (*program).incomplete { return Result.Err(ProofError.IncompleteCallers); }
+    for index in 0..vectors.len::<ProofContract>(&(*program).contracts) {
+        const contract = *vectors.get::<ProofContract>(&(*program).contracts, index);
+        _ = try proof_function(program, contract.function);
+    }
+    var calls = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<usize>(move calls);
+    for pass in 0..3 {
+        for index in 0..vectors.len::<ProofText>(&(*program).functions) {
+            const function = try proof_function_row(program, *vectors.get::<ProofText>(&(*program).functions, index));
+            const contract = proof_contract(program, function.id);
+            if function.body == PROOF_NONE && contract.function == PROOF_NONE { continue; }
+            try proof_calls(program, function, &mut calls);
+            if contract.function == PROOF_NONE && vectors.len::<usize>(&calls) == 0 { continue; }
+            const symbol = try model_function(model, program, heap, function.id);
+            if pass == 1 {
+                try proof_contract_clauses(exported, model, program, heap, function, contract, symbol, total);
+            } else if pass == 2 {
+                for ordinal in 0..vectors.len::<usize>(&calls) {
+                    const site = try proof_node(program, *vectors.get::<usize>(&calls, ordinal));
+                    try proof_call_goal(exported, model, program, heap, function, symbol, site, ordinal);
+                }
+            }
+        }
+    }
+    return Result.Ok();
+}
+
+fn proof_calls(program: &ProofProgram, function: ProofFunction, calls: &mut vectors.Vec<usize>) -> Result<void, ProofError> {
+    vectors.clear::<usize>(calls);
+    if function.body == PROOF_NONE { return Result.Ok(); }
+    const root = try proof_node(program, function.body);
+    for index in 0..vectors.len::<ProofText>(&(*program).nodes) {
+        const node = try proof_node(program, index);
+        if !equals(node.op, "call") || !equals(node.source, function.source) || node.start < root.start || node.end > root.end { continue; }
+        if proof_contract(program, node.child(0)).pre == PROOF_NONE { continue; }
+        var position = vectors.len::<usize>(&*calls);
+        try proof_push::<usize>(&mut *calls, index);
+        while position != 0 {
+            const last = *vectors.get::<usize>(&*calls, position - 1);
+            const previous = try proof_node(program, last);
+            if previous.start < node.start || (previous.start == node.start && previous.end <= node.end) { break; }
+            *vectors.get_mut::<usize>(&mut *calls, position) = last;
+            position -= 1;
+        }
+        *vectors.get_mut::<usize>(&mut *calls, position) = index;
+    }
+    return Result.Ok();
+}
+
+fn proof_contract_clauses(exported: &mut ProofExport, model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, function: ProofFunction, contract: ProofContract, symbol: ProofText, total: bool) -> Result<void, ProofError> {
+    const name = (*model).symbols.get(symbol);
+    const defs = &mut (*model).definitions;
+    try proof_write::<comptime 4>(defs, ["\nabbrev ", name, ".pre", ""]);
+    try proof_parameter_binders(defs, program, function.params);
+    try proof_write::<comptime 1>(defs, [" : Prop := "]);
+    try proof_predicate(defs, program, heap, contract.pre, function, PROOF_NONE, 0);
+    try proof_write::<comptime 1>(defs, ["\n"]);
+    var term = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move term);
+    if contract.pre != PROOF_NONE {
+        try proof_binders(&mut term, program, function.params, "∃");
+        try proof_write::<comptime 2>(&mut term, [name, ".pre"]);
+        try proof_arguments(&mut term, program, function.params, " arg");
+        try proof_contract_record(exported, program, heap, function, "requires_witness", "requires", try proof_view(&term), PROOF_NONE);
+    }
+    const post = contract.post != PROOF_NONE;
+    if post {
+        try proof_write::<comptime 3>(defs, ["\nabbrev ", name, ".post"]);
+        try proof_parameter_binders(defs, program, function.params);
+        try proof_write::<comptime 1>(defs, [" (result : "]);
+        try proof_type(defs, program, function.result);
+        try proof_write::<comptime 1>(defs, [") : Prop := "]);
+        try proof_predicate(defs, program, heap, contract.post, function, contract.result, 0);
+        try proof_write::<comptime 1>(defs, ["\n"]);
+    }
+    if post || (total && contract.function != PROOF_NONE) {
+        strings.clear(&mut term);
+        try proof_binders(&mut term, program, function.params, "∀");
+        try proof_write::<comptime 2>(&mut term, [name, ".pre"]);
+        try proof_arguments(&mut term, program, function.params, " arg");
+        try proof_write::<comptime 2>(&mut term, [" →\n  match ", name]);
+        try proof_arguments(&mut term, program, function.params, " arg");
+        if post {
+            try proof_write::<comptime 3>(&mut term, [" with\n  | .ok result => ", name, ".post"]);
+            try proof_arguments(&mut term, program, function.params, " arg");
+            try proof_write::<comptime 1>(&mut term, [" result"]);
+        } else {
+            try proof_write::<comptime 1>(&mut term, [" with\n  | .ok _ => True"]);
+        }
+        try proof_write::<comptime 1>(&mut term, [if total { "\n  | .failed _ => False" } else { "\n  | .failed _ => True" }]);
+        try proof_contract_record(exported, program, heap, function, if total { "total_correctness" } else { "postcondition" }, "ensures", try proof_view(&term), PROOF_NONE);
+        if !total {
+            strings.clear(&mut term);
+            try proof_binders(&mut term, program, function.params, "∃");
+            try proof_write::<comptime 2>(&mut term, [name, ".pre"]);
+            try proof_arguments(&mut term, program, function.params, " arg");
+            try proof_write::<comptime 2>(&mut term, [" ∧ ∃ value, ", name]);
+            try proof_arguments(&mut term, program, function.params, " arg");
+            try proof_write::<comptime 1>(&mut term, [" = .ok value"]);
+            try proof_contract_record(exported, program, heap, function, "success_witness", "success", try proof_view(&term), PROOF_NONE);
+        }
+    }
+    return Result.Ok();
+}
+
+fn proof_call_goal(exported: &mut ProofExport, model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, function: ProofFunction, symbol: ProofText, site: ProofNode, ordinal: usize) -> Result<void, ProofError> {
+    var suffix = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move suffix);
+    try proof_write::<comptime 1>(&mut suffix, ["call"]);
+    try proof_nat(&mut suffix, ordinal);
+    const tag = try proof_view(&suffix);
+    var observer = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move observer);
+    try proof_write::<comptime 3>(&mut observer, [(*model).symbols.get(symbol), "_", tag]);
+    const name = try proof_view(&observer);
+    const callee = try model_function(model, program, heap, site.child(0));
+    var term = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move term);
+    try proof_write::<comptime 2>(&mut term, [(*model).symbols.get(callee), ".pre"]);
+    _ = try model_add(model, program, heap, function, name, function.body, site.id, try proof_view(&term));
+    strings.clear(&mut term);
+    try proof_binders(&mut term, program, function.params, "∀");
+    try proof_write::<comptime 2>(&mut term, [(*model).symbols.get(symbol), ".pre"]);
+    try proof_arguments(&mut term, program, function.params, " arg");
+    try proof_write::<comptime 2>(&mut term, [" → ", name]);
+    try proof_arguments(&mut term, program, function.params, " arg");
+    try proof_write::<comptime 1>(&mut term, [" ≠ .unmet"]);
+    return proof_contract_record(exported, program, heap, function, "caller_precondition", tag, try proof_view(&term), site.id);
+}
+
+fn proof_contract_record(exported: &mut ProofExport, program: &ProofProgram, heap: &HeapAllocator, function: ProofFunction, kind: Text, suffix: Text, term: Text, site: usize) -> Result<void, ProofError> {
+    var name = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move name);
+    try proof_symbol(&mut name, function, "");
+    try proof_write::<comptime 2>(&mut name, ["_", suffix]);
+    const id = try proof_view(&name);
+    const witness = core.bytes.ends_with(core.text.bytes(kind), b"_witness");
+    const goal = try proof_goal(heap, exported, ["contract-", id, ".lean"], ["ZeoProofs.contract_", id, ""], ["ZeoContracts.c_", id, ""], function.params, witness);
+    const pool = &(*exported).pool;
+    try proof_write::<comptime 5>(&mut (*exported).obligations, ["\ndef ", pool.get(goal.proposition), " : Prop :=\n  ", term, "\n"]);
+    const out = &mut (*exported).contracts;
+    if strings.len(&*out) != 0 { try proof_write::<comptime 1>(out, [","]); }
+    try proof_write::<comptime 1>(out, ["{"]);
+    if site != PROOF_NONE {
+        const node = try proof_node(program, site);
+        const callee = try proof_function(program, node.child(0));
+        try proof_write::<comptime 1>(out, ["\"callee\":"]);
+        try proof_selector(out, callee, callee.name);
+        try proof_write::<comptime 1>(out, [","]);
+    }
+    try proof_write::<comptime 5>(out, ["\"id\":\"", id, "\",\"kind\":\"", kind, "\",\"parameter_types\":"]);
+    try proof_params_json(out, program, function.params);
+    try proof_write::<comptime 5>(out, [",\"proof\":\"", pool.get(goal.file), "\",\"proposition\":\"", pool.get(goal.proposition), "\",\"selector\":"]);
+    try proof_selector(out, function, function.name);
+    if site != PROOF_NONE {
+        try proof_write::<comptime 1>(out, [",\"start\":"]);
+        const node = try proof_node(program, site);
+        try proof_nat(out, node.start);
+    }
+    return proof_write::<comptime 3>(out, [",\"theorem\":\"", pool.get(goal.theorem), "\"}"]);
+}

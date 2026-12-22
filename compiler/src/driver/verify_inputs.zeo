@@ -1,0 +1,269 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use resolver;
+use std.console;
+use std.file;
+
+const PROOF_TOOLCHAIN_PIN_LIMIT: usize = 1024;
+
+derive(Eq) enum ProofSemanticsMode { Export, Stage, Revalidate }
+
+fn proof_semantic_name(index: usize) -> Text<'static> {
+    return match index {
+        0 => "Zeo/Outcome.lean",
+        1 => "Zeo/ContractObservation.lean",
+        2 => "Zeo/Eval.lean",
+        3 => "Zeo/Integer.lean",
+        4 => "Zeo/Law.lean",
+        5 => "Zeo/Loop.lean",
+        6 => "Zeo/Recursion.lean",
+        7 => "Zeo/Sequence.lean",
+        8 => "Zeo/Memory.lean",
+        9 => "Zeo/LawInput.lean",
+        10 => "Zeo/CheckedIR.lean",
+        _ => "Zeo.lean",
+    };
+}
+
+fn verify_inputs(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, details: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    var inputs = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move inputs);
+    var semantics = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move semantics);
+    var base = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move base);
+    var law_data = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move law_data);
+    var checked = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move checked);
+    const mode = if opts.action == ProofAction.Export { ProofSemanticsMode.Export } else { ProofSemanticsMode.Stage };
+    try proof_semantics(heap, paths, &mut semantics, mode);
+    try proof_base_inputs(heap, pool, opts, paths, &mut inputs, &mut base);
+    if opts.laws.size != 0 {
+        try proof_read_file(heap, &mut law_data, pool.get(opts.laws), PROOF_LAW_MANIFEST_LIMIT);
+        if strings.len(&law_data) == 0 { return Result.Err(ProofError.BadLawManifest); }
+        const digest = resolver.native_text_digest(try proof_view(&law_data));
+        const loaded = try core.text.validate(core.mem.slice_from_array(&digest)).map_err(proof_utf8);
+        if !equals(loaded, proof_col(try proof_view(&base), 2)) { return Result.Err(ProofError.InputChanged); }
+    }
+    try verify_frontend(heap, pool, opts, paths, &mut checked, details);
+    const checked_text = try proof_view(&checked);
+    var program = try proof_program(heap, checked_text, paths.input, !equals(paths.paired, ""));
+    defer release_proof_program(move program);
+
+    return verify_checked(heap, pool, opts, paths, &program, try proof_view(&inputs), try proof_view(&base), try proof_view(&semantics), try proof_view(&law_data), details);
+}
+
+fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, inputs: Text, base: Text, semantics: Text, laws: Text, details: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    var sources = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move sources);
+    try proof_sources(heap, paths, program, &mut sources);
+    var model = try new_proof_model(heap);
+    defer release_proof_model(move model);
+    try proof_write::<comptime 1>(&mut model.definitions, ["import Zeo\nimport Zeo.ContractObservation\n\nset_option autoImplicit false\nopen Zeo\n"]);
+    var exported = try new_proof_export(heap);
+    defer release_proof_export(move exported);
+    try proof_build_goals(&mut exported, &mut model, program, heap, opts.contracts, opts.total, laws);
+    if vectors.len::<ProofGoal>(&exported.goals) == 0 { return Result.Err(ProofError.NoObligations); }
+    var artifacts = try new_proof_artifacts(heap);
+    defer release_proof_artifacts(move artifacts);
+    try proof_translation(&mut exported, &mut artifacts, &model, program, heap);
+    var manifest = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move manifest);
+    try proof_manifest(&mut manifest, pool, opts, program, &model, &exported, &artifacts, inputs, try proof_view(&sources), semantics);
+    const manifest_text = try proof_view(&manifest);
+    const hash = resolver.native_text_digest(manifest_text);
+    const snapshot = try core.text.validate(core.mem.slice_from_array(&hash)).map_err(proof_utf8);
+    var report = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move report);
+    const state = if opts.action == ProofAction.Export { "exported" } else if opts.action == ProofAction.Check { "verified" } else { "suggested" };
+    try proof_write::<comptime 5>(&mut report, ["{\"state\":\"", state, "\",\"manifest_sha256\":\"", snapshot, "\",\"zeo_executable_sha256\":\""]);
+    try proof_write::<comptime 2>(&mut report, [proof_col(base, 0), "\""]);
+    var stages = try new_proof_stages(heap);
+    defer release_proof_stages(move stages);
+    var run = try new_proof_run(heap);
+    defer release_proof_run(move run);
+    if opts.action == ProofAction.Export {
+        try proof_write::<comptime 1>(&mut report, [",\"used_axioms\":null,\"theorem_axioms\":{},\"translation_theorem_axioms\":{}"]);
+    } else {
+        try proof_with_lean(heap, pool, opts, paths, program, &model, &exported, &artifacts, snapshot, &mut stages, &mut run, &mut report, details);
+    }
+    try proof_write::<comptime 1>(&mut report, [",\"artifacts\":{"]);
+    try write_proof_artifact_hashes(&mut report, &model, &exported, &artifacts);
+    if opts.action == ProofAction.Check { try proof_stage_hashes(&mut report, &stages); }
+    try proof_write::<comptime 1>(&mut report, ["}"]);
+    if opts.action != ProofAction.Export { try proof_revalidate_tool(heap, pool, opts, &run.tool); }
+    try proof_revalidate(heap, pool, opts, paths, program, inputs, base, details);
+    if opts.action != ProofAction.Export {
+        try proof_stage_check(heap, paths.stage, &stages);
+        try proof_revalidate_terms(heap, pool, opts, paths, &run);
+    }
+    strings.clear(&mut sources);
+    const final_mode = if opts.action == ProofAction.Export { ProofSemanticsMode.Export } else { ProofSemanticsMode.Revalidate };
+    try proof_semantics(heap, paths, &mut sources, final_mode);
+    if !equals(try proof_view(&sources), semantics) { return Result.Err(ProofError.InputChanged); }
+    try publish_proof_artifacts(heap, paths.stage, paths.output, &model, &exported, &artifacts);
+    if opts.action != ProofAction.Export { try proof_publish_run(heap, opts, paths, &run, &stages); }
+    try proof_publish(heap, paths.stage, paths.output, "manifest.json", manifest_text);
+    try proof_write::<comptime 1>(&mut report, ["}\n"]);
+    try proof_publish(heap, paths.stage, paths.output, "report.json", try proof_view(&report));
+    _ = console.print(state);
+    _ = console.print(": ");
+    _ = console.print(paths.output);
+    _ = console.println("/manifest.json");
+    return Result.Ok();
+}
+
+fn proof_revalidate(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, inputs: Text, base: Text, details: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    var first = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move first);
+    var second = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move second);
+    try verify_frontend(heap, pool, opts, paths, &mut first, details);
+    if !equals(try proof_view(&first), (*program).data.get((*program).checked)) { return Result.Err(ProofError.InputChanged); }
+    strings.clear(&mut first);
+    try proof_base_inputs(heap, pool, opts, paths, &mut first, &mut second);
+    if !equals(try proof_view(&first), inputs) || !equals(try proof_view(&second), base) { return Result.Err(ProofError.InputChanged); }
+    if opts.laws.size == 0 && !opts.contracts && proof_has_suffix(paths.source, ".zeo") {
+        const pair = try proof_pair(heap, paths.source, &mut first);
+        if !equals(pair, paths.paired) { return Result.Err(ProofError.InputChanged); }
+    }
+    strings.clear(&mut first);
+    try proof_sources(heap, paths, program, &mut first);
+    return Result.Ok();
+}
+
+fn proof_semantics(heap: &HeapAllocator, paths: VerifyLocation, out: &mut strings.StringBuilder, mode: ProofSemanticsMode) -> Result<void, ProofError> {
+    var scratch = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move scratch);
+    var payload = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move payload);
+    if mode == ProofSemanticsMode.Stage {
+        try file.create_directory(try proof_path(&mut scratch, paths.stage, "Zeo")).map_err(proof_file_error);
+    }
+    const pin = try proof_path(&mut scratch, paths.semantics, "lean-toolchain");
+    try proof_read_file(heap, &mut payload, pin, PROOF_TOOLCHAIN_PIN_LIMIT);
+    if !equals(proof_trim(try proof_view(&payload)), "leanprover/lean4:v4.24.0") { return Result.Err(ProofError.LeanPin); }
+    try proof_named_hash(out, "lean_toolchain_sha256", try proof_view(&payload));
+    try proof_write::<comptime 1>(out, [",\"semantics\":{"]);
+    for index in 0..12 {
+        const name = proof_semantic_name(index);
+        const path = try proof_path(&mut scratch, paths.semantics, name);
+        strings.clear(&mut payload);
+        try proof_read_file(heap, &mut payload, path, PROOF_STREAM_LIMIT);
+        const data = try proof_view(&payload);
+        if index != 0 { try proof_write::<comptime 1>(out, [","]); }
+        try proof_named_hash(out, name, data);
+        if mode == ProofSemanticsMode.Stage { try proof_write_file(heap, try proof_path(&mut scratch, paths.stage, name), data); }
+        if mode == ProofSemanticsMode.Revalidate {
+            const staged = try proof_path(&mut scratch, paths.stage, name);
+            try proof_stage_file_check(heap, staged, data);
+        }
+    }
+    return proof_write::<comptime 1>(out, ["}"]);
+}
+
+fn proof_base_inputs(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, inputs: &mut strings.StringBuilder, hashes: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    var temp = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move temp);
+    var path = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move path);
+    try proof_file_hash(heap, paths.exe, false, hashes);
+    try proof_write::<comptime 1>(hashes, ["\t"]);
+    try proof_file_hash(heap, paths.source, false, hashes);
+    if !equals(paths.paired, "") {
+        try proof_write::<comptime 1>(hashes, ["\t"]);
+        try proof_file_hash(heap, paths.paired, false, hashes);
+    }
+    const package = equals(native_basename(paths.input), "package.toml");
+    try proof_write::<comptime 1>(inputs, ["{\"manifest\":"]);
+    if package {
+        try proof_file_hash(heap, paths.input, false, &mut temp);
+        try proof_escape(inputs, try proof_view(&temp), false);
+    } else { try proof_write::<comptime 1>(inputs, ["null"]); }
+    try proof_write::<comptime 1>(inputs, [",\"laws\":"]);
+    if opts.laws.size != 0 {
+        strings.clear(&mut temp);
+        try proof_file_hash(heap, pool.get(opts.laws), false, &mut temp);
+        const digest = try proof_view(&temp);
+        try proof_escape(inputs, digest, false);
+        try proof_write::<comptime 2>(hashes, ["\t", digest]);
+    } else { try proof_write::<comptime 1>(inputs, ["null"]); }
+    try proof_write::<comptime 1>(inputs, [",\"package_lock\":"]);
+    if package {
+        const lock = try proof_name::<comptime 2>(&mut path, [proof_parent(paths.input), "package.lock"]);
+        strings.clear(&mut temp);
+        try proof_file_hash(heap, lock, true, &mut temp);
+        const hash = try proof_view(&temp);
+        if equals(hash, "null") { try proof_write::<comptime 1>(inputs, ["null"]); }
+        else { try proof_escape(inputs, hash, false); }
+    } else { try proof_write::<comptime 1>(inputs, ["null"]); }
+    return proof_write::<comptime 1>(inputs, ["}"]);
+}
+
+fn proof_sources(heap: &HeapAllocator, paths: VerifyLocation, program: &ProofProgram, out: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    var scratch = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move scratch);
+    var order = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<usize>(move order);
+    const count = vectors.len::<ProofText>(&(*program).inputs);
+    for index in 0..count {
+        const entry = try proof_input(program, index);
+        try proof_push::<usize>(&mut order, index);
+        var at = index;
+        while at != 0 {
+            const before = *vectors.get::<usize>(&order, at - 1);
+            const prior = try proof_input(program, before);
+            if core.text.compare(proof_source_name(program, prior), proof_source_name(program, entry)) <= 0 { break; }
+            *vectors.get_mut::<usize>(&mut order, at) = before;
+            *vectors.get_mut::<usize>(&mut order, at - 1) = index;
+            at -= 1;
+        }
+    }
+    try proof_write::<comptime 1>(out, ["["]);
+    for index in 0..count {
+        const entry = try proof_input(program, *vectors.get::<usize>(&order, index));
+        const name = proof_source_name(program, entry);
+        const disk = if equals(entry.path, "") || (!equals(paths.paired, "") && equals(name, native_basename(paths.source))) { paths.source }
+            else if !equals(paths.paired, "") { paths.paired } else { entry.path };
+        strings.clear(&mut scratch);
+        try proof_file_hash(heap, disk, false, &mut scratch);
+        if !equals(try proof_view(&scratch), entry.digest) { return Result.Err(ProofError.InputChanged); }
+        if index != 0 { try proof_write::<comptime 1>(out, [","]); }
+        try proof_write::<comptime 3>(out, ["{\"sha256\":\"", entry.digest, "\",\"source\":"]);
+        try proof_escape(out, name, false);
+        try proof_write::<comptime 1>(out, ["}"]);
+    }
+    return proof_write::<comptime 1>(out, ["]"]);
+}
+
+fn proof_source_name<'a>(program: &'a ProofProgram, entry: ProofInput<'a>) -> Text<'a> {
+    if equals(entry.path, "") { return native_basename((*program).data.get((*program).input)); }
+    return if (*program).paired { native_basename(entry.path) } else { entry.logical };
+}
+
+fn proof_manifest(out: &mut strings.StringBuilder, pool: &ProofPool, opts: VerifyOptions, program: &ProofProgram, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts, inputs: Text, sources: Text, semantics: Text) -> Result<void, ProofError> {
+    try proof_write::<comptime 5>(out, ["{\"schema\":1,\"frontend\":\"zeo-dev checked-proof\",\"laws\":[", try proof_view(&(*exported).laws), "],\"contracts\":[", try proof_view(&(*exported).contracts), "],\"contract_mode\":"]);
+    if opts.contracts { try proof_escape(out, if opts.total { "total" } else { "conditional" }, false); }
+    else { try proof_write::<comptime 1>(out, ["null"]); }
+    try proof_write::<comptime 1>(out, [",\"functions\":["]);
+    var nonempty = false;
+    for index in 0..vectors.len::<ProofBody>(&(*model).bodies) {
+        const body = *vectors.get::<ProofBody>(&(*model).bodies, index);
+        const function = try proof_function_row(program, body.function);
+        if equals(function.kind, "law") { continue; }
+        if nonempty { try proof_write::<comptime 1>(out, [","]); }
+        try proof_selector(out, function, function.name);
+        nonempty = true;
+    }
+    try proof_write::<comptime 3>(out, ["],\"sources\":", sources, ",\"configuration\":{\"runtime_checks\":true,\"pointer_bits\":"]);
+    try proof_nat(out, (*program).bits);
+    try proof_write::<comptime 1>(out, [",\"target\":"]);
+    if opts.target.size == 0 { try proof_write::<comptime 1>(out, ["null"]); }
+    else { try proof_escape(out, pool.get(opts.target), false); }
+    try proof_write::<comptime 7>(out, [",\"locked\":", if opts.locked { "true" } else { "false" }, "},", semantics, ",\"inputs\":", inputs, ",\"artifacts\":{"]);
+    try write_proof_artifact_hashes(out, model, exported, artifacts);
+    return proof_write::<comptime 3>(out, ["},\"translation_validation\":", try proof_view(&(*artifacts).coverage),
+        ",\"c_translation_validation\":{\"covered\":[],\"state\":\"not_requested\"},\"backend_preservation\":{\"covered\":[],\"state\":\"not_requested\"}}\n"]);
+}

@@ -1,0 +1,362 @@
+use core;
+use core.json;
+use core.json_writer as diagnostic_json;
+use core.string_builder as strings;
+use core.vector as vectors;
+use diagnostic;
+use resolver;
+use std.console;
+use std.file;
+use std.process;
+
+derive(Eq) enum ProofAction { Export, Check, Suggest }
+
+struct VerifyOptions {
+    action: ProofAction,
+    json_diagnostics: bool,
+    input: ProofText,
+    output: ProofText,
+    laws: ProofText,
+    proofs: ProofText,
+    target: ProofText,
+    packages: ProofText,
+    lean: ProofText,
+    contracts: bool,
+    total: bool,
+    locked: bool,
+}
+
+struct VerifyLocation<'a> {
+    stage: Text<'a>,
+    output: Text<'a>,
+    exe: Text<'a>,
+    source: Text<'a>,
+    input: Text<'a>,
+    paired: Text<'a>,
+    semantics: Text<'a>,
+}
+
+fn verify_command(heap: &HeapAllocator, args: Arguments, format: diagnostic.Format) -> Exit {
+    return match verify_options(heap, args) {
+        Result.Ok => Exit.Success,
+        Result.Err(problem) if problem == ProofError.Reported => Exit.Failure,
+        Result.Err(problem) => error(heap, problem.message(), format),
+    };
+}
+
+fn proof_json_diagnostics(format: diagnostic.Format) -> bool {
+    return match format { diagnostic.Format.Json => true, _ => false };
+}
+
+fn proof_argument(_: ArgumentError) -> ProofError { return ProofError.VerifyUsage; }
+
+fn verify_options(heap: &HeapAllocator, args: Arguments) -> Result<void, ProofError> {
+    if args.count == 3 {
+        var help = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+        defer core.mem.release(move help);
+        if equals(try args.read(2, &mut help).map_err(proof_argument), "--help") {
+            _ = console.println("zeo verify export|check|suggest INPUT -o OUT\n  --laws FILE | --contracts [--total]\n  --proofs DIR (check only) --lean FILE (check or suggest)\n  --target NAME --locked --package-cache DIR --runtime-checks on");
+            return Result.Ok();
+        }
+    }
+    if args.count < 6 { return Result.Err(ProofError.VerifyUsage); }
+    var pool = try ProofPool.new(heap);
+    defer ProofPool.close(move pool);
+    const options = try parse_verify_options(heap, args, &mut pool);
+    return verify_paths(heap, &pool, options);
+}
+
+fn parse_verify_options(heap: &HeapAllocator, args: Arguments, pool: &mut ProofPool) -> Result<VerifyOptions, ProofError> {
+    var text = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move text);
+    var value = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move value);
+    const mode = try args.read(2, &mut text).map_err(proof_argument);
+    const action = if equals(mode, "export") { ProofAction.Export } else if equals(mode, "check") { ProofAction.Check }
+        else if equals(mode, "suggest") { ProofAction.Suggest } else { return Result.Err(ProofError.VerifyUsage); };
+    const empty = empty_proof_text();
+    const input = try pool.put(try args.read(3, &mut value).map_err(proof_argument));
+    var options = VerifyOptions {
+        action, json_diagnostics: proof_json_diagnostics(args.format), input, output: empty, laws: empty, proofs: empty, target: empty, packages: empty,
+        lean: empty, contracts: false, total: false, locked: false,
+    };
+    var index: usize = 4;
+    while index < args.count {
+        const flag = try args.read(index, &mut text).map_err(proof_argument);
+        index += 1;
+        if equals(flag, "--contracts") { options.contracts = true; continue; }
+        if equals(flag, "--total") { options.total = true; continue; }
+        if equals(flag, "--locked") { options.locked = true; continue; }
+        if index == args.count { return Result.Err(ProofError.VerifyUsage); }
+        const raw = try args.read(index, &mut value).map_err(proof_argument);
+        if equals(raw, "") || core.bytes.starts_with(core.text.bytes(raw), b"--") { return Result.Err(ProofError.VerifyUsage); }
+        index += 1;
+        if equals(flag, "--runtime-checks") {
+            if !equals(raw, "on") { return Result.Err(ProofError.VerifyChecks); }
+            continue;
+        }
+        const stored = try pool.put(raw);
+        if equals(flag, "-o") || equals(flag, "--output") { options.output = stored; }
+        else if equals(flag, "--laws") { options.laws = stored; }
+        else if equals(flag, "--proofs") { options.proofs = stored; }
+        else if equals(flag, "--target") { options.target = stored; }
+        else if equals(flag, "--package-cache") { options.packages = stored; }
+        else if equals(flag, "--lean") { options.lean = stored; }
+        else { return Result.Err(ProofError.VerifyUsage); }
+    }
+    if options.output.size == 0 || (action == ProofAction.Check && options.proofs.size == 0) ||
+        (action != ProofAction.Check && options.proofs.size != 0) ||
+        (options.total && !options.contracts) || (options.contracts && options.laws.size != 0) ||
+        (action == ProofAction.Export && options.lean.size != 0) {
+        return Result.Err(ProofError.VerifyUsage);
+    }
+    return Result.Ok(options);
+}
+
+fn verify_paths(heap: &HeapAllocator, options_pool: &ProofPool, options: VerifyOptions) -> Result<void, ProofError> {
+    const requested = options_pool.get(options.output);
+    try file.create_directory_all(requested).map_err(proof_file_error);
+    var storage = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move storage);
+    const output = try proof_real(requested, &mut storage);
+    var path = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move path);
+    const lock = try proof_lock(try proof_path(&mut path, output, ".zeo-proof.lock"));
+    defer proof_unlock(move lock);
+    var private_path = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move private_path);
+    const stage = try native_stage(&mut private_path, try proof_name::<comptime 2>(&mut path, [output, "/"]), heap).map_err(proof_native_error);
+    defer ignore_proof_cleanup(heap, stage);
+    if options.action == ProofAction.Suggest { _ = proof_legacy_candidates(heap, output, stage); }
+    try proof_publish(heap, stage, output, "report.json", "{\"state\":\"in_progress\",\"used_axioms\":null}\n");
+    var details = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move details);
+    match verify_attempt(heap, options_pool, options, stage, output, &mut details) {
+        Result.Ok => { return Result.Ok(); },
+        Result.Err(problem) => {
+            const message = try proof_view(&details);
+            var failure = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move failure);
+            try proof_write::<comptime 1>(&mut failure, ["{\"state\":\"failed\",\"used_axioms\":null,\"failure\":{\"message\":"]);
+            try proof_escape(&mut failure, if equals(message, "") { problem.message() } else { message }, false);
+            try proof_write::<comptime 1>(&mut failure, ["}}\n"]);
+            try proof_publish(heap, stage, output, "report.json", try proof_view(&failure));
+            if options.json_diagnostics && problem == ProofError.Frontend && proof_forward_diagnostic(heap, message) {
+                return Result.Err(ProofError.Reported);
+            }
+            if !equals(message, "") && !options.json_diagnostics { _ = console.eprintln(message); }
+            return Result.Err(problem);
+        },
+    }
+}
+
+fn proof_restore_diagnostic_path(heap: &HeapAllocator, details: &mut strings.StringBuilder, stage: Text, original: Text) -> Result<void, ProofError> {
+    var path = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move path);
+    var key = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move key);
+    var restored = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move restored);
+    const copied = try proof_name::<comptime 3>(&mut path, [stage, "/src/proof/", native_basename(original)]);
+    // Match the spelling that the diagnostic writer uses for escaped paths.
+    var scratch = try core.mem.allocate_heap(heap, 2 + 6 * proof_len(copied), 0).map_err(proof_alloc);
+    defer core.mem.release(move scratch);
+    var writer = diagnostic_json.buffer(core.mem.slice_mut(&mut scratch));
+    try writer.write_string(copied).map_err(proof_diagnostic_encoding);
+    try proof_write::<comptime 2>(&mut key, ["\"path\":", try writer.finish().map_err(proof_diagnostic_encoding)]);
+    const needle = core.text.bytes(try proof_view(&key));
+    const width = core.mem.len(needle);
+    {
+        const message = try proof_view(&*details);
+        const bytes = core.text.bytes(message);
+        const size = core.mem.len(bytes);
+        var start: usize = 0;
+        var index: usize = 0;
+        while index + width <= size {
+            if bytes[index] == b'"' && core.bytes.starts_with(core.mem.subslice(bytes, index, size - index), needle) {
+                try proof_write::<comptime 2>(&mut restored, [proof_part(message, start, index), "\"path\":"]);
+                try proof_escape(&mut restored, original, false);
+                index += width;
+                start = index;
+            } else { index += 1; }
+        }
+        if start == 0 { return Result.Ok(); }
+        try proof_write::<comptime 1>(&mut restored, [proof_part(message, start, size)]);
+    }
+    strings.clear(&mut *details);
+    return proof_write::<comptime 1>(details, [try proof_view(&restored)]);
+}
+
+fn proof_diagnostic_encoding(_: diagnostic_json.Error) -> ProofError { return ProofError.VerificationStorageLimitExceeded; }
+
+fn proof_forward_diagnostic(heap: &HeapAllocator, message: Text) -> bool {
+    match proof_json(heap, message) {
+        Result.Ok(value) => {
+            json.release(move value);
+            _ = console.eprintln(proof_trim(message));
+            return true;
+        },
+        Result.Err(_) => { return false; },
+    }
+}
+
+fn ignore_proof_cleanup(heap: &HeapAllocator, stage: Text) -> void { _ = proof_cleanup(heap, stage); }
+
+fn proof_lower(byte: u8) -> u8 {
+    return if byte >= b'A' && byte <= b'Z' { byte + 32 } else { byte };
+}
+
+fn proof_equal_case(left: Text, right: Text) -> bool {
+    const a = core.text.bytes(left);
+    const b = core.text.bytes(right);
+    if core.mem.len(a) != core.mem.len(b) { return false; }
+    for index in 0..core.mem.len(a) {
+        if proof_lower(a[index]) != proof_lower(b[index]) { return false; }
+    }
+    return true;
+}
+
+fn proof_has_suffix(path: Text, suffix: Text) -> bool {
+    const size = proof_len(path);
+    const tail = proof_len(suffix);
+    return size >= tail && proof_equal_case(proof_part(path, size - tail, size), suffix);
+}
+
+fn proof_pair<'a>(heap: &HeapAllocator, input: Text, out: &'a mut strings.StringBuilder) -> Result<Text<'a>, ProofError> {
+    const basename = native_basename(input);
+    if proof_has_suffix(basename, "_law.zeo") { return Result.Err(ProofError.PairInput); }
+    var expected = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move expected);
+    try proof_write::<comptime 2>(&mut expected, [proof_part(basename, 0, proof_len(basename) - 4), "_law.zeo"]);
+    const name = try proof_view(&expected);
+    const parent = proof_parent(input);
+    var listing = try file.open_directory(parent).map_err(proof_file_error);
+    defer file.close_directory(move listing);
+    var next = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move next);
+    var found = false;
+    while true {
+        match try file.next_entry(&mut listing, &mut next).map_err(proof_file_error) {
+            Option.None => { break; },
+            Option.Some(entry) => {
+                if proof_equal_case(entry, name) {
+                    if !equals(entry, name) { return Result.Err(ProofError.PairCase); }
+                    found = true;
+                }
+            },
+        }
+    }
+    strings.clear(&mut *out);
+    if found {
+        try proof_write::<comptime 2>(&mut *out, [parent, name]);
+        const pair = try proof_view(&*out);
+        const identity = try resolver.source_identity(input).map_err(proof_resolver_error);
+        if identity == try resolver.source_identity(pair).map_err(proof_resolver_error) { return Result.Err(ProofError.PairAlias); }
+    }
+    return proof_view(&*out);
+}
+
+fn proof_paired_manifest<'a>(heap: &HeapAllocator, stage: Text, implementation: Text, pair: Text, out: &'a mut strings.StringBuilder) -> Result<Text<'a>, ProofError> {
+    var scratch = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move scratch);
+    var source_data = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move source_data);
+    const directory = try proof_path(&mut *out, stage, "src/proof");
+    try file.create_directory_all(directory).map_err(proof_file_error);
+    for index in 0..2 {
+        const source = if index == 0 { implementation } else { pair };
+        strings.clear(&mut source_data);
+        try proof_read_file(heap, &mut source_data, source, PROOF_SOURCE_LIMIT);
+        const target = try proof_path(&mut scratch, directory, native_basename(source));
+        try proof_write_file(heap, target, try proof_view(&source_data));
+    }
+    const manifest = try proof_path(out, stage, "package.toml");
+    try proof_write_file(heap, manifest, "manifest-version = 1\n[package]\nname = \"proof\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n[targets.proof]\nkind = \"static-library\"\nroot-module = \"proof\"\n");
+    return Result.Ok(manifest);
+}
+
+fn proof_semantics_root<'a>(heap: &HeapAllocator, exe: Text, out: &'a mut strings.StringBuilder) -> Result<Text<'a>, ProofError> {
+    var storage = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move storage);
+    match try process.environment("ZEO_VERIFY_SEMANTICS", &mut storage).map_err(proof_process_error) {
+        Option.Some(path) => { return proof_name::<comptime 1>(out, [path]); },
+        Option.None => { return proof_name::<comptime 2>(out, [proof_parent(exe), "../share/zeo/source/verification/lean"]); },
+    }
+}
+
+fn verify_attempt(heap: &HeapAllocator, pool: &ProofPool, options: VerifyOptions, stage: Text, output: Text, details: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    var source_path = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move source_path);
+    var image = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move image);
+    var pair_path = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move pair_path);
+    var input_path = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move input_path);
+    var semantics_path = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move semantics_path);
+    const requested = pool.get(options.input);
+    const source = try proof_real(requested, &mut source_path);
+    const manifest = equals(native_basename(source), "package.toml");
+    const loose = proof_has_suffix(source, ".zeo");
+    if !manifest && !loose { return Result.Err(ProofError.VerifyUsage); }
+    if !manifest && (options.locked || options.target.size != 0 || options.packages.size != 0) { return Result.Err(ProofError.VerifyUsage); }
+    const inline = loose && !options.contracts && options.laws.size == 0;
+    if inline && !equals(native_basename(requested), native_basename(source)) { return Result.Err(ProofError.PairCase); }
+    const pair = if inline { try proof_pair(heap, source, &mut pair_path) } else { "" };
+    const input = if equals(pair, "") { source } else { try proof_paired_manifest(heap, stage, source, pair, &mut input_path) };
+    const exe = try process.current_exe(&mut image).map_err(proof_process_error);
+    const semantics = try proof_semantics_root(heap, exe, &mut semantics_path);
+    const paths = VerifyLocation { source, input, stage, output, exe, paired: pair, semantics };
+    return verify_inputs(heap, pool, options, paths, details);
+}
+
+fn verify_frontend(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, output: &mut strings.StringBuilder, details: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    var out_path = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move out_path);
+    var err_path = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move err_path);
+    var command = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move command);
+    const stdout_path = try proof_path(&mut out_path, paths.stage, ".stdout");
+    const stderr_path = try proof_path(&mut err_path, paths.stage, ".stderr");
+    const dir = proof_parent(paths.input);
+    try proof_write::<comptime 12>(&mut command, [paths.exe, "\0", dir, "\0", stdout_path, "\0", stderr_path, "\0", "checked-proof", "\0", paths.input, "\0"]);
+    if opts.json_diagnostics {
+        try proof_write::<comptime 1>(&mut command, ["--diagnostic-format=json\0"]);
+    }
+    const isolate = opts.contracts || opts.laws.size != 0;
+    if equals(native_basename(paths.input), "package.toml") {
+        try proof_write::<comptime 2>(&mut command, ["--mode\0", if isolate { "build\0" } else { "law\0" }]);
+        if opts.locked { try proof_write::<comptime 1>(&mut command, ["--locked\0"]); }
+        if opts.target.size != 0 { try proof_write::<comptime 3>(&mut command, ["--target\0", pool.get(opts.target), "\0"]); }
+        if opts.packages.size != 0 {
+            var storage = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+            defer core.mem.release(move storage);
+            const requested = pool.get(opts.packages);
+            comptime if core.comptime.is_windows() {
+                const cache = try formatter_disk_path(requested, &mut storage).map_err(proof_format_error);
+                try proof_write::<comptime 3>(&mut command, ["--package-cache\0", cache, "\0"]);
+            } else {
+                const cwd = try process.current_directory(&mut storage).map_err(proof_process_error);
+                try proof_write::<comptime 1>(&mut command, ["--package-cache\0"]);
+                if !core.bytes.starts_with(core.text.bytes(requested), b"/") {
+                    try proof_write::<comptime 2>(&mut command, [cwd, "/"]);
+                }
+                try proof_write::<comptime 2>(&mut command, [requested, "\0"]);
+            }
+        }
+    } else if isolate {
+        try proof_write::<comptime 1>(&mut command, ["--without-laws\0"]);
+    }
+    const code = try proof_process_run(heap, try proof_view(&command), stdout_path, stderr_path, PROOF_TOOL_TIMEOUT_MS, false, output, details);
+    if code != 0 {
+        if opts.json_diagnostics && !equals(paths.paired, "") {
+            try proof_restore_diagnostic_path(heap, details, paths.stage, paths.source);
+            try proof_restore_diagnostic_path(heap, details, paths.stage, paths.paired);
+        }
+        return Result.Err(ProofError.Frontend);
+    }
+    strings.clear(details);
+    return Result.Ok();
+}

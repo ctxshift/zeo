@@ -1,0 +1,150 @@
+use core;
+use core.json;
+use core.string_builder as strings;
+use core.vector as vectors;
+
+derive(Eq) enum ProofModuleMode { Obligations, Translation }
+derive(Eq) enum ProofAuditMode { Check, Suggest, Translation }
+
+const AUDIT_MARKER: Text = "ZEO_VERIFY_AUDIT ";
+const AUDIT_CHECK: Text = "  let mut audit : Array (String × Array String) := #[]\n  for (name, prop) in expected do\n    let some (.thmInfo info) := env.checked.get.find? name | throwError \"expected theorem {name}\"\n    unless info.type == mkConst prop && env.getModuleIdxFor? name == some proofs\n        && env.getModuleIdxFor? prop == some obligations do\n      throwError \"unexpected type or origin for {name}\"\n    let axioms ← collectAxioms name\n    audit := audit.push (name.toString, axioms.map Name.toString)\n  for modIdx in [proofs, obligations] do\n    for info in env.header.moduleData[modIdx.toNat]!.constants do\n      if let .axiomInfo assumption := info then\n        throwError \"forbidden axiom {assumption.name}\"\n  IO.println (\"ZEO_VERIFY_AUDIT \" ++ (toJson audit).compress)\n";
+
+fn proof_json_error(_: json.ParseError) -> ProofError { return ProofError.LeanAudit; }
+
+fn proof_json<'a>(heap: &'a HeapAllocator, text: Text) -> Result<json.Value<'a>, ProofError> {
+    return proof_json_limited(heap, text, PROOF_STREAM_LIMIT);
+}
+
+fn proof_json_limited<'a>(heap: &'a HeapAllocator, text: Text, limit: usize) -> Result<json.Value<'a>, ProofError> {
+    const storage = try json.heap(heap, 0, 0).map_err(proof_alloc);
+    return json.parse(text, move storage, json.Limits { max_input_bytes: limit, max_depth: 16,
+        max_nodes: 32768, max_text_bytes: limit }).map_err(proof_json_error);
+}
+
+fn proof_json_index(value: Option<usize>) -> usize {
+    return match value { Option.Some(index) => index, Option.None => PROOF_NONE };
+}
+
+fn proof_json_text<'a>(value: &'a json.Value, index: usize, key: bool) -> Result<Text<'a>, ProofError> {
+    const text = if key { try json.key(value, index).map_err(proof_utf8) } else { try json.spelling(value, index).map_err(proof_utf8) };
+    return match text { Option.Some(part) => Result.Ok(part), Option.None => Result.Err(ProofError.LeanAudit) };
+}
+
+fn proof_audit_source(out: &mut strings.StringBuilder, pool: &ProofPool, goals: &vectors.Vec<ProofGoal>, first: usize, end: usize, mode: ProofModuleMode) -> Result<void, ProofError> {
+    const proof = if mode == ProofModuleMode.Translation { "EquivalenceProofs" } else { "Proofs" };
+    const obligations = if mode == ProofModuleMode.Translation { "Equivalence" } else { "Obligations" };
+    try proof_write::<comptime 3>(out, ["import ", proof, "\n\nopen Lean in\nrun_elab\n  let expected : List (Name × Name) := [\n    "]);
+    for index in first..end {
+        const entry = *vectors.get::<ProofGoal>(goals, index);
+        if index != first { try proof_write::<comptime 1>(out, [",\n    "]); }
+        try proof_write::<comptime 5>(out, ["(`", pool.get(entry.theorem), ", `", pool.get(entry.proposition), ")"]);
+    }
+    return proof_write::<comptime 6>(out, ["\n  ]\n  let env ← getEnv\n  let some proofs := env.getModuleIdx? `", proof,
+        " | throwError \"missing proof module\"\n  let some obligations := env.getModuleIdx? `", obligations,
+        " | throwError \"missing obligation module\"\n", AUDIT_CHECK]);
+}
+
+fn proof_theorem_header(out: &mut strings.StringBuilder, mode: ProofModuleMode) -> Result<void, ProofError> {
+    const header = if mode == ProofModuleMode.Translation {
+        "import Equivalence\n\nset_option autoImplicit false\nset_option maxHeartbeats 2000000\n\n"
+    } else { "import Obligations\n\nset_option autoImplicit false\nopen Zeo\n\n" };
+    return proof_write::<comptime 1>(out, [header]);
+}
+
+fn proof_theorem(out: &mut strings.StringBuilder, pool: &ProofPool, goal: ProofGoal, term: Text, mode: ProofModuleMode) -> Result<void, ProofError> {
+    const proposition = pool.get(goal.proposition);
+    try proof_write::<comptime 5>(out, ["theorem ", pool.get(goal.theorem), " : _root_.", proposition, " :=\n  "]);
+    if mode == ProofModuleMode.Translation {
+        try proof_write::<comptime 3>(out, ["by unfold ", proposition, "; decide +kernel"]);
+    } else {
+        try proof_isolated(out, pool.get(goal.file), term);
+    }
+    return proof_write::<comptime 1>(out, ["\n\n"]);
+}
+
+fn proof_audit_run(heap: &HeapAllocator, tool: &LeanTool, paths: VerifyLocation, pool: &ProofPool, goals: &vectors.Vec<ProofGoal>, first: usize, end: usize, audit_mode: ProofAuditMode, source: Text, stages: &mut ProofStages, rows: &mut strings.StringBuilder, used: &mut u8, detail: &mut strings.StringBuilder) -> Result<bool, ProofError> {
+    var output = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move output);
+    var audit = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move audit);
+    const mode = if audit_mode == ProofAuditMode.Translation { ProofModuleMode.Translation } else { ProofModuleMode.Obligations };
+    const role = if audit_mode == ProofAuditMode.Suggest { ProofStageKind.Input } else { ProofStageKind.Module };
+    const module = if mode == ProofModuleMode.Translation { "EquivalenceProofs" } else { "Proofs" };
+    match lean_compile(heap, tool, paths.stage, module, source, stages, role, &mut output, detail) {
+        Result.Ok => {},
+        Result.Err(problem) if audit_mode == ProofAuditMode.Suggest && problem == ProofError.LeanFailure => { strings.clear(detail); return Result.Ok(false); },
+        Result.Err(problem) => { return Result.Err(problem); },
+    }
+    try proof_audit_source(&mut audit, pool, goals, first, end, mode);
+    const audit_name = if mode == ProofModuleMode.Translation { "EquivalenceAudit" } else { "Audit" };
+    try lean_compile(heap, tool, paths.stage, audit_name, try proof_view(&audit), stages, role, &mut output, detail);
+    const payload = try proof_audit_marker(try proof_view(&output));
+    const parsed = try proof_json(heap, payload);
+    defer json.release(move parsed);
+    try proof_audit_rows(&parsed, pool, goals, first, end, rows, used);
+    return Result.Ok(true);
+}
+
+fn proof_audit_marker<'a>(output: Text<'a>) -> Result<Text<'a>, ProofError> {
+    var found = "";
+    var start: usize = 0;
+    while start < proof_len(output) {
+        const end = proof_find(output, b'\n', start);
+        const row = proof_part(output, start, end);
+        if core.bytes.starts_with(core.text.bytes(row), core.text.bytes(AUDIT_MARKER)) {
+            if !equals(found, "") { return Result.Err(ProofError.LeanAudit); }
+            found = proof_trim(proof_part(row, proof_len(AUDIT_MARKER), proof_len(row)));
+        }
+        start = end + 1;
+    }
+    if equals(found, "") { return Result.Err(ProofError.LeanAudit); }
+    return Result.Ok(found);
+}
+
+fn proof_audit_rows(data: &json.Value, pool: &ProofPool, goals: &vectors.Vec<ProofGoal>, first: usize, end: usize, out: &mut strings.StringBuilder, used: &mut u8) -> Result<void, ProofError> {
+    const root = proof_json_index(json.root(data));
+    if root == PROOF_NONE { return Result.Err(ProofError.LeanAudit); }
+    match json.kind(data, root) { json.Kind.Array => {}, _ => { return Result.Err(ProofError.LeanAudit); } }
+    var current = proof_json_index(json.first(data, root));
+    for index in first..end {
+        if current == PROOF_NONE { return Result.Err(ProofError.LeanAudit); }
+        match json.kind(data, current) { json.Kind.Array => {}, _ => { return Result.Err(ProofError.LeanAudit); } }
+        const name = proof_json_index(json.first(data, current));
+        if name == PROOF_NONE { return Result.Err(ProofError.LeanAudit); }
+        const expected = pool.get((*vectors.get::<ProofGoal>(goals, index)).theorem);
+        if !equals(try proof_json_text(data, name, false), expected) { return Result.Err(ProofError.LeanAudit); }
+        const axioms = proof_json_index(json.next(data, name));
+        if axioms == PROOF_NONE || proof_json_index(json.next(data, axioms)) != PROOF_NONE { return Result.Err(ProofError.LeanAudit); }
+        match json.kind(data, axioms) { json.Kind.Array => {}, _ => { return Result.Err(ProofError.LeanAudit); } }
+        var axiom = proof_json_index(json.first(data, axioms));
+        var bits: u8 = 0;
+        while axiom != PROOF_NONE {
+            const name = try proof_json_text(data, axiom, false);
+            const bit: u8 = if equals(name, "Classical.choice") { 1 } else if equals(name, "Quot.sound") { 2 }
+                else if equals(name, "propext") { 4 } else { return Result.Err(ProofError.LeanAudit); };
+            bits |= bit;
+            axiom = proof_json_index(json.next(data, axiom));
+        }
+        *used |= bits;
+        if strings.len(&*out) != 0 { try proof_write::<comptime 1>(out, [","]); }
+        try proof_escape(out, expected, false);
+        try proof_write::<comptime 1>(out, [":"]);
+        try proof_ax_list(out, bits);
+        current = proof_json_index(json.next(data, current));
+    }
+    if current != PROOF_NONE { return Result.Err(ProofError.LeanAudit); }
+    return Result.Ok();
+}
+
+fn proof_ax_list(out: &mut strings.StringBuilder, bits: u8) -> Result<void, ProofError> {
+    const names: [Text; 3] = ["Classical.choice", "Quot.sound", "propext"];
+    try proof_write::<comptime 1>(out, ["["]);
+    var any = false;
+    for index in 0..3 {
+        if bits & (1 << index) == 0 { continue; }
+        if any { try proof_write::<comptime 1>(out, [","]); }
+        try proof_escape(out, names[index], false);
+        any = true;
+    }
+    return proof_write::<comptime 1>(out, ["]"]);
+}

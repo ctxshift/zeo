@@ -1,0 +1,315 @@
+use core;
+use core.buffer as buffers;
+use core.decimal;
+use core.string_builder as strings;
+use core.vector as vectors;
+use resolver;
+
+const PROOF_NONE: usize = 0xffff_ffff;
+const PROOF_HEX: Text = "0123456789abcdef";
+
+struct ProofText { offset: usize, size: usize }
+fn empty_proof_text() -> ProofText { return ProofText { offset: 0, size: 0 }; }
+
+resource struct ProofPool {
+    data: buffers.ByteBuffer,
+}
+
+impl ProofPool {
+    fn new(heap: &HeapAllocator) -> Result<Self, ProofError> {
+        const data = try buffers.heap(heap, 0).map_err(proof_alloc);
+        return Result.Ok(ProofPool { data: move data });
+    }
+
+    fn close(pool: Self) -> void {
+        buffers.release(move pool.data);
+    }
+
+    fn put(self: &mut Self, value: Text) -> Result<ProofText, ProofError> {
+        const offset = buffers.len(&(*self).data);
+        try buffers.append(&mut (*self).data, core.text.bytes(value)).map_err(proof_alloc);
+        return Result.Ok(ProofText { offset, size: proof_len(value) });
+    }
+
+    fn get<'a>(self: &'a Self, id: ProofText) -> Text<'a> {
+        const all = buffers.view(&(*self).data);
+        return match core.text.validate(core.mem.subslice(all, id.offset, id.size)) {
+            Result.Ok(value) => value,
+            Result.Err(_) => "",
+        };
+    }
+}
+
+fn proof_alloc(_: AllocError) -> ProofError { return ProofError.VerificationStorageLimitExceeded; }
+fn proof_utf8(_: TextError) -> ProofError { return ProofError.InvalidUtf8VerificationInput; }
+fn proof_number_error(_: core.fmt.FormatError) -> ProofError { return ProofError.CouldNotRenderVerificationNumber; }
+
+fn proof_len(value: Text) -> usize { return core.mem.len(core.text.bytes(value)); }
+
+fn proof_part<'a>(value: Text<'a>, start: usize, end: usize) -> Text<'a> {
+    return match core.text.validate(core.mem.subslice(core.text.bytes(value), start, end - start)) {
+        Result.Ok(part) => part,
+        Result.Err(_) => "",
+    };
+}
+
+fn proof_find(value: Text, byte: u8, start: usize) -> usize {
+    const data = core.text.bytes(value);
+    for index in start..core.mem.len(data) {
+        if data[index] == byte { return index; }
+    }
+    return core.mem.len(data);
+}
+
+fn proof_col<'a>(row: Text<'a>, column: usize) -> Text<'a> {
+    var start: usize = 0;
+    const size = proof_len(row);
+    for index in 0..column {
+        const stop = proof_find(row, b'\t', start);
+        if stop == size { return ""; }
+        start = stop + 1;
+    }
+    return proof_part(row, start, proof_find(row, b'\t', start));
+}
+
+fn proof_id(value: Text) -> usize {
+    return match decimal.parse_usize(value) {
+        Result.Ok(index) => index,
+        Result.Err(_) => PROOF_NONE,
+    };
+}
+
+fn proof_write<comptime N: usize>(out: &mut strings.StringBuilder, parts: [Text; N]) -> Result<void, ProofError> {
+    for index in 0..N {
+        try strings.append(&mut *out, parts[index]).map_err(proof_alloc);
+    }
+    return Result.Ok();
+}
+
+fn proof_nat(out: &mut strings.StringBuilder, value: usize) -> Result<void, ProofError> {
+    return strings.append_usize(out, value).map_err(proof_number_error);
+}
+
+fn proof_view<'a>(out: &'a strings.StringBuilder) -> Result<Text<'a>, ProofError> {
+    return strings.view(out).map_err(proof_utf8);
+}
+
+fn proof_push<T: Copy>(items: &mut vectors.Vec<T>, item: T) -> Result<void, ProofError> {
+    try vectors.reserve::<T>(&mut *items, 1).map_err(proof_alloc);
+    return match vectors.push::<T>(items, item) {
+        Result.Ok => Result.Ok(),
+        Result.Err(_) => Result.Err(ProofError.VerificationStorageLimitExceeded),
+    };
+}
+
+
+fn proof_hex(out: &mut strings.StringBuilder, value: Text) -> Result<void, ProofError> {
+    const data = core.text.bytes(value);
+    for index in 0..core.mem.len(data) {
+        const byte = core.num.assert_exact(usize, data[index]);
+        try proof_write::<comptime 2>(out, [proof_part(PROOF_HEX, byte / 16, byte / 16 + 1), proof_part(PROOF_HEX, byte % 16, byte % 16 + 1)]);
+    }
+    return Result.Ok();
+}
+
+fn proof_escape(out: &mut strings.StringBuilder, value: Text, lean: bool) -> Result<void, ProofError> {
+    const data = core.text.bytes(value);
+    try proof_write::<comptime 1>(out, ["\""]);
+    var start: usize = 0;
+    for index in 0..core.mem.len(data) {
+        const byte = data[index];
+        const escape = match byte {
+            34 => "\\\"",
+            92 => "\\\\",
+            10 => "\\n",
+            13 => "\\r",
+            9 => "\\t",
+            _ => "",
+        };
+        if !equals(escape, "") || byte < 32 || (lean && byte == 127) {
+            try proof_write::<comptime 1>(out, [proof_part(value, start, index)]);
+            if !equals(escape, "") {
+                try proof_write::<comptime 1>(out, [escape]);
+            } else {
+                const n = core.num.assert_exact(usize, byte);
+                try proof_write::<comptime 3>(out, [if lean { "\\x" } else { "\\u00" }, proof_part(PROOF_HEX, n / 16, n / 16 + 1), proof_part(PROOF_HEX, n % 16, n % 16 + 1)]);
+            }
+            start = index + 1;
+        }
+    }
+    return proof_write::<comptime 2>(out, [proof_part(value, start, proof_len(value)), "\""]);
+}
+
+fn proof_space(byte: u8) -> bool {
+    return byte == b' ' || byte == b'\t' || byte == b'\n' || byte == b'\r';
+}
+
+fn proof_trim<'a>(value: Text<'a>) -> Text<'a> {
+    const data = core.text.bytes(value);
+    var start: usize = 0;
+    var end = core.mem.len(data);
+    while start < end && proof_space(data[start]) { start += 1; }
+    while end > start && proof_space(data[end - 1]) { end -= 1; }
+    return proof_part(value, start, end);
+}
+
+fn proof_hash<'a>(pool: &mut ProofPool, value: Text<'a>) -> Result<ProofText, ProofError> {
+    const hash = resolver.native_text_digest(value);
+    return pool.put(try core.text.validate(core.mem.slice_from_array(&hash)).map_err(proof_utf8));
+}
+
+
+derive(Eq) enum ProofError {
+    DuplicateObligation,
+    EmptyProofTerm,
+    BadPredicate,
+    NoContracts,
+    IncompleteCallers,
+    BadLawManifest,
+    InvalidLawId,
+    InvalidLawBinders,
+    LawDeclaration,
+    LawSignature,
+    LawMode,
+    NoObligations,
+    File,
+    InputChanged,
+    LeanFailure,
+    Tool,
+    Timeout,
+    LeanPin,
+    CandidateStale,
+    CandidateMalformed,
+    CandidateDuplicate,
+    OutputLock,
+    InputLimit,
+    VerifyUsage,
+    VerifyChecks,
+    LeanAudit,
+    LeanChanged,
+    CandidateEdited,
+    CandidateUnowned,
+    CandidateOwnership,
+    PairCase,
+    PairAlias,
+    PairInput,
+    Frontend,
+    Reported,
+    StageChanged,
+    RecursiveCallIsOutsideCheckedScalarProofCoverage,
+    CalleeHasNoEligibleCheckedScalarBody,
+    AmbiguousCheckedFunction,
+    ReadBeforeInitializationInCheckedScalarModel,
+    CheckedScalarModelExceedsExpansionLimit,
+    AssignmentDestinationIsNotAScalarLocal,
+    OperationIsOutsideCheckedScalarProofCoverage,
+    UnsupportedCheckedUnaryOperator,
+    UnsupportedCheckedBinaryOperator,
+    MissingCheckedSourceIndex,
+    ExpectedCheckedproofReportVersion2,
+    UnsupportedCheckedproofTargetOrMissingProofInputs,
+    UnexpectedCheckedSourceIndex,
+    UnexpectedCheckedNodeIndex,
+    MissingCheckedNode,
+    TypeIsOutsideCheckedScalarProofCoverage,
+    VerificationStorageLimitExceeded,
+    CheckedBodyExceedsTheIndependentInterpreterLimit,
+    OperatorIsOutsideIndependentCheckedIrCoverage,
+    AssignmentIsOutsideIndependentCheckedIrCoverage,
+    OperationIsOutsideIndependentCheckedIrCoverage,
+    CalleeIsOutsideIndependentCheckedIrCoverage,
+    InvalidUtf8VerificationInput,
+    CouldNotRenderVerificationNumber,
+}
+
+impl ProofError {
+    fn message(self: Self) -> Text<'static> {
+        return match self {
+            ProofError.DuplicateObligation => "duplicate obligation identity",
+            ProofError.EmptyProofTerm => "proof term must be a nonempty string",
+            ProofError.BadPredicate => "unsupported contract predicate",
+            ProofError.NoContracts => "no checked scalar contracts in the selected sources",
+            ProofError.IncompleteCallers => "cannot enumerate all callers because checked lowering is incomplete",
+            ProofError.BadLawManifest => "expected schema 1 law manifest with supported fields",
+            ProofError.InvalidLawId => "invalid law ID; expected [a-z][a-z0-9_]{0,63}",
+            ProofError.InvalidLawBinders => "invalid argument binders",
+            ProofError.LawDeclaration => "no unique checked declaration for law",
+            ProofError.LawSignature => "law signature differs from checked declaration",
+            ProofError.LawMode => "expected conditional or total mode",
+            ProofError.NoObligations => "no checked law declarations in the selected sources",
+            ProofError.File => "could not read or publish verification inputs or artifacts",
+            ProofError.InputChanged => "verification inputs changed during the operation",
+            ProofError.LeanFailure => "Lean rejected verification input",
+            ProofError.Tool => "could not start the verification tool",
+            ProofError.Timeout => "verification tool timed out",
+            ProofError.LeanPin => "expected the pinned Lean 4.24.0 distribution",
+            ProofError.CandidateStale => "stale candidate; rerun verify suggest for these inputs",
+            ProofError.CandidateMalformed => "malformed candidate header",
+            ProofError.OutputLock => "another verification attempt owns this output directory",
+            ProofError.InputLimit => "verification input or tool output exceeds the size limit",
+            ProofError.VerifyChecks => "Lean verification requires runtime checks to be enabled",
+            ProofError.LeanAudit => "Lean did not return a complete theorem audit with approved axioms",
+            ProofError.LeanChanged => "Lean installation files changed during verification",
+            ProofError.CandidateEdited => "a previously generated candidate was edited or removed",
+            ProofError.CandidateUnowned => "candidate file is not owned by this verifier",
+            ProofError.CandidateOwnership => "invalid candidate ownership record",
+            ProofError.VerifyUsage => "expected verify export|suggest|check INPUT -o OUT with valid verification options",
+            ProofError.PairCase => "paired law must use the same filename stem with exact case",
+            ProofError.PairAlias => "paired law and implementation refer to the same physical file",
+            ProofError.PairInput => "select the implementation file for paired laws",
+            ProofError.StageChanged => "staged verification input changed during verification",
+            ProofError.Reported => "verification diagnostic already reported",
+            ProofError.Frontend => "checked-proof frontend rejected the verification input",
+            ProofError.CandidateDuplicate => "multiple candidate headers",
+            ProofError.RecursiveCallIsOutsideCheckedScalarProofCoverage => "recursive call is outside checked scalar proof coverage",
+            ProofError.CalleeHasNoEligibleCheckedScalarBody => "callee has no eligible checked scalar body",
+            ProofError.AmbiguousCheckedFunction => "ambiguous checked function",
+            ProofError.ReadBeforeInitializationInCheckedScalarModel => "read before initialization in checked scalar model",
+            ProofError.CheckedScalarModelExceedsExpansionLimit => "checked scalar model exceeds expansion limit",
+            ProofError.AssignmentDestinationIsNotAScalarLocal => "assignment destination is not a scalar local",
+            ProofError.OperationIsOutsideCheckedScalarProofCoverage => "operation is outside checked scalar proof coverage",
+            ProofError.UnsupportedCheckedUnaryOperator => "unsupported checked unary operator",
+            ProofError.UnsupportedCheckedBinaryOperator => "unsupported checked binary operator",
+            ProofError.MissingCheckedSourceIndex => "missing checked source index",
+            ProofError.ExpectedCheckedproofReportVersion2 => "expected checked-proof report version 2",
+            ProofError.UnsupportedCheckedproofTargetOrMissingProofInputs => "unsupported checked-proof target or missing proof inputs",
+            ProofError.UnexpectedCheckedSourceIndex => "unexpected checked source index",
+            ProofError.UnexpectedCheckedNodeIndex => "unexpected checked node index",
+            ProofError.MissingCheckedNode => "missing checked node",
+            ProofError.TypeIsOutsideCheckedScalarProofCoverage => "type is outside checked scalar proof coverage",
+            ProofError.VerificationStorageLimitExceeded => "verification storage limit exceeded",
+            ProofError.CheckedBodyExceedsTheIndependentInterpreterLimit => "checked body exceeds the independent interpreter limit",
+            ProofError.OperatorIsOutsideIndependentCheckedIrCoverage => "operator is outside independent checked IR coverage",
+            ProofError.AssignmentIsOutsideIndependentCheckedIrCoverage => "assignment is outside independent checked IR coverage",
+            ProofError.OperationIsOutsideIndependentCheckedIrCoverage => "operation is outside independent checked IR coverage",
+            ProofError.CalleeIsOutsideIndependentCheckedIrCoverage => "callee is outside independent checked IR coverage",
+            ProofError.InvalidUtf8VerificationInput => "invalid UTF-8 verification input",
+            ProofError.CouldNotRenderVerificationNumber => "could not render verification number",
+        };
+    }
+}
+
+fn proof_skip_unicode_space(bytes: Slice, start: usize, end: usize, bom: bool) -> usize {
+    var at = start;
+    while at < end {
+        const size = proof_unicode_space(bytes, at, end, bom);
+        if size == 0 { break; }
+        at += size;
+    }
+    return at;
+}
+
+fn proof_unicode_space(bytes: Slice, at: usize, end: usize, bom: bool) -> usize {
+    const byte = bytes[at];
+    if proof_space(byte) || byte == 11 || byte == 12 || (byte >= 28 && byte <= 31) { return 1; }
+    if at + 1 < end && byte == 194 && (bytes[at + 1] == 133 || bytes[at + 1] == 160) { return 2; }
+    if at + 2 >= end { return 0; }
+    const middle = bytes[at + 1];
+    const final = bytes[at + 2];
+    if (byte == 225 && middle == 154 && final == 128) ||
+        (byte == 226 && middle == 128 && (final <= 138 || final == 168 || final == 169 || final == 175) && final >= 128) ||
+        (byte == 226 && middle == 129 && final == 159) ||
+        (byte == 227 && middle == 128 && final == 128) ||
+        (bom && byte == 239 && middle == 187 && final == 191) { return 3; }
+    return 0;
+}

@@ -1,0 +1,97 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+
+derive(Eq) enum ProofStageKind { Input, Module, Candidate }
+
+struct ProofStageFile {
+    name: ProofText,
+    data: ProofText,
+    kind: ProofStageKind,
+}
+
+resource struct ProofStages {
+    data: ProofPool,
+    files: vectors.Vec<ProofStageFile>,
+}
+
+fn new_proof_stages(heap: &HeapAllocator) -> Result<ProofStages, ProofError> {
+    const data = try ProofPool.new(heap);
+    match vectors.heap::<ProofStageFile>(heap, 0).map_err(proof_alloc) {
+        Result.Ok(files) => { return Result.Ok(ProofStages { data: move data, files: move files }); },
+        Result.Err(problem) => { ProofPool.close(move data); return Result.Err(problem); },
+    }
+}
+
+fn release_proof_stages(stages: ProofStages) -> void {
+    vectors.release::<ProofStageFile>(move stages.files);
+    ProofPool.close(move stages.data);
+}
+
+fn proof_stage_directory(kind: ProofStageKind) -> Text<'static> {
+    return if kind == ProofStageKind.Candidate { "candidates/" } else { "" };
+}
+
+fn proof_stage_file_check(heap: &HeapAllocator, path: Text, expected: Text) -> Result<void, ProofError> {
+    if proof_path_kind(path) != ProofPathKind.File { return Result.Err(ProofError.StageChanged); }
+    var current = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move current);
+    match proof_read_file(heap, &mut current, path, PROOF_SOURCE_LIMIT) {
+        Result.Ok => {},
+        Result.Err(_) => { return Result.Err(ProofError.StageChanged); },
+    }
+    if !equals(try proof_view(&current), expected) { return Result.Err(ProofError.StageChanged); }
+    return Result.Ok();
+}
+
+fn proof_stage_write(heap: &HeapAllocator, stage: Text, stages: &mut ProofStages, kind: ProofStageKind, name: Text, data: Text) -> Result<void, ProofError> {
+    var scratch = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move scratch);
+    const path = try proof_name::<comptime 4>(&mut scratch, [stage, "/", proof_stage_directory(kind), name]);
+    for index in 0..vectors.len::<ProofStageFile>(&(*stages).files) {
+        const entry = *vectors.get::<ProofStageFile>(&(*stages).files, index);
+        if entry.kind == kind && equals((*stages).data.get(entry.name), name) {
+            try proof_stage_file_check(heap, path, (*stages).data.get(entry.data));
+            try proof_write_file(heap, path, data);
+            const contents = try (*stages).data.put(data);
+            *vectors.get_mut::<ProofStageFile>(&mut (*stages).files, index) = ProofStageFile { name: entry.name, data: contents, kind };
+            return Result.Ok();
+        }
+    }
+    if proof_path_kind(path) != ProofPathKind.Missing { return Result.Err(ProofError.StageChanged); }
+    try proof_write_file(heap, path, data);
+    const stored = try (*stages).data.put(name);
+    const contents = try (*stages).data.put(data);
+    return proof_push::<ProofStageFile>(&mut (*stages).files, ProofStageFile { name: stored, data: contents, kind });
+}
+
+fn proof_stage_check(heap: &HeapAllocator, stage: Text, stages: &ProofStages) -> Result<void, ProofError> {
+    var scratch = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move scratch);
+    for index in 0..vectors.len::<ProofStageFile>(&(*stages).files) {
+        const entry = *vectors.get::<ProofStageFile>(&(*stages).files, index);
+        const path = try proof_name::<comptime 4>(&mut scratch, [stage, "/", proof_stage_directory(entry.kind), (*stages).data.get(entry.name)]);
+        try proof_stage_file_check(heap, path, (*stages).data.get(entry.data));
+    }
+    return Result.Ok();
+}
+
+fn proof_stage_hashes(out: &mut strings.StringBuilder, stages: &ProofStages) -> Result<void, ProofError> {
+    for index in 0..vectors.len::<ProofStageFile>(&(*stages).files) {
+        const entry = *vectors.get::<ProofStageFile>(&(*stages).files, index);
+        if entry.kind != ProofStageKind.Module { continue; }
+        try proof_write::<comptime 1>(out, [","]);
+        try proof_named_hash(out, (*stages).data.get(entry.name), (*stages).data.get(entry.data));
+    }
+    return Result.Ok();
+}
+
+fn proof_publish_stages(heap: &HeapAllocator, stage: Text, output: Text, stages: &ProofStages, kind: ProofStageKind) -> Result<void, ProofError> {
+    for index in 0..vectors.len::<ProofStageFile>(&(*stages).files) {
+        const entry = *vectors.get::<ProofStageFile>(&(*stages).files, index);
+        if entry.kind == kind {
+            try proof_publish(heap, stage, output, (*stages).data.get(entry.name), (*stages).data.get(entry.data));
+        }
+    }
+    return Result.Ok();
+}

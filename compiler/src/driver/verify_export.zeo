@@ -1,0 +1,241 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+
+resource struct ProofArtifacts {
+    checked: strings.StringBuilder,
+    ir: strings.StringBuilder,
+    equivalence: strings.StringBuilder,
+    coverage: strings.StringBuilder,
+    translation: vectors.Vec<ProofGoal>,
+}
+
+fn release_proof_artifacts(value: ProofArtifacts) -> void {
+    strings.release(move value.checked);
+    strings.release(move value.ir);
+    strings.release(move value.equivalence);
+    strings.release(move value.coverage);
+    vectors.release::<ProofGoal>(move value.translation);
+}
+
+fn release_proof_export(value: ProofExport) -> void {
+    ProofPool.close(move value.pool);
+    strings.release(move value.laws);
+    strings.release(move value.contracts);
+    strings.release(move value.obligations);
+    vectors.release::<ProofGoal>(move value.goals);
+}
+
+fn proof_translation(exported: &mut ProofExport, artifacts: &mut ProofArtifacts, model: &ProofModel, program: &ProofProgram, heap: &HeapAllocator) -> Result<void, ProofError> {
+    try proof_tsv(program, &mut (*artifacts).checked);
+    const ir = &mut (*artifacts).ir;
+    const equivalence = &mut (*artifacts).equivalence;
+    const covered = &mut (*artifacts).coverage;
+    try proof_write::<comptime 1>(ir, ["import Zeo.CheckedIR\n\nopen ZeoCheckedIR\n\ndef ZeoIR.program : Program := ["]);
+    try proof_write::<comptime 1>(equivalence, [IR_BRIDGE]);
+    try proof_write::<comptime 1>(covered, ["{\"covered\":["]);
+    var uncovered = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move uncovered);
+    var code = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move code);
+    var label = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move label);
+    var accepted = try vectors.heap::<IrFunction>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<IrFunction>(move accepted);
+    var fuel: usize = 32;
+    var emitted: usize = 0;
+    for index in 0..vectors.len::<ProofBody>(&(*model).bodies) {
+        const entry = *vectors.get::<ProofBody>(&(*model).bodies, index);
+        const function = try proof_function_row(program, entry.function);
+        const bits = try proof_input_bits(program, function.params);
+        strings.clear(&mut label);
+        if equals(function.kind, "law") {
+            try proof_write::<comptime 2>(&mut label, [if function.body == entry.body { "$law_ensures_" } else { "$law_requires_" }, function.name]);
+        } else {
+            try proof_write::<comptime 1>(&mut label, [function.name]);
+        }
+        const name = try proof_view(&label);
+        var nodes: usize = 0;
+        strings.clear(&mut code);
+        var reason = "input domain exceeds eight bits";
+        if bits <= 8 {
+            const input = IrInput { program: Option.Some(program), accepted: Option.Some(&accepted) };
+            reason = match ir_node(input, &mut code, &mut nodes, entry.body) {
+                Result.Ok => "",
+                Result.Err(problem) => problem.message(),
+            };
+        }
+        if !equals(reason, "") {
+            if strings.len(&uncovered) != 0 { try proof_write::<comptime 1>(&mut uncovered, [","]); }
+            try proof_write::<comptime 1>(&mut uncovered, ["{\"function\":"]);
+            try proof_selector(&mut uncovered, function, name);
+            try proof_write::<comptime 1>(&mut uncovered, [",\"reason\":"]);
+            try proof_escape(&mut uncovered, reason, false);
+            try proof_write::<comptime 1>(&mut uncovered, ["}"]);
+            continue;
+        }
+        fuel += 4 * nodes;
+        if !equals(function.kind, "law") { try proof_push::<IrFunction>(&mut accepted, IrFunction { id: function.id, index }); }
+        if emitted != 0 {
+            try proof_write::<comptime 1>(ir, [", "]);
+            try proof_write::<comptime 1>(covered, [","]);
+        }
+        emitted += 1;
+        try proof_write::<comptime 1>(ir, ["("]);
+        try proof_nat(ir, index);
+        try proof_write::<comptime 1>(ir, [", { params := ["]);
+        var param = function.params;
+        while param != PROOF_NONE {
+            if param != function.params { try proof_write::<comptime 1>(ir, [", "]); }
+            const node = try proof_node(program, param);
+            try proof_write::<comptime 1>(ir, [node.arg(0)]);
+            param = try proof_next(program, param);
+        }
+        try proof_write::<comptime 3>(ir, ["], body := ", try proof_view(&code), " })"]);
+        try ir_obligation(heap, program, equivalence, function, (*model).symbols.get(entry.symbol), index);
+        strings.clear(&mut code);
+        try proof_nat(&mut code, index);
+        const number = try proof_view(&code);
+        const goal = try proof_translation_goal(heap, &mut (*exported).pool, number);
+        try proof_push::<ProofGoal>(&mut (*artifacts).translation, goal);
+        const pool = &(*exported).pool;
+        try proof_write::<comptime 1>(covered, ["{\"function\":"]);
+        try proof_selector(covered, function, name);
+        try proof_write::<comptime 1>(covered, [",\"input_bits\":"]);
+        try proof_nat(covered, bits);
+        try proof_write::<comptime 5>(covered, [",\"proposition\":\"", pool.get(goal.proposition), "\",\"theorem\":\"", pool.get(goal.theorem), "\"}"]);
+    }
+    try proof_write::<comptime 3>(covered, ["],\"uncovered\":[", try proof_view(&uncovered), "]}"]);
+    try proof_write::<comptime 1>(ir, ["]\n\ndef ZeoIR.fuel : Nat := "]);
+    try proof_nat(ir, fuel);
+    return proof_write::<comptime 1>(ir, ["\n"]);
+}
+
+fn proof_translation_goal(heap: &HeapAllocator, pool: &mut ProofPool, number: Text) -> Result<ProofGoal, ProofError> {
+    var text = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move text);
+    const file = try pool.put(try proof_name::<comptime 3>(&mut text, ["translation-", number, ".lean"]));
+    const theorem = try pool.put(try proof_name::<comptime 2>(&mut text, ["ZeoEquivalenceProofs.f_", number]));
+    const proposition = try pool.put(try proof_name::<comptime 2>(&mut text, ["ZeoEquivalence.f_", number]));
+    return Result.Ok(ProofGoal { file, theorem, proposition, params: PROOF_NONE, witness: false });
+}
+
+fn proof_input_bits(program: &ProofProgram, params: usize) -> Result<usize, ProofError> {
+    var remaining = params;
+    var bits: usize = 0;
+    while remaining != PROOF_NONE {
+        const parameter = try proof_node(program, remaining);
+        bits += if equals(parameter.ty, "bool") { 1 } else { proof_id(try proof_width(program, parameter.ty)) };
+        remaining = try proof_next(program, remaining);
+    }
+    return Result.Ok(bits);
+}
+
+fn write_proof_artifact_hashes(out: &mut strings.StringBuilder, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts) -> Result<void, ProofError> {
+    try proof_named_hash(out, "CheckedIR.lean", try proof_view(&(*artifacts).ir));
+    try proof_write::<comptime 1>(out, [","]);
+    try proof_named_hash(out, "CheckedProof.tsv", try proof_view(&(*artifacts).checked));
+    try proof_write::<comptime 1>(out, [","]);
+    try proof_named_hash(out, "Equivalence.lean", try proof_view(&(*artifacts).equivalence));
+    try proof_write::<comptime 1>(out, [","]);
+    try proof_named_hash(out, "Model.lean", try proof_view(&(*model).definitions));
+    try proof_write::<comptime 1>(out, [","]);
+    return proof_named_hash(out, "Obligations.lean", try proof_view(&(*exported).obligations));
+}
+
+fn publish_proof_artifacts(heap: &HeapAllocator, stage: Text, output: Text, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts) -> Result<void, ProofError> {
+    try proof_publish(heap, stage, output, "CheckedIR.lean", try proof_view(&(*artifacts).ir));
+    try proof_publish(heap, stage, output, "CheckedProof.tsv", try proof_view(&(*artifacts).checked));
+    try proof_publish(heap, stage, output, "Equivalence.lean", try proof_view(&(*artifacts).equivalence));
+    try proof_publish(heap, stage, output, "Model.lean", try proof_view(&(*model).definitions));
+    return proof_publish(heap, stage, output, "Obligations.lean", try proof_view(&(*exported).obligations));
+}
+
+
+fn new_proof_artifacts(heap: &HeapAllocator) -> Result<ProofArtifacts, ProofError> {
+    const checked = match strings.heap(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            return Result.Err(problem);
+        },
+    };
+    const ir = match strings.heap(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            strings.release(move checked);
+            return Result.Err(problem);
+        },
+    };
+    const equivalence = match strings.heap(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            strings.release(move checked);
+            strings.release(move ir);
+            return Result.Err(problem);
+        },
+    };
+    const coverage = match strings.heap(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            strings.release(move checked);
+            strings.release(move ir);
+            strings.release(move equivalence);
+            return Result.Err(problem);
+        },
+    };
+    const translation = match vectors.heap::<ProofGoal>(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            strings.release(move checked);
+            strings.release(move ir);
+            strings.release(move equivalence);
+            strings.release(move coverage);
+            return Result.Err(problem);
+        },
+    };
+    return Result.Ok(ProofArtifacts { checked: move checked, ir: move ir, equivalence: move equivalence, coverage: move coverage, translation: move translation });
+}
+
+fn new_proof_export(heap: &HeapAllocator) -> Result<ProofExport, ProofError> {
+    const pool = match ProofPool.new(heap) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            return Result.Err(problem);
+        },
+    };
+    const laws = match strings.heap(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            ProofPool.close(move pool);
+            return Result.Err(problem);
+        },
+    };
+    const contracts = match strings.heap(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            ProofPool.close(move pool);
+            strings.release(move laws);
+            return Result.Err(problem);
+        },
+    };
+    const obligations = match strings.heap(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            ProofPool.close(move pool);
+            strings.release(move laws);
+            strings.release(move contracts);
+            return Result.Err(problem);
+        },
+    };
+    const goals = match vectors.heap::<ProofGoal>(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            ProofPool.close(move pool);
+            strings.release(move laws);
+            strings.release(move contracts);
+            strings.release(move obligations);
+            return Result.Err(problem);
+        },
+    };
+    return Result.Ok(ProofExport { pool: move pool, laws: move laws, contracts: move contracts, obligations: move obligations, goals: move goals });
+}

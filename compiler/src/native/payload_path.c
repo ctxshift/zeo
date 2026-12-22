@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 #ifdef _WIN32
@@ -286,5 +287,335 @@ uint32_t zdev_formatter_same_original(uint8_t *path, uintptr_t length,
     struct stat info, prior;
     return formatter_is_writable(name, &info, 2) && lstat(saved, &prior) == 0
         && info.st_dev == prior.st_dev && info.st_ino == prior.st_ino;
+#endif
+}
+
+#ifndef _WIN32
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/file.h>
+#include <strings.h>
+#include <sys/wait.h>
+#include <time.h>
+extern char **environ;
+#endif
+
+// Handles are opaque to the driver. The OS releases the lock on process exit.
+uintptr_t zdev_proof_lock(uint8_t *path, uintptr_t length) {
+#ifdef _WIN32
+    wchar_t name[PATH_CAPACITY];
+    if (!windows_path(path, length, name)) return 0;
+    HANDLE handle = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (handle == INVALID_HANDLE_VALUE) return 0;
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!GetFileInformationByHandle(handle, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))) {
+        CloseHandle(handle);
+        return 0;
+    }
+    return (uintptr_t)handle;
+#else
+    char name[PATH_CAPACITY];
+    if (!format_path(path, length, name)) return 0;
+    int fd = open(name, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return 0;
+    struct stat info;
+    if (fstat(fd, &info) || !S_ISREG(info.st_mode) || flock(fd, LOCK_EX | LOCK_NB)) {
+        close(fd);
+        return 0;
+    }
+    return (uintptr_t)fd + 1;
+#endif
+}
+
+void zdev_proof_unlock(uintptr_t lock) {
+#ifdef _WIN32
+    CloseHandle((HANDLE)lock);
+#else
+    close((int)(lock - 1));
+#endif
+}
+
+uintptr_t zdev_proof_realpath(uint8_t *path, uintptr_t length, uint8_t *output, uintptr_t capacity) {
+#ifdef _WIN32
+    wchar_t name[PATH_CAPACITY], resolved[PATH_CAPACITY];
+    if (!windows_path(path, length, name) || capacity > INT32_MAX) return 0;
+    HANDLE file = CreateFileW(name, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (file == INVALID_HANDLE_VALUE) return 0;
+    DWORD count = GetFinalPathNameByHandleW(file, resolved, PATH_CAPACITY, FILE_NAME_NORMALIZED);
+    CloseHandle(file);
+    if (count < 4 || count >= PATH_CAPACITY) return 0;
+    const wchar_t *start = resolved + 4;
+    if (wcsncmp(resolved, L"\\\\?\\UNC\\", 8) == 0) {
+        resolved[6] = L'\\';
+        start = resolved + 6;
+    }
+    for (wchar_t *p = resolved; *p; ++p) if (*p == L'\\') *p = L'/';
+    return (uintptr_t)WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, start,
+        (int)wcslen(start), (char *)output, (int)capacity, NULL, NULL);
+#else
+    char name[PATH_CAPACITY];
+    if (!format_path(path, length, name)) return 0;
+    char *resolved = realpath(name, NULL);
+    if (!resolved) return 0;
+    size_t count = strlen(resolved);
+    if (count <= capacity) memcpy(output, resolved, count);
+    else count = 0;
+    free(resolved);
+    return count;
+#endif
+}
+
+static int proof_args(char *packed, size_t size, char *args[], size_t limit) {
+    size_t position = 0, argc = 0;
+    while (position < size) {
+        char *end = memchr(packed + position, 0, size - position);
+        if (!end || argc + 1 == limit) return 0;
+        args[argc++] = packed + position;
+        position = (size_t)(end - packed) + 1;
+    }
+    args[argc] = NULL;
+    return argc >= 4;
+}
+
+#ifdef _WIN32
+static int proof_quote(wchar_t *line, size_t *used, const char *arg) {
+    wchar_t text[PATH_CAPACITY];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, arg, -1, text, PATH_CAPACITY)) return 0;
+    if (*used >= 32760) return 0;
+    if (*used) line[(*used)++] = L' ';
+    line[(*used)++] = L'"';
+    size_t slashes = 0;
+    for (wchar_t *p = text; ; ++p) {
+        if (*p == L'\\') {
+            ++slashes;
+            continue;
+        }
+        size_t repeat = (!*p || *p == L'"') ? slashes * 2 + (*p == L'"') : slashes;
+        if (*used + repeat + 2 >= 32767) return 0;
+        while (repeat--) line[(*used)++] = L'\\';
+        if (!*p) break;
+        line[(*used)++] = *p;
+        slashes = 0;
+    }
+    line[(*used)++] = L'"';
+    line[*used] = 0;
+    return 1;
+}
+
+static wchar_t *proof_environment(const wchar_t *stage) {
+    wchar_t *source = GetEnvironmentStringsW();
+    if (!source) return NULL;
+    size_t size = 0;
+    for (wchar_t *p = source; *p; p += wcslen(p) + 1) size += wcslen(p) + 1;
+    wchar_t *result = calloc(size + wcslen(stage) + 12, sizeof(*result));
+    if (result) {
+        wchar_t *out = result;
+        for (wchar_t *p = source; *p; p += wcslen(p) + 1) {
+            if (_wcsnicmp(p, L"LEAN", 4) == 0) continue;
+            size_t len = wcslen(p) + 1;
+            memcpy(out, p, len * sizeof(*out));
+            out += len;
+        }
+        wcscpy(out, L"LEAN_PATH=");
+        wcscpy(out + 10, stage);
+    }
+    FreeEnvironmentStringsW(source);
+    return result;
+}
+#endif
+
+// The first fields are executable, working directory, stdout and stderr.
+// Run the executable directly, with an isolated Lean import path when requested.
+int32_t zdev_proof_run(uint8_t *packed, uintptr_t size, uint32_t timeout_ms, uint32_t lean) {
+    char *args[48];
+    if (!proof_args((char *)packed, size, args, 48)) return -1;
+#ifdef _WIN32
+    wchar_t exe[PATH_CAPACITY], cwd[PATH_CAPACITY], out[PATH_CAPACITY], err[PATH_CAPACITY];
+    if (!windows_path((uint8_t *)args[0], strlen(args[0]), exe) ||
+        !windows_path((uint8_t *)args[1], strlen(args[1]), cwd) ||
+        !windows_path((uint8_t *)args[2], strlen(args[2]), out) ||
+        !windows_path((uint8_t *)args[3], strlen(args[3]), err)) return -1;
+    wchar_t command[32768];
+    size_t used = 0;
+    if (!proof_quote(command, &used, args[0])) return -1;
+    for (size_t i = 4; args[i]; ++i) if (!proof_quote(command, &used, args[i])) return -1;
+    SECURITY_ATTRIBUTES inherit = {sizeof(inherit), NULL, TRUE};
+    HANDLE stdout_file = CreateFileW(out, GENERIC_WRITE, 0, &inherit, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE stderr_file = CreateFileW(err, GENERIC_WRITE, 0, &inherit, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE stdin_file = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    wchar_t *environment = lean ? proof_environment(cwd) : NULL;
+    STARTUPINFOW startup = {0};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = stdin_file;
+    startup.hStdOutput = stdout_file;
+    startup.hStdError = stderr_file;
+    PROCESS_INFORMATION child;
+    BOOL started = stdout_file != INVALID_HANDLE_VALUE && stderr_file != INVALID_HANDLE_VALUE &&
+        stdin_file != INVALID_HANDLE_VALUE && (!lean || environment) &&
+        CreateProcessW(exe, command, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+            environment, cwd, &startup, &child);
+    free(environment);
+    if (stdin_file != INVALID_HANDLE_VALUE) CloseHandle(stdin_file);
+    if (stdout_file != INVALID_HANDLE_VALUE) CloseHandle(stdout_file);
+    if (stderr_file != INVALID_HANDLE_VALUE) CloseHandle(stderr_file);
+    if (!started) return -1;
+    CloseHandle(child.hThread);
+    DWORD waited = WaitForSingleObject(child.hProcess, timeout_ms);
+    DWORD code;
+    int32_t result = -1;
+    if (waited == WAIT_OBJECT_0) {
+        if (GetExitCodeProcess(child.hProcess, &code)) result = (int32_t)code;
+    } else {
+        TerminateProcess(child.hProcess, 1);
+        WaitForSingleObject(child.hProcess, INFINITE);
+        if (waited == WAIT_TIMEOUT) result = -2;
+    }
+    CloseHandle(child.hProcess);
+    return result;
+#else
+    const char *exe = args[0], *cwd = args[1];
+    int out = open(args[2], O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+    int err = open(args[3], O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+    int in = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    if (out < 0 || err < 0 || in < 0) {
+        if (out >= 0) close(out);
+        if (err >= 0) close(err);
+        if (in >= 0) close(in);
+        return -1;
+    }
+    char **environment = environ;
+    char *isolated = NULL;
+    if (lean) {
+        size_t size = 0, used = 0;
+        while (environ[size]) ++size;
+        environment = calloc(size + 2, sizeof(*environment));
+        isolated = malloc(strlen(cwd) + 11);
+        if (!environment || !isolated) {
+            free(environment);
+            free(isolated);
+            close(in); close(out); close(err);
+            return -1;
+        }
+        for (size_t i = 0; i < size; ++i) {
+            if (strncasecmp(environ[i], "LEAN", 4) != 0) environment[used++] = environ[i];
+        }
+        strcpy(isolated, "LEAN_PATH=");
+        strcpy(isolated + 10, cwd);
+        environment[used] = isolated;
+    }
+    args[3] = args[0];
+    pid_t child = fork();
+    if (child == 0) {
+        if (dup2(in, STDIN_FILENO) < 0 || dup2(out, STDOUT_FILENO) < 0 ||
+            dup2(err, STDERR_FILENO) < 0 || chdir(cwd)) _exit(127);
+        execve(exe, args + 3, environment);
+        _exit(127);
+    }
+    if (lean) free(environment);
+    free(isolated);
+    close(in); close(out); close(err);
+    if (child < 0) return -1;
+    struct timespec started, now, delay = {0, 5000000};
+    clock_gettime(CLOCK_MONOTONIC, &started);
+    int status;
+    for (;;) {
+        pid_t done = waitpid(child, &status, WNOHANG);
+        if (done == child) return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+        if (done < 0 && errno != EINTR) return -1;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        int64_t elapsed = (now.tv_sec - started.tv_sec) * INT64_C(1000)
+            + (now.tv_nsec - started.tv_nsec) / 1000000;
+        if (elapsed >= timeout_ms) break;
+        nanosleep(&delay, NULL);
+    }
+    kill(child, SIGKILL);
+    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+    return -2;
+#endif
+}
+
+
+#ifdef _WIN32
+#include <bcrypt.h>
+#pragma comment(lib, "bcrypt.lib")
+#elif defined(__APPLE__)
+#include <CommonCrypto/CommonDigest.h>
+#endif
+
+// Use the host digest provider when available for the bundled Lean libraries.
+uint32_t zdev_proof_file_hash(uint8_t *path, uintptr_t length, uint8_t *output) {
+#if defined(_WIN32) || defined(__APPLE__)
+    unsigned char data[65536], digest[32];
+    size_t count;
+    int ok = 0;
+#ifdef _WIN32
+    wchar_t name[PATH_CAPACITY];
+    if (!windows_path(path, length, name)) return 0;
+    FILE *file = _wfopen(name, L"rb");
+    if (!file) return 0;
+    BCRYPT_ALG_HANDLE provider = NULL;
+    BCRYPT_HASH_HANDLE hash = NULL;
+    if (BCryptOpenAlgorithmProvider(&provider, BCRYPT_SHA256_ALGORITHM, NULL, 0) >= 0 &&
+        BCryptCreateHash(provider, &hash, NULL, 0, NULL, 0, 0) >= 0) {
+        ok = 1;
+        while ((count = fread(data, 1, sizeof(data), file)) != 0) {
+            if (BCryptHashData(hash, data, (ULONG)count, 0) < 0) { ok = 0; break; }
+        }
+        if (BCryptFinishHash(hash, digest, sizeof(digest), 0) < 0) ok = 0;
+    }
+    if (hash) BCryptDestroyHash(hash);
+    if (provider) BCryptCloseAlgorithmProvider(provider, 0);
+#else
+    char name[PATH_CAPACITY];
+    if (!format_path(path, length, name)) return 0;
+    FILE *file = fopen(name, "rb");
+    if (!file) return 0;
+    CC_SHA256_CTX hash;
+    ok = CC_SHA256_Init(&hash);
+    while (ok && (count = fread(data, 1, sizeof(data), file)) != 0) {
+        ok = CC_SHA256_Update(&hash, data, (CC_LONG)count);
+    }
+    ok = ok && CC_SHA256_Final(digest, &hash);
+#endif
+    if (ferror(file)) ok = 0;
+    if (fclose(file) != 0 || !ok) return 0;
+    static const char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < sizeof(digest); ++i) {
+        output[i * 2] = (uint8_t)hex[digest[i] >> 4];
+        output[i * 2 + 1] = (uint8_t)hex[digest[i] & 15];
+    }
+    return 1;
+#else
+    (void)path; (void)length; (void)output;
+    return 2;
+#endif
+}
+
+// Query the entry itself. A dangling link is present and must not be treated as
+// an absent lock or candidate ownership record.
+int32_t zdev_proof_path_kind(uint8_t *path, uintptr_t length) {
+#ifdef _WIN32
+    wchar_t name[PATH_CAPACITY];
+    if (!windows_path(path, length, name)) return -1;
+    DWORD attributes = GetFileAttributesW(name);
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        DWORD code = GetLastError();
+        return code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND ? 0 : -1;
+    }
+    if (attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)) return 3;
+    return (attributes & FILE_ATTRIBUTE_DIRECTORY) ? 2 : 1;
+#else
+    char name[PATH_CAPACITY];
+    struct stat status;
+    if (!format_path(path, length, name)) return -1;
+    if (lstat(name, &status)) return errno == ENOENT || errno == ENOTDIR ? 0 : -1;
+    if (S_ISREG(status.st_mode)) return 1;
+    if (S_ISDIR(status.st_mode)) return 2;
+    return 3;
 #endif
 }

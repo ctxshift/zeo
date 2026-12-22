@@ -1,0 +1,250 @@
+use core;
+use core.json;
+use core.string_builder as strings;
+use core.vector as vectors;
+use std.file;
+
+resource struct ProofRun {
+    tool: LeanTool,
+    data: ProofPool,
+    receipts: vectors.Vec<ProofReceipt>,
+    previous: strings.StringBuilder,
+
+}
+
+fn release_proof_run(run: ProofRun) -> void {
+    close_lean_tool(move run.tool);
+    ProofPool.close(move run.data);
+    vectors.release::<ProofReceipt>(move run.receipts);
+    strings.release(move run.previous);
+}
+
+fn proof_with_lean(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts, snapshot: Text, stages: &mut ProofStages, run: &mut ProofRun, report: &mut strings.StringBuilder, detail: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    var out = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move out);
+    var rows = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move rows);
+    var proofs = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move proofs);
+    if opts.action == ProofAction.Check {
+        try proof_read_terms(heap, pool.get(opts.proofs), exported, snapshot, run, &mut proofs, detail);
+    } else {
+        try proof_candidate_snapshot(heap, paths, &mut (*run).previous);
+    }
+    try lean_init(heap, &mut (*run).tool, paths, pool.get(opts.lean), report, detail);
+    try lean_compile(heap, &(*run).tool, paths.stage, "Model", try proof_view(&(*model).definitions), stages, ProofStageKind.Input, &mut out, detail);
+    try lean_compile(heap, &(*run).tool, paths.stage, "Obligations", try proof_view(&(*exported).obligations), stages, ProofStageKind.Input, &mut out, detail);
+    if opts.action == ProofAction.Suggest {
+        return proof_suggest(heap, opts, paths, program, exported, snapshot, stages, run, report, detail);
+    }
+    var used: u8 = 0;
+    _ = try proof_audit_run(heap, &(*run).tool, paths, &(*exported).pool, &(*exported).goals, 0,
+        vectors.len::<ProofGoal>(&(*exported).goals), ProofAuditMode.Check, try proof_view(&proofs), stages, &mut rows, &mut used, detail);
+    try proof_write::<comptime 3>(report, [",\"theorem_axioms\":{", try proof_view(&rows), "},\"used_axioms\":"]);
+    try proof_ax_list(report, used);
+    strings.clear(&mut rows);
+    const count = vectors.len::<ProofGoal>(&(*artifacts).translation);
+    if count != 0 {
+        try lean_compile(heap, &(*run).tool, paths.stage, "CheckedIR", try proof_view(&(*artifacts).ir), stages, ProofStageKind.Input, &mut out, detail);
+        try lean_compile(heap, &(*run).tool, paths.stage, "Equivalence", try proof_view(&(*artifacts).equivalence), stages, ProofStageKind.Input, &mut out, detail);
+        strings.clear(&mut proofs);
+        try proof_theorem_header(&mut proofs, ProofModuleMode.Translation);
+        for index in 0..count {
+            const entry = *vectors.get::<ProofGoal>(&(*artifacts).translation, index);
+            try proof_theorem(&mut proofs, &(*exported).pool, entry, "", ProofModuleMode.Translation);
+        }
+        var translation_axioms: u8 = 0;
+        _ = try proof_audit_run(heap, &(*run).tool, paths, &(*exported).pool, &(*artifacts).translation,
+            0, count, ProofAuditMode.Translation, try proof_view(&proofs), stages, &mut rows, &mut translation_axioms, detail);
+    }
+    try proof_write::<comptime 3>(report, [",\"translation_theorem_axioms\":{", try proof_view(&rows), "},\"proofs\":{"]);
+    try proof_receipts(report, &*run);
+    return proof_write::<comptime 1>(report, ["}"]);
+}
+
+fn proof_read_terms(heap: &HeapAllocator, directory: Text, exported: &ProofExport, snapshot: Text, run: &mut ProofRun, out: &mut strings.StringBuilder, detail: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    try proof_theorem_header(out, ProofModuleMode.Obligations);
+    var path = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move path);
+    var storage = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move storage);
+    for index in 0..vectors.len::<ProofGoal>(&(*exported).goals) {
+        const entry = *vectors.get::<ProofGoal>(&(*exported).goals, index);
+        const name = (*exported).pool.get(entry.file);
+        const full = try proof_path(&mut path, directory, name);
+        strings.clear(&mut storage);
+        match proof_read_file(heap, &mut storage, full, PROOF_STREAM_LIMIT) {
+            Result.Ok => {},
+            Result.Err(problem) => {
+                try proof_write::<comptime 3>(detail, [problem.message(), ": ", name]);
+                return Result.Err(problem);
+            },
+        }
+        const data = try proof_view(&storage);
+        try proof_candidate_header(data, snapshot);
+        try proof_theorem(out, &(*exported).pool, entry, data, ProofModuleMode.Obligations);
+        try proof_receipt(run, name, data);
+    }
+    return Result.Ok();
+}
+
+fn proof_receipt(run: &mut ProofRun, name: Text, data: Text) -> Result<void, ProofError> {
+    const file = try (*run).data.put(name);
+    const digest = try proof_hash(&mut (*run).data, data);
+    return proof_push::<ProofReceipt>(&mut (*run).receipts, ProofReceipt { name: file, digest });
+}
+
+fn proof_receipts(out: &mut strings.StringBuilder, run: &ProofRun) -> Result<void, ProofError> {
+    for index in 0..vectors.len::<ProofReceipt>(&(*run).receipts) {
+        const receipt = *vectors.get::<ProofReceipt>(&(*run).receipts, index);
+        if index != 0 { try proof_write::<comptime 1>(out, [","]); }
+        try proof_escape(out, (*run).data.get(receipt.name), false);
+        try proof_write::<comptime 3>(out, [":\"", (*run).data.get(receipt.digest), "\""]);
+    }
+    return Result.Ok();
+}
+
+fn proof_suggest(heap: &HeapAllocator, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, exported: &ProofExport, snapshot: Text, stages: &mut ProofStages, run: &mut ProofRun, report: &mut strings.StringBuilder, detail: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    var directory = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move directory);
+    const candidates = try proof_path(&mut directory, paths.stage, "candidates");
+    try file.create_directory(candidates).map_err(proof_file_error);
+    var term = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move term);
+    var proof = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move proof);
+    var rows = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move rows);
+    var unresolved = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move unresolved);
+    var used: u8 = 0;
+    for index in 0..vectors.len::<ProofGoal>(&(*exported).goals) {
+        const goal = *vectors.get::<ProofGoal>(&(*exported).goals, index);
+        var accepted = false;
+        for trial in 0..4 {
+            strings.clear(&mut term);
+            if !(try proof_candidate_term(&mut term, program, goal, trial, opts.laws.size != 0, opts.contracts)) { break; }
+            strings.clear(&mut proof);
+            try proof_theorem_header(&mut proof, ProofModuleMode.Obligations);
+            try proof_theorem(&mut proof, &(*exported).pool, goal, try proof_view(&term), ProofModuleMode.Obligations);
+            accepted = try proof_audit_run(heap, &(*run).tool, paths, &(*exported).pool, &(*exported).goals,
+                index, index + 1, ProofAuditMode.Suggest, try proof_view(&proof), stages, &mut rows, &mut used, detail);
+            if !accepted { continue; }
+            strings.clear(&mut proof);
+            try proof_write::<comptime 6>(&mut proof, ["-- ", CANDIDATE_PREFIX, snapshot, "\n", try proof_view(&term), "\n"]);
+            const name = (*exported).pool.get(goal.file);
+            const data = try proof_view(&proof);
+            try proof_stage_write(heap, paths.stage, stages, ProofStageKind.Candidate, name, data);
+            try proof_receipt(run, name, data);
+            break;
+        }
+        if !accepted {
+            if strings.len(&unresolved) != 0 { try proof_write::<comptime 1>(&mut unresolved, [","]); }
+            try proof_escape(&mut unresolved, (*exported).pool.get(goal.theorem), false);
+        }
+    }
+    try proof_write::<comptime 5>(report, [",\"used_axioms\":null,\"theorem_axioms\":{},\"translation_theorem_axioms\":{},\"candidate_theorem_axioms\":{",
+        try proof_view(&rows), "},\"unresolved_theorems\":[", try proof_view(&unresolved), "],\"candidates\":{"]);
+    try proof_receipts(report, &*run);
+    return proof_write::<comptime 1>(report, ["}"]);
+}
+
+fn proof_revalidate_tool(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, tool: &LeanTool) -> Result<void, ProofError> {
+    var current = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move current);
+    var resolved = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move resolved);
+    var selected = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move selected);
+    try lean_find(heap, &mut selected, pool.get(opts.lean));
+    const original = try proof_view(&(*tool).exe);
+    if !equals(try proof_view(&selected), original) { return Result.Err(ProofError.LeanChanged); }
+    try lean_installation(heap, original, &mut current, &mut resolved);
+    if !equals(try proof_view(&current), try proof_view(&(*tool).installation)) ||
+        !equals(try proof_view(&resolved), try proof_view(&(*tool).resolved_paths)) {
+        return Result.Err(ProofError.LeanChanged);
+    }
+    return Result.Ok();
+}
+
+fn proof_revalidate_terms(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, run: &ProofRun) -> Result<void, ProofError> {
+    var current = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move current);
+    var path = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move path);
+    if opts.action == ProofAction.Suggest {
+        try proof_candidate_snapshot(heap, paths, &mut current);
+        if !equals(try proof_view(&current), try proof_view(&(*run).previous)) { return Result.Err(ProofError.InputChanged); }
+    } else {
+        for index in 0..vectors.len::<ProofReceipt>(&(*run).receipts) {
+            const receipt = *vectors.get::<ProofReceipt>(&(*run).receipts, index);
+            const file = try proof_path(&mut path, pool.get(opts.proofs), (*run).data.get(receipt.name));
+            strings.clear(&mut current);
+            try proof_file_hash(heap, file, false, &mut current);
+            if !equals(try proof_view(&current), (*run).data.get(receipt.digest)) { return Result.Err(ProofError.InputChanged); }
+        }
+    }
+    return Result.Ok();
+}
+
+fn proof_publish_run(heap: &HeapAllocator, opts: VerifyOptions, paths: VerifyLocation, run: &ProofRun, stages: &ProofStages) -> Result<void, ProofError> {
+    if opts.action == ProofAction.Check {
+        return proof_publish_stages(heap, paths.stage, paths.output, stages, ProofStageKind.Module);
+    }
+    if vectors.len::<ProofReceipt>(&(*run).receipts) != 0 {
+        var path = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move path);
+        const directory = try proof_path(&mut path, paths.output, "candidates");
+        try file.create_directory_all(directory).map_err(proof_file_error);
+        try proof_publish_stages(heap, paths.stage, directory, stages, ProofStageKind.Candidate);
+        var data = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move data);
+        try proof_write::<comptime 1>(&mut data, ["{"]);
+        try proof_receipts(&mut data, run);
+        try proof_previous_receipts(heap, &mut data, run);
+        try proof_write::<comptime 1>(&mut data, ["}\n"]);
+        try proof_publish(heap, paths.stage, paths.output, ".zeo-candidates.json", try proof_view(&data));
+    }
+    return Result.Ok();
+}
+
+fn proof_previous_receipts(heap: &HeapAllocator, out: &mut strings.StringBuilder, run: &ProofRun) -> Result<void, ProofError> {
+    const parsed = try proof_json(heap, try proof_view(&(*run).previous));
+    defer json.release(move parsed);
+    const root = proof_json_index(json.root(&parsed));
+    if root == PROOF_NONE { return Result.Err(ProofError.CandidateOwnership); }
+    var row = proof_json_index(json.first(&parsed, root));
+    while row != PROOF_NONE {
+        const name = try proof_json_text(&parsed, row, true);
+        const hash = try proof_json_text(&parsed, row, false);
+        var generated = false;
+        for index in 0..vectors.len::<ProofReceipt>(&(*run).receipts) {
+            const receipt = *vectors.get::<ProofReceipt>(&(*run).receipts, index);
+            if equals((*run).data.get(receipt.name), name) { generated = true; break; }
+        }
+        if !generated {
+            try proof_write::<comptime 1>(out, [","]);
+            try proof_escape(out, name, false);
+            try proof_write::<comptime 3>(out, [":\"", hash, "\""]);
+        }
+        row = proof_json_index(json.next(&parsed, row));
+    }
+    return Result.Ok();
+}
+
+fn new_proof_run(heap: &HeapAllocator) -> Result<ProofRun, ProofError> {
+    const tool = try open_lean_tool(heap);
+    const data = match ProofPool.new(heap) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => { close_lean_tool(move tool); return Result.Err(problem); },
+    };
+    const receipts = match vectors.heap::<ProofReceipt>(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => { close_lean_tool(move tool); ProofPool.close(move data); return Result.Err(problem); },
+    };
+    const previous = match strings.heap(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => { close_lean_tool(move tool); ProofPool.close(move data); vectors.release::<ProofReceipt>(move receipts); return Result.Err(problem); },
+    };
+    return Result.Ok(ProofRun { tool: move tool, data: move data, receipts: move receipts, previous: move previous });
+}

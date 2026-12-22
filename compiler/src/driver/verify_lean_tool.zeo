@@ -1,0 +1,262 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use resolver;
+use source;
+use std.file;
+use std.process;
+use std.time;
+
+extern C fn zdev_proof_file_hash(path: RawPointer, length: usize, digest: RawPointer) -> u32;
+
+derive(Eq) enum LeanScan { Executables, SharedLibraries, Modules }
+
+const LEAN_SCAN_DEPTH_LIMIT: usize = 30;
+const VERIFY_LEAN_COMMIT: Text = "797c613eb9b6d4ec95db23e3e00af9ac6657f24b";
+
+resource struct LeanTool {
+    exe: strings.StringBuilder,
+    installation: strings.StringBuilder,
+    resolved_paths: strings.StringBuilder,
+    deadline: u64,
+}
+
+fn open_lean_tool(heap: &HeapAllocator) -> Result<LeanTool, ProofError> {
+    const exe = try strings.heap(heap, 0).map_err(proof_alloc);
+    const installation = match strings.heap(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => { strings.release(move exe); return Result.Err(problem); },
+    };
+    const resolved_paths = match strings.heap(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            strings.release(move exe);
+            strings.release(move installation);
+            return Result.Err(problem);
+        },
+    };
+    return Result.Ok(LeanTool { exe: move exe, installation: move installation, resolved_paths: move resolved_paths, deadline: 0 });
+}
+
+fn close_lean_tool(value: LeanTool) -> void {
+    strings.release(move value.exe);
+    strings.release(move value.installation);
+    strings.release(move value.resolved_paths);
+}
+
+fn lean_executable() -> Text<'static> {
+    comptime if core.comptime.is_windows() { return "lean.exe"; } else { return "lean"; }
+}
+
+fn lean_find(heap: &HeapAllocator, out: &mut strings.StringBuilder, selected: Text) -> Result<void, ProofError> {
+    var target = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move target);
+    if !equals(selected, "") { return proof_write::<comptime 1>(out, [try proof_real(selected, &mut target)]); }
+    var storage = try core.mem.allocate_heap(heap, 32768, 0).map_err(proof_alloc);
+    defer core.mem.release(move storage);
+    const search = match try process.environment("PATH", &mut storage).map_err(proof_process_error) {
+        Option.Some(path) => path,
+        Option.None => { return Result.Err(ProofError.LeanPin); },
+    };
+    const delimiter = comptime if core.comptime.is_windows() { b';' } else { b':' };
+    var path = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move path);
+    var start: usize = 0;
+    while start < proof_len(search) {
+        const end = proof_find(search, delimiter, start);
+        if end != start {
+            const trial = try proof_path(&mut path, proof_part(search, start, end), lean_executable());
+            match proof_real(trial, &mut target) {
+                Result.Ok(full) => { return proof_write::<comptime 1>(out, [full]); },
+                Result.Err(_) => {},
+            }
+        }
+        start = end + 1;
+    }
+    return Result.Err(ProofError.LeanPin);
+}
+
+fn lean_root(exe: Text) -> Result<Text, ProofError> {
+    if !equals(native_basename(exe), lean_executable()) { return Result.Err(ProofError.LeanPin); }
+    const bin = proof_parent(exe);
+    if proof_len(bin) < 5 || !equals(native_basename(proof_part(bin, 0, proof_len(bin) - 1)), "bin") {
+        return Result.Err(ProofError.LeanPin);
+    }
+    return Result.Ok(proof_part(bin, 0, proof_len(bin) - 4));
+}
+
+fn lean_init(heap: &HeapAllocator, tool: &mut LeanTool, paths: VerifyLocation, selected: Text, report: &mut strings.StringBuilder, detail: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    try lean_find(heap, &mut (*tool).exe, selected);
+    const exe = try proof_view(&(*tool).exe);
+    try lean_installation(heap, exe, &mut (*tool).installation, &mut (*tool).resolved_paths);
+    var option = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move option);
+    const ms = match try process.environment("ZEO_VERIFY_TIMEOUT_MS", &mut option).map_err(proof_process_error) {
+        Option.Some(value) => proof_id(value),
+        Option.None => core.num.assert_exact(usize, PROOF_TOOL_TIMEOUT_MS),
+    };
+    if ms == 0 || ms > core.num.assert_exact(usize, PROOF_TOOL_TIMEOUT_MS) { return Result.Err(ProofError.Timeout); }
+    (*tool).deadline = time.now().ticks_ns + core.num.assert_exact(u64, ms) * 1000000;
+    var out = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move out);
+    try lean_command::<comptime 1>(heap, &*tool, paths.stage, ["--version"], &mut out, detail);
+    const version = proof_trim(try proof_view(&out));
+    if !core.bytes.starts_with(core.text.bytes(version), b"Lean (version 4.24.0, ") ||
+        !proof_contains(version, ", commit 797c613eb9b6d4ec95db23e3e00af9ac6657f24b, ") ||
+        proof_find(version, b'\n', 0) != proof_len(version) {
+        return Result.Err(ProofError.LeanPin);
+    }
+    try proof_write::<comptime 3>(report, [",\"lean\":{\"commit\":\"", VERIFY_LEAN_COMMIT, "\",\"version\":"]);
+    try proof_escape(report, version, false);
+    try proof_write::<comptime 3>(report, [",\"installation_files\":", try proof_view(&(*tool).installation), "}"]);
+    try lean_command::<comptime 1>(heap, &*tool, paths.stage, ["--print-libdir"], &mut out, detail);
+    const lib = try proof_real(proof_trim(try proof_view(&out)), &mut option);
+    var name = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move name);
+    const expected = try proof_name::<comptime 2>(&mut name, [try lean_root(exe), "lib/lean"]);
+    if !equals(lib, expected) { return Result.Err(ProofError.LeanPin); }
+    for index in 0..12 {
+        const source = proof_semantic_name(index);
+        const output = try proof_name::<comptime 2>(&mut name, [proof_part(source, 0, proof_len(source) - 5), ".olean"]);
+        try lean_command::<comptime 3>(heap, &*tool, paths.stage, ["-o", output, source], &mut out, detail);
+    }
+    return Result.Ok();
+}
+
+fn proof_contains(value: Text, needle: Text) -> bool {
+    const size = proof_len(value);
+    const len = proof_len(needle);
+    if len > size { return false; }
+    for index in 0..size - len + 1 {
+        if core.bytes.starts_with(core.mem.subslice(core.text.bytes(value), index, size - index), core.text.bytes(needle)) { return true; }
+    }
+    return false;
+}
+
+fn lean_command<comptime N: usize>(heap: &HeapAllocator, tool: &LeanTool, stage: Text, args: [Text; N], out: &mut strings.StringBuilder, detail: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    const now = time.now().ticks_ns;
+    if now >= (*tool).deadline { return Result.Err(ProofError.Timeout); }
+    const remaining = core.num.assert_exact(u32, ((*tool).deadline - now + 999999) / 1000000);
+    const code = try proof_process::<comptime N>(heap, try proof_view(&(*tool).exe), stage, stage, args, remaining, true, out, detail);
+    if code != 0 {
+        try proof_write::<comptime 1>(detail, [try proof_view(&*out)]);
+        return Result.Err(if code == 1 { ProofError.LeanFailure } else { ProofError.Tool });
+    }
+    strings.clear(detail);
+    return Result.Ok();
+}
+
+fn lean_compile(heap: &HeapAllocator, tool: &LeanTool, stage: Text, name: Text, data: Text, stages: &mut ProofStages, kind: ProofStageKind, out: &mut strings.StringBuilder, detail: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    var source_name = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move source_name);
+    var output_name = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move output_name);
+    const file = try proof_name::<comptime 2>(&mut source_name, [name, ".lean"]);
+    try proof_stage_write(heap, stage, stages, kind, file, data);
+    const output = try proof_name::<comptime 2>(&mut output_name, [name, ".olean"]);
+    return lean_command::<comptime 3>(heap, tool, stage, ["-o", output, file], out, detail);
+}
+
+fn lean_installation(heap: &HeapAllocator, exe: Text, out: &mut strings.StringBuilder, resolved_paths: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    const root = try lean_root(exe);
+    var pool = try ProofPool.new(heap);
+    defer ProofPool.close(move pool);
+    var files = try vectors.heap::<ProofText>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<ProofText>(move files);
+    var path = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move path);
+    const init = try proof_name::<comptime 2>(&mut path, [root, "lib/lean/Init.olean"]);
+    if !source.is_regular_entry(init) { return Result.Err(ProofError.LeanPin); }
+    try lean_collect(heap, root, "bin", LeanScan.Executables, 0, &mut pool, &mut files);
+    try lean_collect(heap, root, "lib", LeanScan.SharedLibraries, 0, &mut pool, &mut files);
+    try lean_collect(heap, root, "lib/lean", LeanScan.Modules, 0, &mut pool, &mut files);
+    try proof_write::<comptime 1>(out, ["{"]);
+    var canonical = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move canonical);
+    for index in 0..vectors.len::<ProofText>(&files) {
+        const name = pool.get(*vectors.get::<ProofText>(&files, index));
+        const file = try proof_name::<comptime 2>(&mut path, [root, name]);
+        const resolved = try proof_real(file, &mut canonical);
+        if !core.bytes.starts_with(core.text.bytes(resolved), core.text.bytes(root)) {
+            return Result.Err(ProofError.LeanPin);
+        }
+        try proof_write::<comptime 2>(resolved_paths, [resolved, "\0"]);
+        if index != 0 { try proof_write::<comptime 1>(out, [","]); }
+        try proof_escape(out, name, false);
+        try proof_write::<comptime 1>(out, [":\""]);
+        try lean_file_hash(heap, resolved, out);
+        try proof_write::<comptime 1>(out, ["\""]);
+    }
+    return proof_write::<comptime 1>(out, ["}"]);
+}
+
+fn lean_collect(heap: &HeapAllocator, root: Text, relative: Text, mode: LeanScan, depth: usize, pool: &mut ProofPool, files: &mut vectors.Vec<ProofText>) -> Result<void, ProofError> {
+    if depth > LEAN_SCAN_DEPTH_LIMIT { return Result.Err(ProofError.LeanPin); }
+    var path = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move path);
+    var entry_path = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move entry_path);
+    const directory = try proof_name::<comptime 2>(&mut path, [root, relative]);
+    if !source.is_regular_entry(directory) { return Result.Err(ProofError.LeanPin); }
+    var listing = try file.open_directory(directory).map_err(proof_file_error);
+    defer file.close_directory(move listing);
+    var entry = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move entry);
+    var child_path = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move child_path);
+    while true {
+        match try file.next_entry(&mut listing, &mut entry).map_err(proof_file_error) {
+            Option.None => { break; },
+            Option.Some(name) => {
+                const child = try proof_path(&mut entry_path, relative, name);
+                const disk = try proof_name::<comptime 2>(&mut child_path, [root, child]);
+                const info = try file.metadata(disk).map_err(proof_file_error);
+                if info.kind == file.EntryKind.Directory {
+                    if mode == LeanScan.Modules { try lean_collect(heap, root, child, mode, depth + 1, pool, files); }
+                    continue;
+                }
+                const shared = proof_has_suffix(name, ".dll") || proof_has_suffix(name, ".dylib") || proof_has_suffix(name, ".so") || proof_contains(name, ".so.");
+                const library = mode == LeanScan.Modules && (proof_has_suffix(name, ".olean") || proof_has_suffix(name, ".olean.private") || proof_has_suffix(name, ".olean.server") || proof_has_suffix(name, ".ir"));
+                if mode == LeanScan.Executables || shared || library {
+                    if info.kind != file.EntryKind.File { return Result.Err(ProofError.LeanPin); }
+                    const stored = try pool.put(child);
+                    try lean_insert(&*pool, files, stored);
+                }
+            },
+        }
+    }
+    return Result.Ok();
+}
+
+fn lean_insert(pool: &ProofPool, files: &mut vectors.Vec<ProofText>, item: ProofText) -> Result<void, ProofError> {
+    var first: usize = 0;
+    var last = vectors.len::<ProofText>(&*files);
+    while first < last {
+        const middle = first + (last - first) / 2;
+        const compare = core.text.compare(pool.get(item), pool.get(*vectors.get::<ProofText>(&*files, middle)));
+        if compare > 0 { first = middle + 1; } else { last = middle; }
+    }
+    var at = vectors.len::<ProofText>(&*files);
+    try proof_push::<ProofText>(&mut *files, item);
+    while at > first {
+        const previous = *vectors.get::<ProofText>(&*files, at - 1);
+        *vectors.get_mut::<ProofText>(&mut *files, at) = previous;
+        at -= 1;
+    }
+    *vectors.get_mut::<ProofText>(&mut *files, first) = item;
+    return Result.Ok();
+}
+
+fn lean_file_hash(heap: &HeapAllocator, path: Text, out: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    const name = core.text.bytes(path);
+    var bytes: [u8; 64] = [0; 64];
+    const status: u32;
+    {
+        const target = core.mem.slice_mut_from_array(&mut bytes);
+        // SAFETY: The host provider reads the live path and fills exactly 64 bytes on success.
+        unsafe { status = zdev_proof_file_hash(core.mem.raw_slice(name), core.mem.len(name), core.mem.raw_slice_mut(&target)); }
+    }
+    if status == 2 { return proof_file_hash(heap, path, false, out); }
+    if status != 1 { return Result.Err(ProofError.File); }
+    return proof_write::<comptime 1>(out, [try core.text.validate(core.mem.slice_from_array(&bytes)).map_err(proof_utf8)]);
+}

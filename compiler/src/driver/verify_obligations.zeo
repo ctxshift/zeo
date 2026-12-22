@@ -1,0 +1,190 @@
+use core;
+use resolver;
+use core.string_builder as strings;
+use core.vector as vectors;
+
+struct ProofGoal {
+    file: ProofText,
+    theorem: ProofText,
+    proposition: ProofText,
+    params: usize,
+    witness: bool,
+}
+
+resource struct ProofExport {
+    pool: ProofPool,
+    laws: strings.StringBuilder,
+    contracts: strings.StringBuilder,
+    obligations: strings.StringBuilder,
+    goals: vectors.Vec<ProofGoal>,
+}
+
+fn proof_obligation_header(out: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    return proof_write::<comptime 1>(out, ["import Model\nimport Zeo.LawInput\n\nset_option autoImplicit false\nopen Zeo\n"]);
+}
+
+fn proof_build_goals(exported: &mut ProofExport, model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, contracts: bool, total: bool, laws: Text) -> Result<void, ProofError> {
+    try proof_obligation_header(&mut (*exported).obligations);
+    if contracts {
+        return proof_build_contracts(exported, model, program, heap, total);
+    }
+    if !equals(laws, "") {
+        return proof_external_laws(exported, model, program, heap, laws);
+    }
+    var order = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<usize>(move order);
+    for index in 0..vectors.len::<ProofText>(&(*program).laws) {
+        try proof_push::<usize>(&mut order, index);
+        var position = index;
+        while position > 0 {
+            const before = *vectors.get::<usize>(&order, position - 1);
+            const previous = try proof_function_row(program, *vectors.get::<ProofText>(&(*program).laws, before));
+            const current = try proof_function_row(program, *vectors.get::<ProofText>(&(*program).laws, index));
+            const by_source = core.text.compare(current.source, previous.source);
+            if by_source > 0 || (by_source == 0 && core.text.compare(current.name, previous.name) >= 0) { break; }
+            *vectors.get_mut::<usize>(&mut order, position) = before;
+            *vectors.get_mut::<usize>(&mut order, position - 1) = index;
+            position -= 1;
+        }
+    }
+    for index in 0..vectors.len::<usize>(&order) {
+        const ordinal = *vectors.get::<usize>(&order, index);
+        const function = try proof_function_row(program, *vectors.get::<ProofText>(&(*program).laws, ordinal));
+        try proof_inline_law(exported, model, program, function, heap);
+    }
+    return Result.Ok();
+}
+
+fn proof_name<'a, comptime N: usize>(out: &'a mut strings.StringBuilder, parts: [Text; N]) -> Result<Text<'a>, ProofError> {
+    strings.clear(&mut *out);
+    try proof_write::<comptime N>(&mut *out, parts);
+    return proof_view(&*out);
+}
+
+fn proof_goal(heap: &HeapAllocator, exported: &mut ProofExport, file_parts: [Text; 3], theorem_parts: [Text; 3], prop_parts: [Text; 3], params: usize, witness: bool) -> Result<ProofGoal, ProofError> {
+    var text = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move text);
+    const pool = &mut (*exported).pool;
+    const file = try pool.put(try proof_name::<comptime 3>(&mut text, file_parts));
+    const theorem = try pool.put(try proof_name::<comptime 3>(&mut text, theorem_parts));
+    const proposition = try pool.put(try proof_name::<comptime 3>(&mut text, prop_parts));
+    for index in 0..vectors.len::<ProofGoal>(&(*exported).goals) {
+        const previous = *vectors.get::<ProofGoal>(&(*exported).goals, index);
+        if equals(pool.get(file), pool.get(previous.file)) { return Result.Err(ProofError.DuplicateObligation); }
+    }
+    const goal = ProofGoal { file, theorem, proposition, params, witness };
+    try proof_push::<ProofGoal>(&mut (*exported).goals, goal);
+    return Result.Ok(goal);
+}
+
+fn proof_inline_law(exported: &mut ProofExport, model: &mut ProofModel, program: &ProofProgram, law: ProofFunction, heap: &HeapAllocator) -> Result<void, ProofError> {
+    var scratch = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move scratch);
+    try proof_write::<comptime 3>(&mut scratch, [law.source, "\0", law.name]);
+    const hash = resolver.native_text_digest(try proof_view(&scratch));
+    const identity = try core.text.validate(core.mem.slice_from_array(&hash)).map_err(proof_utf8);
+    strings.clear(&mut scratch);
+    try proof_symbol(&mut scratch, law, "zeo_ensures_");
+    _ = try model_add(model, program, heap, law, try proof_view(&scratch), law.body, PROOF_NONE, "");
+    const out = &mut (*exported).obligations;
+    try proof_write::<comptime 5>(out, ["\nabbrev ZeoLaws.law_", identity, ".ensures := ", try proof_view(&scratch), "\n"]);
+    if law.requires != PROOF_NONE {
+        strings.clear(&mut scratch);
+        try proof_symbol(&mut scratch, law, "zeo_requires_");
+        _ = try model_add(model, program, heap, law, try proof_view(&scratch), law.requires, PROOF_NONE, "");
+        try proof_write::<comptime 5>(out, ["abbrev ZeoLaws.law_", identity, ".requires := ", try proof_view(&scratch), "\n"]);
+    }
+    try proof_inline_property(out, program, law, identity);
+    return proof_law_record(heap, exported, law, identity, "total");
+}
+
+fn proof_inline_property(out: &mut strings.StringBuilder, program: &ProofProgram, law: ProofFunction, id: Text) -> Result<void, ProofError> {
+    const pre = law.requires != PROOF_NONE;
+    try proof_write::<comptime 3>(out, ["def ZeoLaws.law_", id, ".property : Prop :=\n  "]);
+    try proof_binders(out, program, law.params, "∀");
+    if pre {
+        try proof_write::<comptime 3>(out, ["(match ZeoLaws.law_", id, ".requires"]);
+        try proof_arguments(out, program, law.params, " arg");
+        try proof_write::<comptime 1>(out, [" with\n  | .ok false => True\n  | .ok true => "]);
+    }
+    try proof_write::<comptime 3>(out, ["ZeoLaws.law_", id, ".ensures"]);
+    try proof_arguments(out, program, law.params, " arg");
+    try proof_write::<comptime 1>(out, [if pre { " = .ok true\n  | .failed _ => False)\n" } else { " = .ok true\n" }]);
+    try proof_write::<comptime 3>(out, ["def ZeoLaws.law_", id, ".hasInput : Prop :=\n  "]);
+    try proof_binders(out, program, law.params, "∃");
+    if pre {
+        try proof_write::<comptime 3>(out, ["ZeoLaws.law_", id, ".requires"]);
+        try proof_arguments(out, program, law.params, " arg");
+        return proof_write::<comptime 1>(out, [" = .ok true\n"]);
+    }
+    return proof_write::<comptime 1>(out, ["True\n"]);
+}
+
+fn proof_binders(out: &mut strings.StringBuilder, program: &ProofProgram, first: usize, quantifier: Text) -> Result<void, ProofError> {
+    if first == PROOF_NONE { return Result.Ok(); }
+    try proof_write::<comptime 1>(out, [quantifier]);
+    try proof_parameter_binders(out, program, first);
+    return proof_write::<comptime 1>(out, [", "]);
+}
+
+fn proof_parameter_binders(out: &mut strings.StringBuilder, program: &ProofProgram, first: usize) -> Result<void, ProofError> {
+    var index = first;
+    var ordinal: usize = 0;
+    while index != PROOF_NONE {
+        const parameter = try proof_node(program, index);
+        try proof_write::<comptime 1>(out, [" (arg"]);
+        try proof_nat(out, ordinal);
+        try proof_write::<comptime 1>(out, [" : "]);
+        try proof_type(out, program, parameter.ty);
+        try proof_write::<comptime 1>(out, [")"]);
+        index = try proof_next(program, index);
+        ordinal += 1;
+    }
+    return Result.Ok();
+}
+
+fn proof_arguments(out: &mut strings.StringBuilder, program: &ProofProgram, first: usize, prefix: Text) -> Result<void, ProofError> {
+    var index = first;
+    var ordinal: usize = 0;
+    while index != PROOF_NONE {
+        try proof_write::<comptime 1>(out, [prefix]);
+        try proof_nat(out, ordinal);
+        const parameter = try proof_node(program, index);
+        index = try proof_next(program, index);
+        ordinal += 1;
+    }
+    return Result.Ok();
+}
+
+fn proof_law_record(heap: &HeapAllocator, exported: &mut ProofExport, function: ProofFunction, id: Text, mode: Text) -> Result<void, ProofError> {
+    const property = try proof_goal(heap, exported, ["law-", id, ".lean"], ["ZeoProofs.law_", id, ".property"], ["ZeoLaws.law_", id, ".property"], function.params, false);
+    const witness = try proof_goal(heap, exported, ["law-", id, ".witness.lean"], ["ZeoProofs.law_", id, ".hasInput"], ["ZeoLaws.law_", id, ".hasInput"], function.params, true);
+    const out = &mut (*exported).laws;
+    if strings.len(&*out) != 0 { try proof_write::<comptime 1>(out, [","]); }
+    const pool = &(*exported).pool;
+    try proof_write::<comptime 8>(out, ["{\"id\":\"", id, "\",\"mode\":\"", mode, "\",\"proposition\":\"", pool.get(property.proposition), "\",\"selector\":", ""]);
+    try proof_selector(out, function, function.name);
+    return proof_write::<comptime 7>(out, [",\"theorem\":\"", pool.get(property.theorem), "\",\"witness_proposition\":\"", pool.get(witness.proposition), "\",\"witness_theorem\":\"", pool.get(witness.theorem), "\"}"]);
+}
+
+fn proof_params_json(out: &mut strings.StringBuilder, program: &ProofProgram, first: usize) -> Result<void, ProofError> {
+    try proof_write::<comptime 1>(out, ["["]);
+    var index = first;
+    while index != PROOF_NONE {
+        if index != first { try proof_write::<comptime 1>(out, [","]); }
+        const node = try proof_node(program, index);
+        try proof_escape(out, node.ty, false);
+        index = try proof_next(program, index);
+    }
+    return proof_write::<comptime 1>(out, ["]"]);
+}
+
+fn proof_isolated(out: &mut strings.StringBuilder, label: Text, term: Text) -> Result<void, ProofError> {
+    const input = if core.bytes.starts_with(core.text.bytes(term), b"\xef\xbb\xbf") { proof_part(term, 3, proof_len(term)) } else { term };
+    const size = proof_len(input);
+    if proof_skip_unicode_space(core.text.bytes(input), 0, size, false) == size { return Result.Err(ProofError.EmptyProofTerm); }
+    try proof_write::<comptime 1>(out, ["zeo_law_term% "]);
+    try proof_escape(out, label, true);
+    try proof_write::<comptime 1>(out, [" "]);
+    return proof_escape(out, input, true);
+}

@@ -15,6 +15,8 @@ struct Assignment {
     value: TextId,
 }
 
+derive(Eq) enum TomlMode { Package, Law }
+
 struct Toml<'a> {
     input: Text<'a>,
     offset: usize,
@@ -92,18 +94,22 @@ impl Toml {
         return self.require(quote);
     }
 
-    fn value(self: &mut Self, depth: usize) -> Result<TextId,
-    Error> {
+    fn value(self: &mut Self, depth: usize) -> Result<TextId, Error> {
+        return self.value_in(depth, TomlMode.Package);
+    }
+
+    fn value_in(self: &mut Self, depth: usize, mode: TomlMode) -> Result<TextId, Error> {
         if depth > TOML_DEPTH_LIMIT {
             return Result.Err(Error.Manifest);
         }
         const start = (*self).offset;
         if self.peek() == b'"' || self.peek() == b'\'' {
-            try self.string();
+            if mode == TomlMode.Law { try law_toml_string(self, true); }
+            else { try self.string(); }
         } else if self.eat(b'[') {
             self.lines();
             while !self.eat(b']') {
-                try self.value(depth + 1);
+                try self.value_in(depth + 1, mode);
                 self.lines();
                 if !self.eat(b',') {
                     try self.require(b']');
@@ -114,7 +120,7 @@ impl Toml {
         } else if self.eat(b'{') {
             self.spaces();
             while !self.eat(b'}') {
-                try self.assignment(depth + 1);
+                try self.assignment_in(depth + 1, mode);
                 self.spaces();
                 if !self.eat(b',') {
                     try self.require(b'}');
@@ -123,18 +129,46 @@ impl Toml {
                 self.spaces();
             }
         } else {
-            try self.word();
+            if mode == TomlMode.Law { _ = self.eat(b'+'); }
+            _ = try self.word();
         }
         return Result.Ok(TextId { start, len: (*self).offset - start });
     }
 
     fn assignment(self: &mut Self, depth: usize) -> Result<Assignment,
     Error> {
-        const key = try self.word();
+        return self.assignment_in(depth, TomlMode.Package);
+    }
+
+    fn key_in(self: &mut Self, mode: TomlMode) -> Result<TextId, Error> {
+        const start = (*self).offset;
+        if mode == TomlMode.Package { return self.word(); }
+        if self.peek() == 34 || self.peek() == 39 { try law_toml_string(self, false); }
+        else {
+            while bare(self.peek()) { (*self).offset += 1; }
+            if (*self).offset == start { return Result.Err(Error.Manifest); }
+        }
+        return Result.Ok(TextId { start, len: (*self).offset - start });
+    }
+
+    fn law_header(self: &mut Self) -> Result<TextId, Error> {
+        const start = (*self).offset;
+        var key = try self.key_in(TomlMode.Law);
+        self.spaces();
+        while self.eat(b'.') {
+            self.spaces();
+            key = try self.key_in(TomlMode.Law);
+            self.spaces();
+        }
+        return Result.Ok(TextId { start, len: key.start + key.len - start });
+    }
+
+    fn assignment_in(self: &mut Self, depth: usize, mode: TomlMode) -> Result<Assignment, Error> {
+        const key = try self.key_in(mode);
         self.spaces();
         try self.require(b'=');
         self.spaces();
-        const value = try self.value(depth);
+        const value = try self.value_in(depth, mode);
         return Result.Ok(Assignment { key, value });
     }
 }
@@ -151,6 +185,10 @@ fn at<'a>(input: Text<'a>, id: TextId) -> Text<'a> {
 }
 
 fn parse_toml(input: Text, fields: &mut vectors.Vec<Field>) -> Result<void, Error> {
+    return parse_toml_in(input, fields, TomlMode.Package);
+}
+
+fn parse_toml_in(input: Text, fields: &mut vectors.Vec<Field>, mode: TomlMode) -> Result<void, Error> {
     var cursor = Toml { input, offset: 0 };
     var section = TextId { start: 0, len: 0 };
     var instance: usize = 0;
@@ -159,7 +197,7 @@ fn parse_toml(input: Text, fields: &mut vectors.Vec<Field>) -> Result<void, Erro
         if cursor.eat(b'[') {
             const array = cursor.eat(b'[');
             cursor.spaces();
-            section = try cursor.word();
+            section = if mode == TomlMode.Law { try cursor.law_header() } else { try cursor.key_in(mode) };
             cursor.spaces();
             try cursor.require(b']');
             if array {
@@ -181,7 +219,7 @@ fn parse_toml(input: Text, fields: &mut vectors.Vec<Field>) -> Result<void, Erro
             } };
             try append::<Field>(fields, Field { section, instance, key, value });
         } else {
-            const entry = try cursor.assignment(0);
+            const entry = try cursor.assignment_in(0, mode);
             const key = entry.key;
             const value = entry.value;
             for index in 0..vectors.len::<Field>(&*fields) {

@@ -7,6 +7,18 @@ records one arrival in an unsigned 8-bit occupancy counter. When the
 counter is below 255, the function must finish successfully and increase it
 by exactly one. The proof covers every input satisfying that precondition.
 
+## Verify with the installed compiler
+
+The self-hosted installation includes the Lean semantic sources. Use
+`zeo-dev verify export` to generate obligations with a restricted PATH that
+contains neither Python nor Lean. For `zeo-dev verify suggest` and
+`zeo-dev verify check`, pass `--lean PATH` to the Lean 4.24.0 distribution's
+`bin/lean` executable (`bin/lean.exe` on Windows). The verifier also accepts
+that distribution on PATH. Ordinary builds and runs work with Lean off PATH.
+
+For a development binary built directly from a checkout, set
+`ZEO_VERIFY_SEMANTICS` to the checkout's `verification/lean` directory.
+
 ## Build and run the example
 
 From the root of a Zeo source checkout with [mise, Rust and a native C

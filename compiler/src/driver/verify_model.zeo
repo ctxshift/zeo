@@ -1,0 +1,475 @@
+use core;
+use core.buffer as buffers;
+use core.string_builder as strings;
+use core.vector as vectors;
+
+struct ProofBody {
+    function: ProofText,
+    symbol: ProofText,
+    body: usize,
+}
+
+resource struct ProofModel {
+    symbols: ProofPool,
+    bodies: vectors.Vec<ProofBody>,
+    active: vectors.Vec<usize>,
+    definitions: strings.StringBuilder,
+    serial: usize,
+}
+
+fn new_proof_model(heap: &HeapAllocator) -> Result<ProofModel, ProofError> {
+    const symbols = try ProofPool.new(heap);
+    const bodies = match vectors.heap::<ProofBody>(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            ProofPool.close(move symbols);
+            return Result.Err(problem);
+        },
+    };
+    const active = match vectors.heap::<usize>(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            ProofPool.close(move symbols);
+            vectors.release::<ProofBody>(move bodies);
+            return Result.Err(problem);
+        },
+    };
+    const definitions = match strings.heap(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            ProofPool.close(move symbols);
+            vectors.release::<ProofBody>(move bodies);
+            vectors.release::<usize>(move active);
+            return Result.Err(problem);
+        },
+    };
+    return Result.Ok(ProofModel { symbols: move symbols, bodies: move bodies, active: move active, definitions: move definitions, serial: 0 });
+}
+
+fn release_proof_model(model: ProofModel) -> void {
+    ProofPool.close(move model.symbols);
+    vectors.release::<ProofBody>(move model.bodies);
+    vectors.release::<usize>(move model.active);
+    strings.release(move model.definitions);
+}
+
+fn model_function(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, id: usize) -> Result<ProofText, ProofError> {
+    for index in 0..vectors.len::<usize>(&(*model).active) {
+        if *vectors.get::<usize>(&(*model).active, index) == id {
+            return Result.Err(ProofError.RecursiveCallIsOutsideCheckedScalarProofCoverage);
+        }
+    }
+    for index in 0..vectors.len::<ProofBody>(&(*model).bodies) {
+        const entry = *vectors.get::<ProofBody>(&(*model).bodies, index);
+        const fn_info = try proof_function_row(program, entry.function);
+        if equals(fn_info.kind, "zeo") && fn_info.id == id { return Result.Ok(entry.symbol); }
+    }
+    const function = try proof_function(program, id);
+    if !equals(function.kind, "zeo") { return Result.Err(ProofError.CalleeHasNoEligibleCheckedScalarBody); }
+    var name = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move name);
+    try proof_symbol(&mut name, function, "ZeoGenerated.fn_");
+    try proof_write::<comptime 1>(&mut name, ["_"]);
+    const symbol = try proof_view(&name);
+    for index in 0..vectors.len::<ProofBody>(&(*model).bodies) {
+        const entry = *vectors.get::<ProofBody>(&(*model).bodies, index);
+        if equals((*model).symbols.get(entry.symbol), symbol) {
+            return Result.Err(ProofError.AmbiguousCheckedFunction);
+        }
+    }
+    try proof_push::<usize>(&mut (*model).active, id);
+    const built = model_add(model, program, heap, function, symbol, function.body, PROOF_NONE, "");
+    _ = vectors.pop::<usize>(&mut (*model).active);
+    return built;
+}
+
+// Pure branches can repeat a continuation without allocating a Lean
+// temporary. Limit the rendered source by the verifier's staged file limit.
+const MODEL_SOURCE_LIMIT: usize = PROOF_SOURCE_LIMIT;
+const MODEL_TEMPORARY_LIMIT: usize = 20000;
+const MODEL_DEPTH_LIMIT: usize = 512;
+// Pure discarded expressions leave nothing in the output. Charge both node
+// visits and continuation resumes to bound the retained slots and steps too.
+const MODEL_WORK_LIMIT: usize = 1048576;
+const MODEL_VALUE_STORAGE_LIMIT: usize = 16777216;
+
+struct ModelSlot {
+    binding: usize,
+    value: ProofText,
+    parent: usize,
+}
+
+enum ModelStep {
+    Finish,
+    Return,
+    Ignore(usize),
+    Sequence(usize, usize),
+    Store(usize, usize),
+    Update(usize, usize, usize),
+    Branch(usize, usize, usize),
+    Unary(usize, usize),
+    Left(usize, usize),
+    Right(usize, ProofText, usize),
+    Argument(usize, ProofText, ProofText, usize, usize),
+}
+
+resource struct ModelBody {
+    out: strings.StringBuilder,
+    values: ProofPool,
+    slots: vectors.Vec<ModelSlot>,
+    steps: vectors.Vec<ModelStep>,
+    site: usize,
+    predicate: ProofText,
+    work: usize,
+}
+
+fn model_add(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, function: ProofFunction, name: Text, body: usize, site: usize, predicate: Text) -> Result<ProofText, ProofError> {
+    var out = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move out);
+    if strings.len(&(*model).definitions) != 0 {
+        try proof_write::<comptime 1>(&mut out, ["\n"]);
+    }
+    try proof_write::<comptime 3>(&mut out, ["@[zeo_model_unfold] def ", name, " "]);
+    var values = try ProofPool.new(heap);
+    const probe = match values.put(predicate) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => { ProofPool.close(move values); return Result.Err(problem); },
+    };
+    const slots = match vectors.heap::<ModelSlot>(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            ProofPool.close(move values);
+            return Result.Err(problem);
+        },
+    };
+    const steps = match vectors.heap::<ModelStep>(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            ProofPool.close(move values);
+            vectors.release::<ModelSlot>(move slots);
+            return Result.Err(problem);
+        },
+    };
+    const rendered = match strings.heap(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            ProofPool.close(move values);
+            vectors.release::<ModelSlot>(move slots);
+            vectors.release::<ModelStep>(move steps);
+            return Result.Err(problem);
+        },
+    };
+    var state = ModelBody { out: move rendered, values: move values, slots: move slots, steps: move steps, site, predicate: probe, work: 0 };
+    defer release_model_body(move state);
+    var params = function.params;
+    var environment = PROOF_NONE;
+    while params != PROOF_NONE {
+        const parameter = try proof_node(program, params);
+        const binding = try model_parameter(&mut out, &mut state.values, program, parameter, environment != PROOF_NONE);
+        environment = try model_slot(&mut state, proof_id(parameter.arg(0)), binding, environment);
+        params = try proof_next(program, params);
+    }
+    try proof_write::<comptime 1>(&mut out, [if site == PROOF_NONE { " : Outcome (" } else { " : ContractObservation (" }]);
+    try proof_type(&mut out, program, function.result);
+    try proof_write::<comptime 1>(&mut out, [") :=\n  "]);
+    try proof_push::<ModelStep>(&mut state.steps, ModelStep.Finish());
+    try model_node(model, program, heap, &mut state, body, environment, 0, 0);
+    try proof_write::<comptime 2>(&mut out, [try proof_view(&state.out), "\n"]);
+    // Recursive callees are emitted first. Insert the separator after they have been visited.
+    const definition = try proof_view(&out);
+    const prior_size = strings.len(&(*model).definitions);
+    if prior_size >= MODEL_SOURCE_LIMIT || proof_len(definition) >= MODEL_SOURCE_LIMIT - prior_size {
+        return Result.Err(ProofError.CheckedScalarModelExceedsExpansionLimit);
+    }
+    if vectors.len::<ProofBody>(&(*model).bodies) != 0 && !core.bytes.starts_with(core.text.bytes(definition), b"\n") {
+        try proof_write::<comptime 1>(&mut (*model).definitions, ["\n"]);
+    }
+    try proof_write::<comptime 1>(&mut (*model).definitions, [definition]);
+    const symbol = try (*model).symbols.put(name);
+    if site == PROOF_NONE {
+        try proof_push::<ProofBody>(&mut (*model).bodies, ProofBody { function: function.row, symbol, body });
+    }
+    return Result.Ok(symbol);
+}
+
+fn release_model_body(state: ModelBody) -> void {
+    strings.release(move state.out);
+    ProofPool.close(move state.values);
+    vectors.release::<ModelSlot>(move state.slots);
+    vectors.release::<ModelStep>(move state.steps);
+}
+
+fn model_parameter(out: &mut strings.StringBuilder, values: &mut ProofPool, program: &ProofProgram, parameter: ProofNode, separated: bool) -> Result<ProofText, ProofError> {
+    const binding = parameter.arg(0);
+    try proof_write::<comptime 4>(out, [if separated { " " } else { "" }, "(a", binding, " : "]);
+    try proof_type(out, program, parameter.ty);
+    try proof_write::<comptime 1>(out, [")"]);
+    const offset = buffers.len(&(*values).data);
+    _ = try values.put("a");
+    _ = try values.put(binding);
+    return Result.Ok(ProofText { offset, size: proof_len(binding) + 1 });
+}
+
+fn model_slot(state: &mut ModelBody, binding: usize, value: ProofText, parent: usize) -> Result<usize, ProofError> {
+    const index = vectors.len::<ModelSlot>(&(*state).slots);
+    try proof_push::<ModelSlot>(&mut (*state).slots, ModelSlot { binding, value, parent });
+    return Result.Ok(index);
+}
+
+fn model_local(state: &ModelBody, binding: usize, environment: usize) -> Result<ProofText, ProofError> {
+    var cursor = environment;
+    while cursor != PROOF_NONE {
+        const slot = *vectors.get::<ModelSlot>(&(*state).slots, cursor);
+        if slot.binding == binding && slot.value.size != 0 { return Result.Ok(slot.value); }
+        if slot.binding == binding { break; }
+        cursor = slot.parent;
+    }
+    return Result.Err(ProofError.ReadBeforeInitializationInCheckedScalarModel);
+}
+
+fn model_step(state: &mut ModelBody, step: ModelStep) -> Result<usize, ProofError> {
+    const index = vectors.len::<ModelStep>(&(*state).steps);
+    try proof_push::<ModelStep>(&mut (*state).steps, step);
+    return Result.Ok(index);
+}
+
+fn model_simple(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, value: Text, env: usize, next: usize, depth: usize) -> Result<void, ProofError> {
+    const id = try (*state).values.put(value);
+    return model_continue(model, program, heap, state, id, env, next, depth);
+}
+
+fn model_charge(state: &mut ModelBody, depth: usize) -> Result<void, ProofError> {
+    if depth > MODEL_DEPTH_LIMIT || (*state).work >= MODEL_WORK_LIMIT ||
+        strings.len(&(*state).out) >= MODEL_SOURCE_LIMIT || buffers.len(&(*state).values.data) >= MODEL_VALUE_STORAGE_LIMIT {
+        return Result.Err(ProofError.CheckedScalarModelExceedsExpansionLimit);
+    }
+    (*state).work += 1;
+    return Result.Ok();
+}
+
+fn model_node(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, id: usize, env: usize, next: usize, depth: usize) -> Result<void, ProofError> {
+    try model_charge(state, depth);
+    const node = try proof_node(program, id);
+    const op = node.op;
+    if !equals(node.ty, "bool") && !equals(node.ty, "void") && !equals(node.ty, "never") { _ = try proof_width(program, node.ty); }
+    if equals(op, "boolean") { return model_simple(model, program, heap, state, node.arg(0), env, next, depth); }
+    if equals(op, "void") { return model_simple(model, program, heap, state, "()", env, next, depth); }
+    if equals(op, "integer") {
+        var text = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move text);
+        try proof_write::<comptime 1>(&mut text, ["(Word.ofInt ("]);
+        try proof_int_type(&mut text, program, node.ty);
+        try proof_write::<comptime 3>(&mut text, [") (", node.arg(0), "))"]);
+        return model_simple(model, program, heap, state, try proof_view(&text), env, next, depth);
+    }
+    if equals(op, "local") {
+        const value = try model_local(&*state, node.child(0), env);
+        return model_continue(model, program, heap, state, value, env, next, depth);
+    }
+    if equals(op, "block") && equals(node.arg(1), "-") && equals(node.arg(2), "-") {
+        return model_sequence(model, program, heap, state, node.child(0), env, next, depth + 1);
+    }
+    if equals(op, "tail") { return model_node(model, program, heap, state, node.child(0), env, next, depth + 1); }
+    if equals(op, "return") && equals(node.arg(1), "-") && equals(node.arg(2), "-") && equals(node.arg(3), "normal") {
+        if node.child(0) == PROOF_NONE { return proof_write::<comptime 1>(&mut (*state).out, [".ok ()"]); }
+        const step = try model_step(state, ModelStep.Return());
+        return model_node(model, program, heap, state, node.child(0), env, step, depth + 1);
+    }
+    if equals(op, "call") && equals(node.arg(1), "") {
+        const symbol = try model_function(model, program, heap, node.child(0));
+        const observed: usize = if id == (*state).site { 1 } else { 0 };
+        return model_arguments(model, program, heap, state, node.child(2), symbol, empty_proof_text(), observed, env, next, depth + 1);
+    }
+    var child = node.child(0);
+    var step = ModelStep.Ignore(next);
+    if equals(op, "if") {
+        step = ModelStep.Branch(node.child(1), node.child(2), next);
+    } else if equals(op, "unary") {
+        child = node.child(1);
+        step = ModelStep.Unary(id, next);
+    } else if equals(op, "binary") {
+        child = node.child(1);
+        step = ModelStep.Left(id, next);
+    } else if equals(op, "declare") {
+        const binding = node.child(0);
+        child = node.child(1);
+        if child == PROOF_NONE {
+            const nested = try model_slot(state, binding, empty_proof_text(), env);
+            return model_simple(model, program, heap, state, "()", nested, next, depth);
+        }
+        step = ModelStep.Store(binding, next);
+    } else if equals(op, "assign") || equals(op, "compound-assign") {
+        const compound = equals(op, "compound-assign");
+        const place = try proof_node(program, node.child(if compound { 1 } else { 0 }));
+        if !equals(place.op, "local") { return Result.Err(ProofError.AssignmentDestinationIsNotAScalarLocal); }
+        child = node.child(if compound { 2 } else { 1 });
+        const binding = place.child(0);
+        step = if compound { ModelStep.Update(id, binding, next) } else { ModelStep.Store(binding, next) };
+    } else if !equals(op, "discard") && !equals(op, "evaluate") {
+        return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+    }
+    const continuation = try model_step(state, step);
+    return model_node(model, program, heap, state, child, env, continuation, depth + 1);
+}
+
+fn model_sequence(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, id: usize, env: usize, next: usize, depth: usize) -> Result<void, ProofError> {
+    if id == PROOF_NONE { return model_simple(model, program, heap, state, "()", env, next, depth); }
+    const node = try proof_node(program, id);
+    const step = if node.next == PROOF_NONE && equals(node.op, "tail") { next } else { try model_step(state, ModelStep.Sequence(node.next, next)) };
+    return model_node(model, program, heap, state, id, env, step, depth);
+}
+
+fn model_continue(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, value: ProofText, env: usize, index: usize, depth: usize) -> Result<void, ProofError> {
+    try model_charge(state, depth);
+    const step = *vectors.get::<ModelStep>(&(*state).steps, index);
+    const next_depth = depth + 1;
+    match step {
+        ModelStep.Finish => { return proof_write::<comptime 2>(&mut (*state).out, [".ok ", (*state).values.get(value)]); },
+        ModelStep.Return => { return proof_write::<comptime 2>(&mut (*state).out, [".ok ", (*state).values.get(value)]); },
+        ModelStep.Ignore(next) => { return model_simple(model, program, heap, state, "()", env, next, next_depth); },
+        ModelStep.Sequence(node, next) => { return model_sequence(model, program, heap, state, node, env, next, next_depth); },
+        ModelStep.Store(binding, next) => {
+            const nested = try model_slot(state, binding, value, env);
+            return model_simple(model, program, heap, state, "()", nested, next, next_depth);
+        },
+        ModelStep.Update(id, binding, next) => {
+            const left = try model_local(&*state, binding, env);
+            const node = try proof_node(program, id);
+            const place = try proof_node(program, node.child(1));
+            const continuation = try model_step(state, ModelStep.Store(binding, next));
+            return model_binary(model, program, heap, state, node.arg(0), place.ty, left, value, env, continuation, next_depth);
+        },
+        ModelStep.Branch(yes, no, next) => {
+            try proof_write::<comptime 3>(&mut (*state).out, ["(if ", (*state).values.get(value), " then "]);
+            try model_node(model, program, heap, state, yes, env, next, next_depth);
+            try proof_write::<comptime 1>(&mut (*state).out, [" else "]);
+            if no == PROOF_NONE {
+                try model_simple(model, program, heap, state, "()", env, next, next_depth);
+            } else {
+                try model_node(model, program, heap, state, no, env, next, next_depth);
+            }
+            return proof_write::<comptime 1>(&mut (*state).out, [")"]);
+        },
+        ModelStep.Unary(id, next) => {
+            const node = try proof_node(program, id);
+            const op = node.arg(0);
+            if equals(op, "-") {
+                try model_bind_start(state, "Word.neg .trap ", value, "");
+                return model_bind_end(model, program, heap, state, env, next, next_depth);
+            }
+            const prefix = if equals(op, "!") { "(!" } else if equals(op, "~") { "(Word.bitNot " } else { return Result.Err(ProofError.UnsupportedCheckedUnaryOperator); };
+            return model_pure(model, program, heap, state, prefix, value, "", empty_proof_text(), env, next, next_depth);
+        },
+        ModelStep.Left(id, next) => {
+            const node = try proof_node(program, id);
+            const op = node.arg(0);
+            const rhs = node.child(2);
+            if equals(op, "&&") || equals(op, "||") {
+                const conjunction = equals(op, "&&");
+                // Discover callees in the RHS before rendering the bypass continuation.
+                if conjunction {
+                    try proof_write::<comptime 3>(&mut (*state).out, ["(if ", (*state).values.get(value), " then "]);
+                } else {
+                    try proof_write::<comptime 3>(&mut (*state).out, ["(if !(", (*state).values.get(value), ") then "]);
+                }
+                try model_node(model, program, heap, state, rhs, env, next, next_depth);
+                try proof_write::<comptime 1>(&mut (*state).out, [" else "]);
+                try model_simple(model, program, heap, state, if conjunction { "false" } else { "true" }, env, next, next_depth);
+                return proof_write::<comptime 1>(&mut (*state).out, [")"]);
+            }
+            const continuation = try model_step(state, ModelStep.Right(id, value, next));
+            return model_node(model, program, heap, state, rhs, env, continuation, next_depth);
+        },
+        ModelStep.Right(id, lhs, next) => {
+            const node = try proof_node(program, id);
+            const left = try proof_node(program, node.child(1));
+            return model_binary(model, program, heap, state, node.arg(0), left.ty, lhs, value, env, next, next_depth);
+        },
+        ModelStep.Argument(node, symbol, previous, observed, next) => {
+            var joined = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move joined);
+            try proof_write::<comptime 3>(&mut joined, [(*state).values.get(previous), " ", (*state).values.get(value)]);
+            const arguments = try (*state).values.put(try proof_view(&joined));
+            return model_arguments(model, program, heap, state, node, symbol, arguments, observed, env, next, next_depth);
+        },
+    }
+}
+
+fn model_arguments(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, node: usize, symbol: ProofText, args: ProofText, observed: usize, env: usize, next: usize, depth: usize) -> Result<void, ProofError> {
+    if node != PROOF_NONE {
+        const operand = try proof_node(program, node);
+        const continuation = try model_step(state, ModelStep.Argument(operand.next, symbol, args, observed, next));
+        return model_node(model, program, heap, state, node, env, continuation, depth);
+    }
+    if observed != 0 {
+        try proof_write::<comptime 4>(&mut (*state).out, ["(if ", (*state).values.get((*state).predicate), (*state).values.get(args), " then "]);
+    }
+    try model_bind_start(state, (*model).symbols.get(symbol), args, "");
+    try model_bind_end(model, program, heap, state, env, next, depth);
+    if observed != 0 { try proof_write::<comptime 1>(&mut (*state).out, [" else .unmet)"]); }
+    return Result.Ok();
+}
+
+fn model_bind_start(state: &mut ModelBody, prefix: Text, left: ProofText, suffix: Text) -> Result<void, ProofError> {
+    const bind = if (*state).site == PROOF_NONE { "Outcome.bind (" } else { "ContractObservation.bindOutcome (" };
+    return proof_write::<comptime 4>(&mut (*state).out, [bind, prefix, (*state).values.get(left), suffix]);
+}
+
+fn model_bind_end(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, env: usize, next: usize, depth: usize) -> Result<void, ProofError> {
+    (*model).serial += 1;
+    if (*model).serial > MODEL_TEMPORARY_LIMIT { return Result.Err(ProofError.CheckedScalarModelExceedsExpansionLimit); }
+    var name = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move name);
+    try proof_write::<comptime 1>(&mut name, ["v"]);
+    try proof_nat(&mut name, (*model).serial);
+    const value = try proof_view(&name);
+    try proof_write::<comptime 3>(&mut (*state).out, [") (fun ", value, " => "]);
+    try model_simple(model, program, heap, state, value, env, next, depth);
+    return proof_write::<comptime 1>(&mut (*state).out, [")"]);
+}
+
+fn model_pure(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, prefix: Text, left: ProofText, middle: Text, right: ProofText, env: usize, next: usize, depth: usize) -> Result<void, ProofError> {
+    var text = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move text);
+    try proof_write::<comptime 5>(&mut text, [prefix, (*state).values.get(left), middle, (*state).values.get(right), ")"]);
+    return model_simple(model, program, heap, state, try proof_view(&text), env, next, depth);
+}
+
+fn model_binary(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, op: Text, ty: Text, left: ProofText, right: ProofText, env: usize, next: usize, depth: usize) -> Result<void, ProofError> {
+    const checked = model_checked_operator(op);
+    if !equals(checked, "") {
+        try model_bind_start(state, checked, left, " ");
+        try proof_write::<comptime 1>(&mut (*state).out, [(*state).values.get(right)]);
+        return model_bind_end(model, program, heap, state, env, next, depth);
+    }
+    if equals(ty, "bool") && (equals(op, "==") || equals(op, "!=")) {
+        return model_pure(model, program, heap, state, "(", left, if equals(op, "==") { " == " } else { " != " }, right, env, next, depth);
+    }
+    const word = model_word_operator(op);
+    if equals(word, "") { return Result.Err(ProofError.UnsupportedCheckedBinaryOperator); }
+    return model_pure(model, program, heap, state, word, left, " ", right, env, next, depth);
+}
+
+fn model_checked_operator(op: Text) -> Text<'static> {
+    if equals(op, "+") { return "Word.binary .trap .add "; }
+    if equals(op, "-") { return "Word.binary .trap .sub "; }
+    if equals(op, "*") { return "Word.binary .trap .mul "; }
+    if equals(op, "/") { return "Word.binary .trap .div "; }
+    if equals(op, "%") { return "Word.binary .trap .rem "; }
+    if equals(op, "<<") { return "Word.shift .trap .left "; }
+    if equals(op, ">>") { return "Word.shift .trap .right "; }
+    return "";
+}
+
+fn model_word_operator(op: Text) -> Text<'static> {
+    if equals(op, "&") { return "(Word.bitAnd "; }
+    if equals(op, "|") { return "(Word.bitOr "; }
+    if equals(op, "^") { return "(Word.bitXor "; }
+    if equals(op, "==") { return "(Word.eq "; }
+    if equals(op, "!=") { return "(Word.ne "; }
+    if equals(op, "<") { return "(Word.lt "; }
+    if equals(op, "<=") { return "(Word.le "; }
+    if equals(op, ">") { return "(Word.gt "; }
+    if equals(op, ">=") { return "(Word.ge "; }
+    return "";
+}

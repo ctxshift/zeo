@@ -1,0 +1,361 @@
+use core;
+use core.fmt as formatting;
+use core.string_builder as strings;
+use core.vector as vectors;
+use lexer;
+
+pub struct LawSpec {
+    pub id: lexer.Span,
+    pub source: lexer.Span,
+    pub function: lexer.Span,
+    parameters: lexer.Span,
+    pub parameter_start: usize,
+    pub parameter_count: usize,
+    pub result: lexer.Span,
+    pub mode: lexer.Span,
+    pub requires: lexer.Span,
+    pub ensures: lexer.Span,
+}
+
+pub struct LawParameter {
+    pub name: lexer.Span,
+    pub ty: lexer.Span,
+}
+
+fn law_span(id: TextId) -> lexer.Span { return lexer.Span { start: id.start, end: id.start + id.len }; }
+
+fn empty_law(params: &vectors.Vec<LawParameter>) -> LawSpec {
+    const empty = lexer.Span { start: 0, end: 0 };
+    return LawSpec {
+        id: empty, source: empty, function: empty, parameters: empty,
+        parameter_start: vectors.len::<LawParameter>(params), parameter_count: 0,
+        result: empty, mode: empty, requires: empty, ensures: empty,
+    };
+}
+
+fn empty_law_parameter() -> LawParameter {
+    const empty = lexer.Span { start: 0, end: 0 };
+    return LawParameter { name: empty, ty: empty };
+}
+
+derive(Eq) enum LawSection { Root, Law, Parameter }
+
+fn law_section(raw: Text, scratch: &mut strings.StringBuilder) -> Result<LawSection, Error> {
+    if same(raw, "") { return Result.Ok(LawSection.Root); }
+    var cursor = Toml { input: raw, offset: 0 };
+    const first = try cursor.key_in(TomlMode.Law);
+    if !same(try law_toml_key(at(raw, first), &mut *scratch), "law") { return Result.Err(Error.Manifest); }
+    if cursor.offset == length(raw) { return Result.Ok(LawSection.Law); }
+    cursor.spaces();
+    try cursor.require(b'.');
+    cursor.spaces();
+    const second = try cursor.key_in(TomlMode.Law);
+    if cursor.offset != length(raw) || !same(try law_toml_key(at(raw, second), &mut *scratch), "parameters") {
+        return Result.Err(Error.Manifest);
+    }
+    return Result.Ok(LawSection.Parameter);
+}
+
+pub fn read_law_manifest(input: Text, heap: &HeapAllocator, laws: &mut vectors.Vec<LawSpec>, params: &mut vectors.Vec<LawParameter>) -> Result<void, Error> {
+    var fields = try vectors.heap::<Field>(heap, 0).map_err(storage);
+    defer vectors.release::<Field>(move fields);
+    try validate_law_controls(input);
+    try parse_toml_in(input, &mut fields, TomlMode.Law);
+    var key_text = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move key_text);
+    var section_text = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move section_text);
+    var inline_key = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move inline_key);
+    var schema = false;
+    var inline_laws = false;
+    for index in 0..vectors.len::<Field>(&fields) {
+        const field = *vectors.get::<Field>(&fields, index);
+        const section = try law_section(at(input, field.section), &mut section_text);
+        const key = try law_toml_key(at(input, field.key), &mut key_text);
+        const count = vectors.len::<LawSpec>(&*laws);
+        if section == LawSection.Root {
+            if same(key, "schema") && !schema && law_schema_one(at(input, field.value)) { schema = true; }
+            else if same(key, "law") && !inline_laws && count == 0 {
+                try read_inline_laws(input, field.value, &mut *laws, &mut *params, &mut inline_key);
+                inline_laws = true;
+            } else { return Result.Err(Error.Manifest); }
+            continue;
+        }
+        if inline_laws || field.instance == 0 { return Result.Err(Error.Manifest); }
+        if section == LawSection.Law && field.key.len == 0 {
+            if field.value.len != 1 { return Result.Err(Error.Manifest); }
+            try append::<LawSpec>(&mut *laws, empty_law(&*params));
+            continue;
+        }
+        if count == 0 { return Result.Err(Error.Manifest); }
+        const law = vectors.get_mut::<LawSpec>(&mut *laws, count - 1);
+        if section == LawSection.Law {
+            try law_field(law, key, law_span(field.value));
+            if same(key, "parameters") {
+                try read_inline_parameters(input, field.value, &mut *params, &mut inline_key);
+                (*law).parameter_count = vectors.len::<LawParameter>(&*params) - (*law).parameter_start;
+            }
+        } else if section == LawSection.Parameter && (*law).parameters.end == 0 {
+            if field.key.len == 0 {
+                if field.value.len != 1 { return Result.Err(Error.Manifest); }
+                try append::<LawParameter>(&mut *params, empty_law_parameter());
+                (*law).parameter_count += 1;
+            } else {
+                if (*law).parameter_count == 0 { return Result.Err(Error.Manifest); }
+                const last = vectors.len::<LawParameter>(&*params) - 1;
+                const parameter = vectors.get_mut::<LawParameter>(&mut *params, last);
+                try law_parameter_field(parameter, key, law_span(field.value));
+            }
+        } else { return Result.Err(Error.Manifest); }
+    }
+    if !schema { return Result.Err(Error.Manifest); }
+    for index in 0..vectors.len::<LawSpec>(&*laws) {
+        const law = *vectors.get::<LawSpec>(&*laws, index);
+        if law.parameters.end == 0 && law.parameter_count == 0 { return Result.Err(Error.Manifest); }
+    }
+    for index in 0..vectors.len::<LawParameter>(&*params) {
+        const parameter = *vectors.get::<LawParameter>(&*params, index);
+        if parameter.name.end == 0 || parameter.ty.end == 0 { return Result.Err(Error.Manifest); }
+    }
+    return Result.Ok();
+}
+
+fn law_field(law: &mut LawSpec, key: Text, value: lexer.Span) -> Result<void, Error> {
+    const destination = if same(key, "id") { &mut (*law).id }
+        else if same(key, "source") { &mut (*law).source }
+        else if same(key, "function") { &mut (*law).function }
+        else if same(key, "parameters") { &mut (*law).parameters }
+        else if same(key, "result") { &mut (*law).result }
+        else if same(key, "mode") { &mut (*law).mode }
+        else if same(key, "requires") { &mut (*law).requires }
+        else if same(key, "ensures") { &mut (*law).ensures }
+        else { return Result.Err(Error.Manifest); };
+    if (*destination).end != 0 { return Result.Err(Error.Manifest); }
+    *destination = value;
+    return Result.Ok();
+}
+
+fn law_parameter_field(parameter: &mut LawParameter, key: Text, value: lexer.Span) -> Result<void, Error> {
+    const destination = if same(key, "name") { &mut (*parameter).name }
+        else if same(key, "type") { &mut (*parameter).ty }
+        else { return Result.Err(Error.Manifest); };
+    if (*destination).end != 0 { return Result.Err(Error.Manifest); }
+    *destination = value;
+    return Result.Ok();
+}
+
+fn read_inline_laws(input: Text, value: TextId, laws: &mut vectors.Vec<LawSpec>, params: &mut vectors.Vec<LawParameter>, scratch: &mut strings.StringBuilder) -> Result<void, Error> {
+    var cursor = Toml { input, offset: value.start };
+    try cursor.require(b'[');
+    cursor.lines();
+    while !cursor.eat(b']') {
+        var law = empty_law(&*params);
+        try cursor.require(b'{');
+        cursor.spaces();
+        if !cursor.eat(b'}') {
+            while true {
+                const assignment = try cursor.assignment_in(0, TomlMode.Law);
+                const key = try law_toml_key(at(input, assignment.key), &mut *scratch);
+                try law_field(&mut law, key, law_span(assignment.value));
+                cursor.spaces();
+                if !cursor.eat(b',') { try cursor.require(b'}'); break; }
+                cursor.spaces();
+            }
+        }
+        if law.parameters.end != 0 {
+            const parameter_value = TextId { start: law.parameters.start, len: law.parameters.end - law.parameters.start };
+            try read_inline_parameters(input, parameter_value, &mut *params, &mut *scratch);
+            law.parameter_count = vectors.len::<LawParameter>(&*params) - law.parameter_start;
+        }
+        try append::<LawSpec>(&mut *laws, law);
+        cursor.lines();
+        if !cursor.eat(b',') { try cursor.require(b']'); break; }
+        cursor.lines();
+    }
+    if cursor.offset != value.start + value.len { return Result.Err(Error.Manifest); }
+    return Result.Ok();
+}
+
+fn read_inline_parameters(input: Text, value: TextId, params: &mut vectors.Vec<LawParameter>, scratch: &mut strings.StringBuilder) -> Result<void, Error> {
+    var cursor = Toml { input, offset: value.start };
+    try cursor.require(b'[');
+    cursor.lines();
+    while !cursor.eat(b']') {
+        var parameter = empty_law_parameter();
+        try cursor.require(b'{');
+        cursor.spaces();
+        if !cursor.eat(b'}') {
+            while true {
+                const assignment = try cursor.assignment_in(0, TomlMode.Law);
+                const key = try law_toml_key(at(input, assignment.key), &mut *scratch);
+                try law_parameter_field(&mut parameter, key, law_span(assignment.value));
+                cursor.spaces();
+                if !cursor.eat(b',') { try cursor.require(b'}'); break; }
+                cursor.spaces();
+            }
+        }
+        try append::<LawParameter>(&mut *params, parameter);
+        cursor.lines();
+        if !cursor.eat(b',') { try cursor.require(b']'); break; }
+        cursor.lines();
+    }
+    if cursor.offset != value.start + value.len { return Result.Err(Error.Manifest); }
+    return Result.Ok();
+}
+
+fn validate_law_controls(input: Text) -> Result<void, Error> {
+    const data = core.text.bytes(input);
+    const size = core.mem.len(data);
+    for index in 0..size {
+        const byte = data[index];
+        if byte == 127 || (byte < 32 && byte != 9 && byte != 10 &&
+            !(byte == 13 && index + 1 < size && data[index + 1] == 10)) {
+            return Result.Err(Error.Manifest);
+        }
+    }
+    return Result.Ok();
+}
+
+fn law_toml_string(cursor: &mut Toml, allow_multiline: bool) -> Result<void, Error> {
+    const quote = cursor.peek();
+    const start = (*cursor).offset;
+    const data = core.text.bytes((*cursor).input);
+    const size = core.mem.len(data);
+    const multiline = allow_multiline && start + 2 < size && data[start + 1] == quote && data[start + 2] == quote;
+    (*cursor).offset += if multiline { 3 } else { 1 };
+    while (*cursor).offset < size {
+        const index = (*cursor).offset;
+        const byte = data[index];
+        if !multiline && (byte == 10 || byte == 13) { return Result.Err(Error.Manifest); }
+        if byte == quote {
+            if !multiline {
+                (*cursor).offset += 1;
+                return Result.Ok();
+            }
+            var count: usize = 0;
+            while (*cursor).offset < size && cursor.peek() == quote {
+                (*cursor).offset += 1;
+                count += 1;
+            }
+            if count > 5 { return Result.Err(Error.Manifest); }
+            if count >= 3 { return Result.Ok(); }
+            continue;
+        }
+        (*cursor).offset += 1;
+        if quote == 34 && byte == 92 {
+            if (*cursor).offset == size || (!multiline && (cursor.peek() == 10 || cursor.peek() == 13)) {
+                return Result.Err(Error.Manifest);
+            }
+            (*cursor).offset += 1;
+        }
+    }
+    return Result.Err(Error.Manifest);
+}
+
+fn law_toml_key<'a>(raw: Text<'a>, scratch: &'a mut strings.StringBuilder) -> Result<Text<'a>, Error> {
+    const data = core.text.bytes(raw);
+    if core.mem.len(data) != 0 && (data[0] == 34 || data[0] == 39) {
+        return decode_law_string(raw, scratch);
+    }
+    return Result.Ok(raw);
+}
+
+fn law_schema_one(raw: Text) -> bool {
+    if same(raw, "1") || same(raw, "+1") { return true; }
+    const data = core.text.bytes(raw);
+    const size = core.mem.len(data);
+    if size < 3 || data[0] != b'0' || (data[1] != b'x' && data[1] != b'o' && data[1] != b'b') {
+        return false;
+    }
+    // In any supported radix, one is zero or more zeros followed by one.
+    if data[size - 1] != b'1' { return false; }
+    var digit = false;
+    for at in 2..size - 1 {
+        if data[at] == b'0' { digit = true; }
+        else if data[at] == b'_' && digit { digit = false; }
+        else { return false; }
+    }
+    return true;
+}
+
+pub fn decode_law_string<'a>(raw: Text, out: &'a mut strings.StringBuilder) -> Result<Text<'a>, Error> {
+    const data = core.text.bytes(raw);
+    const size = core.mem.len(data);
+    if size < 2 || (data[0] != 34 && data[0] != 39) { return Result.Err(Error.Manifest); }
+    var cursor = Toml { input: raw, offset: 0 };
+    try law_toml_string(&mut cursor, true);
+    if cursor.offset != size { return Result.Err(Error.Manifest); }
+    const basic = data[0] == 34;
+    const multiline = size >= 6 && data[1] == data[0] && data[2] == data[0];
+    const boundary: usize = if multiline { 3 } else { 1 };
+    const end = size - boundary;
+    var index = boundary;
+    if multiline && index < end {
+        if data[index] == 13 { index += 1; }
+        if index < end && data[index] == 10 { index += 1; }
+    }
+    var start = index;
+    strings.clear(&mut *out);
+    while index < end {
+        const byte = data[index];
+        if byte == 13 {
+            if !multiline || index + 1 == end || data[index + 1] != 10 { return Result.Err(Error.Manifest); }
+            try strings.append(&mut *out, fragment(raw, start, index - start)).map_err(storage);
+            try strings.append(&mut *out, "\n").map_err(storage);
+            index += 2;
+            start = index;
+            continue;
+        }
+        if byte == 127 || (byte < 32 && byte != 9 && !(multiline && byte == 10)) { return Result.Err(Error.Manifest); }
+        if !basic || byte != 92 { index += 1; continue; }
+        try strings.append(&mut *out, fragment(raw, start, index - start)).map_err(storage);
+        index = try law_escape(data, index + 1, end, multiline, &mut *out);
+        start = index;
+    }
+    try strings.append(&mut *out, fragment(raw, start, end - start)).map_err(storage);
+    return strings.view(&*out).map_err(text_error);
+}
+
+fn law_escape(data: Slice, at: usize, end: usize, multiline: bool, out: &mut strings.StringBuilder) -> Result<usize, Error> {
+    if at >= end { return Result.Err(Error.Manifest); }
+    const code = data[at];
+    if code == b'u' || code == b'U' {
+        const size: usize = if code == b'u' { 4 } else { 8 };
+        const end_escape = at + 1 + size;
+        if end_escape > end { return Result.Err(Error.Manifest); }
+        var scalar: u32 = 0;
+        for index in at + 1..end_escape {
+            const digit = data[index];
+            const number = if digit >= b'0' && digit <= b'9' { digit - b'0' }
+                else if digit >= b'a' && digit <= b'f' { digit - b'a' + 10 }
+                else if digit >= b'A' && digit <= b'F' { digit - b'A' + 10 }
+                else { return Result.Err(Error.Manifest); };
+            scalar = scalar * 16 + core.num.assert_exact(u32, number);
+        }
+        var bytes: [u8; 4] = [0; 4];
+        var writer = formatting.buffer(core.mem.slice_mut_from_array(&mut bytes));
+        try writer.write_scalar(scalar).map_err(law_format_error);
+        try strings.append(out, try writer.finish().map_err(law_format_error)).map_err(storage);
+        return Result.Ok(end_escape);
+    }
+    if multiline && law_toml_space(code) {
+        var index = at;
+        var newline = false;
+        while index < end && law_toml_space(data[index]) {
+            if data[index] == 10 { newline = true; }
+            index += 1;
+        }
+        if !newline { return Result.Err(Error.Manifest); }
+        return Result.Ok(index);
+    }
+    const escaped = match code {
+        34 => "\"", 92 => "\\", 110 => "\n", 114 => "\r", 116 => "\t", 98 => "\x08", 102 => "\x0c", _ => "",
+    };
+    if same(escaped, "") { return Result.Err(Error.Manifest); }
+    try strings.append(out, escaped).map_err(storage);
+    return Result.Ok(at + 1);
+}
+
+fn law_toml_space(byte: u8) -> bool { return byte == 9 || byte == 10 || byte == 13 || byte == 32; }
+fn law_format_error(_: formatting.FormatError) -> Error { return Error.Manifest; }

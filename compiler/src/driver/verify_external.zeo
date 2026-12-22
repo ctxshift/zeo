@@ -1,0 +1,136 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use lexer;
+use resolver;
+
+fn proof_law_error(_: resolver.Error) -> ProofError { return ProofError.BadLawManifest; }
+
+fn proof_field<'a>(input: Text<'a>, span: lexer.Span) -> Text<'a> {
+    return proof_part(input, span.start, span.end);
+}
+
+fn law_string<'a>(raw: Text, out: &'a mut strings.StringBuilder) -> Result<Text<'a>, ProofError> {
+    return resolver.decode_law_string(raw, out).map_err(proof_law_error);
+}
+
+fn law_identifier(value: Text, id: bool) -> bool {
+    const bytes = core.text.bytes(value);
+    if core.mem.len(bytes) == 0 || (id && core.mem.len(bytes) > 64) { return false; }
+    for index in 0..core.mem.len(bytes) {
+        const byte = bytes[index];
+        const lower = byte >= b'a' && byte <= b'z';
+        const upper = !id && byte >= b'A' && byte <= b'Z';
+        const extra = (index != 0 && byte >= b'0' && byte <= b'9') || (byte == b'_' && (!id || index != 0));
+        if !lower && !upper && !extra { return false; }
+    }
+    if id { return true; }
+    return !equals(value, "_") && !equals(value, "_root_") && !equals(value, "result") && !equals(value, "Zeo") &&
+        !equals(value, "ZeoGenerated") && !equals(value, "ZeoLaws") && !equals(value, "ZeoProofs");
+}
+
+fn proof_external_laws(exported: &mut ProofExport, model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, input: Text) -> Result<void, ProofError> {
+    var specs = try vectors.heap::<resolver.LawSpec>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<resolver.LawSpec>(move specs);
+    var items = try vectors.heap::<resolver.LawParameter>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<resolver.LawParameter>(move items);
+    try resolver.read_law_manifest(input, heap, &mut specs, &mut items).map_err(proof_law_error);
+    for index in 0..vectors.len::<resolver.LawSpec>(&specs) {
+        try proof_external_law(exported, model, program, heap, input, &items, *vectors.get::<resolver.LawSpec>(&specs, index));
+    }
+    return Result.Ok();
+}
+
+fn law_declaration<'a>(program: &'a ProofProgram, origin: Text, name: Text) -> Result<ProofFunction<'a>, ProofError> {
+    var found = empty_proof_text();
+    for index in 0..vectors.len::<ProofText>(&(*program).functions) {
+        const entry = *vectors.get::<ProofText>(&(*program).functions, index);
+        const function = try proof_function_row(program, entry);
+        if equals(function.source, origin) && equals(function.name, name) {
+            if found.size != 0 { return Result.Err(ProofError.LawDeclaration); }
+            found = entry;
+        }
+    }
+    if found.size == 0 { return Result.Err(ProofError.LawDeclaration); }
+    return proof_function_row(program, found);
+}
+
+fn proof_external_law(exported: &mut ProofExport, model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, input: Text, items: &vectors.Vec<resolver.LawParameter>, spec: resolver.LawSpec) -> Result<void, ProofError> {
+    var names = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move names);
+    var arguments = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move arguments);
+    const origin = try law_string(proof_field(input, spec.source), &mut names);
+    const function_name = try law_string(proof_field(input, spec.function), &mut arguments);
+    const function = try law_declaration(program, origin, function_name);
+    const id = try law_string(proof_field(input, spec.id), &mut names);
+    if !law_identifier(id, true) { return Result.Err(ProofError.InvalidLawId); }
+    const mode = try law_string(proof_field(input, spec.mode), &mut arguments);
+    if !equals(mode, "conditional") && !equals(mode, "total") { return Result.Err(ProofError.LawMode); }
+    var value = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move value);
+    if !equals(try law_string(proof_field(input, spec.result), &mut value), function.result) { return Result.Err(ProofError.LawSignature); }
+    const selected = try model_function(model, program, heap, function.id);
+    var product = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move product);
+    var tuple = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move tuple);
+    var call = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move call);
+    var prior = try vectors.heap::<ProofText>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<ProofText>(move prior);
+    var pool = try ProofPool.new(heap);
+    defer ProofPool.close(move pool);
+    const count = spec.parameter_count;
+    try proof_write::<comptime 1>(&mut tuple, [if count == 0 { "fun () => " } else if count == 1 { "fun " } else { "fun ⟨" }]);
+    var cursor = function.params;
+    for index in 0..count {
+        if cursor == PROOF_NONE { return Result.Err(ProofError.LawSignature); }
+        const parameter = try proof_node(program, cursor);
+        cursor = try proof_next(program, cursor);
+        const item = *vectors.get::<resolver.LawParameter>(items, spec.parameter_start + index);
+        if !equals(try law_string(proof_field(input, item.ty), &mut value), parameter.ty) { return Result.Err(ProofError.LawSignature); }
+        const binder = try law_string(proof_field(input, item.name), &mut value);
+        if !law_identifier(binder, false) { return Result.Err(ProofError.InvalidLawBinders); }
+        for before in 0..index {
+            if equals(binder, pool.get(*vectors.get::<ProofText>(&prior, before))) { return Result.Err(ProofError.InvalidLawBinders); }
+        }
+        try proof_push::<ProofText>(&mut prior, try pool.put(binder));
+        if index != 0 {
+            try proof_write::<comptime 1>(&mut tuple, [", "]);
+            try proof_write::<comptime 1>(&mut product, [" × "]);
+        }
+        try proof_type(&mut product, program, parameter.ty);
+        try proof_write::<comptime 3>(&mut tuple, ["«", binder, "»"]);
+        try proof_write::<comptime 3>(&mut call, [" «", binder, "»"]);
+    }
+    if cursor != PROOF_NONE { return Result.Err(ProofError.LawSignature); }
+    if count == 0 { try proof_write::<comptime 1>(&mut product, ["Unit"]); }
+    if count != 0 { try proof_write::<comptime 1>(&mut tuple, [if count == 1 { " => " } else { "⟩ => " }]); }
+    const out = &mut (*exported).obligations;
+    const unpack = try proof_view(&tuple);
+    const domain = try proof_view(&product);
+    try proof_write::<comptime 6>(out, ["\ndef ZeoLaws.law_", id, ".run : (", domain, ") → Outcome (", ""]);
+    try proof_type(out, program, function.result);
+    try proof_write::<comptime 6>(out, [") :=\n  ", unpack, (*model).symbols.get(selected), try proof_view(&call), "\ndef ZeoLaws.law_", id]);
+    try proof_write::<comptime 5>(out, [".requires : (", domain, ") → Prop :=\n  ", unpack, ""]);
+    try law_clause(out, heap, input, spec.requires, id, ".requires");
+    try proof_write::<comptime 5>(out, ["\ndef ZeoLaws.law_", id, ".ensures : (", domain, ") → ("]);
+    try proof_type(out, program, function.result);
+    try proof_write::<comptime 3>(out, [") → Prop :=\n  ", unpack, "fun result => "]);
+    try law_clause(out, heap, input, spec.ensures, id, ".ensures");
+    try proof_write::<comptime 13>(out, ["\ndef ZeoLaws.law_", id, ".property : Prop :=\n  Zeo.Law.Satisfies .", mode,
+        " ZeoLaws.law_", id, ".run ZeoLaws.law_", id, ".requires ZeoLaws.law_", id, ".ensures\ndef ZeoLaws.law_", id, ".hasInput : Prop :=\n  "]);
+    if count != 0 { try proof_write::<comptime 1>(out, ["Zeo.Law.HasInput "]); }
+    try proof_write::<comptime 3>(out, ["ZeoLaws.law_", id, if count != 0 { ".requires\n" } else { ".requires ()\n" }]);
+    return proof_law_record(heap, exported, function, id, mode);
+}
+
+fn law_clause(out: &mut strings.StringBuilder, heap: &HeapAllocator, input: Text, span: lexer.Span, id: Text, suffix: Text) -> Result<void, ProofError> {
+    var label = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move label);
+    var value = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move value);
+    try proof_write::<comptime 2>(&mut label, [id, suffix]);
+    return proof_isolated(out, try proof_view(&label), try law_string(proof_field(input, span), &mut value));
+}

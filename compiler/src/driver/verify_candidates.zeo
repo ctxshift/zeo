@@ -1,0 +1,319 @@
+use core;
+use core.json;
+use resolver;
+use core.string_builder as strings;
+use core.vector as vectors;
+use source;
+use std.file;
+
+const PROOF_LEGACY_REPORT_LIMIT: usize = 4194304;
+
+const CANDIDATE_PREFIX: Text = "zeo-candidate-v1 ";
+
+struct ProofReceipt {
+    name: ProofText,
+    digest: ProofText,
+}
+
+fn proof_sha(value: Text) -> bool {
+    if proof_len(value) != 64 { return false; }
+    const bytes = core.text.bytes(value);
+    for index in 0..64 {
+        const byte = bytes[index];
+        if !(byte >= b'0' && byte <= b'9') && !(byte >= b'a' && byte <= b'f') { return false; }
+    }
+    return true;
+}
+
+fn proof_candidate_file(value: Text) -> bool {
+    const law = core.bytes.starts_with(core.text.bytes(value), b"law-");
+    if !law && !core.bytes.starts_with(core.text.bytes(value), b"contract-") { return false; }
+    const witness = law && core.bytes.ends_with(core.text.bytes(value), b".witness.lean");
+    if !core.bytes.ends_with(core.text.bytes(value), b".lean") { return false; }
+    const first: usize = if law { 4 } else { 9 };
+    const stop = proof_len(value) - (if witness { 13 } else { 5 });
+    if stop <= first { return false; }
+    const bytes = core.text.bytes(value);
+    for index in first..stop {
+        const byte = bytes[index];
+        if !(byte >= b'0' && byte <= b'9') && !(byte >= b'a' && byte <= b'z') && byte != b'_' { return false; }
+    }
+    return true;
+}
+
+fn proof_candidate_header(term: Text, expected: Text) -> Result<void, ProofError> {
+    const bytes = core.text.bytes(term);
+    const size = core.mem.len(bytes);
+    var start: usize = 0;
+    var depth: usize = 0;
+    var saw = false;
+    var stale = false;
+    while start < size {
+        var end = start;
+        while end < size && proof_line_break(bytes, end, size) == 0 { end += 1; }
+        var at = start;
+        while at < end {
+            at = proof_skip_unicode_space(bytes, at, end, true);
+            if at == end { break; }
+            const line = proof_comment_at(bytes, at, end, b'-', b'-');
+            const block = proof_comment_at(bytes, at, end, b'/', b'-');
+            if line || block {
+                var body = at + 2;
+                while body < end && bytes[body] == b'!' { body += 1; }
+                body = proof_skip_unicode_space(bytes, body, end, true);
+                const limit = proof_candidate_end(bytes, body, end);
+                const verb = "zeo-candidate";
+                const marker = core.mem.subslice(bytes, body, limit - body);
+                if core.bytes.starts_with(marker, core.text.bytes(verb)) {
+                    const suffix = body + proof_len(verb);
+                    if suffix == limit || bytes[suffix] == b'-' || proof_unicode_space(bytes, suffix, limit, false) != 0 {
+                        if !line || !core.bytes.starts_with(marker, core.text.bytes(CANDIDATE_PREFIX)) {
+                            return Result.Err(ProofError.CandidateMalformed);
+                        }
+                        const snapshot = proof_part(term, body + proof_len(CANDIDATE_PREFIX), limit);
+                        if !proof_sha(snapshot) { return Result.Err(ProofError.CandidateMalformed); }
+                        if saw { return Result.Err(ProofError.CandidateDuplicate); }
+                        saw = true;
+                        stale = !equals(snapshot, expected);
+                    }
+                }
+                if line && depth == 0 { break; }
+                if block { depth += 1; }
+                at += 2;
+            } else if depth != 0 && proof_comment_at(bytes, at, end, b'-', b'/') {
+                depth -= 1;
+                at += 2;
+            } else if depth != 0 {
+                at += 1;
+                while at < end && !proof_comment_at(bytes, at, end, b'/', b'-') &&
+                    !proof_comment_at(bytes, at, end, b'-', b'/') { at += 1; }
+            } else { break; }
+        }
+        start = if end == size { size } else { end + proof_line_break(bytes, end, size) };
+    }
+    if stale { return Result.Err(ProofError.CandidateStale); }
+    return Result.Ok();
+}
+
+// Match the reference's Unicode splitlines boundaries, including bare CR.
+fn proof_line_break(bytes: Slice, index: usize, end: usize) -> usize {
+    const byte = bytes[index];
+    if byte == 13 { return if index + 1 < end && bytes[index + 1] == 10 { 2 } else { 1 }; }
+    if byte == 10 || byte == 11 || byte == 12 || (byte >= 28 && byte <= 30) { return 1; }
+    if byte == 194 && index + 1 < end && bytes[index + 1] == 133 { return 2; }
+    if byte == 226 && index + 2 < end && bytes[index + 1] == 128 &&
+        (bytes[index + 2] == 168 || bytes[index + 2] == 169) { return 3; }
+    return 0;
+}
+
+fn proof_comment_at(bytes: Slice, start: usize, end: usize, left: u8, right: u8) -> bool {
+    return start + 1 < end && bytes[start] == left && bytes[start + 1] == right;
+}
+
+fn proof_candidate_end(bytes: Slice, start: usize, end: usize) -> usize {
+    var limit = start;
+    var at = start;
+    while at < end {
+        const space = proof_unicode_space(bytes, at, end, false);
+        if space != 0 { at += space; }
+        else { at += 1; limit = at; }
+    }
+    return limit;
+}
+
+fn proof_candidate_snapshot(heap: &HeapAllocator, paths: VerifyLocation, data: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    var path = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move path);
+    var owner = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move owner);
+    const owner_path = try proof_path(&mut path, paths.output, ".zeo-candidates.json");
+    const exists = try proof_optional_regular(owner_path, file.EntryKind.File);
+    if exists { try proof_read_file(heap, &mut owner, owner_path, PROOF_STREAM_LIMIT); }
+    else {
+        const fallback = try proof_path(&mut path, paths.stage, ".candidate-fallback.json");
+        if try proof_optional_regular(fallback, file.EntryKind.File) { try proof_read_file(heap, &mut owner, fallback, PROOF_STREAM_LIMIT); }
+        else { try proof_write::<comptime 1>(&mut owner, ["{}"]); }
+    }
+    const parsed = try proof_json(heap, try proof_view(&owner));
+    defer json.release(move parsed);
+    const root = proof_json_index(json.root(&parsed));
+    if root == PROOF_NONE { return Result.Err(ProofError.CandidateOwnership); }
+    match json.kind(&parsed, root) { json.Kind.Object => {}, _ => { return Result.Err(ProofError.CandidateOwnership); } }
+    var entries: usize = 0;
+    var cursor = proof_json_index(json.first(&parsed, root));
+    while cursor != PROOF_NONE {
+        const key = try proof_json_text(&parsed, cursor, true);
+        const value = try proof_json_text(&parsed, cursor, false);
+        if !proof_candidate_file(key) || !proof_sha(value) { return Result.Err(ProofError.CandidateOwnership); }
+        entries += 1;
+        cursor = proof_json_index(json.next(&parsed, cursor));
+    }
+    const dir = try proof_path(&mut path, paths.output, "candidates");
+    if try proof_optional_regular(dir, file.EntryKind.Directory) {
+        try proof_candidate_listing(heap, dir, &parsed, root, entries);
+    } else if entries != 0 { return Result.Err(ProofError.CandidateEdited); }
+    return proof_write::<comptime 1>(data, [try proof_view(&owner)]);
+}
+
+fn proof_optional_regular(path: Text, expected: file.EntryKind) -> Result<bool, ProofError> {
+    const kind = proof_path_kind(path);
+    if kind == ProofPathKind.Missing { return Result.Ok(false); }
+    if kind == ProofPathKind.Failed { return Result.Err(ProofError.File); }
+    if (kind == ProofPathKind.File && expected == file.EntryKind.File) || (kind == ProofPathKind.Directory && expected == file.EntryKind.Directory) {
+        return Result.Ok(true);
+    }
+    return Result.Err(ProofError.CandidateOwnership);
+}
+
+fn proof_candidate_listing(heap: &HeapAllocator, dir: Text, owned: &json.Value, root: usize, count: usize) -> Result<void, ProofError> {
+    var listing = try file.open_directory(dir).map_err(proof_file_error);
+    defer file.close_directory(move listing);
+    var entry = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move entry);
+    var scratch = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move scratch);
+    var data = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move data);
+    var live: usize = 0;
+    while true {
+        match try file.next_entry(&mut listing, &mut entry).map_err(proof_file_error) {
+            Option.None => { break; },
+            Option.Some(name) => {
+                if !proof_has_suffix(name, ".lean") { continue; }
+                const digest = try proof_candidate_digest(owned, root, name);
+                const path = try proof_path(&mut scratch, dir, name);
+                if !source.is_regular_entry(path) { return Result.Err(ProofError.CandidateOwnership); }
+                strings.clear(&mut data);
+                try proof_read_file(heap, &mut data, path, PROOF_STREAM_LIMIT);
+                const hash = resolver.native_text_digest(try proof_view(&data));
+                const text = try core.text.validate(core.mem.slice_from_array(&hash)).map_err(proof_utf8);
+                if !equals(text, digest) { return Result.Err(ProofError.CandidateEdited); }
+                live += 1;
+            },
+        }
+    }
+    if live != count { return Result.Err(ProofError.CandidateEdited); }
+    return Result.Ok();
+}
+
+fn proof_candidate_digest<'a>(data: &'a json.Value, root: usize, name: Text) -> Result<Text<'a>, ProofError> {
+    var row = proof_json_index(json.first(data, root));
+    while row != PROOF_NONE {
+        if equals(try proof_json_text(data, row, true), name) { return proof_json_text(data, row, false); }
+        row = proof_json_index(json.next(data, row));
+    }
+    return Result.Err(ProofError.CandidateUnowned);
+}
+
+fn proof_candidate_term(out: &mut strings.StringBuilder, program: &ProofProgram, goal: ProofGoal, trial: usize, external: bool, contracts: bool) -> Result<bool, ProofError> {
+    if !goal.witness {
+        if trial == 0 { try proof_write::<comptime 1>(out, ["by rfl"]); }
+        else if trial == 1 { try proof_write::<comptime 1>(out, ["by decide"]); }
+        else if trial == 2 {
+            try proof_write::<comptime 1>(out, ["by"]);
+            if goal.params != PROOF_NONE {
+                try proof_write::<comptime 1>(out, ["\n  intro"]);
+                try proof_arguments(out, program, goal.params, " a");
+            }
+            try proof_write::<comptime 1>(out, ["\n  "]);
+            var cursor = goal.params;
+            var ordinal: usize = 0;
+            while cursor != PROOF_NONE {
+                const param = try proof_node(program, cursor);
+                if equals(param.ty, "bool") {
+                    try proof_write::<comptime 1>(out, ["cases a"]);
+                    try proof_nat(out, ordinal);
+                    try proof_write::<comptime 1>(out, [" <;> "]);
+                }
+                ordinal += 1;
+                cursor = try proof_next(program, cursor);
+            }
+            try proof_write::<comptime 1>(out, ["first | rfl | decide"]);
+        } else if trial == 3 && contracts {
+            try proof_write::<comptime 1>(out, ["by intro value admitted; first | rfl | decide | simp_all [zeo_model]"]);
+        } else { return Result.Ok(false); }
+    } else if goal.params == PROOF_NONE {
+        if trial > 1 { return Result.Ok(false); }
+        try proof_write::<comptime 1>(out, [if trial == 0 { "True.intro" } else { "by decide" }]);
+    } else {
+        if trial != 0 { return Result.Ok(false); }
+        const start = try proof_node(program, goal.params);
+        const tuple = external && start.next != PROOF_NONE;
+        try proof_write::<comptime 1>(out, [if tuple { "⟨⟨" } else { "⟨" }]);
+        var cursor = goal.params;
+        while cursor != PROOF_NONE {
+            if cursor != goal.params { try proof_write::<comptime 1>(out, [", "]); }
+            const param = try proof_node(program, cursor);
+            if equals(param.ty, "bool") { try proof_write::<comptime 1>(out, ["false"]); }
+            else {
+                try proof_write::<comptime 1>(out, ["Word.ofInt ("]);
+                try proof_int_type(out, program, param.ty);
+                try proof_write::<comptime 1>(out, [") 0"]);
+            }
+            cursor = try proof_next(program, cursor);
+        }
+        try proof_write::<comptime 1>(out, [if tuple { "⟩, by decide⟩" } else { ", by decide⟩" }]);
+    }
+    return Result.Ok(true);
+}
+
+fn proof_legacy_candidates(heap: &HeapAllocator, output: Text, stage: Text) -> Result<void, ProofError> {
+    var path = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move path);
+    const owner = try proof_path(&mut path, output, ".zeo-candidates.json");
+    if proof_path_kind(owner) != ProofPathKind.Missing { return Result.Ok(); }
+    const report = try proof_path(&mut path, output, "report.json");
+    if proof_path_kind(report) != ProofPathKind.File { return Result.Ok(); }
+    var data = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move data);
+    const limit = PROOF_LEGACY_REPORT_LIMIT;
+    match proof_read_file(heap, &mut data, report, limit) {
+        Result.Ok => {},
+        Result.Err(_) => { return Result.Ok(); },
+    }
+    const parsed = match proof_json_limited(heap, try proof_view(&data), limit) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => { return Result.Ok(); },
+    };
+    defer json.release(move parsed);
+    const root = proof_json_index(json.root(&parsed));
+    if root == PROOF_NONE { return Result.Ok(); }
+    match json.kind(&parsed, root) { json.Kind.Object => {}, _ => { return Result.Ok(); } }
+    const state = try proof_json_field(&parsed, root, "state");
+    const manifest = try proof_json_field(&parsed, root, "manifest_sha256");
+    const candidates = try proof_json_field(&parsed, root, "candidates");
+    if state == PROOF_NONE || manifest == PROOF_NONE || candidates == PROOF_NONE { return Result.Ok(); }
+    match json.kind(&parsed, candidates) { json.Kind.Object => {}, _ => { return Result.Err(ProofError.CandidateOwnership); } }
+    const status = try proof_json_text(&parsed, state, false);
+    if !equals(status, "suggested") { return Result.Ok(); }
+    const expected = try proof_json_text(&parsed, manifest, false);
+    if !proof_sha(expected) { return Result.Ok(); }
+    strings.clear(&mut data);
+    const manifest_path = try proof_path(&mut path, output, "manifest.json");
+    try proof_file_hash(heap, manifest_path, true, &mut data);
+    if !equals(expected, try proof_view(&data)) { return Result.Ok(); }
+    strings.clear(&mut data);
+    try proof_write::<comptime 1>(&mut data, ["{"]);
+    var entry = proof_json_index(json.first(&parsed, candidates));
+    var prior = false;
+    while entry != PROOF_NONE {
+        if prior { try proof_write::<comptime 1>(&mut data, [","]); }
+        try proof_escape(&mut data, try proof_json_text(&parsed, entry, true), false);
+        try proof_write::<comptime 1>(&mut data, [":"]);
+        try proof_escape(&mut data, try proof_json_text(&parsed, entry, false), false);
+        prior = true;
+        entry = proof_json_index(json.next(&parsed, entry));
+    }
+    try proof_write::<comptime 1>(&mut data, ["}"]);
+    const fallback = try proof_path(&mut path, stage, ".candidate-fallback.json");
+    return proof_write_file(heap, fallback, try proof_view(&data));
+}
+
+fn proof_json_field(data: &json.Value, root: usize, name: Text) -> Result<usize, ProofError> {
+    var index = proof_json_index(json.first(data, root));
+    while index != PROOF_NONE {
+        if equals(name, try proof_json_text(data, index, true)) { return Result.Ok(index); }
+        index = proof_json_index(json.next(data, index));
+    }
+    return Result.Ok(PROOF_NONE);
+}
