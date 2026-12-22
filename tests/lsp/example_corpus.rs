@@ -49,7 +49,7 @@ fn is_zeo(path: &Path) -> bool {
 fn zeo_sources(directory: &Path, sources: &mut Vec<PathBuf>) {
     for path in files(directory) {
         if path.is_dir()
-            && !["vendor", "build", "target"]
+            && !["vendor", "build", "target", ".zeo-packages"]
                 .iter()
                 .any(|name| path.ends_with(name))
         {

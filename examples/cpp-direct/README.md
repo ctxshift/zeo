@@ -1,6 +1,6 @@
 # Direct C++ Import Example (`pcg-cpp`)
 
-Self-contained Zeo package demonstrating direct `cpp import` without any
+Zeo package demonstrating direct `cpp import` without any
 handwritten `extern "C"` shim or `[cpp].sources`, wrapping
 [`imneme/pcg-cpp` pinned in the vendor manifest](vendor.json) (`MIT` / `Apache-2.0`).
 
@@ -51,7 +51,8 @@ mise run //examples/cpp-direct:test
 mise run //examples/cpp-direct:run
 ```
 
-The build, check, test, and run tasks fetch missing sources automatically.
+The build, check, test, and run tasks fetch the pinned native sources and
+`zeo-core` dependency automatically.
 From this example directory, use `mise run fetch`, `mise run test`, or
 `mise run run`. If you invoke Zeo directly, run the fetch task first.
 

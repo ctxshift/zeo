@@ -60,7 +60,8 @@ mise run //examples/cpp-nlohmann-json:test
 mise run //examples/cpp-nlohmann-json:run
 ```
 
-The build, check, test, and run tasks fetch missing sources automatically.
+The build, check, test, and run tasks fetch the pinned native sources and
+`zeo-core` dependency automatically.
 From this example directory, use `mise run fetch`, `mise run test`, or
 `mise run run`. If you invoke Zeo directly, run the fetch task first.
 

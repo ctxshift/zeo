@@ -1,6 +1,6 @@
 # SQLite C Binding Example
 
-Self-contained Zeo package binding the unmodified SQLite 3.54.1 amalgamation
+Zeo package binding the unmodified SQLite 3.54.1 amalgamation
 (`sqlite3.c` / `sqlite3.h`).
 
 The package compiles upstream `sqlite3.c` through `[c].sources`. The manifest
@@ -42,7 +42,8 @@ mise run //examples/c-sqlite:test
 mise run //examples/c-sqlite:run
 ```
 
-The build, check, test, and run tasks fetch missing sources automatically.
+The build, check, test, and run tasks fetch the pinned native sources and
+`zeo-core` dependency automatically.
 From this example directory, use `mise run fetch`, `mise run test`, or
 `mise run run`. If you invoke Zeo directly, run the fetch task first.
 

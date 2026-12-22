@@ -1,4 +1,4 @@
-use intrinsic;
+use core;
 use json;
 
 fn map_alloc_error(_err: AllocError) -> json.JsonError {
@@ -17,15 +17,15 @@ fn run_json_demo() -> Result<void, json.JsonError> {
         return Result.Err(json.JsonError.TypeError);
     }
 
-    var heap = intrinsic.mem.heap();
-    defer intrinsic.mem.end(move heap);
-    var buf = try intrinsic.mem.allocate_heap(&heap, 128, 0).map_err(map_alloc_error);
-    defer intrinsic.mem.release(move buf);
+    var heap = core.mem.heap();
+    defer core.mem.end(move heap);
+    var buf = try core.mem.allocate_heap(&heap, 128, 0).map_err(map_alloc_error);
+    defer core.mem.release(move buf);
 
-    const n = try json.Document.get_string(&doc, "/name", intrinsic.mem.slice_mut(&mut buf));
-    if !intrinsic.mem.slices_equal(
-        intrinsic.mem.subslice(intrinsic.mem.slice(&buf), 0, n),
-        intrinsic.text.bytes("zeo"),
+    const n = try json.Document.get_string(&doc, "/name", core.mem.slice_mut(&mut buf));
+    if !core.mem.slices_equal(
+        core.mem.subslice(core.mem.slice(&buf), 0, n),
+        core.text.bytes("zeo"),
     ) {
         return Result.Err(json.JsonError.TypeError);
     }

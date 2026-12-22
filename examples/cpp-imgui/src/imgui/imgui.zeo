@@ -1,4 +1,4 @@
-use intrinsic;
+use core;
 
 // Direct `cpp import` bindings over unmodified Dear ImGui (`imgui.h` and
 // `imgui_impl_null.h`) plus the Win32/DirectX 11 host session (`imgui_host.hpp`).
@@ -224,10 +224,10 @@ private fn make_c_string<'a>(
     heap: &'a HeapAllocator,
     text: Text,
 ) -> Result<SmallCString<'a, LABEL_STACK_CAPACITY>, ImGuiError> {
-    if intrinsic.text.len(text) == 0 {
+    if core.text.len(text) == 0 {
         return Result.Err(ImGuiError.InvalidArgument);
     }
-    return intrinsic.text.c_string_small(LABEL_STACK_CAPACITY, heap, text).map_err(map_text_error);
+    return core.text.c_string_small(LABEL_STACK_CAPACITY, heap, text).map_err(map_text_error);
 }
 
 private fn set_theme_for_context(ctx: RawPointer, theme: Theme) -> Result<void, ImGuiError> {
@@ -271,15 +271,15 @@ private fn begin_window_for_context<'a>(
     ctx: RawPointer,
     title: Text,
 ) -> Result<Window<'a>, ImGuiError> {
-    var heap = intrinsic.mem.heap();
-    defer intrinsic.mem.end(move heap);
+    var heap = core.mem.heap();
+    defer core.mem.end(move heap);
     var title_cstr = try make_c_string(&heap, title);
-    defer intrinsic.text.release(move title_cstr);
+    defer core.text.release(move title_cstr);
 
     // SAFETY: `ctx` is inside an active frame and `title_cstr` is NUL-terminated UTF-8.
     unsafe {
         try raw.set_current_context(ctx).map_err(map_raw_error);
-        const visible = try raw.begin(intrinsic.text.c_ptr(&title_cstr)).map_err(map_raw_error);
+        const visible = try raw.begin(core.text.c_ptr(&title_cstr)).map_err(map_raw_error);
         return Result.Ok(Window::<'a> {
             lease: move lease,
             handle: ctx,
@@ -295,7 +295,7 @@ private fn show_demo_for_context(ctx: RawPointer, open: &mut bool) -> Result<voi
     // SAFETY: `ctx` is inside an active frame and `*open` is a live `bool` out-parameter.
     unsafe {
         try raw.set_current_context(ctx).map_err(map_raw_error);
-        return raw.show_demo_window(intrinsic.mem.raw_ref_mut(&mut *open)).map_err(map_raw_error);
+        return raw.show_demo_window(core.mem.raw_ref_mut(&mut *open)).map_err(map_raw_error);
     }
 }
 
@@ -309,7 +309,7 @@ impl Context {
         // SAFETY: Direct Dear ImGui initialization sets `IniFilename = nullptr` and starts `imgui_impl_null`.
         unsafe {
             const handle = try raw.create_context().map_err(map_raw_error);
-            if intrinsic.mem.raw_is_null(handle) {
+            if core.mem.raw_is_null(handle) {
                 return Result.Err(ImGuiError.ContextCreationFailed);
             }
             errdefer {
@@ -317,7 +317,7 @@ impl Context {
             }
             try raw.set_current_context(handle).map_err(map_raw_error);
             var io = try raw.get_io().map_err(map_raw_error);
-            raw.RawIo_set_IniFilename(&mut io, intrinsic.mem.raw_null());
+            raw.RawIo_set_IniFilename(&mut io, core.mem.raw_null());
             try raw.style_colors_dark().map_err(map_raw_error);
             const ok = try null_backend.init().map_err(map_null_error);
             if !ok {
@@ -333,7 +333,7 @@ impl Context {
             _ = raw.set_current_context(ctx.handle);
             _ = null_backend.shutdown();
             _ = raw.destroy_context(ctx.handle);
-            intrinsic.ownership.assume_released(move ctx);
+            core.ownership.assume_released(move ctx);
         }
     }
 
@@ -386,7 +386,7 @@ impl Context {
             return Result.Err(ImGuiError.InvalidArgument);
         }
         const handle = (*ctx).handle;
-        const lease = intrinsic.mem.lease_mut(&mut *ctx);
+        const lease = core.mem.lease_mut(&mut *ctx);
         // SAFETY: `handle` is live and `Frame<'ctx>` keeps `&'ctx mut Context` borrowed until `render` or `discard`.
         unsafe {
             try raw.set_current_context(handle).map_err(map_raw_error);
@@ -413,7 +413,7 @@ impl Context {
         unsafe {
             try raw.set_current_context((*ctx).handle).map_err(map_raw_error);
             const dd_ptr = try raw.get_draw_data().map_err(map_raw_error);
-            if intrinsic.mem.raw_is_null(dd_ptr) {
+            if core.mem.raw_is_null(dd_ptr) {
                 return Result.Err(ImGuiError.OutOfRange);
             }
             const draw_data = raw.RawDrawData { raw: dd_ptr };
@@ -423,8 +423,8 @@ impl Context {
             const lists = raw.RawDrawData_CmdLists(&draw_data);
             const list_slot = try raw.RawDrawLists_at(&lists, list_index).map_err(map_raw_error);
             // operator[] returns a reference to the pointer stored in the vector.
-            const list_ptr = intrinsic.mem.raw_from_addr(intrinsic.mem.raw_read_usize(list_slot, 0));
-            if intrinsic.mem.raw_is_null(list_ptr) {
+            const list_ptr = core.mem.raw_from_addr(core.mem.raw_read_usize(list_slot, 0));
+            if core.mem.raw_is_null(list_ptr) {
                 return Result.Err(ImGuiError.OutOfRange);
             }
             const list = raw.RawDrawList { raw: list_ptr };
@@ -449,14 +449,14 @@ impl<'frame> Window<'frame> {
 
     pub fn text(win: &mut Window<'frame>, text: Text) -> Result<void,
     ImGuiError> {
-        const bytes = intrinsic.text.bytes(text);
-        const end = intrinsic.mem.subslice(bytes, intrinsic.mem.len(bytes), 0);
+        const bytes = core.text.bytes(text);
+        const end = core.mem.subslice(bytes, core.mem.len(bytes), 0);
         // SAFETY: `bytes` stays live synchronously during `ImGui::TextUnformatted(begin, end)` and `[begin, end)` is non-null even when empty.
         unsafe {
             try raw.set_current_context((*win).handle).map_err(map_raw_error);
             return raw.text_unformatted(
-                intrinsic.mem.raw_slice(bytes),
-                intrinsic.mem.raw_slice(end),
+                core.mem.raw_slice(bytes),
+                core.mem.raw_slice(end),
             ).map_err(map_raw_error);
         }
     }
@@ -518,15 +518,15 @@ impl<'frame> Window<'frame> {
         size: Vec2,
     ) -> Result<bool,
     ImGuiError> {
-        var heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move heap);
+        var heap = core.mem.heap();
+        defer core.mem.end(move heap);
         var label_cstr = try make_c_string(&heap, label);
-        defer intrinsic.text.release(move label_cstr);
+        defer core.text.release(move label_cstr);
         // SAFETY: `label_cstr` holds a NUL-terminated label inside an active window scope.
         unsafe {
             try raw.set_current_context((*win).handle).map_err(map_raw_error);
             return raw.button(
-                intrinsic.text.c_ptr(&label_cstr),
+                core.text.c_ptr(&label_cstr),
                 raw.RawVec2 { x: size.x, y: size.y },
             ).map_err(map_raw_error);
         }
@@ -538,16 +538,16 @@ impl<'frame> Window<'frame> {
         checked: &mut bool,
     ) -> Result<bool,
     ImGuiError> {
-        var heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move heap);
+        var heap = core.mem.heap();
+        defer core.mem.end(move heap);
         var label_cstr = try make_c_string(&heap, label);
-        defer intrinsic.text.release(move label_cstr);
+        defer core.text.release(move label_cstr);
         // SAFETY: `label_cstr` is NUL-terminated and `*checked` is a live `bool` out-parameter.
         unsafe {
             try raw.set_current_context((*win).handle).map_err(map_raw_error);
             return raw.checkbox(
-                intrinsic.text.c_ptr(&label_cstr),
-                intrinsic.mem.raw_ref_mut(&mut *checked),
+                core.text.c_ptr(&label_cstr),
+                core.mem.raw_ref_mut(&mut *checked),
             ).map_err(map_raw_error);
         }
     }
@@ -563,16 +563,16 @@ impl<'frame> Window<'frame> {
         if min >= max {
             return Result.Err(ImGuiError.InvalidArgument);
         }
-        var heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move heap);
+        var heap = core.mem.heap();
+        defer core.mem.end(move heap);
         var label_cstr = try make_c_string(&heap, label);
-        defer intrinsic.text.release(move label_cstr);
+        defer core.text.release(move label_cstr);
         // SAFETY: `label_cstr` is NUL-terminated and `*value` is a live `float` out-parameter.
         unsafe {
             try raw.set_current_context((*win).handle).map_err(map_raw_error);
             return raw.slider_float(
-                intrinsic.text.c_ptr(&label_cstr),
-                intrinsic.mem.raw_ref_mut(&mut *value),
+                core.text.c_ptr(&label_cstr),
+                core.mem.raw_ref_mut(&mut *value),
                 min,
                 max,
             ).map_err(map_raw_error);
@@ -585,17 +585,17 @@ impl<'frame> Window<'frame> {
         color: &mut Color4,
     ) -> Result<bool,
     ImGuiError> {
-        var heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move heap);
+        var heap = core.mem.heap();
+        defer core.mem.end(move heap);
         var label_cstr = try make_c_string(&heap, label);
-        defer intrinsic.text.release(move label_cstr);
+        defer core.text.release(move label_cstr);
         var rgb: [f32; 3] = [(*color).r, (*color).g, (*color).b];
         // SAFETY: `label_cstr` is NUL-terminated and `rgb` holds three contiguous `float`s for `ColorEdit3`.
         unsafe {
             try raw.set_current_context((*win).handle).map_err(map_raw_error);
             const changed = try raw.color_edit3(
-                intrinsic.text.c_ptr(&label_cstr),
-                intrinsic.mem.raw_ref_mut(&mut rgb[0]),
+                core.text.c_ptr(&label_cstr),
+                core.mem.raw_ref_mut(&mut rgb[0]),
             ).map_err(map_raw_error);
             (*color).r = rgb[0];
             (*color).g = rgb[1];
@@ -623,7 +623,7 @@ impl<'frame> Window<'frame> {
         // SAFETY: Dear ImGui requires `ImGui::End()` unconditionally for every `ImGui::Begin()`, even when collapsed.
         unsafe {
             const handle = win.handle;
-            intrinsic.ownership.assume_released(move win);
+            core.ownership.assume_released(move win);
             try raw.set_current_context(handle).map_err(map_raw_error);
             return raw.end().map_err(map_raw_error);
         }
@@ -656,7 +656,7 @@ impl<'ctx> Frame<'ctx> {
     ) -> Result<Window<'a>,
     ImGuiError> {
         const handle = (*frame).handle;
-        const lease = intrinsic.mem.lease_mut(&mut *frame);
+        const lease = core.mem.lease_mut(&mut *frame);
         return begin_window_for_context(move lease, handle, title);
     }
 
@@ -670,11 +670,11 @@ impl<'ctx> Frame<'ctx> {
         const handle = frame.handle;
         // SAFETY: `frame` is consumed once, finalizing the active Dear ImGui frame with `ImGui::Render()`.
         unsafe {
-            intrinsic.ownership.assume_released(move frame);
+            core.ownership.assume_released(move frame);
             try raw.set_current_context(handle).map_err(map_raw_error);
             try raw.render().map_err(map_raw_error);
             const dd_ptr = try raw.get_draw_data().map_err(map_raw_error);
-            if intrinsic.mem.raw_is_null(dd_ptr) {
+            if core.mem.raw_is_null(dd_ptr) {
                 return Result.Ok(DrawStats {
                     valid: 0,
                     cmd_list_count: 0,
@@ -705,7 +705,7 @@ impl<'ctx> Frame<'ctx> {
         // SAFETY: `frame` is consumed once via `ImGui::EndFrame()`.
         unsafe {
             const handle = frame.handle;
-            intrinsic.ownership.assume_released(move frame);
+            core.ownership.assume_released(move frame);
             _ = raw.set_current_context(handle);
             _ = raw.end_frame();
         }
@@ -759,11 +759,11 @@ impl GuiApp {
                 return Option.None;
             }
             const handle = host.HostSession_context(&session);
-            if intrinsic.mem.raw_is_null(handle) {
+            if core.mem.raw_is_null(handle) {
                 host.HostSession_end_frame_discard(&mut session);
                 return Option.None;
             }
-            const lease = intrinsic.mem.lease_mut(&mut *app);
+            const lease = core.mem.lease_mut(&mut *app);
             return Option.Some(GuiFrame::<'app> {
                 lease: move lease,
                 session,
@@ -790,7 +790,7 @@ impl<'app> GuiFrame<'app> {
     ) -> Result<Window<'a>,
     ImGuiError> {
         const handle = (*frame).handle;
-        const lease = intrinsic.mem.lease_mut(&mut *frame);
+        const lease = core.mem.lease_mut(&mut *frame);
         return begin_window_for_context(move lease, handle, title);
     }
 
@@ -813,7 +813,7 @@ impl<'app> GuiFrame<'app> {
         var session = frame.session;
         // SAFETY: `frame` is consumed once, rendering Dear ImGui draw lists to the DX11 swapchain.
         unsafe {
-            intrinsic.ownership.assume_released(move frame);
+            core.ownership.assume_released(move frame);
             host.HostSession_render_present(
                 &mut session,
                 clear_color.r,
@@ -829,7 +829,7 @@ impl<'app> GuiFrame<'app> {
         var session = frame.session;
         // SAFETY: `frame` is consumed once via `ImGui::EndFrame()`.
         unsafe {
-            intrinsic.ownership.assume_released(move frame);
+            core.ownership.assume_released(move frame);
             host.HostSession_end_frame_discard(&mut session);
         }
         return;

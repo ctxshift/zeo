@@ -1,6 +1,6 @@
 # LZ4 C Binding Example
 
-Self-contained Zeo package binding the unmodified LZ4 `v1.11.1` library
+Zeo package binding the unmodified LZ4 `v1.11.1` library
 (`lz4.c` / `lz4.h`).
 
 The package compiles upstream `lz4.c` directly through `[c].sources`.
@@ -14,7 +14,7 @@ The package compiles upstream `lz4.c` directly through `[c].sources`.
   and output byte views directly via `raw_slice` and `raw_slice_mut` without
   intermediate staging allocations or copy loops.
 - **Checked integer boundary conversions:** Validates `usize` lengths with
-  `intrinsic.num.exact(i32, ...)` and `LZ4_MAX_INPUT_SIZE` before crossing into
+  `core.num.exact(i32, ...)` and `LZ4_MAX_INPUT_SIZE` before crossing into
   C `int` lengths.
 - **Type-safe options and errors:** Wraps acceleration levels in a
   `repr(transparent)` `Acceleration` newtype and maps negative/zero C return
@@ -35,7 +35,8 @@ mise run //examples/c-lz4:test
 mise run //examples/c-lz4:run
 ```
 
-The build, check, test, and run tasks fetch missing sources automatically.
+The build, check, test, and run tasks fetch the pinned native sources and
+`zeo-core` dependency automatically.
 From this example directory, use `mise run fetch`, `mise run test`, or
 `mise run run`. If you invoke Zeo directly, run the fetch task first.
 

@@ -1,6 +1,6 @@
 # Dear ImGui C++ Binding Example
 
-Self-contained Zeo package binding unmodified Dear ImGui `v1.93.0` (`MIT`)
+Zeo package binding unmodified Dear ImGui `v1.93.0` (`MIT`)
 directly through `cpp import` on `imgui.h` and `imgui_impl_null.h`, with both:
 
 - **`app` target (headless, Windows & Linux):** drives `imgui_impl_null` for CI

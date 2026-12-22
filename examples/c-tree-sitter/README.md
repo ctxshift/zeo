@@ -1,6 +1,6 @@
 # Tree-sitter C Binding Example
 
-Self-contained Zeo package binding `tree-sitter` `v0.27.2` and
+Zeo package binding `tree-sitter` `v0.27.2` and
 `tree-sitter-json` (`MIT`) without custom C wrapper functions.
 
 The package compiles upstream `lib.c` and the JSON grammar via `[c].sources`.
@@ -35,7 +35,8 @@ mise run //examples/c-tree-sitter:test
 mise run //examples/c-tree-sitter:run
 ```
 
-The build, check, test, and run tasks fetch missing sources automatically.
+The build, check, test, and run tasks fetch the pinned native sources and
+`zeo-core` dependency automatically.
 From this example directory, use `mise run fetch`, `mise run test`, or
 `mise run run`. If you invoke Zeo directly, run the fetch task first.
 

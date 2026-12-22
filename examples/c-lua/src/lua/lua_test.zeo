@@ -1,4 +1,4 @@
-use intrinsic;
+use core;
 use testing;
 
 // Error results from the test Lua callbacks.
@@ -53,7 +53,7 @@ export C fn test_lua_mul_add(state: RawPointer) -> i32 {
             return 2;
         }
     };
-    const product = match intrinsic.num.checked_mul(a, b) {
+    const product = match core.num.checked_mul(a, b) {
         Option.Some(value) => value,
         Option.None => {
             cb_push_nil(state);
@@ -61,7 +61,7 @@ export C fn test_lua_mul_add(state: RawPointer) -> i32 {
             return 2;
         }
     };
-    const sum = match intrinsic.num.checked_add(product, c) {
+    const sum = match core.num.checked_add(product, c) {
         Option.Some(value) => value,
         Option.None => {
             cb_push_nil(state);
@@ -75,16 +75,16 @@ export C fn test_lua_mul_add(state: RawPointer) -> i32 {
 
 private fn sum_callback_bytes(state: RawPointer) -> Result<i64, LuaError> {
     var storage: [u8; BYTE_SUM_CAPACITY] = [0; BYTE_SUM_CAPACITY];
-    var alloc = intrinsic.mem.fixed(&mut storage);
-    defer intrinsic.mem.end(move alloc);
-    var buf = intrinsic.mem.allocate_or_panic(&mut alloc, BYTE_SUM_CAPACITY, 0);
-    defer intrinsic.mem.release(move buf);
+    var alloc = core.mem.fixed(&mut storage);
+    defer core.mem.end(move alloc);
+    var buf = core.mem.allocate_or_panic(&mut alloc, BYTE_SUM_CAPACITY, 0);
+    defer core.mem.release(move buf);
 
-    const len = try cb_arg_bytes_into(state, 1, intrinsic.mem.slice_mut(&mut buf));
-    const view = intrinsic.mem.slice(&buf);
+    const len = try cb_arg_bytes_into(state, 1, core.mem.slice_mut(&mut buf));
+    const view = core.mem.slice(&buf);
     var total: i64 = 0;
     for i in 0..len {
-        total = total + intrinsic.num.assert_exact(i64, view[i]);
+        total = total + core.num.assert_exact(i64, view[i]);
     }
     return Result.Ok(total);
 }
@@ -142,8 +142,8 @@ test "calls Zeo callbacks from Lua scripts and handles graceful callback errors"
     i32>;
     // SAFETY: Both callbacks match lua_CFunction and avoid Lua APIs that can longjmp.
     unsafe {
-        mul_add = intrinsic.ffi.callback(test_lua_mul_add);
-        byte_sum = intrinsic.ffi.callback(test_lua_byte_sum);
+        mul_add = core.ffi.callback(test_lua_mul_add);
+        byte_sum = core.ffi.callback(test_lua_byte_sum);
     }
     try LuaState.register_function(&mut vm, "zeo_mul_add", mul_add).map_err(lua_test_error);
     try LuaState.register_function(&mut vm, "zeo_byte_sum", byte_sum).map_err(lua_test_error);
@@ -173,19 +173,19 @@ test "calls Zeo callbacks from Lua scripts and handles graceful callback errors"
     try LuaState.set_global_i64(&mut vm, "mul_add_error", ERR_SECOND_ARGUMENT_TYPE).map_err(lua_test_error);
     try LuaState.set_global_i64(&mut vm, "byte_sum_error", ERR_BYTE_SUM_INPUT).map_err(lua_test_error);
     var msg_buf: [u8; DIAGNOSTIC_CAPACITY] = [0; DIAGNOSTIC_CAPACITY];
-    var msg_alloc = intrinsic.mem.fixed(&mut msg_buf);
-    defer intrinsic.mem.end(move msg_alloc);
-    var msg = intrinsic.mem.allocate_or_panic(&mut msg_alloc, DIAGNOSTIC_CAPACITY, 0);
-    defer intrinsic.mem.release(move msg);
+    var msg_alloc = core.mem.fixed(&mut msg_buf);
+    defer core.mem.end(move msg_alloc);
+    var msg = core.mem.allocate_or_panic(&mut msg_alloc, DIAGNOSTIC_CAPACITY, 0);
+    defer core.mem.release(move msg);
 
     const msg_len = try LuaState.eval_string_into(
         &mut vm,
         "cb_err_test",
         "local mul, mul_err = zeo_mul_add(1, 'nope', 3); local sum, sum_err = zeo_byte_sum(42); assert(mul == nil and mul_err == mul_add_error); assert(sum == nil and sum_err == byte_sum_error); local messages = {[mul_add_error] = 'argument 2 must be an integer', [byte_sum_error] = 'expected string up to 64 bytes'}; return messages[mul_err] .. '\\n' .. messages[sum_err]",
-        intrinsic.mem.slice_mut(&mut msg),
+        core.mem.slice_mut(&mut msg),
     ).map_err(lua_test_error);
-    const msg_view = intrinsic.mem.subslice(intrinsic.mem.slice(&msg), 0, msg_len);
-    try testing.expect(intrinsic.mem.slices_equal(msg_view, b"argument 2 must be an integer\nexpected string up to 64 bytes"));
+    const msg_view = core.mem.subslice(core.mem.slice(&msg), 0, msg_len);
+    try testing.expect(core.mem.slices_equal(msg_view, b"argument 2 must be an integer\nexpected string up to 64 bytes"));
     try testing.expect(LuaState.top(&vm) == 0);
     return Result.Ok;
 }
@@ -214,20 +214,20 @@ test "reads and writes globals and runs Lua standard math and string libraries" 
     try testing.expect(math_result == 3.5);
 
     var out_buf_backing: [u8; UNDERSIZED_BACKING_CAPACITY] = [0; UNDERSIZED_BACKING_CAPACITY];
-    var out_alloc = intrinsic.mem.fixed(&mut out_buf_backing);
-    defer intrinsic.mem.end(move out_alloc);
-    var tiny = intrinsic.mem.allocate_or_panic(&mut out_alloc, UNDERSIZED_RESULT_CAPACITY, 0);
-    defer intrinsic.mem.release(move tiny);
+    var out_alloc = core.mem.fixed(&mut out_buf_backing);
+    defer core.mem.end(move out_alloc);
+    var tiny = core.mem.allocate_or_panic(&mut out_alloc, UNDERSIZED_RESULT_CAPACITY, 0);
+    defer core.mem.release(move tiny);
 
     match LuaState.eval_string_into(
         &mut vm,
         "str",
         "return string.upper('zeo!')",
-        intrinsic.mem.slice_mut(&mut tiny),
+        core.mem.slice_mut(&mut tiny),
     ) {
         Result.Ok(_) => { return Result.Err(8); }
         Result.Err(err) => {
-            if !intrinsic.mem.slices_equal(error_variant(err), b"BufferTooSmall") {
+            if !core.mem.slices_equal(error_variant(err), b"BufferTooSmall") {
                 return Result.Err(9);
             }
         }
@@ -243,7 +243,7 @@ test "translates syntax, runtime, type, and argument errors cleanly" {
     match LuaState.exec(&mut vm, "bad_syntax", "local x = ") {
         Result.Ok => { return Result.Err(2); }
         Result.Err(err) => {
-            if !intrinsic.mem.slices_equal(error_variant(err), b"SyntaxError") {
+            if !core.mem.slices_equal(error_variant(err), b"SyntaxError") {
                 return Result.Err(3);
             }
         }
@@ -251,7 +251,7 @@ test "translates syntax, runtime, type, and argument errors cleanly" {
     match LuaState.exec(&mut vm, "bad_runtime", "error('boom')") {
         Result.Ok => { return Result.Err(4); }
         Result.Err(err) => {
-            if !intrinsic.mem.slices_equal(error_variant(err), b"RuntimeError") {
+            if !core.mem.slices_equal(error_variant(err), b"RuntimeError") {
                 return Result.Err(5);
             }
         }
@@ -259,7 +259,7 @@ test "translates syntax, runtime, type, and argument errors cleanly" {
     match LuaState.eval_i64(&mut vm, "bad_type", "return 'not-an-int'") {
         Result.Ok(_) => { return Result.Err(6); }
         Result.Err(err) => {
-            if !intrinsic.mem.slices_equal(error_variant(err), b"TypeMismatch") {
+            if !core.mem.slices_equal(error_variant(err), b"TypeMismatch") {
                 return Result.Err(7);
             }
         }
@@ -267,7 +267,7 @@ test "translates syntax, runtime, type, and argument errors cleanly" {
     match LuaState.set_global_i64(&mut vm, "", 1) {
         Result.Ok => { return Result.Err(8); }
         Result.Err(err) => {
-            if !intrinsic.mem.slices_equal(error_variant(err), b"InvalidArgument") {
+            if !core.mem.slices_equal(error_variant(err), b"InvalidArgument") {
                 return Result.Err(9);
             }
         }
@@ -275,7 +275,7 @@ test "translates syntax, runtime, type, and argument errors cleanly" {
     match LuaState.set_global_i64(&mut vm, "bad\x00name", 1) {
         Result.Ok => { return Result.Err(10); }
         Result.Err(err) => {
-            if !intrinsic.mem.slices_equal(error_variant(err), b"InvalidArgument") {
+            if !core.mem.slices_equal(error_variant(err), b"InvalidArgument") {
                 return Result.Err(11);
             }
         }
@@ -289,7 +289,7 @@ test "reads and writes a Lua global beyond the inline name capacity" {
     defer LuaState.close(move vm);
 
     const name = "test_global_with_a_long_name_that_exceeds_the_inline_capacity_and_must_survive_the_heap_spill_when_the_wrapper_passes_it_to_lua_for_both_writing_and_reading";
-    try testing.expect(intrinsic.text.len(name) > LUA_NAME_STACK_CAPACITY);
+    try testing.expect(core.text.len(name) > LUA_NAME_STACK_CAPACITY);
     try LuaState.set_global_i64(&mut vm, name, 42).map_err(lua_test_error);
     const value = try LuaState.get_global_i64(&mut vm, name).map_err(lua_test_error);
     try testing.expect(value == 42);

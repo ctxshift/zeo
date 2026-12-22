@@ -5,6 +5,9 @@ name = "c-lua-example"
 version = "0.1.0"
 source-root = "src"
 
+[dependencies]
+core = { registry = "zeo", package = "zeo-core", version = "0.2.7" }
+
 [c]
 sources = [
     "src/vendor/lua/lzio.c",

@@ -1,4 +1,4 @@
-use intrinsic;
+use core;
 
 cpp import raw from "json.hpp" {
     catch nlohmann::json::parse_error as ParseError;
@@ -62,7 +62,7 @@ const COMPACT_INDENT: i32 = -1;
 
 const PRETTY_INDENT: i32 = 2;
 
-static LIVE_DOCUMENTS: AtomicI32 = intrinsic.atomic.i32(0);
+static LIVE_DOCUMENTS: AtomicI32 = core.atomic.i32(0);
 
 pub local resource struct Document {
     raw: raw.RawDocument,
@@ -118,12 +118,12 @@ private fn value_at(doc: &Document, pointer: Text) -> Result<raw.JsonValue, Json
 impl Document {
     pub fn parse_detailed(input: Text) -> Result<Document,
     JsonFailure> {
-        const bytes = intrinsic.text.bytes(input);
-        const end = intrinsic.mem.subslice(bytes, intrinsic.mem.len(bytes), 0);
+        const bytes = core.text.bytes(input);
+        const end = core.mem.subslice(bytes, core.mem.len(bytes), 0);
         // The iterator pair borrows input during the call. The result owns the parsed JSON.
         unsafe {
-            const raw_doc = try raw.RawDocument_parse_range(intrinsic.mem.raw_slice(bytes), intrinsic.mem.raw_slice(end)).map_err(map_failure);
-            _ = intrinsic.atomic.wrapping_fetch_add(&LIVE_DOCUMENTS, 1);
+            const raw_doc = try raw.RawDocument_parse_range(core.mem.raw_slice(bytes), core.mem.raw_slice(end)).map_err(map_failure);
+            _ = core.atomic.wrapping_fetch_add(&LIVE_DOCUMENTS, 1);
             return Result.Ok(Document { raw: move raw_doc });
         }
     }
@@ -136,11 +136,11 @@ impl Document {
 
     pub fn parse_bytes(input: Slice) -> Result<Document,
     JsonError> {
-        return Document.parse(try intrinsic.text.validate(input).map_err(parse_text_error));
+        return Document.parse(try core.text.validate(input).map_err(parse_text_error));
     }
 
     pub fn live_documents() -> i32 {
-        return intrinsic.atomic.load(&LIVE_DOCUMENTS);
+        return core.atomic.load(&LIVE_DOCUMENTS);
     }
 
     pub fn get_i64(doc: &Document, pointer: Text) -> Result<i64,
@@ -153,7 +153,7 @@ impl Document {
             }
             if raw.JsonValue_is_number_unsigned(&value) {
                 const number = try raw.JsonValue_get_unsigned(&value).map_err(map_error);
-                return match intrinsic.num.exact(i64, number) {
+                return match core.num.exact(i64, number) {
                     Option.Some(integer) => Result.Ok(integer),
                     Option.None => Result.Err(JsonError.OutOfRange),
                 };
@@ -191,7 +191,7 @@ impl Document {
             if !raw.JsonValue_is_array(&value) {
                 return Result.Err(JsonError.TypeError);
             }
-            return Result.Ok(intrinsic.num.assert_exact(usize, raw.JsonValue_size(&value)));
+            return Result.Ok(core.num.assert_exact(usize, raw.JsonValue_size(&value)));
         }
     }
 
@@ -211,11 +211,11 @@ impl Document {
         unsafe {
             const value = try value_at(doc, pointer);
             const view = try raw.JsonValue_string_view(&value).map_err(map_error);
-            if intrinsic.mem.len(out) < view.len {
+            if core.mem.len(out) < view.len {
                 return Result.Err(JsonError.BufferTooSmall);
             }
-            const bytes = intrinsic.mem.slice_from_raw(intrinsic.mem.lease(doc), view.data, view.len);
-            intrinsic.mem.copy(move out, bytes);
+            const bytes = core.mem.slice_from_raw(core.mem.lease(doc), view.data, view.len);
+            core.mem.copy(move out, bytes);
             return Result.Ok(view.len);
         }
     }
@@ -231,10 +231,10 @@ impl Document {
             const serialized = try raw.RawDocument_dump(&(*doc).raw, indent).map_err(map_error);
             defer raw.destroy(move serialized);
             const len = serialized.len();
-            if intrinsic.mem.len(out) < len {
+            if core.mem.len(out) < len {
                 return Result.Err(JsonError.BufferTooSmall);
             }
-            intrinsic.mem.copy(move out, serialized.bytes());
+            core.mem.copy(move out, serialized.bytes());
             return Result.Ok(len);
         }
     }
@@ -245,6 +245,6 @@ impl Document {
         unsafe {
             raw.destroy(move raw_doc);
         }
-        _ = intrinsic.atomic.wrapping_fetch_add(&LIVE_DOCUMENTS, -1);
+        _ = core.atomic.wrapping_fetch_add(&LIVE_DOCUMENTS, -1);
     }
 }

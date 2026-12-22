@@ -1,4 +1,4 @@
-use intrinsic;
+use core;
 use testing;
 
 private fn test_error(_error: PcgError) -> i32 {
@@ -39,9 +39,9 @@ test "constructs specialized streams with overloads and default arguments" {
 
         try testing.expect(active_streams() == 4);
         try testing.expect(DoubleStream.capacity(&defaults) == capacity);
-        try testing.expect(DoubleStream.label_len(&defaults) == intrinsic.text.len("default"));
-        try testing.expect(DoubleStream.label_len(&seeded) == intrinsic.text.len("default"));
-        try testing.expect(DoubleStream.label_len(&labeled) == intrinsic.text.len("custom"));
+        try testing.expect(DoubleStream.label_len(&defaults) == core.text.len("default"));
+        try testing.expect(DoubleStream.label_len(&seeded) == core.text.len("default"));
+        try testing.expect(DoubleStream.label_len(&labeled) == core.text.len("custom"));
 
         const sample_count: u32 = 4;
         for i in 0..sample_count {
@@ -142,7 +142,7 @@ test "translates constructor and method exceptions and runs destructors" {
         Result.Err(error) => { try testing.expect(error == PcgError.InvalidArgument); }
     }
 
-    const excess = intrinsic.num.assert_exact(u32, max_capacity()) + 1;
+    const excess = core.num.assert_exact(u32, max_capacity()) + 1;
     match DoubleStream.create(default_seed(), default_stream(), excess) {
         Result.Ok(extra) => {
             DoubleStream.destroy(move extra);
@@ -202,7 +202,7 @@ test "keeps a captured what message after destroying the native stream" {
         PcgError.UnknownException => { return Result.Err(1); }
     }
     const expected = b"check_protocol rejected invalid mode";
-    try testing.expect(!failure.message.truncated && failure.message.len == intrinsic.mem.len(expected));
+    try testing.expect(!failure.message.truncated && failure.message.len == core.mem.len(expected));
     for i in 0..failure.message.len {
         try testing.expect(failure.message.bytes[i] == expected[i]);
     }

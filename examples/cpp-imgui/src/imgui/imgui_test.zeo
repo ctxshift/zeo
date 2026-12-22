@@ -1,4 +1,4 @@
-use intrinsic;
+use core;
 use testing;
 
 private fn expect_ok(result: Result<void, ImGuiError>, code: i32) -> Result<void, i32> {
@@ -351,7 +351,7 @@ test "direct cpp import supports same_line, progress_bar, color_edit3, and demo 
 
 private fn draw_long_title<'ctx>(frame: &mut Frame<'ctx>) -> Result<void, i32> {
     const title = "A headless window title that exceeds the inline C string capacity and exercises the heap spill used when Dear ImGui receives a long UTF-8 label";
-    try testing.expect(intrinsic.text.len(title) > LABEL_STACK_CAPACITY);
+    try testing.expect(core.text.len(title) > LABEL_STACK_CAPACITY);
     var win = match Frame.begin_window(frame, title) {
         Result.Ok(window) => move window,
         Result.Err(_) => { return Result.Err(1); }

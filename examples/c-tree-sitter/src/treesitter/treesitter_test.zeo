@@ -1,4 +1,4 @@
-use intrinsic;
+use core;
 use testing;
 
 private fn parser_creation_error(_err: TsError) -> i32 {
@@ -22,7 +22,7 @@ test "parses multi-line JSON and inspects TSNode types byte ranges and TSPoint" 
     defer Parser.destroy(move parser);
 
     const json_text = "{\n  \"name\": \"zeo\",\n  \"items\": [1, true]\n}";
-    const src_bytes = intrinsic.text.bytes(json_text);
+    const src_bytes = core.text.bytes(json_text);
     var tree = try Parser.parse(&mut parser, json_text).map_err(parse_error);
     defer Tree.destroy(move tree);
 
@@ -82,8 +82,8 @@ test "parses multi-line JSON and inspects TSNode types byte ranges and TSPoint" 
         Option.Some(s) => s,
         Option.None => { return Result.Err(11); }
     };
-    try testing.expect(intrinsic.mem.slices_equal(key_slice, intrinsic.text.bytes("\"items\"")));
-    try testing.expect(intrinsic.mem.slices_equal(val_slice, intrinsic.text.bytes("[1, true]")));
+    try testing.expect(core.mem.slices_equal(key_slice, core.text.bytes("\"items\"")));
+    try testing.expect(core.mem.slices_equal(val_slice, core.text.bytes("[1, true]")));
     return Result.Ok;
 }
 

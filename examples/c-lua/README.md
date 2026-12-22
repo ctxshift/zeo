@@ -1,6 +1,6 @@
 # Lua 5.4 Bidirectional C Binding Example
 
-Self-contained Zeo package binding the unmodified Lua `5.4.9` C library.
+Zeo package binding the unmodified Lua `5.4.9` C library.
 
 The `[c].sources` list compiles the upstream Lua library files as separate C
 translation units. The interpreter and bytecode compiler entry points are
@@ -40,7 +40,8 @@ mise run //examples/c-lua:test
 mise run //examples/c-lua:run
 ```
 
-The build, check, test, and run tasks fetch missing sources automatically.
+The build, check, test, and run tasks fetch the pinned native sources and
+`zeo-core` dependency automatically.
 From this example directory, use `mise run fetch`, `mise run test`, or
 `mise run run`. If you invoke Zeo directly, run the fetch task first.
 

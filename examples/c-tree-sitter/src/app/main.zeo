@@ -1,4 +1,4 @@
-use intrinsic;
+use core;
 use treesitter;
 
 fn verify_json() -> Result<void, treesitter.TsError> {
@@ -30,11 +30,11 @@ fn verify_json() -> Result<void, treesitter.TsError> {
         Option.Some(n) => n,
         Option.None => { return Result.Err(treesitter.TsError.ParseFailed); }
     };
-    const key_bytes = match treesitter.Node.source_slice(&key_node, intrinsic.text.bytes(sample)) {
+    const key_bytes = match treesitter.Node.source_slice(&key_node, core.text.bytes(sample)) {
         Option.Some(s) => s,
         Option.None => { return Result.Err(treesitter.TsError.ParseFailed); }
     };
-    if !intrinsic.mem.slices_equal(key_bytes, intrinsic.text.bytes("\"nums\"")) {
+    if !core.mem.slices_equal(key_bytes, core.text.bytes("\"nums\"")) {
         return Result.Err(treesitter.TsError.ParseFailed);
     }
 

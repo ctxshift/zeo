@@ -1,31 +1,31 @@
 [tasks.fetch]
 description = "Fetch and verify pinned native sources"
-run = "python ../../scripts/fetch_vendor.py"
+run = "node ../../scripts/dev.ts examples package fetch"
 
 [tasks.check]
 description = "Check the example"
 depends = ["fetch"]
-run = "python ../../scripts/zeo_example.py check"
+run = "node ../../scripts/dev.ts examples package check"
 
 [tasks.test]
 description = "Test the example"
 depends = ["fetch"]
-run = "python ../../scripts/zeo_example.py test"
+run = "node ../../scripts/dev.ts examples package test"
 
 [tasks.run]
 description = "Run the example"
 depends = ["fetch"]
-run = "python ../../scripts/zeo_example.py run"
+run = "node ../../scripts/dev.ts examples package run"
 
 [tasks.build]
 description = "Build the example"
 depends = ["fetch"]
-run = "python ../../scripts/zeo_example.py build"
+run = "node ../../scripts/dev.ts examples package build"
 
 [tasks.fmt]
 description = "Format the Zeo sources"
-run = "python ../../scripts/zeo_example.py fmt"
+run = "node ../../scripts/dev.ts examples package fmt"
 
 [tasks.clean]
 description = "Remove generated example files"
-run = "python ../../scripts/fetch_vendor.py --clean"
+run = "node ../../scripts/dev.ts examples package clean"

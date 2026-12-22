@@ -1,4 +1,4 @@
-import { zeoTokenStyle } from "../site/zeo-token-style.mjs";
+import { zeoTokenStyle } from "../../site/zeo-token-style.mjs";
 // Build-time renderer. Read [language, source] pairs and return HTML fragments.
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -9,7 +9,7 @@ import { json } from 'node:stream/consumers';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const require = createRequire(new URL('../editors/vscode/package.json', import.meta.url));
+const require = createRequire(new URL('../../editors/vscode/package.json', import.meta.url));
 const tm = require('vscode-textmate');
 const onig = require('vscode-oniguruma');
 const rpc = require('vscode-jsonrpc/node');

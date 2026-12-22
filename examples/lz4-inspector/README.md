@@ -10,12 +10,12 @@ The inspector opens files read-only and discards the compressed bytes.
 Install [mise](https://mise.jdx.dev/getting-started.html), Visual Studio C++ Build
 Tools with x64 MSVC and the Windows SDK, and LLVM with `libclang.dll`. From an
 ordinary PowerShell session in a directory outside the Zeo checkout, install
-the [published compiler](https://github.com/ctxshift/zeo/releases/tag/v0.2.0).
+the [published compiler](https://github.com/ctxshift/zeo/releases/tag/v0.3.5).
 
 ```powershell
-mise use -g github:ctxshift/zeo@0.2.0
+mise use -g github:ctxshift/zeo@0.3.5
 mise which zeo
-mise exec github:ctxshift/zeo@0.2.0 -- zeo --version
+mise exec github:ctxshift/zeo@0.3.5 -- zeo --version
 ```
 
 Save the path printed by `mise which zeo` as `$zeo`, then switch to the

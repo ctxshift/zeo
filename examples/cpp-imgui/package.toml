@@ -5,6 +5,9 @@ name = "cpp-imgui-example"
 version = "0.1.0"
 source-root = "src"
 
+[dependencies]
+core = { registry = "zeo", package = "zeo-core", version = "0.2.7" }
+
 [cpp]
 include-dirs = ["src/vendor/imgui", "src/native"]
 language-standard = "c++17"

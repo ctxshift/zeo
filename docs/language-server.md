@@ -76,7 +76,7 @@ URI schemes are ignored. Run protocol tests with
 `mise run test -- --test lsp` and library tests with `--test analysis`.
 The protocol suite checks compiler vocabulary and intrinsic signature coverage
 against the editor and opens the example corpus over stdio. Fetch optional
-vendor sources with `python ../../scripts/fetch_vendor.py` from each example
+vendor sources with `node ../../scripts/dev.ts examples package fetch` from each example
 package directory to include its foreign-header analysis.
 
 ## Shared analysis API

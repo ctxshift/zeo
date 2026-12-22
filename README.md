@@ -6,7 +6,7 @@ Visit [zeolang.com](https://zeolang.com) to browse the feature guide, getting-st
 
 To refresh the site after editing a guide or example, install the editor's
 locked dependencies with `npm ci --prefix editors/vscode`, then run
-`uv run scripts/build-site-reference.py` with Node and Cargo on PATH.
+`mise run dev -- site build` with Node, uv and Cargo on PATH.
 Mark Zeo examples with a `zeo` Markdown fence or a `language-zeo` class on
 the HTML code block. The generator uses the editor grammar and the local
 `zeo-lsp` to embed highlighted code in the static pages.
@@ -99,3 +99,11 @@ The [language tour](docs/language-tour.md#implemented-source-subset) describes t
 ## Contribute
 
 Follow the [contributor guide](docs/contributing.md) to build the editor, run a focused compiler test, or find the source for a feature. Read the [core values](docs/core-values.md) for the principles that guide design decisions, and browse the [documentation index](docs/README.md) for language references, compiler internals, and ADRs.
+
+## Check the examples
+
+Run `mise run examples:verify` to build the checkout compiler and exercise
+the examples. The [development CLI](scripts/README.md) also accepts
+`--loose` and `--packages`. Windows x64 covers the full set, including the
+interactive LZ4 inspector. The [weekly workflow](.github/workflows/examples.yml)
+runs the same command and checks for changes to tracked examples.

@@ -1,4 +1,4 @@
-use intrinsic;
+use core;
 use testing;
 
 // Backing storage and destinations for rejected and successful blob reads.
@@ -54,7 +54,7 @@ private fn column_name(column: ColumnType) -> Slice<'static> {
 }
 
 private fn expect_col_type(actual: ColumnType, expected: ColumnType, code: i32) -> Result<void, i32> {
-    if !intrinsic.mem.slices_equal(column_name(actual), column_name(expected)) {
+    if !core.mem.slices_equal(column_name(actual), column_name(expected)) {
         return Result.Err(code);
     }
     return Result.Ok;
@@ -148,26 +148,26 @@ test "crud with typed bindings, blobs, nulls, and statement reuse" {
     );
 
     var blob_buf: [u8; BLOB_BACKING_CAPACITY] = [0; BLOB_BACKING_CAPACITY];
-    var blob_alloc = intrinsic.mem.fixed(&mut blob_buf);
-    defer intrinsic.mem.end(move blob_alloc);
+    var blob_alloc = core.mem.fixed(&mut blob_buf);
+    defer core.mem.end(move blob_alloc);
     {
-        var small = intrinsic.mem.allocate_or_panic(&mut blob_alloc, UNDERSIZED_BLOB_CAPACITY, 0);
-        defer intrinsic.mem.release(move small);
-        match Statement.column_bytes_into(&query, 3, intrinsic.mem.slice_mut(&mut small)) {
+        var small = core.mem.allocate_or_panic(&mut blob_alloc, UNDERSIZED_BLOB_CAPACITY, 0);
+        defer core.mem.release(move small);
+        match Statement.column_bytes_into(&query, 3, core.mem.slice_mut(&mut small)) {
             Result.Ok(_) => { return Result.Err(27); }
             Result.Err(err) => {
-                if !intrinsic.mem.slices_equal(error_variant(err), b"BufferTooSmall") {
+                if !core.mem.slices_equal(error_variant(err), b"BufferTooSmall") {
                     return Result.Err(27);
                 }
             }
         }
     }
 
-    var exact_buf = intrinsic.mem.allocate_or_panic(&mut blob_alloc, BLOB_READ_CAPACITY, 0);
-    defer intrinsic.mem.release(move exact_buf);
-    const blob_len = try Statement.column_bytes_into(&query, 3, intrinsic.mem.slice_mut(&mut exact_buf)).map_err(sqlite_test_error);
+    var exact_buf = core.mem.allocate_or_panic(&mut blob_alloc, BLOB_READ_CAPACITY, 0);
+    defer core.mem.release(move exact_buf);
+    const blob_len = try Statement.column_bytes_into(&query, 3, core.mem.slice_mut(&mut exact_buf)).map_err(sqlite_test_error);
     try testing.expect(blob_len == 3);
-    const ro_blob = intrinsic.mem.slice(&exact_buf);
+    const ro_blob = core.mem.slice(&exact_buf);
     try testing.expect(ro_blob[0] == 1 && ro_blob[1] == 2 && ro_blob[2] == 127);
 
     try expect_col_type(
@@ -190,7 +190,7 @@ test "crud with typed bindings, blobs, nulls, and statement reuse" {
         ColumnType.Blob,
         33,
     );
-    const empty_blob_len = try Statement.column_bytes_into(&query, 3, intrinsic.mem.slice_mut(&mut exact_buf)).map_err(sqlite_test_error);
+    const empty_blob_len = try Statement.column_bytes_into(&query, 3, core.mem.slice_mut(&mut exact_buf)).map_err(sqlite_test_error);
     try testing.expect(empty_blob_len == 0);
     try expect_step(try Statement.step(&mut query).map_err(sqlite_test_error), StepStatus.Done, 35);
     return Result.Ok;
@@ -208,7 +208,7 @@ test "translates SQLite constraint, SQL, and argument errors" {
     match Database.exec(&mut db, "INSERT INTO uniq VALUES (1);") {
         Result.Ok => { return Result.Err(4); }
         Result.Err(err) => {
-            if !intrinsic.mem.slices_equal(error_variant(err), b"Constraint") {
+            if !core.mem.slices_equal(error_variant(err), b"Constraint") {
                 return Result.Err(4);
             }
         }
@@ -216,7 +216,7 @@ test "translates SQLite constraint, SQL, and argument errors" {
     match Database.exec(&mut db, "SELECT * FROM missing_table;") {
         Result.Ok => { return Result.Err(5); }
         Result.Err(err) => {
-            if !intrinsic.mem.slices_equal(error_variant(err), b"SqlError") {
+            if !core.mem.slices_equal(error_variant(err), b"SqlError") {
                 return Result.Err(5);
             }
         }
@@ -224,7 +224,7 @@ test "translates SQLite constraint, SQL, and argument errors" {
     match Database.exec(&mut db, "SELECT\x001;") {
         Result.Ok => { return Result.Err(6); }
         Result.Err(err) => {
-            if !intrinsic.mem.slices_equal(error_variant(err), b"InvalidArgument") {
+            if !core.mem.slices_equal(error_variant(err), b"InvalidArgument") {
                 return Result.Err(6);
             }
         }
@@ -235,7 +235,7 @@ test "translates SQLite constraint, SQL, and argument errors" {
             return Result.Err(7);
         }
         Result.Err(err) => {
-            if !intrinsic.mem.slices_equal(error_variant(err), b"InvalidArgument") {
+            if !core.mem.slices_equal(error_variant(err), b"InvalidArgument") {
                 return Result.Err(8);
             }
         }
@@ -248,7 +248,7 @@ test "translates SQLite constraint, SQL, and argument errors" {
     match Statement.bind_i64(&mut stmt, 0, 1) {
         Result.Ok => { return Result.Err(10); }
         Result.Err(err) => {
-            if !intrinsic.mem.slices_equal(error_variant(err), b"InvalidArgument") {
+            if !core.mem.slices_equal(error_variant(err), b"InvalidArgument") {
                 return Result.Err(10);
             }
         }
@@ -256,7 +256,7 @@ test "translates SQLite constraint, SQL, and argument errors" {
     match Statement.column_i64(&stmt, 5) {
         Result.Ok(_) => { return Result.Err(11); }
         Result.Err(err) => {
-            if !intrinsic.mem.slices_equal(error_variant(err), b"InvalidArgument") {
+            if !core.mem.slices_equal(error_variant(err), b"InvalidArgument") {
                 return Result.Err(11);
             }
         }
@@ -270,7 +270,7 @@ test "saturates the SQLite progress counter and respects the limit" {
         const context: RawPointer;
         // SAFETY: The callback accesses the live budget synchronously and does not retain it.
         unsafe {
-            context = intrinsic.mem.raw_ref_mut(&mut budget);
+            context = core.mem.raw_ref_mut(&mut budget);
         }
         try testing.expect(sqlite_progress_callback(context) == 0);
         try testing.expect(budget.ticks == MAX_PROGRESS_TICKS);
@@ -280,7 +280,7 @@ test "saturates the SQLite progress counter and respects the limit" {
         const context: RawPointer;
         // SAFETY: The callback accesses the live budget synchronously and does not retain it.
         unsafe {
-            context = intrinsic.mem.raw_ref_mut(&mut budget);
+            context = core.mem.raw_ref_mut(&mut budget);
         }
         try testing.expect(sqlite_progress_callback(context) == 1);
         try testing.expect(budget.ticks == MAX_PROGRESS_TICKS);
@@ -325,7 +325,7 @@ test "invokes Zeo progress callback and interrupts over-budget queries" {
         match Statement.step(&mut big_stmt) {
             Result.Ok(_) => { return Result.Err(8); }
             Result.Err(err) => {
-                if !intrinsic.mem.slices_equal(error_variant(err), b"Interrupted") {
+                if !core.mem.slices_equal(error_variant(err), b"Interrupted") {
                     return Result.Err(8);
                 }
             }
@@ -345,7 +345,7 @@ test "executes SQL beyond the inline C string capacity" {
     try Database.exec(&mut db, "CREATE TABLE samples (value INTEGER);").map_err(sqlite_test_error);
 
     const sql = "/* This comment makes the statement exceed the inline SQL capacity. SQLite must still execute the INSERT and the subsequent SELECT must observe the inserted row. The long comment goes before the INSERT so truncation cannot accidentally execute the statement before returning control to the caller. */ INSERT INTO samples VALUES (42);";
-    try testing.expect(intrinsic.text.len(sql) > SQL_STACK_CAPACITY);
+    try testing.expect(core.text.len(sql) > SQL_STACK_CAPACITY);
     try Database.exec(&mut db, sql).map_err(sqlite_test_error);
 
     var query = try Database.prepare(&mut db, "SELECT value FROM samples;").map_err(sqlite_test_error);

@@ -5,6 +5,9 @@ name = "cpp-direct-example"
 version = "0.1.0"
 source-root = "src"
 
+[dependencies]
+core = { registry = "zeo", package = "zeo-core", version = "0.2.7" }
+
 [cpp]
 include-dirs = ["src/native", "src/vendor/pcg-cpp"]
 language-standard = "c++17"

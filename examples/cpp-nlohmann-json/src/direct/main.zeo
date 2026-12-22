@@ -1,4 +1,4 @@
-use intrinsic;
+use core;
 
 cpp import json from "json.hpp" {
     catch nlohmann::json::parse_error as ParseError;
@@ -28,17 +28,17 @@ fn cpp_error(error: json.CppError) -> ReadError {
 }
 
 fn read_integer(input: Text) -> Result<i64, ReadError> {
-    const bytes = intrinsic.text.bytes(input);
-    const length = intrinsic.mem.len(bytes);
+    const bytes = core.text.bytes(input);
+    const length = core.mem.len(bytes);
     if length == 0 {
         return Result.Err(ReadError.EmptyInput);
     }
-    const end = intrinsic.mem.subslice(bytes, length, 0);
+    const end = core.mem.subslice(bytes, length, 0);
     // The iterator pair borrows the input only during parse. The returned JSON owns its data.
     unsafe {
         const document = try json.Json_parse_range(
-            intrinsic.mem.raw_slice(bytes),
-            intrinsic.mem.raw_slice(end),
+            core.mem.raw_slice(bytes),
+            core.mem.raw_slice(end),
         ).map_err(cpp_error);
         defer json.destroy(move document);
         if !json.Json_is_number_integer(&document) {
@@ -46,7 +46,7 @@ fn read_integer(input: Text) -> Result<i64, ReadError> {
         }
         if json.Json_is_number_unsigned(&document) {
             const value = try json.Json_get_unsigned(&document).map_err(cpp_error);
-            return match intrinsic.num.exact(i64, value) {
+            return match core.num.exact(i64, value) {
                 Option.Some(integer) => Result.Ok(integer),
                 Option.None => Result.Err(ReadError.OutOfRange),
             };

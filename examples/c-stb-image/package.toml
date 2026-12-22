@@ -5,6 +5,9 @@ name = "c-stb-image-example"
 version = "0.1.0"
 source-root = "src"
 
+[dependencies]
+core = { registry = "zeo", package = "zeo-core", version = "0.2.7" }
+
 [c]
 sources = ["src/native/stb_impl.c"]
 include-dirs = ["src/vendor/stb"]

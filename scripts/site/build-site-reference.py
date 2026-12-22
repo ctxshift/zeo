@@ -1,7 +1,7 @@
 # /// script
 # dependencies = ["Markdown==3.8.2"]
 # ///
-"""Refresh the checked-in reference pages with uv run scripts/build-site-reference.py."""
+"""Refresh the checked-in reference pages with uv run scripts/site/build-site-reference.py."""
 
 import json
 import re
@@ -16,7 +16,7 @@ from markdown.extensions import Extension
 from markdown.treeprocessors import Treeprocessor
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SITE = ROOT / "site"
 OUTPUT = SITE / "reference"
 GUIDES = [
@@ -91,7 +91,7 @@ def highlight_pages(pages):
 
     blocks = list(dict.fromkeys(source(m) for html in pages.values() for m in CODE_BLOCK.finditer(html)))
     result = subprocess.run(
-        ["node", "scripts/highlight-site.mjs"], cwd=ROOT, input=json.dumps(blocks),
+        ["node", "scripts/site/highlight.ts"], cwd=ROOT, input=json.dumps(blocks),
         stdout=subprocess.PIPE, encoding="utf-8", check=True,
     )
     highlighted = dict(zip(blocks, json.loads(result.stdout), strict=True))

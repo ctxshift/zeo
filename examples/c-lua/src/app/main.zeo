@@ -1,4 +1,4 @@
-use intrinsic;
+use core;
 use lua;
 
 // Error results from the zeo_scale_sum Lua callback.
@@ -32,7 +32,7 @@ export C fn app_zeo_scale_sum(state: RawPointer) -> i32 {
             return 2;
         }
     };
-    const base_f64 = match intrinsic.num.round(f64, base, intrinsic.num.nearest_even) {
+    const base_f64 = match core.num.round(f64, base, core.num.nearest_even) {
         Option.Some(v) => v,
         Option.None => {
             lua.cb_push_nil(state);
@@ -52,7 +52,7 @@ fn run() -> Result<void, lua.LuaError> {
     i32>;
     // SAFETY: app_zeo_scale_sum matches lua_CFunction and only uses non-throwing Lua API calls.
     unsafe {
-        callback = intrinsic.ffi.callback(app_zeo_scale_sum);
+        callback = core.ffi.callback(app_zeo_scale_sum);
     }
     try lua.LuaState.register_function(&mut vm, "zeo_scale_sum", callback);
 

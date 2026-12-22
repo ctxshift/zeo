@@ -1,4 +1,4 @@
-use intrinsic;
+use core;
 use testing;
 
 private fn json_test_error(_err: JsonError) -> i32 {
@@ -45,42 +45,42 @@ test "parses nested JSON queries typed values and dumps compact or pretty JSON" 
         };
         try testing.expect(tag_count == 3);
 
-        var heap = intrinsic.mem.heap();
-        defer intrinsic.mem.end(move heap);
-        var out_buf = try intrinsic.mem.allocate_heap(&heap, 256, 0).map_err(alloc_test_error);
-        defer intrinsic.mem.release(move out_buf);
+        var heap = core.mem.heap();
+        defer core.mem.end(move heap);
+        var out_buf = try core.mem.allocate_heap(&heap, 256, 0).map_err(alloc_test_error);
+        defer core.mem.release(move out_buf);
 
         const service_len = match Document.get_string(
             &doc,
             "/service",
-            intrinsic.mem.slice_mut(&mut out_buf),
+            core.mem.slice_mut(&mut out_buf),
         ) {
             Result.Ok(n) => n,
             Result.Err(_) => { return Result.Err(7); }
         };
-        const service_slice = intrinsic.mem.subslice(intrinsic.mem.slice(&out_buf), 0, service_len);
-        try testing.expect(intrinsic.mem.slices_equal(service_slice, intrinsic.text.bytes("zeo")));
+        const service_slice = core.mem.subslice(core.mem.slice(&out_buf), 0, service_len);
+        try testing.expect(core.mem.slices_equal(service_slice, core.text.bytes("zeo")));
 
         const tag2_len = match Document.get_string(
             &doc,
             "/tags/1",
-            intrinsic.mem.slice_mut(&mut out_buf),
+            core.mem.slice_mut(&mut out_buf),
         ) {
             Result.Ok(n) => n,
             Result.Err(_) => { return Result.Err(8); }
         };
-        const tag2_slice = intrinsic.mem.subslice(intrinsic.mem.slice(&out_buf), 0, tag2_len);
-        try testing.expect(intrinsic.mem.slices_equal(tag2_slice, intrinsic.text.bytes("cpp")));
+        const tag2_slice = core.mem.subslice(core.mem.slice(&out_buf), 0, tag2_len);
+        try testing.expect(core.mem.slices_equal(tag2_slice, core.text.bytes("cpp")));
 
         const compact_len = match Document.dump(
             &doc,
             DumpFormat.Compact,
-            intrinsic.mem.slice_mut(&mut out_buf),
+            core.mem.slice_mut(&mut out_buf),
         ) {
             Result.Ok(n) => n,
             Result.Err(_) => { return Result.Err(9); }
         };
-        const compact_slice = intrinsic.mem.subslice(intrinsic.mem.slice(&out_buf), 0, compact_len);
+        const compact_slice = core.mem.subslice(core.mem.slice(&out_buf), 0, compact_len);
         var roundtrip = match Document.parse_bytes(compact_slice) {
             Result.Ok(d) => move d,
             Result.Err(_) => { return Result.Err(11); }
@@ -157,12 +157,12 @@ test "translates nlohmann type_error and out_of_range exceptions into Result err
         }
     }
 
-    var heap = intrinsic.mem.heap();
-    defer intrinsic.mem.end(move heap);
-    var out_buf = try intrinsic.mem.allocate_heap(&heap, 32, 0).map_err(alloc_test_error);
-    defer intrinsic.mem.release(move out_buf);
+    var heap = core.mem.heap();
+    defer core.mem.end(move heap);
+    var out_buf = try core.mem.allocate_heap(&heap, 32, 0).map_err(alloc_test_error);
+    defer core.mem.release(move out_buf);
 
-    match Document.get_string(&doc, "/num", intrinsic.mem.slice_mut(&mut out_buf)) {
+    match Document.get_string(&doc, "/num", core.mem.slice_mut(&mut out_buf)) {
         Result.Ok(_) => { return Result.Err(10); }
         Result.Err(err) => {
             if err != JsonError.TypeError {
@@ -195,12 +195,12 @@ test "detects BufferTooSmall without corrupting live Document" {
     var doc = try parse_test_doc("{\"msg\":\"hello-world\"}");
     defer Document.destroy(move doc);
 
-    var heap = intrinsic.mem.heap();
-    defer intrinsic.mem.end(move heap);
-    var tiny = try intrinsic.mem.allocate_heap(&heap, 4, 0).map_err(alloc_test_error);
-    defer intrinsic.mem.release(move tiny);
+    var heap = core.mem.heap();
+    defer core.mem.end(move heap);
+    var tiny = try core.mem.allocate_heap(&heap, 4, 0).map_err(alloc_test_error);
+    defer core.mem.release(move tiny);
 
-    match Document.get_string(&doc, "/msg", intrinsic.mem.slice_mut(&mut tiny)) {
+    match Document.get_string(&doc, "/msg", core.mem.slice_mut(&mut tiny)) {
         Result.Ok(_) => { return Result.Err(2); }
         Result.Err(err) => {
             if err != JsonError.BufferTooSmall {
@@ -208,7 +208,7 @@ test "detects BufferTooSmall without corrupting live Document" {
             }
         }
     }
-    match Document.dump(&doc, DumpFormat.Pretty, intrinsic.mem.slice_mut(&mut tiny)) {
+    match Document.dump(&doc, DumpFormat.Pretty, core.mem.slice_mut(&mut tiny)) {
         Result.Ok(_) => { return Result.Err(4); }
         Result.Err(err) => {
             if err != JsonError.BufferTooSmall {
@@ -288,15 +288,15 @@ test "zero-capacity output accepts an empty string and rejects nonempty output" 
     var doc = try parse_test_doc("{\"text\":\"abc\",\"empty\":\"\"}");
     defer Document.destroy(move doc);
 
-    var heap = intrinsic.mem.heap();
-    defer intrinsic.mem.end(move heap);
-    var backing = try intrinsic.mem.allocate_heap(&heap, 1, 0).map_err(alloc_test_error);
-    defer intrinsic.mem.release(move backing);
+    var heap = core.mem.heap();
+    defer core.mem.end(move heap);
+    var backing = try core.mem.allocate_heap(&heap, 1, 0).map_err(alloc_test_error);
+    defer core.mem.release(move backing);
 
     match Document.get_string(
         &doc,
         "/text",
-        intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut backing), 0, 0),
+        core.mem.subslice_mut(core.mem.slice_mut(&mut backing), 0, 0),
     ) {
         Result.Ok(_) => { return Result.Err(3); }
         Result.Err(error) => {
@@ -308,7 +308,7 @@ test "zero-capacity output accepts an empty string and rejects nonempty output" 
     match Document.get_string(
         &doc,
         "/empty",
-        intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut backing), 0, 0),
+        core.mem.subslice_mut(core.mem.slice_mut(&mut backing), 0, 0),
     ) {
         Result.Ok(len) => { try testing.expect(len == 0); }
         Result.Err(_) => { return Result.Err(4); }
@@ -316,7 +316,7 @@ test "zero-capacity output accepts an empty string and rejects nonempty output" 
     match Document.dump(
         &doc,
         DumpFormat.Compact,
-        intrinsic.mem.subslice_mut(intrinsic.mem.slice_mut(&mut backing), 0, 0),
+        core.mem.subslice_mut(core.mem.slice_mut(&mut backing), 0, 0),
     ) {
         Result.Ok(_) => { return Result.Err(5); }
         Result.Err(error) => {

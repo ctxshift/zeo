@@ -1,4 +1,4 @@
-use intrinsic;
+use core;
 use stb;
 
 // A 2x2 RGBA fixture and space for its encoded PNG.
@@ -15,14 +15,14 @@ fn map_alloc_error(_err: AllocError) -> stb.StbError {
 }
 
 fn run_roundtrip() -> Result<void, stb.StbError> {
-    var heap = intrinsic.mem.heap();
-    defer intrinsic.mem.end(move heap);
-    const raw_len = intrinsic.num.assert_exact(usize, DEMO_WIDTH) * intrinsic.num.assert_exact(usize, DEMO_HEIGHT) * intrinsic.num.assert_exact(usize, DEMO_RGBA_CHANNELS);
-    var px = try intrinsic.mem.allocate_heap(&heap, raw_len, 0).map_err(map_alloc_error);
-    defer intrinsic.mem.release(move px);
+    var heap = core.mem.heap();
+    defer core.mem.end(move heap);
+    const raw_len = core.num.assert_exact(usize, DEMO_WIDTH) * core.num.assert_exact(usize, DEMO_HEIGHT) * core.num.assert_exact(usize, DEMO_RGBA_CHANNELS);
+    var px = try core.mem.allocate_heap(&heap, raw_len, 0).map_err(map_alloc_error);
+    defer core.mem.release(move px);
 
     {
-        const s = intrinsic.mem.slice_mut(&mut px);
+        const s = core.mem.slice_mut(&mut px);
         // 2x2 RGBA test pattern.
         s[0] = 255;
         s[1] = 0;
@@ -42,17 +42,17 @@ fn run_roundtrip() -> Result<void, stb.StbError> {
         s[15] = 200;
     }
 
-    var png = try intrinsic.mem.allocate_heap(&heap, PNG_OUTPUT_CAPACITY, 0).map_err(map_alloc_error);
-    defer intrinsic.mem.release(move png);
+    var png = try core.mem.allocate_heap(&heap, PNG_OUTPUT_CAPACITY, 0).map_err(map_alloc_error);
+    defer core.mem.release(move png);
 
     const encoded_len = try stb.Image.encode_png(
         DEMO_WIDTH,
         DEMO_HEIGHT,
         stb.Channels.Rgba,
-        intrinsic.mem.slice(&px),
-        intrinsic.mem.slice_mut(&mut png),
+        core.mem.slice(&px),
+        core.mem.slice_mut(&mut png),
     );
-    const png_slice = intrinsic.mem.subslice(intrinsic.mem.slice(&png), 0, encoded_len);
+    const png_slice = core.mem.subslice(core.mem.slice(&png), 0, encoded_len);
 
     const info = try stb.Image.probe_info(png_slice);
     if info.width != DEMO_WIDTH || info.height != DEMO_HEIGHT || info.channels != DEMO_RGBA_CHANNELS {

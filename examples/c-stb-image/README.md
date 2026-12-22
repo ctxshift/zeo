@@ -1,6 +1,6 @@
 # Single-Header C Library Example (`stb_image`)
 
-Self-contained Zeo package binding unmodified `stb_image.h` and
+Zeo package binding unmodified `stb_image.h` and
 `stb_image_write.h` (`Public Domain / MIT`) as a single-header C library without
 any custom C wrapper functions.
 
@@ -40,7 +40,8 @@ mise run //examples/c-stb-image:test
 mise run //examples/c-stb-image:run
 ```
 
-The build, check, test, and run tasks fetch missing sources automatically.
+The build, check, test, and run tasks fetch the pinned native sources and
+`zeo-core` dependency automatically.
 From this example directory, use `mise run fetch`, `mise run test`, or
 `mise run run`. If you invoke Zeo directly, run the fetch task first.
 

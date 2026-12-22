@@ -1,4 +1,4 @@
-use intrinsic;
+use core;
 
 // Safe Zeo bindings over Tree-sitter and its JSON grammar.
 c import ts_api from "tree_sitter/api.h" {
@@ -60,7 +60,7 @@ impl Parser {
         unsafe {
             handle = ts_api.ts_parser_new();
         }
-        if intrinsic.mem.raw_is_null(handle) {
+        if core.mem.raw_is_null(handle) {
             return Result.Err(TsError.AllocationFailure);
         }
         errdefer {
@@ -82,9 +82,9 @@ impl Parser {
 
     pub fn parse(parser: &mut Parser, source: Text) -> Result<Tree,
     TsError> {
-        const bytes = intrinsic.text.bytes(source);
-        const len = intrinsic.mem.len(bytes);
-        const c_len = match intrinsic.num.exact(u32, len) {
+        const bytes = core.text.bytes(source);
+        const len = core.mem.len(bytes);
+        const c_len = match core.num.exact(u32, len) {
             Option.Some(v) => v,
             Option.None => { return Result.Err(TsError.InputTooLarge); }
         };
@@ -94,12 +94,12 @@ impl Parser {
         unsafe {
             tree = ts_api.ts_parser_parse_string(
                 (*parser).handle,
-                intrinsic.mem.raw_null(),
-                intrinsic.mem.raw_slice(bytes),
+                core.mem.raw_null(),
+                core.mem.raw_slice(bytes),
                 c_len,
             );
         }
-        if intrinsic.mem.raw_is_null(tree) {
+        if core.mem.raw_is_null(tree) {
             return Result.Err(TsError.ParseFailed);
         }
         return Result.Ok(Tree { handle: tree });
@@ -112,7 +112,7 @@ impl Parser {
         }
         // SAFETY: The foreign destructor released the owned handle.
         unsafe {
-            intrinsic.ownership.assume_released(move parser);
+            core.ownership.assume_released(move parser);
         }
     }
 }
@@ -120,7 +120,7 @@ impl Parser {
 impl Tree {
     pub fn root_node<'tree>(tree: &'tree Tree) -> Result<Node<'tree>,
     TsError> {
-        const lease = intrinsic.mem.lease(tree);
+        const lease = core.mem.lease(tree);
         const raw: ts_api.TsNodeRaw;
         const missing: bool;
         // SAFETY: `(*tree).handle` is live and `Node<'tree>` ties the returned
@@ -142,28 +142,28 @@ impl Tree {
         }
         // SAFETY: The foreign destructor released the owned handle.
         unsafe {
-            intrinsic.ownership.assume_released(move tree);
+            core.ownership.assume_released(move tree);
         }
     }
 }
 
 impl<'tree> Node<'tree> {
     pub fn kind_equals(node: &Node<'tree>, expected: Text) -> bool {
-        const exp_bytes = intrinsic.text.bytes(expected);
-        const exp_len = intrinsic.mem.len(exp_bytes);
+        const exp_bytes = core.text.bytes(expected);
+        const exp_len = core.mem.len(exp_bytes);
         const ptr: RawPointer;
         // SAFETY: The lease keeps the node's tree live during ts_node_type.
         unsafe {
             ptr = ts_api.ts_node_type((*node).raw);
         }
-        if intrinsic.mem.raw_is_null(ptr) {
+        if core.mem.raw_is_null(ptr) {
             return false;
         }
         for i in 0..exp_len {
             const byte: u8;
             // SAFETY: ts_node_type returns a NUL-terminated string. Earlier bytes were nonzero.
             unsafe {
-                byte = intrinsic.mem.raw_read(ptr, i);
+                byte = core.mem.raw_read(ptr, i);
             }
             if byte == 0 || byte != exp_bytes[i] {
                 return false;
@@ -172,7 +172,7 @@ impl<'tree> Node<'tree> {
         const terminator: u8;
         // SAFETY: All preceding bytes were nonzero, so exp_len is at or before the terminator.
         unsafe {
-            terminator = intrinsic.mem.raw_read(ptr, exp_len);
+            terminator = core.mem.raw_read(ptr, exp_len);
         }
         return terminator == 0;
     }
@@ -278,12 +278,12 @@ impl<'tree> Node<'tree> {
     }
 
     pub fn child_by_field_name(node: Node<'tree>, field: Text) -> Option<Node<'tree>> {
-        const bytes = intrinsic.text.bytes(field);
-        const len = intrinsic.mem.len(bytes);
+        const bytes = core.text.bytes(field);
+        const len = core.mem.len(bytes);
         if len == 0 {
             return Option.None;
         }
-        const c_len = match intrinsic.num.exact(u32, len) {
+        const c_len = match core.num.exact(u32, len) {
             Option.Some(v) => v,
             Option.None => { return Option.None; }
         };
@@ -293,7 +293,7 @@ impl<'tree> Node<'tree> {
         unsafe {
             raw_child = ts_api.ts_node_child_by_field_name(
                 node.raw,
-                intrinsic.mem.raw_slice(bytes),
+                core.mem.raw_slice(bytes),
                 c_len,
             );
             missing = ts_api.ts_node_is_null(raw_child);
@@ -305,12 +305,12 @@ impl<'tree> Node<'tree> {
     }
 
     pub fn source_slice<'src>(node: &Node<'tree>, source: Slice<'src>) -> Option<Slice<'src>> {
-        const start = intrinsic.num.assert_exact(usize, Node.start_byte(node));
-        const end = intrinsic.num.assert_exact(usize, Node.end_byte(node));
-        const total = intrinsic.mem.len(source);
+        const start = core.num.assert_exact(usize, Node.start_byte(node));
+        const end = core.num.assert_exact(usize, Node.end_byte(node));
+        const total = core.mem.len(source);
         if start > end || end > total {
             return Option.None;
         }
-        return Option.Some(intrinsic.mem.subslice(source, start, end - start));
+        return Option.Some(core.mem.subslice(source, start, end - start));
     }
 }

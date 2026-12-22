@@ -1,4 +1,4 @@
-use intrinsic;
+use core;
 
 // Safe Zeo bindings over single-header `stb_image.h` and `stb_image_write.h`.
 c import raw from "stb_image.h" {
@@ -21,35 +21,35 @@ repr(C) struct PngWriteState {
 }
 
 export C fn stb_png_write_cb(context: RawPointer, data: RawPointer, size: i32) -> void {
-    if intrinsic.mem.raw_is_null(context) || size <= 0 || intrinsic.mem.raw_is_null(data) {
+    if core.mem.raw_is_null(context) || size <= 0 || core.mem.raw_is_null(data) {
         return;
     }
     const state_ptr: RawPtr<PngWriteState>;
     var state: PngWriteState;
     // SAFETY: stb supplies the live, aligned stack state passed to encode_png.
     unsafe {
-        state_ptr = intrinsic.mem.raw_ptr_from_raw(PngWriteState, context);
-        state = intrinsic.mem.raw_ptr_read(state_ptr);
+        state_ptr = core.mem.raw_ptr_from_raw(PngWriteState, context);
+        state = core.mem.raw_ptr_read(state_ptr);
     }
     if state.overflow != 0 {
         return;
     }
-    const count = intrinsic.num.assert_exact(usize, size);
+    const count = core.num.assert_exact(usize, size);
     if count > state.cap || state.len > state.cap - count {
         state.overflow = 1;
     } else {
         // SAFETY: stb supplies count readable bytes and the checked range fits state.dst.
         unsafe {
-            const dst = intrinsic.mem.raw_ptr_from_raw(u8, state.dst);
-            const offset = intrinsic.num.assert_exact(isize, state.len);
-            const start = intrinsic.mem.raw_ptr_offset(dst, offset);
-            intrinsic.mem.raw_copy(intrinsic.mem.raw_ptr_to_raw(start), data, count);
+            const dst = core.mem.raw_ptr_from_raw(u8, state.dst);
+            const offset = core.num.assert_exact(isize, state.len);
+            const start = core.mem.raw_ptr_offset(dst, offset);
+            core.mem.raw_copy(core.mem.raw_ptr_to_raw(start), data, count);
         }
         state.len = state.len + count;
     }
     // SAFETY: The synchronous callback still holds the writable state slot.
     unsafe {
-        intrinsic.mem.raw_ptr_write(state_ptr, state);
+        core.mem.raw_ptr_write(state_ptr, state);
     }
 }
 
@@ -99,8 +99,8 @@ pub local resource struct Image {
 
 private fn channel_count(channels: Channels) -> i32 {
     match channels {
-        Channels.Rgb => { return intrinsic.num.assert_exact(i32, raw.STBI_rgb); }
-        Channels.Rgba => { return intrinsic.num.assert_exact(i32, raw.STBI_rgb_alpha); }
+        Channels.Rgb => { return core.num.assert_exact(i32, raw.STBI_rgb); }
+        Channels.Rgba => { return core.num.assert_exact(i32, raw.STBI_rgb_alpha); }
     }
 }
 
@@ -116,7 +116,7 @@ private fn read_raw_byte(
     const byte: u8;
     // SAFETY: index is within the readable allocation kept live by lease.
     unsafe {
-        byte = intrinsic.mem.raw_read(pixels, index);
+        byte = core.mem.raw_read(pixels, index);
     }
     return Result.Ok(byte);
 }
@@ -127,12 +127,12 @@ private fn copy_raw_bytes(
     needed: usize,
     dst: SliceMut,
 ) -> Result<usize, StbError> {
-    if intrinsic.mem.len(dst) < needed {
+    if core.mem.len(dst) < needed {
         return Result.Err(StbError.BufferTooSmall);
     }
     // SAFETY: The foreign buffer holds needed readable bytes and dst has room for them.
     unsafe {
-        intrinsic.mem.raw_copy(intrinsic.mem.raw_slice_mut(&dst), pixels, needed);
+        core.mem.raw_copy(core.mem.raw_slice_mut(&dst), pixels, needed);
     }
     return Result.Ok(needed);
 }
@@ -145,11 +145,11 @@ const RGBA_CHANNELS: u32 = 4;
 impl Image {
     pub fn probe_info(encoded: Slice) -> Result<ImageInfo,
     StbError> {
-        const len = intrinsic.mem.len(encoded);
+        const len = core.mem.len(encoded);
         if len == 0 {
             return Result.Err(StbError.DecodeFailed);
         }
-        const c_len = match intrinsic.num.exact(i32, len) {
+        const c_len = match core.num.exact(i32, len) {
             Option.Some(v) => v,
             Option.None => { return Result.Err(StbError.DecodeFailed); }
         };
@@ -161,11 +161,11 @@ impl Image {
         // SAFETY: encoded holds c_len readable bytes, and stb writes to three live i32 slots.
         unsafe {
             ok = raw.stbi_info_from_memory(
-                intrinsic.mem.raw_slice(encoded),
+                core.mem.raw_slice(encoded),
                 c_len,
-                intrinsic.mem.raw_ref_mut(&mut x),
-                intrinsic.mem.raw_ref_mut(&mut y),
-                intrinsic.mem.raw_ref_mut(&mut comp),
+                core.mem.raw_ref_mut(&mut x),
+                core.mem.raw_ref_mut(&mut y),
+                core.mem.raw_ref_mut(&mut comp),
             );
         }
 
@@ -173,19 +173,19 @@ impl Image {
             return Result.Err(StbError.DecodeFailed);
         }
         return Result.Ok(ImageInfo {
-            width: intrinsic.num.assert_exact(u32, x),
-            height: intrinsic.num.assert_exact(u32, y),
-            channels: intrinsic.num.assert_exact(u32, comp),
+            width: core.num.assert_exact(u32, x),
+            height: core.num.assert_exact(u32, y),
+            channels: core.num.assert_exact(u32, comp),
         });
     }
 
     pub fn decode_rgba(encoded: Slice) -> Result<Image,
     StbError> {
-        const len = intrinsic.mem.len(encoded);
+        const len = core.mem.len(encoded);
         if len == 0 {
             return Result.Err(StbError.DecodeFailed);
         }
-        const c_len = match intrinsic.num.exact(i32, len) {
+        const c_len = match core.num.exact(i32, len) {
             Option.Some(v) => v,
             Option.None => { return Result.Err(StbError.DecodeFailed); }
         };
@@ -197,15 +197,15 @@ impl Image {
         // SAFETY: encoded holds c_len readable bytes, and stb writes to three live i32 slots.
         unsafe {
             pixels = raw.stbi_load_from_memory(
-                intrinsic.mem.raw_slice(encoded),
+                core.mem.raw_slice(encoded),
                 c_len,
-                intrinsic.mem.raw_ref_mut(&mut x),
-                intrinsic.mem.raw_ref_mut(&mut y),
-                intrinsic.mem.raw_ref_mut(&mut comp),
-                intrinsic.num.assert_exact(i32, raw.STBI_rgb_alpha),
+                core.mem.raw_ref_mut(&mut x),
+                core.mem.raw_ref_mut(&mut y),
+                core.mem.raw_ref_mut(&mut comp),
+                core.num.assert_exact(i32, raw.STBI_rgb_alpha),
             );
         }
-        if intrinsic.mem.raw_is_null(pixels) {
+        if core.mem.raw_is_null(pixels) {
             return Result.Err(StbError.DecodeFailed);
         }
         errdefer {
@@ -218,11 +218,11 @@ impl Image {
             return Result.Err(StbError.InvalidDimensions);
         }
 
-        const byte_len = intrinsic.num.assert_exact(usize, x) * intrinsic.num.assert_exact(usize, y) * intrinsic.num.assert_exact(usize, RGBA_CHANNELS);
+        const byte_len = core.num.assert_exact(usize, x) * core.num.assert_exact(usize, y) * core.num.assert_exact(usize, RGBA_CHANNELS);
         return Result.Ok(Image {
             pixels,
-            width: intrinsic.num.assert_exact(u32, x),
-            height: intrinsic.num.assert_exact(u32, y),
+            width: core.num.assert_exact(u32, x),
+            height: core.num.assert_exact(u32, y),
             channels: RGBA_CHANNELS,
             byte_len,
         });
@@ -237,17 +237,17 @@ impl Image {
     ) -> Result<usize,
     StbError> {
         const comp = channel_count(channels);
-        if width == 0 || height == 0 || width > intrinsic.num.assert_exact(u32, MAX_DIMENSION) || height > intrinsic.num.assert_exact(u32, MAX_DIMENSION) {
+        if width == 0 || height == 0 || width > core.num.assert_exact(u32, MAX_DIMENSION) || height > core.num.assert_exact(u32, MAX_DIMENSION) {
             return Result.Err(StbError.InvalidDimensions);
         }
-        const w_usize = intrinsic.num.assert_exact(usize, width);
-        const h_usize = intrinsic.num.assert_exact(usize, height);
-        const comp_usize = intrinsic.num.assert_exact(usize, comp);
+        const w_usize = core.num.assert_exact(usize, width);
+        const h_usize = core.num.assert_exact(usize, height);
+        const comp_usize = core.num.assert_exact(usize, comp);
         const needed = w_usize * h_usize * comp_usize;
-        if intrinsic.mem.len(pixels) < needed {
+        if core.mem.len(pixels) < needed {
             return Result.Err(StbError.BufferTooSmall);
         }
-        const out_cap = intrinsic.mem.len(out);
+        const out_cap = core.mem.len(out);
         if out_cap == 0 {
             return Result.Err(StbError.BufferTooSmall);
         }
@@ -255,23 +255,23 @@ impl Image {
         const dst_ptr: RawPointer;
         // SAFETY: out stays exclusively borrowed through the synchronous write callback.
         unsafe {
-            dst_ptr = intrinsic.mem.raw_slice_mut(&out);
+            dst_ptr = core.mem.raw_slice_mut(&out);
         }
         var state = PngWriteState { dst: dst_ptr, cap: out_cap, len: 0, overflow: 0 };
-        const stride = intrinsic.num.assert_exact(isize, w_usize * comp_usize);
-        const c_width = intrinsic.num.assert_exact(i32, width);
-        const c_height = intrinsic.num.assert_exact(i32, height);
+        const stride = core.num.assert_exact(isize, w_usize * comp_usize);
+        const c_width = core.num.assert_exact(i32, width);
+        const c_height = core.num.assert_exact(i32, height);
         const ok: i32;
         // SAFETY: pixels contains needed readable bytes, and stb invokes the matching
         // callback synchronously with the live stack state without retaining pointers.
         unsafe {
             ok = writer.stbi_write_png_to_func(
-                intrinsic.ffi.callback(stb_png_write_cb),
-                intrinsic.mem.raw_ref_mut(&mut state),
+                core.ffi.callback(stb_png_write_cb),
+                core.mem.raw_ref_mut(&mut state),
                 c_width,
                 c_height,
                 comp,
-                intrinsic.mem.raw_slice(pixels),
+                core.mem.raw_slice(pixels),
                 stride,
             );
         }
@@ -302,7 +302,7 @@ impl Image {
 
     pub fn pixels<'img>(img: &'img Image) -> Result<PixelView<'img>,
     StbError> {
-        const lease = intrinsic.mem.lease(img);
+        const lease = core.mem.lease(img);
         return Result.Ok(PixelView::<'img> {
             lease,
             pixels: (*img).pixels,
@@ -315,7 +315,7 @@ impl Image {
 
     pub fn copy_pixels_to(img: &Image, dst: SliceMut) -> Result<usize,
     StbError> {
-        const lease = intrinsic.mem.lease(img);
+        const lease = core.mem.lease(img);
         return copy_raw_bytes(lease, (*img).pixels, (*img).byte_len, move dst);
     }
 
@@ -326,7 +326,7 @@ impl Image {
         }
         // SAFETY: stbi_image_free released the allocation owned by img.
         unsafe {
-            intrinsic.ownership.assume_released(move img);
+            core.ownership.assume_released(move img);
         }
         return;
     }
@@ -359,10 +359,10 @@ impl<'img> PixelView<'img> {
         if (*self).channels != RGBA_CHANNELS || x >= (*self).width || y >= (*self).height {
             return Result.Err(StbError.OutOfBounds);
         }
-        const row = intrinsic.num.assert_exact(usize, y);
-        const col = intrinsic.num.assert_exact(usize, x);
-        const w_usize = intrinsic.num.assert_exact(usize, (*self).width);
-        const offset = ((row * w_usize) + col) * intrinsic.num.assert_exact(usize, RGBA_CHANNELS);
+        const row = core.num.assert_exact(usize, y);
+        const col = core.num.assert_exact(usize, x);
+        const w_usize = core.num.assert_exact(usize, (*self).width);
+        const offset = ((row * w_usize) + col) * core.num.assert_exact(usize, RGBA_CHANNELS);
         const r = try read_raw_byte((*self).lease, (*self).pixels, (*self).byte_len, offset);
         const g = try read_raw_byte((*self).lease, (*self).pixels, (*self).byte_len, offset + 1);
         const b = try read_raw_byte((*self).lease, (*self).pixels, (*self).byte_len, offset + 2);
