@@ -727,12 +727,15 @@ static ssize_t drain_tail(ProcessTail *tail, size_t limit) {
     if (tail->input < 0) return 0;
     uint8_t data[8192];
     const size_t size = limit > sizeof(data) ? sizeof(data) : limit;
-    const ssize_t count = read(tail->input, data, size);
+    ssize_t count;
+    do {
+        count = read(tail->input, data, size);
+    } while (count < 0 && errno == EINTR);
     if (count > 0) {
         tail_append(tail, data, (uintptr_t)count);
         return count;
     }
-    if (count < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+    if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
     close_tail(tail);
     return count;
 }
@@ -742,7 +745,11 @@ static int drain_exited(ProcessTail *tails) {
     for (int i = 0; i < 2; ++i) {
         if (tails[i].input < 0) continue;
         int queued;
-        if (ioctl(tails[i].input, FIONREAD, &queued) < 0) return 0;
+        int checked;
+        do {
+            checked = ioctl(tails[i].input, FIONREAD, &queued);
+        } while (checked < 0 && errno == EINTR);
+        if (checked < 0) return 0;
         while (queued > 0) {
             const ssize_t count = drain_tail(&tails[i], (size_t)queued);
             if (count < 0) return 0;
