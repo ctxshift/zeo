@@ -76,3 +76,24 @@ compiler and share a native toolchain. A defect or a compromised tool
 can reproduce itself across generations and still reach that fixed point.
 Independent trust requires evidence from an independently derived compiler
 or toolchain and a separately verified source-to-binary chain.
+
+## Five-host qualification record
+
+At revision `91a971440a3353b1df87e717a76def1220267be4`, both rebuilt
+compilers passed all 52 observations on each host. Within each host, both
+raw inventories matched the installer receipt. All generated file bytes
+and deterministic metadata agreed. Each run rejected separate changes to
+a C unit, a header and the metadata. Both proof cases rejected all six
+provenance and content mutations.
+
+| Host | Generated files | Inventory SHA-256 |
+| --- | ---: | --- |
+| linux-arm64 | 87 | `c5a1718ea4749ea27cb65dec2f6cab2ed505ce5718b705342d19e6581222bcfd` |
+| linux-x64 | 87 | `ac8cf45a3df6dd46fbf0f088b8217366e63dba3ae605d8e94d7bcf0e478e0500` |
+| macos-arm64 | 87 | `8fcfc5ae637348ade1f8192d68b9f54e78ff49ebae696dacf30eadaa9b3cb713` |
+| windows-arm64 | 88 | `7e1b428e41da48e8465fd0d92389378ee02c5cfd23c34767113293ad001e4ea2` |
+| windows-x64 | 88 | `94c1c31cd12a8b54bf8a78f66f191460fefc00dbd5981611a8acce71d56c46be` |
+
+Use these digests only for the recorded revision and host. Repeat the
+qualification on the final release revision alongside the independent
+Rust comparison and rollback rehearsal.
