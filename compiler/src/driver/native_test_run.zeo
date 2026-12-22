@@ -117,7 +117,7 @@ fn native_test_execute(
     const out = core.mem.slice_mut(stdout);
     const err = core.mem.slice_mut(stderr);
     const outcome: NativeTestOutcome;
-    // SAFETY: The adapter joins both readers before returning and bounds writes to the supplied slices.
+    // SAFETY: The adapter drains both streams synchronously and bounds writes to the supplied slices.
     unsafe {
         outcome = zdev_run_test_case(core.mem.raw_slice(args), core.mem.len(args),
             core.mem.raw_slice_mut(&out), core.mem.raw_slice_mut(&err), TEST_TAIL_LIMIT);

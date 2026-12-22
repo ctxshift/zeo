@@ -372,9 +372,10 @@ uint32_t zdev_formatter_same_original(uint8_t *path, uintptr_t length,
 #ifndef _WIN32
 #include <errno.h>
 #include <fcntl.h>
-#include <pthread.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <strings.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -587,7 +588,7 @@ enum { PROCESS_EXITED, PROCESS_SIGNALLED, PROCESS_TIMEOUT, PROCESS_FAILED };
 typedef struct {
     uint8_t *bytes;
     uintptr_t limit, size, next;
-    int32_t truncated, failed;
+    int32_t truncated;
 #ifdef _WIN32
     HANDLE input;
 #else
@@ -649,23 +650,54 @@ static HANDLE redirect_output(const char *path, SECURITY_ATTRIBUTES *inherit, Pr
     return write;
 }
 
-static DWORD WINAPI drain_tail(LPVOID context) {
-    ProcessTail *tail = context;
-    uint8_t data[8192];
-    DWORD count;
-    while (ReadFile(tail->input, data, sizeof(data), &count, NULL)) {
-        if (count == 0) return 0;
-        tail_append(tail, data, count);
-    }
-    if (GetLastError() != ERROR_BROKEN_PIPE) tail->failed = 1;
-    return 0;
+static void close_tail(ProcessTail *tail) {
+    if (tail->input == INVALID_HANDLE_VALUE) return;
+    CloseHandle(tail->input);
+    tail->input = INVALID_HANDLE_VALUE;
 }
 
-static void close_capture(ProcessTail *capture) {
-    if (!capture) return;
-    for (int index = 0; index < 2; ++index) {
-        if (capture[index].input != INVALID_HANDLE_VALUE) CloseHandle(capture[index].input);
+static BOOL drain_tail(ProcessTail *tail, BOOL after_exit, DWORD *total) {
+    *total = 0;
+    if (tail->input == INVALID_HANDLE_VALUE) return TRUE;
+    DWORD queued;
+    if (!PeekNamedPipe(tail->input, NULL, 0, NULL, &queued, NULL)) {
+        const DWORD error = GetLastError();
+        close_tail(tail);
+        return error == ERROR_BROKEN_PIPE || error == ERROR_NO_DATA;
     }
+    uint8_t data[8192];
+    if (!after_exit && queued > sizeof(data)) queued = sizeof(data);
+    while (queued != 0) {
+        DWORD count;
+        const DWORD size = queued > sizeof(data) ? sizeof(data) : queued;
+        if (!ReadFile(tail->input, data, size, &count, NULL) || count == 0) {
+            close_tail(tail);
+            return FALSE;
+        }
+        tail_append(tail, data, count);
+        *total += count;
+        queued -= count;
+    }
+    return TRUE;
+}
+
+static DWORD wait_captured(HANDLE child, ProcessTail *capture) {
+    DWORD waited, delay = 0;
+    while ((waited = WaitForSingleObject(child, delay)) == WAIT_TIMEOUT) {
+        delay = 5;
+        for (int i = 0; i < 2; ++i) {
+            DWORD count;
+            if (!drain_tail(&capture[i], FALSE, &count)) return WAIT_FAILED;
+            if (count) delay = 0;
+        }
+    }
+    if (waited == WAIT_OBJECT_0) {
+        for (int i = 0; i < 2; ++i) {
+            DWORD count;
+            if (!drain_tail(&capture[i], TRUE, &count)) return WAIT_FAILED;
+        }
+    }
+    return waited;
 }
 
 #else
@@ -675,7 +707,8 @@ static int redirect_output(const char *path, ProcessTail *tail) {
     int descriptors[2];
     if (pipe(descriptors) != 0) return -1;
     if (fcntl(descriptors[0], F_SETFD, FD_CLOEXEC) == -1 ||
-        fcntl(descriptors[1], F_SETFD, FD_CLOEXEC) == -1) {
+        fcntl(descriptors[1], F_SETFD, FD_CLOEXEC) == -1 ||
+        fcntl(descriptors[0], F_SETFL, O_NONBLOCK) == -1) {
         close(descriptors[0]);
         close(descriptors[1]);
         return -1;
@@ -684,25 +717,75 @@ static int redirect_output(const char *path, ProcessTail *tail) {
     return descriptors[1];
 }
 
-static void *drain_tail(void *context) {
-    ProcessTail *tail = context;
-    uint8_t data[8192];
-    for (;;) {
-        const ssize_t count = read(tail->input, data, sizeof(data));
-        if (count > 0) tail_append(tail, data, (uintptr_t)count);
-        else if (count == 0) return NULL;
-        else if (errno != EINTR) {
-            tail->failed = 1;
-            return NULL;
-        }
-    }
+static void close_tail(ProcessTail *tail) {
+    if (tail->input < 0) return;
+    close(tail->input);
+    tail->input = -1;
 }
 
-static void close_capture(ProcessTail *capture) {
-    if (!capture) return;
-    for (int index = 0; index < 2; ++index) {
-        if (capture[index].input >= 0) close(capture[index].input);
+static ssize_t drain_tail(ProcessTail *tail, size_t limit) {
+    if (tail->input < 0) return 0;
+    uint8_t data[8192];
+    const size_t size = limit > sizeof(data) ? sizeof(data) : limit;
+    const ssize_t count = read(tail->input, data, size);
+    if (count > 0) {
+        tail_append(tail, data, (uintptr_t)count);
+        return count;
     }
+    if (count < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+    close_tail(tail);
+    return count;
+}
+
+static int drain_exited(ProcessTail *tails) {
+    // A descendant can keep a pipe open. Drain only what was queued on exit.
+    for (int i = 0; i < 2; ++i) {
+        if (tails[i].input < 0) continue;
+        int queued;
+        if (ioctl(tails[i].input, FIONREAD, &queued) < 0) return 0;
+        while (queued > 0) {
+            const ssize_t count = drain_tail(&tails[i], (size_t)queued);
+            if (count < 0) return 0;
+            if (count == 0) break;
+            queued -= (int)count;
+        }
+    }
+    return 1;
+}
+
+static NativeProcessOutcome child_outcome(int status) {
+    if (WIFEXITED(status)) return (NativeProcessOutcome){WEXITSTATUS(status), PROCESS_EXITED};
+    if (WIFSIGNALED(status)) return (NativeProcessOutcome){WTERMSIG(status), PROCESS_SIGNALLED};
+    return (NativeProcessOutcome){0, PROCESS_FAILED};
+}
+
+static void stop_child(pid_t child) {
+    kill(child, SIGKILL);
+    int status;
+    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+}
+
+static NativeProcessOutcome wait_captured(pid_t child, ProcessTail *capture) {
+    for (;;) {
+        int status;
+        const pid_t done = waitpid(child, &status, WNOHANG);
+        if (done == child) {
+            if (drain_exited(capture)) return child_outcome(status);
+            return (NativeProcessOutcome){0, PROCESS_FAILED};
+        }
+        if (done < 0 && errno != EINTR) return (NativeProcessOutcome){0, PROCESS_FAILED};
+        const ssize_t out = drain_tail(&capture[0], SIZE_MAX);
+        const ssize_t err = drain_tail(&capture[1], SIZE_MAX);
+        if (out < 0 || err < 0) break;
+        if (out == 0 && err == 0) {
+            struct pollfd streams[] = {{capture[0].input, POLLIN, 0}, {capture[1].input, POLLIN, 0}};
+            if (poll(streams, 2, 5) < 0 && errno != EINTR) break;
+        }
+    }
+    close_tail(&capture[0]);
+    close_tail(&capture[1]);
+    stop_child(child);
+    return (NativeProcessOutcome){0, PROCESS_FAILED};
 }
 
 static NativeProcessOutcome wait_redirected(pid_t child, uint32_t timeout_ms) {
@@ -711,11 +794,7 @@ static NativeProcessOutcome wait_redirected(pid_t child, uint32_t timeout_ms) {
     int status;
     for (;;) {
         pid_t done = waitpid(child, &status, timeout_ms == UINT32_MAX ? 0 : WNOHANG);
-        if (done == child) {
-            if (WIFEXITED(status)) return (NativeProcessOutcome){WEXITSTATUS(status), PROCESS_EXITED};
-            if (WIFSIGNALED(status)) return (NativeProcessOutcome){WTERMSIG(status), PROCESS_SIGNALLED};
-            return (NativeProcessOutcome){0, PROCESS_FAILED};
-        }
+        if (done == child) return child_outcome(status);
         if (done < 0 && errno != EINTR) return (NativeProcessOutcome){0, PROCESS_FAILED};
         if (timeout_ms == UINT32_MAX) continue;
         clock_gettime(CLOCK_MONOTONIC, &now);
@@ -724,12 +803,18 @@ static NativeProcessOutcome wait_redirected(pid_t child, uint32_t timeout_ms) {
         if (elapsed >= timeout_ms) break;
         nanosleep(&delay, NULL);
     }
-    kill(child, SIGKILL);
-    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+    stop_child(child);
     return (NativeProcessOutcome){0, PROCESS_TIMEOUT};
 }
 
 #endif
+
+static void close_capture(ProcessTail *capture) {
+    if (capture) {
+        close_tail(&capture[0]);
+        close_tail(&capture[1]);
+    }
+}
 
 static NativeProcessOutcome run_redirected(uint8_t *packed, uintptr_t size, uint32_t timeout_ms,
                                            uint32_t lean, ProcessTail *capture) {
@@ -770,31 +855,18 @@ static NativeProcessOutcome run_redirected(uint8_t *packed, uintptr_t size, uint
         return failed;
     }
     CloseHandle(child.hThread);
-    HANDLE readers[2];
-    int reading = 0;
-    if (capture) {
-        for (; reading < 2; ++reading) {
-            readers[reading] = CreateThread(NULL, 0, drain_tail, &capture[reading], 0, NULL);
-            if (!readers[reading]) break;
-        }
-    }
-    const int drain_ready = !capture || reading == 2;
-    if (!drain_ready) TerminateProcess(child.hProcess, 1);
-    DWORD waited = WaitForSingleObject(child.hProcess, timeout_ms);
+    const DWORD waited = capture ? wait_captured(child.hProcess, capture) :
+        WaitForSingleObject(child.hProcess, timeout_ms);
     DWORD code;
     if (waited == WAIT_OBJECT_0) {
-        if (drain_ready && GetExitCodeProcess(child.hProcess, &code))
-            result = (NativeProcessOutcome){(int32_t)code, PROCESS_EXITED};
+        if (GetExitCodeProcess(child.hProcess, &code)) result = (NativeProcessOutcome){(int32_t)code, PROCESS_EXITED};
     } else {
+        close_capture(capture);
         TerminateProcess(child.hProcess, 1);
         WaitForSingleObject(child.hProcess, INFINITE);
         if (waited == WAIT_TIMEOUT) result = (NativeProcessOutcome){0, PROCESS_TIMEOUT};
     }
     CloseHandle(child.hProcess);
-    for (int index = 0; index < reading; ++index) {
-        WaitForSingleObject(readers[index], INFINITE);
-        CloseHandle(readers[index]);
-    }
 #else
     const char *exe = args[0], *cwd = args[1];
     int out = redirect_output(args[2], capture ? &capture[0] : NULL);
@@ -843,25 +915,12 @@ static NativeProcessOutcome run_redirected(uint8_t *packed, uintptr_t size, uint
         close_capture(capture);
         return failed;
     }
-    pthread_t readers[2];
-    int reading = 0;
-    if (capture) {
-        for (; reading < 2; ++reading) {
-            if (pthread_create(&readers[reading], NULL, drain_tail, &capture[reading]) != 0) break;
-        }
-    }
-    const int drain_ready = !capture || reading == 2;
-    if (!drain_ready) kill(child, SIGKILL);
-    result = wait_redirected(child, timeout_ms);
-    if (!drain_ready) result = failed;
-    for (int index = 0; index < reading; ++index) pthread_join(readers[index], NULL);
+    result = capture ? wait_captured(child, capture) : wait_redirected(child, timeout_ms);
 #endif
     close_capture(capture);
     if (capture) {
-        for (int index = 0; index < 2; ++index) {
-            if (capture[index].failed) result = failed;
-            tail_order(&capture[index]);
-        }
+        tail_order(&capture[0]);
+        tail_order(&capture[1]);
     }
     return result;
 }

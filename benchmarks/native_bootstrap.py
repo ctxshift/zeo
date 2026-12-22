@@ -1413,6 +1413,17 @@ def test_isolation(out, checkout, driver, seed, env):
                 "Propagation lost its expression location or skipped deferred cleanup")
 
 
+def test_capture_supervision(out, checkout, cc, env):
+    work = out / "capture-supervision"
+    work.mkdir()
+    source = checkout / FIXTURE / "native/test_capture.c"
+    native = checkout / "compiler/src/native"
+    image = work / "test_capture.exe"
+    invoke(out, "compile-capture-supervision", [cc, "/nologo", "/std:c17", "/Gy", "/D_CRT_SECURE_NO_WARNINGS",
+           f"/I{native}", f"/Fe:{image}", source, "/link", "/OPT:REF"], cwd=work, env=env)
+    invoke(out, "test-capture-supervision", [image], cwd=work, env=env, timeout=25)
+
+
 def check_test_contexts(out, checkout, driver, seed, env):
     root = checkout / "test-check-contexts"
     app = root / "src/app"
@@ -1814,6 +1825,7 @@ def main():
     fixture(out, witness, stage2, seed, env, os.environ["PATH"], cc)
     test_selection(out, witness, stage2, seed, env)
     test_isolation(out, witness, stage2, seed, env)
+    test_capture_supervision(out, witness, cc, env)
     check_test_contexts(out, witness, stage2, seed, env)
     check_platform_test_contexts(out, witness, stage2, seed, env)
     native_limits(out, witness, stage2, seed, env, cc)
