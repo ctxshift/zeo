@@ -424,6 +424,14 @@ fn lowered_variant(
                 if same(text, "Ordering.AcqRel") { return Option.Some(3); }
                 if same(text, "Ordering.SeqCst") { return Option.Some(4); }
             }
+            if state.shape(ty) == Shape.NetError {
+                const text = node_text(s, tree, head);
+                if same(text, "NetError.WouldBlock") { return Option.Some(0); }
+                if same(text, "NetError.ConnectionRefused") { return Option.Some(1); }
+                if same(text, "NetError.TimedOut") { return Option.Some(2); }
+                if same(text, "NetError.InvalidAddress") { return Option.Some(3); }
+                if same(text, "NetError.Failed") { return Option.Some(4); }
+            }
         },
     }
     return Option.None();

@@ -68,6 +68,7 @@ fn c_type(
         Shape.IoError => return w.put("zdev_error"),
         Shape.TextError => return w.put("zdev_error"),
         Shape.Ordering => return w.put("zdev_error"),
+        Shape.NetError => return w.put("zdev_error"),
         Shape.Interior(kind) => return match kind {
             InteriorKind.CellI32 => w.ids("zt@", ty, 0, 0, 0),
             _ => w.put(kind.c_type()),
@@ -80,6 +81,11 @@ fn c_type(
             SyncKind.Thread => w.put("zeo_thread_handle"),
             _ => w.ids("zt@", ty, 0, 0, 0),
         },
+        Shape.Net(kind) => return w.put(match kind {
+            NetKind.TcpListener => "zeo_tcp_listener",
+            NetKind.TcpStream => "zeo_tcp_stream",
+            NetKind.UdpSocket => "zeo_udp_socket",
+        }),
         Shape.MemoryOwner(kind) => return match kind {
             MemoryOwner.HeapAllocator => w.put("zeo_heap_allocator"),
             MemoryOwner.FixedAllocator => w.put("zeo_fixed_allocator"),

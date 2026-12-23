@@ -129,10 +129,53 @@ fn bootstrap_call(
         else if same(tail, "join_thread") { "sync.join_thread" }
         else if same(tail, "join") { "sync.join" }
         else { return Result.Ok(END); }
+    } else if same(module, "intrinsic.net") {
+        if same(tail, "bind") { "net.bind" }
+        else if same(tail, "accept") { "net.accept" }
+        else if same(tail, "set_nonblocking") { "net.set_nonblocking" }
+        else if same(tail, "listener_fd") { "net.listener_fd" }
+        else if same(tail, "listener_port") { "net.listener_port" }
+        else if same(tail, "listener_addr4") { "net.listener_addr4" }
+        else if same(tail, "close_listener") { "net.close_listener" }
+        else if same(tail, "connect") { "net.connect" }
+        else if same(tail, "connect_nonblocking") { "net.connect_nonblocking" }
+        else if same(tail, "connect_addr4_nonblocking") { "net.connect_addr4_nonblocking" }
+        else if same(tail, "read") { "net.read" }
+        else if same(tail, "write") { "net.write" }
+        else if same(tail, "stream_set_nodelay") { "net.stream_set_nodelay" }
+        else if same(tail, "stream_set_keepalive") { "net.stream_set_keepalive" }
+        else if same(tail, "stream_set_send_buffer") { "net.stream_set_send_buffer" }
+        else if same(tail, "stream_set_recv_buffer") { "net.stream_set_recv_buffer" }
+        else if same(tail, "stream_error") { "net.stream_error" }
+        else if same(tail, "stream_shutdown") { "net.stream_shutdown" }
+        else if same(tail, "stream_local_addr4") { "net.stream_local_addr4" }
+        else if same(tail, "stream_peer_addr4") { "net.stream_peer_addr4" }
+        else if same(tail, "stream_fd") { "net.stream_fd" }
+        else if same(tail, "close_stream") { "net.close_stream" }
+        else if same(tail, "udp_bind") { "net.udp_bind" }
+        else if same(tail, "udp_send_to") { "net.udp_send_to" }
+        else if same(tail, "udp_recv") { "net.udp_recv" }
+        else if same(tail, "udp_fd") { "net.udp_fd" }
+        else if same(tail, "udp_port") { "net.udp_port" }
+        else if same(tail, "close_udp") { "net.close_udp" }
+        else if same(tail, "raw_open_tcp") { "net.raw_open_tcp" }
+        else if same(tail, "raw_bind4") { "net.raw_bind4" }
+        else if same(tail, "raw_listen") { "net.raw_listen" }
+        else if same(tail, "raw_accept") { "net.raw_accept" }
+        else if same(tail, "raw_connect4") { "net.raw_connect4" }
+        else if same(tail, "raw_recv") { "net.raw_recv" }
+        else if same(tail, "raw_send") { "net.raw_send" }
+        else if same(tail, "raw_addr4") { "net.raw_addr4" }
+        else if same(tail, "raw_shutdown") { "net.raw_shutdown" }
+        else if same(tail, "raw_close") { "net.raw_close" }
+        else { return Result.Ok(END); }
+    } else if same(module, "intrinsic.poll") {
+        if same(tail, "poll_fd") { "poll.poll_fd" }
+        else { return Result.Ok(END); }
     } else {
         tail
     };
-    const family: Text = if same(module, "intrinsic.mem") || same(module, "intrinsic.text") || same(module, "intrinsic.cell") || same(module, "intrinsic.atomic") || same(module, "intrinsic.thread") || same(module, "intrinsic.sync") { "intrinsic" } else { module };
+    const family: Text = if same(module, "intrinsic.mem") || same(module, "intrinsic.text") || same(module, "intrinsic.cell") || same(module, "intrinsic.atomic") || same(module, "intrinsic.thread") || same(module, "intrinsic.sync") || same(module, "intrinsic.net") || same(module, "intrinsic.poll") { "intrinsic" } else { module };
     const memory_or_text = tree.file_count() != 0 || same(family, "intrinsic");
     const op = if same(family, "intrinsic") && same(path, "test.expect") {
         BootstrapIntrinsic.TestExpect
@@ -240,6 +283,55 @@ fn bootstrap_call(
         BootstrapIntrinsic.SyncJoinThread
     } else if same(family, "intrinsic") && same(path, "sync.join") {
         BootstrapIntrinsic.SyncJoinClosure
+    } else if same(family, "intrinsic") && core.bytes.starts_with(core.text.bytes(path), b"net.") {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, head, ProblemKind.HostWasmNet));
+        } else {}
+        if same(path, "net.bind") { BootstrapIntrinsic.NetBind }
+        else if same(path, "net.accept") { BootstrapIntrinsic.NetAccept }
+        else if same(path, "net.set_nonblocking") { BootstrapIntrinsic.NetListenerSetNonblocking }
+        else if same(path, "net.listener_fd") { BootstrapIntrinsic.NetListenerFd }
+        else if same(path, "net.listener_port") { BootstrapIntrinsic.NetListenerPort }
+        else if same(path, "net.listener_addr4") { BootstrapIntrinsic.NetListenerAddr4 }
+        else if same(path, "net.close_listener") { BootstrapIntrinsic.NetCloseListener }
+        else if same(path, "net.connect") { BootstrapIntrinsic.NetConnect }
+        else if same(path, "net.connect_nonblocking") { BootstrapIntrinsic.NetConnectNonblocking }
+        else if same(path, "net.connect_addr4_nonblocking") { BootstrapIntrinsic.NetConnectAddr4Nonblocking }
+        else if same(path, "net.read") { BootstrapIntrinsic.NetRead }
+        else if same(path, "net.write") { BootstrapIntrinsic.NetWrite }
+        else if same(path, "net.stream_set_nodelay") { BootstrapIntrinsic.NetStreamSetNodelay }
+        else if same(path, "net.stream_set_keepalive") { BootstrapIntrinsic.NetStreamSetKeepalive }
+        else if same(path, "net.stream_set_send_buffer") { BootstrapIntrinsic.NetStreamSetSendBuffer }
+        else if same(path, "net.stream_set_recv_buffer") { BootstrapIntrinsic.NetStreamSetRecvBuffer }
+        else if same(path, "net.stream_error") { BootstrapIntrinsic.NetStreamError }
+        else if same(path, "net.stream_shutdown") { BootstrapIntrinsic.NetStreamShutdown }
+        else if same(path, "net.stream_local_addr4") { BootstrapIntrinsic.NetStreamLocalAddr4 }
+        else if same(path, "net.stream_peer_addr4") { BootstrapIntrinsic.NetStreamPeerAddr4 }
+        else if same(path, "net.stream_fd") { BootstrapIntrinsic.NetStreamFd }
+        else if same(path, "net.close_stream") { BootstrapIntrinsic.NetCloseStream }
+        else if same(path, "net.udp_bind") { BootstrapIntrinsic.NetUdpBind }
+        else if same(path, "net.udp_send_to") { BootstrapIntrinsic.NetUdpSendTo }
+        else if same(path, "net.udp_recv") { BootstrapIntrinsic.NetUdpRecv }
+        else if same(path, "net.udp_fd") { BootstrapIntrinsic.NetUdpFd }
+        else if same(path, "net.udp_port") { BootstrapIntrinsic.NetUdpPort }
+        else if same(path, "net.close_udp") { BootstrapIntrinsic.NetCloseUdp }
+        else if same(path, "net.raw_open_tcp") { BootstrapIntrinsic.NetRawOpenTcp }
+        else if same(path, "net.raw_bind4") { BootstrapIntrinsic.NetRawBind4 }
+        else if same(path, "net.raw_listen") { BootstrapIntrinsic.NetRawListen }
+        else if same(path, "net.raw_accept") { BootstrapIntrinsic.NetRawAccept }
+        else if same(path, "net.raw_connect4") { BootstrapIntrinsic.NetRawConnect4 }
+        else if same(path, "net.raw_recv") { BootstrapIntrinsic.NetRawRecv }
+        else if same(path, "net.raw_send") { BootstrapIntrinsic.NetRawSend }
+        else if same(path, "net.raw_addr4") { BootstrapIntrinsic.NetRawAddr4 }
+        else if same(path, "net.raw_shutdown") { BootstrapIntrinsic.NetRawShutdown }
+        else if same(path, "net.raw_close") { BootstrapIntrinsic.NetRawClose }
+        else { return Result.Err(at_node(s, tree, head, ProblemKind.NetUnknownOp)); }
+    } else if same(family, "intrinsic") && core.bytes.starts_with(core.text.bytes(path), b"poll.") {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, head, ProblemKind.HostWasmPoll));
+        } else {}
+        if same(path, "poll.poll_fd") { BootstrapIntrinsic.PollFd }
+        else { return Result.Err(at_node(s, tree, head, ProblemKind.PollUnknownOp)); }
     } else if same(family, "intrinsic") && (same(path, "env.arg_count") || same(path, "env.arg_at") || same(path, "env.var")) {
         if (*state).target.architecture == Architecture.Wasm {
             return Result.Err(at_node(s, tree, head, ProblemKind.HostWasmEnv));
@@ -591,6 +683,45 @@ fn bootstrap_call(
         BootstrapIntrinsic.SyncSpawnThread => 2,
         BootstrapIntrinsic.SyncJoinThread => 1,
         BootstrapIntrinsic.SyncJoinClosure => 1,
+        BootstrapIntrinsic.NetBind => 2,
+        BootstrapIntrinsic.NetAccept => 1,
+        BootstrapIntrinsic.NetListenerSetNonblocking => 2,
+        BootstrapIntrinsic.NetListenerFd => 1,
+        BootstrapIntrinsic.NetListenerPort => 1,
+        BootstrapIntrinsic.NetListenerAddr4 => 1,
+        BootstrapIntrinsic.NetCloseListener => 1,
+        BootstrapIntrinsic.NetConnect => 2,
+        BootstrapIntrinsic.NetConnectNonblocking => 2,
+        BootstrapIntrinsic.NetConnectAddr4Nonblocking => 2,
+        BootstrapIntrinsic.NetRead => 2,
+        BootstrapIntrinsic.NetWrite => 2,
+        BootstrapIntrinsic.NetStreamSetNodelay => 2,
+        BootstrapIntrinsic.NetStreamSetKeepalive => 2,
+        BootstrapIntrinsic.NetStreamSetSendBuffer => 2,
+        BootstrapIntrinsic.NetStreamSetRecvBuffer => 2,
+        BootstrapIntrinsic.NetStreamError => 1,
+        BootstrapIntrinsic.NetStreamShutdown => 2,
+        BootstrapIntrinsic.NetStreamLocalAddr4 => 1,
+        BootstrapIntrinsic.NetStreamPeerAddr4 => 1,
+        BootstrapIntrinsic.NetStreamFd => 1,
+        BootstrapIntrinsic.NetCloseStream => 1,
+        BootstrapIntrinsic.NetUdpBind => 2,
+        BootstrapIntrinsic.NetUdpSendTo => 4,
+        BootstrapIntrinsic.NetUdpRecv => 2,
+        BootstrapIntrinsic.NetUdpFd => 1,
+        BootstrapIntrinsic.NetUdpPort => 1,
+        BootstrapIntrinsic.NetCloseUdp => 1,
+        BootstrapIntrinsic.NetRawOpenTcp => 0,
+        BootstrapIntrinsic.NetRawBind4 => 3,
+        BootstrapIntrinsic.NetRawListen => 2,
+        BootstrapIntrinsic.NetRawAccept => 1,
+        BootstrapIntrinsic.NetRawConnect4 => 3,
+        BootstrapIntrinsic.NetRawRecv => 3,
+        BootstrapIntrinsic.NetRawSend => 3,
+        BootstrapIntrinsic.NetRawAddr4 => 2,
+        BootstrapIntrinsic.NetRawShutdown => 2,
+        BootstrapIntrinsic.NetRawClose => 1,
+        BootstrapIntrinsic.PollFd => 3,
         _ => 2,
     };
     const valid_interior_arity = if op == BootstrapIntrinsic.AtomicLoad {
@@ -607,6 +738,12 @@ fn bootstrap_call(
     if !valid_interior_arity {
         if op == BootstrapIntrinsic.Length {
             return Result.Err(memory_call_problem(s, tree, node, ProblemKind.MemoryArity));
+        }
+        if op == BootstrapIntrinsic.PollFd {
+            return Result.Err(at_node(s, tree, head, ProblemKind.PollArgCount));
+        }
+        if is_net_op(op) {
+            return Result.Err(at_node(s, tree, head, ProblemKind.NetArgCount));
         }
         return Result.Err(at_node(s, tree, head, ProblemKind.Call));
     }
@@ -1276,6 +1413,45 @@ fn bootstrap_call(
             i32_ty
         },
         BootstrapIntrinsic.SyncJoinClosure => try check_sync_join(s, tree, cx, node, head, first, &mut resolved_op, state),
+        BootstrapIntrinsic.NetBind => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetAccept => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetListenerSetNonblocking => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetListenerFd => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetListenerPort => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetListenerAddr4 => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetCloseListener => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetConnect => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetConnectNonblocking => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetConnectAddr4Nonblocking => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetRead => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetWrite => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetStreamSetNodelay => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetStreamSetKeepalive => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetStreamSetSendBuffer => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetStreamSetRecvBuffer => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetStreamError => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetStreamShutdown => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetStreamLocalAddr4 => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetStreamPeerAddr4 => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetStreamFd => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetCloseStream => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetUdpBind => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetUdpSendTo => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetUdpRecv => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetUdpFd => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetUdpPort => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetCloseUdp => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetRawOpenTcp => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetRawBind4 => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetRawListen => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetRawAccept => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetRawConnect4 => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetRawRecv => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetRawSend => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetRawAddr4 => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetRawShutdown => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.NetRawClose => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
+        BootstrapIntrinsic.PollFd => try check_poll_fd(s, tree, cx, node, head, first, second, third, state),
         _ => return Result.Err(checked_invariant()),
     };
     try push::<Row>(
@@ -1543,8 +1719,10 @@ fn type_permitted(
         Shape.TextError => Result.Ok(true),
         Shape.AllocError => Result.Ok(true),
         Shape.Ordering => Result.Ok(true),
+        Shape.NetError => Result.Ok(true),
         Shape.Interior(kind) => Result.Ok(!shared || kind.is_atomic()),
         Shape.SendRawPtr => Result.Ok(!shared),
+        Shape.Net(_) => Result.Ok(!shared),
         Shape.Sync(kind) => match kind {
             SyncKind.Mutex => Result.Ok(true),
             SyncKind.RwLock => Result.Ok(true),
@@ -2316,4 +2494,456 @@ fn check_sync_join(
     const sig = try state.intern(Shape.Function(params, out_ty));
     try state.row(RowKind.Signature, node, head, sig);
     return Result.Ok(out_ty);
+}
+
+fn is_net_op(op: BootstrapIntrinsic) -> bool {
+    return match op {
+        BootstrapIntrinsic.NetBind => true,
+        BootstrapIntrinsic.NetAccept => true,
+        BootstrapIntrinsic.NetListenerSetNonblocking => true,
+        BootstrapIntrinsic.NetListenerFd => true,
+        BootstrapIntrinsic.NetListenerPort => true,
+        BootstrapIntrinsic.NetCloseListener => true,
+        BootstrapIntrinsic.NetConnect => true,
+        BootstrapIntrinsic.NetConnectNonblocking => true,
+        BootstrapIntrinsic.NetConnectAddr4Nonblocking => true,
+        BootstrapIntrinsic.NetRead => true,
+        BootstrapIntrinsic.NetWrite => true,
+        BootstrapIntrinsic.NetStreamSetNonblocking => true,
+        BootstrapIntrinsic.NetStreamSetNodelay => true,
+        BootstrapIntrinsic.NetStreamSetKeepalive => true,
+        BootstrapIntrinsic.NetStreamSetSendBuffer => true,
+        BootstrapIntrinsic.NetStreamSetRecvBuffer => true,
+        BootstrapIntrinsic.NetStreamError => true,
+        BootstrapIntrinsic.NetStreamShutdown => true,
+        BootstrapIntrinsic.NetStreamLocalAddr4 => true,
+        BootstrapIntrinsic.NetStreamPeerAddr4 => true,
+        BootstrapIntrinsic.NetListenerAddr4 => true,
+        BootstrapIntrinsic.NetStreamFd => true,
+        BootstrapIntrinsic.NetCloseStream => true,
+        BootstrapIntrinsic.NetUdpBind => true,
+        BootstrapIntrinsic.NetUdpSendTo => true,
+        BootstrapIntrinsic.NetUdpRecv => true,
+        BootstrapIntrinsic.NetUdpSetNonblocking => true,
+        BootstrapIntrinsic.NetUdpFd => true,
+        BootstrapIntrinsic.NetUdpPort => true,
+        BootstrapIntrinsic.NetCloseUdp => true,
+        BootstrapIntrinsic.NetRawOpenTcp => true,
+        BootstrapIntrinsic.NetRawBind4 => true,
+        BootstrapIntrinsic.NetRawListen => true,
+        BootstrapIntrinsic.NetRawAccept => true,
+        BootstrapIntrinsic.NetRawConnect4 => true,
+        BootstrapIntrinsic.NetRawRecv => true,
+        BootstrapIntrinsic.NetRawSend => true,
+        BootstrapIntrinsic.NetRawAddr4 => true,
+        BootstrapIntrinsic.NetRawShutdown => true,
+        BootstrapIntrinsic.NetRawClose => true,
+        _ => false,
+    };
+}
+
+fn check_net_ref(state: &State, ty: usize, expected: NetKind, want_mut: bool) -> bool {
+    return match state.shape(ty) {
+        Shape.Reference(mutable, inner) => {
+            mutable == want_mut && match state.shape(inner) {
+                Shape.Net(kind) => kind == expected,
+                _ => false,
+            }
+        },
+        _ => false,
+    };
+}
+
+fn net_addr4_type(state: &mut State) -> Result<usize, Problem> {
+    const u32_ty = try state.intern(Shape.Integer(false, 32));
+    const u16_ty = try state.intern(Shape.Integer(false, 16));
+    const second_pair = try state.intern(Shape.Pair(u16_ty, END));
+    const items = try state.intern(Shape.Pair(u32_ty, second_pair));
+    return state.intern(Shape.Tuple(items));
+}
+
+fn record_net_sig_1(node: usize, head: usize, a: usize, out_ty: usize, state: &mut State) -> Result<usize, Problem> {
+    const params = try state.intern(Shape.Pair(a, END));
+    const sig = try state.intern(Shape.Function(params, out_ty));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(out_ty);
+}
+
+fn record_net_sig_2(node: usize, head: usize, a: usize, b: usize, out_ty: usize, state: &mut State) -> Result<usize, Problem> {
+    const tail = try state.intern(Shape.Pair(b, END));
+    const params = try state.intern(Shape.Pair(a, tail));
+    const sig = try state.intern(Shape.Function(params, out_ty));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(out_ty);
+}
+
+fn record_net_sig_3(node: usize, head: usize, a: usize, b: usize, c: usize, out_ty: usize, state: &mut State) -> Result<usize, Problem> {
+    const t2 = try state.intern(Shape.Pair(c, END));
+    const t1 = try state.intern(Shape.Pair(b, t2));
+    const params = try state.intern(Shape.Pair(a, t1));
+    const sig = try state.intern(Shape.Function(params, out_ty));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(out_ty);
+}
+
+fn record_net_sig_4(node: usize, head: usize, a: usize, b: usize, c: usize, d: usize, out_ty: usize, state: &mut State) -> Result<usize, Problem> {
+    const t3 = try state.intern(Shape.Pair(d, END));
+    const t2 = try state.intern(Shape.Pair(c, t3));
+    const t1 = try state.intern(Shape.Pair(b, t2));
+    const params = try state.intern(Shape.Pair(a, t1));
+    const sig = try state.intern(Shape.Function(params, out_ty));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(out_ty);
+}
+
+fn check_poll_fd(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    second: usize,
+    third: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const usize_ty = try state.intern(Shape.Word(false));
+    const i32_ty = try state.intern(Shape.Integer(true, 32));
+    const net_err = try state.intern(Shape.NetError);
+    try expression(s, tree, cx, first, usize_ty, state);
+    try expression(s, tree, cx, second, i32_ty, state);
+    try expression(s, tree, cx, third, i32_ty, state);
+    const out_ty = try state.intern(Shape.Result(i32_ty, net_err));
+    return record_net_sig_3(node, head, usize_ty, i32_ty, i32_ty, out_ty, state);
+}
+
+fn check_net_op(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    second: usize,
+    third: usize,
+    op: BootstrapIntrinsic,
+    resolved_op: &mut BootstrapIntrinsic,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const text_ty = try state.intern(Shape.Text);
+    const slice_ty = try state.intern(Shape.Slice);
+    const slice_mut_ty = try state.intern(Shape.SliceMut);
+    const usize_ty = try state.intern(Shape.Word(false));
+    const u8_ty = try state.intern(Shape.Integer(false, 8));
+    const u16_ty = try state.intern(Shape.Integer(false, 16));
+    const u32_ty = try state.intern(Shape.Integer(false, 32));
+    const i32_ty = try state.intern(Shape.Integer(true, 32));
+    const net_err = try state.intern(Shape.NetError);
+    return match op {
+        BootstrapIntrinsic.NetBind => {
+            try expression(s, tree, cx, first, text_ty, state);
+            try expression(s, tree, cx, second, u16_ty, state);
+            const ok_ty = try state.intern(Shape.Net(NetKind.TcpListener));
+            const out_ty = try state.intern(Shape.Result(ok_ty, net_err));
+            record_net_sig_2(node, head, text_ty, u16_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetConnect => {
+            try expression(s, tree, cx, first, text_ty, state);
+            try expression(s, tree, cx, second, u16_ty, state);
+            const ok_ty = try state.intern(Shape.Net(NetKind.TcpStream));
+            const out_ty = try state.intern(Shape.Result(ok_ty, net_err));
+            record_net_sig_2(node, head, text_ty, u16_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetConnectNonblocking => {
+            try expression(s, tree, cx, first, text_ty, state);
+            try expression(s, tree, cx, second, u16_ty, state);
+            const ok_ty = try state.intern(Shape.Net(NetKind.TcpStream));
+            const out_ty = try state.intern(Shape.Result(ok_ty, net_err));
+            record_net_sig_2(node, head, text_ty, u16_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetConnectAddr4Nonblocking => {
+            try expression(s, tree, cx, first, u32_ty, state);
+            try expression(s, tree, cx, second, u16_ty, state);
+            const ok_ty = try state.intern(Shape.Net(NetKind.TcpStream));
+            const out_ty = try state.intern(Shape.Result(ok_ty, net_err));
+            record_net_sig_2(node, head, u32_ty, u16_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetUdpBind => {
+            try expression(s, tree, cx, first, text_ty, state);
+            try expression(s, tree, cx, second, u16_ty, state);
+            const ok_ty = try state.intern(Shape.Net(NetKind.UdpSocket));
+            const out_ty = try state.intern(Shape.Result(ok_ty, net_err));
+            record_net_sig_2(node, head, text_ty, u16_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetAccept => {
+            const target_ty = try expression(s, tree, cx, first, END, state);
+            if !check_net_ref(&*state, target_ty, NetKind.TcpListener, false) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.NetAcceptRef));
+            } else {}
+            const ok_ty = try state.intern(Shape.Net(NetKind.TcpStream));
+            const out_ty = try state.intern(Shape.Result(ok_ty, net_err));
+            record_net_sig_1(node, head, target_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetListenerSetNonblocking => {
+            const target_ty = try expression(s, tree, cx, first, END, state);
+            if check_net_ref(&*state, target_ty, NetKind.TcpListener, false) {
+                *resolved_op = BootstrapIntrinsic.NetListenerSetNonblocking;
+            } else if check_net_ref(&*state, target_ty, NetKind.TcpStream, false) {
+                *resolved_op = BootstrapIntrinsic.NetStreamSetNonblocking;
+            } else if check_net_ref(&*state, target_ty, NetKind.UdpSocket, false) {
+                *resolved_op = BootstrapIntrinsic.NetUdpSetNonblocking;
+            } else {
+                return Result.Err(at_node(s, tree, first, ProblemKind.NetSetNonblockingRef));
+            }
+            try expression(s, tree, cx, second, BOOL, state);
+            const out_ty = try state.intern(Shape.Result(VOID, net_err));
+            record_net_sig_2(node, head, target_ty, BOOL, out_ty, state)
+        },
+        BootstrapIntrinsic.NetListenerFd => {
+            const target_ty = try expression(s, tree, cx, first, END, state);
+            if !check_net_ref(&*state, target_ty, NetKind.TcpListener, false) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.NetListenerFdRef));
+            } else {}
+            record_net_sig_1(node, head, target_ty, usize_ty, state)
+        },
+        BootstrapIntrinsic.NetListenerPort => {
+            const target_ty = try expression(s, tree, cx, first, END, state);
+            if !check_net_ref(&*state, target_ty, NetKind.TcpListener, false) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.NetListenerPortRef));
+            } else {}
+            record_net_sig_1(node, head, target_ty, u16_ty, state)
+        },
+        BootstrapIntrinsic.NetListenerAddr4 => {
+            const target_ty = try expression(s, tree, cx, first, END, state);
+            if !check_net_ref(&*state, target_ty, NetKind.TcpListener, false) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.NetAddrRef));
+            } else {}
+            const addr_ty = try net_addr4_type(state);
+            const out_ty = try state.intern(Shape.Result(addr_ty, net_err));
+            record_net_sig_1(node, head, target_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetCloseListener => {
+            const listener_ty = try state.intern(Shape.Net(NetKind.TcpListener));
+            try expression(s, tree, cx, first, listener_ty, state);
+            record_net_sig_1(node, head, listener_ty, VOID, state)
+        },
+        BootstrapIntrinsic.NetRead => {
+            const target_ty = try expression(s, tree, cx, first, END, state);
+            if !check_net_ref(&*state, target_ty, NetKind.TcpStream, true) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.NetReadRef));
+            } else {}
+            try expression(s, tree, cx, second, slice_mut_ty, state);
+            const out_ty = try state.intern(Shape.Result(usize_ty, net_err));
+            record_net_sig_2(node, head, target_ty, slice_mut_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetWrite => {
+            const target_ty = try expression(s, tree, cx, first, END, state);
+            if !check_net_ref(&*state, target_ty, NetKind.TcpStream, true) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.NetWriteRef));
+            } else {}
+            try expression(s, tree, cx, second, slice_ty, state);
+            const out_ty = try state.intern(Shape.Result(usize_ty, net_err));
+            record_net_sig_2(node, head, target_ty, slice_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetStreamFd => {
+            const target_ty = try expression(s, tree, cx, first, END, state);
+            if !check_net_ref(&*state, target_ty, NetKind.TcpStream, false) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.NetStreamFdRef));
+            } else {}
+            record_net_sig_1(node, head, target_ty, usize_ty, state)
+        },
+        BootstrapIntrinsic.NetStreamSetNodelay => {
+            const target_ty = try expression(s, tree, cx, first, END, state);
+            if !check_net_ref(&*state, target_ty, NetKind.TcpStream, false) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.NetStreamOptRef));
+            } else {}
+            try expression(s, tree, cx, second, BOOL, state);
+            const out_ty = try state.intern(Shape.Result(VOID, net_err));
+            record_net_sig_2(node, head, target_ty, BOOL, out_ty, state)
+        },
+        BootstrapIntrinsic.NetStreamSetKeepalive => {
+            const target_ty = try expression(s, tree, cx, first, END, state);
+            if !check_net_ref(&*state, target_ty, NetKind.TcpStream, false) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.NetStreamOptRef));
+            } else {}
+            try expression(s, tree, cx, second, BOOL, state);
+            const out_ty = try state.intern(Shape.Result(VOID, net_err));
+            record_net_sig_2(node, head, target_ty, BOOL, out_ty, state)
+        },
+        BootstrapIntrinsic.NetStreamSetSendBuffer => {
+            const target_ty = try expression(s, tree, cx, first, END, state);
+            if !check_net_ref(&*state, target_ty, NetKind.TcpStream, false) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.NetStreamBufOptRef));
+            } else {}
+            try expression(s, tree, cx, second, usize_ty, state);
+            const out_ty = try state.intern(Shape.Result(VOID, net_err));
+            record_net_sig_2(node, head, target_ty, usize_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetStreamSetRecvBuffer => {
+            const target_ty = try expression(s, tree, cx, first, END, state);
+            if !check_net_ref(&*state, target_ty, NetKind.TcpStream, false) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.NetStreamBufOptRef));
+            } else {}
+            try expression(s, tree, cx, second, usize_ty, state);
+            const out_ty = try state.intern(Shape.Result(VOID, net_err));
+            record_net_sig_2(node, head, target_ty, usize_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetStreamError => {
+            const target_ty = try expression(s, tree, cx, first, END, state);
+            if !check_net_ref(&*state, target_ty, NetKind.TcpStream, false) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.NetStreamErrorRef));
+            } else {}
+            const out_ty = try state.intern(Shape.Result(i32_ty, net_err));
+            record_net_sig_1(node, head, target_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetStreamShutdown => {
+            const target_ty = try expression(s, tree, cx, first, END, state);
+            if !check_net_ref(&*state, target_ty, NetKind.TcpStream, false) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.NetStreamShutdownRef));
+            } else {}
+            try expression(s, tree, cx, second, i32_ty, state);
+            const out_ty = try state.intern(Shape.Result(VOID, net_err));
+            record_net_sig_2(node, head, target_ty, i32_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetStreamLocalAddr4 => {
+            const target_ty = try expression(s, tree, cx, first, END, state);
+            if !check_net_ref(&*state, target_ty, NetKind.TcpStream, false) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.NetAddrRef));
+            } else {}
+            const addr_ty = try net_addr4_type(state);
+            const out_ty = try state.intern(Shape.Result(addr_ty, net_err));
+            record_net_sig_1(node, head, target_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetStreamPeerAddr4 => {
+            const target_ty = try expression(s, tree, cx, first, END, state);
+            if !check_net_ref(&*state, target_ty, NetKind.TcpStream, false) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.NetAddrRef));
+            } else {}
+            const addr_ty = try net_addr4_type(state);
+            const out_ty = try state.intern(Shape.Result(addr_ty, net_err));
+            record_net_sig_1(node, head, target_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetCloseStream => {
+            const stream_ty = try state.intern(Shape.Net(NetKind.TcpStream));
+            try expression(s, tree, cx, first, stream_ty, state);
+            record_net_sig_1(node, head, stream_ty, VOID, state)
+        },
+        BootstrapIntrinsic.NetUdpSendTo => {
+            const fourth = next_child(s, tree, node, third);
+            const target_ty = try expression(s, tree, cx, first, END, state);
+            if !check_net_ref(&*state, target_ty, NetKind.UdpSocket, true) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.NetUdpSendToRef));
+            } else {}
+            try expression(s, tree, cx, second, text_ty, state);
+            try expression(s, tree, cx, third, u16_ty, state);
+            try expression(s, tree, cx, fourth, slice_ty, state);
+            const out_ty = try state.intern(Shape.Result(usize_ty, net_err));
+            record_net_sig_4(node, head, target_ty, text_ty, u16_ty, slice_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetUdpRecv => {
+            const target_ty = try expression(s, tree, cx, first, END, state);
+            if !check_net_ref(&*state, target_ty, NetKind.UdpSocket, true) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.NetUdpRecvRef));
+            } else {}
+            try expression(s, tree, cx, second, slice_mut_ty, state);
+            const out_ty = try state.intern(Shape.Result(usize_ty, net_err));
+            record_net_sig_2(node, head, target_ty, slice_mut_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetUdpFd => {
+            const target_ty = try expression(s, tree, cx, first, END, state);
+            if !check_net_ref(&*state, target_ty, NetKind.UdpSocket, false) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.NetUdpFdRef));
+            } else {}
+            record_net_sig_1(node, head, target_ty, usize_ty, state)
+        },
+        BootstrapIntrinsic.NetUdpPort => {
+            const target_ty = try expression(s, tree, cx, first, END, state);
+            if !check_net_ref(&*state, target_ty, NetKind.UdpSocket, false) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.NetUdpPortRef));
+            } else {}
+            record_net_sig_1(node, head, target_ty, u16_ty, state)
+        },
+        BootstrapIntrinsic.NetCloseUdp => {
+            const sock_ty = try state.intern(Shape.Net(NetKind.UdpSocket));
+            try expression(s, tree, cx, first, sock_ty, state);
+            record_net_sig_1(node, head, sock_ty, VOID, state)
+        },
+        BootstrapIntrinsic.NetRawOpenTcp => {
+            const out_ty = try state.intern(Shape.Result(usize_ty, net_err));
+            const sig = try state.intern(Shape.Function(END, out_ty));
+            try state.row(RowKind.Signature, node, head, sig);
+            Result.Ok(out_ty)
+        },
+        BootstrapIntrinsic.NetRawBind4 => {
+            try expression(s, tree, cx, first, usize_ty, state);
+            try expression(s, tree, cx, second, u32_ty, state);
+            try expression(s, tree, cx, third, u16_ty, state);
+            const out_ty = try state.intern(Shape.Result(VOID, net_err));
+            record_net_sig_3(node, head, usize_ty, u32_ty, u16_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetRawConnect4 => {
+            try expression(s, tree, cx, first, usize_ty, state);
+            try expression(s, tree, cx, second, u32_ty, state);
+            try expression(s, tree, cx, third, u16_ty, state);
+            const out_ty = try state.intern(Shape.Result(VOID, net_err));
+            record_net_sig_3(node, head, usize_ty, u32_ty, u16_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetRawListen => {
+            try expression(s, tree, cx, first, usize_ty, state);
+            try expression(s, tree, cx, second, i32_ty, state);
+            const out_ty = try state.intern(Shape.Result(VOID, net_err));
+            record_net_sig_2(node, head, usize_ty, i32_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetRawShutdown => {
+            try expression(s, tree, cx, first, usize_ty, state);
+            try expression(s, tree, cx, second, i32_ty, state);
+            const out_ty = try state.intern(Shape.Result(VOID, net_err));
+            record_net_sig_2(node, head, usize_ty, i32_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetRawAccept => {
+            try expression(s, tree, cx, first, usize_ty, state);
+            const out_ty = try state.intern(Shape.Result(usize_ty, net_err));
+            record_net_sig_1(node, head, usize_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetRawRecv => {
+            try expression(s, tree, cx, first, usize_ty, state);
+            const buf_ty = try expression(s, tree, cx, second, END, state);
+            const is_u8_ptr = match state.shape(buf_ty) {
+                Shape.RawPtr(el) => el == u8_ty,
+                _ => false,
+            };
+            if !is_u8_ptr {
+                return Result.Err(at_node(s, tree, second, ProblemKind.NetRawRecvPtr));
+            } else {}
+            try expression(s, tree, cx, third, usize_ty, state);
+            const out_ty = try state.intern(Shape.Result(usize_ty, net_err));
+            record_net_sig_3(node, head, usize_ty, buf_ty, usize_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetRawSend => {
+            try expression(s, tree, cx, first, usize_ty, state);
+            const buf_ty = try expression(s, tree, cx, second, END, state);
+            const is_u8_ptr = match state.shape(buf_ty) {
+                Shape.RawPtr(el) => el == u8_ty,
+                _ => false,
+            };
+            if !is_u8_ptr {
+                return Result.Err(at_node(s, tree, second, ProblemKind.NetRawSendPtr));
+            } else {}
+            try expression(s, tree, cx, third, usize_ty, state);
+            const out_ty = try state.intern(Shape.Result(usize_ty, net_err));
+            record_net_sig_3(node, head, usize_ty, buf_ty, usize_ty, out_ty, state)
+        },
+        BootstrapIntrinsic.NetRawAddr4 => {
+            try expression(s, tree, cx, first, usize_ty, state);
+            try expression(s, tree, cx, second, BOOL, state);
+            const addr_ty = try net_addr4_type(state);
+            const out_ty = try state.intern(Shape.Result(addr_ty, net_err));
+            record_net_sig_2(node, head, usize_ty, BOOL, out_ty, state)
+        },
+        BootstrapIntrinsic.NetRawClose => {
+            try expression(s, tree, cx, first, usize_ty, state);
+            record_net_sig_1(node, head, usize_ty, VOID, state)
+        },
+        _ => Result.Err(checked_invariant()),
+    };
 }

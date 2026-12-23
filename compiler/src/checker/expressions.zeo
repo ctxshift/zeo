@@ -1802,9 +1802,11 @@ fn indexed_type_hint(base: usize, state: &mut State) -> usize {
         Shape.TextError => END,
         Shape.AllocError => END,
         Shape.Ordering => END,
+        Shape.NetError => END,
         Shape.Interior(_) => END,
         Shape.SendRawPtr => END,
         Shape.Sync(_) => END,
+        Shape.Net(_) => END,
         Shape.RawPointer => END,
         Shape.RawPtr(inner) => inner,
         Shape.MemoryOwner(_) => END,
@@ -1966,9 +1968,11 @@ fn has_comparison_method(
         Shape.TextError => Result.Ok(false),
         Shape.AllocError => Result.Ok(false),
         Shape.Ordering => Result.Ok(false),
+        Shape.NetError => Result.Ok(false),
         Shape.Interior(_) => Result.Ok(false),
         Shape.SendRawPtr => Result.Ok(false),
         Shape.Sync(_) => Result.Ok(false),
+        Shape.Net(_) => Result.Ok(false),
         Shape.RawPointer => Result.Ok(false),
         Shape.RawPtr(_) => Result.Ok(false),
         Shape.MemoryOwner(_) => Result.Ok(false),
@@ -2038,9 +2042,15 @@ fn require_builtin_comparison(
         } else {
             missing
         },
+        Shape.NetError => if equality {
+            return Result.Ok();
+        } else {
+            missing
+        },
         Shape.Interior(_) => missing,
         Shape.SendRawPtr => missing,
         Shape.Sync(_) => missing,
+        Shape.Net(_) => missing,
         Shape.RawPointer => missing,
         Shape.RawPtr(_) => missing,
         Shape.SliceMut => missing,

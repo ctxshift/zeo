@@ -91,6 +91,45 @@ fn member(
     const receiver = first_child(s, tree, node);
     const name = node_text(s, tree, node - 1);
     const root = tree.len() - 1;
+    const written = node_text(s, tree, node);
+    const dot = path_dot(written);
+    if dot < length(written) && local_type(s, tree, place_root(s, tree, node), &*state) == END {
+        const prefix = fragment(written, 0, dot);
+        const tail = fragment(written, dot + 1, length(written));
+        match imported_module(s, tree, node, prefix) {
+            Option.Some(module) => {
+                const poll_name = if same(module, "intrinsic") && core.bytes.starts_with(core.text.bytes(tail), b"poll.") {
+                    fragment(tail, 5, length(tail))
+                } else if same(module, "intrinsic.poll") {
+                    tail
+                } else {
+                    ""
+                };
+                if length(poll_name) > 0 {
+                    const is_poll_const = same(poll_name, "POLLIN") || same(poll_name, "POLLOUT")
+                        || same(poll_name, "POLLERR") || same(poll_name, "POLLHUP");
+                    if is_poll_const {
+                        if (*state).target.architecture == Architecture.Wasm {
+                            return Result.Err(at_node(s, tree, node, ProblemKind.HostWasmPoll));
+                        } else {}
+                        const poll_op = if same(poll_name, "POLLIN") {
+                            BootstrapIntrinsic.PollIn
+                        } else if same(poll_name, "POLLOUT") {
+                            BootstrapIntrinsic.PollOut
+                        } else if same(poll_name, "POLLERR") {
+                            BootstrapIntrinsic.PollErr
+                        } else {
+                            BootstrapIntrinsic.PollHup
+                        };
+                        const i32_ty = try state.intern(Shape.Integer(true, 32));
+                        try typed_builtin_call(node, node, i32_ty, FlowEntry.CheckedIntrinsic(poll_op), state);
+                        return Result.Ok(i32_ty);
+                    } else {}
+                } else {}
+            },
+            Option.None => {},
+        }
+    }
     var owner = root;
     match tree.bound(node) {
         Option.Some(binding) => {
@@ -111,6 +150,15 @@ fn member(
         if same(node_text(s, tree, receiver), "Ordering") && find_aggregate(s, tree, receiver, "Ordering") == root {
             if same(name, "Relaxed") || same(name, "Acquire") || same(name, "Release") || same(name, "AcqRel") || same(name, "SeqCst") {
                 return state.intern(Shape.Ordering);
+            }
+            return Result.Err(at_node(s, tree, node, ProblemKind.UnknownVariant));
+        }
+        if same(node_text(s, tree, receiver), "NetError") && find_aggregate(s, tree, receiver, "NetError") == root {
+            if (*state).target.architecture == Architecture.Wasm {
+                return Result.Err(at_node(s, tree, node, ProblemKind.HostWasmNet));
+            } else {}
+            if same(name, "WouldBlock") || same(name, "ConnectionRefused") || same(name, "TimedOut") || same(name, "InvalidAddress") || same(name, "Failed") {
+                return state.intern(Shape.NetError);
             }
             return Result.Err(at_node(s, tree, node, ProblemKind.UnknownVariant));
         }

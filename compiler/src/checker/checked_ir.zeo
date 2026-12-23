@@ -95,9 +95,11 @@ fn checked_supported_type(state: &State, ty: usize) -> bool {
         Shape.IoError => true,
         Shape.TextError => true,
         Shape.Ordering => true,
+        Shape.NetError => true,
         Shape.Interior(_) => true,
         Shape.SendRawPtr => true,
         Shape.Sync(_) => true,
+        Shape.Net(_) => true,
         Shape.Text => true,
         Shape.Slice => true,
         Shape.SliceMut => true,
@@ -616,7 +618,16 @@ fn lower_expression(
         parser.Kind.Member => {
             match lowered_variant(s, tree, node, cx, &*state) {
                 Option.Some(tag) => CheckedOperation.Variant(tag, Option.None()),
-                Option.None => return lower_member(s, tree, node, fact.ty, cx, state),
+                Option.None => match checked_row(&*state, cx.rows, node, RowKind.Call) {
+                    Option.Some(row) => match row.flow {
+                        Option.Some(entry) => match entry {
+                            FlowEntry.CheckedIntrinsic(op) => CheckedOperation.Intrinsic(op, checked_empty()),
+                            _ => return lower_member(s, tree, node, fact.ty, cx, state),
+                        },
+                        Option.None => return lower_member(s, tree, node, fact.ty, cx, state),
+                    },
+                    Option.None => return lower_member(s, tree, node, fact.ty, cx, state),
+                },
             }
         },
         parser.Kind.Move => CheckedOperation.Transfer(try lower_expression(s, tree, first, cx, state)),

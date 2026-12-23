@@ -337,10 +337,12 @@ fn emit_checked_c(
     var host_fs = false;
     var host_dl = false;
     var host_exec = false;
+    var uses_net = false;
     if !wasm {
         for index in 0..vectors.len::<Shape>(&(*state).shapes) {
             match state.shape(index) {
                 Shape.IoError => { host_fs = true; },
+                Shape.Net(_) => { uses_net = true; },
                 Shape.MemoryOwner(kind) => {
                     if kind == MemoryOwner.File || kind == MemoryOwner.MappedFile {
                         host_fs = true;
@@ -375,6 +377,30 @@ fn emit_checked_c(
                     } else if op == BootstrapIntrinsic.AllocExec || op == BootstrapIntrinsic.ExecPtr || op == BootstrapIntrinsic.ExecSliceMut
                         || op == BootstrapIntrinsic.ProtectExec || op == BootstrapIntrinsic.FreeExec {
                         host_exec = true;
+                    } else if op == BootstrapIntrinsic.NetBind || op == BootstrapIntrinsic.NetAccept
+                        || op == BootstrapIntrinsic.NetListenerSetNonblocking || op == BootstrapIntrinsic.NetListenerFd
+                        || op == BootstrapIntrinsic.NetListenerPort || op == BootstrapIntrinsic.NetCloseListener
+                        || op == BootstrapIntrinsic.NetConnect || op == BootstrapIntrinsic.NetConnectNonblocking
+                        || op == BootstrapIntrinsic.NetConnectAddr4Nonblocking || op == BootstrapIntrinsic.NetRead
+                        || op == BootstrapIntrinsic.NetWrite || op == BootstrapIntrinsic.NetStreamSetNonblocking
+                        || op == BootstrapIntrinsic.NetStreamSetNodelay || op == BootstrapIntrinsic.NetStreamSetKeepalive
+                        || op == BootstrapIntrinsic.NetStreamSetSendBuffer || op == BootstrapIntrinsic.NetStreamSetRecvBuffer
+                        || op == BootstrapIntrinsic.NetStreamError || op == BootstrapIntrinsic.NetStreamShutdown
+                        || op == BootstrapIntrinsic.NetStreamLocalAddr4 || op == BootstrapIntrinsic.NetStreamPeerAddr4
+                        || op == BootstrapIntrinsic.NetListenerAddr4 || op == BootstrapIntrinsic.NetStreamFd
+                        || op == BootstrapIntrinsic.NetCloseStream || op == BootstrapIntrinsic.NetUdpBind
+                        || op == BootstrapIntrinsic.NetUdpSendTo || op == BootstrapIntrinsic.NetUdpRecv
+                        || op == BootstrapIntrinsic.NetUdpSetNonblocking || op == BootstrapIntrinsic.NetUdpFd
+                        || op == BootstrapIntrinsic.NetUdpPort || op == BootstrapIntrinsic.NetCloseUdp
+                        || op == BootstrapIntrinsic.NetRawOpenTcp || op == BootstrapIntrinsic.NetRawBind4
+                        || op == BootstrapIntrinsic.NetRawListen || op == BootstrapIntrinsic.NetRawAccept
+                        || op == BootstrapIntrinsic.NetRawConnect4 || op == BootstrapIntrinsic.NetRawRecv
+                        || op == BootstrapIntrinsic.NetRawSend || op == BootstrapIntrinsic.NetRawAddr4
+                        || op == BootstrapIntrinsic.NetRawShutdown || op == BootstrapIntrinsic.NetRawClose
+                        || op == BootstrapIntrinsic.PollIn || op == BootstrapIntrinsic.PollOut
+                        || op == BootstrapIntrinsic.PollErr || op == BootstrapIntrinsic.PollHup
+                        || op == BootstrapIntrinsic.PollFd {
+                        uses_net = true;
                     } else {
                     }
                 },
@@ -409,6 +435,10 @@ fn emit_checked_c(
         0,
         0,
     );
+    // net.c includes <winsock2.h>, which must precede <windows.h> in host_os.c/exec.c/sync.c.
+    if uses_net {
+        try w.put("#include \"net.c\"\n");
+    }
     if host_fs {
         try w.put("#include \"host_os.c\"\n");
     }

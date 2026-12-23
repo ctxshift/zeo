@@ -1673,6 +1673,18 @@ fn flow_call(
                 if operation == BootstrapIntrinsic.SendRaw {
                     return Result.Err(at_node(s, tree, head, ProblemKind.SendRawUnsafe));
                 }
+                if operation == BootstrapIntrinsic.NetRawOpenTcp
+                    || operation == BootstrapIntrinsic.NetRawBind4
+                    || operation == BootstrapIntrinsic.NetRawListen
+                    || operation == BootstrapIntrinsic.NetRawAccept
+                    || operation == BootstrapIntrinsic.NetRawConnect4
+                    || operation == BootstrapIntrinsic.NetRawRecv
+                    || operation == BootstrapIntrinsic.NetRawSend
+                    || operation == BootstrapIntrinsic.NetRawAddr4
+                    || operation == BootstrapIntrinsic.NetRawShutdown
+                    || operation == BootstrapIntrinsic.NetRawClose {
+                    return Result.Err(at_node(s, tree, head, ProblemKind.RawNetUnsafe));
+                }
             },
             Option.None => {},
         }

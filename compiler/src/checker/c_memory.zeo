@@ -554,6 +554,51 @@ fn c_intrinsic(
             try w.ids(" = zv@.slot->value;\nfree(zv@.ctx);\n", a, a, 0, 0);
             return Result.Ok(CExpression.Value(result));
         },
+        BootstrapIntrinsic.NetBind => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetAccept => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetListenerSetNonblocking => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetListenerFd => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetListenerPort => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetCloseListener => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetConnect => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetConnectNonblocking => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetConnectAddr4Nonblocking => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetRead => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetWrite => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetStreamSetNonblocking => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetStreamSetNodelay => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetStreamSetKeepalive => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetStreamSetSendBuffer => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetStreamSetRecvBuffer => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetStreamError => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetStreamShutdown => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetStreamLocalAddr4 => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetStreamPeerAddr4 => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetListenerAddr4 => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetStreamFd => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetCloseStream => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetUdpBind => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetUdpSendTo => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetUdpRecv => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetUdpSetNonblocking => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetUdpFd => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetUdpPort => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetCloseUdp => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetRawOpenTcp => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetRawBind4 => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetRawListen => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetRawAccept => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetRawConnect4 => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetRawRecv => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetRawSend => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetRawAddr4 => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetRawShutdown => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.NetRawClose => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.PollIn => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.PollOut => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.PollErr => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.PollHup => return c_net(w, input, tree, state, node, op, a),
+        BootstrapIntrinsic.PollFd => return c_net(w, input, tree, state, node, op, a),
         BootstrapIntrinsic.MapGet => return c_hash_map(w, input, tree, state, node, op, args, a),
         BootstrapIntrinsic.MapGetMut => return c_hash_map(w, input, tree, state, node, op, args, a),
         BootstrapIntrinsic.MapContains => return c_hash_map(w, input, tree, state, node, op, args, a),
@@ -1251,4 +1296,260 @@ fn c_text_copy(
     try w.ids("zv@.tag = (zv@ != 0); if (zv@ != 0) zv@.payload.v1.f0.tag = ", result, status, status, result);
     try w.ids("zv@;\n", status, 0, 0, 0);
     return Result.Ok(CExpression.Value(result));
+}
+
+fn c_net(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    node: CheckedNode,
+    op: BootstrapIntrinsic,
+    a: usize,
+) -> Result<CExpression, Problem> {
+    const b = a + 1;
+    const c = a + 2;
+    const d = a + 3;
+    return match op {
+        BootstrapIntrinsic.NetBind => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_bind(zv@, zv@, &zv@.payload.v0.f0", result, a, b, result);
+            try w.ids(", &zv@.payload.v1.f0.tag);\n", result, 0, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetAccept => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_accept(zv@, &zv@.payload.v0.f0, &zv@.payload.v1.f0.tag);\n", result, a, result, result);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetListenerSetNonblocking => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_listener_set_nonblocking(zv@, zv@, &zv@.payload.v1.f0.tag);\n", result, a, b, result);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetListenerFd => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zeo_net_listener_fd(zv@);\n", a, 0, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetListenerPort => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zeo_net_listener_port(zv@);\n", a, 0, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetCloseListener => {
+            try w.ids("zeo_net_close_listener(zv@);\n", a, 0, 0, 0);
+            Result.Ok(CExpression.Void)
+        },
+        BootstrapIntrinsic.NetConnect => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_connect(zv@, zv@, &zv@.payload.v0.f0", result, a, b, result);
+            try w.ids(", &zv@.payload.v1.f0.tag);\n", result, 0, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetConnectNonblocking => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_connect_nonblocking(zv@, zv@, &zv@.payload.v0.f0", result, a, b, result);
+            try w.ids(", &zv@.payload.v1.f0.tag);\n", result, 0, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetConnectAddr4Nonblocking => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_connect_addr4_nonblocking(zv@, zv@, &zv@.payload.v0.f0", result, a, b, result);
+            try w.ids(", &zv@.payload.v1.f0.tag);\n", result, 0, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetRead => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_read(zv@, zv@, &zv@.payload.v0.f0", result, a, b, result);
+            try w.ids(", &zv@.payload.v1.f0.tag);\n", result, 0, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetWrite => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_write(zv@, zv@, &zv@.payload.v0.f0", result, a, b, result);
+            try w.ids(", &zv@.payload.v1.f0.tag);\n", result, 0, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetStreamSetNonblocking => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_stream_set_nonblocking(zv@, zv@, &zv@.payload.v1.f0.tag);\n", result, a, b, result);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetStreamSetNodelay => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_stream_set_nodelay(zv@, zv@, &zv@.payload.v1.f0.tag);\n", result, a, b, result);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetStreamSetKeepalive => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_stream_set_keepalive(zv@, zv@, &zv@.payload.v1.f0.tag);\n", result, a, b, result);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetStreamSetSendBuffer => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_stream_set_send_buffer(zv@, zv@, &zv@.payload.v1.f0.tag);\n", result, a, b, result);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetStreamSetRecvBuffer => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_stream_set_recv_buffer(zv@, zv@, &zv@.payload.v1.f0.tag);\n", result, a, b, result);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetStreamError => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_stream_error(zv@, &zv@.payload.v0.f0, &zv@.payload.v1.f0.tag);\n", result, a, result, result);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetStreamShutdown => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_stream_shutdown(zv@, zv@, &zv@.payload.v1.f0.tag);\n", result, a, b, result);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetStreamLocalAddr4 => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_stream_local_addr4(zv@, &zv@.payload.v0.f0.f0", result, a, result, 0);
+            try w.ids(", &zv@.payload.v0.f0.f1, &zv@.payload.v1.f0.tag);\n", result, result, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetStreamPeerAddr4 => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_stream_peer_addr4(zv@, &zv@.payload.v0.f0.f0", result, a, result, 0);
+            try w.ids(", &zv@.payload.v0.f0.f1, &zv@.payload.v1.f0.tag);\n", result, result, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetListenerAddr4 => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_listener_addr4(zv@, &zv@.payload.v0.f0.f0", result, a, result, 0);
+            try w.ids(", &zv@.payload.v0.f0.f1, &zv@.payload.v1.f0.tag);\n", result, result, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetStreamFd => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zeo_net_stream_fd(zv@);\n", a, 0, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetCloseStream => {
+            try w.ids("zeo_net_close_stream(zv@);\n", a, 0, 0, 0);
+            Result.Ok(CExpression.Void)
+        },
+        BootstrapIntrinsic.NetUdpBind => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_udp_bind(zv@, zv@, &zv@.payload.v0.f0", result, a, b, result);
+            try w.ids(", &zv@.payload.v1.f0.tag);\n", result, 0, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetUdpSendTo => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_udp_send_to(zv@, zv@, zv@", result, a, b, c);
+            try w.ids(", zv@, &zv@.payload.v0.f0, &zv@.payload.v1.f0.tag);\n", d, result, result, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetUdpRecv => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_udp_recv(zv@, zv@, &zv@.payload.v0.f0", result, a, b, result);
+            try w.ids(", &zv@.payload.v1.f0.tag);\n", result, 0, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetUdpSetNonblocking => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_udp_set_nonblocking(zv@, zv@, &zv@.payload.v1.f0.tag);\n", result, a, b, result);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetUdpFd => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zeo_net_udp_fd(zv@);\n", a, 0, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetUdpPort => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zeo_net_udp_port(zv@);\n", a, 0, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetCloseUdp => {
+            try w.ids("zeo_net_close_udp(zv@);\n", a, 0, 0, 0);
+            Result.Ok(CExpression.Void)
+        },
+        BootstrapIntrinsic.NetRawOpenTcp => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_raw_open_tcp(&zv@.payload.v0.f0, &zv@.payload.v1.f0.tag);\n", result, result, result, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetRawBind4 => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_raw_bind4(zv@, zv@, zv@", result, a, b, c);
+            try w.ids(", &zv@.payload.v1.f0.tag);\n", result, 0, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetRawListen => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_raw_listen(zv@, zv@, &zv@.payload.v1.f0.tag);\n", result, a, b, result);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetRawAccept => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_raw_accept(zv@, &zv@.payload.v0.f0, &zv@.payload.v1.f0.tag);\n", result, a, result, result);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetRawConnect4 => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_raw_connect4(zv@, zv@, zv@", result, a, b, c);
+            try w.ids(", &zv@.payload.v1.f0.tag);\n", result, 0, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetRawRecv => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_raw_recv(zv@, zv@, zv@", result, a, b, c);
+            try w.ids(", &zv@.payload.v0.f0, &zv@.payload.v1.f0.tag);\n", result, result, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetRawSend => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_raw_send(zv@, zv@, zv@", result, a, b, c);
+            try w.ids(", &zv@.payload.v0.f0, &zv@.payload.v1.f0.tag);\n", result, result, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetRawAddr4 => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_raw_addr4(zv@, zv@, &zv@.payload.v0.f0.f0", result, a, b, result);
+            try w.ids(", &zv@.payload.v0.f0.f1, &zv@.payload.v1.f0.tag);\n", result, result, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetRawShutdown => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_net_raw_shutdown(zv@, zv@, &zv@.payload.v1.f0.tag);\n", result, a, b, result);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.NetRawClose => {
+            try w.ids("zeo_net_raw_close(zv@);\n", a, 0, 0, 0);
+            Result.Ok(CExpression.Void)
+        },
+        BootstrapIntrinsic.PollIn => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.put(" = ZEO_POLLIN;\n");
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.PollOut => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.put(" = ZEO_POLLOUT;\n");
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.PollErr => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.put(" = ZEO_POLLERR;\n");
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.PollHup => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.put(" = ZEO_POLLHUP;\n");
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.PollFd => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_poll_fd(zv@, zv@, zv@", result, a, b, c);
+            try w.ids(", &zv@.payload.v0.f0, &zv@.payload.v1.f0.tag);\n", result, result, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        _ => Result.Err(checked_invariant()),
+    };
 }

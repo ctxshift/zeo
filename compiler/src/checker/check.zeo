@@ -1958,9 +1958,11 @@ fn derive_eq_field(
         Shape.TextError => Result.Ok(true),
         Shape.AllocError => Result.Ok(true),
         Shape.Ordering => Result.Ok(true),
+        Shape.NetError => Result.Ok(true),
         Shape.Interior(_) => Result.Ok(false),
         Shape.SendRawPtr => Result.Ok(true),
         Shape.Sync(_) => Result.Ok(false),
+        Shape.Net(_) => Result.Ok(false),
         Shape.RawPointer => Result.Ok(true),
         Shape.RawPtr(_) => Result.Ok(true),
         Shape.MemoryOwner(kind) => match kind {
@@ -2041,12 +2043,14 @@ fn derive_payload_owns(
         Shape.TextError => Result.Ok(false),
         Shape.AllocError => Result.Ok(false),
         Shape.Ordering => Result.Ok(false),
+        Shape.NetError => Result.Ok(false),
         Shape.Interior(_) => Result.Ok(false),
         Shape.SendRawPtr => Result.Ok(false),
         Shape.Sync(kind) => match kind {
             SyncKind.SpinLock(inner) => derive_payload_owns(s, tree, derived, inner, state),
             _ => Result.Ok(true),
         },
+        Shape.Net(_) => Result.Ok(true),
         Shape.RawPointer => Result.Ok(false),
         Shape.RawPtr(_) => Result.Ok(false),
         Shape.MemoryOwner(kind) => match kind {
@@ -2488,6 +2492,7 @@ fn render_type(
         Shape.TextError => add(buffer, "TextError"),
         Shape.AllocError => add(buffer, "AllocError"),
         Shape.Ordering => add(buffer, "Ordering"),
+        Shape.NetError => add(buffer, "NetError"),
         Shape.Interior(kind) => add(buffer, kind.name()),
         Shape.SendRawPtr => add(buffer, "SendRawPtr"),
         Shape.Sync(kind) => {
@@ -2500,6 +2505,7 @@ fn render_type(
             }
             return Result.Ok();
         },
+        Shape.Net(kind) => add(buffer, kind.name()),
         Shape.RawPointer => add(buffer, "RawPointer"),
         Shape.RawPtr(inner) => {
             try add(buffer, "RawPtr<");

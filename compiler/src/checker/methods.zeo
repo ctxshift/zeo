@@ -1169,11 +1169,15 @@ fn signature_type_key(ty: usize, state: &mut State) -> Result<usize, Problem> {
         },
         Shape.Ordering => {
         },
+        Shape.NetError => {
+        },
         Shape.Interior(_) => {
         },
         Shape.SendRawPtr => {
         },
         Shape.Sync(_) => {
+        },
+        Shape.Net(_) => {
         },
         Shape.RawPointer => {
         },

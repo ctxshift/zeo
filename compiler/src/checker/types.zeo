@@ -248,9 +248,11 @@ fn require_storable_elements(
             Shape.TextError => break,
             Shape.AllocError => break,
             Shape.Ordering => break,
+            Shape.NetError => break,
             Shape.Interior(_) => break,
             Shape.SendRawPtr => break,
             Shape.Sync(_) => break,
+            Shape.Net(_) => break,
             Shape.RawPointer => break,
             Shape.RawPtr(_) => break,
             Shape.MemoryOwner(_) => break,
@@ -690,11 +692,15 @@ fn builtin_type(
                 },
                 Shape.Ordering => {
                 },
+                Shape.NetError => {
+                },
                 Shape.Interior(_) => {
                 },
                 Shape.SendRawPtr => {
                 },
                 Shape.Sync(_) => {
+                },
+                Shape.Net(_) => {
                 },
                 Shape.RawPointer => {
                 },
@@ -766,11 +772,15 @@ fn builtin_type(
         },
         Shape.Ordering => {
         },
+        Shape.NetError => {
+        },
         Shape.Interior(_) => {
         },
         Shape.SendRawPtr => {
         },
         Shape.Sync(_) => {
+        },
+        Shape.Net(_) => {
         },
         Shape.RawPointer => {
         },
@@ -915,6 +925,30 @@ fn resolve_named_type(
     }
     if same(name, "Ordering") {
         return state.intern(Shape.Ordering);
+    }
+    if same(name, "NetError") {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, node, ProblemKind.HostWasmNet));
+        } else {}
+        return state.intern(Shape.NetError);
+    }
+    if same(name, "TcpListener") {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, node, ProblemKind.HostWasmNet));
+        } else {}
+        return state.intern(Shape.Net(NetKind.TcpListener));
+    }
+    if same(name, "TcpStream") {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, node, ProblemKind.HostWasmNet));
+        } else {}
+        return state.intern(Shape.Net(NetKind.TcpStream));
+    }
+    if same(name, "UdpSocket") {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, node, ProblemKind.HostWasmNet));
+        } else {}
+        return state.intern(Shape.Net(NetKind.UdpSocket));
     }
     if same(name, "SendRawPtr") {
         return state.intern(Shape.SendRawPtr);
@@ -1122,9 +1156,11 @@ fn reverse_type_list(
             Shape.TextError => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.AllocError => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Ordering => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
+            Shape.NetError => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Interior(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.SendRawPtr => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Sync(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
+            Shape.Net(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.RawPointer => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.RawPtr(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.MemoryOwner(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
@@ -1322,11 +1358,15 @@ fn bind_arguments(
                 },
                 Shape.Ordering => {
                 },
+                Shape.NetError => {
+                },
                 Shape.Interior(_) => {
                 },
                 Shape.SendRawPtr => {
                 },
                 Shape.Sync(_) => {
+                },
+                Shape.Net(_) => {
                 },
                 Shape.RawPointer => {
                 },
@@ -1434,9 +1474,11 @@ fn integer_limit(state: &State, ty: usize, negative: bool) -> Option<u128> {
         Shape.TextError => return Option.None(),
         Shape.AllocError => return Option.None(),
         Shape.Ordering => return Option.None(),
+        Shape.NetError => return Option.None(),
         Shape.Interior(_) => return Option.None(),
         Shape.SendRawPtr => return Option.None(),
         Shape.Sync(_) => return Option.None(),
+        Shape.Net(_) => return Option.None(),
         Shape.RawPointer => return Option.None(),
         Shape.RawPtr(_) => return Option.None(),
         Shape.MemoryOwner(_) => return Option.None(),
@@ -1486,9 +1528,11 @@ fn is_integer(state: &State, ty: usize) -> bool {
         Shape.TextError => false,
         Shape.AllocError => false,
         Shape.Ordering => false,
+        Shape.NetError => false,
         Shape.Interior(_) => false,
         Shape.SendRawPtr => false,
         Shape.Sync(_) => false,
+        Shape.Net(_) => false,
         Shape.RawPointer => false,
         Shape.RawPtr(_) => false,
         Shape.MemoryOwner(_) => false,
@@ -1613,9 +1657,11 @@ fn type_count(state: &State, list: usize) -> usize {
             Shape.TextError => break,
             Shape.AllocError => break,
             Shape.Ordering => break,
+            Shape.NetError => break,
             Shape.Interior(_) => break,
             Shape.SendRawPtr => break,
             Shape.Sync(_) => break,
+            Shape.Net(_) => break,
             Shape.RawPointer => break,
             Shape.RawPtr(_) => break,
             Shape.MemoryOwner(_) => break,

@@ -438,6 +438,12 @@ fn native_link(
     };
     try native_units(heap, build, &mut link, NativePass.Compile);
     try native_libraries(heap, build, &mut link, NativePass.Compile);
+    if !archive {
+        try link.arg("ws2_32.lib").map_err(native_process_error);
+        try link.arg("delayimp.lib").map_err(native_process_error);
+        try link.arg("/DELAYLOAD:ws2_32.dll").map_err(native_process_error);
+        try link.arg("/IGNORE:4199").map_err(native_process_error);
+    }
     if try native_tool_wait(&link, NativeToolOutput.Diagnostics) != 0 {
         return Result.Err(NativeError.Link);
     }
