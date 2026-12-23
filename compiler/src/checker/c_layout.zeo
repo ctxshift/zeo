@@ -93,6 +93,7 @@ fn c_type(
             MemoryOwner.UninitBuffer => w.put("zeo_buffer"),
             MemoryOwner.OwnedString => w.put("zeo_buffer"),
             MemoryOwner.CString => w.put("zeo_buffer"),
+            MemoryOwner.SmallCString(_) => w.ids("zt@", ty, 0, 0, 0),
             MemoryOwner.Arena => w.put("zeo_arena"),
             MemoryOwner.Region => w.put("zeo_region"),
             MemoryOwner.File => w.put("zeo_file"),
@@ -226,6 +227,7 @@ fn c_forward(
         Shape.RawPtr(inner) => return c_forward(w, input, tree, state, inner, emitted),
         Shape.MemoryOwner(kind) => match kind {
             MemoryOwner.OwnerStorage(inner) => return c_forward(w, input, tree, state, inner, emitted),
+            MemoryOwner.SmallCString(_) => return w.ids("typedef struct zt@ zt@;\n", ty, ty, 0, 0),
             _ => return Result.Ok(),
         },
         Shape.Array(inner, _) => try c_forward(w, input, tree, state, inner, &mut *emitted),
@@ -358,6 +360,9 @@ fn c_define_type(
                 try w.put("typedef ");
                 try c_type(w, input, tree, state, inner);
                 return w.ids(" zt@;\n", ty, 0, 0, 0);
+            },
+            MemoryOwner.SmallCString(capacity) => {
+                return w.ids("struct zt@ { uint8_t *heap; uintptr_t length; uint8_t stack[@]; };\n", ty, capacity, 0, 0);
             },
             _ => return Result.Ok(),
         },

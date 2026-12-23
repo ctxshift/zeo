@@ -146,7 +146,13 @@ fn member(
     if node_kind(s, tree, receiver) == parser.Kind.Name && local_type(s, tree, receiver, &*state) == END {
         if same(name, "OutOfMemory") && same(node_text(s, tree, receiver), "AllocError") && find_aggregate(s, tree, receiver, "AllocError") == root {
             return state.intern(Shape.AllocError);
-        }
+        } else {}
+        if same(node_text(s, tree, receiver), "TextError") && find_aggregate(s, tree, receiver, "TextError") == root {
+            if same(name, "InvalidUtf8") || same(name, "EmbeddedZero") || same(name, "OutOfMemory") {
+                return state.intern(Shape.TextError);
+            } else {}
+            return Result.Err(at_node(s, tree, node, ProblemKind.UnknownVariant));
+        } else {}
         if same(node_text(s, tree, receiver), "Ordering") && find_aggregate(s, tree, receiver, "Ordering") == root {
             if same(name, "Relaxed") || same(name, "Acquire") || same(name, "Release") || same(name, "AcqRel") || same(name, "SeqCst") {
                 return state.intern(Shape.Ordering);

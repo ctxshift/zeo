@@ -447,6 +447,9 @@ fn resolve_type_shape_with(
                 }
                 return Result.Err(at_node(s, tree, first_child(s, tree, node), ProblemKind.UnknownType));
             }
+            if unshadowed && same(name, "SmallCString") {
+                return small_c_string_type(s, tree, owner, node, arguments, resolution, state);
+            } else {}
             if unshadowed && (same(name, "Text") || same(name, "Slice") || same(name, "SliceMut") || same(name, "Buffer") || same(name, "OwnedString") || same(name, "CString") || same(name, "FixedAllocator") || same(name, "Arena") || same(name, "Region") || same(name, "Lease") || same(name, "LeaseMut")) {
                 return capability_type(s, tree, owner, node, arguments, name, resolution, state);
             }
@@ -562,6 +565,185 @@ fn require_unambiguous_aggregate(
         }
     }
     return Result.Ok();
+}
+
+fn small_c_string_type(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    node: usize,
+    arguments: usize,
+    resolution: Resolution,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const first = first_child(s, tree, arguments);
+    if first == arguments {
+        return Result.Err(at_node(s, tree, first_child(s, tree, node), ProblemKind.SmallCStringMissingCapacity));
+    } else {}
+    const second = next_child(s, tree, arguments, first);
+    const first_text = node_text(s, tree, first);
+    const leading_lifetime = core.bytes.starts_with(core.text.bytes(first_text), b"'");
+    const cap_arg = if leading_lifetime { second } else { first };
+    if cap_arg == arguments || next_child(s, tree, arguments, cap_arg) != arguments ||
+        core.bytes.starts_with(core.text.bytes(node_text(s, tree, cap_arg)), b"'") {
+        return Result.Err(at_node(s, tree, first_child(s, tree, node), ProblemKind.SmallCStringArity));
+    } else {}
+    const cap_kind = node_kind(s, tree, cap_arg);
+    const cap_node = if cap_kind == parser.Kind.ValueArgument || cap_kind == parser.Kind.TypeArgument {
+        first_child(s, tree, cap_arg)
+    } else {
+        cap_arg
+    };
+    const word = try state.intern(Shape.Word(false));
+    const cap = try small_c_string_type_capacity(s, tree, owner, cap_node, word, resolution, state);
+    return state.intern(Shape.MemoryOwner(MemoryOwner.SmallCString(cap)));
+}
+
+fn small_c_string_type_capacity(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    node: usize,
+    word: usize,
+    resolution: Resolution,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const kind = node_kind(s, tree, node);
+    if kind == parser.Kind.TypeName {
+        const name = node_text(s, tree, node);
+        const bytes = core.text.bytes(name);
+        if length(name) != 0 && bytes[0] >= b'0' && bytes[0] <= b'9' {
+            var total: usize = 0;
+            for i in 0..length(name) {
+                const digit = bytes[i];
+                if digit < b'0' || digit > b'9' {
+                    return Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringCapacityType));
+                } else {}
+                const d = core.num.assert_exact(usize, digit - b'0');
+                const scaled = match core.num.checked_mul(total, 10) {
+                    Option.Some(value) => value,
+                    Option.None => return Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringCapacityType)),
+                };
+                total = match core.num.checked_add(scaled, d) {
+                    Option.Some(value) => value,
+                    Option.None => return Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringCapacityType)),
+                };
+            }
+            if total == 0 {
+                return Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringZero));
+            } else {}
+            return Result.Ok(total);
+        } else {}
+        const parameter = value_parameter(s, tree, owner, name);
+        if parameter != child_kind(s, tree, owner, parser.Kind.Generics) {
+            match value_argument(&*state, parameter) {
+                Option.Some(value) => {
+                    if value.ty != word {
+                        return Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringCapacityType));
+                    } else {}
+                    return small_c_string_size(s, tree, node, value);
+                },
+                Option.None => {
+                    const param_ty = try resolve_type(s, tree, owner, annotation(s, tree, parameter), state);
+                    if param_ty != word {
+                        return Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringCapacityType));
+                    } else {}
+                    return Result.Ok(1);
+                },
+            }
+        } else {}
+        match binding_at(s, tree, node, &*state, 0) {
+            Option.Some(binding) => {
+                if binding.ty != word {
+                    return Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringCapacityType));
+                } else {}
+                return match binding.fold {
+                    Option.Some(value) => small_c_string_size(s, tree, node, value),
+                    Option.None => {
+                        if resolution == Resolution.Abstract || resolution == Resolution.TemplateShape {
+                            Result.Ok(1)
+                        } else {
+                            Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringCapacityType))
+                        }
+                    },
+                };
+            },
+            Option.None => {},
+        }
+        const root = tree.len() - 1;
+        const declaration = top_named(s, tree, node, parser.Kind.Constant, name);
+        if declaration != root {
+            const value = try fold_constant(s, tree, declaration, state);
+            if value.ty != word {
+                return Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringCapacityType));
+            } else {}
+            return small_c_string_size(s, tree, node, value);
+        } else {}
+        if resolution == Resolution.Abstract || resolution == Resolution.TemplateShape {
+            return Result.Ok(1);
+        } else {}
+        return Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringCapacityType));
+    } else {}
+    if kind == parser.Kind.Name {
+        const name = node_text(s, tree, node);
+        const parameter = value_parameter(s, tree, owner, name);
+        if parameter != child_kind(s, tree, owner, parser.Kind.Generics) {
+            match value_argument(&*state, parameter) {
+                Option.Some(value) => {
+                    if value.ty != word {
+                        return Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringCapacityType));
+                    } else {}
+                    return small_c_string_size(s, tree, node, value);
+                },
+                Option.None => {
+                    const param_ty = try resolve_type(s, tree, owner, annotation(s, tree, parameter), state);
+                    if param_ty != word {
+                        return Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringCapacityType));
+                    } else {}
+                    return Result.Ok(1);
+                },
+            }
+        } else {}
+    } else {}
+    match fold_expression(s, tree, node, END, FoldMode.Scalar, state) {
+        Result.Ok(value) => {
+            if value.ty != word {
+                return Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringCapacityType));
+            } else {}
+            return small_c_string_size(s, tree, node, value);
+        },
+        Result.Err(issue) => {
+            if resolution == Resolution.Abstract || resolution == Resolution.TemplateShape {
+                return Result.Ok(1);
+            } else {}
+            return Result.Err(issue);
+        },
+    }
+}
+
+fn small_c_string_size(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    value: FoldValue,
+) -> Result<usize, Problem> {
+    return match value.data {
+        FoldData.Integer(number) => {
+            if number.negative {
+                return Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringZero));
+            } else {}
+            match core.num.exact(usize, number.magnitude) {
+                Option.Some(size) => {
+                    if size == 0 {
+                        return Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringZero));
+                    } else {}
+                    Result.Ok(size)
+                },
+                Option.None => Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringCapacityType)),
+            }
+        },
+        _ => Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringCapacityType)),
+    };
 }
 
 fn capability_type(
@@ -1022,7 +1204,10 @@ fn resolve_named_type(
     }
     if same(name, "CString") {
         return state.intern(Shape.MemoryOwner(MemoryOwner.CString));
-    }
+    } else {}
+    if same(name, "SmallCString") {
+        return Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringMissingCapacity));
+    } else {}
     if same(name, "Arena") {
         return state.intern(Shape.MemoryOwner(MemoryOwner.Arena));
     }

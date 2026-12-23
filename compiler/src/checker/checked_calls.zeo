@@ -440,7 +440,13 @@ fn lowered_variant(
         Option.None => {
             if state.shape(ty) == Shape.AllocError && same(node_text(s, tree, head), "AllocError.OutOfMemory") {
                 return Option.Some(0);
-            }
+            } else {}
+            if state.shape(ty) == Shape.TextError {
+                const text = node_text(s, tree, head);
+                if same(text, "TextError.InvalidUtf8") { return Option.Some(0); } else {}
+                if same(text, "TextError.EmbeddedZero") { return Option.Some(1); } else {}
+                if same(text, "TextError.OutOfMemory") { return Option.Some(2); } else {}
+            } else {}
             if state.shape(ty) == Shape.Ordering {
                 const text = node_text(s, tree, head);
                 if same(text, "Ordering.Relaxed") { return Option.Some(0); }

@@ -1125,6 +1125,14 @@ fn comptime_expr_kind(s: Text, tree: &parser.Tree, cx: Context, node: usize, sta
         } else {
             return ComptimeExprKind.Concrete;
         }
+    } else if kind == parser.Kind.Tail {
+        return comptime_expr_kind(s, tree, cx, first_child(s, tree, bare), state, depth + 1);
+    } else if kind == parser.Kind.Block {
+        const inner = first_child(s, tree, bare);
+        if inner != bare && next_child(s, tree, bare, inner) == bare && node_kind(s, tree, inner) == parser.Kind.Tail {
+            return comptime_expr_kind(s, tree, cx, inner, state, depth + 1);
+        } else {}
+        return ComptimeExprKind.Runtime;
     } else {}
     return ComptimeExprKind.Runtime;
 }

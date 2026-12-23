@@ -2528,6 +2528,11 @@ fn render_type(
                     try render_type(s, tree, state, element, form, buffer);
                     add(buffer, ">")
                 },
+                MemoryOwner.SmallCString(capacity) => {
+                    try add(buffer, "<");
+                    try strings.append_usize(buffer, capacity).map_err(format_error);
+                    add(buffer, ">")
+                },
                 _ => Result.Ok(),
             };
         },

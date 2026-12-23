@@ -1258,7 +1258,18 @@ fn publish_standalone_c(heap: &HeapAllocator, root: Text, fast_float: bool, gene
         var target = try file.open(generated, file.Mode.Write).map_err(native_file_error);
         defer { _ = file.close(move target); }
         try file.write_all(&mut target, core.mem.subslice(raw, 0, offset)).map_err(native_file_error);
-        try standalone_runtime(heap, root, fast_float, &mut target);
+        const needs_heap_text = native_text_contains(text, "zeo_text_copy_heap(") || native_text_contains(text, "zeo_text_copy_small(");
+        const needs_release = native_text_contains(text, "zeo_release(") || native_text_contains(text, "zeo_release_small(");
+        const needs_heap = needs_heap_text || needs_release
+            || native_text_contains(text, "zeo_heap_allocate(")
+            || native_text_contains(text, "malloc(")
+            || native_text_contains(text, "calloc(")
+            || native_text_contains(text, "realloc(")
+            || native_text_contains(text, "free(")
+            || native_text_contains(text, "zeo_buffer")
+            || native_text_contains(text, "zdev_map")
+            || native_text_contains(text, "zeo_map");
+        try standalone_runtime(heap, root, fast_float, needs_heap_text, needs_release, needs_heap, &mut target);
         const end = offset + native_length(marker);
         try standalone_inline_optional(heap, root, core.mem.subslice(raw, end, native_length(text) - end), &mut target);
         try file.flush(&mut target).map_err(native_file_error);
@@ -1266,7 +1277,26 @@ fn publish_standalone_c(heap: &HeapAllocator, root: Text, fast_float: bool, gene
     return file.rename(generated, output).map_err(native_file_error);
 }
 
-fn standalone_runtime(heap: &HeapAllocator, root: Text, fast_float: bool, target: &mut file.File) -> Result<void, NativeError> {
+fn native_text_contains(haystack: Text, needle: Text) -> bool {
+    const hlen = native_length(haystack);
+    const nlen = native_length(needle);
+    if nlen == 0 { return true; } else {}
+    if hlen < nlen { return false; } else {}
+    const hbytes = core.text.bytes(haystack);
+    const nbytes = core.text.bytes(needle);
+    const limit = hlen - nlen + 1;
+    for i in 0..limit {
+        if bytes.starts_with(core.mem.subslice(hbytes, i, hlen - i), nbytes) {
+            return true;
+        } else {}
+    }
+    return false;
+}
+
+fn standalone_runtime(
+    heap: &HeapAllocator, root: Text, fast_float: bool,
+    needs_heap_text: bool, needs_release: bool, needs_heap: bool, target: &mut file.File,
+) -> Result<void, NativeError> {
     var path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move path);
     const header = try native_join::<comptime 2>(&mut path, [root, "/compiler/src/native/bootstrap_runtime.h"]);
@@ -1293,7 +1323,11 @@ fn standalone_runtime(heap: &HeapAllocator, root: Text, fast_float: bool, target
             const name = native_part(text, first, last);
             if !equals(native_basename(name), name) { return Result.Err(NativeError.RuntimeInputs); }
             try file.write_all(&mut *target, core.mem.subslice(raw, copied, start - copied)).map_err(native_file_error);
-            if !(fast_float && equals(name, "float_env.c")) {
+            const skip = (fast_float && equals(name, "float_env.c"))
+                || (!needs_heap_text && equals(name, "text_heap.c"))
+                || (!needs_release && equals(name, "release.c"))
+                || (!needs_heap && equals(name, "heap.c"));
+            if !skip {
                 const part = try native_join::<comptime 3>(&mut scratch, [root, "/src/codegen/runtime/", name]);
                 var component = try file.open(part, file.Mode.Read).map_err(native_file_error);
                 defer { _ = file.close(move component); }

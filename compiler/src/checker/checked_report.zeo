@@ -1056,6 +1056,7 @@ fn checked_intrinsic_name(operation: BootstrapIntrinsic) -> Text<'static> {
         BootstrapIntrinsic.TextCopyHeap => "text-copy-heap",
         BootstrapIntrinsic.TextCStringHeap => "text-c-string-heap",
         BootstrapIntrinsic.TextCStringInto => "text-c-string-into",
+        BootstrapIntrinsic.TextCStringSmall => "text-c-string-small",
         BootstrapIntrinsic.TextView => "text-view",
         BootstrapIntrinsic.TextCBytes => "text-c-bytes",
         BootstrapIntrinsic.TextCPtr => "text-c-ptr",

@@ -134,6 +134,8 @@ fn bootstrap_call(
         count == 3 || count == 5
     } else if op == BootstrapIntrinsic.SyncMutex || op == BootstrapIntrinsic.SyncRwLock {
         count == 0 || count == 1
+    } else if op == BootstrapIntrinsic.TextCStringSmall {
+        count == 2 || count == 3
     } else {
         count == arity
     };
@@ -417,6 +419,7 @@ fn bootstrap_call(
             try state.row(RowKind.Signature, node, head, sig);
             result
         },
+        BootstrapIntrinsic.TextCStringSmall => try small_c_string_call(s, tree, cx, node, head, first, second, third, count, expected, word, text, state),
         BootstrapIntrinsic.TextView => {
             const owned = try state.intern(Shape.MemoryOwner(MemoryOwner.OwnedString));
             const formal = try state.intern(Shape.Reference(false, owned));
@@ -430,10 +433,21 @@ fn bootstrap_call(
             const cstr = try state.intern(Shape.MemoryOwner(MemoryOwner.CString));
             const formal = try state.intern(Shape.Reference(false, cstr));
             const actual = try infer(s, tree, cx, first, formal, state);
-            if actual != NEVER && actual != formal {
+            const is_small = match state.shape(actual) {
+                Shape.Reference(exclusive, inner) if !exclusive => match state.shape(inner) {
+                    Shape.MemoryOwner(kind) => match kind {
+                        MemoryOwner.SmallCString(_) => true,
+                        _ => false,
+                    },
+                    _ => false,
+                },
+                _ => false,
+            };
+            if actual != NEVER && actual != formal && !is_small {
                 return Result.Err(at_node(s, tree, first, ProblemKind.TextCStringRef));
-            }
-            const params = try state.intern(Shape.Pair(formal, END));
+            } else {}
+            const chosen = if is_small { actual } else { formal };
+            const params = try state.intern(Shape.Pair(chosen, END));
             const sig = try state.intern(Shape.Function(params, bytes));
             try state.row(RowKind.Signature, node, head, sig);
             bytes
@@ -442,11 +456,22 @@ fn bootstrap_call(
             const cstr = try state.intern(Shape.MemoryOwner(MemoryOwner.CString));
             const formal = try state.intern(Shape.Reference(false, cstr));
             const actual = try infer(s, tree, cx, first, formal, state);
-            if actual != NEVER && actual != formal {
+            const is_small = match state.shape(actual) {
+                Shape.Reference(exclusive, inner) if !exclusive => match state.shape(inner) {
+                    Shape.MemoryOwner(kind) => match kind {
+                        MemoryOwner.SmallCString(_) => true,
+                        _ => false,
+                    },
+                    _ => false,
+                },
+                _ => false,
+            };
+            if actual != NEVER && actual != formal && !is_small {
                 return Result.Err(at_node(s, tree, first, ProblemKind.TextCStringRef));
-            }
+            } else {}
+            const chosen = if is_small { actual } else { formal };
             const raw_ptr = try state.intern(Shape.RawPointer);
-            const params = try state.intern(Shape.Pair(formal, END));
+            const params = try state.intern(Shape.Pair(chosen, END));
             const sig = try state.intern(Shape.Function(params, raw_ptr));
             try state.row(RowKind.Signature, node, head, sig);
             raw_ptr
@@ -455,9 +480,16 @@ fn bootstrap_call(
             const owned = try state.intern(Shape.MemoryOwner(MemoryOwner.OwnedString));
             const cstr = try state.intern(Shape.MemoryOwner(MemoryOwner.CString));
             const actual = try infer(s, tree, cx, first, owned, state);
-            if actual != NEVER && actual != owned && actual != cstr {
+            const is_small = match state.shape(actual) {
+                Shape.MemoryOwner(kind) => match kind {
+                    MemoryOwner.SmallCString(_) => true,
+                    _ => false,
+                },
+                _ => false,
+            };
+            if actual != NEVER && actual != owned && actual != cstr && !is_small {
                 return Result.Err(at_node(s, tree, first, ProblemKind.TextReleaseOwner));
-            }
+            } else {}
             VOID
         },
         BootstrapIntrinsic.BufferSlice => try buffer_slice(s, tree, cx, node, head, first, false, state),
@@ -646,6 +678,86 @@ fn record_slice_view(
     const signature = try state.intern(Shape.Function(parameters, view));
     try state.row(RowKind.Signature, node, head, signature);
     return Result.Ok(view);
+}
+
+fn small_c_string_call(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    second: usize,
+    third: usize,
+    count: usize,
+    expected: usize,
+    word: usize,
+    text: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    var capacity: usize = 0;
+    var heap_node = first;
+    var text_node = second;
+    if count == 2 {
+        var found = false;
+        if expected != END {
+            match state.shape(expected) {
+                Shape.Result(ok, _) => match state.shape(ok) {
+                    Shape.MemoryOwner(kind) => match kind {
+                        MemoryOwner.SmallCString(cap) => { capacity = cap; found = true; },
+                        _ => {},
+                    },
+                    _ => {},
+                },
+                _ => {},
+            }
+        } else {}
+        if !found {
+            return Result.Err(at_node(s, tree, head, ProblemKind.SmallCStringArgMissing));
+        } else {}
+    } else {
+        heap_node = second;
+        text_node = third;
+        try expression(s, tree, cx, first, word, state);
+        const expr_kind = comptime_expr_kind(s, tree, cx, first, &*state, 0);
+        if expr_kind == ComptimeExprKind.Runtime {
+            return Result.Err(at_node(s, tree, first, ProblemKind.SmallCStringArgNotConst));
+        } else if expr_kind == ComptimeExprKind.Abstract {
+            capacity = 1;
+        } else {
+            match fold_expression(s, tree, first, word, FoldMode.Scalar, state) {
+                Result.Ok(value) => {
+                    capacity = match small_c_string_size(s, tree, first, value) {
+                        Result.Ok(cap) => cap,
+                        Result.Err(issue) => {
+                            if issue.kind == ProblemKind.SmallCStringZero {
+                                return Result.Err(issue);
+                            } else {}
+                            return Result.Err(at_node(s, tree, first, ProblemKind.SmallCStringArgNotConst));
+                        },
+                    };
+                },
+                Result.Err(_) => return Result.Err(at_node(s, tree, first, ProblemKind.SmallCStringArgNotConst)),
+            }
+        }
+    }
+    const alloc_ty = try state.intern(Shape.MemoryOwner(MemoryOwner.HeapAllocator));
+    const formal = try state.intern(Shape.Reference(false, alloc_ty));
+    try expression(s, tree, cx, heap_node, formal, state);
+    try expression(s, tree, cx, text_node, text, state);
+    const owner = try state.intern(Shape.MemoryOwner(MemoryOwner.SmallCString(capacity)));
+    const err = try state.intern(Shape.TextError);
+    const result = try state.intern(Shape.Result(owner, err));
+    const text_tail = try state.intern(Shape.Pair(text, END));
+    const heap_tail = try state.intern(Shape.Pair(formal, text_tail));
+    const params = if count == 3 {
+        try state.intern(Shape.Pair(word, heap_tail))
+    } else {
+        heap_tail
+    };
+    const sig = try state.intern(Shape.Function(params, result));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(result);
 }
 
 fn text_owner_copy(
@@ -2475,6 +2587,8 @@ fn resolve_bootstrap_op(
         BootstrapIntrinsic.TextCStringHeap
     } else if memory_or_text && same(path, "text.c_string_into") {
         BootstrapIntrinsic.TextCStringInto
+    } else if memory_or_text && same(path, "text.c_string_small") {
+        BootstrapIntrinsic.TextCStringSmall
     } else if memory_or_text && same(path, "text.view") {
         BootstrapIntrinsic.TextView
     } else if memory_or_text && same(path, "text.c_bytes") {
@@ -2548,6 +2662,7 @@ fn bootstrap_arity(op: BootstrapIntrinsic, count: usize) -> usize {
         BootstrapIntrinsic.TextCopyHeap => 2,
         BootstrapIntrinsic.TextCStringHeap => 2,
         BootstrapIntrinsic.TextCStringInto => 2,
+        BootstrapIntrinsic.TextCStringSmall => count,
         BootstrapIntrinsic.TextView => 1,
         BootstrapIntrinsic.TextCBytes => 1,
         BootstrapIntrinsic.TextCPtr => 1,

@@ -221,7 +221,16 @@ fn flow_written_lifetime(
                 Shape.SliceMut => true,
                 Shape.Lease => true,
                 Shape.LeaseMut => true,
-                Shape.MemoryOwner(kind) => kind == MemoryOwner.Buffer || kind == MemoryOwner.OwnedString || kind == MemoryOwner.CString || kind == MemoryOwner.FixedAllocator || kind == MemoryOwner.Arena || kind == MemoryOwner.Region,
+                Shape.MemoryOwner(kind) => match kind {
+                    MemoryOwner.Buffer => true,
+                    MemoryOwner.OwnedString => true,
+                    MemoryOwner.CString => true,
+                    MemoryOwner.SmallCString(_) => true,
+                    MemoryOwner.FixedAllocator => true,
+                    MemoryOwner.Arena => true,
+                    MemoryOwner.Region => true,
+                    _ => false,
+                },
                 _ => false,
             };
             if elided {
@@ -232,7 +241,7 @@ fn flow_written_lifetime(
     }
     if kind != parser.Kind.TypeApplied && kind != parser.Kind.TypeTuple {
         return Result.Ok(WrittenLifetime.Absent);
-    }
+    } else {}
     const arguments = if kind == parser.Kind.TypeApplied {
         child_kind(s, tree, written, parser.Kind.GenericArguments)
     } else {
@@ -245,11 +254,14 @@ fn flow_written_lifetime(
         if found != WrittenLifetime.Absent {
             if common != WrittenLifetime.Absent && !flow_same_written_lifetime(s, tree, common, found) {
                 return Result.Err(flow_token(s, tree, written, ProblemKind.FlowCompoundLifetime));
-            }
+            } else {}
             common = found;
-        }
+        } else {}
         child = next_child(s, tree, arguments, child);
     }
+    if common == WrittenLifetime.Absent && kind == parser.Kind.TypeApplied && same(node_text(s, tree, first), "SmallCString") {
+        return Result.Ok(WrittenLifetime.Elided);
+    } else {}
     return Result.Ok(common);
 }
 

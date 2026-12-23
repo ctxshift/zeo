@@ -2310,12 +2310,18 @@ fn flow_call(
                 Option.Some(operation) => operation == BootstrapIntrinsic.TextCopy
                     || operation == BootstrapIntrinsic.TextCString
                     || operation == BootstrapIntrinsic.TextCopyHeap
-                    || operation == BootstrapIntrinsic.TextCStringHeap,
+                    || operation == BootstrapIntrinsic.TextCStringHeap
+                    || operation == BootstrapIntrinsic.TextCStringSmall,
                 Option.None => false,
             };
-            if ((!map_lookup && !allocator_only_loan) || arg == first_argument) && (!function || flow_source_allowed(s, tree, target, input, output)) {
+            const small_three = match intrinsic {
+                Option.Some(operation) => operation == BootstrapIntrinsic.TextCStringSmall && child_count(s, tree, node, first_argument) == 3,
+                Option.None => false,
+            };
+            const loan_arg = if small_three { next_child(s, tree, node, first_argument) } else { first_argument };
+            if ((!map_lookup && !allocator_only_loan) || arg == loan_arg) && (!function || flow_source_allowed(s, tree, target, input, output)) {
                 loan = try flow_union(flow, loan, current.loan);
-            }
+            } else {}
         }
         if parameter != params {
             parameter = next_child(s, tree, params, parameter);

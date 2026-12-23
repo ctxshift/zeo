@@ -283,6 +283,10 @@ fn emit_checked_c(
     for index in 0..vectors.len::<Shape>(&(*state).shapes) {
         match state.shape(index) {
             Shape.Interior(kind) if kind.is_atomic() => { uses_atomic = true; },
+            Shape.MemoryOwner(kind) => match kind {
+                MemoryOwner.SmallCString(_) => { heap_text = true; },
+                _ => {},
+            },
             Shape.Sync(kind) => {
                 if kind.is_atomic() {
                     uses_atomic = true;
@@ -298,7 +302,7 @@ fn emit_checked_c(
         const item = try c_node(input, tree, state, index);
         match item.operation {
             CheckedOperation.Intrinsic(op, _) => {
-                if op == BootstrapIntrinsic.TextCopyHeap || op == BootstrapIntrinsic.TextCStringHeap {
+                if op == BootstrapIntrinsic.TextCopyHeap || op == BootstrapIntrinsic.TextCStringHeap || op == BootstrapIntrinsic.TextCStringSmall {
                     heap_text = true;
                 } else if op == BootstrapIntrinsic.AtomicBool || op == BootstrapIntrinsic.AtomicI32
                     || op == BootstrapIntrinsic.AtomicU32 || op == BootstrapIntrinsic.AtomicUsize
