@@ -651,7 +651,7 @@ fn lower_argument(
                 const root = place_root(s, tree, argument);
                 const root_kind = node_kind(s, tree, root);
                 const root_fact = flow_info(&*state, cx.facts, root, FlowFactKind.Typed);
-                const borrow = if root_fact.binding != NO_NODE || root_kind == parser.Kind.Dereference {
+                const borrow = if root_fact.binding != NO_NODE || root_kind == parser.Kind.Dereference || (root != argument && place_reference(&*state, root_fact.ty) != PlaceReference.Value) {
                     CheckedOperation.Borrow(value)
                 } else {
                     CheckedOperation.BorrowTemporary(value)

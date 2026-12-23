@@ -954,6 +954,69 @@ fn flow_assignment(
         }
         return Result.Ok(flow_value(value.version));
     }
+    const lhs_root = place_root(s, tree, place);
+    const lhs_root_kind = node_kind(s, tree, lhs_root);
+    const lhs_root_ty = flow_info(&*state, (*flow).floor, lhs_root, FlowFactKind.Typed).ty;
+    if place != lhs_root && lhs_root_kind != parser.Kind.Name && lhs_root_kind != parser.Kind.Dereference && place_reference(&*state, lhs_root_ty) != PlaceReference.Value {
+        const lhs_val = try flow_expression(s, tree, lhs_root, FlowUse.Value, cx, version, flow, state);
+        if lhs_val.stop != FlowStop.None {
+            return Result.Ok(lhs_val);
+        } else {}
+        const temp_mark = vectors.len::<Row>(&(*flow).temporary);
+        if lhs_val.loan != 0 {
+            try push_flow_number(&mut (*flow).temporary, lhs_val.loan);
+        } else {}
+        var cur_ver = lhs_val.version;
+        var idx_cursor = place;
+        var lhs_field = NO_NODE;
+        while idx_cursor != lhs_root {
+            const b = ungroup(s, tree, first_child(s, tree, idx_cursor));
+            if node_kind(s, tree, idx_cursor) == parser.Kind.Index {
+                const idx_res = flow_expression(s, tree, idx_cursor - 1, FlowUse.Value, cx, cur_ver, flow, state);
+                const iv = match idx_res {
+                    Result.Ok(v) => v,
+                    Result.Err(e) => {
+                        restore::<Row>(&mut (*flow).temporary, temp_mark);
+                        return Result.Err(e);
+                    },
+                };
+                if iv.stop != FlowStop.None {
+                    restore::<Row>(&mut (*flow).temporary, temp_mark);
+                    return Result.Ok(iv);
+                } else {}
+                cur_ver = iv.version;
+            } else {}
+            if b == lhs_root && (node_kind(s, tree, idx_cursor) == parser.Kind.Member || (node_kind(s, tree, idx_cursor) == parser.Kind.Index && flow_place_projection(s, tree, idx_cursor, lhs_root) != NO_NODE)) {
+                lhs_field = ungroup(s, tree, idx_cursor - 1);
+            } else {}
+            idx_cursor = b;
+        }
+        const value_result = flow_expression(s, tree, value_node, FlowUse.Value, cx, cur_ver, flow, state);
+        restore::<Row>(&mut (*flow).temporary, temp_mark);
+        const value = try value_result;
+        if value.stop != FlowStop.None {
+            return Result.Ok(value);
+        } else {}
+        if place_reference(&*state, lhs_root_ty) == PlaceReference.Shared {
+            return Result.Err(flow_token(s, tree, place, ProblemKind.SharedMutation));
+        } else {}
+        const write_use = if plain { FlowUse.Write } else { FlowUse.Compound };
+        _ = try flow_referent(
+            s,
+            tree,
+            place,
+            lhs_field,
+            flow_place_projection(s, tree, place, lhs_root),
+            lhs_val.loan,
+            lhs_val.loan,
+            write_use,
+            cx,
+            value.version,
+            flow,
+            &*state,
+        );
+        return Result.Ok(flow_value(value.version));
+    } else {}
     const temp_mark = vectors.len::<Row>(&(*flow).temporary);
     const reserved = try flow_reserve_assignment_place(s, tree, place, cx, version, flow, &*state);
     if reserved != 0 {
@@ -1075,6 +1138,26 @@ fn flow_assignment(
                 const index_mask = flow_const_index_mask(s, tree, base_info.ty, top - 1, &*state);
                 if !flow_reference(&*state, base_info.ty) && index_mask != 0 {
                     return flow_assign_struct_field(s, tree, place, value_node, base_info, top_info.ty, info.ty, index_mask, top == place, value.loan, assigned.version, cx, flow, state);
+                } else {}
+            } else if node_kind(s, tree, root) == parser.Kind.Name && try flow_property(s, tree, info.ty, FlowProperty.Pending, 0, state) {
+                const base_info = flow_info(&*state, (*flow).floor, root, FlowFactKind.Typed);
+                if !flow_reference(&*state, base_info.ty) {
+                    const cell = match flow_cell(&*flow, assigned.version, base_info.binding) {
+                        Option.Some(item) => item,
+                        Option.None => return Result.Err(flow_token(s, tree, place, ProblemKind.Unsupported)),
+                    };
+                    if cell.pending {
+                        return Result.Err(related(
+                            flow_token(s, tree, place, ProblemKind.FlowOverwriteResult),
+                            tree,
+                            base_info.binding,
+                            RelatedLabel.ResultStorage,
+                        ));
+                    } else {}
+                    var updated = cell;
+                    updated.pending = true;
+                    updated.pending_fields = flow_all_fields(s, tree, base_info.ty, &*state);
+                    return Result.Ok(flow_value(try flow_change(flow, assigned.version, updated)));
                 } else {}
             } else {}
         } else {}
@@ -2223,7 +2306,14 @@ fn flow_call(
             } else {
                 NO_NODE
             };
-            if (!map_lookup || arg == first_argument) && (!function || flow_source_allowed(s, tree, target, input, output)) {
+            const allocator_only_loan = match intrinsic {
+                Option.Some(operation) => operation == BootstrapIntrinsic.TextCopy
+                    || operation == BootstrapIntrinsic.TextCString
+                    || operation == BootstrapIntrinsic.TextCopyHeap
+                    || operation == BootstrapIntrinsic.TextCStringHeap,
+                Option.None => false,
+            };
+            if ((!map_lookup && !allocator_only_loan) || arg == first_argument) && (!function || flow_source_allowed(s, tree, target, input, output)) {
                 loan = try flow_union(flow, loan, current.loan);
             }
         }

@@ -1109,14 +1109,9 @@ fn ownership_call(s: Text, tree: &parser.Tree, head: usize, state: &State) -> bo
     if !same(name, "assume_released") && !same(name, "leak") { return false; }
     const base = place_root(s, tree, head);
     if node_kind(s, tree, base) != parser.Kind.Name || local_type(s, tree, base, state) != END { return false; }
-    const base_name = node_text(s, tree, base);
-    const family = match imported_module(s, tree, head, base_name) {
+    const family = match imported_module(s, tree, head, node_text(s, tree, base)) {
         Option.Some(value) => value,
-        Option.None => if same(base_name, "intrinsic") {
-            "intrinsic"
-        } else {
-            return false;
-        },
+        Option.None => return false,
     };
     const receiver = first_child(s, tree, head);
     if receiver == base { return same(family, "intrinsic.ownership"); }

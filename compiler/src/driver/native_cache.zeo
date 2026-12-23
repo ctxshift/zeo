@@ -102,7 +102,11 @@ fn native_cache_identity(
     var bytes = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
     defer core.mem.release(move bytes);
     try strings.append(identity, "msvc-x64-v2-").map_err(native_alloc);
-    try strings.append(identity, if request.profile == BuildProfile.Debug { "od-" } else { "o2-" }).map_err(native_alloc);
+    try strings.append(identity, match request.profile {
+        BuildProfile.Debug => "debug-od-",
+        BuildProfile.Iteration => "iteration-o2-",
+        BuildProfile.Shipping => "shipping-o2-",
+    }).map_err(native_alloc);
     try strings.append(identity, if request.fast_float { "fast-" } else { "strict-" }).map_err(native_alloc);
     try strings.append(identity, if request.checks { "checks-on-" } else { "checks-off-" }).map_err(native_alloc);
     const files = ["cl.exe", "c1.dll", "c2.dll"];
