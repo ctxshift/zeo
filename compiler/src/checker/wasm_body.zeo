@@ -137,7 +137,10 @@ fn wasm_statement(
                 },
             }
         },
-        CheckedOperation.Return(value, _, _, _) => {
+        CheckedOperation.Return(value, _, _, mode) => {
+            if mode != ReturnMode.Ordinary {
+                return Result.Err(direct_unsupported(node.span));
+            } else {}
             match value {
                 Option.Some(expression) => try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, expression),
                 Option.None => {
