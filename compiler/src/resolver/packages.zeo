@@ -42,6 +42,7 @@ struct Target {
     bindings: TextId,
     integration: bool,
     law: bool,
+    single_threaded: bool,
 }
 
 resource struct Packages {
@@ -215,6 +216,8 @@ fn target_fields(
         if length(test_flag) != 0 && !same(test_flag, "true") && !same(test_flag, "false") {
             return Result.Err(Error.Manifest);
         }
+        const single_threaded_flag = field_value(input, fields, section, 0, "single-threaded");
+        const single_threaded = same(single_threaded_flag, "true");
         const integration = !law && (same(test_flag, "true") || core.bytes.starts_with(core.text.bytes(name), b"test_"));
         const world = try optional_string(field_value(input, fields, section, 0, "world"));
         const bindings = try optional_string(field_value(input, fields, section, 0, "wit-bindings"));
@@ -253,6 +256,7 @@ fn target_fields(
             bindings: try put(pool, bindings),
             integration,
             law,
+            single_threaded,
         };
         try validate_target_overlap(&*graph, &*pool, target);
         try append::<Target>(&mut (*graph).targets, target);

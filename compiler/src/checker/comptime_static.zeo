@@ -15,6 +15,7 @@ fn checked_static_type(state: &State, ty: usize) -> bool {
         Shape.Array(element, _) => checked_static_type(state, element),
         Shape.Bool => true,
         Shape.Float(_) => true,
+        Shape.Interior(kind) => kind.is_atomic(),
         _ => is_integer(state, ty),
     };
 }
@@ -95,6 +96,7 @@ fn static_fold_supported(state: &State, ty: usize) -> bool {
         Shape.Text => return true,
         Shape.Float(_) => return true,
         Shape.Nominal(_, _) => return true,
+        Shape.Interior(kind) => return kind.is_atomic(),
         _ => return is_integer(state, ty),
     }
 }
@@ -185,6 +187,35 @@ fn fold_static(
         },
         Shape.Nominal(owner, arguments) => {
             return fold_static_record(s, tree, value, owner, arguments, state);
+        },
+        Shape.Interior(kind) if kind.is_atomic() => {
+            if node_kind(s, tree, value) != parser.Kind.Call {
+                return Result.Err(at_anchor(s, tree, value, ProblemKind.Unsupported));
+            }
+            const head = first_child(s, tree, value);
+            const arg = next_child(s, tree, value, head);
+            if arg == value || next_child(s, tree, value, arg) != value {
+                return Result.Err(at_anchor(s, tree, value, ProblemKind.Unsupported));
+            }
+            const inner_ty = try interior_value_type(kind, state);
+            const inner_fold = try fold_static(s, tree, arg, inner_ty, lower, state);
+            var initializer: Option<usize> = Option.None();
+            if lower {
+                match inner_fold.initializer {
+                    Option.Some(index) => {
+                        const op = atomic_create_op(kind);
+                        const seq = checked_append(state, checked_empty(), index);
+                        initializer = Option.Some(try checked_add(state, CheckedOperation.Intrinsic(op, seq), ty, tree.node(value).span, Option.None()));
+                    },
+                    Option.None => {},
+                }
+            } else {}
+            return Result.Ok(StaticFold {
+                scalar: Option.None(),
+                initializer,
+                bytes: core.num.saturating_add(STATIC_NODE_BYTES, inner_fold.bytes),
+                all_zero: inner_fold.all_zero,
+            });
         },
         _ => {
         },

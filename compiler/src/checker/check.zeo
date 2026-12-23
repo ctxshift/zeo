@@ -1494,6 +1494,14 @@ fn global(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Result
     };
     // The static job interprets the initializer, including any nested eval.
     restore::<Row>(&mut (*state).evaluation_jobs, jobs);
+    if node_kind(s, tree, node) == parser.Kind.Static {
+        match state.shape(ty) {
+            Shape.Interior(kind) if !kind.is_atomic() => {
+                return Result.Err(at_node(s, tree, node, ProblemKind.NotSync));
+            },
+            _ => {},
+        }
+    }
     if !static_fold_supported(&*state, ty) {
         return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
     }
@@ -1938,6 +1946,8 @@ fn derive_eq_field(
         Shape.IoError => Result.Ok(true),
         Shape.TextError => Result.Ok(true),
         Shape.AllocError => Result.Ok(true),
+        Shape.Ordering => Result.Ok(true),
+        Shape.Interior(_) => Result.Ok(false),
         Shape.RawPointer => Result.Ok(true),
         Shape.RawPtr(_) => Result.Ok(true),
         Shape.MemoryOwner(kind) => match kind {
@@ -2017,6 +2027,8 @@ fn derive_payload_owns(
         Shape.IoError => Result.Ok(false),
         Shape.TextError => Result.Ok(false),
         Shape.AllocError => Result.Ok(false),
+        Shape.Ordering => Result.Ok(false),
+        Shape.Interior(_) => Result.Ok(false),
         Shape.RawPointer => Result.Ok(false),
         Shape.RawPtr(_) => Result.Ok(false),
         Shape.MemoryOwner(kind) => match kind {
@@ -2457,6 +2469,8 @@ fn render_type(
         Shape.IoError => add(buffer, "IoError"),
         Shape.TextError => add(buffer, "TextError"),
         Shape.AllocError => add(buffer, "AllocError"),
+        Shape.Ordering => add(buffer, "Ordering"),
+        Shape.Interior(kind) => add(buffer, kind.name()),
         Shape.RawPointer => add(buffer, "RawPointer"),
         Shape.RawPtr(inner) => {
             try add(buffer, "RawPtr<");

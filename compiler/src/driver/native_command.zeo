@@ -177,6 +177,11 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
             index += 1;
             continue;
         }
+        if equals(flag, "--single-threaded") {
+            selection.single_threaded = true;
+            index += 1;
+            continue;
+        }
         if equals(flag, "--locked") {
             lock = resolver.LockPolicy.Required;
             index += 1;
@@ -892,7 +897,7 @@ fn publish_standalone_c(heap: &HeapAllocator, root: Text, generated: Text, outpu
         try file.write_all(&mut target, core.mem.subslice(raw, 0, offset)).map_err(native_file_error);
         try standalone_runtime(heap, root, &mut target);
         const end = offset + native_length(marker);
-        try file.write_all(&mut target, core.mem.subslice(raw, end, native_length(text) - end)).map_err(native_file_error);
+        try standalone_inline_optional(heap, root, core.mem.subslice(raw, end, native_length(text) - end), &mut target);
         try file.flush(&mut target).map_err(native_file_error);
     }
     return file.rename(generated, output).map_err(native_file_error);
@@ -934,4 +939,63 @@ fn standalone_runtime(heap: &HeapAllocator, root: Text, target: &mut file.File) 
         start = end + 1;
     }
     return file.write_all(&mut *target, core.mem.subslice(raw, copied, native_length(text) - copied)).map_err(native_file_error);
+}
+
+fn optional_runtime_name(include_slice: Slice) -> Text<'static> {
+    if core.bytes.compare(include_slice, core.text.bytes("host_os.c")) == 0 {
+        return "host_os.c";
+    }
+    if core.bytes.compare(include_slice, core.text.bytes("dl.c")) == 0 {
+        return "dl.c";
+    }
+    if core.bytes.compare(include_slice, core.text.bytes("exec.c")) == 0 {
+        return "exec.c";
+    }
+    if core.bytes.compare(include_slice, core.text.bytes("atomic.c")) == 0 {
+        return "atomic.c";
+    }
+    if core.bytes.compare(include_slice, core.text.bytes("atomic_single_threaded.c")) == 0 {
+        return "atomic_single_threaded.c";
+    }
+    if core.bytes.compare(include_slice, core.text.bytes("sync.c")) == 0 {
+        return "sync.c";
+    }
+    if core.bytes.compare(include_slice, core.text.bytes("net.c")) == 0 {
+        return "net.c";
+    }
+    return "";
+}
+
+fn standalone_inline_optional(heap: &HeapAllocator, root: Text, raw: Slice, target: &mut file.File) -> Result<void, NativeError> {
+    const directive = "#include \"";
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    var buffer = try native_buffer(heap);
+    defer core.mem.release(move buffer);
+    const size = core.mem.len(raw);
+    var start: usize = 0;
+    var copied: usize = 0;
+    while start < size {
+        var end = start;
+        while end < size && raw[end] != b'\n' { end += 1; }
+        if bytes.starts_with(core.mem.subslice(raw, start, end - start), core.text.bytes(directive)) {
+            const first = start + native_length(directive);
+            var last = first;
+            while last < end && raw[last] != b'"' { last += 1; }
+            if last < end {
+                const include_slice = core.mem.subslice(raw, first, last - first);
+                const matched = optional_runtime_name(include_slice);
+                if !equals(matched, "") {
+                    const part = try native_join::<comptime 3>(&mut scratch, [root, "/src/codegen/runtime/", matched]);
+                    try file.write_all(&mut *target, core.mem.subslice(raw, copied, start - copied)).map_err(native_file_error);
+                    var component = try file.open(part, file.Mode.Read).map_err(native_file_error);
+                    defer { _ = file.close(move component); }
+                    try native_copy(&mut component, &mut *target, &mut buffer);
+                    copied = end;
+                }
+            }
+        }
+        start = end + 1;
+    }
+    return file.write_all(&mut *target, core.mem.subslice(raw, copied, size - copied)).map_err(native_file_error);
 }

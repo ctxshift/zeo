@@ -148,9 +148,9 @@ fn fold_call(
     } else if same(op, "comptime.is_aarch64") {
         boolean_fold(arch == Architecture.Arm64)
     } else if same(op, "comptime.has_atomics") {
-        boolean_fold(arch == Architecture.X64 || arch == Architecture.Arm64)
+        boolean_fold((*state).target.atomic32)
     } else if same(op, "comptime.single_threaded") {
-        boolean_fold(platform == Platform.Freestanding)
+        boolean_fold((*state).target.single_threaded)
     } else {
         if mode == FoldMode.Scalar {
             if same(op, "comptime.eval") {

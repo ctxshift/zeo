@@ -416,7 +416,7 @@ fn raw_call(
                 Shape.Reference(actual, inner) if mutable == actual => inner,
                 _ => return Result.Err(at_node(s, tree, head, if mutable { ProblemKind.RawMutableRef } else { ProblemKind.RawSharedRef })),
             };
-            if requires_transfer(s, tree, &*state, pointee) || try derive_payload_owns(s, tree, tree.len() - 1, pointee, state) || try flow_property(s, tree, pointee, FlowProperty.Borrow, 0, state) || try flow_property(s, tree, pointee, FlowProperty.Pending, 0, state) {
+            if try flow_property(s, tree, pointee, FlowProperty.Transfer, 0, state) || try derive_payload_owns(s, tree, tree.len() - 1, pointee, state) || try flow_property(s, tree, pointee, FlowProperty.Borrow, 0, state) || try flow_property(s, tree, pointee, FlowProperty.Pending, 0, state) {
                 return Result.Err(at_node(s, tree, head, if mutable { ProblemKind.RawCopyPointee } else { ProblemKind.RawSharedCopy }));
             }
         }

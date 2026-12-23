@@ -67,6 +67,11 @@ fn c_type(
         Shape.AllocError => return w.put("zdev_error"),
         Shape.IoError => return w.put("zdev_error"),
         Shape.TextError => return w.put("zdev_error"),
+        Shape.Ordering => return w.put("zdev_error"),
+        Shape.Interior(kind) => return match kind {
+            InteriorKind.CellI32 => w.ids("zt@", ty, 0, 0, 0),
+            _ => w.put(kind.c_type()),
+        },
         Shape.MemoryOwner(kind) => return match kind {
             MemoryOwner.HeapAllocator => w.put("zeo_heap_allocator"),
             MemoryOwner.FixedAllocator => w.put("zeo_fixed_allocator"),
@@ -209,6 +214,10 @@ fn c_forward(
         },
         Shape.Array(inner, _) => try c_forward(w, input, tree, state, inner, &mut *emitted),
         Shape.Optional(inner) => try c_forward(w, input, tree, state, inner, &mut *emitted),
+        Shape.Interior(kind) => match kind {
+            InteriorKind.CellI32 => {},
+            _ => return Result.Ok(),
+        },
         Shape.Result(ok, err) => {
             try c_forward(w, input, tree, state, ok, &mut *emitted);
             try c_forward(w, input, tree, state, err, &mut *emitted);
@@ -306,6 +315,10 @@ fn c_define_type(
             return w.put("};\n");
         },
         Shape.Optional(inner) => return c_sum_layout(w, input, tree, state, ty, VOID, inner, emitted),
+        Shape.Interior(kind) => return match kind {
+            InteriorKind.CellI32 => w.ids("struct zt@ { int32_t value; };\n", ty, 0, 0, 0),
+            _ => Result.Ok(),
+        },
         Shape.RawPtr(inner) => {
             if c_transparent(input, tree, state, inner) {
                 try c_define_type(w, input, tree, state, inner, emitted);

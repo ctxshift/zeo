@@ -753,7 +753,7 @@ fn c_statics(
         if !definition {
             try w.put("extern ");
         }
-        if !item.mutable {
+        if !item.mutable && !static_is_interior_mutable(state, item.ty) {
             try w.put("const ");
         }
         try c_type(w, input, tree, state, item.ty);
@@ -812,6 +812,29 @@ fn c_initializer(
             }
             return w.put("}}");
         },
+        CheckedOperation.Intrinsic(op, args) => {
+            return if op == BootstrapIntrinsic.AtomicBool || op == BootstrapIntrinsic.AtomicI32
+                || op == BootstrapIntrinsic.AtomicU32 || op == BootstrapIntrinsic.AtomicUsize
+                || op == BootstrapIntrinsic.AtomicI64 || op == BootstrapIntrinsic.AtomicU64 {
+                try w.put("{");
+                try c_initializer(w, input, tree, state, c_optional(args.first));
+                w.put("}")
+            } else {
+                Result.Err(checked_invariant())
+            };
+        },
         _ => return Result.Err(checked_invariant()),
     }
+}
+
+fn static_is_interior_mutable(state: &State, ty: usize) -> bool {
+    return match (*state).shape(ty) {
+        Shape.Interior(_) => true,
+        Shape.Array(element, count) => count != 0 && static_is_interior_mutable(state, element),
+        Shape.Optional(inner) => static_is_interior_mutable(state, inner),
+        Shape.Result(ok, err) => static_is_interior_mutable(state, ok) || static_is_interior_mutable(state, err),
+        Shape.Pair(first, rest) => static_is_interior_mutable(state, first) || static_is_interior_mutable(state, rest),
+        Shape.Tuple(items) => static_is_interior_mutable(state, items),
+        _ => false,
+    };
 }

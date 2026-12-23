@@ -133,12 +133,12 @@ impl CrossTarget {
 
     fn checker_target(self: Self) -> checker.Target {
         return match self {
-            CrossTarget.LinuxX64 => checker.Target { platform: checker.Platform.Linux, architecture: checker.Architecture.X64, bits: 64 },
-            CrossTarget.LinuxArm64 => checker.Target { platform: checker.Platform.Linux, architecture: checker.Architecture.Arm64, bits: 64 },
-            CrossTarget.MacArm64 => checker.Target { platform: checker.Platform.Macos, architecture: checker.Architecture.Arm64, bits: 64 },
+            CrossTarget.LinuxX64 => checker.Target { platform: checker.Platform.Linux, architecture: checker.Architecture.X64, bits: 64, atomic32: true, single_threaded: false },
+            CrossTarget.LinuxArm64 => checker.Target { platform: checker.Platform.Linux, architecture: checker.Architecture.Arm64, bits: 64, atomic32: true, single_threaded: false },
+            CrossTarget.MacArm64 => checker.Target { platform: checker.Platform.Macos, architecture: checker.Architecture.Arm64, bits: 64, atomic32: true, single_threaded: false },
             CrossTarget.Host => checker.host_target(),
-            CrossTarget.WindowsX64 => checker.Target { platform: checker.Platform.Windows, architecture: checker.Architecture.X64, bits: 64 },
-            CrossTarget.WindowsArm64 => checker.Target { platform: checker.Platform.Windows, architecture: checker.Architecture.Arm64, bits: 64 },
+            CrossTarget.WindowsX64 => checker.Target { platform: checker.Platform.Windows, architecture: checker.Architecture.X64, bits: 64, atomic32: true, single_threaded: false },
+            CrossTarget.WindowsArm64 => checker.Target { platform: checker.Platform.Windows, architecture: checker.Architecture.Arm64, bits: 64, atomic32: true, single_threaded: false },
         };
     }
 

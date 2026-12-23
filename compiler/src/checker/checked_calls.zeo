@@ -416,6 +416,14 @@ fn lowered_variant(
             if state.shape(ty) == Shape.AllocError && same(node_text(s, tree, head), "AllocError.OutOfMemory") {
                 return Option.Some(0);
             }
+            if state.shape(ty) == Shape.Ordering {
+                const text = node_text(s, tree, head);
+                if same(text, "Ordering.Relaxed") { return Option.Some(0); }
+                if same(text, "Ordering.Acquire") { return Option.Some(1); }
+                if same(text, "Ordering.Release") { return Option.Some(2); }
+                if same(text, "Ordering.AcqRel") { return Option.Some(3); }
+                if same(text, "Ordering.SeqCst") { return Option.Some(4); }
+            }
         },
     }
     return Option.None();

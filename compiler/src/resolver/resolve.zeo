@@ -212,7 +212,7 @@ pub fn resolve_check_directory<'a>(path: Text, format: diagnostic.Format, heap: 
     const kind = try put(&mut pool, "executable");
     try append::<Target>(&mut selected, Target {
         owner: 0, name: empty, root: empty, physical: directory, kind, platform: empty, world: empty, bindings: empty,
-        integration: false, law: false,
+        integration: false, law: false, single_threaded: false,
     });
     const selection = Selection { mode: Mode.CheckProduction, target: "", units: false, inline_laws: false, check_tests: false };
     _ = try load_module(&graph, heap, selection, ModuleRequest {
@@ -449,6 +449,7 @@ impl Program {
             name: get(&(*self).pool, target.name),
             platform: get(&(*self).pool, target.platform),
             kind: get(&(*self).pool, target.kind),
+            single_threaded: target.single_threaded,
         });
     }
 
@@ -546,9 +547,15 @@ pub struct BuildOutput<'a> {
     pub name: Text<'a>,
     pub platform: Text<'a>,
     pub kind: Text<'a>,
+    pub single_threaded: bool,
 }
 
 impl Program {
+    pub fn selected_single_threaded(self: &Self) -> bool {
+        if self.target_count() != 1 { return false; }
+        const target = *vectors.get::<Target>(&(*self).selected, 0);
+        return target.single_threaded;
+    }
     pub fn selected_platform<'a>(self: &'a Self) -> Text<'a> {
         if self.target_count() != 1 { return ""; }
         const target = *vectors.get::<Target>(&(*self).selected, 0);

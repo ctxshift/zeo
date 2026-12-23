@@ -69,13 +69,58 @@ fn bootstrap_call(
     } else if same(module, "intrinsic.mem") {
         if !same(tail, "fixed") { return Result.Ok(END); }
         "mem.fixed"
+    } else if same(module, "intrinsic.cell") {
+        if same(tail, "i32") { "cell.i32" }
+        else if same(tail, "get") { "cell.get" }
+        else if same(tail, "set") { "cell.set" }
+        else { return Result.Ok(END); }
+    } else if same(module, "intrinsic.atomic") {
+        if same(tail, "bool") { "atomic.bool" }
+        else if same(tail, "i32") { "atomic.i32" }
+        else if same(tail, "u32") { "atomic.u32" }
+        else if same(tail, "usize") { "atomic.usize" }
+        else if same(tail, "i64") { "atomic.i64" }
+        else if same(tail, "u64") { "atomic.u64" }
+        else if same(tail, "load") { "atomic.load" }
+        else if same(tail, "store") { "atomic.store" }
+        else if same(tail, "wrapping_fetch_add") { "atomic.wrapping_fetch_add" }
+        else if same(tail, "compare_exchange") { "atomic.compare_exchange" }
+        else if same(tail, "compare_exchange_weak") { "atomic.compare_exchange_weak" }
+        else { return Result.Ok(END); }
     } else {
         tail
     };
-    const family: Text = if same(module, "intrinsic.mem") || same(module, "intrinsic.text") { "intrinsic" } else { module };
+    const family: Text = if same(module, "intrinsic.mem") || same(module, "intrinsic.text") || same(module, "intrinsic.cell") || same(module, "intrinsic.atomic") { "intrinsic" } else { module };
     const memory_or_text = tree.file_count() != 0 || same(family, "intrinsic");
     const op = if same(family, "intrinsic") && same(path, "test.expect") {
         BootstrapIntrinsic.TestExpect
+    } else if same(family, "intrinsic") && same(path, "cell.i32") {
+        BootstrapIntrinsic.CellI32
+    } else if same(family, "intrinsic") && same(path, "cell.get") {
+        BootstrapIntrinsic.CellGet
+    } else if same(family, "intrinsic") && same(path, "cell.set") {
+        BootstrapIntrinsic.CellSet
+    } else if same(family, "intrinsic") && (
+        same(path, "atomic.bool") || same(path, "atomic.i32") || same(path, "atomic.u32")
+        || same(path, "atomic.usize") || same(path, "atomic.i64") || same(path, "atomic.u64")
+        || same(path, "atomic.load") || same(path, "atomic.store")
+        || same(path, "atomic.wrapping_fetch_add")
+        || same(path, "atomic.compare_exchange") || same(path, "atomic.compare_exchange_weak")
+    ) {
+        if !(*state).target.atomic32 && !(*state).target.single_threaded {
+            return Result.Err(at_node(s, tree, head, ProblemKind.NoAtomics32));
+        }
+        if same(path, "atomic.bool") { BootstrapIntrinsic.AtomicBool }
+        else if same(path, "atomic.i32") { BootstrapIntrinsic.AtomicI32 }
+        else if same(path, "atomic.u32") { BootstrapIntrinsic.AtomicU32 }
+        else if same(path, "atomic.usize") { BootstrapIntrinsic.AtomicUsize }
+        else if same(path, "atomic.i64") { BootstrapIntrinsic.AtomicI64 }
+        else if same(path, "atomic.u64") { BootstrapIntrinsic.AtomicU64 }
+        else if same(path, "atomic.load") { BootstrapIntrinsic.AtomicLoad }
+        else if same(path, "atomic.store") { BootstrapIntrinsic.AtomicStore }
+        else if same(path, "atomic.wrapping_fetch_add") { BootstrapIntrinsic.AtomicWrappingFetchAdd }
+        else if same(path, "atomic.compare_exchange") { BootstrapIntrinsic.AtomicCompareExchange }
+        else { BootstrapIntrinsic.AtomicCompareExchangeWeak }
     } else if same(family, "intrinsic") && same(path, "thread.require_send") {
         BootstrapIntrinsic.RequireSend
     } else if same(family, "intrinsic") && same(path, "thread.require_sync") {
@@ -382,9 +427,32 @@ fn bootstrap_call(
         BootstrapIntrinsic.MutableArraySlice => 1,
         BootstrapIntrinsic.SharedSliceView => 1,
         BootstrapIntrinsic.MutableSliceView => 1,
+        BootstrapIntrinsic.CellI32 => 1,
+        BootstrapIntrinsic.CellGet => 1,
+        BootstrapIntrinsic.CellSet => 2,
+        BootstrapIntrinsic.AtomicBool => 1,
+        BootstrapIntrinsic.AtomicI32 => 1,
+        BootstrapIntrinsic.AtomicU32 => 1,
+        BootstrapIntrinsic.AtomicUsize => 1,
+        BootstrapIntrinsic.AtomicI64 => 1,
+        BootstrapIntrinsic.AtomicU64 => 1,
+        BootstrapIntrinsic.AtomicLoad => count,
+        BootstrapIntrinsic.AtomicStore => count,
+        BootstrapIntrinsic.AtomicWrappingFetchAdd => count,
+        BootstrapIntrinsic.AtomicCompareExchange => count,
+        BootstrapIntrinsic.AtomicCompareExchangeWeak => count,
         _ => 2,
     };
-    if count != arity {
+    const valid_interior_arity = if op == BootstrapIntrinsic.AtomicLoad {
+        count == 1 || count == 2
+    } else if op == BootstrapIntrinsic.AtomicStore || op == BootstrapIntrinsic.AtomicWrappingFetchAdd {
+        count == 2 || count == 3
+    } else if op == BootstrapIntrinsic.AtomicCompareExchange || op == BootstrapIntrinsic.AtomicCompareExchangeWeak {
+        count == 3 || count == 5
+    } else {
+        count == arity
+    };
+    if !valid_interior_arity {
         if op == BootstrapIntrinsic.Length {
             return Result.Err(memory_call_problem(s, tree, node, ProblemKind.MemoryArity));
         }
@@ -941,6 +1009,20 @@ fn bootstrap_call(
             try expression(s, tree, cx, second, bytes, state);
             VOID
         },
+        BootstrapIntrinsic.CellI32 => try check_interior_create(s, tree, cx, node, head, first, InteriorKind.CellI32, state),
+        BootstrapIntrinsic.AtomicBool => try check_interior_create(s, tree, cx, node, head, first, InteriorKind.AtomicBool, state),
+        BootstrapIntrinsic.AtomicI32 => try check_interior_create(s, tree, cx, node, head, first, InteriorKind.AtomicI32, state),
+        BootstrapIntrinsic.AtomicU32 => try check_interior_create(s, tree, cx, node, head, first, InteriorKind.AtomicU32, state),
+        BootstrapIntrinsic.AtomicUsize => try check_interior_create(s, tree, cx, node, head, first, InteriorKind.AtomicUsize, state),
+        BootstrapIntrinsic.AtomicI64 => try check_interior_create(s, tree, cx, node, head, first, InteriorKind.AtomicI64, state),
+        BootstrapIntrinsic.AtomicU64 => try check_interior_create(s, tree, cx, node, head, first, InteriorKind.AtomicU64, state),
+        BootstrapIntrinsic.CellGet => try check_interior_op(s, tree, cx, node, head, first, count, false, op, state),
+        BootstrapIntrinsic.CellSet => try check_interior_op(s, tree, cx, node, head, first, count, false, op, state),
+        BootstrapIntrinsic.AtomicLoad => try check_interior_op(s, tree, cx, node, head, first, count, true, op, state),
+        BootstrapIntrinsic.AtomicStore => try check_interior_op(s, tree, cx, node, head, first, count, true, op, state),
+        BootstrapIntrinsic.AtomicWrappingFetchAdd => try check_interior_op(s, tree, cx, node, head, first, count, true, op, state),
+        BootstrapIntrinsic.AtomicCompareExchange => try check_interior_op(s, tree, cx, node, head, first, count, true, op, state),
+        BootstrapIntrinsic.AtomicCompareExchangeWeak => try check_interior_op(s, tree, cx, node, head, first, count, true, op, state),
         _ => return Result.Err(checked_invariant()),
     };
     try push::<Row>(
@@ -1207,6 +1289,8 @@ fn type_permitted(
         Shape.IoError => Result.Ok(true),
         Shape.TextError => Result.Ok(true),
         Shape.AllocError => Result.Ok(true),
+        Shape.Ordering => Result.Ok(true),
+        Shape.Interior(kind) => Result.Ok(!shared || kind.is_atomic()),
         Shape.Function(_, _) => Result.Ok(true),
         Shape.RawPointer => Result.Ok(false),
         Shape.RawPtr(_) => Result.Ok(false),
@@ -1306,4 +1390,163 @@ fn check_permission_call(
     const sig = try state.intern(Shape.Function(params, VOID));
     try state.row(RowKind.Signature, node, head, sig);
     return Result.Ok(VOID);
+}
+
+fn interior_value_type(kind: InteriorKind, state: &mut State) -> Result<usize, Problem> {
+    return match kind {
+        InteriorKind.CellI32 => state.intern(Shape.Integer(true, 32)),
+        InteriorKind.AtomicBool => Result.Ok(BOOL),
+        InteriorKind.AtomicI32 => state.intern(Shape.Integer(true, 32)),
+        InteriorKind.AtomicU32 => state.intern(Shape.Integer(false, 32)),
+        InteriorKind.AtomicUsize => state.intern(Shape.Word(false)),
+        InteriorKind.AtomicI64 => state.intern(Shape.Integer(true, 64)),
+        InteriorKind.AtomicU64 => state.intern(Shape.Integer(false, 64)),
+    };
+}
+
+fn atomic_create_op(kind: InteriorKind) -> BootstrapIntrinsic {
+    return match kind {
+        InteriorKind.CellI32 => BootstrapIntrinsic.CellI32,
+        InteriorKind.AtomicBool => BootstrapIntrinsic.AtomicBool,
+        InteriorKind.AtomicI32 => BootstrapIntrinsic.AtomicI32,
+        InteriorKind.AtomicU32 => BootstrapIntrinsic.AtomicU32,
+        InteriorKind.AtomicUsize => BootstrapIntrinsic.AtomicUsize,
+        InteriorKind.AtomicI64 => BootstrapIntrinsic.AtomicI64,
+        InteriorKind.AtomicU64 => BootstrapIntrinsic.AtomicU64,
+    };
+}
+
+fn check_interior_create(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    kind: InteriorKind,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const val_ty = try interior_value_type(kind, state);
+    try expression(s, tree, cx, first, val_ty, state);
+    const out_ty = try state.intern(Shape.Interior(kind));
+    const params = try state.intern(Shape.Pair(val_ty, END));
+    const sig = try state.intern(Shape.Function(params, out_ty));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(out_ty);
+}
+
+fn ordering_is_forbidden_load(s: Text, tree: &parser.Tree, node: usize) -> bool {
+    const text = node_text(s, tree, ungroup(s, tree, node));
+    return same(text, "Ordering.Release") || same(text, "Ordering.AcqRel");
+}
+
+fn ordering_is_forbidden_store(s: Text, tree: &parser.Tree, node: usize) -> bool {
+    const text = node_text(s, tree, ungroup(s, tree, node));
+    return same(text, "Ordering.Acquire") || same(text, "Ordering.AcqRel");
+}
+
+fn check_interior_op(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    count: usize,
+    is_atomic: bool,
+    op: BootstrapIntrinsic,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const actual_ref = try expression(s, tree, cx, first, END, state);
+    const inner_ty = match state.shape(actual_ref) {
+        Shape.Reference(mutable, target) if !mutable => target,
+        _ => return Result.Err(at_node(s, tree, head, ProblemKind.InteriorRefRequired)),
+    };
+    const kind = match state.shape(inner_ty) {
+        Shape.Interior(value) if value.is_atomic() == is_atomic => value,
+        _ => return Result.Err(at_node(s, tree, head, ProblemKind.InteriorRefRequired)),
+    };
+    const val_ty = try interior_value_type(kind, state);
+    const ord_ty = try state.intern(Shape.Ordering);
+    const second = next_child(s, tree, node, first);
+    const third = next_child(s, tree, node, second);
+    const fourth = next_child(s, tree, node, third);
+    const fifth = next_child(s, tree, node, fourth);
+    if op == BootstrapIntrinsic.CellGet || op == BootstrapIntrinsic.AtomicLoad {
+        if count == 2 {
+            try expression(s, tree, cx, second, ord_ty, state);
+            if ordering_is_forbidden_load(s, tree, second) {
+                return Result.Err(at_node(s, tree, second, ProblemKind.AtomicLoadOrder));
+            }
+        }
+        const params = if count == 2 {
+            const tail = try state.intern(Shape.Pair(ord_ty, END));
+            try state.intern(Shape.Pair(actual_ref, tail))
+        } else {
+            try state.intern(Shape.Pair(actual_ref, END))
+        };
+        const sig = try state.intern(Shape.Function(params, val_ty));
+        try state.row(RowKind.Signature, node, head, sig);
+        return Result.Ok(val_ty);
+    }
+    if op == BootstrapIntrinsic.CellSet || op == BootstrapIntrinsic.AtomicStore {
+        try expression(s, tree, cx, second, val_ty, state);
+        if count == 3 {
+            try expression(s, tree, cx, third, ord_ty, state);
+            if ordering_is_forbidden_store(s, tree, third) {
+                return Result.Err(at_node(s, tree, third, ProblemKind.AtomicStoreOrder));
+            }
+        }
+        var params = if count == 3 {
+            try state.intern(Shape.Pair(ord_ty, END))
+        } else {
+            END
+        };
+        params = try state.intern(Shape.Pair(val_ty, params));
+        params = try state.intern(Shape.Pair(actual_ref, params));
+        const sig = try state.intern(Shape.Function(params, VOID));
+        try state.row(RowKind.Signature, node, head, sig);
+        return Result.Ok(VOID);
+    }
+    if op == BootstrapIntrinsic.AtomicWrappingFetchAdd {
+        if kind == InteriorKind.AtomicBool {
+            return Result.Err(at_node(s, tree, head, ProblemKind.Unsupported));
+        }
+        try expression(s, tree, cx, second, val_ty, state);
+        if count == 3 {
+            try expression(s, tree, cx, third, ord_ty, state);
+        }
+        var params = if count == 3 {
+            try state.intern(Shape.Pair(ord_ty, END))
+        } else {
+            END
+        };
+        params = try state.intern(Shape.Pair(val_ty, params));
+        params = try state.intern(Shape.Pair(actual_ref, params));
+        const sig = try state.intern(Shape.Function(params, val_ty));
+        try state.row(RowKind.Signature, node, head, sig);
+        return Result.Ok(val_ty);
+    }
+    try expression(s, tree, cx, second, val_ty, state);
+    try expression(s, tree, cx, third, val_ty, state);
+    if count == 5 {
+        try expression(s, tree, cx, fourth, ord_ty, state);
+        try expression(s, tree, cx, fifth, ord_ty, state);
+        if ordering_is_forbidden_load(s, tree, fifth) {
+            return Result.Err(at_node(s, tree, fifth, ProblemKind.AtomicCasFailOrder));
+        }
+    }
+    const result_ty = try state.intern(Shape.Result(val_ty, val_ty));
+    var params = if count == 5 {
+        const last = try state.intern(Shape.Pair(ord_ty, END));
+        try state.intern(Shape.Pair(ord_ty, last))
+    } else {
+        END
+    };
+    params = try state.intern(Shape.Pair(val_ty, params));
+    params = try state.intern(Shape.Pair(val_ty, params));
+    params = try state.intern(Shape.Pair(actual_ref, params));
+    const sig = try state.intern(Shape.Function(params, result_ty));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(result_ty);
 }

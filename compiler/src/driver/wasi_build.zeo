@@ -9,7 +9,7 @@ use std.file;
 use std.process;
 
 fn wasi_compilation_target() -> checker.Target {
-    return checker.Target { platform: checker.Platform.Wasi, architecture: checker.Architecture.Wasm, bits: 32 };
+    return checker.Target { platform: checker.Platform.Wasi, architecture: checker.Architecture.Wasm, bits: 32, atomic32: false, single_threaded: false };
 }
 
 fn wasi_command_world(world: Text) -> bool {

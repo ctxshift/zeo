@@ -48,6 +48,8 @@ pub struct Target {
     pub platform: Platform,
     pub architecture: Architecture,
     pub bits: u32,
+    pub atomic32: bool,
+    pub single_threaded: bool,
 }
 
 pub fn host_target() -> Target {
@@ -63,7 +65,7 @@ pub fn host_target() -> Target {
     } else {
         Architecture.X64
     };
-    return Target { platform, architecture, bits: core.comptime.pointer_bits() };
+    return Target { platform, architecture, bits: core.comptime.pointer_bits(), atomic32: true, single_threaded: false };
 }
 
 pub struct Limits {

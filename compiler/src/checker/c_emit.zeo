@@ -268,12 +268,26 @@ fn emit_checked_c(
         try w.put("#define ZEO_REPORT_PANIC_LOCATION 1\n");
     }
     var heap_text = false;
+    var uses_atomic = false;
+    for index in 0..vectors.len::<Shape>(&(*state).shapes) {
+        match state.shape(index) {
+            Shape.Interior(kind) if kind.is_atomic() => { uses_atomic = true; },
+            _ => {},
+        }
+    }
     for index in 0..(*state).checked.node_count() {
         const item = try c_node(input, tree, state, index);
         match item.operation {
             CheckedOperation.Intrinsic(op, _) => {
                 if op == BootstrapIntrinsic.TextCopyHeap || op == BootstrapIntrinsic.TextCStringHeap {
                     heap_text = true;
+                } else if op == BootstrapIntrinsic.AtomicBool || op == BootstrapIntrinsic.AtomicI32
+                    || op == BootstrapIntrinsic.AtomicU32 || op == BootstrapIntrinsic.AtomicUsize
+                    || op == BootstrapIntrinsic.AtomicI64 || op == BootstrapIntrinsic.AtomicU64
+                    || op == BootstrapIntrinsic.AtomicLoad || op == BootstrapIntrinsic.AtomicStore
+                    || op == BootstrapIntrinsic.AtomicWrappingFetchAdd || op == BootstrapIntrinsic.AtomicCompareExchange
+                    || op == BootstrapIntrinsic.AtomicCompareExchangeWeak {
+                    uses_atomic = true;
                 } else {
                 }
             },
@@ -281,10 +295,10 @@ fn emit_checked_c(
         }
     }
     w.uses_heap_text = heap_text;
+    var host_fs = false;
+    var host_dl = false;
+    var host_exec = false;
     if !wasm {
-        var host_fs = false;
-        var host_dl = false;
-        var host_exec = false;
         for index in 0..vectors.len::<Shape>(&(*state).shapes) {
             match state.shape(index) {
                 Shape.IoError => { host_fs = true; },
@@ -356,6 +370,23 @@ fn emit_checked_c(
         0,
         0,
     );
+    if host_fs {
+        try w.put("#include \"host_os.c\"\n");
+    }
+    if host_dl {
+        try w.put("#include \"dl.c\"\n");
+    }
+    if host_exec {
+        try w.put("#include \"exec.c\"\n");
+    }
+    const single_threaded = (*state).target.single_threaded || !(*state).target.atomic32;
+    if uses_atomic {
+        if single_threaded {
+            try w.put("#define ZEO_SINGLE_THREADED 1\n#include \"atomic_single_threaded.c\"\n");
+        } else {
+            try w.put("#include \"atomic.c\"\n");
+        }
+    }
     if wasm || output.native_target || (*state).target.bits == host_target().bits || c_needs_pointer_width(state) {
         try w.ids(
             "_Static_assert(sizeof(uintptr_t) * CHAR_BIT == @, \"unsupported C target index width: selected Zeo and C target must agree\");\n",

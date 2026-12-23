@@ -171,6 +171,11 @@ pub derive(Eq) enum ProblemKind {
     RawToCallbackUnsafe,
     NotSend,
     NotSync,
+    NoAtomics32,
+    AtomicLoadOrder,
+    AtomicStoreOrder,
+    AtomicCasFailOrder,
+    InteriorRefRequired,
     AggregateStorage,
     UnknownSpecializationType,
     GenericLocalShadow,
@@ -469,6 +474,11 @@ impl ProblemKind {
             ProblemKind.RawToCallbackUnsafe => "E0302",
             ProblemKind.NotSend => "E0302",
             ProblemKind.NotSync => "E0302",
+            ProblemKind.NoAtomics32 => "E0302",
+            ProblemKind.AtomicLoadOrder => "E0302",
+            ProblemKind.AtomicStoreOrder => "E0302",
+            ProblemKind.AtomicCasFailOrder => "E0302",
+            ProblemKind.InteriorRefRequired => "E0302",
             ProblemKind.AmbiguousReceiver => "E0302",
 
             ProblemKind.UnknownType => "E0302",
@@ -750,6 +760,11 @@ impl ProblemKind {
             ProblemKind.RawToCallbackUnsafe => "raw_to_callback requires an unsafe block",
             ProblemKind.NotSend => "value is thread-affine and cannot transfer between threads",
             ProblemKind.NotSync => "value does not permit concurrent shared access",
+            ProblemKind.NoAtomics32 => "target does not provide declared lock-free 32-bit atomics",
+            ProblemKind.AtomicLoadOrder => "atomic load ordering cannot be Release or AcqRel",
+            ProblemKind.AtomicStoreOrder => "atomic store ordering cannot be Acquire or AcqRel",
+            ProblemKind.AtomicCasFailOrder => "compare_exchange failure ordering cannot be Release or AcqRel",
+            ProblemKind.InteriorRefRequired => "operation requires a shared reference to the matching cell",
             ProblemKind.AggregateStorage => "aggregate elements require sized values; storing references is not supported yet",
             ProblemKind.UnknownSpecializationType => "unknown type",
             ProblemKind.GenericLocalShadow => "local binding cannot shadow a generic parameter",
@@ -962,6 +977,46 @@ impl MemoryOwner {
     }
 }
 
+derive(Eq) enum InteriorKind {
+    CellI32,
+    AtomicBool,
+    AtomicI32,
+    AtomicU32,
+    AtomicUsize,
+    AtomicI64,
+    AtomicU64,
+}
+
+impl InteriorKind {
+    fn name(self: Self) -> Text<'static> {
+        return match self {
+            InteriorKind.CellI32 => "CellI32",
+            InteriorKind.AtomicBool => "AtomicBool",
+            InteriorKind.AtomicI32 => "AtomicI32",
+            InteriorKind.AtomicU32 => "AtomicU32",
+            InteriorKind.AtomicUsize => "AtomicUsize",
+            InteriorKind.AtomicI64 => "AtomicI64",
+            InteriorKind.AtomicU64 => "AtomicU64",
+        };
+    }
+
+    fn is_atomic(self: Self) -> bool {
+        return self != InteriorKind.CellI32;
+    }
+
+    fn c_type(self: Self) -> Text<'static> {
+        return match self {
+            InteriorKind.CellI32 => "zeo_cell_i32",
+            InteriorKind.AtomicBool => "zeo_atomic_bool",
+            InteriorKind.AtomicI32 => "zeo_atomic_i32",
+            InteriorKind.AtomicU32 => "zeo_atomic_u32",
+            InteriorKind.AtomicUsize => "zeo_atomic_usize",
+            InteriorKind.AtomicI64 => "zeo_atomic_i64",
+            InteriorKind.AtomicU64 => "zeo_atomic_u64",
+        };
+    }
+}
+
 derive(Eq) enum Shape {
     End,
     Void,
@@ -974,6 +1029,8 @@ derive(Eq) enum Shape {
     TextError,
     IoError,
     AllocError,
+    Ordering,
+    Interior(InteriorKind),
     RawPointer,
     RawPtr(usize),
     Slice,
@@ -1246,6 +1303,20 @@ derive(Eq) enum BootstrapIntrinsic {
     RawToCallback,
     RequireSend,
     RequireSync,
+    CellI32,
+    CellGet,
+    CellSet,
+    AtomicBool,
+    AtomicI32,
+    AtomicU32,
+    AtomicUsize,
+    AtomicI64,
+    AtomicU64,
+    AtomicLoad,
+    AtomicStore,
+    AtomicWrappingFetchAdd,
+    AtomicCompareExchange,
+    AtomicCompareExchangeWeak,
 }
 
 derive(Eq) enum FlowOutcome {

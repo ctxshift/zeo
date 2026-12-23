@@ -8,6 +8,7 @@ enum ResolveOption {
     Target,
     Cache,
     Mode,
+    Atomics,
 }
 
 derive(Eq) enum PackageCommand {
@@ -76,6 +77,8 @@ fn package_command_at(
     var lock = resolver.LockPolicy.IfPresent;
     var mode_seen = false;
     var partial = false;
+    var single_threaded = false;
+    var atomics: Option<bool> = Option.None();
     var index = first_option;
     while index < arguments.count {
         if is_argument_at(path_index, index) {
@@ -86,6 +89,11 @@ fn package_command_at(
             Result.Ok(value) => value,
             Result.Err(problem) => return error(heap, argument_message(problem), format),
         };
+        if equals(flag, "--single-threaded") {
+            single_threaded = true;
+            index += 1;
+            continue;
+        }
         if command == PackageCommand.Lint && equals(flag, "--deny-warnings") {
             deny = WarningPolicy.Deny;
             index += 1;
@@ -113,6 +121,8 @@ fn package_command_at(
             ResolveOption.Cache
         } else if equals(flag, "--mode") {
             ResolveOption.Mode
+        } else if equals(flag, "--target-atomics") {
+            ResolveOption.Atomics
         } else {
             return error(heap, "unknown or incomplete option", format);
         };
@@ -132,6 +142,19 @@ fn package_command_at(
                     },
                 }
                 cache_index = Option.Some(index + 1);
+            },
+            ResolveOption.Atomics => {
+                const value = match arguments.read(index + 1, &mut scratch) {
+                    Result.Ok(text) => text,
+                    Result.Err(problem) => return error(heap, argument_message(problem), format),
+                };
+                atomics = if equals(value, "none") {
+                    Option.Some(false)
+                } else if equals(value, "32") {
+                    Option.Some(true)
+                } else {
+                    return error(heap, "target atomics must be none or 32", format);
+                };
             },
             ResolveOption.Mode => {
                 if mode_seen {
@@ -163,11 +186,17 @@ fn package_command_at(
         Result.Ok(value) => value,
         Result.Err(problem) => return error(heap, argument_message(problem), format),
     };
+    if single_threaded {
+        match atomics {
+            Option.Some(enabled) if enabled => return error(heap, "--single-threaded cannot be combined with --target-atomics 32", format),
+            _ => {},
+        }
+    }
     if command == PackageCommand.Lint && mode == resolver.Mode.Build {
         return lint_build_targets(heap, format, resolver.Request { manifest, target, cache, mode, lock }, deny);
     }
     if command == PackageCommand.Check && mode == resolver.Mode.Build {
-        return check_selected_targets(heap, format, resolver.Request { manifest, target, cache, mode: resolver.Mode.CheckProduction, lock }, arguments.graph_index);
+        return check_selected_targets_with(heap, format, resolver.Request { manifest, target, cache, mode: resolver.Mode.CheckProduction, lock }, arguments.graph_index, single_threaded, atomics);
     }
     const request = resolver.Request { manifest, target, cache, mode, lock };
     if command == PackageCommand.Index {
@@ -223,12 +252,22 @@ fn check_package_targets(
     inspection: checker.Inspection,
     graph: &mut strings.StringBuilder,
 ) -> Exit {
+    return check_package_targets_with(heap, format, request, inspection, graph, false, Option.None());
+}
+
+fn check_package_targets_with(
+    heap: &HeapAllocator, format: diagnostic.Format, request: resolver.Request,
+    inspection: checker.Inspection,
+    graph: &mut strings.StringBuilder,
+    single_threaded: bool,
+    atomics: Option<bool>,
+) -> Exit {
     const production = match resolver.analyze_program(request, format, heap) {
         Result.Ok(value) => move value,
         Result.Err(problem) => return resolution_error(heap, problem, format),
     };
     defer resolver.release_program(move production);
-    const validated = check_selected_program(&production, heap, format, inspection, graph);
+    const validated = check_selected_program_with(&production, heap, format, inspection, graph, single_threaded, atomics);
     if validated.status() != 0 {
         return validated;
     }
@@ -250,7 +289,7 @@ fn check_package_targets(
         } else {
             checker.Inspection.Disabled
         };
-        const checked = check_selected_program(&tests, heap, format, selected, graph);
+        const checked = check_selected_program_with(&tests, heap, format, selected, graph, single_threaded, atomics);
         if checked.status() != 0 {
             return checked;
         }
@@ -262,8 +301,16 @@ fn check_selected_program(
     program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format,
     inspection: checker.Inspection, graph: &mut strings.StringBuilder,
 ) -> Exit {
+    return check_selected_program_with(program, heap, format, inspection, graph, false, Option.None());
+}
+
+fn check_selected_program_with(
+    program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format,
+    inspection: checker.Inspection, graph: &mut strings.StringBuilder,
+    single_threaded: bool, atomics: Option<bool>,
+) -> Exit {
     if inspection == checker.Inspection.Disabled {
-        return check_package_graph(program, heap, format);
+        return check_package_graph_with(program, heap, format, single_threaded, atomics);
     }
     return match checker.inspect_program(program, heap, format, graph) {
         Result.Ok(accepted) => if accepted { Exit.Success } else { Exit.Failure },
@@ -272,16 +319,48 @@ fn check_selected_program(
 }
 
 fn check_package_graph(program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format) -> Exit {
+    return check_package_graph_with(program, heap, format, false, Option.None());
+}
+
+fn check_package_graph_with(
+    program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format,
+    single_threaded: bool, atomics: Option<bool>,
+) -> Exit {
     const platform = program.selected_platform();
-    const target = if equals(platform, "wasm32-wasip3") {
+    var target = if equals(platform, "wasm32-wasip3") {
         wasi_compilation_target()
     } else if equals(platform, "wasm32-freestanding") {
-        checker.Target { platform: checker.Platform.Freestanding, architecture: checker.Architecture.Wasm, bits: 32 }
+        checker.Target { platform: checker.Platform.Freestanding, architecture: checker.Architecture.Wasm, bits: 32, atomic32: false, single_threaded: true }
     } else if equals(platform, "wasm64-freestanding") {
-        checker.Target { platform: checker.Platform.Freestanding, architecture: checker.Architecture.Wasm, bits: 64 }
+        checker.Target { platform: checker.Platform.Freestanding, architecture: checker.Architecture.Wasm, bits: 64, atomic32: false, single_threaded: true }
     } else {
         checker.host_target()
     };
+    if program.selected_single_threaded() {
+        match atomics {
+            Option.Some(enabled) if enabled => return error(heap, "single-threaded target cannot be combined with --target-atomics 32", format),
+            _ => {},
+        }
+        target.single_threaded = true;
+        target.atomic32 = false;
+    } else if single_threaded {
+        match atomics {
+            Option.Some(enabled) if enabled => return error(heap, "--single-threaded cannot be combined with --target-atomics 32", format),
+            _ => {},
+        }
+        target.single_threaded = true;
+        target.atomic32 = false;
+    } else {
+        match atomics {
+            Option.Some(enabled) => {
+                if enabled && target.architecture == checker.Architecture.Wasm {
+                    return error(heap, "WASM target does not offer shared 32-bit atomics", format);
+                }
+                target.atomic32 = enabled;
+            },
+            Option.None => {},
+        }
+    }
     match program.wasi_target() {
         Option.Some(_) => {
             const assets = match program.native_inputs_for_wasm(heap) {

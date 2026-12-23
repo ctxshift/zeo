@@ -248,6 +248,64 @@ fn c_intrinsic(
         },
         BootstrapIntrinsic.MapHeap => return c_hash_map(w, input, tree, state, node, op, args, a),
         BootstrapIntrinsic.MapInsert => return c_hash_map(w, input, tree, state, node, op, args, a),
+        BootstrapIntrinsic.CellI32 => return c_interior_create(w, input, tree, state, node, a),
+        BootstrapIntrinsic.AtomicBool => return c_interior_create(w, input, tree, state, node, a),
+        BootstrapIntrinsic.AtomicI32 => return c_interior_create(w, input, tree, state, node, a),
+        BootstrapIntrinsic.AtomicU32 => return c_interior_create(w, input, tree, state, node, a),
+        BootstrapIntrinsic.AtomicUsize => return c_interior_create(w, input, tree, state, node, a),
+        BootstrapIntrinsic.AtomicI64 => return c_interior_create(w, input, tree, state, node, a),
+        BootstrapIntrinsic.AtomicU64 => return c_interior_create(w, input, tree, state, node, a),
+        BootstrapIntrinsic.CellGet => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zv@->value;\n", a, 0, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.CellSet => {
+            try w.ids("*((int32_t *)&zv@->value) = zv@;\n", a, b, 0, 0);
+            return Result.Ok(CExpression.Void);
+        },
+        BootstrapIntrinsic.AtomicLoad => {
+            const kind = try c_interior_ref_kind(input, tree, state, args);
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.put(" = ");
+            try w.put(kind.c_type());
+            try w.ids("_load(zv@, ", a, 0, 0, 0);
+            if operands.0 == 2 {
+                try w.ids("(int)(zv@).tag", b, 0, 0, 0);
+            } else {
+                try w.put("4");
+            }
+            try w.put(");\n");
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.AtomicStore => {
+            const kind = try c_interior_ref_kind(input, tree, state, args);
+            try w.put(kind.c_type());
+            try w.ids("_store(zv@, zv@, ", a, b, 0, 0);
+            if operands.0 == 3 {
+                try w.ids("(int)(zv@).tag", c, 0, 0, 0);
+            } else {
+                try w.put("4");
+            }
+            try w.put(");\n");
+            return Result.Ok(CExpression.Void);
+        },
+        BootstrapIntrinsic.AtomicWrappingFetchAdd => {
+            const kind = try c_interior_ref_kind(input, tree, state, args);
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.put(" = ");
+            try w.put(kind.c_type());
+            try w.ids("_wrapping_fetch_add(zv@, zv@, ", a, b, 0, 0);
+            if operands.0 == 3 {
+                try w.ids("(int)(zv@).tag", c, 0, 0, 0);
+            } else {
+                try w.put("4");
+            }
+            try w.put(");\n");
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.AtomicCompareExchange => return c_atomic_cas(w, input, tree, state, node, args, operands, false),
+        BootstrapIntrinsic.AtomicCompareExchangeWeak => return c_atomic_cas(w, input, tree, state, node, args, operands, true),
         BootstrapIntrinsic.MapGet => return c_hash_map(w, input, tree, state, node, op, args, a),
         BootstrapIntrinsic.MapGetMut => return c_hash_map(w, input, tree, state, node, op, args, a),
         BootstrapIntrinsic.MapContains => return c_hash_map(w, input, tree, state, node, op, args, a),
@@ -538,6 +596,64 @@ fn c_allocate(
     }
     try w.put(");\n");
     return Result.Ok(result);
+}
+
+fn c_interior_create(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    node: CheckedNode,
+    arg: usize,
+) -> Result<CExpression, Problem> {
+    const result = try c_temp(w, input, tree, state, node.ty);
+    try w.ids(" = { zv@ };\n", arg, 0, 0, 0);
+    return Result.Ok(CExpression.Value(result));
+}
+
+fn c_interior_ref_kind(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    args: CheckedSequence,
+) -> Result<InteriorKind, Problem> {
+    const first_node = try c_node(input, tree, state, c_optional(args.first));
+    return match (*state).shape(first_node.ty) {
+        Shape.Reference(_, inner) => match (*state).shape(inner) {
+            Shape.Interior(kind) => Result.Ok(kind),
+            _ => Result.Err(checked_invariant()),
+        },
+        _ => Result.Err(checked_invariant()),
+    };
+}
+
+fn c_atomic_cas(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    node: CheckedNode,
+    args: CheckedSequence,
+    operands: (usize, usize),
+    weak: bool,
+) -> Result<CExpression, Problem> {
+    const kind = try c_interior_ref_kind(input, tree, state, args);
+    const val_ty = (try c_node(input, tree, state, c_next(input, tree, state, c_optional(args.first)))).ty;
+    const result = try c_zero(w, input, tree, state, node.ty);
+    const prev = try c_zero(w, input, tree, state, val_ty);
+    const a = operands.1;
+    try w.put("if (");
+    try w.put(kind.c_type());
+    try w.ids("_compare_exchange(zv@, zv@, zv@, &zv@, ", a, a + 1, a + 2, prev);
+    try w.put(if weak { "true, " } else { "false, " });
+    if operands.0 == 5 {
+        try w.ids("(int)(zv@).tag, (int)(zv@).tag", a + 3, a + 4, 0, 0);
+    } else {
+        try w.put("4, 4");
+    }
+    try w.ids(")) { zv@.tag = 0; zv@.payload.v0.f0 = zv@; } else { ", result, result, prev, 0);
+    try w.ids("zv@.tag = 1; zv@.payload.v1.f0 = zv@; }\n", result, result, prev, 0);
+    return Result.Ok(CExpression.Value(result));
 }
 
 fn c_raw(

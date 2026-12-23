@@ -1167,6 +1167,10 @@ fn signature_type_key(ty: usize, state: &mut State) -> Result<usize, Problem> {
         },
         Shape.AllocError => {
         },
+        Shape.Ordering => {
+        },
+        Shape.Interior(_) => {
+        },
         Shape.RawPointer => {
         },
         Shape.RawPtr(_) => {

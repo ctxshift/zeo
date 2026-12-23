@@ -29,6 +29,8 @@ fn check_options(
     var platform = checker.host_target();
     var selected_native = false;
     var pointer_bits: Option<u32> = Option.None();
+    var atomics: Option<bool> = Option.None();
+    var single_threaded = false;
     while index < arguments.count {
         if is_argument_at(path_index, index) {
             index += 1;
@@ -36,6 +38,10 @@ fn check_options(
         }
         const flag = try arguments.read(index, args).map_err(argument_message);
         index = index + 1;
+        if equals(flag, "--single-threaded") {
+            single_threaded = true;
+            continue;
+        }
         if equals(flag, "--without-laws") && options.mode == checker.Mode.Proof {
             options.mode = checker.Mode.ProofFunctions;
             continue;
@@ -66,6 +72,8 @@ fn check_options(
             try read_comptime_input(heap, value, inputs, &mut *details);
         } else if equals(flag, "--target-pointer-bits") {
             pointer_bits = Option.Some(try parse_pointer_width(value));
+        } else if equals(flag, "--target-atomics") {
+            atomics = Option.Some(try parse_target_atomics(value));
         } else if equals(flag, "--runtime-checks") {
             if !equals(value, "on") && !equals(value, "off") {
                 return Result.Err("--runtime-checks expects on or off");
@@ -101,7 +109,41 @@ fn check_options(
         },
         Option.None => {},
     }
+    if single_threaded {
+        match atomics {
+            Option.Some(enabled) if enabled => return Result.Err("--single-threaded cannot be combined with --target-atomics 32"),
+            _ => {},
+        }
+        options.target.single_threaded = true;
+        options.target.atomic32 = false;
+    } else {
+        match atomics {
+            Option.Some(enabled) => {
+                if enabled && wasm {
+                    return Result.Err(if options.target.platform == checker.Platform.Wasi {
+                        "wasm32-wasip3 does not offer shared 32-bit atomics"
+                    } else if options.target.bits == 32 {
+                        "wasm32-freestanding does not offer shared 32-bit atomics"
+                    } else {
+                        "wasm64-freestanding does not offer shared 32-bit atomics"
+                    });
+                }
+                options.target.atomic32 = enabled;
+            },
+            Option.None => {},
+        }
+    }
     return Result.Ok(options);
+}
+
+fn parse_target_atomics(value: Text) -> Result<bool, Text<'static>> {
+    if equals(value, "none") {
+        return Result.Ok(false);
+    }
+    if equals(value, "32") {
+        return Result.Ok(true);
+    }
+    return Result.Err("target atomics must be none or 32");
 }
 
 fn pointer_width_requirement(target: checker.Target) -> Text<'static> {
@@ -146,6 +188,8 @@ fn parse_check_target(flag: Text, value: Text, details: &mut builder.StringBuild
                 platform: checker.Platform.Wasi,
                 architecture: checker.Architecture.Wasm,
                 bits: 32,
+                atomic32: false,
+                single_threaded: false,
             });
         }
         const bits: u32 = if equals(value, "wasm32-freestanding") {
@@ -160,6 +204,8 @@ fn parse_check_target(flag: Text, value: Text, details: &mut builder.StringBuild
             platform: checker.Platform.Freestanding,
             architecture: checker.Architecture.Wasm,
             bits,
+            atomic32: false,
+            single_threaded: true,
         });
     }
     const split = argument_separator(value, b'-');
@@ -188,7 +234,8 @@ fn parse_check_target(flag: Text, value: Text, details: &mut builder.StringBuild
         return Result.Err("--native-target expects ARCH-OS (linux, windows, or macos)");
     };
     const bits: u32 = if architecture == checker.Architecture.OtherNative { checker.host_target().bits } else { 64 };
-    return Result.Ok(checker.Target { platform, architecture, bits });
+    const atomic32 = architecture == checker.Architecture.X64 || architecture == checker.Architecture.Arm64;
+    return Result.Ok(checker.Target { platform, architecture, bits, atomic32, single_threaded: false });
 }
 
 fn valid_native_architecture(arch: Text) -> bool {

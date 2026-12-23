@@ -108,6 +108,12 @@ fn member(
         if same(name, "OutOfMemory") && same(node_text(s, tree, receiver), "AllocError") && find_aggregate(s, tree, receiver, "AllocError") == root {
             return state.intern(Shape.AllocError);
         }
+        if same(node_text(s, tree, receiver), "Ordering") && find_aggregate(s, tree, receiver, "Ordering") == root {
+            if same(name, "Relaxed") || same(name, "Acquire") || same(name, "Release") || same(name, "AcqRel") || same(name, "SeqCst") {
+                return state.intern(Shape.Ordering);
+            }
+            return Result.Err(at_node(s, tree, node, ProblemKind.UnknownVariant));
+        }
         const builtin = builtin_constructor(s, tree, receiver, node - 1);
         if builtin != BuiltinVariant.Other {
             return construct_builtin(s, tree, cx, node, node, builtin, expected, state);

@@ -94,6 +94,8 @@ fn checked_supported_type(state: &State, ty: usize) -> bool {
         Shape.AllocError => true,
         Shape.IoError => true,
         Shape.TextError => true,
+        Shape.Ordering => true,
+        Shape.Interior(_) => true,
         Shape.Text => true,
         Shape.Slice => true,
         Shape.SliceMut => true,

@@ -13,6 +13,10 @@ enum OutputTargetError {
     Wasm32Bits,
     Wasm64Bits,
     WasiBits,
+    Atomics,
+    SingleThreadedAtomics,
+    ManifestSingleThreadedAtomics,
+    WasmAtomics,
     NativeBits,
     NativeConflict,
     FreestandingKind,
@@ -36,6 +40,10 @@ impl OutputTargetError {
             OutputTargetError.Backend => "--backend expects c or direct-wasm",
             OutputTargetError.BackendBuildOnly => "--backend is only supported by build",
             OutputTargetError.Bits => "target pointer bits must be 16, 32 or 64",
+            OutputTargetError.Atomics => "target atomics must be none or 32",
+            OutputTargetError.SingleThreadedAtomics => "--single-threaded cannot be combined with --target-atomics 32",
+            OutputTargetError.ManifestSingleThreadedAtomics => "single-threaded target cannot be combined with --target-atomics 32",
+            OutputTargetError.WasmAtomics => "WASM target does not offer shared 32-bit atomics",
             OutputTargetError.Wasm32Bits => "wasm32-freestanding requires 32-bit pointers",
             OutputTargetError.Wasm64Bits => "wasm64-freestanding requires 64-bit pointers",
             OutputTargetError.WasiBits => "wasm32-wasip3 requires 32-bit pointers",
@@ -60,6 +68,8 @@ impl OutputTargetError {
 struct OutputSelection {
     platform: Option<checker.Target>,
     bits: Option<u32>,
+    atomic32: Option<bool>,
+    single_threaded: bool,
     backend: OutputBackend,
     object: bool,
 }
@@ -77,6 +87,8 @@ fn default_output_selection() -> OutputSelection {
     return OutputSelection {
         platform: Option.None(),
         bits: Option.None(),
+        atomic32: Option.None(),
+        single_threaded: false,
         backend: OutputBackend.C,
         object: false,
     };
@@ -97,11 +109,20 @@ fn output_checker_target(request: BuildRequest) -> checker.Target {
             Option.None => {},
         }
     }
+    if request.selection.single_threaded {
+        target.single_threaded = true;
+        target.atomic32 = false;
+    } else {
+        match request.selection.atomic32 {
+            Option.Some(enabled) => { target.atomic32 = enabled; },
+            Option.None => {},
+        }
+    }
     return target;
 }
 
 fn output_value_option(flag: Text) -> bool {
-    return equals(flag, "--platform") || equals(flag, "--target-pointer-bits") || equals(flag, "--backend");
+    return equals(flag, "--platform") || equals(flag, "--target-pointer-bits") || equals(flag, "--target-atomics") || equals(flag, "--backend");
 }
 
 fn select_output_value(
@@ -111,6 +132,8 @@ fn select_output_value(
 ) -> Result<void, OutputTargetError> {
     if equals(flag, "--platform") {
         (*selection).platform = Option.Some(try parse_build_platform(value));
+    } else if equals(flag, "--target-atomics") {
+        (*selection).atomic32 = Option.Some(try parse_target_atomics(value).map_err(invalid_output_atomics));
     } else if equals(flag, "--backend") {
         (*selection).backend = if equals(value, "direct-wasm") {
             OutputBackend.DirectWasm
@@ -136,6 +159,13 @@ fn apply_manifest_output(
         },
     }
     (*request).selection.platform = Option.Some(platform);
+    if target.single_threaded {
+        match (*request).selection.atomic32 {
+            Option.Some(enabled) if enabled => return Result.Err(NativeError.OutputTarget(OutputTargetError.ManifestSingleThreadedAtomics)),
+            _ => {},
+        }
+        (*request).selection.single_threaded = true;
+    }
     if platform.platform != checker.Platform.Wasi {
         const kind = try cross_kind(target.kind);
         if (*request).kind != NativeKind.Default && (*request).kind != kind {
@@ -157,6 +187,8 @@ fn parse_build_platform(value: Text) -> Result<checker.Target, OutputTargetError
             platform: checker.Platform.Wasi,
             architecture: checker.Architecture.Wasm,
             bits: 32,
+            atomic32: false,
+            single_threaded: false,
         });
     }
     if equals(value, "wasm32-freestanding") || equals(value, "wasm64-freestanding") {
@@ -168,6 +200,8 @@ fn parse_build_platform(value: Text) -> Result<checker.Target, OutputTargetError
             } else {
                 64
             },
+            atomic32: false,
+            single_threaded: true,
         });
     }
     return Result.Err(OutputTargetError.Platform);
@@ -179,7 +213,19 @@ fn validate_output(request: BuildRequest, input: ManifestInput) -> Result<void, 
     if selection.object && (mode != BuildMode.Build || selection.backend != OutputBackend.DirectWasm) {
         return Result.Err(OutputTargetError.ObjectBackend);
     }
+    if selection.single_threaded {
+        match selection.atomic32 {
+            Option.Some(enabled) if enabled => return Result.Err(OutputTargetError.SingleThreadedAtomics),
+            _ => {},
+        }
+    }
     const target = output_checker_target(request);
+    if target.architecture == checker.Architecture.Wasm {
+        match selection.atomic32 {
+            Option.Some(enabled) if enabled => return Result.Err(OutputTargetError.WasmAtomics),
+            _ => {},
+        }
+    }
     if target.architecture == checker.Architecture.Wasm && request.cross != CrossTarget.Host {
         return Result.Err(OutputTargetError.NativeConflict);
     }
@@ -214,6 +260,10 @@ fn validate_output(request: BuildRequest, input: ManifestInput) -> Result<void, 
 
 fn invalid_output_bits(_: Text) -> OutputTargetError {
     return OutputTargetError.Bits;
+}
+
+fn invalid_output_atomics(_: Text) -> OutputTargetError {
+    return OutputTargetError.Atomics;
 }
 
 fn output_pointer_width_error(target: checker.Target) -> OutputTargetError {
