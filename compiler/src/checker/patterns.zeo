@@ -37,7 +37,7 @@ fn match_expression(
         Shape.Result(_, _) => { builtin = true; },
         _ => {
             if !is_integer(&*state, actual) {
-                return Result.Err(at_node(s, tree, subject, ProblemKind.Unsupported));
+                return Result.Err(at_node(s, tree, subject, ProblemKind.MatchSubject));
             }
         },
     }

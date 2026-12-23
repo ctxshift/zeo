@@ -572,7 +572,17 @@ fn bind_references(
                 Error.HiddenDeclaration(hidden) => {
                     const declaration = *vectors.get::<Declaration>(&(*state).declarations, hidden);
                     if visibility == HiddenFunctions.Reject || declaration.kind != parser.Kind.Function {
-                        return Result.Err(Error.PrivateAccess);
+                        const format = match (*state).diagnostics {
+                            Option.Some(value) => value,
+                            Option.None => return Result.Err(Error.PrivateAccess),
+                        };
+                        const origin = *vectors.get::<Source>(&(*state).files, declaration.file);
+                        const path = match origin.physical_path {
+                            Option.Some(id) => get(pool, id),
+                            Option.None => get(pool, origin.logical_path),
+                        };
+                        diagnostic.report(heap, diagnostic.on_path(path, Error.message(Error.PrivateAccess)), format);
+                        return Result.Err(Error.Reported);
                     }
                     try append::<Binding>(&mut (*state).bindings, Binding { reference, declaration, visible: false });
                 },

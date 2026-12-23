@@ -168,6 +168,9 @@ fn project_member(
                 element
             },
             Shape.Nominal(owner, args) => {
+                if node_kind(s, tree, owner) == parser.Kind.Enum {
+                    return Result.Err(projection_problem(s, tree, node, ProblemKind.FieldAccess));
+                }
                 const fields = child_kind(s, tree, owner, parser.Kind.Fields);
                 const field = select_field(s, tree, fields, name);
                 if field == fields {

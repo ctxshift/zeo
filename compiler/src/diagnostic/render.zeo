@@ -293,6 +293,47 @@ pub struct CheckError<'a> {
     pub hint: Text<'a>,
 }
 
+fn human_check(heap: &HeapAllocator, input: source.View, error: CheckError, format: Format) -> Result<void, RenderError> {
+    try human(heap, Error {
+        severity: Severity.Error, code: error.code, message: error.message, origin: Origin.Span(error.location),
+    }, format);
+    const text = input.text();
+    const bytes = core.text.bytes(text);
+    const location = error.location;
+    var start = location.byte_start;
+    while start > 0 && bytes[start - 1] != b'\n' { start -= 1; }
+    var end = location.byte_start;
+    while end < core.mem.len(bytes) && bytes[end] != b'\n' && bytes[end] != b'\r' { end += 1; }
+    var scratch = try core.mem.allocate_heap(heap, DISPLAY_TAB_WIDTH * (end - start + 1), 0).map_err(allocation_error);
+    defer core.mem.release(move scratch);
+    const snippet = render_snippet(text, start, end, location.byte_start,
+        if location.byte_end < end { location.byte_end } else { end }, &mut scratch);
+    var output = try builder.heap(heap, INITIAL_TEXT_CAPACITY).map_err(allocation_error);
+    defer builder.release(move output);
+    try builder.append(&mut output, snippet.text).map_err(allocation_error);
+    try builder.append(&mut output, "\n").map_err(allocation_error);
+    for index in 0..snippet.column { try builder.append(&mut output, " ").map_err(allocation_error); }
+    for index in 0..snippet.width { try builder.append(&mut output, "^").map_err(allocation_error); }
+    match error.secondary {
+        Option.Some(item) => {
+            try builder.append(&mut output, "\n").map_err(allocation_error);
+            try builder.append(&mut output, item.location.id.path()).map_err(allocation_error);
+            try builder.append(&mut output, ":").map_err(allocation_error);
+            try builder.append_usize(&mut output, item.location.start.line).map_err(format_error);
+            try builder.append(&mut output, ":").map_err(allocation_error);
+            try builder.append_usize(&mut output, item.location.start.column).map_err(format_error);
+            try builder.append(&mut output, ": ").map_err(allocation_error);
+            try builder.append(&mut output, item.label).map_err(allocation_error);
+        },
+        Option.None => {},
+    }
+    const rendered = try builder.view(&output).map_err(text_error);
+    return match format {
+        Format.Test => console.println(rendered).map_err(output_error),
+        _ => console.eprintln(rendered).map_err(output_error),
+    };
+}
+
 pub fn check_report(
     heap: &HeapAllocator,
     input: source.View,
@@ -302,18 +343,9 @@ pub fn check_report(
     index: usize,
 ) -> Result<void, RenderError> {
     match format {
-        Format.Test => return human(heap, Error { severity: Severity.Error, code: error.code, message: error.message, origin: Origin.Span(error.location) }, format),
-        Format.Human => return human(
-            heap,
-            Error {
-                severity: Severity.Error,
-                code: error.code,
-                message: error.message,
-                origin: Origin.Span(error.location),
-            }, format,
-        ),
-        _ => {
-        },
+        Format.Human => return human_check(heap, input, error, format),
+        Format.Test => return human_check(heap, input, error, format),
+        _ => {},
     }
     const text = input.text();
     const related_size = match error.secondary {

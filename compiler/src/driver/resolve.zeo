@@ -223,7 +223,7 @@ fn check_package_targets(
     inspection: checker.Inspection,
     graph: &mut strings.StringBuilder,
 ) -> Exit {
-    const production = match resolver.resolve_program(request, heap) {
+    const production = match resolver.analyze_program(request, format, heap) {
         Result.Ok(value) => move value,
         Result.Err(problem) => return resolution_error(heap, problem, format),
     };
@@ -237,9 +237,9 @@ fn check_package_targets(
         if equals(target, "") {
             continue;
         }
-        const tests = match resolver.resolve_program(resolver.Request {
+        const tests = match resolver.analyze_program(resolver.Request {
             manifest: request.manifest, target, cache: request.cache, mode: resolver.Mode.Check, lock: request.lock,
-        }, heap) {
+        }, format, heap) {
             Result.Ok(value) => move value,
             Result.Err(problem) => return resolution_error(heap, problem, format),
         };

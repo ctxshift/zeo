@@ -594,6 +594,10 @@ fn native_output(
         }
         return Result.Ok(Exit.Success);
     }
+    match (*prefix).compiler_error {
+        Option.Some(problem) => return Result.Err(problem),
+        Option.None => {},
+    }
     if direct && !mixed {
         if request.explain {
             _ = console.eprintln("freestanding WASM: emitted direct output in a private build directory");

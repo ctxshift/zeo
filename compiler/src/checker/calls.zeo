@@ -184,6 +184,9 @@ fn call(
                 }
                 return construct_builtin(s, tree, cx, node, written, builtin, expected, state);
             }
+            if builtin_sum_name(s, tree, receiver, node_text(s, tree, receiver)) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.UnknownVariant));
+            }
             const contract = top_named(s, tree, receiver, parser.Kind.Interface, node_text(s, tree, receiver));
             if contract != root {
                 return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));

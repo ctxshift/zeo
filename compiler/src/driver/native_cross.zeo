@@ -205,6 +205,7 @@ resource struct CrossPrefix<'a> {
     text: strings.StringBuilder,
     words: vectors.Vec<CrossWord>,
     mode: NativeDriver,
+    compiler_error: Option<NativeError>,
 }
 
 impl CrossPrefix {
@@ -248,15 +249,18 @@ fn cross_prefix<'a>(heap: &'a HeapAllocator, request: BuildRequest, environment:
             return Result.Err(native_alloc(problem));
         },
     };
-    var prefix = CrossPrefix { text: move text, words: move words, mode: NativeDriver.Host };
+    var prefix = CrossPrefix { text: move text, words: move words, mode: NativeDriver.Host, compiler_error: Option.None() };
     errdefer cross_release(move prefix);
     if request.mode == BuildMode.EmitC || request.selection.is_wasm() { return Result.Ok(move prefix); }
     const selected = match process.environment("CC", environment) {
         Result.Ok(value) => value,
-        Result.Err(_) => return Result.Err(NativeError.CompilerUnavailable),
+        Result.Err(_) => {
+            prefix.compiler_error = Option.Some(NativeError.CompilerUnavailable);
+            return Result.Ok(move prefix);
+        },
     };
     match selected {
-        Option.Some(value) if native_length(value) == 0 => return Result.Err(NativeError.EmptyCompiler),
+        Option.Some(value) if native_length(value) == 0 => prefix.compiler_error = Option.Some(NativeError.EmptyCompiler),
         Option.Some(value) if !native_exists(value) => try cross_split(value, &mut prefix),
         _ => {},
     }
